@@ -639,10 +639,16 @@ fn check_declaration(
             }
         });
         let m = match file {
-            Some(f) => std::fs::read_to_string(&f)
-                .ok()
-                .and_then(|t| lexer::lex(&t).and_then(parser::parse).ok())
-                .and_then(|m| m.split().into_iter().find(|d| d.name == name)),
+            Some(f) => {
+                let decls = std::fs::read_to_string(&f).ok().and_then(|t| lexer::lex(&t).and_then(parser::parse).ok()).map(|m| m.split()).unwrap_or_default();
+                // The file's other declarations are found from here on too
+                // (`supervisor Payments` next to `supervisor App`), as a
+                // whole-folder build finds them.
+                for d in &decls {
+                    cache.borrow_mut().entry(d.name.clone()).or_insert_with(|| Some(d.clone()));
+                }
+                decls.into_iter().find(|d| d.name == name)
+            }
             None => lib_module(name).cloned(),
         };
         cache.borrow_mut().insert(name.to_string(), m.clone());

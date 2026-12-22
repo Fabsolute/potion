@@ -2742,6 +2742,14 @@ fn supervisor_paths_across_files() {
         let user = root.join("Use.potion");
         potion::check_file(&user, files[4].1, &[]).unwrap_or_else(|e| panic!("project {project}: {}", e.message));
     }
+    // A nested supervisor declared in the file of the one that uses it.
+    let same = out_dir("paths_same_file");
+    std::fs::create_dir_all(&same).unwrap();
+    std::fs::write(same.join("Ledger.potion"), files[0].1).unwrap();
+    std::fs::write(same.join("App.potion"), "supervisor Payments { Ledger(); }\nsupervisor App { Payments() as PaymentsEu; }").unwrap();
+    let user = "module Use { export function f(): int { return App.PaymentsEu.Ledger.add(2); } }";
+    std::fs::write(same.join("Use.potion"), user).unwrap();
+    potion::check_file(&same.join("Use.potion"), user, &[]).unwrap_or_else(|e| panic!("same file: {}", e.message));
     let dir = plain;
     let outs = potion::compile_files_with(&[dir.join("Use.potion")], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
     for o in &outs {
