@@ -17,6 +17,7 @@
 (extern_module
   "extern" @context
   (elixir)? @context
+  (rust)? @context
   "module" @context
   name: (_) @name
   ("as" @context.extra
