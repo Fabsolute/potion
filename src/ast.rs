@@ -281,6 +281,13 @@ pub struct TypeDecl {
     pub name: String,
     /// `type Result<T, E> = ...`: the type parameters, empty for a plain name.
     pub params: Vec<String>,
+    /// `type Response<T, E = string>`: the default of each parameter (empty,
+    /// or one per parameter; defaults come last and may name earlier ones).
+    pub defaults: Vec<Option<Type>>,
+    /// `native type server<T>: pid<T.receive>;` (lib/Core.potion only): the
+    /// type its values convert to, as written. `T.receive` is the message
+    /// type of server `T`'s `receive`.
+    pub converts_to: Option<Type>,
     /// `export type`: other modules may name it (`Shop.Price`); exported
     /// types of `lib` modules are usable everywhere by their bare name.
     pub export: bool,
@@ -315,6 +322,9 @@ pub struct Module {
     pub fields: Option<Vec<StructField>>,
     /// `struct Page<T>`: the struct's type parameters.
     pub type_params: Vec<String>,
+    /// `struct Page<T, E = string>`: the default of each type parameter
+    /// (empty, or one per parameter; defaults come last).
+    pub type_defaults: Vec<Option<Type>>,
     /// The file's other declarations (its `struct`s), on the declaration
     /// [`crate::parser::parse`] returns: the file's `module`, or its first
     /// struct. [`Module::split`] separates them.

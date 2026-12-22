@@ -165,6 +165,7 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
             types: Vec::new(),
             fields: None,
             type_params: Vec::new(),
+            type_defaults: Vec::new(),
             structs: Vec::new(),
             private_to: None,
             private_structs: Vec::new(),
@@ -240,6 +241,42 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
     Ok(module)
 }
 
+/// `type Pair<A = B, B = int>`: a default names a parameter at or after its own.
+fn later_param(t: &Type, later: &[String], span: Span) -> Result<()> {
+    let mut bad = None;
+    let _ = t.resolve(&|n, _| {
+        if bad.is_none() {
+            if let Some(p) = later.iter().find(|p| *p == n) {
+                return Err(p.clone());
+            }
+        }
+        Ok(Type::Named(n.to_string(), Vec::new()))
+    })
+    .map_err(|p| bad = Some(p));
+    match bad {
+        Some(p) => Err(CompileError::new(format!("the default of a type parameter can only name the parameters before it, not `{p}`"), span)),
+        None => Ok(()),
+    }
+}
+
+/// `Name takes 2 type argument(s)`, or `1 to 2` when some have defaults.
+pub fn arity_error(name: &str, params: &[String], defaults: &[Option<Type>]) -> String {
+    if params.is_empty() {
+        return format!("`{name}` takes no type arguments");
+    }
+    let required = defaults.iter().position(Option::is_some).unwrap_or(params.len());
+    let count = if required == params.len() { params.len().to_string() } else { format!("{required} to {}", params.len()) };
+    let shown: Vec<String> = params
+        .iter()
+        .zip(defaults.iter().map(Some).chain(std::iter::repeat(None)))
+        .map(|(p, d)| match d.and_then(|d| d.as_ref()) {
+            Some(t) => format!("{p} = {t}"),
+            None => p.clone(),
+        })
+        .collect();
+    format!("`{name}` takes {count} type argument(s): `{name}<{}>`", shown.join(", "))
+}
+
 /// The error for a type name nothing declares.
 pub fn unknown_type(name: &str) -> String {
     format!(
@@ -311,12 +348,22 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
             }
             return Err(unknown_type(name));
         };
+        let mut args = args;
+        if args.len() < d.params.len() && d.defaults.get(args.len()).is_some_and(Option::is_some) {
+            // `Response<int>` is `Response<int, string>`: a default may name
+            // earlier parameters.
+            for i in args.len()..d.params.len() {
+                let given = args.clone();
+                let t = d.defaults[i].as_ref().expect("defaults come last").resolve(&|n, a| match d.params[..i].iter().position(|p| p == n) {
+                    Some(_) if !a.is_empty() => Err(format!("type parameter `{n}` takes no type arguments")),
+                    Some(j) => Ok(given[j].clone()),
+                    None => expand(n, a, decls, &mut stack.clone(), &[]),
+                })?;
+                args.push(t);
+            }
+        }
         if d.params.len() != args.len() {
-            return Err(if d.params.is_empty() {
-                format!("`{name}` takes no type arguments")
-            } else {
-                format!("`{name}` takes {} type argument(s): `{name}<{}>`", d.params.len(), d.params.join(", "))
-            });
+            return Err(arity_error(name, &d.params, &d.defaults));
         }
         if stack.iter().any(|s| s == name) {
             return Err(format!("type `{name}` refers to itself; recursive types are not supported yet"));
@@ -340,6 +387,17 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
         // an error: `T` may be `:none`).
         let own: Vec<Type> = d.params.iter().map(|p| Type::Var(p.clone())).collect();
         d.ty = expand(&d.name, own, &decls, &mut Vec::new(), &[]).map_err(|m| CompileError::new(m, d.span))?;
+        for i in 0..d.defaults.len() {
+            if let Some(t) = &mut d.defaults[i] {
+                later_param(t, &d.params[i..], d.span)?;
+                fix(t, d.span, &d.params[..i])?;
+            }
+        }
+    }
+    for i in 0..module.type_defaults.len() {
+        if let Some(t) = &module.type_defaults[i] {
+            later_param(t, &module.type_params[i..], module.span)?;
+        }
     }
     let own_names: Vec<String> = module.types.iter().map(|d| d.name.clone()).collect();
     let check_params = |tparams: &[String], span: Span| -> Result<()> {
@@ -440,6 +498,11 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
         }
     }
     let tparams = module.type_params.clone();
+    for (i, t) in module.type_defaults.iter_mut().enumerate() {
+        if let Some(t) = t {
+            f(t, module.span, &tparams[..i])?;
+        }
+    }
     for field in module.fields.iter_mut().flatten() {
         f(&mut field.ty, field.span, &tparams)?;
         if let Some(d) = &mut field.default {
@@ -571,7 +634,7 @@ impl Parser {
         if server && *self.peek() == Tok::Lt {
             return Err(CompileError::new("a server cannot take type parameters yet", self.span()));
         }
-        let type_params = self.type_params()?;
+        let (type_params, type_defaults) = self.type_params_with_defaults()?;
         let form = format!("the fields go in parentheses: `{kind} {name}(name: string, age: int) {{ functions }}`");
         if *self.peek() == Tok::LBrace {
             return Err(CompileError::new(form, self.span()));
@@ -614,6 +677,7 @@ impl Parser {
         };
         m.span = span;
         m.server = server;
+        m.type_defaults = type_defaults;
         Ok(m)
     }
 
@@ -741,6 +805,7 @@ impl Parser {
             types: Vec::new(),
             fields,
             type_params,
+            type_defaults: Vec::new(),
             structs: Vec::new(),
             private_to: None,
             private_structs: Vec::new(),
@@ -769,6 +834,7 @@ impl Parser {
                     self.advance();
                     let (tname, _) = self.ident()?;
                     let params = self.type_params()?;
+                    let converts_to = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
                     self.expect(Tok::Semi)?;
                     let Some((_, arity)) = NATIVE_TYPES.iter().find(|(n, _)| *n == tname) else {
                         return Err(CompileError::new(format!("the compiler has no built-in type `{tname}`"), span));
@@ -790,16 +856,16 @@ impl Parser {
                         "server" => Type::Server(Box::new(var(0))),
                         _ => Type::map(var(0), var(1)),
                     };
-                    types.push(TypeDecl { name: tname, params, ty, export, native: true, span });
+                    types.push(TypeDecl { name: tname, params, defaults: Vec::new(), converts_to, ty, export, native: true, span });
                     continue;
                 }
                 let tspan = self.advance().span;
                 let (tname, _) = self.ident()?;
-                let params = self.type_params()?;
+                let (params, defaults) = self.type_params_with_defaults()?;
                 self.expect(Tok::Assign)?;
                 let ty = self.ty()?;
                 self.expect(Tok::Semi)?;
-                types.push(TypeDecl { name: tname, params, ty, export, native: false, span: tspan });
+                types.push(TypeDecl { name: tname, params, defaults, converts_to: None, ty, export, native: false, span: tspan });
                 continue;
             }
             // `struct Item { ... }` inside a module: private to it.
@@ -843,6 +909,7 @@ impl Parser {
             types,
             fields,
             type_params,
+            type_defaults: Vec::new(),
             structs: nested,
             private_to: None,
             private_structs: Vec::new(),
@@ -1137,11 +1204,28 @@ impl Parser {
     }
 
     /// `<T, U>` after the name of a function or a type, if present.
+    /// Type parameters without defaults (a function's, inferred at each call).
     fn type_params(&mut self) -> Result<Vec<String>> {
+        let at = self.pos;
+        let (params, defaults) = self.type_params_with_defaults()?;
+        if defaults.iter().any(Option::is_some) {
+            let span = self.tokens[at].span;
+            return Err(CompileError::new(
+                "only the type parameters of a `type` or a `struct` have defaults; a function's are inferred from its arguments",
+                span,
+            ));
+        }
+        Ok(params)
+    }
+
+    /// `<T, E = string>`: type parameters, each maybe with a default type.
+    /// Defaults come last; the list is empty when none has one.
+    fn type_params_with_defaults(&mut self) -> Result<(Vec<String>, Vec<Option<Type>>)> {
         if !self.eat(&Tok::Lt) {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         let mut out: Vec<String> = Vec::new();
+        let mut defaults: Vec<Option<Type>> = Vec::new();
         loop {
             let (n, span) = self.ident().map_err(|_| self.unexpected("a type parameter name"))?;
             if !n.starts_with(|c: char| c.is_ascii_uppercase()) {
@@ -1154,12 +1238,25 @@ impl Parser {
                 return Err(CompileError::new(format!("type parameter `{n}` is listed twice"), span));
             }
             out.push(n);
+            if self.eat(&Tok::Assign) {
+                defaults.push(Some(self.ty()?));
+            } else if defaults.last().is_some_and(Option::is_some) {
+                return Err(CompileError::new(
+                    format!("type parameter `{}` needs a default: parameters with defaults come last", out.last().unwrap()),
+                    span,
+                ));
+            } else {
+                defaults.push(None);
+            }
             if !self.eat(&Tok::Comma) {
                 break;
             }
         }
         self.expect(Tok::Gt)?;
-        Ok(out)
+        if defaults.iter().all(Option::is_none) {
+            defaults.clear();
+        }
+        Ok((out, defaults))
     }
 
     /// A type: `T`, or a union `T1 | T2 | ...` (checked when names are resolved).

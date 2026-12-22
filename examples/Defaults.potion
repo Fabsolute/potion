@@ -1,0 +1,30 @@
+// Default type arguments: a `type` or a `struct` may give its last type
+// parameters a default, used when the type is written without them.
+
+// `Page<string>` is `Page<string, string>`.
+struct Page<T, Meta = string>(items: list<T>, meta: Meta);
+
+module Defaults {
+    // `Response<int>` is `Response<int, string>`.
+    export type Response<T, E = string> = (:ok, T) | (:error, E);
+    // A default may name the parameters before it: `Pair<int>` is `(int, int)`.
+    export type Pair<A, B = A> = (A, B);
+
+    export function demo(): (Response<int>, Response<int, int>, Pair<int>, Page<string>) {
+        return (parse("42"), status(404), (1, 2), Page(["a", "b"], "first"));
+    }
+
+    function parse(text: string): Response<int> {
+        return match Int.parse(text) {
+            (:ok, n) -> (:ok, n),
+            :none -> (:error, "not a number: ${text}"),
+        };
+    }
+
+    function status(code: int): Response<int, int> {
+        if code < 400 {
+            return (:ok, code);
+        }
+        return (:error, code);
+    }
+}

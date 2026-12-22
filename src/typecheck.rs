@@ -347,8 +347,63 @@ pub fn check(module: &mut Module) -> Result<()> {
     check_with(module, &Interfaces::new())
 }
 
+thread_local! {
+    /// The message type of each server's `receive` (servers without one are
+    /// left out), for `T.receive` in the conversions of [`converted`].
+    static RECEIVES: std::cell::RefCell<HashMap<String, Type>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// The message type of server `name`'s `receive`: `void` without one.
+fn receive_of(name: &str) -> Type {
+    RECEIVES.with(|r| r.borrow().get(name).cloned()).unwrap_or(Type::Void)
+}
+
+/// What a value of type `t` converts to, as lib/Core.potion declares it
+/// (`native type server<T>: pid<T.receive>;`), or `None`.
+fn converted(t: &Type) -> Option<Type> {
+    let (name, args) = match t {
+        Type::Server(s) => ("server", vec![(**s).clone()]),
+        _ => return None,
+    };
+    let core = crate::builtin::modules().iter().find(|m| m.name == "Core")?;
+    let decl = core.types.iter().find(|d| d.native && d.name == name)?;
+    let to = decl.converts_to.as_ref()?;
+    let param = |n: &str| decl.params.iter().position(|p| p == n).map(|i| args[i].clone());
+    to.resolve(&|n, _| {
+        if let Some(p) = n.strip_suffix(".receive") {
+            return match param(p) {
+                Some(Type::Struct(s, _)) => Ok(receive_of(&s)),
+                _ => Err(format!("`{n}`: `{p}` is not a server")),
+            };
+        }
+        param(n).ok_or_else(|| format!("unknown type `{n}`"))
+    })
+    .ok()
+}
+
 /// Checks a module that may call the modules in `others`.
 pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
+    let mut receives = HashMap::new();
+    for (name, iface) in others.iter().filter(|(_, i)| i.contains_key(SERVER)) {
+        // (A malformed `receive` is reported when its server is checked.)
+        if let Some(t) = iface.get("receive").filter(|s| s.handler == Some(Handler::Receive)).and_then(|s| s.params.get(1)) {
+            receives.insert(name.to_string(), t.clone());
+        }
+    }
+    if module.server {
+        if let Some(f) = module.functions.iter().find(|f| f.handler == Some(Handler::Receive)) {
+            if let Some(p) = f.params.get(1) {
+                receives.insert(module.name.clone(), p.ty.clone());
+            }
+        }
+    }
+    let outer = RECEIVES.with(|r| r.replace(receives));
+    let result = check_module(module, others);
+    RECEIVES.with(|r| r.replace(outer));
+    result
+}
+
+fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     let mut seen = std::collections::HashSet::new();
     for f in &module.functions {
         if f.name == "module_info" {
@@ -1196,11 +1251,9 @@ impl FnCtx<'_> {
                     }
                     let mut pt = self.expr(&mut args[0], scopes)?;
                     // A server takes the messages of its `receive`.
-                    if let Type::Server(state) = &pt {
-                        let Type::Struct(srv, _) = &**state else { unreachable!() };
-                        let iface = if *srv == self.module { Some(self.sigs) } else { self.others.get(srv.as_str()) };
-                        let msg = iface.and_then(|i| i.get("receive")).filter(|sig| sig.handler == Some(Handler::Receive)).map(|sig| sig.params[1].clone());
-                        pt = Type::Pid(Box::new(msg.unwrap_or(Type::Void)));
+                    // (A server is sent to by its pid or its registered name, as is.)
+                    if let Some(to) = converted(&pt) {
+                        pt = to;
                     }
                     let Type::Pid(m) = &pt else {
                         return Err(CompileError::new(format!("`{name}` needs a `pid<T>` or a server, found `{pt}`"), args[0].span));
@@ -3604,6 +3657,28 @@ fn coerce(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
         }
         e.ty = Some(expected.clone());
         Ok(())
+    } else if let (Some(to), Type::Server(state)) = (converted(found).filter(|to| to == expected), found) {
+        // `server<Cache>` where a `pid<Cache.receive>` is expected.
+        let Type::Struct(server, _) = &**state else { unreachable!("a server type names a server") };
+        let span = e.span;
+        let value = std::mem::replace(e, Expr::new(ExprKind::Bool(false), span));
+        *e = Expr::new(
+            ExprKind::ExternCall(ExternCall {
+                module: crate::codegen::beam_module(server),
+                function: crate::codegen::PID_OF_SERVER.into(),
+                args: vec![value],
+                check: false,
+                rust: None,
+            }),
+            span,
+        );
+        e.ty = Some(to);
+        Ok(())
+    } else if let Some(to) = converted(found) {
+        Err(CompileError::new(
+            format!("type mismatch: expected `{expected}`, found `{found}` (a `{found}` converts only to `{to}`)"),
+            e.span,
+        ))
     } else {
         expect_type(expected, found, e.span)
     }

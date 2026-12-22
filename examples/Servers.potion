@@ -64,8 +64,15 @@ module Servers {
         let taken = cache.take("coffee");
         let gone = cache.get("coffee");
         send(cache, (:expire, "tea"));
+        // A `server<Cache>` is also a `pid<Cache.receive>`: here a
+        // `pid<:clean | (:expire, string)>`.
+        expire_later(cache, "milk");
         let other = Cache.start_detached();
         other.put("milk", "white");
         return (tea, taken, gone, cache.reads(), other.get("milk"));
+    }
+
+    function expire_later(to: pid<:clean | (:expire, string)>, key: string) {
+        send_after(to, (:expire, key), 60_000);
     }
 }

@@ -344,12 +344,16 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
         if let Some(owner) = s.private_to.as_ref().filter(|o| **o != from.name && from.private_to.as_ref() != Some(*o)) {
             return Err(format!("struct `{}` is private to module `{owner}` (declare it outside the module to share it)", s.name));
         }
+        let mut args = args;
+        if args.len() < s.type_params.len() && s.type_defaults.get(args.len()).is_some_and(Option::is_some) {
+            for i in args.len()..s.type_params.len() {
+                let t = s.type_defaults[i].as_ref().expect("defaults come last").resolve(&|n, a| expand(&s, n, a, modules, &mut stack.clone()))?;
+                let given = args.clone();
+                args.push(t.subst(&|v| s.type_params[..i].iter().position(|p| p == v).map(|j| given[j].clone()))?);
+            }
+        }
         if s.type_params.len() != args.len() {
-            return Err(if s.type_params.is_empty() {
-                format!("struct `{name}` takes no type arguments")
-            } else {
-                format!("struct `{name}` takes {} type argument(s): `{name}<{}>`", s.type_params.len(), s.type_params.join(", "))
-            });
+            return Err(format!("struct {}", crate::parser::arity_error(name, &s.type_params, &s.type_defaults)));
         }
         return Ok(Type::Struct(s.name, args));
     }
@@ -384,12 +388,16 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
     if !d.export && target.name != from.name {
         return Err(format!("type `{tname}` of module `{}` is not exported (mark it `export type`)", target.name));
     }
+    let mut args = args;
+    if args.len() < d.params.len() && d.defaults.get(args.len()).is_some_and(Option::is_some) {
+        for i in args.len()..d.params.len() {
+            let t = d.defaults[i].as_ref().expect("defaults come last").resolve(&|n, a| expand(&target, n, a, modules, &mut stack.clone()))?;
+            let given = args.clone();
+            args.push(t.subst(&|v| d.params[..i].iter().position(|p| p == v).map(|j| given[j].clone()))?);
+        }
+    }
     if d.params.len() != args.len() {
-        return Err(if d.params.is_empty() {
-            format!("`{full}` takes no type arguments")
-        } else {
-            format!("`{full}` takes {} type argument(s): `{name}<{}>`", d.params.len(), d.params.join(", "))
-        });
+        return Err(crate::parser::arity_error(&full, &d.params, &d.defaults).replacen(&format!("`{full}<"), &format!("`{name}<"), 1));
     }
     if stack.contains(&full) {
         return Err(format!("type `{full}` refers to itself; recursive types are not supported yet"));

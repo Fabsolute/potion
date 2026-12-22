@@ -35,9 +35,15 @@ module Core {
 
     // A running `server` whose state is `T` (a `server` declaration): what
     // `Cache.start()` gives and what `App.cache` is. Its `call`s and `cast`s
-    // are called on it: `cache.get(key)`. A pid, or the name a supervisor
-    // registered it under.
-    export native type server<T>;
+    // are called on it: `cache.get(key)`.
+    //
+    // It is also a `pid<T.receive>`, where `T.receive` is the message type
+    // of the server's `receive` (`void` without one): it can be given to
+    // `send`, or wherever such a pid is expected. A supervisor's child
+    // (`App.cache`) is its registered name: `send` uses the name, and
+    // anywhere else it becomes the pid running now (raising
+    // `{server_not_running, Name}` if there is none).
+    export native type server<T>: pid<T.receive>;
 
     // Sends `message` to the process `to`. The message must fit the type
     // the process takes (checked at compile time).

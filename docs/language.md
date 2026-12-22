@@ -512,6 +512,23 @@ module Boxes {
   `Option` uses `:ok` (not `:some`) so that `?` works on it. A module may
   define its own `Result` or `Option`, which then replaces the built-in one
   in that module.
+- The last type parameters of a `type` or a `struct` may have a default,
+  used when the type is written without them; a default may name the
+  parameters before it. Leaving out a parameter without a default is an
+  error. A function's type parameters have no defaults: they are inferred.
+
+  ```potion
+  module Api {
+      export type Response<T, E = string> = (:ok, T) | (:error, E);
+      export type Pair<A, B = A> = (A, B);
+
+      // `Response<int>` is `Response<int, string>`, `Pair<int>` is `(int, int)`.
+      export function first(p: Pair<int>): Response<int> {
+          let (a, _) = p;
+          return (:ok, a);
+      }
+  }
+  ```
 - Type arguments are inferred at each call from the arguments; there is no
   `first<int>(...)`. A type parameter gets the type of the values it lines
   up with, as the element type of a list literal would: `first([1, 2.5])`
@@ -1147,6 +1164,16 @@ module Shop {
   server (its handlers and private functions), `self()` is a `pid<T>`
   (`pid<void>` without a `receive`). Messages of another type are logged and
   dropped, as `receive` does.
+- A `server<Cache>` is also a `pid<Cache.receive>`, the type of the
+  messages its `receive` takes (lib/Core.potion declares
+  `native type server<T>: pid<T.receive>;`): it can be given to `send`,
+  stored in a `pid<...>` variable, passed and returned where one is
+  expected, and put in a list literal of them. The message type must be the
+  same, as between pids; a `pid` is never a `server`, and a
+  `list<server<Cache>>` variable is not a `list<pid<...>>`. A supervisor's
+  child (`App.cache`) is its registered name: `send` and `send_after` use
+  the name, and the other conversions take the pid running now, raising
+  `{server_not_running, Name}` when there is none.
 - A server with no state is `server Ticker() { ... }`. Servers cannot take
   type parameters yet; `call`, `cast`, `receive`, `server` and `timeout` are
   contextual words.

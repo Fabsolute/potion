@@ -2537,3 +2537,77 @@ fn digit_separators() {
     potion::compile_sources_with(vec![(PathBuf::from("N.potion"), ok.to_string())], &[], &potion::Options::default())
         .unwrap_or_else(|e| panic!("{}", e.render()));
 }
+
+#[test]
+fn servers_as_pids() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `native type server<T>: pid<T.receive>;`: a server is a pid of its
+    // `receive` messages; a supervisor child becomes the pid running now.
+    let counter = "server Counter(count: int = 0) { export call get(state: Counter): int { return state.count; } \
+                   receive(state: Counter, message: :tick): Counter { return {...state, count: state.count + 1}; } }";
+    let app = "supervisor App { child c = Counter(); }";
+    let user = r#"module Use {
+        export function bump(s: server<Counter>): int { let p: pid<:tick> = s; tick(p); tick(s); return s.get(); }
+        export function child(): (pid<:tick>, list<pid<:tick>>) { return (App.c, [App.c]); }
+        export function named() { send(App.c, :tick); }
+        function tick(p: pid<:tick>) { send(p, :tick); }
+    }"#;
+    let dir = out_dir("servers_as_pids");
+    build_files(&[("Use.potion", user), ("App.potion", app), ("Counter.potion", counter)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "begin S = 'Potion.Counter':start(#{count => 0}), 2 =:= 'Potion.Use':bump(S) end",
+            // Nothing registered: the conversion raises, `send` by name raises badarg.
+            "{server_not_running, 'Potion.App.c'} =:= element(1, element(2, catch 'Potion.Use':child()))",
+            "badarg =:= element(1, element(2, catch 'Potion.Use':named()))",
+            "begin ok = 'Potion.App':start(), {P, [P]} = 'Potion.Use':child(), is_pid(P) andalso P =:= whereis('Potion.App.c') end",
+        ],
+    );
+    for (src, want) in [
+        ("module M { export function f(s: server<Counter>) { let p: pid<:tock> = s; } }", "(a `server<Counter>` converts only to `pid<:tick>`)"),
+        ("module M { export function f(p: pid<:tick>): server<Counter> { return p; } }", "expected `server<Counter>`, found `pid<:tick>`"),
+        ("module M { export function f(s: list<server<Counter>>): list<pid<:tick>> { return s; } }", "expected `list<pid<:tick>>`"),
+    ] {
+        let err = compile_error(&[("M.potion", src), ("Counter.potion", counter)], &potion::Options::default());
+        assert!(err.contains(want), "{src}: {err}");
+    }
+    // A server without `receive` is a `pid<void>`: nothing can be sent.
+    let quiet = "server Quiet() { export call hi(state: Quiet): int { return 1; } }";
+    let err = compile_error(&[("M.potion", "module M { export function f(q: server<Quiet>) { send(q, :x); } }"), ("Quiet.potion", quiet)], &potion::Options::default());
+    assert!(err.contains("this process takes no messages"), "{err}");
+}
+
+#[test]
+fn default_type_arguments() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("defaults");
+    let src = std::fs::read_to_string("examples/Defaults.potion").unwrap();
+    build_files(&[("Defaults.potion", &src)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &["'Potion.Defaults':demo() =:= {{ok, 42}, {error, 404}, {1, 2}, #{'__struct__' => 'Elixir.Potion.Page', items => [<<\"a\">>, <<\"b\">>], meta => <<\"first\">>}}"],
+    );
+    // From another module, and a default that is a struct of its module.
+    let shop = "struct Item(n: int); module Shop { export type Box<T, W = Item> = (T, W); export type R<T, E = string> = (:ok, T) | (:error, E); }";
+    let user = "module U { export function f(): (Shop.Box<int>, Shop.R<int>) { return ((1, Item(2)), (:error, \"no\")); } }";
+    let dir2 = out_dir("defaults_remote");
+    build_files(&[("U.potion", user), ("Shop.potion", shop)], &potion::Options::default(), &dir2);
+    assert_erlang(&dir2, &["'Potion.U':f() =:= {{1, #{'__struct__' => 'Elixir.Potion.Item', n => 2}}, {error, <<\"no\">>}}"]);
+    for (src, want) in [
+        ("module M { type R<T, E = string> = (T, E); function f(r: R) { } }", "`R` takes 1 to 2 type argument(s): `R<T, E = string>`"),
+        ("module M { type R<T = int, E> = (T, E); }", "type parameter `E` needs a default: parameters with defaults come last"),
+        ("module M { type R<A = B, B = int> = (A, B); }", "can only name the parameters before it, not `B`"),
+        ("module M { function f<T = int>(x: T) { } }", "a function's are inferred from its arguments"),
+        ("struct P<T, M = string>(t: T, m: M); module M { function f(p: P) { } }", "struct `P` takes 1 to 2 type argument(s)"),
+    ] {
+        let err = compile_error(&[("M.potion", src)], &potion::Options::default());
+        assert!(err.contains(want), "{src}: {err}");
+    }
+}

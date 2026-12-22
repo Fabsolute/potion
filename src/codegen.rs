@@ -855,6 +855,10 @@ fn started(l: usize, m: &str, start: String) -> String {
     format!("{{'case',{l},{start},[{ok},{err}]}}")
 }
 
+/// The function every server module exports that turns a `server<T>` value
+/// (a pid or a registered name) into a pid.
+pub const PID_OF_SERVER: &str = "pid@";
+
 /// A server's `gen_server` functions: `start/1` (linked), `start_detached/1`,
 /// `start_link/1,2` (for supervisors), `init/1`, `handle_call/3`,
 /// `handle_cast/2`, `terminate/2`, `code_change/3` (`handle_info/2` is
@@ -930,7 +934,21 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
         3,
         &[clause(l, &[var(l, "_Old"), s.clone(), var(l, "_Extra")], &[format!("{{tuple,{l},[{{atom,{l},ok}},{s}]}}")])],
     ));
-    let exports = ["start/1", "start_detached/1", "start_link/1", "start_link/2", "init/1", "handle_call/3", "handle_cast/2", "handle_info/2", "terminate/2", "code_change/3"]
+    // `server<T>` used as a `pid<...>`: a pid stays, a registered name
+    // (a supervisor's child) becomes the pid running now.
+    //   'pid@'(P) when is_pid(P) -> P;
+    //   'pid@'(N) -> case erlang:whereis(N) of undefined -> erlang:error({server_not_running, N}); P -> P end.
+    let (p, n) = (var(l, "P"), var(l, "N"));
+    let is_pid = format!("{{clause,{l},[{p}],[[{{call,{l},{{atom,{l},is_pid}},[{p}]}}]],[{p}]}}");
+    let missing = clause(
+        l,
+        &[format!("{{atom,{l},undefined}}")],
+        &[remote(l, "erlang", "error", &[format!("{{tuple,{l},[{{atom,{l},server_not_running}},{n}]}}")])],
+    );
+    let found = clause(l, &[p.clone()], &[p.clone()]);
+    let lookup = format!("{{'case',{l},{},[{missing},{found}]}}", remote(l, "erlang", "whereis", &[n.clone()]));
+    forms.push(function(l, PID_OF_SERVER, 1, &[is_pid, clause(l, &[n.clone()], &[lookup])]));
+    let exports = ["start/1", "start_detached/1", "start_link/1", "start_link/2", "init/1", "handle_call/3", "handle_cast/2", "handle_info/2", "terminate/2", "code_change/3", "pid@/1"]
         .iter()
         .map(|e| {
             let (n, a) = e.split_once('/').unwrap();
