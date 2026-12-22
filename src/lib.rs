@@ -792,7 +792,13 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
     fn expr(e: &ast::Expr, out: &mut Vec<(String, error::Span)>) {
         match &e.kind {
             ExprKind::RemoteCall(m, f, _) if resolve::upper(f) => add(&format!("{m}.{f}"), e.span, out),
-            ExprKind::RemoteCall(m, _, _) | ExprKind::FnRef(m, _) => add(m, e.span, out),
+            ExprKind::RemoteCall(m, _, _) | ExprKind::FnRef(m, _) => {
+                add(m, e.span, out);
+                // `App.clicks.add(1)`: maybe a child of supervisor `App`.
+                if let Some((prefix, _)) = m.rsplit_once('.').filter(|_| resolve::upper(m)) {
+                    add(prefix, e.span, out);
+                }
+            }
             // A struct construction (a local function of that name is listed too: harmless).
             ExprKind::Call(name, _) if resolve::upper(name) => add(name, e.span, out),
             ExprKind::StructLit(name, _) => add(name, e.span, out),

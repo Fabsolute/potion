@@ -303,6 +303,9 @@ fn check_server(module: &Module) -> Result<Option<Type>> {
                 f.span,
             ));
         }
+        if f.handler.is_some() && f.name == "init" {
+            return Err(CompileError::new("`init` is the server's start function: name the `call` or `cast` otherwise", f.span));
+        }
         let takes_state = f.params.first().is_some_and(|p| p.ty == state);
         let shape = |what: &str| Err(CompileError::new(what.replace("S", &state.to_string()), f.span));
         match &f.handler {
@@ -408,6 +411,27 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
     let sigs = interface(module);
     let all = add_externs(module, others)?;
     let others = &all;
+    // `server<T>` names a server.
+    let is_server = |s: &str| (s == module.name && module.server) || others.get(s).is_some_and(|i| i.contains_key(SERVER));
+    crate::parser::each_type(&mut module.clone(), &mut |t: &mut Type, span: Span, _: &[String]| {
+        fn find(t: &Type, ok: &dyn Fn(&str) -> bool) -> Option<Type> {
+            match t {
+                Type::Server(inner) => match &**inner {
+                    Type::Struct(s, _) if ok(s) => None,
+                    other => Some(other.clone()),
+                },
+                Type::List(e) | Type::Pid(e) => find(e, ok),
+                Type::Map(k, v) => find(k, ok).or_else(|| find(v, ok)),
+                Type::Fn(ps, r) => ps.iter().find_map(|p| find(p, ok)).or_else(|| find(r, ok)),
+                Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Named(_, ts) => ts.iter().find_map(|t| find(t, ok)),
+                _ => None,
+            }
+        }
+        match find(t, &is_server) {
+            Some(bad) => Err(CompileError::new(format!("`server<{bad}>`: `{bad}` is not a server (declared with `server {bad}(...) {{ ... }}`)"), span)),
+            None => Ok(()),
+        }
+    })?;
     if let Some(sup) = &module.supervisor {
         for c in &sup.children {
             match &c.supervisor {
@@ -2698,6 +2722,13 @@ impl FnCtx<'_> {
         if let Some(t) = &sig.receives {
             return Err(CompileError::new(
                 format!("`{shown}` takes messages (`receives {t}`), so it cannot be used as a value: start it with `spawn`"),
+                span,
+            ));
+        }
+        // Outside its server a handler is only called on a running server.
+        if let (Some(h), Some(_)) = (&sig.handler, shown.rsplit_once('.')) {
+            return Err(CompileError::new(
+                format!("`{shown}` is a {} of a server: it runs on a running server, so wrap it in a lambda, as in `(x) => cache.get(x)`", handler_word(h)),
                 span,
             ));
         }

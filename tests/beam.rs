@@ -2362,6 +2362,8 @@ module Main {
         ("export function f(): Option<string> { return Cache.get(Cache(), \"a\"); }", "`get` is a `call` of server `Cache`: call it on a running server"),
         ("export function f(): Option<string> { return Cache().get(\"a\"); }", "it runs on a running server (`server<Cache>`), not on its state"),
         ("export function f() { let c = Cache.start(items: 3); }", "expected `map<string, string>`"),
+        ("export function f(s: server<int>) { }", "`server<int>`: `int` is not a server"),
+        ("export function f(): list<Option<string>> { return List.map([\"a\"], Cache.get); }", "`Cache.get` is a `call` of a server"),
     ] {
         let src = format!("module M {{ {body} }}");
         let err = compile_error(&[("M.potion", &src), ("Cache.potion", cache)], &potion::Options::default());
@@ -2377,6 +2379,8 @@ module Main {
         ("server S(n: int) { export cast put(state: S): S timeout 5 { return state; } }", "only a server's `call` has a `timeout`"),
         ("server S(n: int) { export receive(state: S, m: int): S { return state; } }", "`receive` takes the messages sent to the server: it is not exported"),
         ("server S<T>(n: T) { }", "a server cannot take type parameters yet"),
+        ("server S(n: int) { export call init(state: S): int { return 1; } }", "`init` is the server's start function"),
+        ("struct U(n: int); module M { export function f(u: server<U>) { } }", "`server<U>`: `U` is not a server"),
         ("module M { function f() { let s = self(); } }", "`self()` is a `pid<T>`"),
     ] {
         let err = compile_error(&[("S.potion", src)], &potion::Options::default());
@@ -2393,6 +2397,22 @@ fn supervisors() {
     let dir = out_dir("supervisors");
     build_files(&[("Supervisors.potion", &read_example("Supervisors.potion"))], &potion::Options::default(), &dir);
     assert_erlang(&dir, &["'Potion.Supervisors':demo() =:= {105, 1, 2}"]);
+    // Another file that names only `App.clicks` (and a server type), checked
+    // as the editor does; a piped value goes into a server call.
+    let counter = "server Counter(count: int = 0) { export call plus(state: Counter, n: int): int { return state.count + n; } \
+                   export cast add(state: Counter, n: int): Counter { return {...state, count: state.count + n}; } }";
+    let app = "supervisor App { child clicks = Counter(count: 1); }";
+    let user = "module Use { export function bump(): int { App.clicks.add(1); return 2 |> App.clicks.plus(); } \
+                export function via(c: server<Counter>): int { return 3 |> c.plus(); } }";
+    let disk = out_dir("supervisors_disk");
+    std::fs::create_dir_all(&disk).unwrap();
+    for (name, text) in [("Counter.potion", counter), ("App.potion", app), ("Use.potion", user)] {
+        std::fs::write(disk.join(name), text).unwrap();
+    }
+    potion::check_file(&disk.join("Use.potion"), user, &[]).unwrap_or_else(|e| panic!("{}", e.message));
+    let dir5 = out_dir("supervisors_files");
+    build_files(&[("Use.potion", user), ("App.potion", app), ("Counter.potion", counter)], &potion::Options::default(), &dir5);
+    assert_erlang(&dir5, &["begin ok = 'Potion.App':start(), 4 =:= 'Potion.Use':bump() end", "5 =:= 'Potion.Use':via('Potion.App.clicks')"]);
     // A crashed child starts again from its initial state, under the same
     // name; the other children keep theirs (`one_for_one`).
     assert_erlang(
