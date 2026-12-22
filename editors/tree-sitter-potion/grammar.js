@@ -185,9 +185,21 @@ module.exports = grammar({
     // `App.Room.start(...)` (`manual` is contextual).
     supervisor_child: $ => seq(
       optional(field('manual', alias('manual', $.manual))),
-      field('value', $._expression),
+      field('value', choice($._expression, $.topic_value)),
       optional(seq('as', field('name', $.identifier))),
       ';',
+    ),
+
+    // `Topic<string, Rooms.ChatMsg>()`: processes joined per key.
+    topic_value: $ => seq(
+      field('name', alias('Topic', $.identifier)),
+      '<',
+      field('key', $.type),
+      ',',
+      field('message', $.type),
+      '>',
+      '(',
+      ')',
     ),
 
     struct_body: $ => seq(
