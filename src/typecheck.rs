@@ -403,9 +403,29 @@ pub fn unused_functions(module: &Module) -> Vec<&Function> {
     module.functions.iter().filter(|f| !reached.contains(f.name.as_str())).collect()
 }
 
-/// Warnings for a (parsed or checked) module: unused functions, and declared
-/// extern functions that are neither exported nor called in the file.
+/// Warnings for a (parsed or checked) file, given by its first declaration
+/// (as [`crate::check_file`] returns it, with the others in `structs`):
+/// unused functions, unused `use` lines, and declared extern functions that
+/// are neither exported nor called in the file.
 pub fn warnings(module: &Module) -> Vec<Warning> {
+    let siblings: Vec<&Module> = module.structs.iter().collect();
+    let mut out = file_warnings(module, &siblings);
+    for s in &module.structs {
+        out.extend(declaration_warnings(s));
+    }
+    out
+}
+
+/// [`warnings`] for a file's first declaration, with the file's other
+/// declarations (whose calls count for the file's extern declarations).
+pub fn file_warnings(module: &Module, siblings: &[&Module]) -> Vec<Warning> {
+    let mut out = declaration_warnings(module);
+    file_level_warnings(module, siblings, &mut out);
+    out
+}
+
+/// The warnings of one declaration: unused functions and unused struct results.
+pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
     let mut out: Vec<Warning> = unused_functions(module)
         .into_iter()
         .map(|f| {
@@ -433,6 +453,10 @@ pub fn warnings(module: &Module) -> Vec<Warning> {
     for f in &module.functions {
         unused_structs(&f.body, &mut out);
     }
+    out
+}
+
+fn file_level_warnings(module: &Module, siblings: &[&Module], out: &mut Vec<Warning>) {
     for u in &module.uses {
         if !u.known {
             out.push(Warning::new(format!("`use {}`: no module in the project is in namespace `{}`", u.path, u.path), u.span));
@@ -441,7 +465,7 @@ pub fn warnings(module: &Module) -> Vec<Warning> {
         }
     }
     let mut called: Vec<(String, String)> = Vec::new();
-    for f in &module.functions {
+    for f in std::iter::once(module).chain(siblings.iter().copied()).flat_map(|m| &m.functions) {
         f.body.iter().for_each(|s| extern_calls_stmt(s, &mut called));
     }
     for ext in &module.externs {
@@ -457,7 +481,6 @@ pub fn warnings(module: &Module) -> Vec<Warning> {
             }
         }
     }
-    out
 }
 
 /// Every `Module.function` call (Potion name before type checking, BEAM module
@@ -1036,7 +1059,10 @@ impl FnCtx<'_> {
                         ));
                     }
                 }
+                // The expected type is for `ada.with_title`, not for `ada`.
+                let want = self.want.borrow_mut().take();
                 let tt = self.expr(target, scopes)?;
+                *self.want.borrow_mut() = want;
                 match &tt {
                     Type::Struct(s, args) => {
                         let sig = self.struct_sig(s).cloned().expect("a known struct");
@@ -1424,19 +1450,19 @@ impl FnCtx<'_> {
         let Type::Struct(s, _) = &rt else {
             return Err(CompileError::new(format!("`.{f}(...)` calls a function of a struct, and this is a `{rt}`"), recv.span));
         };
-        self.method_sig(s, &f, span)?;
+        let sig = self.method_sig(s, &f, span)?;
         // The checked value stands in as a variable while the call is checked.
         let tmp = fresh("recv");
         let mut inner = scopes.clone();
         inner.stack.push(HashMap::from([(tmp.clone(), rt.clone())]));
         let mut all = vec![Expr::new(ExprKind::Var(tmp.clone()), recv.span)];
         all.extend(args);
+        let ty = self.call(&format!("{s}.{f}"), &sig, &mut all, &inner, span)?;
+        all[0] = recv;
+        // Inside the struct the call is local (even where a variable has the
+        // function's name).
         e.kind = if *s == self.module { ExprKind::Call(f, all) } else { ExprKind::RemoteCall(s.clone(), f, all) };
-        let ty = self.expr(e, &inner)?;
-        match &mut e.kind {
-            ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) if matches!(&args[0].kind, ExprKind::Var(n) if *n == tmp) => args[0] = recv,
-            _ => unreachable!("a struct function's call"),
-        }
+        e.ty = Some(ty.clone());
         Ok(ty)
     }
 
@@ -2179,7 +2205,7 @@ impl FnCtx<'_> {
             return Ok(*ret);
         }
         let args = match &mut rhs.kind {
-            ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) => args,
+            ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) | ExprKind::MethodCall(_, _, args) => args,
             ExprKind::FnRef(m, f) => {
                 return Err(CompileError::new(
                     format!("the right side of `|>` must be a call or a lambda: write `{m}.{f}()`"),
@@ -2250,7 +2276,7 @@ impl FnCtx<'_> {
             }
             // A named function as a value takes its type parameters from
             // the expected type.
-            ExprKind::Var(_) | ExprKind::FnRef(..) => {
+            ExprKind::Var(_) | ExprKind::FnRef(..) | ExprKind::Field(..) => {
                 *self.want.borrow_mut() = expected.cloned();
                 let t = self.expr(e, scopes);
                 self.want.borrow_mut().take();
@@ -2267,6 +2293,8 @@ impl FnCtx<'_> {
         match &e.kind {
             ExprKind::Lambda(_) | ExprKind::FnRef(..) => true,
             ExprKind::Var(name) => scopes.lookup(name).is_none() && self.sigs.contains_key(name.as_str()),
+            // `ada.with_title`: maybe a struct's function as a value.
+            ExprKind::Field(target, _) => matches!(self.expr(&mut (**target).clone(), scopes), Ok(Type::Struct(..))),
             _ => false,
         }
     }

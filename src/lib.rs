@@ -394,9 +394,17 @@ fn compile_units(
     }
 
     // Unused functions are type-checked (above) but not compiled.
+    // A file's `use` and extern warnings come once, with its first declaration.
     let mut warnings = Vec::new();
+    for (k, u) in units.iter().enumerate() {
+        if units[..k].iter().any(|p| p.path == u.path) {
+            warnings.push(typecheck::declaration_warnings(&u.module));
+        } else {
+            let siblings: Vec<&ast::Module> = units[k + 1..].iter().filter(|v| v.path == u.path).map(|v| &v.module).collect();
+            warnings.push(typecheck::file_warnings(&u.module, &siblings));
+        }
+    }
     for u in &mut units {
-        warnings.push(typecheck::warnings(&u.module));
         let unused: Vec<String> = typecheck::unused_functions(&u.module).iter().map(|f| f.name.clone()).collect();
         u.module.functions.retain(|f| !unused.contains(&f.name));
     }

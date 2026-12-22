@@ -974,7 +974,8 @@ module Accounts {
   `{...user, age: 37}` is a copy with fields replaced, of the same struct.
 - `value.f(args)` calls function `f` of the value's struct with the value
   first: `ada.birthday()` is `User.birthday(ada)`, which also works, as do
-  `ada |> User.birthday()` and `List.map(users, User.birthday)`. The first
+  `ada |> User.birthday()` and `List.map(users, User.birthday)`; a dot
+  call can take a piped value too (`"Dr." |> ada.with_title()`). The first
   parameter must be the struct; a function without one is called as
   `User.guest()`. There is no `this`. Only structs have dot calls, and a
   field and a function of a struct cannot share a name.

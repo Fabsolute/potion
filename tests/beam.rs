@@ -2132,6 +2132,54 @@ fn structs() {
     build_files(&files, &potion::Options::default(), &dir2);
     assert_erlang(&dir2, &["'Potion.App':main() =:= 37"]);
 
+    // The editor check of a file that uses structs of other files.
+    let disk = out_dir("structs_disk");
+    std::fs::create_dir_all(&disk).unwrap();
+    for (name, text) in files {
+        std::fs::write(disk.join(name), text).unwrap();
+    }
+    potion::check_file(&disk.join("App.potion"), app, &[]).unwrap_or_else(|e| panic!("{}", e.message));
+
+    // Extern declarations of the file, generic functions as dot values,
+    // pipes into dot calls, uppercase function names, and a variable named
+    // like an extern module (a struct value calls its struct, other values
+    // the extern module).
+    let src = r#"
+extern module lists { function reverse(xs: list<int>): list<int>; }
+struct Box {
+    xs: list<int>,
+    export function flip(b: Box): Box { return {...b, xs: lists.reverse(b.xs)}; }
+    export function tag<T>(b: Box, x: T): (list<int>, T) { return (b.xs, x); }
+    export function Make(n: int): Box { return Box([n, n + 1]); }
+    export function twice(b: Box): list<int> {
+        let flip = (x: int) => x;
+        return b.flip().flip().xs;
+    }
+}
+module Edge {
+    export function main(): (list<int>, list<(list<int>, string)>, list<int>, list<int>, list<int>) {
+        let b = Box.Make(1);
+        let lists = b;
+        let (piped, _) = "x" |> Box([7]).tag();
+        return (b.flip().xs, List.map(["a"], b.tag), lists.flip().xs, piped, b.twice());
+    }
+    export function other(): list<int> { let lists = 3; return lists.reverse([1, lists]); }
+}"#;
+    let dir3 = out_dir("structs_edge");
+    let outs = potion::compile_sources_with(vec![(PathBuf::from("Edge.potion"), src.to_string())], &[], &potion::Options::default())
+        .unwrap_or_else(|e| panic!("{}", e.render()));
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    for out in &outs {
+        potion::erlc(&potion::write_forms(out, &dir3).unwrap(), &dir3).unwrap();
+    }
+    assert_erlang(
+        &dir3,
+        &[
+            "'Potion.Edge':main() =:= {[2, 1], [{[1, 2], <<\"a\">>}], [2, 1], [7], [1, 2]}",
+            "'Potion.Edge':other() =:= [3, 1]",
+        ],
+    );
+
     // Errors.
     let user = "struct User { name: string, age: int, active: bool = true, \
                 export function rename(u: User, n: string): User { return {...u, name: n}; } \

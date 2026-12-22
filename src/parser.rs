@@ -202,6 +202,10 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
     // The file's module comes first; it holds the file's extern declarations.
     let main = decls.iter().position(|m| m.fields.is_none()).unwrap_or(0);
     let mut module = decls.remove(main);
+    // Every declaration can call the file's extern modules.
+    for d in decls.iter_mut() {
+        d.externs = externs.clone();
+    }
     module.externs = externs;
     module.structs = decls;
     Ok(module)

@@ -51,9 +51,10 @@ pub fn resolve(
     let known = |c: &str| c == own || is_module(c);
     let mut used = vec![false; module.uses.len()];
     let mut err = None;
-    let mut fix = |m: &mut String, span: Span| {
+    // Returns whether `m` names a module (or struct) or an extern module.
+    let mut fix = |m: &mut String, span: Span| -> bool {
         if err.is_some() {
-            return;
+            return false;
         }
         let mut found: Vec<String> = candidates(&me, m).into_iter().filter(|c| known(c)).collect();
         // The file's own namespace comes first: it is never ambiguous with a
@@ -74,7 +75,7 @@ pub fn resolve(
                 format!("`{m}` is ambiguous: it can mean {}; write the full name", list.join(" or ")),
                 span,
             ));
-            return;
+            return false;
         }
         if let Some(c) = found.into_iter().next() {
             for (i, u) in me.uses.iter().enumerate() {
@@ -83,7 +84,9 @@ pub fn resolve(
                 }
             }
             *m = c;
+            return true;
         }
+        ext
     };
     let locals: Vec<String> = me.functions.iter().map(|f| f.name.clone()).collect();
     for f in &mut module.functions {
@@ -109,7 +112,7 @@ pub fn resolve(
     Ok(())
 }
 
-fn stmt(s: &mut Stmt, locals: &[String], fix: &mut dyn FnMut(&mut String, Span)) {
+fn stmt(s: &mut Stmt, locals: &[String], fix: &mut dyn FnMut(&mut String, Span) -> bool) {
     if let Stmt::LetPattern { pattern, span, .. } | Stmt::IfLet { pattern, span, .. } = s {
         pat(pattern, *span, fix);
     }
@@ -126,18 +129,26 @@ pub fn upper(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_uppercase())
 }
 
-fn expr(e: &mut Expr, locals: &[String], fix: &mut dyn FnMut(&mut String, Span)) {
+fn expr(e: &mut Expr, locals: &[String], fix: &mut dyn FnMut(&mut String, Span) -> bool) {
     let span = e.span;
     match &mut e.kind {
-        // `Shop.Item(...)`: a struct construction, not function `Item` of `Shop`.
+        // `Shop.Item(...)`: a struct construction, if `Shop.Item` names one;
+        // otherwise function `Item` of `Shop`.
         ExprKind::RemoteCall(m, f, args) if upper(f) => {
             let mut name = format!("{m}.{f}");
-            fix(&mut name, span);
-            e.kind = ExprKind::Call(name, std::mem::take(args));
+            if fix(&mut name, span) {
+                e.kind = ExprKind::Call(name, std::mem::take(args));
+            } else {
+                fix(m, span);
+            }
         }
-        ExprKind::RemoteCall(m, _, _) | ExprKind::FnRef(m, _) => fix(m, span),
+        ExprKind::RemoteCall(m, _, _) | ExprKind::FnRef(m, _) => {
+            fix(m, span);
+        }
         // `User(...)`: a struct construction.
-        ExprKind::Call(name, _) if upper(name) && !locals.contains(name) => fix(name, span),
+        ExprKind::Call(name, _) if upper(name) && !locals.contains(name) => {
+            fix(name, span);
+        }
         ExprKind::Match(_, arms) => {
             for arm in arms.iter_mut() {
                 pat(&mut arm.pattern, arm.span, fix);
@@ -148,7 +159,7 @@ fn expr(e: &mut Expr, locals: &[String], fix: &mut dyn FnMut(&mut String, Span))
     e.children_mut().into_iter().for_each(|a| expr(a, locals, fix));
 }
 
-fn pat(p: &mut Pattern, span: Span, fix: &mut dyn FnMut(&mut String, Span)) {
+fn pat(p: &mut Pattern, span: Span, fix: &mut dyn FnMut(&mut String, Span) -> bool) {
     if let Pattern::Struct(name, _, s) = p {
         fix(name, *s);
     }
