@@ -3334,6 +3334,28 @@ fn while_loops() {
     };
     let w = warned("module U { export function f(n: int): int { while n > 0 { let x = 1; } return n; } }");
     assert!(w.iter().any(|m| m.contains("this loop may never end: its condition reads only `n`")), "{w:?}");
+    // Labels that no `break` or `continue` names.
+    let labels = |src: &str| -> Vec<(String, usize, usize)> {
+        let module = potion::check_file(std::path::Path::new("U.potion"), src, &[]).unwrap_or_else(|e| panic!("{}", e.message));
+        potion::typecheck::warnings(&module).into_iter().filter(|w| w.message.starts_with("label")).map(|w| (w.message, w.span.line, w.span.col)).collect()
+    };
+    let src = "module U { export function f(xs: list<list<int>>, o: Option<int>): int {\n\
+        let t = 0;\n\
+        outer: for row in xs { inner: for x in row { if x < 0 { continue outer; } t = t + x; } }\n\
+        again: while t > 100 { t = t - 1; }\n\
+        each: while let (:ok, v) = o { break; }\n\
+        used: while t > 50 { if t == 60 { break used; } t = t - 1; }\n\
+        same: for row in xs { same2: for x in row { break same; } }\n\
+        return t; } }";
+    assert_eq!(
+        labels(src),
+        [
+            ("label `inner` is never used (no `break inner` or `continue inner` in this loop)".to_string(), 3, 24),
+            ("label `again` is never used (no `break again` or `continue again` in this loop)".to_string(), 4, 1),
+            ("label `each` is never used (no `break each` or `continue each` in this loop)".to_string(), 5, 1),
+            ("label `same2` is never used (no `break same2` or `continue same2` in this loop)".to_string(), 7, 23),
+        ]
+    );
     for quiet in [
         "module U { export function f(n: int): int { while n > 0 { n = n - 1; } return n; } }",
         "module U { export function f(n: int): int { while n > 0 { break; } return n; } }",

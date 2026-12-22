@@ -1132,7 +1132,9 @@ module Loops {
 
   A label is a lowercase name; one that an enclosing loop already has, or
   a `break`/`continue` naming no loop around it, is an error, and so is
-  `break 2`. They cannot leave a loop from inside a lambda.
+  `break 2`. They cannot leave a loop from inside a lambda. A label that no
+  `break` or `continue` inside the loop names gets a warning (``label
+  `outer` is never used``); removing the label is the only way to silence it.
 - `break`, `continue`, `return` and `?` are not allowed in `[for ...]`
   and `{for ...}`, nor `?` in a `for` head. Not in pure functions yet.
 - A `for` statement's elements are taken before its body runs; the `if`

@@ -4122,7 +4122,31 @@ fn loop_warnings(stmts: &[Stmt], out: &mut Vec<Warning>) {
             s.blocks().iter().for_each(|b| assigned(b, out));
         }
     }
+    // Whether `break label` or `continue label` occurs in `body` (stopping at
+    // an inner loop that takes the same label).
+    fn uses(body: &[Stmt], label: &str) -> bool {
+        body.iter().any(|s| match s {
+            Stmt::Break { label: Some(l), .. } | Stmt::Continue { label: Some(l), .. } => l == label,
+            Stmt::While { label: Some(l), .. } if l == label => false,
+            Stmt::Expr { expr: Expr { kind: ExprKind::For(f), .. }, .. } if f.label.as_deref() == Some(label) => false,
+            _ => s.blocks().iter().any(|b| uses(b, label)),
+        })
+    }
+    let unused = |label: &str, body: &[Stmt], span: Span, out: &mut Vec<Warning>| {
+        if !uses(body, label) {
+            out.push(Warning::new(format!("label `{label}` is never used (no `break {label}` or `continue {label}` in this loop)"), span));
+        }
+    };
     for s in stmts {
+        match s {
+            Stmt::While { label: Some(l), body, span, .. } => unused(l, body, *span, out),
+            Stmt::Expr { expr: Expr { kind: ExprKind::For(f), .. }, span } => {
+                if let (Some(l), ForBody::Each(body)) = (&f.label, &f.body) {
+                    unused(l, body, *span, out);
+                }
+            }
+            _ => {}
+        }
         if let Stmt::While { label, cond, body, span, .. } = s {
             let mut vars = Vec::new();
             if !matches!(cond.kind, ExprKind::Bool(true)) && plain(cond, &mut vars) {

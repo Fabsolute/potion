@@ -1633,7 +1633,12 @@ impl Parser {
                 self.advance();
                 self.advance();
                 if *self.peek() == Tok::While {
-                    return self.while_stmt(Some(label));
+                    let mut stmt = self.while_stmt(Some(label))?;
+                    // A labelled loop starts (and is reported) at its label.
+                    if let Stmt::While { span: s, .. } = &mut stmt {
+                        *s = span;
+                    }
+                    return Ok(stmt);
                 }
                 let expr = self.for_expr(None, Some(label))?;
                 self.eat(&Tok::Semi);
