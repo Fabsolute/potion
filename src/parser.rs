@@ -94,7 +94,7 @@ pub const NATIVE_TYPES: [(&str, usize); 10] = [
 
 /// The functions the compiler implements itself (checked and compiled by
 /// name): what `native function` may declare.
-pub const NATIVE_FUNCTIONS: [&str; 2] = ["send", "self"];
+pub const NATIVE_FUNCTIONS: [&str; 3] = ["send", "self", "send_after"];
 
 fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     let module = parse_tokens(tokens)?;
@@ -118,7 +118,7 @@ fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
 }
 
 fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
-    let mut p = Parser { tokens, pos: 0 };
+    let mut p = Parser { tokens, pos: 0, in_server: false };
     // `namespace` and `use` are only words here, so they stay usable as names.
     let mut namespace = None;
     if p.word("namespace") {
@@ -167,6 +167,8 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
             structs: Vec::new(),
             private_to: None,
             private_structs: Vec::new(),
+            server: false,
+            supervisor: None,
         };
         return Ok(module);
     }
@@ -176,11 +178,18 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
     // Any number of `struct`s and at most one `module`, in any order.
     let mut decls: Vec<Module> = Vec::new();
     loop {
-        let at_struct = p.word("struct") && matches!(p.tok_at(1), Some(Tok::Ident(_)));
-        if !at_struct && !matches!(p.peek(), Tok::Module | Tok::Pure) {
+        let at = |w: &str| p.word(w) && matches!(p.tok_at(1), Some(Tok::Ident(_)));
+        let (at_struct, at_server, at_supervisor) = (at("struct"), at("server"), at("supervisor"));
+        if !at_struct && !at_server && !at_supervisor && !matches!(p.peek(), Tok::Module | Tok::Pure) {
             break;
         }
-        let mut d = if at_struct { p.structure()? } else { p.module()? };
+        let mut d = if at_struct || at_server {
+            p.structure(at_server)?
+        } else if at_supervisor {
+            p.supervisor()?
+        } else {
+            p.module()?
+        };
         if let Some(ns) = &namespace {
             d.name = format!("{ns}.{}", d.name);
         }
@@ -206,20 +215,20 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
         if let Some(prev) = decls.iter().find(|m| m.name == d.name) {
             return Err(CompileError::new(format!("`{}` is already declared in this file (as a {})", d.name, prev.kind()), d.span));
         }
-        if d.fields.is_none() && decls.iter().any(|m| m.fields.is_none()) {
-            return Err(CompileError::new("a file has one `module` (it may also declare structs)", d.span));
+        if d.is_module() && decls.iter().any(|m| m.is_module()) {
+            return Err(CompileError::new("a file has one `module` (it may also declare structs, servers and supervisors)", d.span));
         }
         decls.push(d);
     }
     if decls.is_empty() {
-        return Err(p.unexpected("`module` or `struct`"));
+        return Err(p.unexpected("`module`, `struct`, `server` or `supervisor`"));
     }
     while *p.peek() == Tok::Extern {
         externs.push(p.extern_module()?);
     }
     p.expect(Tok::Eof)?;
     // The file's module comes first; it holds the file's extern declarations.
-    let main = decls.iter().position(|m| m.fields.is_none()).unwrap_or(0);
+    let main = decls.iter().position(|m| m.is_module()).unwrap_or(0);
     let mut module = decls.remove(main);
     // Every declaration can call the file's extern modules.
     for d in decls.iter_mut() {
@@ -433,6 +442,8 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    /// Inside a `server`: `call`, `cast` and `receive(` start handlers.
+    in_server: bool,
 }
 
 impl Parser {
@@ -537,14 +548,20 @@ impl Parser {
 
     /// `struct User(name: string, active: bool = true) { functions }`, or
     /// `struct Point(x: int, y: int);` without functions.
-    fn structure(&mut self) -> Result<Module> {
+    /// `server Cache(items: map<string, string> = {}) { handlers }` too:
+    /// a struct whose fields are the server's state.
+    fn structure(&mut self, server: bool) -> Result<Module> {
         let span = self.advance().span;
+        let kind = if server { "server" } else { "struct" };
         let (name, nspan) = self.ident()?;
         if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
-            return Err(CompileError::new(format!("a struct name starts with an uppercase letter: `{}`", upper_first(&name)), nspan));
+            return Err(CompileError::new(format!("a {kind} name starts with an uppercase letter: `{}`", upper_first(&name)), nspan));
+        }
+        if server && *self.peek() == Tok::Lt {
+            return Err(CompileError::new("a server cannot take type parameters yet", self.span()));
         }
         let type_params = self.type_params()?;
-        let form = format!("the fields go in parentheses: `struct {name}(name: string, age: int) {{ functions }}`");
+        let form = format!("the fields go in parentheses: `{kind} {name}(name: string, age: int) {{ functions }}`");
         if *self.peek() == Tok::LBrace {
             return Err(CompileError::new(form, self.span()));
         }
@@ -566,7 +583,8 @@ impl Parser {
                 break;
             }
         }
-        if fields.is_empty() {
+        // A server may have no state: `server Ticker() { ... }`.
+        if fields.is_empty() && !server {
             return Err(self.unexpected("a field (`name: type`): a struct has at least one"));
         }
         self.expect(Tok::RParen)?;
@@ -578,9 +596,123 @@ impl Parser {
                 return Err(self.unexpected("`{` with the struct's functions, or `;`"));
             }
             self.advance();
-            self.module_body(name, span, false, Some(fields), type_params)?
+            let outer = std::mem::replace(&mut self.in_server, server);
+            let body = self.module_body(name, span, false, Some(fields), type_params);
+            self.in_server = outer;
+            body?
         };
         m.span = span;
+        m.server = server;
+        Ok(m)
+    }
+
+    /// `supervisor App(strategy: :one_for_one) { child cache = Cache(); child payments = Payments; }`
+    fn supervisor(&mut self) -> Result<Module> {
+        let span = self.advance().span;
+        let (name, nspan) = self.ident()?;
+        if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return Err(CompileError::new(format!("a supervisor name starts with an uppercase letter: `{}`", upper_first(&name)), nspan));
+        }
+        let mut sup = Supervisor { strategy: "one_for_one".into(), max_restarts: 3, max_seconds: 5, children: Vec::new() };
+        if self.eat(&Tok::LParen) {
+            let mut seen: Vec<String> = Vec::new();
+            while *self.peek() != Tok::RParen {
+                let (opt, ospan) = self.ident()?;
+                if seen.contains(&opt) {
+                    return Err(CompileError::new(format!("`{opt}` is given twice"), ospan));
+                }
+                seen.push(opt.clone());
+                self.expect(Tok::Colon)?;
+                match opt.as_str() {
+                    "strategy" => {
+                        let value = match (self.peek(), self.tok_at(1)) {
+                            (Tok::Colon, Some(Tok::Ident(a))) if ["one_for_one", "one_for_all", "rest_for_one"].contains(&a.as_str()) => a.clone(),
+                            _ => return Err(self.unexpected("a strategy: `:one_for_one`, `:one_for_all` or `:rest_for_one`")),
+                        };
+                        self.advance();
+                        self.advance();
+                        sup.strategy = value;
+                    }
+                    "max_restarts" | "max_seconds" => {
+                        let Tok::Int(n) = self.peek().clone() else {
+                            return Err(self.unexpected("a number"));
+                        };
+                        self.advance();
+                        let n: i64 = n.replace('_', "").parse().map_err(|_| CompileError::new("too big", ospan))?;
+                        if opt == "max_restarts" { sup.max_restarts = n } else { sup.max_seconds = n.max(1) }
+                    }
+                    _ => {
+                        return Err(CompileError::new(
+                            format!("a supervisor has no option `{opt}` (it has `strategy`, `max_restarts` and `max_seconds`)"),
+                            ospan,
+                        ))
+                    }
+                }
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen)?;
+        }
+        self.expect(Tok::LBrace)?;
+        let mut functions = Vec::new();
+        while *self.peek() != Tok::RBrace {
+            if !self.word("child") {
+                return Err(self.unexpected("`child name = Server(...);` or `child name = Supervisor;`"));
+            }
+            self.advance();
+            let (cname, cspan) = self.ident()?;
+            if sup.children.iter().any(|c| c.name == cname) {
+                return Err(CompileError::new(format!("child `{cname}` is declared twice"), cspan));
+            }
+            self.expect(Tok::Assign)?;
+            // `child payments = Payments;`: a supervisor (maybe `Shop.Payments`).
+            let mut k = 0;
+            while matches!(self.tok_at(k), Some(Tok::Ident(_))) && self.tok_at(k + 1) == Some(&Tok::Dot) {
+                k += 2;
+            }
+            if matches!(self.tok_at(k), Some(Tok::Ident(_))) && self.tok_at(k + 1) == Some(&Tok::Semi) {
+                let (path, _) = self.path()?;
+                self.expect(Tok::Semi)?;
+                sup.children.push(Child { name: cname, supervisor: Some(path), span: cspan });
+                continue;
+            }
+            let value = self.expr()?;
+            self.expect(Tok::Semi)?;
+            let server = match &value.kind {
+                ExprKind::Call(n, _) if n.starts_with(|c: char| c.is_ascii_uppercase()) => n.clone(),
+                ExprKind::RemoteCall(m, f, _) if f.starts_with(|c: char| c.is_ascii_uppercase()) => format!("{m}.{f}"),
+                _ => {
+                    return Err(CompileError::new(
+                        "a child is a server with its initial state, `Cache(...)`, or a supervisor, `Payments`",
+                        value.span,
+                    ))
+                }
+            };
+            // The child's initial state, built each time it starts.
+            functions.push(Function {
+                visibility: Visibility::Private,
+                pure: false,
+                native: false,
+                inline: false,
+                name: format!("child@{cname}"),
+                type_params: Vec::new(),
+                params: Vec::new(),
+                ret: Type::Named(server, Vec::new()),
+                receives: None,
+                handler: None,
+                body: vec![Stmt::Return { value: Some(value), span: cspan }],
+                span: cspan,
+            });
+            sup.children.push(Child { name: cname, supervisor: None, span: cspan });
+        }
+        self.expect(Tok::RBrace)?;
+        if sup.children.is_empty() {
+            return Err(CompileError::new("a supervisor has at least one `child`", span));
+        }
+        let mut m = self.bodyless_struct(name, span, None, Vec::new())?;
+        m.functions = functions;
+        m.supervisor = Some(sup);
         Ok(m)
     }
 
@@ -601,6 +733,8 @@ impl Parser {
             structs: Vec::new(),
             private_to: None,
             private_structs: Vec::new(),
+            server: false,
+            supervisor: None,
         })
     }
 
@@ -662,7 +796,7 @@ impl Parser {
                 if is_struct {
                     return Err(CompileError::new("a struct cannot be declared inside a struct", span));
                 }
-                let s = self.structure()?;
+                let s = self.structure(false)?;
                 if nested.iter().any(|n| n.name == s.name) {
                     return Err(CompileError::new(format!("struct `{}` is declared twice in this module", s.name), span));
                 }
@@ -700,6 +834,8 @@ impl Parser {
             structs: nested,
             private_to: None,
             private_structs: Vec::new(),
+            server: false,
+            supervisor: None,
         })
     }
 
@@ -916,12 +1052,42 @@ impl Parser {
                 span,
             ));
         }
-        self.expect(Tok::Function)?;
-        let (name, _) = self.ident()?;
+        // In a server: `call get(...)`, `cast put(...)`, `receive(...)`.
+        let mut handler = None;
+        let name = if self.in_server && (self.word("call") || self.word("cast")) && matches!(self.tok_at(1), Some(Tok::Ident(_))) {
+            handler = Some(if self.word("call") { Handler::Call { timeout: 5000 } } else { Handler::Cast });
+            self.advance();
+            self.ident()?.0
+        } else if self.in_server && self.word("receive") && self.tok_at(1) == Some(&Tok::LParen) {
+            handler = Some(Handler::Receive);
+            self.advance();
+            "receive".to_string()
+        } else {
+            self.expect(Tok::Function)?;
+            self.ident()?.0
+        };
+        if handler.is_some() && (pure || inline) {
+            return Err(CompileError::new("a server's `call`, `cast` and `receive` cannot be `pure` or `inline`", span));
+        }
+        if handler == Some(Handler::Receive) && visibility == Visibility::Export {
+            return Err(CompileError::new("`receive` takes the messages sent to the server: it is not exported", span));
+        }
         let type_params = self.type_params()?;
+        if handler.is_some() && !type_params.is_empty() {
+            return Err(CompileError::new("a server's `call`, `cast` and `receive` cannot take type parameters", span));
+        }
         let with_patterns = self.params_with_patterns()?;
         // No return type means `void`.
         let ret = if self.eat(&Tok::Colon) { self.ty()? } else { Type::Void };
+        // `call reload(...): (int, Cache) timeout 30000`: `timeout` is contextual.
+        if self.word("timeout") && matches!(self.tok_at(1), Some(Tok::Int(_))) {
+            let tspan = self.advance().span;
+            let Tok::Int(ms) = self.advance().tok.clone() else { unreachable!() };
+            match &mut handler {
+                Some(Handler::Call { timeout, .. }) => *timeout = ms.replace('_', "").parse().map_err(|_| CompileError::new("too big", tspan))?,
+                _ => return Err(CompileError::new("only a server's `call` has a `timeout`: it is how long the caller waits", tspan)),
+            }
+        }
         // `receives T`: `receives` is contextual.
         let receives = if self.word("receives") && *self.tok_at(1).unwrap_or(&Tok::Eof) != Tok::LBrace {
             self.advance();
@@ -955,7 +1121,7 @@ impl Parser {
         if inline && receives.is_some() {
             return Err(CompileError::new("an `inline` function cannot take messages (`receives`): it has no process of its own", span));
         }
-        Ok(Function { visibility, pure, native, inline, name, type_params, params, ret, receives, body, span })
+        Ok(Function { visibility, pure, native, inline, name, type_params, params, ret, receives, handler, body, span })
     }
 
     /// `<T, U>` after the name of a function or a type, if present.
@@ -1075,6 +1241,13 @@ impl Parser {
                 }
                 self.expect(Tok::Gt)?;
                 Ok(Type::list(elem))
+            }
+            // `server<Cache>`: `server` is a type only before `<`.
+            "server" if *self.peek() == Tok::Lt => {
+                self.advance();
+                let state = self.ty()?;
+                self.expect(Tok::Gt)?;
+                Ok(Type::Server(Box::new(state)))
             }
             "pid" => {
                 if !self.eat(&Tok::Lt) {
@@ -1974,7 +2147,7 @@ mod tests {
     use crate::lexer::lex;
 
     fn parse_expr(src: &str) -> Expr {
-        let mut p = Parser { tokens: lex(src).unwrap(), pos: 0 };
+        let mut p = Parser { tokens: lex(src).unwrap(), pos: 0, in_server: false };
         p.expr().unwrap()
     }
 
@@ -2022,6 +2195,7 @@ mod tests {
             ExprKind::StructLit(n, fields) => {
                 format!("{n}{{{}}}", fields.iter().map(|(f, v)| format!("{f}: {}", show(v))).collect::<Vec<_>>().join(", "))
             }
+            ExprKind::ServerCall(r, _, f, args, _) => format!("{}.{f}({})", show(r), args.iter().map(show).collect::<Vec<_>>().join(", ")),
         }
     }
 
@@ -2036,7 +2210,7 @@ mod tests {
         assert_eq!(show(&parse_expr("(a)")), "a");
         assert_eq!(show(&parse_expr("((int) x, (1, 2),)")), "(((int) x), (1, 2))");
         for bad in ["{:ok, 5}", "{1}", "()", "{status, 5}", "{name, count + 1}"] {
-            let mut p = Parser { tokens: lex(bad).unwrap(), pos: 0 };
+            let mut p = Parser { tokens: lex(bad).unwrap(), pos: 0, in_server: false };
             let err = p.expr().unwrap_err().message;
             assert!(err.contains("tuple"), "{bad}: {err}");
         }
@@ -2063,14 +2237,14 @@ mod tests {
         assert!(matches!(&**rest, Pattern::Name(n, _) if n == "rest"));
         assert!(parse(lex("module M { function f() { let [...a, b] = g(); } }").unwrap()).unwrap_err().message.contains("goes last"));
         assert_eq!(show(&parse_expr("{a: 1, ...m, b: 2, ...n}")), "merge(%{merge(%{:a => 1}, m) | :b => 2}, n)");
-        let mut p = Parser { tokens: lex("{m | tea: 4}").unwrap(), pos: 0 };
+        let mut p = Parser { tokens: lex("{m | tea: 4}").unwrap(), pos: 0, in_server: false };
         assert!(p.expr().unwrap_err().message.contains("{...m, key: value}"));
         assert_eq!(show(&parse_expr("{a: {b: 1}}")), "%{:a => %{:b => 1}}");
         assert_eq!(show(&parse_expr("m[\"a\"][k].b.c + 1")), "(m[\"a\"][k].b.c + 1)");
         assert_eq!(show(&parse_expr("f().x")), "f().x");
         assert_eq!(show(&parse_expr("System.Math.f(1).y")), "System.Math.f(1).y");
         assert_eq!(show(&parse_expr("-m.x")), "(-m.x)");
-        let mut p = Parser { tokens: lex("{f(): 1}").unwrap(), pos: 0 };
+        let mut p = Parser { tokens: lex("{f(): 1}").unwrap(), pos: 0, in_server: false };
         assert!(p.expr().unwrap_err().message.contains("map key"));
         // A dot call: a function of the value's struct (checked by the type checker).
         assert_eq!(show(&parse_expr("m[1].x(2)")), "m[1].x(2)");

@@ -19,8 +19,9 @@ Potion is young. Things that do not exist yet:
 - Lists cannot be indexed with `xs[i]`; only maps can.
 - No loops; use recursion (self tail calls in pure functions become loops in
   Rust).
-- Processes have `spawn`, `send` and `receive` only: no links, monitors,
-  registered names, GenServer support or request-and-reply shortcut yet.
+- Processes have `spawn`, `send`, `receive`, servers and supervisors: no
+  monitors, separate links or children added at run time yet, and servers
+  cannot be generic.
 - `receives` functions and the built-in `send` and `self` cannot be used
   as values without wrapping them in a lambda; a lowercase extern module's
   function (`lists.reverse`) needs a lambda too. A generic function used as

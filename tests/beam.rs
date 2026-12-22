@@ -2300,3 +2300,148 @@ fn structs_are_elixir_structs() {
     let out = Command::new("elixir").args(["-pa"]).arg(&dir).args(["-e", "Code.eval_string(~S[%Potion.User{age: 3}])"]).output().unwrap();
     assert!(String::from_utf8_lossy(&out.stderr).contains("the following keys must also be given when building struct Potion.User: [:name]"));
 }
+
+#[test]
+fn servers() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("servers");
+    build_files(&[("Servers.potion", &read_example("Servers.potion"))], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Servers':demo() =:= {{ok, <<\"green\">>}, {ok, <<\"black\">>}, none, 1, {ok, <<\"white\">>}}",
+            // Real `gen_server`s: Erlang calls the client functions with a pid.
+            "begin P = 'Potion.Cache':start_detached(#{'__struct__' => 'Elixir.Potion.Cache', items => #{}, reads => 0}), ok = 'Potion.Cache':put(P, <<\"a\">>, <<\"b\">>), \
+             {ok, <<\"b\">>} = 'Potion.Cache':get(P, <<\"a\">>), {ok, <<\"b\">>} = gen_server:call(P, {get, <<\"a\">>}), \
+             P ! not_a_message, P ! {expire, <<\"a\">>}, none =:= 'Potion.Cache':get(P, <<\"a\">>) end",
+        ],
+    );
+
+    // A failing `init` raises in the caller, once, for both starts.
+    let bad = r#"
+server Bad(n: int) {
+    function init(state: Bad): Bad { return {...state, n: 10 / state.n}; }
+    export call get(state: Bad): int { return state.n; }
+}
+module Main {
+    export function linked(n: int): int { let b = Bad.start(n); return b.get(); }
+    export function detached(n: int): int { let b = Bad.start_detached(n); return b.get(); }
+}"#;
+    let dir2 = out_dir("servers_bad");
+    build_files(&[("Bad.potion", bad)], &potion::Options::default(), &dir2);
+    assert_erlang(
+        &dir2,
+        &[
+            "'Potion.Main':linked(5) =:= 2",
+            "element(1, element(1, element(2, catch 'Potion.Main':linked(0)))) =:= server_start_failed",
+            "element(1, element(1, element(2, catch 'Potion.Main':detached(0)))) =:= server_start_failed",
+            "receive _ -> false after 100 -> true end",
+        ],
+    );
+
+    // A call to a server of its own type may wait for itself.
+    let src = "server Loop(n: int = 0) { \
+               export call get(state: Loop): int { return state.n; } \
+               export call twice(state: Loop, other: server<Loop>): int { return other.get() * 2; } }";
+    let outs = potion::compile_sources_with(vec![(PathBuf::from("Loop.potion"), src.to_string())], &[], &potion::Options::default())
+        .unwrap_or_else(|e| panic!("{}", e.render()));
+    let warnings: Vec<String> = outs.iter().flat_map(|o| o.warnings.iter().map(|w| w.message.clone())).collect();
+    assert!(warnings.iter().any(|w| w.contains("`get` is a `call` of this server's own type")), "{warnings:?}");
+
+    let cache = "server Cache(items: map<string, string> = {}) { \
+                 export call get(state: Cache, key: string): Option<string> { return Map.get(state.items, key); } \
+                 export cast put(state: Cache, key: string, value: string): Cache { return {...state, items: {...state.items, [key]: value}}; } \
+                 receive(state: Cache, message: :clean): Cache { return Cache(); } }";
+    for (body, want) in [
+        ("export function f(): int { let c = Cache.start(); return c.get(1); }", "expected `string`"),
+        ("export function f() { let c = Cache.start(); c.nope(); }", "server `Cache` has no `call` or `cast` named `nope` (it has: `get`, `put`)"),
+        ("export function f() { let c = Cache.start(); send(c, :other); }", "this process takes `:clean` messages"),
+        ("export function f(): Option<string> { return Cache.get(Cache(), \"a\"); }", "`get` is a `call` of server `Cache`: call it on a running server"),
+        ("export function f(): Option<string> { return Cache().get(\"a\"); }", "it runs on a running server (`server<Cache>`), not on its state"),
+        ("export function f() { let c = Cache.start(items: 3); }", "expected `map<string, string>`"),
+    ] {
+        let src = format!("module M {{ {body} }}");
+        let err = compile_error(&[("M.potion", &src), ("Cache.potion", cache)], &potion::Options::default());
+        assert!(err.contains(want), "{body}: {err}");
+    }
+    for (src, want) in [
+        ("server S(n: int) { export cast put(state: S, n: int): int { return n; } }", "a `cast` takes the state first and gives the new state"),
+        ("server S(n: int) { export call get(n: int): int { return n; } }", "a `call` takes the state first"),
+        ("server S(n: int) { receive(state: S): S { return state; } }", "`receive` takes the state and a message"),
+        ("server S(n: int) { export function init(state: S): S { return state; } }", "`init` takes the first state"),
+        ("server S(n: int) { function start(): int { return 1; } }", "`start` is a name the compiler gives to a server's own functions"),
+        ("server S(n: int) { export function f(): int receives int { return 1; } }", "not `receives`"),
+        ("server S(n: int) { export cast put(state: S): S timeout 5 { return state; } }", "only a server's `call` has a `timeout`"),
+        ("server S(n: int) { export receive(state: S, m: int): S { return state; } }", "`receive` takes the messages sent to the server: it is not exported"),
+        ("server S<T>(n: T) { }", "a server cannot take type parameters yet"),
+        ("module M { function f() { let s = self(); } }", "`self()` is a `pid<T>`"),
+    ] {
+        let err = compile_error(&[("S.potion", src)], &potion::Options::default());
+        assert!(err.contains(want), "{src}: {err}");
+    }
+}
+
+#[test]
+fn supervisors() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("supervisors");
+    build_files(&[("Supervisors.potion", &read_example("Supervisors.potion"))], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["'Potion.Supervisors':demo() =:= {105, 1, 2}"]);
+    // A crashed child starts again from its initial state, under the same
+    // name; the other children keep theirs (`one_for_one`).
+    assert_erlang(
+        &dir,
+        &[
+            "begin ok = 'Potion.App':start(), ok = 'Potion.Counter':add('Potion.App.clicks', 5), \
+             ok = 'Potion.Counter':add('Potion.App.errors', 1), \
+             Old = whereis('Potion.App.clicks'), ok = 'Potion.Counter':crash('Potion.App.clicks'), \
+             Wait = fun W(0) -> timeout; W(N) -> case whereis('Potion.App.clicks') of P when is_pid(P), P =/= Old -> P; _ -> timer:sleep(10), W(N - 1) end end, \
+             true = is_pid(Wait(300)), \
+             {100, 1} =:= {'Potion.Counter':get('Potion.App.clicks'), 'Potion.Counter':get('Potion.App.errors')} end",
+        ],
+    );
+    for (src, want) in [
+        ("supervisor App(strategy: :all) { child a = A(); }", "a strategy: `:one_for_one`, `:one_for_all` or `:rest_for_one`"),
+        ("supervisor App(speed: 3) { child a = A(); }", "a supervisor has no option `speed`"),
+        ("supervisor App { }", "a supervisor has at least one `child`"),
+        ("supervisor App { child a = 3; }", "a child is a server with its initial state"),
+        ("struct P(x: int); supervisor App { child p = P(1); }", "child `p` must be a server or a supervisor, and `P` is a struct"),
+        ("module M { } supervisor App { child m = M; }", "`M` is not a supervisor"),
+        ("server C(n: int = 0) { } supervisor App { child c = C(); } module M { export function f(): int { return App.d.get(); } }", "supervisor `App` has no server child `d` (its server children: `c`)"),
+    ] {
+        let err = compile_error(&[("App.potion", src)], &potion::Options::default());
+        assert!(err.contains(want), "{src}: {err}");
+    }
+}
+
+#[test]
+fn servers_in_elixir_supervisors() {
+    let elixir = potion::deps::elixir_paths();
+    if !have_erlang() || elixir.is_empty() {
+        eprintln!("skipping: erl or elixir not found");
+        return;
+    }
+    let dir = out_dir("servers_elixir");
+    let src = "server Counter(count: int = 0) { \
+               export call get(state: Counter): int { return state.count; } \
+               export cast add(state: Counter, n: int): Counter { return {...state, count: state.count + n}; } } \
+               supervisor App { child c = Counter(count: 7); }";
+    let outs = potion::compile_sources_with(vec![(PathBuf::from("Counter.potion"), src.to_string())], &[], &potion::Options::default())
+        .unwrap_or_else(|e| panic!("{}", e.render()));
+    for out in &outs {
+        potion::erlc(&potion::write_forms(out, &dir).unwrap(), &dir).unwrap();
+        let bridge = dir.join(format!("{}.abstr", potion::codegen::bridge_module(&out.module)));
+        std::fs::write(&bridge, &out.bridge).unwrap();
+        potion::erlc(&bridge, &dir).unwrap();
+    }
+    // `{Potion.Counter, count: 3}` and `Potion.App` as children of an Elixir supervisor.
+    let code = r#"{:ok, sup} = Supervisor.start_link([{Potion.Counter, count: 3}, Potion.App], strategy: :one_for_one); [{Potion.App, _, :supervisor, _}, {Potion.Counter, pid, :worker, _}] = Supervisor.which_children(sup); 3 = Potion.Counter.get(pid); :ok = Potion.Counter.add(:"Potion.App.c", 1); 8 = Potion.Counter.get(:"Potion.App.c"); IO.write("ok")"#;
+    let out = Command::new("elixir").args(["-pa"]).arg(&dir).args(["-e", &format!("Code.eval_string(~S|{code}|)")]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ok", "{}", String::from_utf8_lossy(&out.stderr));
+}

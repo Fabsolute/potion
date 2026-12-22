@@ -1,0 +1,70 @@
+// Servers: a process that keeps a state and answers calls (an OTP
+// `gen_server`).
+// Run: potion run examples/Servers.potion demo
+
+// A server is declared like a struct: the fields in parentheses are its
+// state, and `Cache` is the state's type. `server<Cache>` is a running one.
+server Cache(items: map<string, string> = {}, reads: int = 0) {
+    // Optional: runs in the server before `start` returns. If it fails, the
+    // server does not start and `start` raises.
+    function init(state: Cache): Cache {
+        send_after(self(), :clean, 60000);
+        return state;
+    }
+
+    // A `call` waits for the reply. Returning only the reply leaves the
+    // state as it was...
+    export call get(state: Cache, key: string): Option<string> {
+        return Map.get(state.items, key);
+    }
+
+    // ...returning `(reply, state)` also gives the new state. `timeout` is
+    // how long the caller waits (5 seconds without it).
+    export call take(state: Cache, key: string): (Option<string>, Cache) timeout 1000 {
+        return (Map.get(state.items, key), {...without(state, key), reads: state.reads + 1});
+    }
+
+    export call reads(state: Cache): int {
+        return state.reads;
+    }
+
+    // A `cast` does not wait: it gives the new state.
+    export cast put(state: Cache, key: string, value: string): Cache {
+        return {...state, items: {...state.items, [key]: value}};
+    }
+
+    // Plain messages, from `send` and `send_after`. Messages of another
+    // type are logged and dropped.
+    receive(state: Cache, message: :clean | (:expire, string)): Cache {
+        return match message {
+            :clean -> after_clean(state),
+            (:expire, key) -> without(state, key),
+        };
+    }
+
+    // Ordinary functions are fine too.
+    function without(state: Cache, key: string): Cache {
+        return {...state, items: Map.filter(state.items, (k, _) => k != key)};
+    }
+
+    function after_clean(state: Cache): Cache {
+        send_after(self(), :clean, 60000);
+        return {...state, items: {}};
+    }
+}
+
+module Servers {
+    export function demo(): (Option<string>, Option<string>, Option<string>, int, Option<string>) {
+        // `start` takes the fields like a construction and links the server
+        // to the caller; `start_detached` does not link it.
+        let cache = Cache.start(items: {"tea": "green"});
+        cache.put("coffee", "black");
+        let tea = cache.get("tea");
+        let taken = cache.take("coffee");
+        let gone = cache.get("coffee");
+        send(cache, (:expire, "tea"));
+        let other = Cache.start_detached();
+        other.put("milk", "white");
+        return (tea, taken, gone, cache.reads(), other.get("milk"));
+    }
+}

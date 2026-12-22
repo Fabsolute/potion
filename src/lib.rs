@@ -797,6 +797,14 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
             ExprKind::Call(name, _) if resolve::upper(name) => add(name, e.span, out),
             ExprKind::StructLit(name, _) => add(name, e.span, out),
             ExprKind::Match(_, arms) => arms.iter().for_each(|a| pat(&a.pattern, a.span, out)),
+            // `App.cache`: a supervisor's child.
+            ExprKind::Field(target, _) => {
+                if let ExprKind::Var(name) = &target.kind {
+                    if resolve::upper(name) {
+                        add(name, e.span, out);
+                    }
+                }
+            }
             _ => {}
         }
         e.children().into_iter().for_each(|a| expr(a, out));
@@ -812,6 +820,11 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
     module.functions.iter().flat_map(|f| &f.body).for_each(|s| stmt(s, &mut out));
     for d in module.fields.iter().flatten().filter_map(|f| f.default.as_ref()) {
         expr(d, &mut out);
+    }
+    for c in module.supervisor.iter().flat_map(|s| &s.children) {
+        if let Some(name) = &c.supervisor {
+            add(name, c.span, &mut out);
+        }
     }
     out.retain(|(name, _)| !module.externs.iter().any(|e| &e.name == name));
     out
@@ -1147,6 +1160,7 @@ fn rust_wrappers(module: &mut ast::Module) {
             params,
             ret: decl.ret.clone(),
             receives: None,
+            handler: None,
             body: vec![Stmt::Return { value: Some(call), span }],
             span,
         });

@@ -83,6 +83,8 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/Lambdas.potion](examples/Lambdas.potion) | lambdas, function types, closures, `List.map` / `filter` / `reduce` |
 | [examples/Pipes.potion](examples/Pipes.potion) | the pipe `\|>` and its `_` placeholder |
 | [examples/Inline.potion](examples/Inline.potion) | `inline` functions |
+| [examples/Servers.potion](examples/Servers.potion) | servers (`gen_server`): `call`, `cast`, `receive`, `init`, `timeout`, `start` |
+| [examples/Supervisors.potion](examples/Supervisors.potion) | supervisors: children, strategies, `App.clicks`, restarts |
 | [examples/Structs.potion](examples/Structs.potion) | structs: named arguments, `value.f()`, `ada.with_title` as a function value, struct patterns and unions |
 | [examples/Collections.potion](examples/Collections.potion) | lib helpers: `List.sort` / `flat_map` / `drop`, `Map.map` / `filter`, `Option` and `Result` |
 | [examples/Interop.potion](examples/Interop.potion) | calling Erlang and Elixir with `extern` |

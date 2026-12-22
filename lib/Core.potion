@@ -40,6 +40,10 @@ module Core {
     // The process running this function, in a function that `receives T`.
     export native function self<T>(): pid<T> receives T;
 
+    // Sends `message` to the process `to` after `ms` milliseconds (as
+    // `erlang:send_after`). Checked like `send`.
+    export native function send_after<T>(to: pid<T>, message: T, ms: int): void;
+
     // The result of something that can fail.
     export type Result<T, E> = (:ok, T) | (:error, E);
 

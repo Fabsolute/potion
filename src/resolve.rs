@@ -106,6 +106,12 @@ pub fn resolve(
             expr(d, &locals, &mut fix);
         }
     }
+    // `child payments = Payments;`
+    for c in module.supervisor.iter_mut().flat_map(|s| s.children.iter_mut()) {
+        if let Some(name) = &mut c.supervisor {
+            fix(name, c.span);
+        }
+    }
     if let Some(e) = err {
         return Err(e);
     }
@@ -149,6 +155,22 @@ fn expr(e: &mut Expr, locals: &[String], fix: &mut dyn FnMut(&mut String, Span) 
                 fix(m, span);
             }
         }
+        // `App.cache.put(...)`: a call on supervisor `App`'s child `cache`.
+        ExprKind::RemoteCall(m, f, args) if upper(m) && m.contains('.') && {
+            let mut whole = m.clone();
+            !fix(&mut whole, span) && {
+                let (sup, _) = m.rsplit_once('.').unwrap();
+                let mut sup = sup.to_string();
+                fix(&mut sup, span)
+            }
+        } =>
+        {
+            let (sup, child) = m.rsplit_once('.').unwrap();
+            let mut sup = sup.to_string();
+            fix(&mut sup, span);
+            let target = Expr::new(ExprKind::Field(Box::new(Expr::new(ExprKind::Var(sup), span)), child.to_string()), span);
+            e.kind = ExprKind::MethodCall(Box::new(target), std::mem::take(f), std::mem::take(args));
+        }
         ExprKind::RemoteCall(m, _, _) | ExprKind::FnRef(m, _) => {
             fix(m, span);
         }
@@ -159,6 +181,17 @@ fn expr(e: &mut Expr, locals: &[String], fix: &mut dyn FnMut(&mut String, Span) 
         ExprKind::Match(_, arms) => {
             for arm in arms.iter_mut() {
                 pat(&mut arm.pattern, arm.span, fix);
+            }
+        }
+        // `App.cache`: a supervisor's child.
+        ExprKind::Field(target, _) => {
+            if let ExprKind::Var(name) = &mut target.kind {
+                if upper(name) {
+                    let mut full = name.clone();
+                    if fix(&mut full, span) {
+                        *name = full;
+                    }
+                }
             }
         }
         _ => {}
@@ -207,7 +240,7 @@ pub fn type_structs(module: &Module) -> Vec<String> {
                 }
                 args.iter().for_each(|a| walk(a, out));
             }
-            Type::List(e) | Type::Pid(e) => walk(e, out),
+            Type::List(e) | Type::Pid(e) | Type::Server(e) => walk(e, out),
             Type::Map(k, v) => {
                 walk(k, out);
                 walk(v, out);
@@ -269,7 +302,7 @@ fn qualified_names(t: &Type, out: &mut Vec<String>) {
             args.iter().for_each(|a| qualified_names(a, out));
         }
         Type::Struct(_, args) => args.iter().for_each(|a| qualified_names(a, out)),
-        Type::List(e) | Type::Pid(e) => qualified_names(e, out),
+        Type::List(e) | Type::Pid(e) | Type::Server(e) => qualified_names(e, out),
         Type::Fn(ps, r) => {
             ps.iter().for_each(|t| qualified_names(t, out));
             qualified_names(r, out);

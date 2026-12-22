@@ -1075,6 +1075,138 @@ module Shop {
   Outside a project, a struct in another file is found like a module, by
   the file's name (`User.potion`); in a project, in any file.
 
+## Servers and supervisors
+
+A `server` is a process that keeps a state and answers calls: an OTP
+`gen_server`. It is declared like a struct: the fields in parentheses are
+its state, and the name is the state's type. `server<Cache>` is the type of
+a running one.
+
+```potion
+server Cache(items: map<string, string> = {}) {
+    // Optional: runs in the server before `start` returns.
+    function init(state: Cache): Cache {
+        send_after(self(), :clean, 60000);
+        return state;
+    }
+
+    // Only the reply: the state stays as it was.
+    export call get(state: Cache, key: string): Option<string> {
+        return Map.get(state.items, key);
+    }
+
+    // `(reply, state)`: the reply and the new state.
+    export call reload(state: Cache): (int, Cache) timeout 30000 {
+        let items = {"tea": "green"};
+        return (Map.size(items), {...state, items: items});
+    }
+
+    export cast put(state: Cache, key: string, value: string): Cache {
+        return {...state, items: {...state.items, [key]: value}};
+    }
+
+    receive(state: Cache, message: :clean): Cache {
+        send_after(self(), :clean, 60000);
+        return {...state, items: {}};
+    }
+}
+
+module Shop {
+    export function demo(): Option<string> {
+        let cache = Cache.start();
+        cache.put("tea", "green");
+        return cache.get("tea");
+    }
+}
+```
+
+- `Cache.start(...)` takes the fields as a construction does, starts the
+  server linked to the caller and gives a `server<Cache>`;
+  `Cache.start_detached(...)` does not link it. If `init` fails, the server
+  does not start and `start` raises (`{server_start_failed, Module, Reason}`).
+- A `call` waits for the reply, `timeout` milliseconds at most (5000 without
+  it); running out raises in the caller, as in Elixir. It gives a new state
+  when its return type is `(Reply, State)`, decided by the declared type:
+  a reply that is itself such a tuple is written `((a, Cache), Cache)`.
+- A `cast` does not wait (it gives `void` to the caller) and returns the new
+  state.
+- On a `server<Cache>`, `cache.get("tea")` leaves out the state parameter
+  and is fully checked. Calls and casts are not called on the state
+  (`Cache().get(...)` and `Cache.get(state, ...)` are errors); inside the
+  server, `get(state, key)` is a plain call of the function.
+- `receive(state, message: T): State` (at most one, not exported) takes
+  the messages from `send(cache, ...)` and `send_after(...)`. Inside the
+  server (its handlers and private functions), `self()` is a `pid<T>`
+  (`pid<void>` without a `receive`). Messages of another type are logged and
+  dropped, as `receive` does.
+- A server with no state is `server Ticker() { ... }`. Servers cannot take
+  type parameters yet; `call`, `cast`, `receive`, `server` and `timeout` are
+  contextual words.
+- A `call` on a server of the server's own type, inside it, warns: if it is
+  the same server, it waits for itself until the timeout.
+
+```potion
+// warning: `get` is a `call` of this server's own type ...
+server Peer(n: int = 0) {
+    export call get(state: Peer): int {
+        return state.n;
+    }
+
+    export call sum(state: Peer, other: server<Peer>): int {
+        return state.n + other.get();
+    }
+}
+```
+
+A `supervisor` starts servers and starts them again when they crash, from
+their initial state.
+
+```potion
+server Counter(count: int = 0) {
+    export call get(state: Counter): int {
+        return state.count;
+    }
+
+    export cast add(state: Counter, n: int): Counter {
+        return {...state, count: state.count + n};
+    }
+}
+
+supervisor Stats {
+    child visits = Counter();
+}
+
+supervisor App(strategy: :one_for_one, max_restarts: 3, max_seconds: 5) {
+    child clicks = Counter(count: 100);
+    child errors = Counter();
+    child stats = Stats;
+}
+
+module Site {
+    export function demo(): int {
+        App.start();
+        App.clicks.add(1);
+        let errors = App.errors;
+        errors.add(1);
+        return App.clicks.get() + errors.get() + Stats.visits.get();
+    }
+}
+```
+
+- A child is a server with its initial state (built again at each start) or
+  another supervisor. Children start top to bottom and stop in reverse.
+- `strategy` is `:one_for_one` (the default: only the crashed child
+  restarts), `:one_for_all` or `:rest_for_one`. More than `max_restarts`
+  (default 3) restarts in `max_seconds` (default 5) stop the supervisor too.
+- `App.clicks` is a `server<Counter>` found by the name the supervisor
+  registered it under (`'Potion.App.clicks'`), so it keeps working after a
+  restart and can be passed around. Two children of one server type are
+  fine; a supervisor's children are registered by its name, so it runs once
+  at a time.
+- `App.start()` starts the supervisor linked to the caller.
+- Servers and supervisors are real OTP modules: see [interop](interop.md).
+- Not yet: generic servers, monitors, `link`, and children added at run time.
+
 ## Calling other modules
 
 ```potion

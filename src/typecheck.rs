@@ -28,11 +28,29 @@ pub struct Sig {
     /// The entry [`STRUCT`] of a struct's interface: its fields (`params`
     /// holds their types, `ret` the struct's type).
     pub fields: Option<Vec<StructField>>,
+    /// A server's `call`, `cast` or `receive`.
+    pub handler: Option<Handler>,
 }
 
 /// The key of a struct's own entry in its interface (no function has a
 /// name with a space).
 pub const STRUCT: &str = " struct";
+
+/// The key marking a server's interface (a copy of its [`STRUCT`] entry).
+pub const SERVER: &str = " server";
+
+/// The key of a supervisor's own entry: `fields` holds its server children
+/// (by name, typed `server<Cache>`).
+pub const SUPERVISOR: &str = " supervisor";
+
+/// The functions the compiler writes for a server or supervisor: a
+/// function of the program may not have these names.
+const SERVER_NAMES: [&str; 9] = ["start", "start_detached", "start_link", "child_spec", "handle_call", "handle_cast", "handle_info", "terminate", "code_change"];
+
+/// The name a supervisor registers its child `child` under (an atom).
+pub fn child_name(supervisor: &str, child: &str) -> String {
+    format!("Potion.{supervisor}.{child}")
+}
 
 /// A fresh name for a value the type checker introduces.
 fn fresh(what: &str) -> String {
@@ -101,6 +119,7 @@ pub fn interface(module: &Module) -> Interface {
                 receives: f.receives.clone(),
                 inline: f.inline,
                 fields: None,
+                handler: f.handler.clone(),
             };
             (f.name.clone(), sig)
         })
@@ -118,8 +137,44 @@ pub fn interface(module: &Module) -> Interface {
             receives: None,
             inline: false,
             fields: Some(fields.clone()),
+            handler: None,
         };
+        if module.server {
+            out.insert(SERVER.to_string(), sig.clone());
+            // `Cache.start(...)` takes the fields as a construction does; the
+            // type checker builds the state and passes it.
+            let state = sig.ret.clone();
+            let starter = Sig { params: vec![state.clone()], ret: Type::Server(Box::new(state)), fields: None, type_params: Vec::new(), ..sig.clone() };
+            out.insert("start".to_string(), starter.clone());
+            out.insert("start_detached".to_string(), starter);
+        }
         out.insert(STRUCT.to_string(), sig);
+    }
+    if let Some(sup) = &module.supervisor {
+        let children: Vec<StructField> = sup
+            .children
+            .iter()
+            .filter(|c| c.supervisor.is_none())
+            .filter_map(|c| {
+                let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name))?;
+                Some(StructField { name: c.name.clone(), ty: Type::Server(Box::new(f.ret.clone())), default: None, span: c.span })
+            })
+            .collect();
+        let base = Sig {
+            type_params: Vec::new(),
+            params: Vec::new(),
+            ret: Type::Void,
+            pure: false,
+            exported: true,
+            external: None,
+            lib: false,
+            receives: None,
+            inline: false,
+            fields: None,
+            handler: None,
+        };
+        out.insert("start".to_string(), base.clone());
+        out.insert(SUPERVISOR.to_string(), Sig { fields: Some(children), ..base });
     }
     out
 }
@@ -162,6 +217,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
                 receives: None,
                 inline: false,
                 fields: None,
+                handler: None,
             };
             (f.name.clone(), sig)
         })
@@ -215,6 +271,74 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
     Ok(all)
 }
 
+/// `call`, `cast` or `receive`, for messages.
+fn handler_word(h: &Handler) -> &'static str {
+    match h {
+        Handler::Call { .. } => "`call`",
+        Handler::Cast => "`cast`",
+        Handler::Receive => "`receive`",
+    }
+}
+
+/// The rules for a server's functions. Gives the type `self()` has in the
+/// server: its `receive`'s message type (`void` without one).
+fn check_server(module: &Module) -> Result<Option<Type>> {
+    if !module.server && module.supervisor.is_none() {
+        return Ok(None);
+    }
+    for f in &module.functions {
+        if SERVER_NAMES.contains(&f.name.as_str()) {
+            return Err(CompileError::new(format!("`{}` is a name the compiler gives to a {}'s own functions", f.name, module.kind()), f.span));
+        }
+    }
+    if !module.server {
+        return Ok(None);
+    }
+    let state = module.struct_type().unwrap();
+    let mut message = Type::Void;
+    for f in &module.functions {
+        if f.receives.is_some() {
+            return Err(CompileError::new(
+                "a server takes messages with `receive(state: S, message: T): S`, not `receives`",
+                f.span,
+            ));
+        }
+        let takes_state = f.params.first().is_some_and(|p| p.ty == state);
+        let shape = |what: &str| Err(CompileError::new(what.replace("S", &state.to_string()), f.span));
+        match &f.handler {
+            None if f.name == "init" => {
+                if f.params.len() != 1 || !takes_state || f.ret != state || f.visibility == Visibility::Export {
+                    return shape("`init` takes the first state and gives the state the server starts with: `function init(state: S): S` (not exported)");
+                }
+            }
+            None => {}
+            Some(Handler::Call { timeout }) => {
+                if !takes_state {
+                    return shape("a `call` takes the state first: `call get(state: S, ...): Reply`");
+                }
+                if *timeout <= 0 {
+                    return shape("a `timeout` is a number of milliseconds above 0");
+                }
+            }
+            Some(Handler::Cast) => {
+                if !takes_state || f.ret != state {
+                    return shape("a `cast` takes the state first and gives the new state: `cast put(state: S, ...): S`");
+                }
+            }
+            Some(Handler::Receive) => {
+                if f.params.len() != 2 || !takes_state || f.ret != state {
+                    return shape("`receive` takes the state and a message and gives the new state: `receive(state: S, message: T): S`");
+                }
+                message = f.params[1].ty.clone();
+                if message == Type::Void {
+                    return shape("a server cannot take `void` messages");
+                }
+            }
+        }
+    }
+    Ok(Some(message))
+}
+
 /// Checks a module on its own: calls to other modules are errors.
 pub fn check(module: &mut Module) -> Result<()> {
     check_with(module, &Interfaces::new())
@@ -242,7 +366,8 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
     })?;
     if let Some(fields) = &module.fields {
         // Only a function `value.f` can name (first parameter the struct) clashes.
-        let dot = |f: &Function| matches!(f.params.first().map(|p| &p.ty), Some(Type::Struct(n, _)) if *n == module.name);
+        // A server's handlers are called on the running server, not on the state.
+        let dot = |f: &Function| f.handler.is_none() && matches!(f.params.first().map(|p| &p.ty), Some(Type::Struct(n, _)) if *n == module.name);
         for f in module.functions.iter().filter(|f| dot(f)) {
             if let Some(field) = fields.iter().find(|x| x.name == f.name) {
                 return Err(CompileError::new(
@@ -279,9 +404,31 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
             }
         }
     }
+    let server_self = check_server(module)?;
     let sigs = interface(module);
     let all = add_externs(module, others)?;
     let others = &all;
+    if let Some(sup) = &module.supervisor {
+        for c in &sup.children {
+            match &c.supervisor {
+                Some(name) => {
+                    if !others.get(name).is_some_and(|i| i.contains_key(SUPERVISOR)) && name != &module.name {
+                        return Err(CompileError::new(format!("`{name}` is not a supervisor (a child is a server, `Cache(...)`, or a supervisor)"), c.span));
+                    }
+                    if name == &module.name {
+                        return Err(CompileError::new("a supervisor cannot be its own child", c.span));
+                    }
+                }
+                None => {
+                    let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name)).unwrap();
+                    let Type::Struct(s, _) = &f.ret else { unreachable!() };
+                    if !others.get(s).is_some_and(|i| i.contains_key(SERVER)) {
+                        return Err(CompileError::new(format!("child `{}` must be a server or a supervisor, and `{s}` is a struct", c.name), c.span));
+                    }
+                }
+            }
+        }
+    }
     STRUCTS.with(|s| {
         let mut s = s.borrow_mut();
         s.clear();
@@ -309,6 +456,7 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
                 pure: false,
                 try_ok: std::cell::Cell::new(true),
                 receives: None,
+                server_self: None,
                 spawning: std::cell::Cell::new(false),
                 in_lambda: false,
                 infer: None,
@@ -364,6 +512,8 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
             pure: f.pure,
             try_ok: std::cell::Cell::new(true),
             receives: f.receives.clone(),
+            // In a server, its handlers and private functions run in its process.
+            server_self: server_self.clone().filter(|_| f.visibility != Visibility::Export || f.handler.is_some()),
             spawning: std::cell::Cell::new(false),
             in_lambda: false,
             infer: None,
@@ -388,7 +538,7 @@ fn struct_names(t: &Type, out: &mut Vec<String>) {
             out.push(n.clone());
             args.iter().for_each(|t| struct_names(t, out));
         }
-        Type::List(e) | Type::Pid(e) => struct_names(e, out),
+        Type::List(e) | Type::Pid(e) | Type::Server(e) => struct_names(e, out),
         Type::Map(k, v) => {
             struct_names(k, out);
             struct_names(v, out);
@@ -406,7 +556,7 @@ fn struct_names(t: &Type, out: &mut Vec<String>) {
 fn named_in(t: &Type, out: &mut Vec<String>) {
     match t {
         Type::Named(n, _) => out.push(n.clone()),
-        Type::List(e) | Type::Pid(e) => named_in(e, out),
+        Type::List(e) | Type::Pid(e) | Type::Server(e) => named_in(e, out),
         Type::Map(k, v) => {
             named_in(k, out);
             named_in(v, out);
@@ -437,8 +587,13 @@ fn constant(e: &Expr) -> bool {
 pub fn unused_functions(module: &Module) -> Vec<&Function> {
     let by_name: HashMap<&str, &Function> = module.functions.iter().map(|f| (f.name.as_str(), f)).collect();
     let mut reached: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    let mut stack: Vec<&Function> =
-        module.functions.iter().filter(|f| f.visibility == Visibility::Export).collect();
+    // A server's handlers and `init`, and a supervisor's children, run
+    // without a call in the file.
+    let mut stack: Vec<&Function> = module
+        .functions
+        .iter()
+        .filter(|f| f.visibility == Visibility::Export || f.handler.is_some() || (module.server && f.name == "init") || f.name.starts_with("child@"))
+        .collect();
     while let Some(f) = stack.pop() {
         if !reached.insert(f.name.as_str()) {
             continue;
@@ -503,6 +658,28 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
     }
     for f in &module.functions {
         unused_structs(&f.body, &mut out);
+    }
+    // A server waiting on a `call` to a server of its own type: if it is
+    // itself, it never answers.
+    fn own_calls(e: &Expr, me: &str, out: &mut Vec<Warning>) {
+        if let ExprKind::ServerCall(_, s, f, _, Some(_)) = &e.kind {
+            if s == me {
+                out.push(Warning::new(
+                    format!("`{f}` is a `call` of this server's own type: if this is the same server, it waits for itself and the call times out (use a `cast`, or call the function directly)"),
+                    e.span,
+                ));
+            }
+        }
+        e.children().into_iter().for_each(|c| own_calls(c, me, out));
+    }
+    fn own_calls_stmt(s: &Stmt, me: &str, out: &mut Vec<Warning>) {
+        s.exprs().into_iter().for_each(|e| own_calls(e, me, out));
+        s.blocks().into_iter().flatten().for_each(|s| own_calls_stmt(s, me, out));
+    }
+    if module.server {
+        for f in module.functions.iter().filter(|f| f.handler.is_some() || f.visibility != Visibility::Export) {
+            f.body.iter().for_each(|s| own_calls_stmt(s, &module.name, &mut out));
+        }
     }
     out
 }
@@ -641,6 +818,9 @@ struct FnCtx<'a> {
     try_ok: std::cell::Cell<bool>,
     /// `receives T` of the function being checked.
     receives: Option<Type>,
+    /// In a server's handler or private function: the server's message type
+    /// (its `receive`'s, `void` without one), for `self()`.
+    server_self: Option<Type>,
     /// True while checking the call of `spawn f(...)`.
     spawning: std::cell::Cell<bool>,
     /// In a lambda.
@@ -972,7 +1152,7 @@ impl FnCtx<'_> {
                     if !args.is_empty() {
                         return Err(CompileError::new("`self()` takes no arguments", span));
                     }
-                    let Some(t) = self.receives.clone() else {
+                    let Some(t) = self.receives.clone().or_else(|| self.server_self.clone()) else {
                         return Err(CompileError::new(
                             format!("`self()` is a `pid<T>` of the messages the process takes: write `receives T` after the return type of `{}`", self.name),
                             span,
@@ -981,16 +1161,27 @@ impl FnCtx<'_> {
                     e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "self".into(), args: vec![], check: false, rust: None });
                     Type::Pid(Box::new(t))
                 } else {
-                    if args.len() != 2 {
+                    let after = name == "send_after";
+                    if !after && args.len() != 2 {
                         return Err(CompileError::new("`send` takes a process and a message: `send(pid, message)`", span));
                     }
-                    let pt = self.expr(&mut args[0], scopes)?;
+                    if after && args.len() != 3 {
+                        return Err(CompileError::new("`send_after` takes a process, a message and milliseconds: `send_after(pid, message, 1000)`", span));
+                    }
+                    let mut pt = self.expr(&mut args[0], scopes)?;
+                    // A server takes the messages of its `receive`.
+                    if let Type::Server(state) = &pt {
+                        let Type::Struct(srv, _) = &**state else { unreachable!() };
+                        let iface = if *srv == self.module { Some(self.sigs) } else { self.others.get(srv.as_str()) };
+                        let msg = iface.and_then(|i| i.get("receive")).filter(|sig| sig.handler == Some(Handler::Receive)).map(|sig| sig.params[1].clone());
+                        pt = Type::Pid(Box::new(msg.unwrap_or(Type::Void)));
+                    }
                     let Type::Pid(m) = &pt else {
-                        return Err(CompileError::new(format!("`send` needs a `pid<T>`, found `{pt}`"), args[0].span));
+                        return Err(CompileError::new(format!("`{name}` needs a `pid<T>` or a server, found `{pt}`"), args[0].span));
                     };
                     if **m == Type::Void {
                         return Err(CompileError::new(
-                            "this process takes no messages (`pid<void>`: its function has no `receives`)",
+                            "this process takes no messages (`pid<void>`: its function has no `receives`, or its server no `receive`)",
                             args[0].span,
                         ));
                     }
@@ -998,8 +1189,16 @@ impl FnCtx<'_> {
                     let mt = self.expr(&mut args[1], scopes)?;
                     coerce(&m, &mut args[1], &mt)
                         .map_err(|e| CompileError::new(format!("this process takes `{m}` messages: {}", e.message), e.span))?;
-                    let args = std::mem::take(args);
-                    e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "send".into(), args, check: false, rust: None });
+                    let mut args = std::mem::take(args);
+                    if after {
+                        let mt = self.expr(&mut args[2], scopes)?;
+                        coerce(&Type::Int, &mut args[2], &mt)?;
+                        // `erlang:send_after(Time, Dest, Msg)`.
+                        args.rotate_right(1);
+                        e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "send_after".into(), args, check: false, rust: None });
+                    } else {
+                        e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "send".into(), args, check: false, rust: None });
+                    }
                     Type::Void
                 }
             }
@@ -1103,6 +1302,19 @@ impl FnCtx<'_> {
             }
             ExprKind::Field(target, field) => {
                 if let ExprKind::Var(name) = &target.kind {
+                    // `App.cache`: a supervisor's child, by its registered name.
+                    let sup = if *name == self.module { self.sigs.get(SUPERVISOR) } else { self.others.get(name.as_str()).and_then(|i| i.get(SUPERVISOR)) };
+                    if let (None, Some(sup)) = (scopes.lookup(name), sup) {
+                        let children = sup.fields.as_ref().unwrap();
+                        let Some(c) = children.iter().find(|c| c.name == *field) else {
+                            let names: Vec<String> = children.iter().map(|c| format!("`{}`", c.name)).collect();
+                            return Err(CompileError::new(format!("supervisor `{name}` has no server child `{field}` (its server children: {})", names.join(", ")), span));
+                        };
+                        let ty = c.ty.clone();
+                        e.kind = ExprKind::Atom(child_name(name, field));
+                        e.ty = Some(ty.clone());
+                        return Ok(ty);
+                    }
                     if scopes.lookup(name).is_none() {
                         return Err(CompileError::new(
                             format!("unknown variable `{name}` (to call a function of module `{name}`, write `{name}.{field}()`)"),
@@ -1237,6 +1449,15 @@ impl FnCtx<'_> {
                 None => return Err(CompileError::new(format!("unknown variable `{name}`"), span)),
             },
             ExprKind::Lambda(_) => return self.lambda(e, None, scopes),
+            ExprKind::FnRef(m, f)
+                if scopes.lookup(m).is_none()
+                    && (if *m == self.module { self.sigs.contains_key(SUPERVISOR) } else { self.others.get(m.as_str()).is_some_and(|i| i.contains_key(SUPERVISOR)) }) =>
+            {
+                // `App.cache`: a supervisor's child.
+                let (m, f) = (std::mem::take(m), std::mem::take(f));
+                e.kind = ExprKind::Field(Box::new(Expr::new(ExprKind::Var(m), span)), f);
+                return self.expr(e, scopes);
+            }
             ExprKind::FnRef(m, f) => {
                 let (m, f) = (m.clone(), f.clone());
                 let first = m.split('.').next().unwrap_or_default().to_string();
@@ -1347,6 +1568,14 @@ impl FnCtx<'_> {
                 }
                 binary_type(op, &lt, &rt, span)?
             }
+            // `Cache.start(items: ...)`: the fields, as in a construction.
+            ExprKind::RemoteCall(m, func, args) if (func == "start" || func == "start_detached") && self.is_server(m) => {
+                let mut state = Expr::new(ExprKind::Call(m.clone(), std::mem::take(args)), span);
+                let st = self.construct(&mut state, scopes)?;
+                *args = vec![state];
+                Type::Server(Box::new(st))
+            }
+            ExprKind::ServerCall(..) => unreachable!("only the type checker creates server calls"),
             ExprKind::RemoteCall(m, func, args) if m == self.module => {
                 // `Self.f()` inside module `Self` is just a local call.
                 e.kind = ExprKind::Call(std::mem::take(func), std::mem::take(args));
@@ -1370,6 +1599,12 @@ impl FnCtx<'_> {
                 if !sig.exported {
                     return Err(CompileError::new(
                         format!("function `{func}` is not exported by module `{m}` (mark it `export`)"),
+                        span,
+                    ));
+                }
+                if let Some(h) = &sig.handler {
+                    return Err(CompileError::new(
+                        format!("`{func}` is a {} of server `{m}`: call it on a running server, as in `let s = {m}.start(); s.{func}(...)`", handler_word(h)),
                         span,
                     ));
                 }
@@ -1409,6 +1644,49 @@ impl FnCtx<'_> {
         Err(CompileError::new(format!("struct `{s}` is private to module `{owner}` (declare it outside the module to share it)"), span))
     }
 
+    /// Whether `name` is a server (its full name).
+    fn is_server(&self, name: &str) -> bool {
+        let iface = if name == self.module { Some(self.sigs) } else { self.others.get(name) };
+        iface.is_some_and(|i| i.contains_key(SERVER))
+    }
+
+    /// `cache.get("tea")` on a `server<Cache>`: a `call` (waits for the
+    /// reply) or `cast` (gives `void`) of the server, without the state.
+    fn server_call(&self, e: &mut Expr, recv: Expr, s: &str, f: String, mut args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        let iface = if s == self.module { Some(self.sigs) } else { self.others.get(s) };
+        let sig = iface.and_then(|i| i.get(&f)).filter(|sig| matches!(sig.handler, Some(Handler::Call { .. } | Handler::Cast)));
+        let Some(sig) = sig.cloned() else {
+            let names: Vec<String> = iface
+                .into_iter()
+                .flat_map(|i| i.iter())
+                .filter(|(_, sig)| matches!(sig.handler, Some(Handler::Call { .. } | Handler::Cast)) && (sig.exported || s == self.module))
+                .map(|(n, _)| format!("`{n}`"))
+                .collect();
+            let mut names = names;
+            names.sort();
+            return Err(CompileError::new(format!("server `{s}` has no `call` or `cast` named `{f}` (it has: {})", names.join(", ")), span));
+        };
+        if !sig.exported && s != self.module {
+            return Err(CompileError::new(format!("`{f}` is not exported by server `{s}` (mark it `export`)"), span));
+        }
+        let (ret, timeout) = match &sig.handler {
+            Some(Handler::Call { timeout }) => {
+                let reply = match &sig.ret {
+                    Type::Tuple(ts) if ts.len() == 2 && matches!(&ts[1], Type::Struct(n, _) if n == s) => ts[0].clone(),
+                    t => t.clone(),
+                };
+                (reply, Some(*timeout))
+            }
+            _ => (Type::Void, None),
+        };
+        let client = Sig { params: sig.params[1..].to_vec(), ret: ret.clone(), handler: None, ..sig.clone() };
+        let ty = self.call(&format!("{s}.{f}"), &client, &mut args, scopes, span)?;
+        e.kind = ExprKind::ServerCall(Box::new(recv), s.to_string(), f, args, timeout);
+        e.ty = Some(ty.clone());
+        Ok(ty)
+    }
+
     /// The entry of struct `name` (a full name) in its interface.
     fn struct_sig(&self, name: &str) -> Option<&Sig> {
         let iface = if name == self.module { Some(self.sigs) } else { self.others.get(name) };
@@ -1426,7 +1704,7 @@ impl FnCtx<'_> {
         for p in parts {
             recv = Expr::new(ExprKind::Field(Box::new(recv), p.to_string()), span);
         }
-        matches!(self.expr(&mut recv.clone(), scopes), Ok(Type::Struct(..))).then_some(recv)
+        matches!(self.expr(&mut recv.clone(), scopes), Ok(Type::Struct(..) | Type::Server(_))).then_some(recv)
     }
 
     /// `User("Ada", age: 36)`: positional fields in order, then named ones;
@@ -1499,6 +1777,9 @@ impl FnCtx<'_> {
             let fields = self.struct_sig(s).and_then(|x| x.fields.clone()).unwrap_or_default();
             return Err(CompileError::new(no_field(s, f, &fields), span));
         };
+        if let Some(h) = &sig.handler {
+            return Err(CompileError::new(format!("`{f}` is a {} of server `{s}`: it runs on a running server (`server<{s}>`), not on its state", handler_word(h)), span));
+        }
         if !matches!(sig.params.first(), Some(Type::Struct(n, _)) if n == s) {
             return Err(CompileError::new(
                 format!("`value.{f}(...)` passes the value as the first argument, but the first parameter of `{s}.{f}` is not a `{s}`: call it as `{s}.{f}(...)`"),
@@ -1517,6 +1798,10 @@ impl FnCtx<'_> {
         let ExprKind::MethodCall(recv, f, args) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
         let mut recv = *recv;
         let rt = self.expr(&mut recv, scopes)?;
+        if let Type::Server(state) = &rt {
+            let Type::Struct(s, _) = &**state else { unreachable!() };
+            return self.server_call(e, recv, s, f, args, scopes);
+        }
         let Type::Struct(s, _) = &rt else {
             return Err(CompileError::new(format!("`.{f}(...)` calls a function of a struct, and this is a `{rt}`"), recv.span));
         };
@@ -2479,6 +2764,7 @@ impl FnCtx<'_> {
             pure: false,
             try_ok: std::cell::Cell::new(true),
             receives: None,
+            server_self: None,
             spawning: std::cell::Cell::new(false),
             in_lambda: true,
             infer: infer.then(|| std::cell::RefCell::new(Vec::new())),
@@ -3192,7 +3478,7 @@ fn pure_type(name: &str, t: &Type, span: Span) -> Result<()> {
             format!("pure function `{name}` cannot use `int`; use `int64` (pure functions run natively on 64-bit integers)"),
             span,
         )),
-        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) | Type::Pid(_) | Type::Fn(..) | Type::Struct(..) => Err(CompileError::new(
+        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) | Type::Pid(_) | Type::Server(_) | Type::Fn(..) | Type::Struct(..) => Err(CompileError::new(
             format!("pure function `{name}` cannot use `{t}` yet: pure functions run natively and only support int64, float and bool"),
             span,
         )),

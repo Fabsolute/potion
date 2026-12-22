@@ -397,7 +397,7 @@ fn rust_type(t: &Type) -> &'static str {
         Type::Float => "f64",
         Type::Bool => "bool",
         Type::Void => "()",
-        Type::Int | Type::Atom | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::AtomLit(_) | Type::Union(_) | Type::Named(..) | Type::Var(_) | Type::Pid(_) | Type::Fn(..) | Type::Struct(..) => {
+        Type::Int | Type::Atom | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::AtomLit(_) | Type::Union(_) | Type::Named(..) | Type::Var(_) | Type::Pid(_) | Type::Server(_) | Type::Fn(..) | Type::Struct(..) => {
             unreachable!("the type checker keeps `{t}` out of pure functions")
         }
     }
@@ -692,7 +692,7 @@ fn expr(m: &str, e: &Expr) -> String {
             }
             s
         }
-        ExprKind::ExternCall(_) | ExprKind::Atom(_) | ExprKind::Str(_) | ExprKind::List(_) | ExprKind::Tuple(_) | ExprKind::Map(_) | ExprKind::MapUpdate(..) | ExprKind::Index(..) | ExprKind::Field(..) | ExprKind::MapMerge(..) | ExprKind::ListCons(..) | ExprKind::ListConcat(..) | ExprKind::Match(..) | ExprKind::Try(..) | ExprKind::Receive(_) | ExprKind::Spawn(_) | ExprKind::Lambda(_) | ExprKind::FnRef(..) | ExprKind::Apply(..) | ExprKind::Pipe(..) | ExprKind::Placeholder | ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::StructLit(..) => {
+        ExprKind::ExternCall(_) | ExprKind::Atom(_) | ExprKind::Str(_) | ExprKind::List(_) | ExprKind::Tuple(_) | ExprKind::Map(_) | ExprKind::MapUpdate(..) | ExprKind::Index(..) | ExprKind::Field(..) | ExprKind::MapMerge(..) | ExprKind::ListCons(..) | ExprKind::ListConcat(..) | ExprKind::Match(..) | ExprKind::Try(..) | ExprKind::Receive(_) | ExprKind::Spawn(_) | ExprKind::Lambda(_) | ExprKind::FnRef(..) | ExprKind::Apply(..) | ExprKind::Pipe(..) | ExprKind::Placeholder | ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::StructLit(..) | ExprKind::ServerCall(..) => {
             unreachable!("the type checker keeps these out of pure functions")
         }
     }

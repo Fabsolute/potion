@@ -46,6 +46,13 @@ use crate::ast::*;
 /// (see `rustgen::limited_functions`); without `beam_fallback`, only these get
 /// the `$nif` / `$nif_dirty` pair, the others are a single NIF under their own name.
 pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &HashSet<String>) -> String {
+    let owned;
+    let module = if module.server || module.supervisor.is_some() {
+        owned = server_module(module);
+        &owned
+    } else {
+        module
+    };
     let l = module.span.line.max(1);
     let mut forms: Vec<String> = Vec::new();
     forms.push(format!("{{attribute,1,file,{{{},1}}}}", string_lit(source)));
@@ -60,10 +67,20 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
         .filter(|f| f.visibility == Visibility::Export)
         .map(|f| format!("{{{},{}}}", atom(&f.name), f.params.len()))
         .collect();
+    let extra = if module.server {
+        server_forms(module)
+    } else if let Some(sup) = &module.supervisor {
+        supervisor_forms(module, sup)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    exports.extend(extra.0.iter().cloned());
     if has_pure {
         exports.push(format!("{{{},0}}", atom(NATIVE_PROBE)));
     }
     forms.push(format!("{{attribute,{l},export,[{}]}}", exports.join(",")));
+    let (attrs, extra_forms): (Vec<String>, Vec<String>) = extra.1.into_iter().partition(|f| f.starts_with("{attribute"));
+    forms.extend(attrs);
     // A local call always means the module's own function, even if a Potion
     // function shares a name with an auto-imported BIF (`abs/1`, `length/1`, ...).
     // Listing exactly the module's functions (rather than `no_auto_import` for
@@ -168,6 +185,11 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
         ));
     }
 
+    forms.extend(extra_forms);
+    if module.server {
+        forms.push(handle_info(module, &checkers));
+    }
+
     // Run-time checks of list, tuple and map results of extern calls (generated
     // last: a checker can register the checkers of its element types).
     let mut k = 0;
@@ -270,7 +292,7 @@ fn spec(f: &Function, name: &str) -> String {
                 walk(v, count);
             }
             Type::Tuple(ts) | Type::Union(ts) => ts.iter().for_each(|t| walk(t, count)),
-            Type::Pid(m) => walk(m, count),
+            Type::Pid(m) | Type::Server(m) => walk(m, count),
             Type::Fn(ps, r) => {
                 ps.iter().for_each(|t| walk(t, count));
                 walk(r, count);
@@ -326,6 +348,7 @@ fn type_spec(l: usize, ty: &Type) -> String {
         }
         Type::Var(n) => format!("{{var,{l},'{n}'}}"),
         Type::Pid(_) => format!("{{type,{l},pid,[]}}"),
+        Type::Server(_) => format!("{{type,{l},union,[{{type,{l},pid,[]}},{{type,{l},atom,[]}}]}}"),
         Type::Fn(ps, ret) => {
             let ps: Vec<String> = ps.iter().map(|t| type_spec(l, t)).collect();
             format!("{{type,{l},'fun',[{{type,{l},product,[{}]}},{}]}}", ps.join(","), type_spec(l, ret))
@@ -392,6 +415,7 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         // The messages a process takes cannot be checked from outside, nor
         // what a function takes and gives: only its number of parameters.
         Type::Pid(_) => bif("is_pid"),
+        Type::Server(_) => op2(l, "orelse", bif("is_pid"), bif("is_atom")),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, ps.len() as i128)]),
         // Types are erased: a type parameter's values are not checked.
         Type::Void | Type::Var(_) => format!("{{atom,{l},true}}"),
@@ -420,6 +444,7 @@ fn guard_test(l: usize, ty: &Type, v: &str) -> String {
         Type::List(_) => bif("is_list"),
         Type::Map(..) => bif("is_map"),
         Type::Pid(_) => bif("is_pid"),
+        Type::Server(_) => op2(l, "orelse", bif("is_pid"), bif("is_atom")),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},{}}}", ps.len())]),
         Type::Void => op2(l, "=:=", v.to_string(), void(l)),
         Type::AtomLit(a) => op2(l, "=:=", v.to_string(), format!("{{atom,{l},{}}}", atom(a))),
@@ -595,6 +620,13 @@ pub fn bridge_module(name: &str) -> String {
 /// its `-spec`, calls the Potion module; `__info__/1` answers what Elixir asks
 /// of a module (`import`, `alias`, compile-time checks).
 pub fn bridge(module: &Module, source: &str) -> String {
+    let owned;
+    let module = if module.server || module.supervisor.is_some() {
+        owned = server_module(module);
+        &owned
+    } else {
+        module
+    };
     let l = module.span.line.max(1);
     let target = beam_module(&module.name);
     let me = bridge_module(&module.name);
@@ -608,6 +640,29 @@ pub fn bridge(module: &Module, source: &str) -> String {
     if module.fields.is_some() {
         exports.push("{'__struct__',0}".into());
         exports.push("{'__struct__',1}".into());
+    }
+    // `{Potion.Cache, items: ...}` and `Potion.App` in an Elixir supervisor.
+    let runs = module.server || module.supervisor.is_some();
+    let mut child_spec = None;
+    if runs {
+        exports.push("{child_spec,1}".into());
+        let key = |k: &str| format!("{{atom,{l},{}}}", atom(k));
+        let start = if module.server {
+            format!("{{tuple,{l},[{},{},{}]}}", key(&target), key("start_link"), list_of(l, &[format!("{{call,{l},{{atom,{l},'__struct__'}},[{{var,{l},'Arg'}}]}}")]))
+        } else {
+            format!("{{tuple,{l},[{},{},{{nil,{l}}}]}}", key(&target), key("start_link"))
+        };
+        let kind = if module.server { "worker" } else { "supervisor" };
+        let spec = format!(
+            "{{map,{l},[{{map_field_assoc,{l},{},{}}},{{map_field_assoc,{l},{},{start}}},{{map_field_assoc,{l},{},{}}}]}}",
+            key("id"),
+            key(&me),
+            key("start"),
+            key("type"),
+            key(kind)
+        );
+        let arg = if module.server { "Arg" } else { "_Arg" };
+        child_spec = Some(format!("{{function,{l},child_spec,1,[{{clause,{l},[{{var,{l},'{arg}'}}],[],[{spec}]}}]}}"));
     }
     forms.push(format!("{{attribute,{l},export,[{}]}}", exports.join(",")));
     // A Potion function named like a BIF (`length/1`) must call itself.
@@ -625,6 +680,7 @@ pub fn bridge(module: &Module, source: &str) -> String {
             remote(fl, &target, &f.name, &args)
         ));
     }
+    forms.extend(child_spec);
     let mut funs: Vec<String> = exported
         .iter()
         .map(|f| format!("{{tuple,{l},[{{atom,{l},{}}},{{integer,{l},{}}}]}}", atom(&f.name), f.params.len()))
@@ -633,6 +689,9 @@ pub fn bridge(module: &Module, source: &str) -> String {
         for n in 0..2 {
             funs.push(format!("{{tuple,{l},[{{atom,{l},'__struct__'}},{{integer,{l},{n}}}]}}"));
         }
+    }
+    if runs {
+        funs.push(format!("{{tuple,{l},[{{atom,{l},child_spec}},{{integer,{l},1}}]}}"));
     }
     let list = |items: &[String]| items.iter().rev().fold(format!("{{nil,{l}}}"), |acc, x| format!("{{cons,{l},{x},{acc}}}"));
     let clause = |key: &str, body: String| format!("{{clause,{l},[{{atom,{l},{key}}}],[],[{body}]}}");
@@ -696,6 +755,277 @@ pub fn bridge(module: &Module, source: &str) -> String {
     forms.push(format!("{{function,{l},'__info__',1,[{}]}}", clauses.join(",")));
     forms.push(format!("{{eof,{l}}}"));
     forms.iter().map(|f| format!("{f}.\n")).collect()
+}
+
+/// The name a server's handler `f` (or its `init`) has on the BEAM: the
+/// plain name is the client function that calls the running server.
+fn handler_name(f: &str) -> String {
+    format!("{f}@handler")
+}
+
+/// A server as the module codegen writes: its handlers (and `init`) renamed
+/// (see [`handler_name`]), and for each exported `call` and `cast` a client
+/// function under the plain name, `get(server, key) -> gen_server:call(...)`.
+/// A supervisor's `child@` functions stay as they are.
+fn server_module(module: &Module) -> Module {
+    let mut m = module.clone();
+    if !m.server {
+        return m;
+    }
+    let renamed: Vec<String> = m.functions.iter().filter(|f| f.handler.is_some() || f.name == "init").map(|f| f.name.clone()).collect();
+    fn rename(e: &mut Expr, renamed: &[String]) {
+        if let ExprKind::Call(n, _) = &mut e.kind {
+            if renamed.contains(n) {
+                *n = handler_name(n);
+            }
+        }
+        e.children_mut().into_iter().for_each(|c| rename(c, renamed));
+    }
+    fn rename_stmt(s: &mut Stmt, renamed: &[String]) {
+        s.exprs_mut().into_iter().for_each(|e| rename(e, renamed));
+        s.blocks_mut().into_iter().flatten().for_each(|s| rename_stmt(s, renamed));
+    }
+    let state = m.struct_type().unwrap();
+    let mut clients = Vec::new();
+    for f in &mut m.functions {
+        f.body.iter_mut().for_each(|s| rename_stmt(s, &renamed));
+        if !renamed.contains(&f.name) {
+            continue;
+        }
+        if f.visibility == Visibility::Export {
+            if let Some(h) = &f.handler {
+                let span = f.span;
+                let typed = |kind: ExprKind, ty: Type| {
+                    let mut e = Expr::new(kind, span);
+                    e.ty = Some(ty);
+                    e
+                };
+                let (ret, timeout) = match h {
+                    Handler::Call { timeout } => (f.call_reply(&m.name).0, Some(*timeout)),
+                    _ => (Type::Void, None),
+                };
+                let mut params = f.params.clone();
+                params[0] = Param { name: "server@".into(), ty: Type::Server(Box::new(state.clone())), ..params[0].clone() };
+                let args: Vec<Expr> = params[1..].iter().map(|p| typed(ExprKind::Var(p.name.clone()), p.ty.clone())).collect();
+                let recv = typed(ExprKind::Var("server@".into()), params[0].ty.clone());
+                let call = typed(ExprKind::ServerCall(Box::new(recv), m.name.clone(), f.name.clone(), args, timeout), ret.clone());
+                clients.push(Function {
+                    visibility: Visibility::Export,
+                    pure: false,
+                    native: false,
+                    inline: false,
+                    name: f.name.clone(),
+                    type_params: Vec::new(),
+                    params,
+                    ret,
+                    receives: None,
+                    handler: None,
+                    body: vec![Stmt::Return { value: Some(call), span }],
+                    span,
+                });
+            }
+        }
+        f.name = handler_name(&f.name);
+        f.visibility = Visibility::Private;
+    }
+    m.functions.extend(clients);
+    m
+}
+
+/// `{clause, L, Patterns, [], Body}`
+fn clause(l: usize, patterns: &[String], body: &[String]) -> String {
+    format!("{{clause,{l},[{}],[],[{}]}}", patterns.join(","), body.join(","))
+}
+
+/// A function of one or more clauses.
+fn function(l: usize, name: &str, arity: usize, clauses: &[String]) -> String {
+    format!("{{function,{l},{},{arity},[{}]}}", atom(name), clauses.join(","))
+}
+
+/// `case Start of {ok, P} -> P; {error, R} -> erlang:error({server_start_failed, M, R}) end`
+fn started(l: usize, m: &str, start: String) -> String {
+    let p = var(l, "P");
+    let r = var(l, "R");
+    let ok = clause(l, &[format!("{{tuple,{l},[{{atom,{l},ok}},{p}]}}")], &[p.clone()]);
+    let err = clause(
+        l,
+        &[format!("{{tuple,{l},[{{atom,{l},error}},{r}]}}")],
+        &[remote(l, "erlang", "error", &[format!("{{tuple,{l},[{{atom,{l},server_start_failed}},{{atom,{l},{}}},{r}]}}", atom(m))])],
+    );
+    format!("{{'case',{l},{start},[{ok},{err}]}}")
+}
+
+/// A server's `gen_server` functions: `start/1` (linked), `start_detached/1`,
+/// `start_link/1,2` (for supervisors), `init/1`, `handle_call/3`,
+/// `handle_cast/2`, `terminate/2`, `code_change/3` (`handle_info/2` is
+/// [`handle_info`]). Gives the exports and the forms.
+fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
+    let l = module.span.line.max(1);
+    let m = beam_module(&module.name);
+    let me = format!("{{atom,{l},{}}}", atom(&m));
+    let s = var(l, "S");
+    let nil = format!("{{nil,{l}}}");
+    let mut forms = Vec::new();
+    // Started unlinked, then linked: a failing `init` raises once in the caller.
+    let p = var(l, "Linked");
+    let link = clause(l, &[format!("{{tuple,{l},[{{atom,{l},ok}},{p}]}}")], &[remote(l, "erlang", "link", &[p.clone()]), format!("{{tuple,{l},[{{atom,{l},ok}},{p}]}}")]);
+    let other = clause(l, &[var(l, "Failed")], &[var(l, "Failed")]);
+    let start_unlinked = remote(l, "gen_server", "start", &[me.clone(), s.clone(), nil.clone()]);
+    let linked = format!("{{'case',{l},{start_unlinked},[{link},{other}]}}");
+    forms.push(function(l, "start", 1, &[clause(l, &[s.clone()], &[started(l, &m, linked)])]));
+    forms.push(function(l, "start_detached", 1, &[clause(l, &[s.clone()], &[started(l, &m, start_unlinked.clone())])]));
+    forms.push(function(l, "start_link", 1, &[clause(l, &[s.clone()], &[remote(l, "gen_server", "start_link", &[me.clone(), s.clone(), nil.clone()])])]));
+    let name = var(l, "Name");
+    let local_name = format!("{{tuple,{l},[{{atom,{l},local}},{name}]}}");
+    forms.push(function(
+        l,
+        "start_link",
+        2,
+        &[clause(l, &[name.clone(), s.clone()], &[remote(l, "gen_server", "start_link", &[local_name, me.clone(), s.clone(), nil.clone()])])],
+    ));
+    let has_init = module.functions.iter().any(|f| f.name == handler_name("init"));
+    let first = if has_init { local(l, &handler_name("init"), &[s.clone()]) } else { s.clone() };
+    forms.push(function(l, "init", 1, &[clause(l, &[s.clone()], &[format!("{{tuple,{l},[{{atom,{l},ok}},{first}]}}")])]));
+    let msg = var(l, "Msg");
+    let mut calls = Vec::new();
+    let mut casts = Vec::new();
+    for f in &module.functions {
+        let Some(h) = &f.handler else { continue };
+        let plain = f.name.trim_end_matches("@handler");
+        let fl = f.span.line;
+        let args: Vec<String> = (1..f.params.len()).map(|i| var(fl, &format!("A{i}"))).collect();
+        let mut items = vec![format!("{{atom,{fl},{}}}", atom(plain))];
+        items.extend(args.iter().cloned());
+        let pattern = format!("{{tuple,{fl},[{}]}}", items.join(","));
+        let mut all = vec![s.clone()];
+        all.extend(args.iter().cloned());
+        let run = local(fl, &f.name, &all);
+        match h {
+            Handler::Call { .. } => {
+                let body = if f.call_reply(&module.name).1 {
+                    let (r, s2) = (var(fl, "R"), var(fl, "S2"));
+                    format!(
+                        "{{'case',{fl},{run},[{}]}}",
+                        clause(fl, &[format!("{{tuple,{fl},[{r},{s2}]}}")], &[format!("{{tuple,{fl},[{{atom,{fl},reply}},{r},{s2}]}}")])
+                    )
+                } else {
+                    format!("{{tuple,{fl},[{{atom,{fl},reply}},{run},{s}]}}")
+                };
+                calls.push(clause(fl, &[pattern, var(fl, "_From"), s.clone()], &[body]));
+            }
+            Handler::Cast => casts.push(clause(fl, &[pattern, s.clone()], &[format!("{{tuple,{fl},[{{atom,{fl},noreply}},{run}]}}")])),
+            Handler::Receive => {}
+        }
+    }
+    // Messages no handler takes (only from code outside Potion).
+    let unknown = |what: &str| remote(l, "erlang", "error", &[format!("{{tuple,{l},[{{atom,{l},{}}},{msg}]}}", atom(what))]);
+    calls.push(clause(l, &[msg.clone(), var(l, "_From"), var(l, "_S")], &[unknown("unknown_call")]));
+    casts.push(clause(l, &[msg.clone(), var(l, "_S")], &[unknown("unknown_cast")]));
+    forms.push(function(l, "handle_call", 3, &calls));
+    forms.push(function(l, "handle_cast", 2, &casts));
+    forms.push(function(l, "terminate", 2, &[clause(l, &[var(l, "_Reason"), var(l, "_S")], &[void(l)])]));
+    forms.push(function(
+        l,
+        "code_change",
+        3,
+        &[clause(l, &[var(l, "_Old"), s.clone(), var(l, "_Extra")], &[format!("{{tuple,{l},[{{atom,{l},ok}},{s}]}}")])],
+    ));
+    let exports = ["start/1", "start_detached/1", "start_link/1", "start_link/2", "init/1", "handle_call/3", "handle_cast/2", "handle_info/2", "terminate/2", "code_change/3"]
+        .iter()
+        .map(|e| {
+            let (n, a) = e.split_once('/').unwrap();
+            format!("{{{},{a}}}", atom(n))
+        })
+        .collect();
+    forms.insert(0, format!("{{attribute,{l},behaviour,gen_server}}"));
+    (exports, forms)
+}
+
+/// A server's `handle_info/2`: a message its `receive` takes goes to it;
+/// any other is logged and dropped, as `receive` does.
+fn handle_info(module: &Module, checkers: &Checkers) -> String {
+    let l = module.span.line.max(1);
+    let (m, s) = (var(l, "Msg"), var(l, "S"));
+    let warn = remote(
+        l,
+        "logger",
+        "warning",
+        &[
+            format!("{{string,{l},\"~p (server ~ts) dropped a message it does not take: ~p\"}}"),
+            list_of(l, &[remote(l, "erlang", "self", &[]), binary_lit(l, &module.name), m.clone()]),
+        ],
+    );
+    let drop = format!("{{tuple,{l},[{{atom,{l},noreply}},{s}]}}");
+    let body = match module.functions.iter().find(|f| f.handler == Some(Handler::Receive)) {
+        Some(f) => {
+            let test = type_test(l, &f.params[1].ty, "Msg", checkers);
+            let take = format!("{{tuple,{l},[{{atom,{l},noreply}},{}]}}", local(l, &f.name, &[s.clone(), m.clone()]));
+            if_bool(l, test, &[take], &[warn, drop])
+        }
+        None => format!("{{block,{l},[{warn},{drop}]}}"),
+    };
+    function(l, "handle_info", 2, &[clause(l, &[m, s], &[body])])
+}
+
+/// A supervisor's functions: `start/0` (registers it under its own name and
+/// links it), `start_link/0` (for a parent supervisor), `init/1`, and
+/// `start_child@/1`, which starts a server child from its initial state
+/// (built anew at each restart). Gives the exports and the forms.
+fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<String>) {
+    let l = module.span.line.max(1);
+    let m = beam_module(&module.name);
+    let me = format!("{{atom,{l},{}}}", atom(&m));
+    let nil = format!("{{nil,{l}}}");
+    let local_name = format!("{{tuple,{l},[{{atom,{l},local}},{me}]}}");
+    let start_link = remote(l, "supervisor", "start_link", &[local_name, me.clone(), nil.clone()]);
+    let mut forms = vec![format!("{{attribute,{l},behaviour,supervisor}}")];
+    forms.push(function(l, "start_link", 0, &[clause(l, &[], &[start_link.clone()])]));
+    // `App.start()`: linked, raises if a child cannot start.
+    let started_ok = started(l, &m, start_link);
+    forms.push(function(l, "start", 0, &[clause(l, &[], &[started_ok, void(l)])]));
+    let key = |k: &str| format!("{{atom,{l},{}}}", atom(k));
+    let map = |entries: Vec<(String, String)>| {
+        format!("{{map,{l},[{}]}}", entries.iter().map(|(k, v)| format!("{{map_field_assoc,{l},{k},{v}}}")).collect::<Vec<_>>().join(","))
+    };
+    let flags = map(vec![
+        (key("strategy"), key(&sup.strategy)),
+        (key("intensity"), format!("{{integer,{l},{}}}", sup.max_restarts)),
+        (key("period"), format!("{{integer,{l},{}}}", sup.max_seconds)),
+    ]);
+    let mut specs = Vec::new();
+    let mut starts = Vec::new();
+    for c in &sup.children {
+        let cl = c.span.line;
+        let (start, kind) = match &c.supervisor {
+            Some(child) => (format!("{{tuple,{cl},[{{atom,{cl},{}}},{{atom,{cl},start_link}},{{nil,{cl}}}]}}", atom(&beam_module(child))), "supervisor"),
+            None => {
+                let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name)).unwrap();
+                let Type::Struct(server, _) = &f.ret else { unreachable!() };
+                let name = format!("{{atom,{cl},{}}}", atom(&crate::typecheck::child_name(&module.name, &c.name)));
+                let run = remote(cl, &beam_module(server), "start_link", &[name, local(cl, &f.name, &[])]);
+                starts.push(clause(cl, &[format!("{{atom,{cl},{}}}", atom(&c.name))], &[run]));
+                let args = format!("{{cons,{cl},{{atom,{cl},{}}},{{nil,{cl}}}}}", atom(&c.name));
+                (format!("{{tuple,{cl},[{me},{{atom,{cl},'start_child@'}},{args}]}}"), "worker")
+            }
+        };
+        specs.push(map(vec![(key("id"), key(&c.name)), (key("start"), start), (key("type"), key(kind))]));
+    }
+    let init = format!("{{tuple,{l},[{{atom,{l},ok}},{{tuple,{l},[{flags},{}]}}]}}", list_of(l, &specs));
+    forms.push(function(l, "init", 1, &[clause(l, &[var(l, "_")], &[init])]));
+    if !starts.is_empty() {
+        forms.push(function(l, "start_child@", 1, &starts));
+    }
+    let mut exports: Vec<String> = ["start/0", "start_link/0", "init/1"]
+        .iter()
+        .map(|e| {
+            let (n, a) = e.split_once('/').unwrap();
+            format!("{{{},{a}}}", atom(n))
+        })
+        .collect();
+    if !starts.is_empty() {
+        exports.push("{'start_child@',1}".into());
+    }
+    (exports, forms)
 }
 
 /// The BEAM module name of Potion module `name`: `Potion.Geometry`, the way
@@ -848,7 +1178,7 @@ fn has_try(e: &Expr) -> bool {
 }
 
 fn has_call(e: &Expr) -> bool {
-    matches!(e.kind, ExprKind::Call(..) | ExprKind::RemoteCall(..) | ExprKind::ExternCall(_) | ExprKind::Match(..))
+    matches!(e.kind, ExprKind::Call(..) | ExprKind::RemoteCall(..) | ExprKind::ExternCall(_) | ExprKind::Match(..) | ExprKind::ServerCall(..))
         || e.children().into_iter().any(has_call)
 }
 
@@ -1668,6 +1998,17 @@ impl FnGen {
                 let v = op2(l, f, a, b);
                 let can_overflow = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div);
                 if can_overflow && e.ty == Some(Type::Int64) { self.int_check(l, v) } else { v }
+            }
+            // `gen_server:call(Server, {get, Key}, Timeout)`, or `cast` (gives `ok`).
+            ExprKind::ServerCall(recv, _, f, args, timeout) => {
+                let server = self.expr(recv, env);
+                let mut items = vec![format!("{{atom,{l},{}}}", atom(f))];
+                items.extend(args.iter().map(|a| self.expr(a, env)));
+                let message = format!("{{tuple,{l},[{}]}}", items.join(","));
+                match timeout {
+                    Some(t) => remote(l, "gen_server", "call", &[server, message, format!("{{integer,{l},{t}}}")]),
+                    None => remote(l, "gen_server", "cast", &[server, message]),
+                }
             }
             ExprKind::RemoteCall(m, func, args) => {
                 // Goes through the callee's public function, so a pure callee may run natively.

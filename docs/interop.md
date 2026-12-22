@@ -189,6 +189,21 @@ Fields without a default are required keys (`@enforce_keys`). Erlang sees a
 map: `#{'__struct__' => 'Elixir.Potion.User', name => <<"Ada">>, age => 36}`,
 and calls its functions as `'Potion.User':birthday(User)`.
 
+A [server](language.md#servers-and-supervisors) is a `gen_server` module.
+Each exported `call` and `cast` is a function taking the server (a pid or a
+registered name) in place of the state: `'Potion.Cache':get(Pid, <<"tea">>)`
+runs `gen_server:call(Pid, {get, <<"tea">>}, 5000)`. `start/1` and
+`start_detached/1` take the state map; `start_link/1,2` (state, or name and
+state) give `{ok, Pid}` as supervisors expect. A supervisor is a
+`supervisor` module with `start/0` and `start_link/0`; it registers its
+server children as `'Potion.App.clicks'`. With `elixir = true` both have a
+`child_spec/1`, so an Elixir supervisor starts them directly:
+
+```elixir
+children = [{Potion.Cache, items: %{"tea" => "green"}}, Potion.App]
+Supervisor.start_link(children, strategy: :one_for_one)
+```
+
 ### Types on the BEAM
 
 | Potion | Erlang | Elixir |
@@ -203,6 +218,7 @@ and calls its functions as `'Potion.User':birthday(User)`.
 | `(T1, T2)` | tuple `{A, B}` | tuple `{a, b}` |
 | `map<K, V>` | map | map |
 | struct `User` | map with `'__struct__' => 'Elixir.Potion.User'` | `%Potion.User{}` |
+| `server<Cache>` | pid or registered name (atom) | pid or atom |
 | `:ok` | the atom `ok` | `:ok` |
 | `A \| B` | either (a union in the spec) | either |
 | `T` (type parameter) | any term (a type variable in the spec) | any term |

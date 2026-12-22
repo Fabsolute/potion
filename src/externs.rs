@@ -290,6 +290,7 @@ impl Shared {
                             receives: None,
                             inline: false,
                             fields: None,
+                            handler: None,
                         };
                         (f.name.clone(), sig)
                     })

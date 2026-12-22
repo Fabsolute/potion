@@ -36,6 +36,10 @@ pub enum Type {
     Var(String),
     /// `pid<T>`: a process that takes messages of type `T`.
     Pid(Box<Type>),
+    /// `server<Cache>`: a running `server`, by the type of its state (a
+    /// `Type::Struct`). On the BEAM a pid, or the name a supervisor
+    /// registered it under (an atom).
+    Server(Box<Type>),
     /// `(int, string) => bool`: a function value (a lambda or a named function).
     Fn(Vec<Type>, Box<Type>),
     /// A `struct` by its full name, with its type arguments (`Page<int>`).
@@ -49,7 +53,8 @@ fn tag(t: &Type) -> u8 {
     match t {
         Type::Int | Type::Int64 => 0,
         Type::Float => 1,
-        Type::Bool | Type::Atom | Type::AtomLit(_) | Type::Void => 2,
+        // A server may be a registered name, an atom.
+        Type::Bool | Type::Atom | Type::AtomLit(_) | Type::Void | Type::Server(_) => 2,
         Type::String => 3,
         Type::List(_) => 4,
         Type::Tuple(_) => 5,
@@ -79,6 +84,8 @@ impl Type {
             // Two structs differ in `__struct__`; the same struct with other
             // type arguments does not.
             (Type::Struct(x, _), Type::Struct(y, _)) => x != y,
+            // A server may be a pid.
+            (Type::Server(_), Type::Pid(_)) | (Type::Pid(_), Type::Server(_)) => false,
             _ => tag(a) != tag(b),
         }
     }
@@ -143,6 +150,7 @@ impl Type {
             Type::AtomLit(_) => Type::Atom,
             Type::List(e) => Type::list(e.widen()),
             Type::Pid(m) => Type::Pid(Box::new(m.widen())),
+            Type::Server(m) => Type::Server(Box::new(m.widen())),
             Type::Fn(ps, r) => Type::Fn(ps.iter().map(Type::widen).collect(), Box::new(r.widen())),
             Type::Map(k, v) => Type::map(k.widen(), v.widen()),
             Type::Tuple(items) => Type::Tuple(items.iter().map(Type::widen).collect()),
@@ -159,6 +167,7 @@ impl Type {
             Type::Named(n, args) => lookup(n, args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?)?,
             Type::List(e) => Type::list(e.resolve(lookup)?),
             Type::Pid(m) => Type::Pid(Box::new(m.resolve(lookup)?)),
+            Type::Server(m) => Type::Server(Box::new(m.resolve(lookup)?)),
             Type::Fn(ps, r) => Type::Fn(
                 ps.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?,
                 Box::new(r.resolve(lookup)?),
@@ -178,6 +187,7 @@ impl Type {
             Type::Var(n) => f(n).unwrap_or_else(|| self.clone()),
             Type::List(e) => Type::list(e.subst(f)?),
             Type::Pid(m) => Type::Pid(Box::new(m.subst(f)?)),
+            Type::Server(m) => Type::Server(Box::new(m.subst(f)?)),
             Type::Fn(ps, r) => Type::Fn(ps.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?, Box::new(r.subst(f)?)),
             Type::Map(k, v) => Type::map(k.subst(f)?, v.subst(f)?),
             Type::Tuple(items) => Type::Tuple(items.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
@@ -191,7 +201,7 @@ impl Type {
     pub fn vars(&self, out: &mut Vec<String>) {
         match self {
             Type::Var(n) if !out.contains(n) => out.push(n.clone()),
-            Type::List(e) | Type::Pid(e) => e.vars(out),
+            Type::List(e) | Type::Pid(e) | Type::Server(e) => e.vars(out),
             Type::Fn(ps, r) => {
                 ps.iter().for_each(|t| t.vars(out));
                 r.vars(out);
@@ -228,6 +238,7 @@ impl std::fmt::Display for Type {
             Type::List(elem) if **elem == Type::Void => return f.write_str("list<?>"),
             Type::List(elem) => return write!(f, "list<{elem}>"),
             Type::Pid(m) => return write!(f, "pid<{m}>"),
+            Type::Server(m) => return write!(f, "server<{m}>"),
             Type::Fn(ps, r) => {
                 let ps: Vec<String> = ps.iter().map(|t| t.to_string()).collect();
                 return write!(f, "({}) => {r}", ps.join(", "));
@@ -313,6 +324,47 @@ pub struct Module {
     pub private_to: Option<String>,
     /// A module's own structs, by their short names (`Item` for `Shop.Item`).
     pub private_structs: Vec<String>,
+    /// `server Cache(...) { ... }`: a struct (its fields are the state) that
+    /// also runs as a `gen_server`.
+    pub server: bool,
+    /// `supervisor App(strategy: :one_for_one) { child ...; }`.
+    pub supervisor: Option<Supervisor>,
+}
+
+/// A `supervisor` declaration's options and children.
+#[derive(Debug, Clone)]
+pub struct Supervisor {
+    /// `one_for_one`, `one_for_all` or `rest_for_one`.
+    pub strategy: String,
+    /// At most `max_restarts` restarts in `max_seconds`, or the supervisor
+    /// stops too (OTP's intensity and period).
+    pub max_restarts: i64,
+    pub max_seconds: i64,
+    pub children: Vec<Child>,
+}
+
+/// `child cache = Cache(...);` (a server, whose initial state the module's
+/// function `child@cache` builds) or `child payments = Payments;` (a supervisor).
+#[derive(Debug, Clone)]
+pub struct Child {
+    pub name: String,
+    /// The supervisor's name, for a supervisor child (fixed by `resolve`);
+    /// `None` for a server, whose type is the return type of `child@<name>`.
+    pub supervisor: Option<String>,
+    pub span: Span,
+}
+
+/// What a function of a `server` is for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Handler {
+    /// `call get(state: Cache, ...): Reply` (or `(Reply, Cache)`, which
+    /// also gives the new state; see [`Function::call_reply`]), with its
+    /// `timeout` in milliseconds.
+    Call { timeout: i64 },
+    /// `cast put(state: Cache, ...): Cache`.
+    Cast,
+    /// `receive(state: Cache, message: Msg): Cache`.
+    Receive,
 }
 
 /// A field of a `struct`: `active: bool = true`.
@@ -332,9 +384,22 @@ impl Module {
         std::iter::once(self).chain(rest).collect()
     }
 
-    /// `struct` or `module`, for messages.
+    /// `struct`, `server`, `supervisor` or `module`, for messages.
     pub fn kind(&self) -> &'static str {
-        if self.fields.is_some() { "struct" } else { "module" }
+        if self.server {
+            "server"
+        } else if self.supervisor.is_some() {
+            "supervisor"
+        } else if self.fields.is_some() {
+            "struct"
+        } else {
+            "module"
+        }
+    }
+
+    /// A `module` (not a struct, server or supervisor).
+    pub fn is_module(&self) -> bool {
+        self.fields.is_none() && self.supervisor.is_none()
     }
 
     /// The struct's own type, `Page<T>` with its parameters.
@@ -458,8 +523,21 @@ pub struct Function {
     /// `receives T`: the messages the function's process takes; it may use
     /// `receive` and `self()`.
     pub receives: Option<Type>,
+    /// A `call`, `cast` or `receive` of a `server`.
+    pub handler: Option<Handler>,
     pub body: Vec<Stmt>,
     pub span: Span,
+}
+
+impl Function {
+    /// A `call`'s reply type, and whether it also gives the new state: it
+    /// does when it returns `(Reply, State)`, as told by its declared type.
+    pub fn call_reply(&self, state: &str) -> (Type, bool) {
+        match &self.ret {
+            Type::Tuple(ts) if ts.len() == 2 && matches!(&ts[1], Type::Struct(n, _) if n == state) => (ts[0].clone(), true),
+            t => (t.clone(), false),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -854,6 +932,10 @@ pub enum ExprKind {
     /// A struct value, after type checking: full name and every field in
     /// declaration order (defaults filled in).
     StructLit(String, Vec<(String, Expr)>),
+    /// `cache.get("tea")` on a `server<Cache>`, after type checking: the
+    /// server, the server's full name, the `call` or `cast`, its arguments
+    /// (without the state), and a `call`'s timeout (`None` for a `cast`).
+    ServerCall(Box<Expr>, String, String, Vec<Expr>, Option<i64>),
     /// `x |> f(a)`: the value on the left goes in as the first argument of
     /// the call on the right, or where `_` is (`x |> f(a, _)`). The right side
     /// is a call, or a call with `?` after it. Kept for the formatter; the
@@ -933,6 +1015,7 @@ impl Expr {
             ExprKind::NamedArg(_, a) => vec![a],
             ExprKind::MethodCall(recv, _, args) => std::iter::once(&**recv).chain(args.iter()).collect(),
             ExprKind::StructLit(_, fields) => fields.iter().map(|(_, e)| e).collect(),
+            ExprKind::ServerCall(recv, _, _, args, _) => std::iter::once(&**recv).chain(args.iter()).collect(),
             ExprKind::Match(value, arms) => std::iter::once(&**value)
                 .chain(arms.iter().flat_map(|arm| {
                     let body = match &arm.body {
@@ -999,6 +1082,7 @@ impl Expr {
             ExprKind::NamedArg(_, a) => vec![a],
             ExprKind::MethodCall(recv, _, args) => std::iter::once(&mut **recv).chain(args.iter_mut()).collect(),
             ExprKind::StructLit(_, fields) => fields.iter_mut().map(|(_, e)| e).collect(),
+            ExprKind::ServerCall(recv, _, _, args, _) => std::iter::once(&mut **recv).chain(args.iter_mut()).collect(),
             ExprKind::Match(value, arms) => std::iter::once(&mut **value)
                 .chain(arms.iter_mut().flat_map(|arm| {
                     let body = match &mut arm.body {
