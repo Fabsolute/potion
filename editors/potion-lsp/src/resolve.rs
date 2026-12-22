@@ -21,6 +21,8 @@ pub enum SymKind {
     Function,
     Parameter,
     Variable,
+    /// `type Name = ...;`
+    Type,
 }
 
 #[derive(Debug, Clone)]
@@ -165,6 +167,97 @@ impl Resolved {
     }
 }
 
+/// The first token from `start` on that is one of `stops` outside any
+/// brackets (or the closing bracket of the enclosing ones, or the end).
+fn scan_to(tokens: &[Token], start: usize, stops: &[&str]) -> usize {
+    let mut depth = 0usize;
+    let mut k = start;
+    while k < tokens.len() {
+        let s = tokens[k].text.as_str();
+        if depth == 0 && stops.contains(&s) {
+            return k;
+        }
+        match s {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => {
+                if depth == 0 {
+                    return k;
+                }
+                depth -= 1;
+            }
+            ";" if depth == 0 => return k,
+            _ => {}
+        }
+        k += 1;
+    }
+    k
+}
+
+/// Defines the names a pattern (`tokens[start..end]`) binds and returns
+/// them. Map keys are not names; `{tea}` is a shorthand; computed keys
+/// (`{[k]: v}`) refer to variables; `n: int` binds `n` and skips the type.
+#[allow(clippy::too_many_arguments)]
+fn bind_pattern(
+    tokens: &[Token],
+    start: usize,
+    end: usize,
+    kind: SymKind,
+    symbols: &mut Vec<Symbol>,
+    refs: &mut HashMap<usize, usize>,
+    shorthand: &mut std::collections::HashSet<usize>,
+    scopes: &[HashMap<String, usize>],
+) -> Vec<(String, usize)> {
+    let txt = |i: usize| tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
+    let mut stack: Vec<&str> = Vec::new();
+    let mut names = Vec::new();
+    let mut k = start;
+    while k < end {
+        let s = txt(k);
+        let entry_start = stack.last() == Some(&"{") && k > 0 && matches!(txt(k - 1), "{" | ",");
+        match s {
+            "[" if entry_start => stack.push("key"),
+            "(" | "{" | "[" => stack.push(s),
+            ")" | "}" | "]" => {
+                stack.pop();
+            }
+            _ if is_ident(&tokens[k]) && stack.contains(&"key") => {
+                if let Some(id) = scopes.iter().rev().find_map(|sc| sc.get(s).copied()) {
+                    refs.insert(k, id);
+                }
+            }
+            // `{tea: p}`: a key
+            _ if is_ident(&tokens[k]) && entry_start && txt(k + 1) == ":" => {}
+            _ if is_ident(&tokens[k]) && !matches!(s, "_" | "true" | "false") => {
+                if entry_start && matches!(txt(k + 1), "," | "}") {
+                    shorthand.insert(k);
+                }
+                let id = symbols.len();
+                symbols.push(Symbol { name: s.to_string(), kind, def: k });
+                refs.insert(k, id);
+                names.push((s.to_string(), id));
+                if txt(k + 1) == ":" {
+                    // `n: int`: skip the type up to `,` or the closing bracket.
+                    let mut d = 0i32;
+                    k += 2;
+                    while k < end {
+                        match txt(k) {
+                            "(" | "[" | "<" => d += 1,
+                            ")" | "]" | "}" | ">" if d > 0 => d -= 1,
+                            "," | ")" | "]" | "}" if d == 0 => break,
+                            _ => {}
+                        }
+                        k += 1;
+                    }
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    names
+}
+
 /// Does a `{` after `prev` start a map literal (not a block)?
 fn opens_map(prev: &str) -> bool {
     matches!(
@@ -189,11 +282,20 @@ fn is_ident(t: &Token) -> bool {
 }
 
 pub fn resolve(text: &str) -> Option<Resolved> {
-    let tokens: Vec<Token> = potion_fmt::tokenize(text)
-        .ok()?
-        .into_iter()
-        .filter(|t| t.kind != Kind::Comment)
-        .collect();
+    let mut tokens: Vec<Token> = Vec::new();
+    for t in potion_fmt::tokenize(text).ok()?.into_iter().filter(|t| t.kind != Kind::Comment) {
+        // `user?.name`, `x?`: the name and a `?` (only an extern function's
+        // Elixir name, after `function`, keeps its `?`).
+        let after_function = tokens.last().is_some_and(|p: &Token| p.text == "function");
+        if t.kind == Kind::Word && t.text.len() > 1 && t.text.ends_with('?') && !after_function {
+            let name = t.text[..t.text.len() - 1].to_string();
+            let col = t.col + name.chars().count();
+            tokens.push(Token { text: name, ..t.clone() });
+            tokens.push(Token { kind: Kind::Punct, text: "?".into(), newlines_before: 0, line: t.line, col });
+        } else {
+            tokens.push(t);
+        }
+    }
     let mut symbols: Vec<Symbol> = Vec::new();
     let mut refs: HashMap<usize, usize> = HashMap::new();
     let mut remote: HashMap<usize, (String, Option<String>)> = HashMap::new();
@@ -238,7 +340,20 @@ pub fn resolve(text: &str) -> Option<Resolved> {
     let mut current_extern: Option<String> = None;
     let mut shorthand = std::collections::HashSet::new();
     let mut module: Option<(String, usize)> = None;
+    // `type Name = ...;` at module level.
+    let mut types: HashMap<String, usize> = HashMap::new();
     for i in 0..tokens.len() {
+        if txt(i) == "type"
+            && tokens.get(i + 1).is_some_and(is_ident)
+            && txt(i + 2) == "="
+            && i > 0
+            && matches!(txt(i - 1), "{" | "}" | ";")
+        {
+            let id = symbols.len();
+            symbols.push(Symbol { name: tokens[i + 1].text.clone(), kind: SymKind::Type, def: i + 1 });
+            refs.insert(i + 1, id);
+            types.entry(tokens[i + 1].text.clone()).or_insert(id);
+        }
         let kind = match txt(i) {
             "module" => SymKind::Module,
             "function" => SymKind::Function,
@@ -300,23 +415,18 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             continue;
         }
         let mut scopes: Vec<HashMap<String, usize>> = vec![HashMap::new()];
-        // Parameters: `name :` inside the parameter list.
+        // Parameters: `pattern : type`, separated by commas.
         let mut j = if txt(i + 2) == "as" { i + 4 } else { i + 2 };
         if txt(j) == "(" {
-            j += 1;
-            while j < tokens.len() && txt(j) != ")" {
-                if is_ident(&tokens[j]) && txt(j + 1) == ":" {
-                    let id = symbols.len();
-                    symbols.push(Symbol {
-                        name: tokens[j].text.clone(),
-                        kind: SymKind::Parameter,
-                        def: j,
-                    });
-                    refs.insert(j, id);
-                    scopes[0].insert(tokens[j].text.clone(), id);
-                }
-                j += 1;
+            let close = scan_to(&tokens, j + 1, &[")"]);
+            let mut k = j + 1;
+            while k < close {
+                let colon = scan_to(&tokens, k, &[":", ","]).min(close);
+                let names = bind_pattern(&tokens, k, colon, SymKind::Parameter, &mut symbols, &mut refs, &mut shorthand, &scopes);
+                scopes[0].extend(names);
+                k = scan_to(&tokens, colon, &[","]).min(close) + 1;
             }
+            j = close;
         }
         // Skip the return type up to the body; extern functions end in `;`.
         while j < tokens.len() && !matches!(txt(j), "{" | ";") {
@@ -329,22 +439,69 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         let mut depth = 0usize;
         // Open braces of the body: true for a map literal.
         let mut braces: Vec<bool> = Vec::new();
+        // Open brackets of the body; "m(" is the `(` right after `match`.
+        let mut open: Vec<&str> = Vec::new();
+        let mut last_close_match = false;
+        // Enclosing match bodies: (open.len() inside the body, its scope).
+        let mut matches_: Vec<(usize, usize)> = Vec::new();
+        // Starts an arm at `k`: binds its pattern in the match body's scope
+        // (cleared per arm) and returns where the guard or `->` starts.
+        macro_rules! start_arm {
+            ($k:expr) => {{
+                let k = $k;
+                let &(_, si) = matches_.last().unwrap();
+                let end = scan_to(&tokens, k, &["if", "->"]);
+                let names = bind_pattern(&tokens, k, end, SymKind::Variable, &mut symbols, &mut refs, &mut shorthand, &scopes);
+                scopes[si] = names.into_iter().collect();
+                end
+            }};
+        }
         // `let` bindings wait for their `;` before they become visible.
         let mut pending: Vec<(usize, Vec<(String, usize)>)> = Vec::new(); // (scope depth, names)
         while j < tokens.len() {
             let t = &tokens[j];
             match t.text.as_str() {
+                "(" | "[" => {
+                    let after_match = t.text == "(" && j > 0 && txt(j - 1) == "match" && !(j > 1 && matches!(txt(j - 2), "." | "function"));
+                    open.push(if after_match { "m(" } else { "(" });
+                }
+                ")" | "]" => {
+                    last_close_match = open.pop() == Some("m(");
+                }
+                "," if matches_.last().is_some_and(|m| m.0 == open.len()) && txt(j + 1) != "}" => {
+                    j = start_arm!(j + 1);
+                    continue;
+                }
                 "{" => {
-                    braces.push(j > 0 && opens_map(txt(j - 1)));
+                    let match_body = j > 0 && txt(j - 1) == ")" && last_close_match;
+                    braces.push(!match_body && j > 0 && opens_map(txt(j - 1)));
                     depth += 1;
                     scopes.push(HashMap::new());
+                    open.push("{");
+                    if match_body {
+                        last_close_match = false;
+                        matches_.push((open.len(), scopes.len() - 1));
+                        if txt(j + 1) != "}" {
+                            j = start_arm!(j + 1);
+                            continue;
+                        }
+                    }
                 }
                 "}" => {
+                    if matches_.last().is_some_and(|m| m.0 == open.len()) {
+                        matches_.pop();
+                    }
+                    open.pop();
                     braces.pop();
                     scopes.pop();
                     depth -= 1;
                     if depth == 0 {
                         break;
+                    }
+                    // A block arm without a comma after it: the next arm.
+                    if matches_.last().is_some_and(|m| m.0 == open.len()) && !matches!(txt(j + 1), "," | "}") {
+                        j = start_arm!(j + 1);
+                        continue;
                     }
                 }
                 ";" => {
@@ -356,48 +513,13 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                         }
                     }
                 }
-                // `let (a, _, b) = ...;` / `let {tea, coffee: c} = m;`
-                "let" if matches!(txt(j + 1), "(" | "{" | "[") => {
-                    let mut k = j + 1;
-                    let mut stack: Vec<&str> = Vec::new();
-                    let mut names = Vec::new();
-                    loop {
-                        let s = txt(k);
-                        match s {
-                            // `{[key]: name}`: a computed key, not a pattern.
-                            "[" if stack.last() == Some(&"{") && matches!(txt(k - 1), "{" | ",") => stack.push("key"),
-                            "(" | "{" | "[" => stack.push(s),
-                            ")" | "}" | "]" => {
-                                stack.pop();
-                            }
-                            // `{[k]: z}`: `k` is a variable reference.
-                            _ if is_ident(&tokens[k]) && stack.contains(&"key") => {
-                                if let Some(id) = scopes.iter().rev().find_map(|sc| sc.get(s).copied()) {
-                                    refs.insert(k, id);
-                                }
-                            }
-                            _ if is_ident(&tokens[k])
-                                && !stack.contains(&"key")
-                                && txt(k + 1) != ":"
-                                && s != "_" =>
-                            {
-                                if stack.last() == Some(&"{") && matches!(txt(k - 1), "{" | ",") {
-                                    shorthand.insert(k);
-                                }
-                                let id = symbols.len();
-                                symbols.push(Symbol { name: s.to_string(), kind: SymKind::Variable, def: k });
-                                refs.insert(k, id);
-                                names.push((s.to_string(), id));
-                            }
-                            _ => {}
-                        }
-                        k += 1;
-                        if stack.is_empty() || k >= tokens.len() {
-                            break;
-                        }
-                    }
+                // `let (a, _, b) = ...;`, `let {tea, coffee: c} = m;`,
+                // `let [first, ...rest] = xs;`, `let :ok = x else { ... };`
+                "let" if !(tokens.get(j + 1).is_some_and(is_ident) && matches!(txt(j + 2), "=" | ":")) => {
+                    let end = scan_to(&tokens, j + 1, &["="]);
+                    let names = bind_pattern(&tokens, j + 1, end, SymKind::Variable, &mut symbols, &mut refs, &mut shorthand, &scopes);
                     pending.push((scopes.len() - 1, names));
-                    j = k;
+                    j = end;
                     continue;
                 }
                 "let" if tokens.get(j + 1).is_some_and(is_ident) => {
@@ -409,7 +531,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     j += 2;
                     // Skip the optional `: type`.
                     if txt(j) == ":" {
-                        j += 2;
+                        j = scan_to(&tokens, j, &["="]);
                     }
                     continue;
                 }
@@ -478,6 +600,20 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             j += 1;
         }
         i = j.max(i + 1);
+    }
+    // Uses of declared types: in parameter, return and let types, and in
+    // other type declarations (any such name not already resolved).
+    if !types.is_empty() {
+        for k in 0..tokens.len() {
+            if refs.contains_key(&k) || !is_ident(&tokens[k]) {
+                continue;
+            }
+            let Some(&id) = types.get(&tokens[k].text) else { continue };
+            let prev = if k > 0 { txt(k - 1) } else { "" };
+            if matches!(prev, ":" | "|" | "<" | "," | "(" | "=") && txt(k + 1) != ":" && txt(k + 1) != "(" && prev != "." {
+                refs.insert(k, id);
+            }
+        }
     }
     Some(Resolved { tokens, symbols, refs, remote, namespace, uses, extern_modules, extern_fns, module, functions, shorthand })
 }
@@ -638,6 +774,30 @@ module M {
         let r = resolve(src).unwrap();
         assert!(r.symbols.iter().any(|s| s.name == "q" && s.kind == SymKind::Variable));
         assert!(!r.symbols.iter().any(|s| s.name == "h" && s.def == r.token_at(10, 14).unwrap()));
+    }
+
+    #[test]
+    fn match_arms_patterns_and_types() {
+        let src = "module M {\n    type R = (:ok, int) | :none;\n    function f((w, h): (int, int), r: R): R {\n        let x = match (r) {\n            (:ok, n) if n > w -> n,\n            {tea: (t: int), ...rest} -> t,\n            \"a\" + s -> {\n                return h;\n            }\n            n: int -> n + h,\n        };\n        let [(:ok, v), ..._] = xs else {\n            return 0;\n        };\n        return v + x + user?.name;\n    }\n}\n";
+        let r = resolve(src).unwrap();
+        // pattern parameters
+        assert_eq!(defn(src, 4, 28), Some((2, 16)));
+        assert_eq!(defn(src, 7, 23), Some((2, 19)));
+        // arm bindings: guard and body, each arm its own `n`
+        assert_eq!(defn(src, 4, 24), Some((4, 18)));
+        assert_eq!(defn(src, 4, 33), Some((4, 18)));
+        assert_eq!(defn(src, 9, 22), Some((9, 12)));
+        // typed pattern inside a map pattern; `tea` is a key; the rest binds
+        assert_eq!(defn(src, 5, 40), Some((5, 19)));
+        assert_eq!(defn(src, 5, 13), None);
+        assert!(r.symbols.iter().any(|s| s.name == "rest"));
+        assert!(!r.symbols.iter().any(|s| s.name == "int"));
+        // let-else bindings; `user?` is the name `user`
+        assert_eq!(defn(src, 14, 15), Some((11, 19)));
+        assert!(r.tokens.iter().any(|t| t.text == "user"));
+        // the type alias: in the parameter and return types
+        assert_eq!(defn(src, 2, 38), Some((1, 9)));
+        assert_eq!(defn(src, 2, 42), Some((1, 9)));
     }
 
     #[test]

@@ -931,6 +931,39 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 selection_range: r,
                 children: Some(Vec::new()),
             });
+        } else if t == "type"
+            && name.kind == potion_fmt::Kind::Word
+            && toks.get(i + 2).is_some_and(|e| e.text == "=")
+            && i > 0
+            && matches!(toks[i - 1].text.as_str(), "{" | "}" | ";")
+        {
+            // `type R = (:ok, int) | :none;`: the type as detail.
+            let mut detail = String::new();
+            let mut j = i + 3;
+            while j < toks.len() && toks[j].text != ";" {
+                let s = toks[j].text.as_str();
+                let glue = matches!(s, ")" | "," | ">" | "<") || detail.ends_with(['(', '<']) || detail.is_empty();
+                if !glue {
+                    detail.push(' ');
+                }
+                detail.push_str(s);
+                j += 1;
+            }
+            let r = token_range(text, name);
+            let sym = DocumentSymbol {
+                name: name.text.clone(),
+                detail: Some(detail),
+                kind: SymbolKind::TYPE_PARAMETER,
+                tags: None,
+                deprecated: None,
+                range: r,
+                selection_range: r,
+                children: None,
+            };
+            match modules.last_mut() {
+                Some(m) => m.children.get_or_insert_with(Vec::new).push(sym),
+                None => modules.push(sym),
+            }
         } else if t == "function" && name.kind == potion_fmt::Kind::Word {
             // `function encode! as encode(...)`: code uses the alias.
             let aliased = toks.get(i + 2).is_some_and(|a| a.text == "as")
@@ -989,9 +1022,9 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
 
 // ---------- completion ----------
 
-const KEYWORDS: [&str; 14] = [
+const KEYWORDS: [&str; 16] = [
     "module", "extern", "unchecked", "export", "pure", "function", "return", "let", "if", "else", "true", "false",
-    "namespace", "use",
+    "namespace", "use", "match", "type",
 ];
 const TYPES: [&str; 8] = ["int", "int64", "float", "bool", "void", "atom", "string", "list"];
 
@@ -1095,6 +1128,14 @@ mod tests {
         assert_eq!((r.start.line, r.start.character, r.end.character), (0, 0, 11));
         let r = warning_range(text, 3, 5);
         assert_eq!((r.start.line, r.start.character), (2, 20));
+    }
+
+    #[test]
+    fn outline_type_declarations() {
+        let syms = document_symbols("module M {\n    type R = (:ok, int) | :none;\n    function f(): R {\n        return :none;\n    }\n}\n");
+        let c = syms[0].children.as_ref().unwrap();
+        assert_eq!((c[0].name.as_str(), c[0].detail.as_deref()), ("R", Some("(:ok, int) | :none")));
+        assert_eq!(c[1].name, "f");
     }
 
     #[test]

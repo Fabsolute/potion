@@ -48,8 +48,8 @@ impl std::fmt::Display for FormatError {
 
 impl std::error::Error for FormatError {}
 
-const TWO_CHAR_OPS: [&str; 6] = ["==", "!=", "<=", ">=", "&&", "||"];
-const ONE_CHAR_PUNCT: &str = "+-*/%=<>!(){}:;,.[]|&";
+const TWO_CHAR_OPS: [&str; 8] = ["==", "!=", "<=", ">=", "&&", "||", "->", ".."];
+const ONE_CHAR_PUNCT: &str = "+-*/%=<>!(){}:;,.[]|&?";
 
 pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
     let chars: Vec<char> = src.chars().collect();
@@ -199,8 +199,28 @@ fn check_balanced(tokens: &[Token]) -> Result<(), FormatError> {
     Ok(())
 }
 
-const KEYWORDS: [&str; 12] =
-    ["module", "extern", "unchecked", "export", "pure", "function", "return", "let", "if", "else", "true", "false"];
+const KEYWORDS: [&str; 13] = [
+    "module", "extern", "unchecked", "export", "pure", "function", "return", "let", "if", "else", "true", "false",
+    "match",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Brace {
+    Map,
+    Block,
+    Match,
+}
+
+/// Is the word at `idx` a keyword here? `match` is not one after `.`
+/// (`binary.match(...)`) or `function` (an extern named `match`).
+fn is_keyword(tokens: &[Token], idx: usize) -> bool {
+    let t = &tokens[idx];
+    if !KEYWORDS.contains(&t.text.as_str()) {
+        return false;
+    }
+    let prev = tokens[..idx].iter().rev().find(|t| t.kind != Kind::Comment);
+    !(t.text == "match" && prev.is_some_and(|p| matches!(p.text.as_str(), "." | "function")))
+}
 
 /// Does a `{` after `prev` start a map literal rather than a block? A block
 /// follows a declaration head or an `if` condition (an expression's end); a
@@ -242,7 +262,7 @@ fn is_unary_minus(tokens: &[Token], idx: usize) -> bool {
         Some(p) => match p.kind {
             Kind::Number | Kind::Str | Kind::Atom => false,
             Kind::Word => KEYWORDS.contains(&p.text.as_str()) && !matches!(p.text.as_str(), "true" | "false"),
-            Kind::Punct => !matches!(p.text.as_str(), ")" | "]"),
+            Kind::Punct => !matches!(p.text.as_str(), ")" | "]" | "?"),
             Kind::Comment => unreachable!(),
         },
     }
@@ -298,8 +318,13 @@ pub fn format(src: &str) -> Result<String, FormatError> {
     let mut prev: Option<&Token> = None;
     // The last token that is not a comment.
     let mut prev_code: Option<&Token> = None;
-    // Open `{`: true for a map literal, false for a block.
-    let mut braces: Vec<bool> = Vec::new();
+    // Open `{`s. Blocks and match bodies save the bracket state around them
+    // (a block arm inside `f(match (x) { ... })` starts at statement level).
+    let mut braces: Vec<Brace> = Vec::new();
+    let mut saved: Vec<(Vec<bool>, bool)> = Vec::new();
+    // Open `(`/`[`: whether it is the `(` right after `match`.
+    let mut parens: Vec<bool> = Vec::new();
+    let mut last_close_match = false;
     let mut prev_block_close = false;
     let mut prev_unary = false;
     // Open `<` of `list<...>` types.
@@ -316,6 +341,12 @@ pub fn format(src: &str) -> Result<String, FormatError> {
 
         if tok.kind == Kind::Comment {
             if tok.newlines_before == 0 && !out.at_line_start() {
+                // A trailing comment keeps its column when the code before
+                // it still fits, so comments aligned in a column stay so.
+                let width = out.line.chars().count();
+                if tok.col > width {
+                    out.line.push_str(&" ".repeat(tok.col - width - 1));
+                }
                 out.push(t, true);
             } else {
                 out.newline();
@@ -327,13 +358,19 @@ pub fn format(src: &str) -> Result<String, FormatError> {
             continue;
         }
 
-        let map_open = t == "{" && opens_map(prev_code, braces.last() == Some(&true));
-        let map_close = t == "}" && braces.last() == Some(&true);
+        let in_map = braces.last() == Some(&Brace::Map);
+        let match_open = t == "{" && prev_code.is_some_and(|p| p.text == ")") && last_close_match;
+        // A pattern starting the first arm (`{tea, ...rest} -> ...`) is a map.
+        let map_open = t == "{"
+            && !match_open
+            && opens_map(prev_code, in_map || braces.last() == Some(&Brace::Match));
+        let map_close = t == "}" && in_map;
         let block_close = t == "}" && !map_close;
 
         match t {
             "{" if !map_open => {
-                braces.push(false);
+                braces.push(if match_open { Brace::Match } else { Brace::Block });
+                saved.push((std::mem::take(&mut brackets), stmt_cont));
                 out.push("{", true);
                 let trailing_comment = tokens
                     .get(idx + 1)
@@ -347,17 +384,36 @@ pub fn format(src: &str) -> Result<String, FormatError> {
             }
             "}" if !map_close => {
                 braces.pop();
+                // After `}` the enclosing expression may go on (`},` `})`
+                // `};`); otherwise the statement ended with the block.
+                let saved_state = saved.pop().unwrap_or_default();
+                let goes_on = tokens
+                    .get(idx + 1)
+                    .is_some_and(|n| matches!(n.text.as_str(), "," | ")" | "]" | ";" | "."));
+                (brackets, stmt_cont) = if goes_on { saved_state } else { (Vec::new(), false) };
                 out.newline();
                 out.pending_blank = false;
                 out.cont = 0;
-                stmt_cont = false;
                 out.indent = out.indent.saturating_sub(1);
                 out.push("}", false);
+                out.cont = stmt_cont as usize + brackets.iter().filter(|b| **b).count();
                 let next = tokens.get(idx + 1);
                 let joins = next.is_some_and(|n| {
                     n.kind != Kind::Comment && matches!(n.text.as_str(), "else" | ")" | "," | ";")
                 }) || next.is_some_and(|n| n.kind == Kind::Comment && n.newlines_before == 0);
                 if !joins {
+                    out.newline();
+                }
+            }
+            // Between match arms: one arm per line.
+            "," if brackets.is_empty() && braces.last() == Some(&Brace::Match) => {
+                out.push(",", false);
+                out.cont = 0;
+                stmt_cont = false;
+                let trailing_comment = tokens
+                    .get(idx + 1)
+                    .is_some_and(|n| n.kind == Kind::Comment && n.newlines_before == 0);
+                if !trailing_comment {
                     out.newline();
                 }
             }
@@ -402,13 +458,13 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     false
                 } else if generic_open || generic_close || prev_generic_open {
                     false
-                } else if matches!(t, ")" | "]" | "}" | "," | ";" | ":" | ".") {
+                } else if matches!(t, ")" | "]" | "}" | "," | ";" | ":" | "." | "?" | "..") {
                     false
-                } else if matches!(p, "(" | "[" | "{" | "!" | "." | "...") || prev_unary {
+                } else if matches!(p, "(" | "[" | "{" | "!" | "." | "..." | "..") || prev_unary {
                     false
                 } else if matches!(t, "(" | "[") {
                     // `f(x)` / `function f(` stick, `return (x)` / `a * (b)` don't.
-                    !(matches!(prev_kind, Some(Kind::Word)) && !KEYWORDS.contains(&p))
+                    !(matches!(prev_kind, Some(Kind::Word)) && !is_keyword(&tokens, idx - 1))
                         && (p != ")" || after_cast(&tokens, idx))
                 } else {
                     true
@@ -427,13 +483,17 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 }
                 prev_generic_open = generic_open;
                 match t {
-                    "(" | "[" => brackets.push(false),
+                    "(" | "[" => {
+                        brackets.push(false);
+                        parens.push(t == "(" && p == "match" && is_keyword(&tokens, idx - 1));
+                    }
                     "{" => {
                         brackets.push(false);
-                        braces.push(true);
+                        braces.push(Brace::Map);
                     }
                     ")" | "]" => {
                         brackets.pop();
+                        last_close_match = parens.pop().unwrap_or(false);
                     }
                     "}" => {
                         brackets.pop();
@@ -626,6 +686,24 @@ module I {
         let out = format(src).unwrap();
         let want = "module M {\n    function f(m: map<atom, map<atom, int>>, t: (atom, int)): (int, int) {\n        let (a, _, (b, c)) = (1, 2, (3, 4,));\n        let n = {tea, coffee: 2, \"milk\": 3, [a]: 4, :cake: 5};\n        let u = {...n, tea: b, ...{x: 1}};\n        let [h, ...tl] = [0, ...xs, 4];\n        if u == {} {\n            return (u.tea + u[:coffee], m[\"x\"]);\n        }\n        let e = {};\n        let {tea, coffee: (x, {y})} = n;\n        return {\n            stock: n,\n            minimum: {tea: 5}\n        };\n    }\n}\n";
         assert_eq!(out, want);
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn match_unions_and_let_else() {
+        let src = "extern module binary {\nfunction match(s:string):atom;\n}\nmodule M {\ntype R=(:ok,int)|:none;\nfunction f((a,b):(int,int)):int|:none {\nlet x=binary.match(\"a\");\nlet y=g(h(x)?)?;\nlet half=match(x%2){\n0->x/2,\n{tea,...rest}->1,\n-9..-1 if y>0->({tea:3}),\n\"a\"+_ -> {\nreturn -1;\n}\n_->f(match (y) {n: int -> n, _ -> 0})\n};\nmatch (x) {\n_ -> 1\n}\nlet [(:ok,n),..._]=xs else {\nreturn -1;\n};\nreturn n;\n}\n}\n";
+        let out = format(src).unwrap();
+        let want = "extern module binary {\n    function match(s: string): atom;\n}\nmodule M {\n    type R = (:ok, int) | :none;\n    function f((a, b): (int, int)): int | :none {\n        let x = binary.match(\"a\");\n        let y = g(h(x)?)?;\n        let half = match (x % 2) {\n            0 -> x / 2,\n            {tea, ...rest} -> 1,\n            -9..-1 if y > 0 -> ({tea: 3}),\n            \"a\" + _ -> {\n                return -1;\n            }\n            _ -> f(match (y) {\n                n: int -> n,\n                _ -> 0\n            })\n        };\n        match (x) {\n            _ -> 1\n        }\n        let [(:ok, n), ..._] = xs else {\n            return -1;\n        };\n        return n;\n    }\n}\n";
+        assert_eq!(out, want);
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn aligned_trailing_comments_stay_aligned() {
+        let src = "module M {\n    function f(): int {\n        let a = 1;      // one\n        let bb = 22;    // two\n        let c=1;// three\n        return a;\n    }\n}\n";
+        let out = format(src).unwrap();
+        assert!(out.contains("        let a = 1;      // one\n        let bb = 22;    // two\n"), "{out}");
+        assert!(out.contains("        let c = 1; // three\n"), "{out}");
         assert_eq!(format(&out).unwrap(), out);
     }
 

@@ -25,6 +25,10 @@ module.exports = grammar({
   conflicts: $ => [
     // `a.b.c` is field reads, `a.b.c(` a remote call: decided at the `(`.
     [$._expression, $.remote_function],
+    // `-> { ... }` in a match arm: a block (a map result needs parentheses).
+    [$.block, $.map],
+    // `((n: int))`: a parenthesized typed pattern vs a tuple of one.
+    [$._pattern, $.parenthesized_pattern],
   ],
 
   rules: {
@@ -88,7 +92,16 @@ module.exports = grammar({
       field('body', $.module_body),
     ),
 
-    module_body: $ => seq('{', repeat($.function_declaration), '}'),
+    module_body: $ => seq('{', repeat(choice($.function_declaration, $.type_declaration)), '}'),
+
+    // `type Result = (:ok, int) | (:error, string);` (`type` is contextual).
+    type_declaration: $ => seq(
+      'type',
+      field('name', $.identifier),
+      '=',
+      field('type', $.type),
+      ';',
+    ),
 
     function_declaration: $ => seq(
       optional(field('visibility', $.visibility)),
@@ -109,11 +122,19 @@ module.exports = grammar({
 
     parameter_list: $ => seq('(', commaSep($.parameter), ')'),
 
-    parameter: $ => seq(field('name', $.identifier), ':', field('type', $.type)),
+    // `area((w, h): (int, int))`: any pattern with a type.
+    parameter: $ => seq(
+      field('name', choice($.identifier, $.tuple_pattern, $.map_pattern, $.list_pattern)),
+      ':',
+      field('type', $.type),
+    ),
 
     // Types: int, int64, float, bool, void, atom, string, list<T>,
     // map<K, V>, and tuples (A, B).
-    type: $ => choice($.identifier, $.generic_type, $.tuple_type),
+    // `:ok` (an atom literal type), and unions `int | :none`.
+    type: $ => choice($.identifier, $.generic_type, $.tuple_type, $.atom, $.union_type),
+
+    union_type: $ => prec.left(seq($.type, '|', $.type)),
 
     generic_type: $ => seq(
       field('name', $.identifier),
@@ -134,6 +155,8 @@ module.exports = grammar({
     block: $ => seq('{', repeat($._statement), '}'),
 
     _statement: $ => choice(
+      // A `match` statement needs no `;`.
+      prec(1, $.match_expression),
       $.let_statement,
       $.return_statement,
       $.if_statement,
@@ -144,10 +167,12 @@ module.exports = grammar({
       'let',
       // `let (a, _, (b, c)) = ...;` takes a tuple apart.
       // `let {tea, coffee: c} = m;` reads keys of a map.
-      field('name', choice($.identifier, $.tuple_pattern, $.map_pattern, $.list_pattern)),
+      field('name', choice($.identifier, $._refutable_pattern)),
       optional(seq(':', field('type', $.type))),
       '=',
       field('value', $._expression),
+      // `let [x, ..._] = xs else { return 0; };`
+      optional(seq('else', field('alternative', $.block))),
       ';',
     ),
 
@@ -159,7 +184,37 @@ module.exports = grammar({
       ')',
     ),
 
-    _pattern: $ => choice($.identifier, $.tuple_pattern, $.map_pattern, $.list_pattern),
+    _pattern: $ => choice($.identifier, $._refutable_pattern, $.typed_pattern),
+
+    _refutable_pattern: $ => choice(
+      $.tuple_pattern,
+      $.map_pattern,
+      $.list_pattern,
+      $.parenthesized_pattern,
+      $._literal_pattern,
+      $.range_pattern,
+      $.prefix_pattern,
+    ),
+
+    _literal_pattern: $ => choice($.integer, $.float, $.negative_number, $.string, $.atom, $.boolean),
+
+    negative_number: $ => seq('-', choice($.integer, $.float)),
+
+    // `1..9`, `-9..-1` (both ends included)
+    range_pattern: $ => seq(
+      field('low', choice($.integer, $.negative_number)),
+      '..',
+      field('high', choice($.integer, $.negative_number)),
+    ),
+
+    // `"user:" + id`
+    prefix_pattern: $ => seq(field('prefix', $.string), '+', field('rest', $.identifier)),
+
+    // `n: int`
+    typed_pattern: $ => seq(field('pattern', $.identifier), ':', field('type', $.type)),
+
+    // `{tea: (t: int)}`
+    parenthesized_pattern: $ => seq('(', $.typed_pattern, ')'),
 
     // `[x, y]`, `[first, ...rest]` (`...rest` only last).
     list_pattern: $ => seq(
@@ -173,7 +228,16 @@ module.exports = grammar({
 
     rest_pattern: $ => seq('...', $._pattern),
 
-    map_pattern: $ => seq('{', commaSep1($.map_pattern_entry), optional(','), '}'),
+    // `{tea, coffee: c, ...others}` (the rest last)
+    map_pattern: $ => seq(
+      '{',
+      choice(
+        seq(commaSep1($.map_pattern_entry), optional(seq(',', $.rest_pattern))),
+        $.rest_pattern,
+      ),
+      optional(','),
+      '}',
+    ),
 
     map_pattern_entry: $ => choice(
       seq(field('key', $._map_key), ':', field('pattern', $._pattern)),
@@ -199,6 +263,8 @@ module.exports = grammar({
       $.unary_expression,
       $.cast_expression,
       $.call_expression,
+      $.match_expression,
+      $.try_expression,
       $.index_expression,
       $.field_expression,
       $.parenthesized_expression,
@@ -257,6 +323,27 @@ module.exports = grammar({
     ),
 
     argument_list: $ => seq('(', commaSep($._expression), ')'),
+
+    // `match (value) { pattern if guard -> result, ... }`
+    match_expression: $ => seq(
+      'match',
+      '(',
+      field('value', $._expression),
+      ')',
+      '{',
+      repeat(seq($.match_arm, optional(','))),
+      '}',
+    ),
+
+    match_arm: $ => seq(
+      field('pattern', $._pattern),
+      optional(seq('if', field('guard', $._expression))),
+      '->',
+      field('body', choice(prec(1, $.block), $._expression)),
+    ),
+
+    // `divide(a, b)?`: the value of `(:ok, value)`, else return it.
+    try_expression: $ => prec(PREC.call, seq(field('value', $._expression), '?')),
 
     // `m[key]`
     index_expression: $ => prec(PREC.call, seq(

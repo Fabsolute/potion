@@ -76,3 +76,15 @@
 (map_pattern_entry shorthand: (identifier) @property)
 (spread "..." @operator)
 (rest_pattern "..." @operator)
+
+; Union types, match, ?
+"match" @keyword
+(type_declaration "type" @keyword)
+(type_declaration name: (identifier) @type)
+(union_type "|" @operator)
+(match_arm "->" @operator)
+(match_arm "if" @keyword)
+(range_pattern ".." @operator)
+(prefix_pattern "+" @operator)
+(try_expression "?" @operator)
+(let_statement "else" @keyword)

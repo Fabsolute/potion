@@ -18,9 +18,16 @@ module Ahmet {
         visibility: (visibility)
         name: (identifier)
         parameters: (parameter_list
-          (parameter name: (identifier) type: (type (identifier)))
-          (parameter name: (identifier) type: (type (identifier))))
-        return_type: (type (identifier))
+          (parameter
+            name: (identifier)
+            type: (type
+              (identifier)))
+          (parameter
+            name: (identifier)
+            type: (type
+              (identifier))))
+        return_type: (type
+          (identifier))
         body: (block
           (return_statement
             value: (binary_expression
@@ -46,7 +53,8 @@ module M {
       (function_declaration
         name: (identifier)
         parameters: (parameter_list)
-        return_type: (type (identifier))
+        return_type: (type
+          (identifier))
         body: (block
           (return_statement
             value: (binary_expression
@@ -54,9 +62,13 @@ module M {
                 left: (unary_expression
                   operand: (call_expression
                     function: (identifier)
-                    arguments: (argument_list (identifier) (integer))))
+                    arguments: (argument_list
+                      (identifier)
+                      (integer))))
                 right: (parenthesized_expression
-                  (binary_expression left: (integer) right: (integer))))
+                  (binary_expression
+                    left: (integer)
+                    right: (integer))))
               right: (binary_expression
                 left: (identifier)
                 right: (identifier)))))))))
@@ -80,13 +92,18 @@ module M {
       (function_declaration
         name: (identifier)
         parameters: (parameter_list)
-        return_type: (type (identifier))
+        return_type: (type
+          (identifier))
         body: (block
           (return_statement
             value: (binary_expression
               left: (binary_expression
-                left: (binary_expression left: (identifier) right: (identifier))
-                right: (binary_expression left: (identifier) right: (identifier)))
+                left: (binary_expression
+                  left: (identifier)
+                  right: (identifier))
+                right: (binary_expression
+                  left: (identifier)
+                  right: (identifier)))
               right: (identifier))))))))
 
 ==================
@@ -117,28 +134,47 @@ module M {
     name: (identifier)
     body: (module_body
       (function_declaration
-                name: (identifier)
+        name: (identifier)
         parameters: (parameter_list
-          (parameter name: (identifier) type: (type (identifier))))
-        return_type: (type (identifier))
+          (parameter
+            name: (identifier)
+            type: (type
+              (identifier))))
+        return_type: (type
+          (identifier))
         body: (block
-          (let_statement name: (identifier) type: (type (identifier)) value: (float))
+          (let_statement
+            name: (identifier)
+            type: (type
+              (identifier))
+            value: (float))
           (comment)
-          (let_statement name: (identifier) value: (boolean))
+          (let_statement
+            name: (identifier)
+            value: (boolean))
           (if_statement
-            condition: (binary_expression left: (identifier) right: (integer))
-            consequence: (block (return_statement value: (identifier)))
+            condition: (binary_expression
+              left: (identifier)
+              right: (integer))
+            consequence: (block
+              (return_statement
+                value: (identifier)))
             alternative: (else_clause
               (if_statement
-                condition: (unary_expression operand: (identifier))
-                consequence: (block (return_statement value: (float)))
+                condition: (unary_expression
+                  operand: (identifier))
+                consequence: (block
+                  (return_statement
+                    value: (float)))
                 alternative: (else_clause
                   (block
                     (expression_statement
                       (call_expression
                         function: (identifier)
-                        arguments: (argument_list (identifier))))
-                    (return_statement value: (float))))))))))))
+                        arguments: (argument_list
+                          (identifier))))
+                    (return_statement
+                      value: (float))))))))))))
 
 ==================
 Void functions: no return type, explicit void, bare return
@@ -166,19 +202,27 @@ module M {
         visibility: (visibility)
         name: (identifier)
         parameters: (parameter_list
-          (parameter name: (identifier) type: (type (identifier))))
+          (parameter
+            name: (identifier)
+            type: (type
+              (identifier))))
         body: (block
           (if_statement
-            condition: (binary_expression left: (identifier) right: (integer))
-            consequence: (block (return_statement)))
+            condition: (binary_expression
+              left: (identifier)
+              right: (integer))
+            consequence: (block
+              (return_statement)))
           (expression_statement
             (call_expression
               function: (identifier)
-              arguments: (argument_list (identifier))))))
+              arguments: (argument_list
+                (identifier))))))
       (function_declaration
         name: (identifier)
         parameters: (parameter_list)
-        return_type: (type (identifier))
+        return_type: (type
+          (identifier))
         body: (block)))))
 
 ==================
@@ -206,19 +250,30 @@ pure module P {
         purity: (pure)
         name: (identifier)
         parameters: (parameter_list
-          (parameter name: (identifier) type: (type (identifier))))
-        return_type: (type (identifier))
+          (parameter
+            name: (identifier)
+            type: (type
+              (identifier))))
+        return_type: (type
+          (identifier))
         body: (block
           (return_statement
-            value: (binary_expression left: (identifier) right: (identifier)))))
+            value: (binary_expression
+              left: (identifier)
+              right: (identifier)))))
       (function_declaration
         purity: (pure)
         name: (identifier)
         parameters: (parameter_list
-          (parameter name: (identifier) type: (type (identifier))))
-        return_type: (type (identifier))
+          (parameter
+            name: (identifier)
+            type: (type
+              (identifier))))
+        return_type: (type
+          (identifier))
         body: (block
-          (return_statement value: (identifier)))))))
+          (return_statement
+            value: (identifier)))))))
 
 ==================
 Remote calls to other modules
@@ -240,16 +295,22 @@ module Main {
         visibility: (visibility)
         name: (identifier)
         parameters: (parameter_list)
-        return_type: (type (identifier))
+        return_type: (type
+          (identifier))
         body: (block
           (return_statement
             value: (binary_expression
               left: (call_expression
-                function: (remote_function module: (identifier) name: (identifier))
-                arguments: (argument_list (integer) (integer)))
+                function: (remote_function
+                  module: (identifier)
+                  name: (identifier))
+                arguments: (argument_list
+                  (integer)
+                  (integer)))
               right: (call_expression
                 function: (identifier)
-                arguments: (argument_list (float))))))))))
+                arguments: (argument_list
+                  (float))))))))))
 
 ==================
 Casts
@@ -272,33 +333,51 @@ module M {
       (function_declaration
         name: (identifier)
         parameters: (parameter_list
-          (parameter name: (identifier) type: (type (identifier)))
-          (parameter name: (identifier) type: (type (identifier))))
-        return_type: (type (identifier))
+          (parameter
+            name: (identifier)
+            type: (type
+              (identifier)))
+          (parameter
+            name: (identifier)
+            type: (type
+              (identifier))))
+        return_type: (type
+          (identifier))
         body: (block
           (let_statement
             name: (identifier)
-            type: (type (identifier))
+            type: (type
+              (identifier))
             value: (binary_expression
-              left: (cast_expression type: (type) value: (identifier))
+              left: (cast_expression
+                type: (type)
+                value: (identifier))
               right: (integer)))
           (let_statement
             name: (identifier)
-            type: (type (identifier))
-            value: (cast_expression type: (type) value: (identifier)))
+            type: (type
+              (identifier))
+            value: (cast_expression
+              type: (type)
+              value: (identifier)))
           (return_statement
             value: (binary_expression
               left: (binary_expression
                 left: (binary_expression
                   left: (binary_expression
-                    left: (cast_expression type: (type) value: (identifier))
+                    left: (cast_expression
+                      type: (type)
+                      value: (identifier))
                     right: (integer))
                   right: (cast_expression
                     type: (type)
                     value: (unary_expression
                       operand: (parenthesized_expression
-                        (binary_expression left: (identifier) right: (identifier))))))
-                right: (parenthesized_expression (identifier)))
+                        (binary_expression
+                          left: (identifier)
+                          right: (identifier))))))
+                right: (parenthesized_expression
+                  (identifier)))
               right: (identifier))))))))
 
 ==================
@@ -336,13 +415,24 @@ extern elixir module Date.Range {
         parameters: (parameter_list
           (parameter
             name: (identifier)
-            type: (type (generic_type name: (identifier) argument: (type (identifier))))))
-        return_type: (type (generic_type name: (identifier) argument: (type (identifier)))))
+            type: (type
+              (generic_type
+                name: (identifier)
+                argument: (type
+                  (identifier))))))
+        return_type: (type
+          (generic_type
+            name: (identifier)
+            argument: (type
+              (identifier)))))
       (extern_function
         unchecked: (unchecked)
         name: (identifier)
         parameters: (parameter_list
-          (parameter name: (identifier) type: (type (identifier)))))))
+          (parameter
+            name: (identifier)
+            type: (type
+              (identifier)))))))
   (module_declaration
     name: (identifier)
     body: (module_body
@@ -353,21 +443,39 @@ extern elixir module Date.Range {
         return_type: (type
           (generic_type
             name: (identifier)
-            argument: (type (generic_type name: (identifier) argument: (type (identifier))))))
+            argument: (type
+              (generic_type
+                name: (identifier)
+                argument: (type
+                  (identifier))))))
         body: (block
-          (let_statement name: (identifier) type: (type (identifier)) value: (atom))
+          (let_statement
+            name: (identifier)
+            type: (type
+              (identifier))
+            value: (atom))
           (return_statement
             value: (binary_expression
               left: (binary_expression
                 left: (list
                   (list
-                    (string (string_content) (escape_sequence))
-                    (string (string_content)))
+                    (string
+                      (string_content)
+                      (escape_sequence))
+                    (string
+                      (string_content)))
                   (list))
                 right: (call_expression
-                  function: (remote_function module: (identifier) name: (identifier))
-                  arguments: (argument_list (list (integer) (integer)))))
-              right: (binary_expression left: (identifier) right: (atom))))))))
+                  function: (remote_function
+                    module: (identifier)
+                    name: (identifier))
+                  arguments: (argument_list
+                    (list
+                      (integer)
+                      (integer)))))
+              right: (binary_expression
+                left: (identifier)
+                right: (atom))))))))
   (extern_module
     elixir: (elixir)
     name: (identifier)
@@ -376,18 +484,31 @@ extern elixir module Date.Range {
       (extern_function
         name: (identifier)
         parameters: (parameter_list
-          (parameter name: (identifier) type: (type (identifier))))
-        return_type: (type (identifier)))))
+          (parameter
+            name: (identifier)
+            type: (type
+              (identifier))))
+        return_type: (type
+          (identifier)))))
   (extern_module
     elixir: (elixir)
-    name: (dotted_name (identifier) (identifier))
+    name: (dotted_name
+      (identifier)
+      (identifier))
     body: (extern_body
       (extern_function
         name: (identifier)
         parameters: (parameter_list
-          (parameter name: (identifier) type: (type (identifier)))
-          (parameter name: (identifier) type: (type (identifier))))
-        return_type: (type (identifier))))))
+          (parameter
+            name: (identifier)
+            type: (type
+              (identifier)))
+          (parameter
+            name: (identifier)
+            type: (type
+              (identifier))))
+        return_type: (type
+          (identifier))))))
 
 ==================
 Extern-only file with exported functions
@@ -410,8 +531,13 @@ extern module lists {
         parameters: (parameter_list
           (parameter
             name: (identifier)
-            type: (type (generic_type name: (identifier) argument: (type (identifier))))))
-        return_type: (type (identifier)))
+            type: (type
+              (generic_type
+                name: (identifier)
+                argument: (type
+                  (identifier))))))
+        return_type: (type
+          (identifier)))
       (extern_function
         visibility: (visibility)
         unchecked: (unchecked)
@@ -419,8 +545,13 @@ extern module lists {
         parameters: (parameter_list
           (parameter
             name: (identifier)
-            type: (type (generic_type name: (identifier) argument: (type (identifier))))))
-        return_type: (type (identifier))))))
+            type: (type
+              (generic_type
+                name: (identifier)
+                argument: (type
+                  (identifier))))))
+        return_type: (type
+          (identifier))))))
 
 ==================
 Elixir names ending in ? or ! with aliases
@@ -449,32 +580,58 @@ module J {
         visibility: (visibility)
         name: (elixir_name)
         alias: (identifier)
-        parameters: (parameter_list (parameter name: (identifier) type: (type (identifier))))
-        return_type: (type (identifier)))
+        parameters: (parameter_list
+          (parameter
+            name: (identifier)
+            type: (type
+              (identifier))))
+        return_type: (type
+          (identifier)))
       (extern_function
         name: (elixir_name)
         alias: (identifier)
-        parameters: (parameter_list (parameter name: (identifier) type: (type (identifier))))
-        return_type: (type (identifier)))
+        parameters: (parameter_list
+          (parameter
+            name: (identifier)
+            type: (type
+              (identifier))))
+        return_type: (type
+          (identifier)))
       (extern_function
         name: (identifier)
         alias: (identifier)
-        parameters: (parameter_list (parameter name: (identifier) type: (type (identifier))))
-        return_type: (type (identifier)))))
+        parameters: (parameter_list
+          (parameter
+            name: (identifier)
+            type: (type
+              (identifier))))
+        return_type: (type
+          (identifier)))))
   (module_declaration
     name: (identifier)
     body: (module_body
       (function_declaration
         name: (identifier)
-        parameters: (parameter_list (parameter name: (identifier) type: (type (identifier))))
-        return_type: (type (identifier))
+        parameters: (parameter_list
+          (parameter
+            name: (identifier)
+            type: (type
+              (identifier))))
+        return_type: (type
+          (identifier))
         body: (block
           (return_statement
             value: (binary_expression
-              left: (binary_expression left: (identifier) right: (integer))
+              left: (binary_expression
+                left: (identifier)
+                right: (integer))
               right: (call_expression
-                function: (remote_function module: (identifier) name: (identifier))
-                arguments: (argument_list (string (string_content)))))))))))
+                function: (remote_function
+                  module: (identifier)
+                  name: (identifier))
+                arguments: (argument_list
+                  (string
+                    (string_content)))))))))))
 
 ==================
 Namespaces and use
@@ -493,25 +650,44 @@ module Format {
 ---
 
 (source_file
-  (namespace_declaration path: (path (identifier) (identifier)))
-  (use_declaration path: (path (identifier)))
-  (use_declaration path: (path (identifier)))
+  (namespace_declaration
+    path: (path
+      (identifier)
+      (identifier)))
+  (use_declaration
+    path: (path
+      (identifier)))
+  (use_declaration
+    path: (path
+      (identifier)))
   (module_declaration
     name: (identifier)
     body: (module_body
       (function_declaration
         name: (identifier)
-        parameters: (parameter_list (parameter name: (identifier) type: (type (identifier))))
-        return_type: (type (identifier))
+        parameters: (parameter_list
+          (parameter
+            name: (identifier)
+            type: (type
+              (identifier))))
+        return_type: (type
+          (identifier))
         body: (block
           (return_statement
             value: (binary_expression
               left: (call_expression
-                function: (remote_function module: (identifier) name: (identifier))
-                arguments: (argument_list (identifier)))
+                function: (remote_function
+                  module: (identifier)
+                  name: (identifier))
+                arguments: (argument_list
+                  (identifier)))
               right: (call_expression
-                function: (remote_function module: (identifier) module: (identifier) name: (identifier))
-                arguments: (argument_list (integer))))))))))
+                function: (remote_function
+                  module: (identifier)
+                  module: (identifier)
+                  name: (identifier))
+                arguments: (argument_list
+                  (integer))))))))))
 
 ==================
 Tuples and maps
@@ -536,36 +712,97 @@ module M {
       (function_declaration
         name: (identifier)
         parameters: (parameter_list
-          (parameter name: (identifier)
-            type: (type (generic_type name: (identifier) argument: (type (identifier)) argument: (type (identifier)))))
-          (parameter name: (identifier)
-            type: (type (tuple_type element: (type (identifier)) element: (type (identifier))))))
-        return_type: (type (tuple_type element: (type (identifier)) element: (type (identifier))))
+          (parameter
+            name: (identifier)
+            type: (type
+              (generic_type
+                name: (identifier)
+                argument: (type
+                  (identifier))
+                argument: (type
+                  (identifier)))))
+          (parameter
+            name: (identifier)
+            type: (type
+              (tuple_type
+                element: (type
+                  (identifier))
+                element: (type
+                  (identifier))))))
+        return_type: (type
+          (tuple_type
+            element: (type
+              (identifier))
+            element: (type
+              (identifier))))
         body: (block
-          (let_statement name: (identifier) value: (integer))
           (let_statement
-            name: (tuple_pattern (identifier) (identifier) (tuple_pattern (identifier) (identifier)))
-            value: (tuple element: (integer) element: (integer) element: (tuple element: (integer) element: (integer))))
-          (let_statement name: (identifier)
+            name: (identifier)
+            value: (integer))
+          (let_statement
+            name: (tuple_pattern
+              (identifier)
+              (identifier)
+              (tuple_pattern
+                (identifier)
+                (identifier)))
+            value: (tuple
+              element: (integer)
+              element: (integer)
+              element: (tuple
+                element: (integer)
+                element: (integer))))
+          (let_statement
+            name: (identifier)
             value: (map
-              (map_entry shorthand: (identifier))
-              (map_entry key: (map_key) value: (integer))
-              (map_entry key: (string (string_content)) value: (integer))
-              (map_entry key: (computed_key (identifier)) value: (integer))
-              (map_entry key: (atom) value: (integer))))
-          (let_statement name: (identifier)
-            value: (map (spread (identifier)) (map_entry key: (map_key) value: (identifier))))
+              (map_entry
+                shorthand: (identifier))
+              (map_entry
+                key: (map_key)
+                value: (integer))
+              (map_entry
+                key: (string
+                  (string_content))
+                value: (integer))
+              (map_entry
+                key: (computed_key
+                  (identifier))
+                value: (integer))
+              (map_entry
+                key: (atom)
+                value: (integer))))
+          (let_statement
+            name: (identifier)
+            value: (map
+              (spread
+                (identifier))
+              (map_entry
+                key: (map_key)
+                value: (identifier))))
           (return_statement
             value: (tuple
               element: (binary_expression
                 left: (binary_expression
-                  left: (field_expression value: (identifier) field: (field_name))
-                  right: (index_expression value: (identifier) index: (atom)))
-                right: (index_expression value: (identifier) index: (string (string_content))))
+                  left: (field_expression
+                    value: (identifier)
+                    field: (field_name))
+                  right: (index_expression
+                    value: (identifier)
+                    index: (atom)))
+                right: (index_expression
+                  value: (identifier)
+                  index: (string
+                    (string_content))))
               element: (field_expression
                 value: (call_expression
-                  function: (remote_function module: (identifier) module: (identifier) name: (identifier))
-                  arguments: (argument_list (field_expression value: (identifier) field: (field_name))))
+                  function: (remote_function
+                    module: (identifier)
+                    module: (identifier)
+                    name: (identifier))
+                  arguments: (argument_list
+                    (field_expression
+                      value: (identifier)
+                      field: (field_name))))
                 field: (field_name)))))))))
 
 ==================
@@ -588,18 +825,36 @@ module M {
       (function_declaration
         name: (identifier)
         parameters: (parameter_list
-          (parameter name: (identifier)
-            type: (type (generic_type name: (identifier) argument: (type (identifier)) argument: (type (identifier))))))
-        return_type: (type (identifier))
+          (parameter
+            name: (identifier)
+            type: (type
+              (generic_type
+                name: (identifier)
+                argument: (type
+                  (identifier))
+                argument: (type
+                  (identifier))))))
+        return_type: (type
+          (identifier))
         body: (block
           (let_statement
             name: (map_pattern
-              (map_pattern_entry shorthand: (identifier))
-              (map_pattern_entry key: (string (string_content)) pattern: (identifier))
-              (map_pattern_entry key: (map_key)
-                pattern: (tuple_pattern (identifier) (map_pattern (map_pattern_entry shorthand: (identifier))))))
+              (map_pattern_entry
+                shorthand: (identifier))
+              (map_pattern_entry
+                key: (string
+                  (string_content))
+                pattern: (identifier))
+              (map_pattern_entry
+                key: (map_key)
+                pattern: (tuple_pattern
+                  (identifier)
+                  (map_pattern
+                    (map_pattern_entry
+                      shorthand: (identifier))))))
             value: (identifier))
-          (return_statement value: (identifier)))))))
+          (return_statement
+            value: (identifier)))))))
 
 ==================
 Spreads and list patterns
@@ -623,22 +878,234 @@ module M {
       (function_declaration
         name: (identifier)
         parameters: (parameter_list
-          (parameter name: (identifier) type: (type (generic_type name: (identifier) argument: (type (identifier))))))
-        return_type: (type (generic_type name: (identifier) argument: (type (identifier))))
+          (parameter
+            name: (identifier)
+            type: (type
+              (generic_type
+                name: (identifier)
+                argument: (type
+                  (identifier))))))
+        return_type: (type
+          (generic_type
+            name: (identifier)
+            argument: (type
+              (identifier))))
         body: (block
-          (let_statement
-            name: (list_pattern (identifier) (rest_pattern (identifier)))
-            value: (list (integer) (spread (identifier)) (integer)))
           (let_statement
             name: (list_pattern
               (identifier)
-              (tuple_pattern (identifier)
+              (rest_pattern
+                (identifier)))
+            value: (list
+              (integer)
+              (spread
+                (identifier))
+              (integer)))
+          (let_statement
+            name: (list_pattern
+              (identifier)
+              (tuple_pattern
+                (identifier)
                 (map_pattern
-                  (map_pattern_entry shorthand: (identifier))
-                  (map_pattern_entry key: (computed_key (identifier)) pattern: (identifier))))
-              (rest_pattern (list_pattern (identifier) (rest_pattern (identifier)))))
+                  (map_pattern_entry
+                    shorthand: (identifier))
+                  (map_pattern_entry
+                    key: (computed_key
+                      (identifier))
+                    pattern: (identifier))))
+              (rest_pattern
+                (list_pattern
+                  (identifier)
+                  (rest_pattern
+                    (identifier)))))
             value: (identifier))
           (let_statement
             name: (identifier)
-            value: (map (spread (map (map_entry key: (map_key) value: (integer)))) (spread (identifier))))
-          (return_statement value: (list (spread (identifier)) (identifier))))))))
+            value: (map
+              (spread
+                (map
+                  (map_entry
+                    key: (map_key)
+                    value: (integer))))
+              (spread
+                (identifier))))
+          (return_statement
+            value: (list
+              (spread
+                (identifier))
+              (identifier))))))))
+
+==================
+Union types, match, try and let-else
+==================
+
+extern module binary {
+    function match(s: string, p: string): atom;
+}
+module M {
+    type R = (:ok, int) | :"two words";
+    function f(type: int, m: map<atom, int>, (a, b): (int, int)): int | :none {
+        let x = binary.match("a", "b");
+        let y = {match: 1}.match;
+        let z = user?.name;
+        let w = a(b(x)?)?;
+        match (x) {
+            {tea: (t: int), ...rest} -> 1,
+            "a" + _ -> {
+                return 2;
+            }
+            -1..3 if y > 0 -> ({tea: 3}),
+        }
+        let :ok = x else {
+            return 0;
+        };
+        return 1;
+    }
+}
+
+---
+
+(source_file
+  (extern_module
+    (identifier)
+    (extern_body
+      (extern_function
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier)))))
+  (module_declaration
+    (identifier)
+    (module_body
+      (type_declaration
+        (identifier)
+        (type
+          (union_type
+            (type
+              (tuple_type
+                (type
+                  (atom))
+                (type
+                  (identifier))))
+            (type
+              (atom)))))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))
+                (type
+                  (identifier)))))
+          (parameter
+            (tuple_pattern
+              (identifier)
+              (identifier))
+            (type
+              (tuple_type
+                (type
+                  (identifier))
+                (type
+                  (identifier))))))
+        (type
+          (union_type
+            (type
+              (identifier))
+            (type
+              (atom))))
+        (block
+          (let_statement
+            (identifier)
+            (call_expression
+              (remote_function
+                (identifier)
+                (identifier))
+              (argument_list
+                (string
+                  (string_content))
+                (string
+                  (string_content)))))
+          (let_statement
+            (identifier)
+            (field_expression
+              (map
+                (map_entry
+                  (map_key)
+                  (integer)))
+              (field_name)))
+          (let_statement
+            (identifier)
+            (field_expression
+              (try_expression
+                (identifier))
+              (field_name)))
+          (let_statement
+            (identifier)
+            (try_expression
+              (call_expression
+                (identifier)
+                (argument_list
+                  (try_expression
+                    (call_expression
+                      (identifier)
+                      (argument_list
+                        (identifier))))))))
+          (match_expression
+            (identifier)
+            (match_arm
+              (map_pattern
+                (map_pattern_entry
+                  (map_key)
+                  (parenthesized_pattern
+                    (typed_pattern
+                      (identifier)
+                      (type
+                        (identifier)))))
+                (rest_pattern
+                  (identifier)))
+              (integer))
+            (match_arm
+              (prefix_pattern
+                (string
+                  (string_content))
+                (identifier))
+              (block
+                (return_statement
+                  (integer))))
+            (match_arm
+              (range_pattern
+                (negative_number
+                  (integer))
+                (integer))
+              (binary_expression
+                (identifier)
+                (integer))
+              (parenthesized_expression
+                (map
+                  (map_entry
+                    (map_key)
+                    (integer))))))
+          (let_statement
+            (atom)
+            (identifier)
+            (block
+              (return_statement
+                (integer))))
+          (return_statement
+            (integer)))))))

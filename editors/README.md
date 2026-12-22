@@ -80,7 +80,7 @@ On the command line, `potion-fmt` formats stdin to stdout. `potion-fmt --check F
 
 ### Highlighting and editing
 
-- Highlighting for the whole language: modules, `pure` and `export`, `namespace` and `use`, `extern` and `extern elixir` modules with `as` aliases, `unchecked`, Elixir names ending in `?` or `!`, casts such as `(int) x`, atoms, strings with escapes, lists and the built-in types.
+- Highlighting for the whole language: modules, `pure` and `export`, `namespace` and `use`, `extern` and `extern elixir` modules with `as` aliases, `unchecked`, Elixir names ending in `?` or `!`, casts such as `(int) x`, atoms, strings with escapes, lists, tuples and maps, spreads, union types and `type` declarations, `match` with guards, `?`, `let ... else`, all patterns, and the built-in types.
 - Indentation, bracket matching, auto-closing brackets and quotes.
 - An outline of modules and functions, with signatures.
 - Text objects for functions and comments, for Vim mode.
@@ -89,13 +89,14 @@ On the command line, `potion-fmt` formats stdin to stdout. `potion-fmt --check F
 
 - Four-space indentation, one statement per line, consistent spacing around operators, after commas and after `:`.
 - Keeps comments and blank lines between declarations. It keeps line breaks the author put inside a statement and indents them as continuation lines.
-- A trailing comment after code stays on that line, separated by a single space, so comments aligned into a column lose that alignment.
+- `match` bodies get one arm per line. Map literals are told apart from blocks, and `...`, `..` and `?` take no spaces.
+- A trailing comment after code stays on that line and keeps its column when the code before it still fits, so comments aligned into a column stay aligned.
 - A file that does not tokenize, or has unbalanced brackets, is left untouched and the error is reported.
 
 ### Language server
 
 - **Diagnostics:** the compiler's errors and warnings as you type. Warnings cover unused functions (greyed out) and unused or unknown `use` lines. An invalid `potion.toml` is reported on the file.
-- **Go to definition** (`F12`, or `cmd`-click): local variables, parameters and functions, `Module.function` calls into other files, dotted names such as `System.Math.cube`, short names through `use`, and extern modules and functions, including those shared from another file of the project.
+- **Go to definition** (`F12`, or `cmd`-click): local variables, parameters and functions, names bound by patterns (`let`, `match` arms, pattern parameters), `type` declarations, `Module.function` calls into other files, dotted names such as `System.Math.cube`, short names through `use`, and extern modules and functions, including those shared from another file of the project.
 - **Find references** (`alt-shift-f12`) and **highlight**: across every file of the project for modules and their functions.
 - **Rename** (`F2`): variables, functions and modules across the project. Renaming an extern module or extern function never changes the Erlang or Elixir name it calls. It edits the `as` alias, or adds `as NewName` when there is none. Renaming a module outside a `potion.toml` project is refused, because there the module is found by its file name.
 - **Completion:** keywords, types, functions of the file, modules usable by their short name, namespaces after `use` and after `Namespace.`, and after `Module.` the module's exported functions (or an extern module's declared functions).

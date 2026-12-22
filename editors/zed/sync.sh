@@ -14,7 +14,10 @@ if [ -z "$rev" ]; then
   exit 1
 fi
 if [ -n "$(git -C "$repo" status --porcelain -- "$subdir/grammar.js" "$subdir/src" "$subdir/queries")" ]; then
-  echo "warning: $subdir has uncommitted changes; Zed only sees commit $rev" >&2
+  # Copying new queries next to an older grammar makes Zed fail to load
+  # the language, so refuse until the grammar is committed.
+  echo "error: $subdir has uncommitted changes; commit them first (Zed builds commit $rev)" >&2
+  exit 1
 fi
 cp "$grammar"/queries/*.scm "$here/potion/languages/potion/"
 sed -i '' -e "s|^repository = \".*\"|repository = \"file://$repo\"|" \
