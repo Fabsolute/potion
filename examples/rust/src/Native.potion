@@ -1,0 +1,60 @@
+// `extern rust module` declares Rust functions. They take and return the
+// types of pure functions (int64, float, bool) and are called from pure
+// functions only, which run as a Rust NIF.
+
+// The standard library: methods of f64 and std::cmp, no dependency needed.
+extern rust module f64 as F64 {
+    function sqrt(x: float): float;
+}
+
+extern rust module std::cmp as Cmp {
+    function max(a: int64, b: int64): int64;
+}
+
+// A crate from crates.io, listed under [rust-dependencies].
+extern rust module libm as Libm {
+    function tgamma(x: float): float;
+    function cbrt(x: float): float;
+}
+
+// src/geometry.rs.
+extern rust module geometry as Geometry {
+    function hypot(a: float, b: float): float;
+    function side(area: float): float;
+}
+
+module Native {
+    // 5! = 120.0. Too big a result (factorial(200.0)) is infinite in Rust:
+    // like any float that overflows, it raises badarith.
+    export pure function factorial(n: float): float {
+        return Libm.tgamma(n + 1.0);
+    }
+
+    export pure function distance(x1: float, y1: float, x2: float, y2: float): float {
+        return Geometry.hypot(x2 - x1, y2 - y1);
+    }
+
+    export pure function cube_side(volume: float): float {
+        return Libm.cbrt(volume);
+    }
+
+    export pure function rms(a: float, b: float): float {
+        return F64.sqrt((a * a + b * b) / 2.0);
+    }
+
+    export pure function larger(a: int64, b: int64): int64 {
+        return Cmp.max(a, b);
+    }
+
+    // A panic in Rust is an ordinary error: side(-1.0) raises
+    // {rust_panic, <<"negative area: -1">>}, and the VM keeps running.
+    export pure function square_side(area: float): float {
+        return Geometry.side(area);
+    }
+
+    // Rust functions can't be called from a function that isn't pure:
+    // wrap them in a pure one, like cube_side.
+    export function report(volume: float): string {
+        return String.join(["side", Float.to_string(cube_side(volume))], " ");
+    }
+}

@@ -90,6 +90,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/mixed](examples/mixed) | Potion, Erlang and Elixir files in one project |
 | [examples/namespaces](examples/namespaces) | `namespace` and `use` |
 | [examples/native_off](examples/native_off) | `no_nif = true` |
+| [examples/rust](examples/rust) | pure functions calling Rust: std, a crate, the project's `.rs` files |
 
 Each project's `potion.toml` names the command that runs it.
 

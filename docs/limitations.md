@@ -26,6 +26,9 @@ Potion is young. Things that do not exist yet:
   a value needs a function type expected where it is used.
 - Functions from Erlang or Elixir are checked only for their number of
   parameters, not what they take or return.
+- Rust functions (`extern rust`) take and return only `int64`, `float` and
+  `bool`, and only pure functions call them. A wrong declaration is found
+  when cargo builds the NIF, not by `potion check` or the editor.
 - Generics have no constraints (`T: number`), no explicit type arguments
   (`first<int>(...)`), and pure functions cannot be generic.
 - Pure functions only use `int64`, `float` and `bool`: no unions, `match`

@@ -32,6 +32,40 @@ pub struct Options {
     /// were in it: their functions are built in (for tests and tools; their
     /// types are not added to the bare names).
     pub extra_lib: Vec<(String, String)>,
+    /// No NIF is built (`--no-nif`, `no_nif = true`); implies
+    /// `beam_fallback`. Only used to name the setting in errors.
+    pub no_nif: bool,
+    /// What `extern rust` code may use: crates and the project's `.rs` files.
+    pub rust: RustSetup,
+}
+
+/// The Rust code a program's pure functions may call through `extern rust`.
+#[derive(Debug, Clone, Default)]
+pub struct RustSetup {
+    /// `[rust-dependencies]`: crate name and its Cargo.toml value (`"0.2"`,
+    /// `{ version = "1", features = [...] }`), as TOML text.
+    pub dependencies: Vec<(String, String)>,
+    /// The project's `.rs` files (`[build] rust = true`): Rust module name
+    /// (the file stem) and absolute path.
+    pub modules: Vec<(String, PathBuf)>,
+    /// The lock file that pins the crates' versions (`potion-rust.lock`
+    /// next to `potion.toml`), if there are dependencies.
+    pub lock: Option<PathBuf>,
+}
+
+impl RustSetup {
+    /// Whether `path` (`libm::tgamma`'s module part) starts with a crate or
+    /// module the NIF crate has.
+    pub fn knows(&self, path: &str) -> bool {
+        const BUILTIN: &[&str] = &[
+            "std", "core", "alloc", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128",
+            "usize", "bool", "char", "str",
+        ];
+        let first = path.split("::").next().unwrap_or_default();
+        BUILTIN.contains(&first)
+            || self.dependencies.iter().any(|(n, _)| n.replace('-', "_") == first)
+            || self.modules.iter().any(|(n, _)| n == first)
+    }
 }
 
 pub struct CompileOutput {
@@ -41,6 +75,11 @@ pub struct CompileOutput {
     pub forms: String,
     /// Rust source of the NIF library, if the module has pure functions.
     pub rust: Option<String>,
+    /// The `extern rust` shims in `rust`, to point rustc errors at the
+    /// Potion declarations.
+    pub rust_shims: Vec<rustgen::Shim>,
+    /// What the NIF crate may use (from `Options::rust`).
+    pub rust_setup: RustSetup,
     /// The file the module came from and its text, for rendering `warnings`.
     pub path: PathBuf,
     pub source: String,
@@ -320,6 +359,30 @@ fn compile_units(
         let unused: Vec<String> = typecheck::unused_functions(&u.module).iter().map(|f| f.name.clone()).collect();
         u.module.functions.retain(|f| !unused.contains(&f.name));
     }
+    // `extern rust` calls in the functions that are compiled.
+    for u in &units {
+        let mut calls = Vec::new();
+        for f in &u.module.functions {
+            for s in &f.body {
+                rust_calls(s, &mut calls);
+            }
+        }
+        let Some((span, path)) = calls.first() else { continue };
+        let fail = |message: String| Err(FileError { path: u.path.clone(), source: u.source.clone(), error: CompileError::new(message, *span) });
+        if options.beam_fallback {
+            let setting = if options.no_nif { "`no_nif` (`--no-nif`)" } else { "`beam_fallback` (`--beam-fallback`)" };
+            return fail(format!(
+                "`{path}` is a Rust function, which runs only in the NIF: it cannot be used with {setting} on, which also needs every pure function to run on the BEAM; turn {setting} off"
+            ));
+        }
+        if let Some((_, path)) = calls.iter().find(|(_, p)| !options.rust.knows(p)) {
+            let first = path.split("::").next().unwrap_or_default();
+            return fail(format!(
+                "unknown Rust crate `{first}` (in `{path}`): add it under [rust-dependencies] in {} (`{first} = \"<version>\"`), or put `{first}.rs` in a source directory with `rust = true` under [build]",
+                project::FILE
+            ));
+        }
+    }
 
     let program: Vec<&ast::Module> = units.iter().map(|u| &u.module).collect();
     Ok(units
@@ -332,6 +395,8 @@ fn compile_units(
                     forms: String::new(),
                     bridge: String::new(),
                     rust: None,
+                    rust_shims: Vec::new(),
+                    rust_setup: RustSetup::default(),
                     path: u.path.clone(),
                     source: u.source.clone(),
                     warnings,
@@ -339,11 +404,18 @@ fn compile_units(
                 };
             }
             let limited = rustgen::limited_functions(&u.module, &program);
+            let native = rustgen::generate(&u.module, &program, options.beam_fallback, &options.rust);
+            let (rust, rust_shims) = match native {
+                Some(n) => (Some(n.code), n.shims),
+                None => (None, Vec::new()),
+            };
             CompileOutput {
                 module: u.module.name.clone(),
                 forms: codegen::generate(&u.module, &u.path.display().to_string(), options.beam_fallback, &limited),
                 bridge: codegen::bridge(&u.module, &u.path.display().to_string()),
-                rust: rustgen::generate(&u.module, &program, options.beam_fallback),
+                rust,
+                rust_shims,
+                rust_setup: options.rust.clone(),
                 path: u.path.clone(),
                 source: u.source.clone(),
                 warnings,
@@ -693,9 +765,17 @@ pub fn build_nif(out: &CompileOutput, out_dir: &Path, target_dir: Option<&Path>)
     let io = |e: std::io::Error| format!("error writing NIF crate: {e}");
     let crate_dir = out_dir.join("native").join(&out.module);
     std::fs::create_dir_all(crate_dir.join(".cargo")).map_err(io)?;
-    std::fs::write(crate_dir.join("Cargo.toml"), rustgen::cargo_toml(&out.module)).map_err(io)?;
+    std::fs::write(crate_dir.join("Cargo.toml"), rustgen::cargo_toml(&out.module, &out.rust_setup)).map_err(io)?;
     std::fs::write(crate_dir.join(".cargo").join("config.toml"), rustgen::CARGO_CONFIG).map_err(io)?;
     std::fs::write(crate_dir.join("lib.rs"), rust).map_err(io)?;
+    // Every NIF crate of a project has the same dependencies, so one lock
+    // file pins them all: copied in before the build, back after it.
+    let crate_lock = crate_dir.join("Cargo.lock");
+    if let Some(lock) = &out.rust_setup.lock {
+        if lock.is_file() {
+            std::fs::copy(lock, &crate_lock).map_err(io)?;
+        }
+    }
 
     let target_dir = match target_dir {
         Some(t) => t.to_path_buf(),
@@ -704,17 +784,27 @@ pub fn build_nif(out: &CompileOutput, out_dir: &Path, target_dir: Option<&Path>)
     let target_dir = std::path::absolute(&target_dir).map_err(io)?;
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let output = Command::new(&cargo)
-        .args(["build", "--release", "--quiet"])
+        .args(["build", "--release", "--quiet", "--message-format=json-diagnostic-rendered-ansi"])
+        .env("CARGO_TERM_COLOR", "never")
         .current_dir(&crate_dir)
         .env("CARGO_TARGET_DIR", &target_dir)
         .output()
         .map_err(|e| format!("could not run `{cargo}` to build the NIF (is Rust installed?): {e}"))?;
     if !output.status.success() {
-        return Err(format!(
-            "cargo failed to build the NIF for pure functions of `{}`:\n{}",
-            out.module,
-            String::from_utf8_lossy(&output.stderr)
-        ));
+        return Err(nif_build_error(out, &String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr)));
+    }
+    if let Some(lock) = &out.rust_setup.lock {
+        // Without the crate's own entry, which differs per module (Cargo adds it back).
+        if let Ok(text) = std::fs::read_to_string(&crate_lock) {
+            let shared = text
+                .split("\n[[package]]\n")
+                .filter(|block| !block.starts_with("name = \"potion_nif_"))
+                .collect::<Vec<_>>()
+                .join("\n[[package]]\n");
+            if std::fs::read_to_string(lock).ok().as_deref() != Some(shared.as_str()) {
+                std::fs::write(lock, shared).map_err(io)?;
+            }
+        }
     }
 
     let krate = rustgen::crate_name(&out.module);
@@ -787,4 +877,60 @@ mod tests {
         assert!(err.message.contains("has no type `Nope`"), "{}", err.message);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// The `extern rust` calls of a statement: span and Rust path (`libm::tgamma`).
+fn rust_calls(s: &ast::Stmt, out: &mut Vec<(error::Span, String)>) {
+    fn expr(e: &ast::Expr, out: &mut Vec<(error::Span, String)>) {
+        if let ast::ExprKind::ExternCall(c) = &e.kind {
+            if c.rust.is_some() {
+                out.push((e.span, format!("{}::{}", c.module, c.function)));
+            }
+        }
+        e.children().into_iter().for_each(|c| expr(c, out));
+    }
+    s.exprs().into_iter().for_each(|e| expr(e, out));
+    s.blocks().into_iter().flatten().for_each(|s| rust_calls(s, out));
+}
+
+/// The error for a failed NIF build. rustc errors in an `extern rust` shim
+/// point at the Potion declaration; errors in the project's `.rs` files and
+/// anything else are shown as rustc gives them.
+fn nif_build_error(out: &CompileOutput, stdout: &str, stderr: &str) -> String {
+    let mut shown = Vec::new();
+    for line in stdout.lines() {
+        let Ok(msg) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if msg["reason"] != "compiler-message" || msg["message"]["level"] != "error" {
+            continue;
+        }
+        let message = &msg["message"];
+        let text = message["message"].as_str().unwrap_or("error").to_string();
+        let rendered = message["rendered"].as_str().unwrap_or(&text).to_string();
+        let primary = message["spans"].as_array().and_then(|s| s.iter().find(|s| s["is_primary"] == true)).cloned();
+        let shim = primary.as_ref().and_then(|span| {
+            let file = span["file_name"].as_str()?;
+            let line = span["line_start"].as_u64()? as usize;
+            (file == "lib.rs").then(|| out.rust_shims.iter().find(|s| (s.first..=s.last).contains(&line)))?
+        });
+        match shim {
+            Some(shim) => {
+                let (path, source) = match &shim.decl.path {
+                    Some(p) => (p.clone(), std::fs::read_to_string(p).unwrap_or_default()),
+                    None => (out.path.clone(), out.source.clone()),
+                };
+                let label = primary.as_ref().and_then(|s| s["label"].as_str()).map(|l| format!(" ({l})")).unwrap_or_default();
+                let error = CompileError::new(
+                    format!("the Rust function `{}` does not fit this declaration: {text}{label}", shim.path),
+                    shim.decl.span,
+                );
+                shown.push(error.render(&path.display().to_string(), &source));
+            }
+            None => shown.push(rendered.trim_end().to_string()),
+        }
+    }
+    if shown.is_empty() {
+        return format!("cargo failed to build the NIF for pure functions of `{}`:\n{stderr}", out.module);
+    }
+    shown.dedup();
+    shown.join("\n\n")
 }

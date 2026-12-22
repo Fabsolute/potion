@@ -49,7 +49,16 @@ pub struct Project {
     pub elixir: bool,
     /// Hex packages: name → version requirement (`"~> 1.4"`).
     pub dependencies: BTreeMap<String, String>,
+    /// The `.rs` files of the source directories are Rust modules that
+    /// `extern rust` declarations can call.
+    pub rust: bool,
+    /// Crates for `extern rust`: name → Cargo.toml value as TOML text
+    /// (`"0.2"`, `{ version = "1", features = ["x"] }`).
+    pub rust_dependencies: Vec<(String, String)>,
 }
+
+/// The file that pins the versions of `[rust-dependencies]`, next to `potion.toml`.
+pub const RUST_LOCK_FILE: &str = "potion-rust.lock";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +68,8 @@ struct File {
     build: BuildSection,
     #[serde(default)]
     dependencies: BTreeMap<String, String>,
+    #[serde(default, rename = "rust-dependencies")]
+    rust_dependencies: BTreeMap<String, toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -83,11 +94,21 @@ struct BuildSection {
     erlang: bool,
     #[serde(default)]
     elixir: bool,
+    #[serde(default)]
+    rust: bool,
 }
 
 impl Default for BuildSection {
     fn default() -> Self {
-        BuildSection { source: default_source(), output: default_output(), beam_fallback: None, no_nif: false, erlang: false, elixir: false }
+        BuildSection {
+            source: default_source(),
+            output: default_output(),
+            beam_fallback: None,
+            no_nif: false,
+            erlang: false,
+            elixir: false,
+            rust: false,
+        }
     }
 }
 
@@ -135,7 +156,21 @@ impl Project {
                         (with no_nif, beam_fallback is on by default)"
                 .into());
         }
+        let mut rust_dependencies = Vec::new();
+        for (name, value) in parsed.rust_dependencies {
+            let valid = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            if !valid {
+                return Err(format!("`{name}` is not a crate name (letters, digits, `_` and `-`)"));
+            }
+            if !matches!(value, toml::Value::String(_) | toml::Value::Table(_)) {
+                return Err(format!("[rust-dependencies] `{name}` needs a version (`{name} = \"1.0\"`) or a table, as in Cargo.toml"));
+            }
+            rust_dependencies.push((name, value.to_string()));
+        }
         Ok(Project {
+            rust: parsed.build.rust,
+            rust_dependencies,
             name: parsed.project.name,
             version: parsed.project.version,
             source: parsed.build.source.iter().map(|s| root.join(s)).collect(),
@@ -147,6 +182,31 @@ impl Project {
             dependencies: parsed.dependencies,
             root,
         })
+    }
+
+    /// What `extern rust` declarations of the project can call.
+    pub fn rust_setup(&self) -> Result<crate::RustSetup, String> {
+        let mut modules = Vec::new();
+        if self.rust {
+            for path in self.files_with(".rs") {
+                let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                let valid = name.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+                    && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+                if !valid {
+                    return Err(format!("{}: a Rust module file name is lowercase letters, digits and `_`", path.display()));
+                }
+                if let Some((_, other)) = modules.iter().find(|(n, _): &&(String, PathBuf)| *n == name) {
+                    return Err(format!("{} and {} are both Rust module `{name}`", other.display(), path.display()));
+                }
+                if self.rust_dependencies.iter().any(|(d, _)| d.replace('-', "_") == name) {
+                    return Err(format!("{}: Rust module `{name}` has the name of a crate in [rust-dependencies]", path.display()));
+                }
+                let path = path.canonicalize().unwrap_or(path);
+                modules.push((name, path));
+            }
+        }
+        let lock = (!self.rust_dependencies.is_empty()).then(|| self.root.join(RUST_LOCK_FILE));
+        Ok(crate::RustSetup { dependencies: self.rust_dependencies.clone(), modules, lock })
     }
 
     /// Every `.potion` file of the project, sorted.

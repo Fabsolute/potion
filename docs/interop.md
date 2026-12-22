@@ -3,7 +3,8 @@
 ## Calling Erlang and Elixir from Potion
 
 An `extern module` block declares functions of an existing BEAM module, with
-Potion types:
+Potion types (Rust functions are declared with `extern rust module`; see
+[pure functions](pure-functions.md#calling-rust)):
 
 ```potion
 extern module math {                    // Erlang's math module

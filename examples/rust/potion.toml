@@ -1,0 +1,11 @@
+# Pure functions calling Rust: the standard library, a crate from crates.io
+# and this project's own src/geometry.rs. potion-rust.lock pins the crates.
+# Run: potion run Native factorial 5.0
+[project]
+name = "rust"
+
+[build]
+rust = true
+
+[rust-dependencies]
+libm = "0.2"

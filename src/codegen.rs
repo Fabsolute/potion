@@ -1452,6 +1452,9 @@ impl FnGen {
                 }
                 list
             }
+            ExprKind::ExternCall(c) if c.rust.is_some() => {
+                unreachable!("Rust functions are only called from pure functions, which run natively")
+            }
             ExprKind::ExternCall(c) => {
                 let args: Vec<String> = c.args.iter().map(|a| self.expr(a, env)).collect();
                 let call = remote(l, &c.module, &c.function, &args);

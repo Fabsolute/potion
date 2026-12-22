@@ -1869,3 +1869,91 @@ module Order {
         assert!(e.contains(want), "{src}: {e}");
     }
 }
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let name = e.file_name();
+        if name == "_build" || name == "erl_crash.dump" {
+            continue;
+        }
+        if e.path().is_dir() {
+            copy_dir(&e.path(), &to.join(&name));
+        } else {
+            std::fs::copy(e.path(), to.join(&name)).unwrap();
+        }
+    }
+}
+
+/// Compiles a project as `potion build` does (no_nif off).
+fn build_project(root: &Path, options: potion::Options) -> Result<PathBuf, String> {
+    let project = potion::project::Project::find(root).unwrap().unwrap();
+    let options = potion::Options { rust: project.rust_setup()?, ..options };
+    let outs = potion::compile_project(&project, &options).map_err(|e| e.render())?;
+    for o in outs.iter().filter(|o| !o.extern_only) {
+        let forms = potion::write_forms(o, &project.output).unwrap();
+        potion::erlc(&forms, &project.output).unwrap();
+        let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("nif-target");
+        let _guard = NIF_BUILD.lock().unwrap_or_else(|e| e.into_inner());
+        potion::build_nif(o, &project.output, Some(&target))?;
+    }
+    Ok(project.output)
+}
+
+#[test]
+fn extern_rust_functions() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // The example: std, the libm crate and the project's geometry.rs.
+    let dir = out_dir("rust");
+    let root = dir.join("rust");
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/rust"), &root);
+    let out = build_project(&root, potion::Options::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_erlang(
+        &out,
+        &[
+            "'Potion.Native':factorial(5.0) == 120.0",
+            "'Potion.Native':distance(0.0, 0.0, 3.0, 4.0) == 5.0",
+            "'Potion.Native':larger(3, 9) =:= 9",
+            "'Potion.Native':rms(1.0, 7.0) == 5.0",
+            "'Potion.Native':report(27.0) =:= <<\"side 3.0\">>",
+            // An infinite Rust result is badarith, a panic an ordinary error.
+            "(catch 'Potion.Native':factorial(200.0)) =:= {'EXIT', badarith} orelse element(1, element(2, catch 'Potion.Native':factorial(200.0))) =:= badarith",
+            "element(1, element(2, catch 'Potion.Native':square_side(-1.0))) =:= {rust_panic, <<\"negative area: -1\">>}",
+            "'Potion.Native':square_side(16.0) == 4.0",
+        ],
+    );
+    assert!(root.join("potion-rust.lock").is_file());
+
+    // An exported declaration in another file; a pure function of another
+    // module calling it is inlined into the caller's NIF.
+    let root = dir.join("shared");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("potion.toml"), "[project]\nname = \"shared\"\n").unwrap();
+    std::fs::write(root.join("src/decls.potion"), "extern rust module f64 as F64 { export function sqrt(x: float): float; }").unwrap();
+    std::fs::write(root.join("src/a.potion"), "module A { export pure function root(x: float): float { return F64.sqrt(x); } }").unwrap();
+    std::fs::write(root.join("src/b.potion"), "module B { export pure function twice(x: float): float { return A.root(x) * 2.0; } }").unwrap();
+    let out = build_project(&root, potion::Options::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_erlang(&out, &["'Potion.B':twice(9.0) == 6.0", "'Potion.A':root(4.0) == 2.0"]);
+
+    // no_nif and beam_fallback need every pure function on the BEAM.
+    let no_nif = potion::Options { beam_fallback: true, no_nif: true, ..Default::default() };
+    let err = build_project(&root, no_nif).unwrap_err();
+    assert!(err.contains("`f64::sqrt` is a Rust function") && err.contains("turn `no_nif` (`--no-nif`) off"), "{err}");
+    let err = build_project(&root, potion::Options { beam_fallback: true, ..Default::default() }).unwrap_err();
+    assert!(err.contains("`beam_fallback` (`--beam-fallback`)"), "{err}");
+
+    // A declaration that does not fit the Rust function: the error points at it.
+    std::fs::write(root.join("src/decls.potion"), "extern rust module f64 as F64 {\n    export function sqrt(x: float): float;\n    export function powi(x: float, n: int64): float;\n}").unwrap();
+    std::fs::write(root.join("src/b.potion"), "module B { export pure function sq(x: float): float { return F64.powi(x, 2); } }").unwrap();
+    let err = build_project(&root, potion::Options::default()).unwrap_err();
+    assert!(err.contains("the Rust function `f64::powi` does not fit this declaration: mismatched types"), "{err}");
+    assert!(err.contains("decls.potion:3:5"), "{err}");
+
+    // A crate that is not a dependency.
+    std::fs::write(root.join("src/b.potion"), "extern rust module nope { function f(x: float): float; }\nmodule B { export pure function g(x: float): float { return nope.f(x); } }").unwrap();
+    let err = build_project(&root, potion::Options::default()).unwrap_err();
+    assert!(err.contains("unknown Rust crate `nope`") && err.contains("[rust-dependencies]"), "{err}");
+}

@@ -48,6 +48,18 @@ pub struct External {
     /// The real function name (differs from the Potion name with `as`).
     pub function: String,
     pub unchecked: bool,
+    /// An `extern rust` function (`module` is the Rust path).
+    pub rust: Option<RustDecl>,
+}
+
+impl External {
+    /// From a module name as `ExternModule::beam_name` gives it.
+    pub fn new(beam: &str, function: &str, unchecked: bool, decl: RustDecl) -> External {
+        match beam.strip_prefix(RUST_PREFIX) {
+            Some(path) => External { module: path.to_string(), function: function.to_string(), unchecked: true, rust: Some(decl) },
+            None => External { module: beam.to_string(), function: function.to_string(), unchecked, rust: None },
+        }
+    }
 }
 
 /// The functions of one module, by name.
@@ -103,9 +115,9 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
                 type_params: f.type_params.clone(),
                 params: f.params.iter().map(|p| p.ty.clone()).collect(),
                 ret: f.ret.clone(),
-                pure: false,
+                pure: ext.rust,
                 exported: f.export,
-                external: Some(External { module: ext.beam_name(), function: f.target.clone(), unchecked: f.unchecked }),
+                external: Some(External::new(&ext.beam_name(), &f.target, f.unchecked, RustDecl { path: None, span: f.span })),
                 lib: false,
                 receives: None,
             };
@@ -289,7 +301,8 @@ pub fn warnings(module: &Module) -> Vec<Warning> {
         f.body.iter().for_each(|s| extern_calls_stmt(s, &mut called));
     }
     for ext in &module.externs {
-        let beam = ext.beam_name();
+        // A Rust call keeps the Rust path as its module.
+        let beam = if ext.rust { ext.target.clone() } else { ext.beam_name() };
         for f in ext.functions.iter().filter(|f| !f.export) {
             let used = called.iter().any(|(m, g)| (m == &ext.name && g == &f.name) || (m == &beam && g == &f.target));
             if !used {
@@ -701,7 +714,7 @@ impl FnCtx<'_> {
                             span,
                         ));
                     };
-                    e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "self".into(), args: vec![], check: false });
+                    e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "self".into(), args: vec![], check: false, rust: None });
                     Type::Pid(Box::new(t))
                 } else {
                     if args.len() != 2 {
@@ -722,7 +735,7 @@ impl FnCtx<'_> {
                     coerce(&m, &mut args[1], &mt)
                         .map_err(|e| CompileError::new(format!("this process takes `{m}` messages: {}", e.message), e.span))?;
                     let args = std::mem::take(args);
-                    e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "send".into(), args, check: false });
+                    e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "send".into(), args, check: false, rust: None });
                     Type::Void
                 }
             }
@@ -1065,6 +1078,7 @@ impl FnCtx<'_> {
                         function: ext.function.clone(),
                         args: std::mem::take(args),
                         check: !ext.unchecked,
+                        rust: ext.rust.clone(),
                     });
                 }
                 ty
@@ -1617,14 +1631,28 @@ impl FnCtx<'_> {
                 if *swap {
                     args.reverse();
                 }
-                e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: bif.to_string(), args, check: false });
+                e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: bif.to_string(), args, check: false, rust: None });
             }
         }
         e.children_mut().into_iter().for_each(|c| self.guard_calls(c));
     }
 
     fn call(&self, name: &str, sig: &Sig, args: &mut [Expr], scopes: &Scopes, span: Span) -> Result<Type> {
-        if self.pure && sig.external.is_some() {
+        let rust = sig.external.as_ref().is_some_and(|e| e.rust.is_some());
+        if rust && !self.pure {
+            let ps: Vec<String> = sig.params.iter().enumerate().map(|(i, t)| format!("x{}: {t}", i + 1)).collect();
+            let xs: Vec<String> = (1..=sig.params.len()).map(|i| format!("x{i}")).collect();
+            return Err(CompileError::new(
+                format!(
+                    "`{name}` is a Rust function: it can only be called from a pure function, so wrap it in one: `pure function f({}): {} {{ return {name}({}); }}`",
+                    ps.join(", "),
+                    sig.ret,
+                    xs.join(", ")
+                ),
+                span,
+            ));
+        }
+        if self.pure && sig.external.is_some() && !rust {
             return Err(CompileError::new(
                 format!("pure function `{}` cannot call extern function `{name}` (pure functions run natively)", self.name),
                 span,
@@ -2977,6 +3005,41 @@ mod tests {
         let w = super::warnings(&m);
         assert!(w[0].message.contains("`lonely` is never used"), "{}", w[0].message);
         assert_eq!(w[0].span.line, 2);
+    }
+
+    #[test]
+    fn extern_rust() {
+        let check = |src: &str| crate::compile_to_forms(src).map(|_| ()).map_err(|e| e.message);
+        // Called from pure functions only; the error shows a wrapper.
+        let ok = "extern rust module std::cmp as Cmp { function max(a: int64, b: int64): int64; }\n\
+                  module M { export pure function f(a: int64): int64 { return Cmp.max(a, 0); } }";
+        check(ok).unwrap();
+        let err = check(
+            "extern rust module f64 as F64 { function sqrt(x: float): float; }\n\
+             module M { export function f(): float { return F64.sqrt(2.0); } }",
+        )
+        .unwrap_err();
+        assert!(err.contains("`F64.sqrt` is a Rust function: it can only be called from a pure function"), "{err}");
+        assert!(err.contains("`pure function f(x1: float): float { return F64.sqrt(x1); }`"), "{err}");
+        // As a value it is not pure-callable either.
+        let err = check(
+            "extern rust module f64 as F64 { function sqrt(x: float): float; }\n\
+             module M { export function f(xs: list<float>): list<float> { return List.map(xs, F64.sqrt); } }",
+        )
+        .unwrap_err();
+        assert!(err.contains("is a Rust function"), "{err}");
+        for (src, want) in [
+            ("extern rust module m { function f(x: string): float; } module M {}", "parameter `x` of a Rust function must be `int64`, `float` or `bool`"),
+            ("extern rust module m { function f(x: float): list<int>; } module M {}", "a Rust function must return `int64`, `float` or `bool`"),
+            ("extern rust module m { unchecked function f(x: float): float; } module M {}", "leave out `unchecked`"),
+            ("extern rust module m { function f<T>(x: float): float; } module M {}", "cannot have type parameters"),
+            ("extern rust module std.cmp { function f(x: float): float; } module M {}", "a Rust path is written with `::`"),
+        ] {
+            let err = check(src).unwrap_err();
+            assert!(err.contains(want), "{src}: {err}");
+        }
+        // A Rust call in a pure function is not an unused declaration.
+        assert!(crate::compile_to_forms(ok).unwrap().warnings.is_empty());
     }
 
     #[test]

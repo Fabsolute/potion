@@ -326,14 +326,28 @@ pub struct ExternModule {
     /// The Erlang or Elixir module's own name (`math`, `String`).
     pub target: String,
     pub elixir: bool,
+    /// `extern rust module libm`: Rust functions, callable from pure
+    /// functions only (`target` is the Rust path, `std::cmp`).
+    pub rust: bool,
     pub functions: Vec<ExternFunction>,
     pub span: Span,
 }
 
+/// The prefix that marks a Rust path where a BEAM module name is expected
+/// (`ExternModule::beam_name`, shared extern modules).
+pub const RUST_PREFIX: &str = "rust:";
+
 impl ExternModule {
-    /// The BEAM module atom: `math`, or `Elixir.String` for Elixir modules.
+    /// The BEAM module atom: `math`, or `Elixir.String` for Elixir modules;
+    /// `rust:libm` for a Rust module.
     pub fn beam_name(&self) -> String {
-        if self.elixir { format!("Elixir.{}", self.target) } else { self.target.clone() }
+        if self.rust {
+            format!("{RUST_PREFIX}{}", self.target)
+        } else if self.elixir {
+            format!("Elixir.{}", self.target)
+        } else {
+            self.target.clone()
+        }
     }
 }
 
@@ -777,6 +791,17 @@ pub struct ExternCall {
     pub args: Vec<Expr>,
     /// Check at run time that the result has the declared type (not `unchecked`).
     pub check: bool,
+    /// A Rust function (`module` is its Rust path): only in pure functions,
+    /// compiled into the NIF.
+    pub rust: Option<RustDecl>,
+}
+
+/// Where an `extern rust` function is declared, for errors from rustc.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RustDecl {
+    /// The file, if not the calling module's own.
+    pub path: Option<std::path::PathBuf>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]

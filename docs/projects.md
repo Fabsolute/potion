@@ -14,10 +14,14 @@ beam_fallback = false    # also compile pure functions to BEAM code
 no_nif = false           # true: build no Rust; pure functions run on the BEAM
 erlang = false           # true: also compile the .erl files in the source directories
 elixir = false           # true: also compile the .ex files, and write Elixir bridges
+rust = false             # true: the .rs files are Rust modules for `extern rust`
 
 [dependencies]           # Hex packages
 jason = "~> 1.4"
 jsx = "~> 3.1"
+
+[rust-dependencies]      # crates for `extern rust`, as in Cargo.toml
+libm = "0.2"
 ```
 
 Unknown keys are errors. `no_nif = true` turns `beam_fallback` on unless it is
@@ -67,6 +71,23 @@ so Elixir must be installed.
 Package functions are called through `extern` declarations; see
 [interop](interop.md#hex-packages). Example:
 [examples/hex_json](../examples/hex_json).
+
+## Rust dependencies
+
+`[rust-dependencies]` are crates from crates.io that pure functions call
+through `extern rust`; see [pure functions](pure-functions.md#calling-rust).
+
+- Each value is what Cargo.toml would have: a version (`libm = "0.2"`) or a
+  table (`{ version = "1", default-features = false }`).
+- Exact versions are kept in `potion-rust.lock` in the project root (Cargo's
+  lock file, shared by the NIF crates of all modules). Commit it.
+- Cargo downloads and builds the crates with the NIF of each module that
+  needs them.
+- With `rust = true` under `[build]`, every `.rs` file in the source
+  directories is a Rust module of the NIF crates, named after the file. Its
+  name must be lowercase letters, digits and `_`, and may not be a crate's.
+
+Example: [examples/rust](../examples/rust).
 
 ## Erlang and Elixir files
 

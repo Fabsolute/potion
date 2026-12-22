@@ -262,14 +262,19 @@ impl Shared {
                 let iface = m
                     .functions
                     .iter()
-                    .map(|(f, _)| {
+                    .map(|(f, path)| {
                         let sig = Sig {
                             type_params: f.type_params.clone(),
                             params: f.params.iter().map(|p| p.ty.clone()).collect(),
                             ret: f.ret.clone(),
-                            pure: false,
+                            pure: m.beam.starts_with(crate::ast::RUST_PREFIX),
                             exported: true,
-                            external: Some(External { module: m.beam.clone(), function: f.target.clone(), unchecked: f.unchecked }),
+                            external: Some(External::new(
+                                &m.beam,
+                                &f.target,
+                                f.unchecked,
+                                crate::ast::RustDecl { path: Some(path.clone()), span: f.span },
+                            )),
                             lib: false,
                             receives: None,
                         };

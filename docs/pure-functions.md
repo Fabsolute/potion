@@ -110,6 +110,80 @@ downloads rustler from crates.io.
 - `--no-nif` (or `no_nif = true`) builds no Rust at all: pure functions run as
   BEAM code only. It turns on the fallback by itself.
 
+## Calling Rust
+
+Pure functions can call Rust functions: the standard library, crates from
+crates.io and Rust files of the project. They are declared like Erlang
+functions, with `extern rust module` and a Rust path written with `::`:
+
+```potion
+extern rust module std::cmp as Cmp {
+    function max(a: int64, b: int64): int64;
+}
+
+// Methods of f64 are reached through the type: f64::sqrt.
+extern rust module f64 as F64 {
+    function sqrt(x: float): float;
+}
+
+module Stats {
+    export pure function rms(a: float, b: float): float {
+        return F64.sqrt((a * a + b * b) / 2.0);
+    }
+
+    export pure function clamp_low(x: int64): int64 {
+        return Cmp.max(x, 0);
+    }
+}
+```
+
+- Parameters and results are the types pure functions have: `int64` is `i64`,
+  `float` is `f64`, `bool` is `bool`. Type parameters and `unchecked` are not
+  allowed; Rust's compiler checks every call.
+- A Rust function can only be called from a pure function, which runs in the
+  NIF. Elsewhere it is an error that shows a pure wrapper to write:
+
+```potion
+// error: can only be called from a pure function, so wrap it in one
+extern rust module f64 as F64 {
+    function sqrt(x: float): float;
+}
+
+module M {
+    export function root(x: float): float {
+        return F64.sqrt(x);
+    }
+}
+```
+
+- The same rules as other extern modules apply: `as`, `export` and shared
+  declaration files.
+- Crates are listed under `[rust-dependencies]` in `potion.toml`, with the
+  value Cargo.toml would have (`libm = "0.2"`, or a table with `features`).
+  Their exact versions are kept in `potion-rust.lock` next to `potion.toml`;
+  commit it. With `rust = true` under `[build]`, each `.rs` file of the source
+  directories is a Rust module named after the file (`src/geometry.rs` is
+  `extern rust module geometry`). `std`, `core` and the number types need
+  nothing. A path whose first part is none of these is an error before cargo
+  runs. See [projects](projects.md#rust-dependencies).
+- A declaration that does not fit the Rust function (`powi` takes an `i32`,
+  not an `int64`) is reported at the declaration, with rustc's reason. Errors
+  inside the project's `.rs` files are shown as rustc gives them.
+- A Rust function returning an infinite or NaN `float` raises `badarith`,
+  like float arithmetic in Potion. A panic raises
+  `{rust_panic, Message}` (`Message` is a binary) and the VM keeps running;
+  Rust still prints the panic to standard error.
+- Rust functions must behave as pure functions: no side effects, the same
+  result for the same arguments. A call may run twice, when the native limits
+  restart it on a dirty scheduler, and the time spent in Rust does not count
+  towards the call limit.
+- They need the NIF, so a program that calls one does not compile with
+  `--no-nif`, `no_nif = true`, `--beam-fallback` or `beam_fallback = true`;
+  the error names the setting. A declaration that is never called is fine.
+
+Example: [examples/rust](../examples/rust) (std, the `libm` crate and
+`src/geometry.rs`).
+
 ## Performance
 
 The NIF wins clearly once numbers pass the BEAM's small integer range

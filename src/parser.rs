@@ -8,6 +8,7 @@
 //! path     := IDENT ("." IDENT)*
 //! module   := "pure"? "module" IDENT "{" function* "}"
 //! extern   := "extern" "elixir"? "module" IDENT ("." IDENT)* ("as" IDENT)? "{" extern_fn* "}"
+//!           | "extern" "rust" "module" IDENT ("::" IDENT)* ("as" IDENT)? "{" extern_fn* "}"   (`rust`, `elixir` contextual; types int64/float/bool)
 //!             (dotted names only for Elixir; without `as` the last segment is the name, like Elixir's `alias`)
 //! extern_fn:= "export"? "unchecked"? "function" IDENT ("as" IDENT)? tparams? "(" params? ")" (":" type)? ";"
 //! function := "export"? "pure"? "function" IDENT tparams? "(" params? ")" (":" type)? block
@@ -506,7 +507,8 @@ impl Parser {
     fn extern_module(&mut self) -> Result<ExternModule> {
         let span = self.expect(Tok::Extern)?;
         let elixir = matches!(self.peek(), Tok::Ident(w) if w == "elixir");
-        if elixir {
+        let rust = matches!(self.peek(), Tok::Ident(w) if w == "rust");
+        if elixir || rust {
             self.advance();
         }
         if !matches!(self.peek(), Tok::Module) {
@@ -515,6 +517,16 @@ impl Parser {
         self.advance();
         let (mut target, _) = self.ident()?;
         let mut last = target.clone();
+        // A Rust path: `std::cmp`, `my_crate::geometry`.
+        while rust && *self.peek() == Tok::Colon && self.tok_at(1) == Some(&Tok::Colon) {
+            self.advance();
+            self.advance();
+            last = self.ident().map_err(|_| self.unexpected("a name after `::`"))?.0;
+            target = format!("{target}::{last}");
+        }
+        if rust && *self.peek() == Tok::Dot {
+            return Err(CompileError::new("a Rust path is written with `::`: `extern rust module std::cmp`", self.span()));
+        }
         while *self.peek() == Tok::Dot {
             if !elixir {
                 return Err(CompileError::new(
@@ -548,6 +560,12 @@ impl Parser {
                 return Err(CompileError::new(
                     "extern functions cannot be pure: declare them as `export? unchecked? function name(...): type;`",
                     self.span(),
+                ));
+            }
+            if rust && unchecked {
+                return Err(CompileError::new(
+                    "Rust functions are always checked by the Rust compiler: leave out `unchecked`",
+                    fspan,
                 ));
             }
             self.expect(Tok::Function)?;
@@ -588,10 +606,31 @@ impl Parser {
                 ));
             }
             self.expect(Tok::Semi)?;
+            if rust {
+                if !type_params.is_empty() {
+                    return Err(CompileError::new("a Rust function cannot have type parameters here: declare it with the types it is used with", fspan));
+                }
+                // The types pure functions have, which cross to Rust as i64, f64 and bool.
+                let ok = |t: &Type| matches!(t, Type::Int64 | Type::Float | Type::Bool);
+                for p in &params {
+                    if !ok(&p.ty) {
+                        return Err(CompileError::new(
+                            format!("parameter `{}` of a Rust function must be `int64`, `float` or `bool` (the types of pure functions), not `{}`", p.name, p.ty),
+                            p.span,
+                        ));
+                    }
+                }
+                if !ok(&ret) {
+                    return Err(CompileError::new(
+                        format!("a Rust function must return `int64`, `float` or `bool` (the types of pure functions), not `{ret}`"),
+                        fspan,
+                    ));
+                }
+            }
             functions.push(ExternFunction { name: fname, target, type_params, params, ret, unchecked, export, span: fspan });
         }
         self.expect(Tok::RBrace)?;
-        Ok(ExternModule { name, target, elixir, functions, span })
+        Ok(ExternModule { name, target, elixir, rust, functions, span })
     }
 
     /// `(` params? `)`
