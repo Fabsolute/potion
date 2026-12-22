@@ -33,7 +33,7 @@
   (#any-of? @type.builtin "int" "int64" "float" "bool" "void" "atom" "string" "pid"))
 (generic_type name: (identifier) @type)
 ((generic_type name: (identifier) @type.builtin)
-  (#any-of? @type.builtin "list" "map" "pid" "Result" "Option" "server" "Topic"))
+  (#any-of? @type.builtin "list" "map" "pid" "Result" "Option" "server" "Topic" "ref"))
 ((type (identifier) @type.builtin)
   (#any-of? @type.builtin "Result" "Option"))
 (type_parameters (identifier) @type)
@@ -114,7 +114,7 @@
 (spawn_expression "spawn" @keyword)
 (function_declaration "receives" @keyword)
 ((call_expression function: (identifier) @function.builtin)
-  (#any-of? @function.builtin "send" "self" "send_after" "monitor" "demonitor"))
+  (#any-of? @function.builtin "send" "self" "send_after" "monitor" "demonitor" "cancel_timer"))
 (function_declaration (native) @keyword)
 
 ; Lambdas
