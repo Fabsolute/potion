@@ -3536,3 +3536,34 @@ fn binary_data() {
         assert!(message.contains(expected), "{src}: {message}");
     }
 }
+
+/// The coverage check on a struct that holds itself ends.
+#[test]
+fn recursive_struct_coverage() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = "struct Node(value: int, next: Node | :none = :none);\n\
+    module Chain {\n\
+        export function first(at: Node | :none): int { return match at { :none -> 0, n: Node -> n.value }; }\n\
+        export function two(at: Node): int {\n\
+            return match at {\n\
+                Node(value: v, next: Node(value: w, next: :none)) -> v + w,\n\
+                Node(next: :none) -> 1,\n\
+                Node(next: Node(next: _)) -> 2,\n\
+            };\n\
+        }\n\
+        export function demo(): (int, int, int, int, int) {\n\
+            let one = Node(1);\n\
+            return (first(:none), first(one), two(Node(1, next: Node(2))), two(one), two(Node(1, next: Node(2, next: one))));\n\
+        }\n\
+    }\n";
+    let dir = out_dir("recursive_struct");
+    build_files(&[("Chain.potion", src)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["'Potion.Chain':demo() =:= {0, 1, 3, 1, 2}"]);
+    let missing = "struct Node(value: int, next: Node | :none = :none);\n\
+    module U { export function f(at: Node): int { return match at { Node(next: :none) -> 1, Node(next: Node(next: :none)) -> 2 }; } }";
+    let message = compile_error(&[("U.potion", missing)], &potion::Options::default());
+    assert!(message.contains("does not cover `Node(_, Node(_, Node(_, _)))`"), "{message}");
+}

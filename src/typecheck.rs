@@ -4554,6 +4554,13 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
         Type::Struct(n, args) => {
             let ts = struct_fields(n, args);
             let k = ts.len();
+            let short = n.rsplit('.').next().unwrap_or(n).to_string();
+            // Nothing looks inside: the fields need no expanding (which would
+            // never end for a struct that holds itself).
+            if head == P::Any && rows.iter().all(|r| norm(&r[0]) == P::Any) {
+                let w = useful(&defaults(rows), &q[1..], &tys[1..])?;
+                return Some(std::iter::once(W::Struct(short, vec![W::Any; k])).chain(w).collect());
+            }
             let spec = |p: &P| match norm(p) {
                 P::Any => Some(vec![P::Any; k]),
                 P::Struct(_, items) => Some(items),
@@ -4574,7 +4581,6 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
             tys2.extend_from_slice(&tys[1..]);
             let w = useful(&rows2, &q2, &tys2)?;
             let (items, rest) = w.split_at(k);
-            let short = n.rsplit('.').next().unwrap_or(n).to_string();
             Some(std::iter::once(W::Struct(short, items.to_vec())).chain(rest.iter().cloned()).collect())
         }
         Type::List(elem) => {
