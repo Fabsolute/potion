@@ -6,6 +6,7 @@
 (function_declaration
   (visibility)? @context
   (pure)? @context
+  (inline)? @context
   "function" @context
   name: (_) @name
   ("as" @context.extra
