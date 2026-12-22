@@ -210,9 +210,11 @@ fn check_balanced(tokens: &[Token]) -> Result<(), FormatError> {
     Ok(())
 }
 
-const KEYWORDS: [&str; 13] = [
+// `receives` and `in` are contextual, but an atom after them is a value
+// (`receives :ping`, not `receives: ping`) and `in [...]` keeps its space.
+const KEYWORDS: [&str; 16] = [
     "module", "extern", "unchecked", "export", "pure", "function", "return", "let", "if", "else", "true", "false",
-    "match",
+    "match", "for", "in", "receives",
 ];
 
 /// Indices of the `<` and `>` tokens that bracket type arguments or type
@@ -262,6 +264,8 @@ enum Brace {
     Map,
     Block,
     Match,
+    /// `receive { :ping -> n }`: one arm on one line.
+    InlineMatch,
 }
 
 /// Is the word at `idx` a keyword here? `match` is not one after `.`
@@ -284,8 +288,8 @@ fn opens_map(prev: Option<&Token>, in_map: bool) -> bool {
         return false;
     }
     match p.text.as_str() {
-        // `let {tea} = m;`
-        "return" | "let" | "..." => true,
+        // `let {tea} = m;`, `for (k, v) in {"a": 1} => ...`
+        "return" | "let" | "..." | "in" => true,
         "{" => in_map,
         "=" | "(" | "[" | "," | ":" | "|" | "==" | "!=" | "&&" | "||" | "+" | "-" | "*" | "/" | "%" | "<"
         | "<=" | ">=" | "!" => true,
@@ -323,6 +327,25 @@ fn map_after_arrow(tokens: &[Token], idx: usize) -> bool {
         }
         _ => false,
     }
+}
+
+/// Is the `{` at `idx` a body of one arm closed on the same line, with no
+/// `{` in between (`receive { :ping -> n }`)?
+fn one_line_body(tokens: &[Token], idx: usize) -> bool {
+    let mut depth = 0i32;
+    for t in &tokens[idx + 1..] {
+        if t.newlines_before > 0 || t.kind == Kind::Comment || t.text == "{" {
+            return false;
+        }
+        match t.text.as_str() {
+            "(" | "[" => depth += 1,
+            ")" | "]" => depth -= 1,
+            "," if depth == 0 => return false,
+            "}" => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Does the token right before `idx` close a cast like `(int)`?
@@ -415,6 +438,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
     // at the keyword. The value may be `(x)` or a bare expression.
     let mut match_pending: Vec<(usize, usize)> = Vec::new();
     let mut prev_block_close = false;
+    let mut prev_inline_open = false;
     let mut prev_unary = false;
     // `<`/`>` pairs of type arguments and parameters (`list<int>`,
     // `first<T>(`), told apart from comparisons up front.
@@ -464,14 +488,19 @@ pub fn format(src: &str) -> Result<String, FormatError> {
             match_pending.pop();
         }
         let match_open = t == "{" && (match_body || receive_open);
+        // `receive { :ping -> n }` written on one line, with no block inside,
+        // stays on one line.
+        let inline_match = match_open && one_line_body(&tokens, idx);
         // `{}`: an empty block stays on one line.
         let empty_block = tokens.get(idx + 1).is_some_and(|n| n.text == "}" && n.kind != Kind::Comment);
         // A pattern starting the first arm (`{tea, ...rest} -> ...`) is a map.
         let arrow = prev_code.is_some_and(|p| p.kind == Kind::Punct && matches!(p.text.as_str(), "->" | "=>"));
-        let map_open = t == "{"
+        let map_open = inline_match
+            || t == "{"
             && !match_open
             && (opens_map(prev_code, in_map || braces.last() == Some(&Brace::Match)) || (arrow && map_after_arrow(&tokens, idx)));
-        let map_close = t == "}" && in_map;
+        let inline_close = t == "}" && braces.last() == Some(&Brace::InlineMatch);
+        let map_close = t == "}" && (in_map || inline_close);
         let block_close = t == "}" && !map_close;
 
         match t {
@@ -569,6 +598,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     }
                     out.cont = levels;
                 }
+                let inline_open_before = prev_inline_open;
                 let generic_open = t == "<" && generics.contains(&idx);
                 let generic_close = t == ">" && generic_depth > 0 && generics.contains(&idx);
                 // `first<T>(xs)`: the parameter list sticks to `>`.
@@ -577,6 +607,8 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     false
                 } else if generic_open || generic_close || prev_generic_open {
                     false
+                } else if inline_close || inline_open_before {
+                    true
                 } else if matches!(t, ")" | "]" | "}" | "," | ";" | ":" | "." | "?" | ".." | "::") {
                     false
                 } else if matches!(p, "(" | "[" | "{" | "!" | "." | "..." | ".." | "::") || prev_unary {
@@ -611,7 +643,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     }
                     "{" => {
                         brackets.push(false);
-                        braces.push(Brace::Map);
+                        braces.push(if inline_match { Brace::InlineMatch } else { Brace::Map });
                     }
                     ")" | "]" => {
                         brackets.pop();
@@ -628,6 +660,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
         prev = Some(tok);
         prev_code = Some(tok);
         prev_block_close = block_close;
+        prev_inline_open = inline_match;
         prev_unary = unary;
     }
     out.newline();
@@ -942,5 +975,38 @@ module I {
     fn floats_stay_intact() {
         let out = format("module M{function f():float{return 1.5e-3*2.0;}}").unwrap();
         assert!(out.contains("return 1.5e-3 * 2.0;"), "{out}");
+    }
+
+    #[test]
+    fn for_and_receives_atoms() {
+        let src = r#"module M {
+function f(xs: list<int>): int receives :ping|:pong {
+let a=[for(x,y)in[(1,2)]if x>1=>x*y];
+let m={for (k,v) in {"a":1,"b":2}=>[k]:v};
+for n in 1..3{
+send(self(),:ping);
+}
+for x in -3..3, y in xs {
+let z = receive { :ping -> 1 };
+}
+return 0;
+}
+}
+"#.to_string();
+        let want = r#"module M {
+    function f(xs: list<int>): int receives :ping | :pong {
+        let a = [for (x, y) in [(1, 2)] if x > 1 => x * y];
+        let m = {for (k, v) in {"a": 1, "b": 2} => [k]: v};
+        for n in 1..3 {
+            send(self(), :ping);
+        }
+        for x in -3..3, y in xs {
+            let z = receive { :ping -> 1 };
+        }
+        return 0;
+    }
+}
+"#.to_string();
+        assert_eq!(format(&src).unwrap(), want);
     }
 }
