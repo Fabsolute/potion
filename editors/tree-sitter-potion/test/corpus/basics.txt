@@ -2288,6 +2288,7 @@ supervisor App(strategy: :one_for_one, max_restarts: 3) {
     Shop.Payments() as PaymentsEu;
     Gateway(ledger: Ledger);
     Cart(user_id: _, limit: 3);
+    Cart(user_id: _) as Guests idle_timeout 60_000;
     manual Room(city: _, number: _);
     Topic<string, Rooms.ChatMsg>() as Chat;
     Board(chat: Chat);
@@ -2448,6 +2449,15 @@ module M {
             (named_argument
               (field_name)
               (integer)))))
+      (supervisor_child
+        (call_expression
+          (identifier)
+          (argument_list
+            (named_argument
+              (field_name)
+              (identifier))))
+        (identifier)
+        (integer))
       (supervisor_child
         (manual)
         (call_expression

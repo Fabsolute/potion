@@ -189,6 +189,8 @@ module.exports = grammar({
       optional(field('manual', alias('manual', $.manual))),
       field('value', choice($._expression, $.topic_value)),
       optional(seq('as', field('name', $.identifier))),
+      // `idle_timeout 60_000`: closes a keyed server idle that long (ms).
+      optional(seq('idle_timeout', field('idle_timeout', $.integer))),
       ';',
     ),
 
