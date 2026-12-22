@@ -12,16 +12,21 @@ Potion is young. Things that do not exist yet:
 - Types cannot refer to themselves (no recursive types).
 - No generic union operations: a union value is taken apart with `match`,
   `?` or `let ... else`.
-- `atom`, `string` and lists only support `==` and `!=` in Potion itself;
-  everything else goes through Erlang or Elixir functions with `extern`.
-  Maps can be built, read and updated, but sizes, key lists, removal and
-  iteration also go through `extern` (`maps:remove/2` and so on).
-- Lists cannot be indexed with `xs[i]`; only maps can.
-- No loops; use recursion (self tail calls in pure functions become loops in
+- `atom`, `string`, `bytes` and lists only support `==` and `!=` as
+  operators; the rest is the [lib](language.md#the-lib) (`List`, `Map`,
+  `String`, `Bytes`, ...) or Erlang and Elixir functions through `extern`.
+- Lists cannot be indexed with `xs[i]` (use `List.nth`); only maps can.
+- `if` is a statement, not an expression: `let x = if ... { } else { };`
+  does not exist (use `match`).
+- `for` and `while` loops, `break`, `continue` and assignment exist, but not
+  in pure functions (self tail calls in pure functions become loops in
   Rust).
-- Processes have `spawn`, `send`, `receive`, servers and supervisors: no
-  monitors, separate links or children added at run time yet, and servers
-  cannot be generic.
+- Processes have `spawn`, `send`, `receive`, monitors, timers, servers,
+  supervisors, servers opened per key and topics: no separate links,
+  supervisors only start the children they list (or open per key), and
+  servers cannot be generic.
+- In `bytes[...]`, the number of bytes in `bytes(x, n)` is a number or a
+  name, not an expression (`bytes(body, size - 4)` does not exist).
 - `receives` functions and the built-in `send` and `self` cannot be used
   as values without wrapping them in a lambda; a lowercase extern module's
   function (`lists.reverse`) needs a lambda too. A generic function used as
@@ -34,10 +39,10 @@ Potion is young. Things that do not exist yet:
   not by `potion check` or the editor.
 - Generics have no constraints (`T: number`), no explicit type arguments
   (`first<int>(...)`), and pure functions cannot be generic.
-- Pure functions only use `int64`, `float` and `bool`: no unions, `match`
-  or `?` there yet.
-- Reading a missing map key raises `{badkey, Key}`; there is no
-  "get with default" syntax yet (use `maps:get/3` through `extern`).
+- Pure functions only use `int64`, `float` and `bool`: no unions, `bytes`,
+  `match`, `?`, loops, `try` or `raise` there yet.
+- Reading a missing map key with `m[k]` raises `{badkey, Key}`; `Map.get`
+  and `Map.get_or` do not.
 
 Behaviour to be aware of:
 

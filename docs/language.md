@@ -559,14 +559,17 @@ module Wire {
   neither is used where the other is expected, and `string | bytes` is not a
   union (they cannot be told apart at run time). `String.to_bytes` and
   `Bytes.to_string` convert.
-- In a pattern, a segment holds a name, `_` or (for integers) a literal:
+- In a pattern, a segment holds a name, `_` or (for numbers) a literal:
   `bytes[u8(1), u16(size), ...]`. `bytes(x, n)` needs `n`: a number, a name
-  bound by an earlier segment, or a variable. `...rest` is the last segment.
+  bound by an earlier segment of the same `bytes[...]`, or a variable from
+  before the pattern (a name bound elsewhere in the same pattern, as in
+  `(n, bytes[bytes(x, n)])`, does not count). `...rest` is the last segment.
   Data that does not fit simply does not match: too short, too long, a
   different byte.
 - When building, a number that does not fit its segment raises (`"300 does
   not fit in u8"`) instead of being cut; a literal that does not fit is a
-  compile error. A float segment takes an `int` too.
+  compile error. A float segment takes an `int` too. `bytes(x, n)` checks
+  that `x` has exactly `n` bytes and raises otherwise.
 - The whole is a number of full bytes: `bytes[u4(a), u4(b)]` is fine,
   `bytes[u4(a)]` alone is an error, and `...rest` starts on a whole byte.
 - `bytes[...]` patterns work wherever patterns do: `match`, `let ... else`,

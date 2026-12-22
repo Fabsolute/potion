@@ -1451,6 +1451,41 @@ fn bin_element(l: usize, kind: &SegKind, value: String, size: String) -> String 
     format!("{{bin_element,{l},{value},{size},{types}}}")
 }
 
+/// 2 to the power `n`, in decimal.
+fn pow2(n: u32) -> String {
+    // Little-endian decimal digits.
+    let mut digits = vec![1u8];
+    for _ in 0..n {
+        let mut carry = 0;
+        for d in digits.iter_mut() {
+            let v = *d * 2 + carry;
+            *d = v % 10;
+            carry = v / 10;
+        }
+        if carry > 0 {
+            digits.push(carry);
+        }
+    }
+    digits.iter().rev().map(|d| char::from(b'0' + d)).collect()
+}
+
+/// A positive decimal number less one.
+fn minus_one(n: &str) -> String {
+    let mut digits: Vec<u8> = n.bytes().map(|b| b - b'0').collect();
+    for d in digits.iter_mut().rev() {
+        if *d > 0 {
+            *d -= 1;
+            break;
+        }
+        *d = 9;
+    }
+    let text: String = digits.iter().map(|d| char::from(b'0' + d)).collect();
+    match text.trim_start_matches('0') {
+        "" => "0".into(),
+        t => t.into(),
+    }
+}
+
 /// A byte (`0x89`) or a string's UTF-8 bytes (`"PNG"`) in `bytes[...]`.
 fn segment_literal(l: usize, kind: &SegKind, e: &Expr) -> String {
     match (kind, &e.kind) {
@@ -1832,17 +1867,49 @@ impl FnGen {
         format!("{{'fun',{l},{{clauses,[{{clause,{l},[{}],[],[{}]}}]}}}}", params.join(","), body.join(","))
     }
 
+    /// case {V, N} of {X, M} when byte_size(X) =:= M -> X; {X, M} -> erlang:error(<<"bytes(x, M): x has ... bytes">>) end
+    fn size_check(&mut self, l: usize, value: String, n: String) -> String {
+        let x = var(l, &self.fresh_tmp());
+        let m = var(l, &self.fresh_tmp());
+        let pair = format!("{{tuple,{l},[{x},{m}]}}");
+        let size = remote(l, "erlang", "byte_size", &[x.clone()]);
+        let guard = format!("[[{}]]", op2(l, "=:=", size.clone(), m.clone()));
+        let text = remote(
+            l,
+            "erlang",
+            "iolist_to_binary",
+            &[list_of(
+                l,
+                &[
+                    binary_lit(l, "bytes(x, "),
+                    remote(l, "erlang", "integer_to_binary", &[m.clone()]),
+                    binary_lit(l, "): x has "),
+                    remote(l, "erlang", "integer_to_binary", &[size]),
+                    binary_lit(l, " bytes"),
+                ],
+            )],
+        );
+        format!(
+            "{{'case',{l},{{tuple,{l},[{value},{n}]}},[{{clause,{l},[{pair}],{guard},[{x}]}},{}]}}",
+            clause(l, &[pair.clone()], &[remote(l, "erlang", "error", &[text])])
+        )
+    }
+
     /// case V of X when X >= Lo, X =< Hi -> X; X -> erlang:error(<<"... does not fit in u8">>) end
     fn fit_check(&mut self, l: usize, code: String, signed: bool, bits: u32) -> String {
-        let (lo, hi): (i128, i128) = if bits >= 127 {
-            return code;
-        } else if signed {
-            (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+        // The bounds as decimal text: segments may be wider than an i128.
+        let lit = |text: String| match text.strip_prefix('-') {
+            Some(digits) => op1(l, "-", format!("{{integer,{l},{digits}}}")),
+            None => format!("{{integer,{l},{text}}}"),
+        };
+        let (lo, hi) = if signed {
+            let half = pow2(bits - 1);
+            (format!("-{half}"), minus_one(&half))
         } else {
-            (0, (1i128 << bits) - 1)
+            ("0".to_string(), minus_one(&pow2(bits)))
         };
         let x = var(l, &self.fresh_tmp());
-        let guard = format!("[[{},{}]]", op2(l, ">=", x.clone(), int_lit(l, lo)), op2(l, "=<", x.clone(), int_lit(l, hi)));
+        let guard = format!("[[{},{}]]", op2(l, ">=", x.clone(), lit(lo)), op2(l, "=<", x.clone(), lit(hi)));
         let name = format!("{}{bits}", if signed { "i" } else { "u" });
         let text = remote(
             l,
@@ -2194,6 +2261,7 @@ impl FnGen {
             }
             Pattern::Bytes(segs, _) => {
                 let mut parts = Vec::new();
+                let mut bound: Vec<&str> = Vec::new();
                 for seg in segs {
                     let value = match (&seg.kind, &seg.value) {
                         (SegKind::Byte | SegKind::Text, Pattern::Literal(e)) => segment_literal(l, &seg.kind, e),
@@ -2205,11 +2273,14 @@ impl FnGen {
                     };
                     let size = match &seg.kind {
                         SegKind::Bytes(Some(n)) => match &n.kind {
-                            ExprKind::Var(name) => var(l, &env[name]),
+                            ExprKind::Var(name) if bound.contains(&name.as_str()) => var(l, &env[name]),
                             _ => self.expr(n, key_env),
                         },
                         _ => String::new(),
                     };
+                    if let Pattern::Name(name, _) = &seg.value {
+                        bound.push(name);
+                    }
                     parts.push(bin_element(l, &seg.kind, value, size));
                 }
                 format!("{{bin,{l},[{}]}}", parts.join(","))
@@ -2572,11 +2643,15 @@ impl FnGen {
                         }
                         _ => self.expr(&seg.value, env),
                     };
-                    let size = match &seg.kind {
-                        SegKind::Bytes(Some(n)) => self.expr(n, env),
-                        _ => String::new(),
+                    // `bytes(x, n)` checks that `x` has `n` bytes, then adds all of it.
+                    let value = match &seg.kind {
+                        SegKind::Bytes(Some(n)) => {
+                            let n = self.expr(n, env);
+                            self.size_check(l, value, n)
+                        }
+                        _ => value,
                     };
-                    parts.push(bin_element(l, &seg.kind, value, size));
+                    parts.push(bin_element(l, &seg.kind, value, String::new()));
                 }
                 format!("{{bin,{l},[{}]}}", parts.join(","))
             }

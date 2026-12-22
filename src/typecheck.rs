@@ -2741,6 +2741,9 @@ impl FnCtx<'_> {
     fn bind_bytes(&self, segs: &mut [Segment<Pattern>], span: Span, scopes: &Scopes, out: &mut Vec<(String, Type)>) -> Result<()> {
         let mut bits: u64 = 0;
         let count = segs.len();
+        // A size names a variable from before the pattern, or one bound by an
+        // earlier segment of this `bytes[...]`.
+        let first = out.len();
         for (i, seg) in segs.iter_mut().enumerate() {
             let sspan = seg.span;
             let (want, what) = match &seg.kind {
@@ -2755,7 +2758,7 @@ impl FnCtx<'_> {
                 SegKind::Bytes(n) => {
                     match n.as_ref().map(|e| &e.kind) {
                         Some(ExprKind::Var(name)) => {
-                            let t = out.iter().rev().find(|(n, _)| n == name).map(|(_, t)| t.clone()).or_else(|| scopes.lookup(name));
+                            let t = out[first..].iter().rev().find(|(n, _)| n == name).map(|(_, t)| t.clone()).or_else(|| scopes.lookup(name));
                             match t {
                                 Some(Type::Int) | Some(Type::Int64) => {}
                                 Some(t) => return Err(CompileError::new(format!("the number of bytes is an `int`; `{name}` is a `{t}`"), sspan)),
@@ -4158,7 +4161,8 @@ fn lit_int(e: &Expr) -> Option<i128> {
 /// Whether `v` fits an integer segment of `bits` bits.
 fn fits(v: i128, signed: bool, bits: u32, span: Span) -> Result<()> {
     let (lo, hi) = if bits >= 127 {
-        (i128::MIN, i128::MAX)
+        // Larger literals than an i128 are checked at run time.
+        (if signed { i128::MIN } else { 0 }, i128::MAX)
     } else if signed {
         (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
     } else {
@@ -4329,6 +4333,10 @@ fn guard_safe(e: &Expr) -> Result<()> {
         ExprKind::Try(_) => return bad("`?`"),
         ExprKind::TryCatch(_) | ExprKind::Raise(_) => return bad("`try` or `raise`"),
         ExprKind::Cast(Type::Int64, _) => return bad("a cast to `int64`"),
+        // A number is checked against its segment's size, which a guard cannot do.
+        ExprKind::Bytes(segs) if segs.iter().any(|s| matches!(s.kind, SegKind::Int { .. }) && lit_int(&s.value).is_none()) => {
+            return bad("an integer segment of `bytes[...]` that is not a literal")
+        }
         _ => {}
     }
     e.children().into_iter().try_for_each(guard_safe)
@@ -4366,7 +4374,8 @@ fn to_p(p: &Pattern) -> P {
         }
         Pattern::Map(..) => P::Some(6),
         Pattern::Range(..) => P::Some(0),
-        Pattern::Prefix(..) | Pattern::Bytes(..) => P::Some(3),
+        Pattern::Prefix(..) => P::Some(3),
+        Pattern::Bytes(..) => P::Some(12),
         Pattern::Equal(_) | Pattern::After(_) => P::Some(9),
         Pattern::Or(alts, _) => P::Or(alts.iter().map(to_p).collect()),
         Pattern::Struct(name, fields, _) => P::Struct(name.clone(), fields.iter().map(|(_, p)| to_p(p)).collect()),
@@ -4412,6 +4421,7 @@ fn compatible(p: &P, m: &Type) -> bool {
         P::Nil | P::Cons(..) => matches!(m, Type::List(_)),
         P::Some(0) => matches!(m, Type::Int | Type::Int64 | Type::Float),
         P::Some(3) => *m == Type::String,
+        P::Some(12) => *m == Type::Bytes,
         P::Some(9) => true,
         P::Some(_) => matches!(m, Type::Map(..)),
         P::Or(alts) => alts.iter().any(|p| compatible(p, m)),

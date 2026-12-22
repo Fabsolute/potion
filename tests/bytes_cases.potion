@@ -60,4 +60,34 @@ module ByteCases {
             String.to_bytes("hé"),
         );
     }
+
+    export function sized(x: bytes, n: int): bytes {
+        return bytes[u8(1), bytes(x, n), 2];
+    }
+
+    // Wider than 64 bits; a size from a variable that was assigned.
+    export function wide_numbers(x: int): bytes {
+        let n = 1;
+        n = n + 1;
+        let w = bytes[u128(x)];
+        let bytes[bytes(head, n), ..._] = w else {
+            return bytes[];
+        };
+        return head;
+    }
+
+    export function guarded(b: bytes, n: int): int {
+        return match n {
+            x if b == bytes[u8(5), "a"] -> x,
+            _ -> 0,
+        };
+    }
+
+    export function either(v: bytes | int): int {
+        return match v {
+            bytes[1] -> 1,
+            n: int -> n,
+            _ -> 3,
+        };
+    }
 }

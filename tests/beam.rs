@@ -3502,6 +3502,12 @@ fn binary_data() {
             "'Potion.ByteCases':wide(5) =:= <<160,0,80>>",
             "try 'Potion.ByteCases':wide(8) catch error:<<\"8 does not fit in u3\">> -> caught end =:= caught",
             "try 'Potion.ByteCases':numbers(40000, 1) catch error:<<\"40000 does not fit in i16\">> -> caught end =:= caught",
+            "'Potion.ByteCases':sized(<<7,8>>, 2) =:= <<1,7,8,2>>",
+            "try 'Potion.ByteCases':sized(<<7,8,9>>, 2) catch error:<<\"bytes(x, 2): x has 3 bytes\">> -> caught end =:= caught",
+            "'Potion.ByteCases':wide_numbers((1 bsl 128) - 1) =:= <<255,255>>",
+            "try 'Potion.ByteCases':wide_numbers(1 bsl 128) catch error:<<\"340282366920938463463374607431768211456 does not fit in u128\">> -> caught end =:= caught",
+            "{'Potion.ByteCases':guarded(<<5,97>>, 3), 'Potion.ByteCases':guarded(<<5>>, 3)} =:= {3, 0}",
+            "[ 'Potion.ByteCases':either(V1) || V1 <- [<<1>>, 7, <<2>>] ] =:= [1, 7, 3]",
             // The lib.
             "'Potion.ByteCases':lib() =:= {3, <<2,3>>, <<>>, <<>>, <<\"cafe\">>, {ok, <<202,254>>}, none, none, {ok, <<\"hi\">>}, none, <<1,2,3>>, <<104,195,169>>}",
         ],
@@ -3522,6 +3528,8 @@ fn binary_data() {
         ("module U { export function f(b: bytes): int { return match b { bytes[u8(x), bytes(y)] -> x, _ -> 0 }; } }", "says how many bytes"),
         ("module U { export function f(b: bytes): int { let bytes[u8(n), ..._] = b; return n; } }", "does not match every `bytes`"),
         ("module U { export function f(b: bytes): int { return match b { bytes[f32(1.5)] -> 1, bytes[u8((x, y))] -> 2, _ -> 0 }; } }", "holds a name, `_` or an integer"),
+        ("module U { export function f(b: bytes, n: int): int { return match n { x if b == bytes[u8(x)] -> 1, _ -> 0 }; } }", "a guard cannot use an integer segment"),
+        ("module U { export function f(): bytes { return bytes[u128(-1)]; } }", "-1 does not fit in `u128`"),
     ];
     for (src, expected) in errors {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
