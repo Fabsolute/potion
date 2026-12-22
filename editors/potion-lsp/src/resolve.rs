@@ -12,8 +12,8 @@ use std::collections::HashMap;
 
 use potion_fmt::{Kind, Token};
 
-const KEYWORDS: [&str; 10] =
-    ["module", "export", "pure", "function", "return", "let", "if", "else", "true", "false"];
+const KEYWORDS: [&str; 11] =
+    ["module", "export", "pure", "function", "return", "let", "if", "else", "true", "false", "for"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymKind {
@@ -1178,6 +1178,11 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         // Lambdas whose body we are in: (first token after the body, scopes
         // to keep when it ends).
         let mut lambdas: Vec<(usize, usize)> = Vec::new();
+        // `for` sources: a pattern's tokens are skipped (bound up front),
+        // and its names become visible after its source, in the `for`'s
+        // scope: (token, scope, names).
+        let mut for_skips: HashMap<usize, usize> = HashMap::new();
+        let mut for_names: Vec<(usize, usize, Vec<(String, usize)>)> = Vec::new();
         while j < tokens.len() {
             while let Some(&(end, keep)) = lambdas.last() {
                 if j < end {
@@ -1186,7 +1191,71 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 scopes.truncate(keep);
                 lambdas.pop();
             }
+            for (_, si, names) in for_names.iter_mut().filter(|(at, _, _)| *at == j) {
+                if let Some(scope) = scopes.get_mut(*si) {
+                    scope.extend(names.drain(..));
+                }
+            }
+            if let Some(&to) = for_skips.get(&j) {
+                j = to;
+                continue;
+            }
             let t = &tokens[j];
+            // `for p in xs, q in 1..3 if c { ... }`, `[for ... => e]`,
+            // `{for ... => [k]: v}`: the patterns' names last until the end
+            // of the body, or of the brackets.
+            if t.text == "for" && t.kind == Kind::Word && !(j > 0 && matches!(txt(j - 1), "." | "function")) {
+                let bracketed = j > 0 && matches!(txt(j - 1), "[" | "{");
+                let keep = scopes.len();
+                scopes.push(HashMap::new());
+                let mut p = j + 1;
+                let mut end = None;
+                loop {
+                    let inn = scan_to(&tokens, p, &["in"]);
+                    if txt(inn) != "in" {
+                        break;
+                    }
+                    let names = bind_pattern(&tokens, p, inn, SymKind::Variable, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs, &mut remote);
+                    for_skips.insert(p, inn + 1);
+                    // The source ends at `,`, `if`, `=>` or the body's `{`.
+                    let mut k = inn + 1;
+                    let mut d = 0usize;
+                    while k < tokens.len() {
+                        let s = txt(k);
+                        if d == 0 && (matches!(s, "," | "if" | "=>" | ";") || (s == "{" && !opens_map(txt(k - 1)))) {
+                            break;
+                        }
+                        match s {
+                            "(" | "[" | "{" => d += 1,
+                            ")" | "]" | "}" => {
+                                if d == 0 {
+                                    break;
+                                }
+                                d -= 1;
+                            }
+                            _ => {}
+                        }
+                        k += 1;
+                    }
+                    for_names.push((k, keep, names));
+                    if txt(k) == "," {
+                        p = k + 1;
+                        continue;
+                    }
+                    if !bracketed {
+                        // The body: after `if filter`, the block.
+                        let body = if txt(k) == "{" { k } else { scan_to(&tokens, k, &["{"]) };
+                        if txt(body) == "{" {
+                            end = Some(scan_to(&tokens, body + 1, &[]) + 1);
+                        }
+                    }
+                    break;
+                }
+                let end = if bracketed { scan_to(&tokens, j + 1, &[]) } else { end.unwrap_or(tokens.len()) };
+                lambdas.push((end, keep));
+                j += 1;
+                continue;
+            }
             if t.text == "match" && !(j > 0 && matches!(txt(j - 1), "." | "function")) {
                 match_pending.push(open.len());
             }

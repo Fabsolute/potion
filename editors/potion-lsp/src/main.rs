@@ -1999,9 +1999,9 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
 
 // ---------- completion ----------
 
-const KEYWORDS: [&str; 22] = [
+const KEYWORDS: [&str; 24] = [
     "module", "struct", "extern", "unchecked", "export", "pure", "inline", "function", "return", "let", "if", "else", "true", "false",
-    "namespace", "use", "match", "type", "receive", "receives", "spawn", "after",
+    "namespace", "use", "match", "type", "receive", "receives", "spawn", "after", "for", "in",
 ];
 fn completions(text: &str) -> Vec<CompletionItem> {
     let mut items: Vec<CompletionItem> = KEYWORDS
@@ -2383,6 +2383,22 @@ mod cross_module_tests {
         assert!(d[0].message.contains("never used"), "{}", d[0].message);
         assert_eq!(d[0].range.start, Position::new(2, 18));
         assert_eq!(d[0].range.end, Position::new(2, 24));
+    }
+
+    #[test]
+    fn for_patterns() {
+        let src = "module M {\n    function f(xs: list<int>): int {\n        let m = {for (k, v) in {\"a\": 1} => [k]: v};\n        for n in xs, i in 1..n if i > 1 {\n            f([i]);\n        }\n        let n = [for n in xs => n];\n        return n;\n    }\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        // `[k]: v` are the pattern's names
+        assert_eq!(r.symbol_at(2, 44), r.symbol_at(2, 22));
+        assert_eq!(r.symbol_at(2, 48), r.symbol_at(2, 25));
+        // `1..n`: the earlier source; `i > 1` and the body see `i`
+        assert_eq!(r.symbol_at(3, 29), r.symbol_at(3, 12));
+        assert_eq!(r.symbol_at(3, 34), r.symbol_at(3, 21));
+        assert_eq!(r.symbol_at(4, 15), r.symbol_at(3, 21));
+        // after the comprehension, `n` is the `let`
+        assert_eq!(r.symbol_at(7, 15), r.symbol_at(6, 12));
+        assert_ne!(r.symbol_at(6, 32), r.symbol_at(6, 12));
     }
 
     #[test]
