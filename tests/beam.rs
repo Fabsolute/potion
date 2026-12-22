@@ -1604,3 +1604,85 @@ module Fns {
         assert!(e.contains(want), "{src}: {e}");
     }
 }
+
+#[test]
+fn pipes() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("pipes");
+    build_files(&[("Pipes.potion", &read_example("Pipes.potion"))], &potion::Options::default(), &dir);
+    let p = |call: &str, want: &str| format!("'Potion.Pipes':{call} =:= {want}");
+    assert_erlang(
+        &dir,
+        &[
+            &p("big_prices([50, 120, 200])", "<<\"120, 200\">>"),
+            &p("doubled([1, 2, 3])", "[6, 4, 2]"),
+            &p("parse_plus_one(<<\" 5 \">>)", "{ok, 6}"),
+            &p("parse_plus_one(<<\"x\">>)", "none"),
+            &p("has_many([1, 2, 3])", "true"),
+            &p("has_many([1, 2])", "false"),
+        ],
+    );
+
+    let src = r#"
+module Order {
+    function noisy(n: int): int receives int {
+        send(self(), n);
+        return n;
+    }
+    // The left side runs before the other arguments, also with `_`.
+    export function order(): (int, int, int) receives int {
+        let r = noisy(1) |> Int.max(noisy(2), _);
+        let a = receive { n: int -> n };
+        let b = receive { n: int -> n };
+        return (r, a, b);
+    }
+    export function call_var(x: int): int {
+        let f = (y: int) => y + 1;
+        return x |> f() |> Int.max(10, _);
+    }
+    export function in_guard(xs: list<int>): int {
+        return match xs {
+            [x, ..._] if xs |> List.length() > 1 -> x,
+            [x, ..._] if List.length(xs) |> Int.max(List.length(xs)) > 5 -> x + 1,
+            _ -> 0,
+        };
+    }
+    export pure function squares(x: int64): int64 {
+        return x |> square() |> square();
+    }
+    pure function square(x: int64): int64 {
+        return x * x;
+    }
+}
+"#;
+    build_files(&[("Order.potion", src)], &potion::Options { beam_fallback: true, ..Default::default() }, &dir);
+    let f = |call: &str, want: &str| format!("'Potion.Order':{call} =:= {want}");
+    assert_erlang(
+        &dir,
+        &[
+            &f("order()", "{2, 1, 2}"),
+            &f("call_var(3)", "10"),
+            &f("call_var(30)", "31"),
+            &f("in_guard([7, 8])", "7"),
+            &f("in_guard([7])", "0"),
+            &f("squares(3)", "81"),
+        ],
+    );
+
+    let err = |src: &str| compile_error(&[("Bad.potion", src)], &potion::Options::default());
+    for (src, want) in [
+        ("module Bad { export function f(x: int): string { return x |> Int.to_string; } }", "write `Int.to_string()`"),
+        ("module Bad { export function f(x: int): int { return x |> Int.max(_ + 1, 2); } }", "`f(_ + 1)` is not allowed"),
+        ("module Bad { export function f(x: int): int { return x |> Int.max(_, _); } }", "only once"),
+        ("module Bad { export function f(x: int): int { return _; } }", "`_` stands for the value piped in"),
+        ("module Bad { export function f(x: int): int { let g = (y: int) => y; return x |> g; } }", "write `g()`"),
+        ("module Bad { export function f(xs: list<int>): int { return xs |> List.map((y) => _) |> List.length(); } }", "`_` stands for"),
+        ("module Bad { export function f(x: int): int { return x |> 1 + 2; } }", "must be a function call"),
+    ] {
+        let e = err(src);
+        assert!(e.contains(want), "{src}: {e}");
+    }
+}

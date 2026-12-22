@@ -659,6 +659,14 @@ pub enum ExprKind {
     /// parser's guess for `Upper.name`; a variable of that name makes it a
     /// map read). The type checker turns it into a `Lambda`.
     FnRef(String, String),
+    /// `x |> f(a)`: the value on the left goes in as the first argument of
+    /// the call on the right, or where `_` is (`x |> f(a, _)`). The right side
+    /// is a call, or a call with `?` after it. Kept for the formatter; the
+    /// type checker turns it into the call, or keeps it (the call then holds
+    /// a `Placeholder` and the left side is evaluated first).
+    Pipe(Box<Expr>, Box<Expr>),
+    /// `_` as an argument of the call on the right of `|>`.
+    Placeholder,
     /// A call of a function value: `f(x)` where `f` is a variable (the type
     /// checker turns such a `Call` into this).
     Apply(Box<Expr>, Vec<Expr>),
@@ -710,6 +718,8 @@ impl Expr {
             ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::Spawn(a) => vec![a],
             ExprKind::Receive(after) => after.iter().map(|a| &**a).collect(),
             ExprKind::Apply(f, args) => std::iter::once(&**f).chain(args.iter()).collect(),
+            ExprKind::Pipe(a, b) => vec![a, b],
+            ExprKind::Placeholder => vec![],
             ExprKind::Lambda(_) | ExprKind::FnRef(..) => vec![],
             ExprKind::Match(value, arms) => std::iter::once(&**value)
                 .chain(arms.iter().flat_map(|arm| {
@@ -771,6 +781,8 @@ impl Expr {
             ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::Spawn(a) => vec![a],
             ExprKind::Receive(after) => after.iter_mut().map(|a| &mut **a).collect(),
             ExprKind::Apply(f, args) => std::iter::once(&mut **f).chain(args.iter_mut()).collect(),
+            ExprKind::Pipe(a, b) => vec![a, b],
+            ExprKind::Placeholder => vec![],
             ExprKind::Lambda(_) | ExprKind::FnRef(..) => vec![],
             ExprKind::Match(value, arms) => std::iter::once(&mut **value)
                 .chain(arms.iter_mut().flat_map(|arm| {

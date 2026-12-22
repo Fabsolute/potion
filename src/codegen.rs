@@ -1336,6 +1336,16 @@ impl FnGen {
                 format!("{{'fun',{l},{{clauses,[{{clause,{l},[{}],[],[{}]}}]}}}}", params.join(","), body.join(","))
             }
             ExprKind::FnRef(..) => unreachable!("the type checker makes it a lambda"),
+            // begin Pipe = <left>, f(..., Pipe, ...) end: the left side first.
+            ExprKind::Pipe(lhs, call) => {
+                let left = self.expr(lhs, env);
+                let v = self.fresh_var("Pipe");
+                let mut env2 = env.clone();
+                env2.insert("_".to_string(), v.clone());
+                let call = self.expr(call, &env2);
+                format!("{{block,{l},[{{match,{l},{},{left}}},{call}]}}", var(l, &v))
+            }
+            ExprKind::Placeholder => var(l, &env["_"]),
             ExprKind::Apply(f, args) => {
                 let fc = self.expr(f, env);
                 let args: Vec<String> = args.iter().map(|a| self.expr(a, env)).collect();

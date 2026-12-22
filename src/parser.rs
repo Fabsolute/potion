@@ -45,7 +45,8 @@
 //! postfix  := primary ("[" expr "]" | "." IDENT)*  (`m.tea` is `m[:tea]`)
 //! lambda   := "(" (IDENT (":" type)? ("," IDENT (":" type)?)*)? ")" (":" type)? "=>" (block | expr)   (a primary)
 //! fnref    := path "." IDENT   (no `(` after it, path starting uppercase: a function as a value; a variable `Config.port` is a map read)
-//! expr     := precedence climbing over || && == != < <= > >= + - * / % and unary - !
+//! expr     := precedence climbing over || && == != < <= > >= |> + - * / % and unary - !
+//! pipe     := expr "|>" call "?"?   (`x |> f(a)` is `f(x, a)`; `x |> f(a, _)` is `f(a, x)`; between `+` and comparisons)
 //! ```
 
 use crate::ast::*;
@@ -1177,19 +1178,30 @@ impl Parser {
             Tok::Le => (BinOp::Le, 4),
             Tok::Gt => (BinOp::Gt, 4),
             Tok::Ge => (BinOp::Ge, 4),
-            Tok::Plus => (BinOp::Add, 5),
-            Tok::Minus => (BinOp::Sub, 5),
-            Tok::Star => (BinOp::Mul, 6),
-            Tok::Slash => (BinOp::Div, 6),
-            Tok::Percent => (BinOp::Rem, 6),
+            Tok::Plus => (BinOp::Add, 6),
+            Tok::Minus => (BinOp::Sub, 6),
+            Tok::Star => (BinOp::Mul, 7),
+            Tok::Slash => (BinOp::Div, 7),
+            Tok::Percent => (BinOp::Rem, 7),
             _ => return None,
         })
     }
 
+    /// `|>` binds looser than `+` and tighter than comparisons.
+    const PIPE_PREC: u8 = 5;
+
     /// Precedence climbing; all binary operators are left-associative.
     fn binary(&mut self, min_prec: u8) -> Result<Expr> {
         let mut lhs = self.unary()?;
-        while let Some((op, prec)) = Self::binop(self.peek()) {
+        loop {
+            if *self.peek() == Tok::PipeGt && Self::PIPE_PREC >= min_prec {
+                self.advance();
+                let rhs = self.binary(Self::PIPE_PREC + 1)?;
+                let span = lhs.span;
+                lhs = Expr::new(ExprKind::Pipe(Box::new(lhs), Box::new(rhs)), span);
+                continue;
+            }
+            let Some((op, prec)) = Self::binop(self.peek()) else { break };
             if prec < min_prec {
                 break;
             }
@@ -1498,6 +1510,10 @@ impl Parser {
             Tok::LBrace => self.brace(),
             Tok::Match => self.match_expr(),
             // `receive { ... }` and `spawn f(x)`: contextual words.
+            Tok::Ident(name) if name == "_" => {
+                self.advance();
+                Ok(Expr::new(ExprKind::Placeholder, span))
+            }
             Tok::Ident(name) if name == "receive" && self.tok_at(1) == Some(&Tok::LBrace) => self.receive_expr(),
             Tok::Ident(name) if name == "spawn" && matches!(self.tok_at(1), Some(Tok::Ident(_))) => {
                 self.advance();
@@ -1652,6 +1668,8 @@ mod tests {
             ExprKind::Lambda(l) => format!("lambda/{}", l.params.len()),
             ExprKind::FnRef(m, f) => format!("{m}.{f}"),
             ExprKind::Apply(f, args) => format!("{}({})", show(f), args.iter().map(show).collect::<Vec<_>>().join(", ")),
+            ExprKind::Pipe(a, b) => format!("({} |> {})", show(a), show(b)),
+            ExprKind::Placeholder => "_".into(),
         }
     }
 
@@ -1732,6 +1750,8 @@ mod tests {
         assert_eq!(show(&parse_expr("(int) x * 2")), "(((int) x) * 2)");
         assert_eq!(show(&parse_expr("(int) (x / 2.0) + (y)")), "(((int) (x / 2.0)) + y)");
         assert_eq!(show(&parse_expr("-(float) -3")), "(-((float) (-3)))");
+        assert_eq!(show(&parse_expr("xs |> f() |> g(_, 1) > 1 + 2")), "(((xs |> f()) |> g(_, 1)) > (1 + 2))");
+        assert_eq!(show(&parse_expr("a + b |> f() == c")), "(((a + b) |> f()) == c)");
     }
 
     #[test]

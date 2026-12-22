@@ -228,6 +228,7 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
             spawning: std::cell::Cell::new(false),
             in_lambda: false,
             infer: None,
+            pipe: Default::default(),
         };
         let returns = ctx.block(&mut f.body, &mut scopes)?;
         if !returns && f.ret != Type::Void {
@@ -394,6 +395,27 @@ struct FnCtx<'a> {
     in_lambda: bool,
     /// While inferring a lambda's return type: the types its `return`s give.
     infer: Option<std::cell::RefCell<Vec<Type>>>,
+    /// The types of the values piped into the calls being checked (`_`).
+    pipe: std::cell::RefCell<Vec<Type>>,
+}
+
+/// Whether `e` holds a `_` other than as a direct argument of a `|>` call
+/// (the right side of a nested `|>` has its own).
+fn stray_placeholder(e: &Expr) -> Option<Span> {
+    match &e.kind {
+        ExprKind::Placeholder => Some(e.span),
+        ExprKind::Pipe(lhs, _) => stray_placeholder(lhs),
+        _ => e.children().into_iter().find_map(stray_placeholder),
+    }
+}
+
+/// A value whose evaluation has no effects: it may go into a piped call's
+/// argument list as it is.
+fn simple(e: &Expr) -> bool {
+    matches!(
+        e.kind,
+        ExprKind::Var(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Atom(_)
+    )
 }
 
 /// In an expected function type, a type parameter of the called function
@@ -672,6 +694,16 @@ impl FnCtx<'_> {
                 }
             }
             ExprKind::Try(inner) => self.try_expr(inner, scopes, span)?,
+            ExprKind::Pipe(..) => return self.pipe(e, scopes),
+            ExprKind::Placeholder => match self.pipe.borrow().last() {
+                Some(t) => t.clone(),
+                None => {
+                    return Err(CompileError::new(
+                        "`_` stands for the value piped in: it can only be an argument of the call on the right of `|>`, as in `x |> f(a, _)`",
+                        span,
+                    ))
+                }
+            },
             // Integer literals are `int`, except in pure functions, where only
             // `int64` exists.
             ExprKind::Int(text) => {
@@ -1482,6 +1514,25 @@ impl FnCtx<'_> {
     /// In a guard, calls of the `lib` functions in [`GUARD_FUNCTIONS`] become
     /// calls of the BEAM guard functions.
     fn guard_calls(&self, e: &mut Expr) {
+        // A guard has no effects, so a kept `|>` can become the plain call
+        // (a guard cannot hold `begin ... end`).
+        if let ExprKind::Pipe(lhs, call) = &mut e.kind {
+            fn fill(e: &mut Expr, value: &mut Option<Expr>) {
+                if matches!(e.kind, ExprKind::Placeholder) {
+                    if let Some(v) = value.take() {
+                        *e = v;
+                    }
+                    return;
+                }
+                if !matches!(e.kind, ExprKind::Pipe(..)) {
+                    e.children_mut().into_iter().for_each(|c| fill(c, value));
+                }
+            }
+            let mut value = Some(std::mem::replace(&mut **lhs, Expr::new(ExprKind::Placeholder, e.span)));
+            let mut call = std::mem::replace(&mut **call, Expr::new(ExprKind::Placeholder, e.span));
+            fill(&mut call, &mut value);
+            *e = call;
+        }
         if let ExprKind::RemoteCall(m, f, args) = &mut e.kind {
             let lib = self.others.get(m.as_str()).and_then(|i| i.get(f.as_str())).is_some_and(|s| s.lib);
             if let Some((_, _, bif, swap)) = GUARD_FUNCTIONS.iter().find(|(gm, gf, _, _)| lib && gm == m && gf == f) {
@@ -1533,6 +1584,80 @@ impl FnCtx<'_> {
             coerce(pt, arg, &at)?;
         }
         Ok(sig.ret.clone())
+    }
+
+    /// `x |> f(a)`: becomes `f(x, a)` (`f(a, x)` for `f(a, _)`) when the
+    /// order of evaluation cannot be seen; otherwise the `Pipe` stays, its
+    /// call holding a `Placeholder`, and the left side is evaluated first.
+    fn pipe(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        let ExprKind::Pipe(lhs, rhs) = &mut e.kind else { unreachable!() };
+        // `x |> f()?` is `(x |> f())?`.
+        if let ExprKind::Try(inner) = &mut rhs.kind {
+            let inner = std::mem::replace(&mut **inner, Expr::new(ExprKind::Placeholder, span));
+            let lhs = std::mem::replace(&mut **lhs, Expr::new(ExprKind::Placeholder, span));
+            let rspan = rhs.span;
+            let pipe = Expr::new(ExprKind::Pipe(Box::new(lhs), Box::new(inner)), span);
+            *e = Expr::new(ExprKind::Try(Box::new(pipe)), rspan);
+            return self.expr(e, scopes);
+        }
+        let rspan = rhs.span;
+        let args = match &mut rhs.kind {
+            ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) => args,
+            ExprKind::FnRef(m, f) => {
+                return Err(CompileError::new(
+                    format!("the right side of `|>` must be a call: write `{m}.{f}()`"),
+                    rspan,
+                ))
+            }
+            ExprKind::Var(name) => {
+                return Err(CompileError::new(format!("the right side of `|>` must be a call: write `{name}()`"), rspan))
+            }
+            _ => {
+                return Err(CompileError::new(
+                    "the right side of `|>` must be a function call, as in `x |> List.reverse()` or `x |> f(a, _)`",
+                    rspan,
+                ))
+            }
+        };
+        let mut direct = Vec::new();
+        for (i, arg) in args.iter().enumerate() {
+            if matches!(arg.kind, ExprKind::Placeholder) {
+                direct.push(i);
+            } else if let Some(at) = stray_placeholder(arg) {
+                return Err(CompileError::new(
+                    "`_` can only be a whole argument of the piped call: `f(_ + 1)` is not allowed; compute the value with a lambda or a `let`",
+                    at,
+                ));
+            }
+        }
+        if direct.len() > 1 {
+            return Err(CompileError::new("`_` can appear only once in a piped call", args[direct[1]].span));
+        }
+        let at = match direct.first() {
+            Some(&i) => i,
+            None => {
+                args.insert(0, Expr::new(ExprKind::Placeholder, lhs.span));
+                0
+            }
+        };
+        let others_simple = args.iter().enumerate().all(|(i, a)| i == at || simple(a));
+        if self.pure || simple(lhs) || others_simple {
+            args[at] = std::mem::replace(&mut **lhs, Expr::new(ExprKind::Placeholder, span));
+            let call = std::mem::replace(&mut **rhs, Expr::new(ExprKind::Placeholder, span));
+            *e = call;
+            return self.expr(e, scopes);
+        }
+        let lt = self.expr(lhs, scopes)?;
+        if lt == Type::Void {
+            return Err(CompileError::new("a `void` value cannot be piped", lhs.span));
+        }
+        self.pipe.borrow_mut().push(lt);
+        let result = self.expr(rhs, scopes);
+        self.pipe.borrow_mut().pop();
+        let t = result?;
+        e.ty = Some(t.clone());
+        Ok(t)
     }
 
     /// `expr`, with the expected type passed to a lambda (its parameter
@@ -1631,6 +1756,7 @@ impl FnCtx<'_> {
             spawning: std::cell::Cell::new(false),
             in_lambda: true,
             infer: infer.then(|| std::cell::RefCell::new(Vec::new())),
+            pipe: Default::default(),
         };
         let known = lam.ret.clone().or(exp_ret.filter(|t| !has_unknown_var(t)));
         let ret = match known {

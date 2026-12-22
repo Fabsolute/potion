@@ -1,0 +1,35 @@
+// The pipe `|>`: `x |> f(a)` is `f(x, a)`, so a chain of calls reads in
+// the order it runs.
+extern module lists {
+    function map(f: (int) => int, xs: list<int>): list<int>;
+}
+
+module Pipes {
+    function double(x: int): int {
+        return x * 2;
+    }
+
+    // The value on the left becomes the first argument of the call.
+    export function big_prices(prices: list<int>): string {
+        return prices
+            |> List.filter((p) => p > 100)
+            |> List.map(Int.to_string)
+            |> String.join(", ");
+    }
+
+    // `_` puts it somewhere else: here the second argument of `lists:map/2`.
+    export function doubled(xs: list<int>): list<int> {
+        return xs |> List.reverse() |> lists.map(double, _);
+    }
+
+    // `?` after a piped call applies to that call's result.
+    export function parse_plus_one(text: string): Option<int> {
+        let n = text |> String.trim() |> Int.parse()?;
+        return (:ok, n + 1);
+    }
+
+    // `|>` binds looser than `+` and tighter than comparisons.
+    export function has_many(xs: list<int>): bool {
+        return xs |> List.length() > 1 + 1;
+    }
+}

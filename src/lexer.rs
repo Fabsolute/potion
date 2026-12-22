@@ -60,6 +60,8 @@ pub enum Tok {
     Arrow,
     /// `=>` in a lambda `(x) => x + 1` and a function type `(int) => int`
     FatArrow,
+    /// `|>`: `x |> f(y)` is `f(x, y)`
+    PipeGt,
     /// `?` after a value: `find(id)?`
     Question,
     Eof,
@@ -131,6 +133,7 @@ impl Tok {
             Tok::DotDot => "..",
             Tok::Arrow => "->",
             Tok::FatArrow => "=>",
+            Tok::PipeGt => "|>",
             Tok::Question => "?",
             Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Eof => "?",
         }
@@ -289,6 +292,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             ('>', Some('=')) => (Tok::Ge, 2),
             ('&', Some('&')) => (Tok::AndAnd, 2),
             ('|', Some('|')) => (Tok::OrOr, 2),
+            ('|', Some('>')) => (Tok::PipeGt, 2),
             ('{', _) => (Tok::LBrace, 1),
             ('}', _) => (Tok::RBrace, 1),
             ('(', _) => (Tok::LParen, 1),

@@ -719,6 +719,7 @@ From lowest to highest precedence:
 | `&&` | short-circuit |
 | `== !=` | any two values of the same type (lists, tuples and maps compare by value) |
 | `< <= > >=` | numbers |
+| `\|>` | pipe: `x \|> f(a)` is `f(x, a)` (see below) |
 | `+ -` | numbers |
 | `* / %` | `int / int` and `int64 / int64` are integer division (`div`); `float / float` is float division; `%` needs two integers of the same type |
 | unary `-`, `!`, casts | |
@@ -726,6 +727,46 @@ From lowest to highest precedence:
 
 `...` is not an operator: it only appears inside list and map literals and
 list patterns.
+
+### The pipe `|>`
+
+```potion
+extern module lists {
+    function map(f: (int) => int, xs: list<int>): list<int>;
+}
+
+module Pipes {
+    function double(x: int): int {
+        return x * 2;
+    }
+
+    export function report(prices: list<int>, text: string): Option<(string, list<int>, int)> {
+        let big = prices
+            |> List.filter((p) => p > 100)
+            |> List.map(Int.to_string)
+            |> String.join(", ");
+        let doubled = prices |> List.reverse() |> lists.map(double, _);
+        let n = text |> String.trim() |> Int.parse()?;
+        return (:ok, (big, doubled, n));
+    }
+}
+```
+
+- `x |> f(a, b)` is `f(x, a, b)`: the value on the left becomes the first
+  argument of the call on the right. With `_` as an argument it goes there
+  instead: `x |> f(a, _)` is `f(a, x)`.
+- The right side is always a call with parentheses, to a function of the
+  module, of another module, of an extern module, or to a variable holding
+  a function (`x |> f()`). `x |> Int.to_string` is an error; write
+  `x |> Int.to_string()`.
+- `_` may appear once, and only as a whole argument of that call:
+  `x |> f(_ + 1)` is an error, and so is `_` anywhere else.
+- `?` after a piped call applies to that call's result, and the chain can
+  go on after it: `text |> Int.parse()? |> Int.abs()`.
+- `|>` is left-associative and binds looser than `+` and tighter than
+  comparisons: `xs |> List.length() > 3` compares the length.
+- The left side is evaluated before the other arguments of the call.
+- It can be used in pure functions and guards, as any call can.
 
 ## Numbers and conversions
 
