@@ -2096,3 +2096,114 @@ module Main {
     );
     assert_erlang(&dir, &["'Potion.P':inline() =:= 2"]);
 }
+
+#[test]
+fn structs() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("structs");
+    build_files(&[("Structs.potion", &read_example("Structs.potion"))], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Structs':demo() =:= {<<\"Ms. Ada\">>, 37, [<<\"Dr. Ada\">>, <<\"Prof. Ada\">>], [<<\"Ada\">>, <<\"Guest is away\">>], \
+             <<\"Tom (a young cat), Rex (a dog), Old Tom\">>, 3}",
+            // A struct value is an Elixir struct: a map with `__struct__`.
+            "'Potion.User':guest() =:= #{'__struct__' => 'Elixir.Potion.User', name => <<\"Guest\">>, age => 0, active => false}",
+            // Its functions take it first, from Erlang too.
+            "maps:get(age, 'Potion.User':birthday('Potion.User':guest())) =:= 1",
+        ],
+    );
+    // The editor check sees the whole file.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/Structs.potion");
+    let m = potion::check_file(&path, &read_example("Structs.potion"), &[]).unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!(m.name, "Structs");
+    assert_eq!(m.structs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["User", "Page", "Cat", "Dog"]);
+
+    // A struct in another file, used only through a value: its file is found
+    // by name, like a module's; `u.birthday()` is a call into `User`.
+    let user = "struct User { name: string, age: int, export function birthday(u: User): User { return {...u, age: u.age + 1}; } }";
+    let users = "module Users { export function ada(): User { return User(\"Ada\", age: 36); } }";
+    let app = "module App { export function main(): int { let u = Users.ada(); return u.birthday().age; } }";
+    let dir2 = out_dir("structs_files");
+    let files = [("App.potion", app), ("Users.potion", users), ("User.potion", user)];
+    build_files(&files, &potion::Options::default(), &dir2);
+    assert_erlang(&dir2, &["'Potion.App':main() =:= 37"]);
+
+    // Errors.
+    let user = "struct User { name: string, age: int, active: bool = true, \
+                export function rename(u: User, n: string): User { return {...u, name: n}; } \
+                export function guest(): User { return User(\"Guest\", age: 0); } }";
+    for (body, want) in [
+        ("export function f(): User { return User(\"a\"); }", "struct `User` needs a value for field(s) `age` (they have no default)"),
+        ("export function f(): User { return User(\"a\", 1, ag: 3); }", "struct `User` has no field or function `ag`"),
+        ("export function f(): User { return User(\"a\", age: 1, age: 2); }", "field `age` is given twice"),
+        ("export function f(): User { return User(age: 1, \"a\"); }", "positional fields come before named ones"),
+        ("export function f(): User { return User(\"a\", 1, true, 4); }", "struct `User` has 3 field(s), but more values were given"),
+        ("export function f(u: User): int { return u.agee; }", "struct `User` has no field or function `agee`"),
+        ("export function f(u: User): User { return {...u, nam: \"x\"}; }", "struct `User` has no field or function `nam`"),
+        ("export function f(u: User): User { return u.guest(); }", "the first parameter of `User.guest` is not a `User`"),
+        ("export function f(x: int): int { return x.abs(); }", "unknown module `x`"),
+        ("export function f(): int { return g(1, x: 2); } function g(a: int, x: int): int { return a; }", "only a struct construction takes"),
+        ("export pure function f(u: User): int64 { return 1; }", "pure function `f` cannot use `User` yet"),
+        ("type T = User | map<string, int>; export function f(t: T): int { return 1; }", "cannot be told apart at run time"),
+        ("export function f(u: Usr): int { return 1; }", "unknown type `Usr`"),
+        ("export function f(u: User): string { return match u { User(name, active: true) -> name }; }", "does not cover `User(_, _, false)`"),
+    ] {
+        let src = format!("module M {{ {body} }}");
+        let err = compile_error(&[("M.potion", &src), ("User.potion", user)], &potion::Options::default());
+        assert!(err.contains(want), "{body}: {err}");
+    }
+    for (src, want) in [
+        ("struct User { name: string, function name(u: User): string { return u.name; } } module M { }", "both a field and a function"),
+        ("struct User { name: string, age: int = f() } module M { export function f(): int { return 1; } }", "a field's default is a constant"),
+        ("struct User { name: string } module User { }", "`User` is already declared in this file"),
+        ("struct User { name: string } module A { } module B { }", "a file has one `module`"),
+        ("struct user { name: string } module M { }", "a struct name starts with an uppercase letter: `User`"),
+        ("struct User { export function f(): int { return 1; } } module M { }", "a struct has at least one"),
+        ("struct User { name: string, export function f(): int { return 1; } age: int } module M { }", "fields come first in a struct"),
+        ("struct User { name: string, pure function f(): int64 { return 1; } } module M { }", "a struct's functions cannot be `pure` yet"),
+        ("module M { function f(u: User) { } }", "unknown type `User`"),
+    ] {
+        let err = compile_error(&[("M.potion", src)], &potion::Options::default());
+        assert!(err.contains(want), "{src}: {err}");
+    }
+    // An unused struct result is a warning: a call gives a new struct.
+    let src = "module M { export function f(u: User) { u.rename(\"x\"); } }";
+    let outs = potion::compile_sources_with(
+        vec![(PathBuf::from("M.potion"), src.to_string()), (PathBuf::from("User.potion"), user.to_string())],
+        &[],
+        &potion::Options::default(),
+    )
+    .unwrap_or_else(|e| panic!("{}", e.render()));
+    assert!(outs.iter().flat_map(|o| &o.warnings).any(|w| w.message.contains("this `User` is not used")));
+}
+
+#[test]
+fn structs_are_elixir_structs() {
+    let elixir = potion::deps::elixir_paths();
+    if !have_erlang() || elixir.is_empty() {
+        eprintln!("skipping: erl or elixir not found");
+        return;
+    }
+    let src = "struct User { name: string, age: int = 1, export function birthday(u: User): User { return {...u, age: u.age + 1}; } }";
+    let dir = out_dir("structs_elixir");
+    let outs = potion::compile_sources_with(vec![(PathBuf::from("User.potion"), src.to_string())], &[], &potion::Options::default())
+        .unwrap_or_else(|e| panic!("{}", e.render()));
+    for out in &outs {
+        potion::erlc(&potion::write_forms(out, &dir).unwrap(), &dir).unwrap();
+        let bridge = dir.join(format!("{}.abstr", potion::codegen::bridge_module(&out.module)));
+        std::fs::write(&bridge, &out.bridge).unwrap();
+        potion::erlc(&bridge, &dir).unwrap();
+    }
+    // `%Potion.User{}` builds one (checked when the code compiles), and
+    // matches the values Potion makes.
+    let code = r#"%Potion.User{age: 2} = Potion.User.birthday(%Potion.User{name: "Ada"}); IO.write("ok")"#;
+    let out = Command::new("elixir").args(["-pa"]).arg(&dir).args(["-e", &format!("Code.eval_string(~S[{code}])")]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ok", "{}", String::from_utf8_lossy(&out.stderr));
+    // A field without a default is required, as with `@enforce_keys`.
+    let out = Command::new("elixir").args(["-pa"]).arg(&dir).args(["-e", "Code.eval_string(~S[%Potion.User{age: 3}])"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("the following keys must also be given when building struct Potion.User: [:name]"));
+}

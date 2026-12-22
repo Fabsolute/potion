@@ -234,7 +234,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
             if out.extern_only {
                 println!("ok: extern declarations {}", out.path.display());
             } else {
-                println!("ok: module {}", out.module);
+                println!("ok: {} {}", out.kind, out.module);
             }
         }
         return Ok(());

@@ -152,24 +152,77 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
                 span,
             ));
         }
-        let module = Module { name: String::new(), namespace, uses, pure: false, functions: Vec::new(), natives: Vec::new(), span, externs, types: Vec::new() };
+        let module = Module {
+            name: String::new(),
+            namespace,
+            uses,
+            pure: false,
+            functions: Vec::new(),
+            natives: Vec::new(),
+            span,
+            externs,
+            types: Vec::new(),
+            fields: None,
+            type_params: Vec::new(),
+            structs: Vec::new(),
+        };
         return Ok(module);
     }
     if p.word("use") || p.word("namespace") {
         return Err(CompileError::new("`namespace` and `use` go at the top of the file, before extern declarations", p.span()));
     }
-    let mut module = p.module()?;
-    if let Some(ns) = &namespace {
-        module.name = format!("{ns}.{}", module.name);
+    // Any number of `struct`s and at most one `module`, in any order.
+    let mut decls: Vec<Module> = Vec::new();
+    loop {
+        let at_struct = p.word("struct") && matches!(p.tok_at(1), Some(Tok::Ident(_)));
+        if !at_struct && !matches!(p.peek(), Tok::Module | Tok::Pure) {
+            break;
+        }
+        let mut d = if at_struct { p.structure()? } else { p.module()? };
+        if let Some(ns) = &namespace {
+            d.name = format!("{ns}.{}", d.name);
+        }
+        d.namespace = namespace.clone();
+        d.uses = uses.clone();
+        if let Some(prev) = decls.iter().find(|m| m.name == d.name) {
+            return Err(CompileError::new(format!("`{}` is already declared in this file (as a {})", d.name, prev.kind()), d.span));
+        }
+        if d.fields.is_none() && decls.iter().any(|m| m.fields.is_none()) {
+            return Err(CompileError::new("a file has one `module` (it may also declare structs)", d.span));
+        }
+        decls.push(d);
     }
-    module.namespace = namespace;
-    module.uses = uses;
+    if decls.is_empty() {
+        return Err(p.unexpected("`module` or `struct`"));
+    }
     while *p.peek() == Tok::Extern {
         externs.push(p.extern_module()?);
     }
     p.expect(Tok::Eof)?;
+    // The file's module comes first; it holds the file's extern declarations.
+    let main = decls.iter().position(|m| m.fields.is_none()).unwrap_or(0);
+    let mut module = decls.remove(main);
     module.externs = externs;
+    module.structs = decls;
     Ok(module)
+}
+
+/// The error for a type name nothing declares.
+pub fn unknown_type(name: &str) -> String {
+    format!(
+        "unknown type `{name}` (supported: int, int64, float, bool, void, atom, string, list<T>, map<K, V>, \
+         (T1, T2, ...), :atom, A | B, Result<T, E>, Option<T>, names declared with `type Name = ...;` in this module, \
+         structs, and `Module.Name` for a type another module exports)"
+    )
+}
+
+fn f_pure(functions: &[Function]) -> bool {
+    functions.iter().any(|f| f.pure)
+}
+
+fn upper_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
 }
 
 const BUILTIN_TYPES: [&str; 10] = ["int", "int64", "float", "bool", "void", "atom", "string", "list", "map", "pid"];
@@ -209,11 +262,11 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
             return Ok(Type::Named(name.to_string(), args));
         }
         let Some(d) = decls.iter().find(|d| d.name == name) else {
-            return Err(format!(
-                "unknown type `{name}` (supported: int, int64, float, bool, void, atom, string, list<T>, map<K, V>, \
-                 (T1, T2, ...), :atom, A | B, Result<T, E>, Option<T>, names declared with `type Name = ...;` in this module, \
-                 and `Module.Name` for a type another module exports)"
-            ));
+            if name.starts_with(|c: char| c.is_ascii_uppercase()) {
+                // Maybe a struct: resolved once the modules are known.
+                return Ok(Type::Named(name.to_string(), args));
+            }
+            return Err(unknown_type(name));
         };
         if d.params.len() != args.len() {
             return Err(if d.params.is_empty() {
@@ -260,8 +313,13 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
     for f in module.externs.iter().flat_map(|e| &e.functions) {
         check_params(&f.type_params, f.span)?;
     }
+    check_params(&module.type_params, module.span)?;
     let mut fix_all = |t: &mut Type, span: Span, tparams: &[String]| fix(t, span, tparams);
-    each_type(module, &mut fix_all)
+    each_type(module, &mut fix_all)?;
+    for s in module.structs.iter_mut() {
+        resolve_types(s, prelude)?;
+    }
+    Ok(())
 }
 
 /// Calls `f` on every type written in the module's functions and extern
@@ -336,6 +394,14 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
                 f(&mut p.ty, p.span, &func.type_params)?;
             }
             f(&mut func.ret, func.span, &func.type_params)?;
+        }
+    }
+    let tparams = module.type_params.clone();
+    for field in module.fields.iter_mut().flatten() {
+        f(&mut field.ty, field.span, &tparams)?;
+        if let Some(d) = &mut field.default {
+            let mut ffix = |t: &mut Type, span: Span| f(t, span, &[]);
+            expr(d, &mut ffix)?;
         }
     }
     Ok(())
@@ -443,6 +509,43 @@ impl Parser {
         self.expect(Tok::Module)?;
         let (name, _) = self.ident()?;
         self.expect(Tok::LBrace)?;
+        self.module_body(name, span, pure, None, Vec::new())
+    }
+
+    /// `struct User { name: string, active: bool = true, export function ... }`:
+    /// fields first (separated by commas), then functions as in a module.
+    fn structure(&mut self) -> Result<Module> {
+        let span = self.advance().span;
+        let (name, nspan) = self.ident()?;
+        if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return Err(CompileError::new(format!("a struct name starts with an uppercase letter: `{}`", upper_first(&name)), nspan));
+        }
+        let type_params = self.type_params()?;
+        self.expect(Tok::LBrace)?;
+        let mut fields: Vec<StructField> = Vec::new();
+        while matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Colon) {
+            let (fname, fspan) = self.ident()?;
+            self.advance();
+            if fields.iter().any(|f| f.name == fname) {
+                return Err(CompileError::new(format!("field `{fname}` is declared twice"), fspan));
+            }
+            let ty = self.ty()?;
+            let default = if self.eat(&Tok::Assign) { Some(self.expr()?) } else { None };
+            fields.push(StructField { name: fname, ty, default, span: fspan });
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        if fields.is_empty() {
+            return Err(self.unexpected("a field (`name: type`): a struct has at least one"));
+        }
+        let mut m = self.module_body(name, span, false, Some(fields), type_params)?;
+        m.span = span;
+        Ok(m)
+    }
+
+    fn module_body(&mut self, name: String, span: Span, pure: bool, fields: Option<Vec<StructField>>, type_params: Vec<String>) -> Result<Module> {
+        let is_struct = fields.is_some();
         let mut functions = Vec::new();
         let mut natives = Vec::new();
         let mut types = Vec::new();
@@ -492,6 +595,9 @@ impl Parser {
                 types.push(TypeDecl { name: tname, params, ty, export, native: false, span: tspan });
                 continue;
             }
+            if is_struct && matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Colon) {
+                return Err(CompileError::new("fields come first in a struct, before its functions (and a comma goes between fields)", self.span()));
+            }
             let mut f = self.function()?;
             if f.native {
                 natives.push(f);
@@ -501,7 +607,24 @@ impl Parser {
             functions.push(f);
         }
         self.expect(Tok::RBrace)?;
-        Ok(Module { name, namespace: None, uses: Vec::new(), pure, functions, natives, span, externs: Vec::new(), types })
+        if is_struct && f_pure(&functions) {
+            let f = functions.iter().find(|f| f.pure).unwrap();
+            return Err(CompileError::new("a struct's functions cannot be `pure` yet: pure functions run natively, without structs", f.span));
+        }
+        Ok(Module {
+            name,
+            namespace: None,
+            uses: Vec::new(),
+            pure,
+            functions,
+            natives,
+            span,
+            externs: Vec::new(),
+            types,
+            fields,
+            type_params,
+            structs: Vec::new(),
+        })
     }
 
     fn extern_module(&mut self) -> Result<ExternModule> {
@@ -1129,6 +1252,35 @@ impl Parser {
                 Ok(Pattern::Literal(lo))
             }
             Tok::True | Tok::False | Tok::Colon => Ok(Pattern::Literal(self.primary()?)),
+            // `User(name, active: true)`, `Shop.Item(price)`: a struct's fields.
+            Tok::Ident(name) if name.starts_with(|c: char| c.is_ascii_uppercase()) && self.at_struct_pattern() => {
+                let mut name = name;
+                self.advance();
+                while self.eat(&Tok::Dot) {
+                    name = format!("{name}.{}", self.ident()?.0);
+                }
+                self.expect(Tok::LParen)?;
+                let mut fields: Vec<(Option<String>, Pattern)> = Vec::new();
+                while *self.peek() != Tok::RParen {
+                    // Inside a struct pattern `f: p` names a field (a typed
+                    // name is written `(n: int)`).
+                    if let (Tok::Ident(f), Some(Tok::Colon)) = (self.peek().clone(), self.tok_at(1)) {
+                        self.advance();
+                        self.advance();
+                        fields.push((Some(f), self.pattern()?));
+                    } else {
+                        if fields.iter().any(|(n, _)| n.is_some()) {
+                            return Err(CompileError::new("positional fields come before named ones: `User(name, age: 36)`", self.span()));
+                        }
+                        fields.push((None, self.pattern()?));
+                    }
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Tok::RParen)?;
+                Ok(Pattern::Struct(name, fields, start))
+            }
             _ => {
                 let (name, span) = self.ident().map_err(|_| self.unexpected("a pattern (a name, `_`, a literal, `(`, `[` or `{`)"))?;
                 let p = if name == "_" { Pattern::Skip } else { self.name_pattern(name, span)? };
@@ -1349,8 +1501,11 @@ impl Parser {
                     }
                     _ => self.ident()?.0,
                 };
-                if *self.peek() == Tok::LParen {
-                    return Err(self.unexpected("no `(` here: only a module name can be called as `Module.function(...)`"));
+                if !try_it && self.eat(&Tok::LParen) {
+                    // `User("Ada").birthday()`: a function of the value's struct.
+                    let args = self.args()?;
+                    e = Expr::new(ExprKind::MethodCall(Box::new(e), field, args), span);
+                    continue;
                 }
                 e = Expr::new(ExprKind::Field(Box::new(e), field), span);
                 if try_it {
@@ -1360,6 +1515,15 @@ impl Parser {
                 return Ok(e);
             }
         }
+    }
+
+    /// `Name(` or `A.B.Name(`: a struct pattern starts here.
+    fn at_struct_pattern(&self) -> bool {
+        let mut k = 1;
+        while self.tok_at(k) == Some(&Tok::Dot) && matches!(self.tok_at(k + 1), Some(Tok::Ident(_))) {
+            k += 2;
+        }
+        self.tok_at(k) == Some(&Tok::LParen)
     }
 
     /// `(` type-name `)`: the start of a cast.
@@ -1428,6 +1592,19 @@ impl Parser {
         let mut args = Vec::new();
         if *self.peek() != Tok::RParen {
             loop {
+                // `age: 36`: a named argument (only a struct construction takes them).
+                if let (Tok::Ident(name), Some(Tok::Colon)) = (self.peek().clone(), self.tok_at(1)) {
+                    if !matches!(self.tok_at(2), Some(Tok::Colon)) {
+                        let span = self.advance().span;
+                        self.advance();
+                        let value = self.expr()?;
+                        args.push(Expr::new(ExprKind::NamedArg(name, Box::new(value)), span));
+                        if !self.eat(&Tok::Comma) {
+                            break;
+                        }
+                        continue;
+                    }
+                }
                 args.push(self.expr()?);
                 if !self.eat(&Tok::Comma) {
                     break;
@@ -1764,6 +1941,11 @@ mod tests {
             ExprKind::Apply(f, args) => format!("{}({})", show(f), args.iter().map(show).collect::<Vec<_>>().join(", ")),
             ExprKind::Pipe(a, b) => format!("({} |> {})", show(a), show(b)),
             ExprKind::Placeholder => "_".into(),
+            ExprKind::NamedArg(n, v) => format!("{n}: {}", show(v)),
+            ExprKind::MethodCall(r, f, args) => format!("{}.{f}({})", show(r), args.iter().map(show).collect::<Vec<_>>().join(", ")),
+            ExprKind::StructLit(n, fields) => {
+                format!("{n}{{{}}}", fields.iter().map(|(f, v)| format!("{f}: {}", show(v))).collect::<Vec<_>>().join(", "))
+            }
         }
     }
 
@@ -1814,8 +1996,9 @@ mod tests {
         assert_eq!(show(&parse_expr("-m.x")), "(-m.x)");
         let mut p = Parser { tokens: lex("{f(): 1}").unwrap(), pos: 0 };
         assert!(p.expr().unwrap_err().message.contains("map key"));
-        let mut p = Parser { tokens: lex("m[1].x()").unwrap(), pos: 0 };
-        assert!(p.expr().is_err());
+        // A dot call: a function of the value's struct (checked by the type checker).
+        assert_eq!(show(&parse_expr("m[1].x(2)")), "m[1].x(2)");
+        assert_eq!(show(&parse_expr("User(\"Ada\", age: 36)")), "User(\"Ada\", age: 36)");
         let m = parse(lex("module M { function f(t: (atom, map<string, list<int>>, (int, int))): (int,) { let (a, _, (b, c)) = t; return (1,); } }").unwrap()).unwrap();
         assert_eq!(m.functions[0].params[0].ty.to_string(), "(atom, map<string, list<int>>, (int, int))");
         assert_eq!(m.functions[0].ret.to_string(), "(int,)");

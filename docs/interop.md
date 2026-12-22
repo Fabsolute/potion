@@ -177,6 +177,18 @@ The bridge (`'Elixir.Potion.Geometry'`) carries the `-spec`s and delegates to
 `'Potion.Geometry'`. Bridges are written before the project's `.ex` files are
 compiled. Defining `defmodule Potion.Geometry` in the project is an error.
 
+A [struct](language.md#structs)'s bridge is also its Elixir struct module, so
+Elixir code builds and matches Potion structs with the usual syntax:
+
+```elixir
+user = %Potion.User{name: "Ada", age: 36}
+%Potion.User{age: 37} = Potion.User.birthday(user)
+```
+
+Fields without a default are required keys (`@enforce_keys`). Erlang sees a
+map: `#{'__struct__' => 'Elixir.Potion.User', name => <<"Ada">>, age => 36}`,
+and calls its functions as `'Potion.User':birthday(User)`.
+
 ### Types on the BEAM
 
 | Potion | Erlang | Elixir |
@@ -190,6 +202,7 @@ compiled. Defining `defmodule Potion.Geometry` in the project is an error.
 | `list<T>` | list | list |
 | `(T1, T2)` | tuple `{A, B}` | tuple `{a, b}` |
 | `map<K, V>` | map | map |
+| struct `User` | map with `'__struct__' => 'Elixir.Potion.User'` | `%Potion.User{}` |
 | `:ok` | the atom `ok` | `:ok` |
 | `A \| B` | either (a union in the spec) | either |
 | `T` (type parameter) | any term (a type variable in the spec) | any term |

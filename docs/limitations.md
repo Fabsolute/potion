@@ -2,7 +2,9 @@
 
 Potion is young. Things that do not exist yet:
 
-- No records or structs. Function heads have no clauses: a parameter
+- Structs cannot be used in pure functions, cannot be private to a module,
+  and have no functions shared by several structs (no interfaces or
+  protocols). Function heads have no clauses: a parameter
   pattern must fit every value of its type, so use `match` in the body to
   choose between cases.
   `==id` takes only a variable (no `==f(x)`, `>10` or `!=id`).

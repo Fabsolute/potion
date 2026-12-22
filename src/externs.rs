@@ -160,6 +160,9 @@ impl ExternIndex {
                     if !module.is_extern_only() {
                         index.modules.push((module.name.clone(), path.clone()));
                     }
+                    for s in &module.structs {
+                        index.modules.push((s.name.clone(), path.clone()));
+                    }
                     index.files.push((path, exported_only(&module)));
                 }
                 Err(e) => index.skipped.push((path, e)),
@@ -183,6 +186,9 @@ impl ExternIndex {
             out.modules.retain(|(_, p)| !same_path(p, path));
             if !module.is_extern_only() {
                 out.modules.push((module.name.clone(), path.to_path_buf()));
+            }
+            for s in &module.structs {
+                out.modules.push((s.name.clone(), path.to_path_buf()));
             }
         }
         out
@@ -283,6 +289,7 @@ impl Shared {
                             lib: false,
                             receives: None,
                             inline: false,
+                            fields: None,
                         };
                         (f.name.clone(), sig)
                     })

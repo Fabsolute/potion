@@ -38,6 +38,10 @@ pub enum Type {
     Pid(Box<Type>),
     /// `(int, string) => bool`: a function value (a lambda or a named function).
     Fn(Vec<Type>, Box<Type>),
+    /// A `struct` by its full name, with its type arguments (`Page<int>`).
+    /// On the BEAM a map with the field names as atom keys and
+    /// `'__struct__' => 'Elixir.Potion.<Name>'`, like an Elixir struct.
+    Struct(String, Vec<Type>),
 }
 
 /// What a shallow run-time test (`is_integer`, `is_list`, ...) sees of a value.
@@ -49,7 +53,8 @@ fn tag(t: &Type) -> u8 {
         Type::String => 3,
         Type::List(_) => 4,
         Type::Tuple(_) => 5,
-        Type::Map(..) => 6,
+        // A struct is a map: only its `__struct__` key tells it apart.
+        Type::Map(..) | Type::Struct(..) => 6,
         Type::Union(_) | Type::Named(..) => 7,
         Type::Var(_) => 8,
         Type::Pid(_) => 9,
@@ -71,6 +76,9 @@ impl Type {
             (Type::AtomLit(x), Type::Bool) | (Type::Bool, Type::AtomLit(x)) => x != "true" && x != "false",
             (Type::AtomLit(x), Type::Void) | (Type::Void, Type::AtomLit(x)) => x != "ok",
             (Type::Tuple(xs), Type::Tuple(ys)) => xs.len() != ys.len() || xs.iter().zip(ys).any(|(x, y)| Type::disjoint(x, y)),
+            // Two structs differ in `__struct__`; the same struct with other
+            // type arguments does not.
+            (Type::Struct(x, _), Type::Struct(y, _)) => x != y,
             _ => tag(a) != tag(b),
         }
     }
@@ -139,6 +147,7 @@ impl Type {
             Type::Map(k, v) => Type::map(k.widen(), v.widen()),
             Type::Tuple(items) => Type::Tuple(items.iter().map(Type::widen).collect()),
             Type::Union(ms) => Type::union(ms.iter().map(Type::widen).collect()).unwrap_or_else(|_| self.clone()),
+            Type::Struct(n, args) => Type::Struct(n.clone(), args.iter().map(Type::widen).collect()),
             t => t.clone(),
         }
     }
@@ -157,6 +166,7 @@ impl Type {
             Type::Map(k, v) => Type::map(k.resolve(lookup)?, v.resolve(lookup)?),
             Type::Tuple(items) => Type::Tuple(items.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             Type::Union(ms) => Type::union(ms.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?)?,
+            Type::Struct(n, args) => Type::Struct(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             t => t.clone(),
         })
     }
@@ -172,6 +182,7 @@ impl Type {
             Type::Map(k, v) => Type::map(k.subst(f)?, v.subst(f)?),
             Type::Tuple(items) => Type::Tuple(items.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             Type::Union(ms) => Type::union(ms.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?)?,
+            Type::Struct(n, args) => Type::Struct(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             t => t.clone(),
         })
     }
@@ -189,7 +200,7 @@ impl Type {
                 k.vars(out);
                 v.vars(out);
             }
-            Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) => ts.iter().for_each(|t| t.vars(out)),
+            Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) | Type::Struct(_, ts) => ts.iter().for_each(|t| t.vars(out)),
             _ => {}
         }
     }
@@ -224,8 +235,8 @@ impl std::fmt::Display for Type {
             Type::Map(k, _) if **k == Type::Void => return f.write_str("map<?, ?>"),
             Type::Map(k, v) => return write!(f, "map<{k}, {v}>"),
             Type::AtomLit(a) => return write!(f, ":{}", atom_text(a)),
-            Type::Named(n, args) if args.is_empty() => return f.write_str(n),
-            Type::Named(n, args) => {
+            Type::Named(n, args) | Type::Struct(n, args) if args.is_empty() => return f.write_str(n),
+            Type::Named(n, args) | Type::Struct(n, args) => {
                 let args: Vec<String> = args.iter().map(|t| t.to_string()).collect();
                 return write!(f, "{n}<{}>", args.join(", "));
             }
@@ -288,6 +299,43 @@ pub struct Module {
     pub externs: Vec<ExternModule>,
     /// `type` declarations (already substituted into every type of the file).
     pub types: Vec<TypeDecl>,
+    /// `struct User { name: string, ... }`: the file declares a struct, a
+    /// module whose name is also a type. `None` for a `module`.
+    pub fields: Option<Vec<StructField>>,
+    /// `struct Page<T>`: the struct's type parameters.
+    pub type_params: Vec<String>,
+    /// The file's other declarations (its `struct`s), on the declaration
+    /// [`crate::parser::parse`] returns: the file's `module`, or its first
+    /// struct. [`Module::split`] separates them.
+    pub structs: Vec<Module>,
+}
+
+/// A field of a `struct`: `active: bool = true`.
+#[derive(Debug, Clone)]
+pub struct StructField {
+    pub name: String,
+    pub ty: Type,
+    /// A constant expression, used when a construction leaves the field out.
+    pub default: Option<Expr>,
+    pub span: Span,
+}
+
+impl Module {
+    /// Every declaration of the file: this one, then its structs.
+    pub fn split(mut self) -> Vec<Module> {
+        let rest = std::mem::take(&mut self.structs);
+        std::iter::once(self).chain(rest).collect()
+    }
+
+    /// `struct` or `module`, for messages.
+    pub fn kind(&self) -> &'static str {
+        if self.fields.is_some() { "struct" } else { "module" }
+    }
+
+    /// The struct's own type, `Page<T>` with its parameters.
+    pub fn struct_type(&self) -> Option<Type> {
+        self.fields.as_ref().map(|_| Type::Struct(self.name.clone(), self.type_params.iter().map(|p| Type::Var(p.clone())).collect()))
+    }
 }
 
 /// A `use System;` line. `used` and `known` are filled in by name resolution
@@ -504,6 +552,10 @@ pub enum Pattern {
     /// `:sat | :sun`: any of the alternatives (two or more), which bind the
     /// same names.
     Or(Vec<Pattern>, Span),
+    /// `User(name, active: true)`: a value of that struct whose fields match;
+    /// positional patterns first (in field order), then named ones. The type
+    /// checker fills in the full name and the field names.
+    Struct(String, Vec<(Option<String>, Pattern)>, Span),
 }
 
 impl Pattern {
@@ -520,6 +572,7 @@ impl Pattern {
             Pattern::Literal(_) | Pattern::Range(..) | Pattern::Equal(_) | Pattern::After(_) => vec![],
             // The alternatives bind the same names (the type checker checks).
             Pattern::Or(alts, _) => alts[0].names(),
+            Pattern::Struct(_, fields, _) => fields.iter().flat_map(|(_, p)| p.names()).collect(),
         }
     }
 
@@ -530,6 +583,7 @@ impl Pattern {
             Pattern::Tuple(items, _) => items.iter().any(Pattern::has_or),
             Pattern::List(items, rest, _) => items.iter().chain(rest.as_deref()).any(Pattern::has_or),
             Pattern::Map(entries, rest, _) => entries.iter().map(|(_, p)| p).chain(rest.as_deref()).any(Pattern::has_or),
+            Pattern::Struct(_, fields, _) => fields.iter().any(|(_, p)| p.has_or()),
             Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => p.has_or(),
             _ => false,
         }
@@ -576,10 +630,38 @@ impl Pattern {
                     })
                     .collect()
             }
+            Pattern::Struct(name, fields, s) => product(fields.iter().map(|(_, p)| p.alternatives()).collect())
+                .into_iter()
+                .map(|ps| Pattern::Struct(name.clone(), fields.iter().map(|(n, _)| n.clone()).zip(ps).collect(), *s))
+                .collect(),
             Pattern::Typed(p, t, s) => p.alternatives().into_iter().map(|p| Pattern::Typed(Box::new(p), t.clone(), *s)).collect(),
             Pattern::Prefix(x, p, s) => p.alternatives().into_iter().map(|p| Pattern::Prefix(x.clone(), Box::new(p), *s)).collect(),
             Pattern::As(p, n, s) => p.alternatives().into_iter().map(|p| Pattern::As(Box::new(p), n.clone(), *s)).collect(),
             _ => vec![self.clone()],
+        }
+    }
+
+    /// The patterns directly inside this one.
+    pub fn children_mut(&mut self) -> Vec<&mut Pattern> {
+        match self {
+            Pattern::Tuple(items, _) | Pattern::Or(items, _) => items.iter_mut().collect(),
+            Pattern::List(items, rest, _) => items.iter_mut().chain(rest.as_deref_mut()).collect(),
+            Pattern::Map(entries, rest, _) => entries.iter_mut().map(|(_, p)| p).chain(rest.as_deref_mut()).collect(),
+            Pattern::Struct(_, fields, _) => fields.iter_mut().map(|(_, p)| p).collect(),
+            Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => vec![&mut **p],
+            _ => vec![],
+        }
+    }
+
+    /// The patterns directly inside this one.
+    pub fn children(&self) -> Vec<&Pattern> {
+        match self {
+            Pattern::Tuple(items, _) | Pattern::Or(items, _) => items.iter().collect(),
+            Pattern::List(items, rest, _) => items.iter().chain(rest.as_deref()).collect(),
+            Pattern::Map(entries, rest, _) => entries.iter().map(|(_, p)| p).chain(rest.as_deref()).collect(),
+            Pattern::Struct(_, fields, _) => fields.iter().map(|(_, p)| p).collect(),
+            Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => vec![&**p],
+            _ => vec![],
         }
     }
 
@@ -590,6 +672,7 @@ impl Pattern {
             Pattern::Tuple(items, _) => items.iter_mut().flat_map(|p| p.types_mut()).collect(),
             Pattern::List(items, rest, _) => items.iter_mut().chain(rest.as_deref_mut()).flat_map(|p| p.types_mut()).collect(),
             Pattern::Map(entries, _, _) => entries.iter_mut().flat_map(|(_, p)| p.types_mut()).collect(),
+            Pattern::Struct(_, fields, _) => fields.iter_mut().flat_map(|(_, p)| p.types_mut()).collect(),
             Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => p.types_mut(),
             Pattern::Or(alts, _) => alts.iter_mut().flat_map(|p| p.types_mut()).collect(),
             _ => vec![],
@@ -602,7 +685,7 @@ impl Pattern {
             Pattern::Typed(_, _, s) | Pattern::Range(_, _, s) | Pattern::Prefix(_, _, s) => Some(*s),
             Pattern::As(p, _, s) => p.span().or(Some(*s)),
             Pattern::Literal(e) | Pattern::Equal(e) => Some(e.span),
-            Pattern::After(s) | Pattern::Or(_, s) => Some(*s),
+            Pattern::After(s) | Pattern::Or(_, s) | Pattern::Struct(_, _, s) => Some(*s),
             Pattern::Skip => None,
         }
     }
@@ -613,6 +696,7 @@ impl Pattern {
             Pattern::Name(..) | Pattern::Skip => vec![],
             Pattern::Tuple(items, _) => items.iter().flat_map(|p| p.keys()).collect(),
             Pattern::Map(entries, _, _) => entries.iter().flat_map(|(k, p)| std::iter::once(k).chain(p.keys())).collect(),
+            Pattern::Struct(_, fields, _) => fields.iter().flat_map(|(_, p)| p.keys()).collect(),
             Pattern::List(items, rest, _) => items.iter().chain(rest.as_deref()).flat_map(|p| p.keys()).collect(),
             Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => p.keys(),
             Pattern::Or(alts, _) => alts.iter().flat_map(|p| p.keys()).collect(),
@@ -629,6 +713,7 @@ impl Pattern {
                 entries.iter_mut().flat_map(|(k, p)| std::iter::once(k).chain(p.keys_mut())).collect()
             }
             Pattern::List(items, rest, _) => items.iter_mut().chain(rest.as_deref_mut()).flat_map(|p| p.keys_mut()).collect(),
+            Pattern::Struct(_, fields, _) => fields.iter_mut().flat_map(|(_, p)| p.keys_mut()).collect(),
             Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => p.keys_mut(),
             Pattern::Or(alts, _) => alts.iter_mut().flat_map(|p| p.keys_mut()).collect(),
             Pattern::Equal(e) => vec![e],
@@ -756,6 +841,14 @@ pub enum ExprKind {
     /// parser's guess for `Upper.name`; a variable of that name makes it a
     /// map read). The type checker turns it into a `Lambda`.
     FnRef(String, String),
+    /// `age: 36` among the arguments of a struct construction `User("Ada", age: 36)`.
+    NamedArg(String, Box<Expr>),
+    /// `value.f(args)` on an expression that is not a plain name: a function of
+    /// the value's struct (the type checker makes it a call with the value first).
+    MethodCall(Box<Expr>, String, Vec<Expr>),
+    /// A struct value, after type checking: full name and every field in
+    /// declaration order (defaults filled in).
+    StructLit(String, Vec<(String, Expr)>),
     /// `x |> f(a)`: the value on the left goes in as the first argument of
     /// the call on the right, or where `_` is (`x |> f(a, _)`). The right side
     /// is a call, or a call with `?` after it. Kept for the formatter; the
@@ -832,6 +925,9 @@ impl Expr {
             ExprKind::Pipe(a, b) => vec![a, b],
             ExprKind::Placeholder => vec![],
             ExprKind::Lambda(_) | ExprKind::FnRef(..) => vec![],
+            ExprKind::NamedArg(_, a) => vec![a],
+            ExprKind::MethodCall(recv, _, args) => std::iter::once(&**recv).chain(args.iter()).collect(),
+            ExprKind::StructLit(_, fields) => fields.iter().map(|(_, e)| e).collect(),
             ExprKind::Match(value, arms) => std::iter::once(&**value)
                 .chain(arms.iter().flat_map(|arm| {
                     let body = match &arm.body {
@@ -895,6 +991,9 @@ impl Expr {
             ExprKind::Pipe(a, b) => vec![a, b],
             ExprKind::Placeholder => vec![],
             ExprKind::Lambda(_) | ExprKind::FnRef(..) => vec![],
+            ExprKind::NamedArg(_, a) => vec![a],
+            ExprKind::MethodCall(recv, _, args) => std::iter::once(&mut **recv).chain(args.iter_mut()).collect(),
+            ExprKind::StructLit(_, fields) => fields.iter_mut().map(|(_, e)| e).collect(),
             ExprKind::Match(value, arms) => std::iter::once(&mut **value)
                 .chain(arms.iter_mut().flat_map(|arm| {
                     let body = match &mut arm.body {

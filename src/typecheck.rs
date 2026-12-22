@@ -25,6 +25,19 @@ pub struct Sig {
     pub receives: Option<Type>,
     /// `inline function`: there is no BEAM function to `spawn`.
     pub inline: bool,
+    /// The entry [`STRUCT`] of a struct's interface: its fields (`params`
+    /// holds their types, `ret` the struct's type).
+    pub fields: Option<Vec<StructField>>,
+}
+
+/// The key of a struct's own entry in its interface (no function has a
+/// name with a space).
+pub const STRUCT: &str = " struct";
+
+/// A fresh name for a value the type checker introduces.
+fn fresh(what: &str) -> String {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    format!("{what}@{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
 
 /// The `lib` functions a guard may call, as the BEAM guard functions that
@@ -70,9 +83,10 @@ pub type Interface = HashMap<String, Sig>;
 /// Interfaces of the other modules a module may call, by module name.
 pub type Interfaces = HashMap<String, Interface>;
 
-/// Signatures of every function of a parsed (not necessarily checked) module.
+/// Signatures of every function of a parsed (not necessarily checked) module,
+/// and for a struct its fields (under [`STRUCT`]).
 pub fn interface(module: &Module) -> Interface {
-    module
+    let mut out: Interface = module
         .functions
         .iter()
         .map(|f| {
@@ -86,10 +100,27 @@ pub fn interface(module: &Module) -> Interface {
                 lib: false,
                 receives: f.receives.clone(),
                 inline: f.inline,
+                fields: None,
             };
             (f.name.clone(), sig)
         })
-        .collect()
+        .collect();
+    if let (Some(fields), Some(ty)) = (&module.fields, module.struct_type()) {
+        let sig = Sig {
+            type_params: module.type_params.clone(),
+            params: fields.iter().map(|f| f.ty.clone()).collect(),
+            ret: ty,
+            pure: false,
+            exported: true,
+            external: None,
+            lib: false,
+            receives: None,
+            inline: false,
+            fields: Some(fields.clone()),
+        };
+        out.insert(STRUCT.to_string(), sig);
+    }
+    out
 }
 
 /// What a parsed file offers other files as a Potion module (nothing for a
@@ -129,6 +160,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
                 lib: false,
                 receives: None,
                 inline: false,
+                fields: None,
             };
             (f.name.clone(), sig)
         })
@@ -198,9 +230,65 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
             return Err(CompileError::new(format!("function `{}` is defined twice", f.name), f.span));
         }
     }
+    // A type name nothing resolved (no `type`, no struct).
+    crate::parser::each_type(&mut module.clone(), &mut |t: &mut Type, span: Span, _: &[String]| {
+        let mut names = Vec::new();
+        named_in(t, &mut names);
+        match names.first() {
+            Some(n) => Err(CompileError::new(crate::parser::unknown_type(n), span)),
+            None => Ok(()),
+        }
+    })?;
+    if let Some(fields) = &module.fields {
+        for f in &module.functions {
+            if let Some(field) = fields.iter().find(|x| x.name == f.name) {
+                return Err(CompileError::new(
+                    format!("`{}` is both a field and a function of struct `{}`: `value.{}` could not tell them apart", f.name, module.name, f.name),
+                    field.span,
+                ));
+            }
+        }
+    }
     let sigs = interface(module);
     let all = add_externs(module, others)?;
     let others = &all;
+    STRUCTS.with(|s| {
+        let mut s = s.borrow_mut();
+        s.clear();
+        let own = sigs.get(STRUCT).map(|sig| (module.name.clone(), sig));
+        for (name, sig) in others.iter().filter_map(|(n, i)| i.get(STRUCT).map(|s| (n.clone(), s))).chain(own) {
+            s.insert(name, (sig.type_params.clone(), sig.params.clone()));
+        }
+    });
+    // Field defaults: constants of the field's type.
+    if let Some(fields) = &mut module.fields {
+        for field in fields.iter_mut() {
+            let Some(d) = &mut field.default else { continue };
+            if !constant(d) {
+                return Err(CompileError::new(
+                    "a field's default is a constant (a number, string, atom, `true`/`false`, or a list, tuple or map of those)",
+                    d.span,
+                ));
+            }
+            let ctx = FnCtx {
+                sigs: &sigs,
+                others,
+                module: &module.name,
+                ret: Type::Void,
+                name: &field.name,
+                pure: false,
+                try_ok: std::cell::Cell::new(true),
+                receives: None,
+                spawning: std::cell::Cell::new(false),
+                in_lambda: false,
+                infer: None,
+                pipe: Default::default(),
+                want: Default::default(),
+            };
+            let t = ctx.expr(d, &Scopes { stack: vec![HashMap::new()] })?;
+            coerce(&field.ty, d, &t)?;
+        }
+    }
 
     let module = &mut *module;
     for f in &mut module.functions {
@@ -263,6 +351,35 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
     Ok(())
 }
 
+/// The `type` names left in a type (not resolved to anything).
+fn named_in(t: &Type, out: &mut Vec<String>) {
+    match t {
+        Type::Named(n, _) => out.push(n.clone()),
+        Type::List(e) | Type::Pid(e) => named_in(e, out),
+        Type::Map(k, v) => {
+            named_in(k, out);
+            named_in(v, out);
+        }
+        Type::Fn(ps, r) => {
+            ps.iter().for_each(|t| named_in(t, out));
+            named_in(r, out);
+        }
+        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) => ts.iter().for_each(|t| named_in(t, out)),
+        _ => {}
+    }
+}
+
+/// A constant: a literal, or a list, tuple or map of constants.
+fn constant(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Atom(_) | ExprKind::Bool(_) => true,
+        ExprKind::Unary(UnOp::Neg, inner) => matches!(inner.kind, ExprKind::Int(_) | ExprKind::Float(_)),
+        ExprKind::List(items) | ExprKind::Tuple(items) => items.iter().all(constant),
+        ExprKind::Map(entries) => entries.iter().all(|(k, v)| constant(k) && constant(v)),
+        _ => false,
+    }
+}
+
 /// Functions that no exported function can reach: not exported, and only
 /// called (if at all) by other such functions. The compiler leaves them out of
 /// the output.
@@ -298,6 +415,24 @@ pub fn warnings(module: &Module) -> Vec<Warning> {
             )
         })
         .collect();
+    fn unused_structs(stmts: &[Stmt], out: &mut Vec<Warning>) {
+        for s in stmts {
+            if let Stmt::Expr { expr, span } = s {
+                if let Some(Type::Struct(name, _)) = &expr.ty {
+                    out.push(Warning::new(
+                        format!("this `{name}` is not used: a call does not change a struct, it gives a new one (write `let x = ...;`)"),
+                        *span,
+                    ));
+                }
+            }
+            for b in s.blocks() {
+                unused_structs(b, out);
+            }
+        }
+    }
+    for f in &module.functions {
+        unused_structs(&f.body, &mut out);
+    }
     for u in &module.uses {
         if !u.known {
             out.push(Warning::new(format!("`use {}`: no module in the project is in namespace `{}`", u.path, u.path), u.span));
@@ -374,6 +509,26 @@ pub struct BindingType {
 
 thread_local! {
     static BINDINGS: std::cell::RefCell<Option<Vec<BindingType>>> = const { std::cell::RefCell::new(None) };
+}
+
+thread_local! {
+    /// The structs the module being checked can see: type parameters and
+    /// field types, for the coverage check.
+    static STRUCTS: std::cell::RefCell<HashMap<String, (Vec<String>, Vec<Type>)>> = Default::default();
+}
+
+/// The field types of a value of type `S<args>`.
+fn struct_fields(s: &str, args: &[Type]) -> Vec<Type> {
+    STRUCTS.with(|m| {
+        m.borrow()
+            .get(s)
+            .map(|(ps, ts)| {
+                ts.iter()
+                    .map(|t| t.subst(&|n| ps.iter().position(|p| p == n).and_then(|i| args.get(i).cloned())).unwrap_or_else(|_| t.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
 }
 
 fn record(name: &str, span: Span, ty: &Type) {
@@ -665,6 +820,26 @@ impl FnCtx<'_> {
         }
         let ty = match &mut e.kind {
             ExprKind::Match(..) => unreachable!(),
+            ExprKind::NamedArg(name, _) => {
+                return Err(CompileError::new(
+                    format!("`{name}: ...` is a named argument, which only a struct construction takes (`User(\"Ada\", age: 36)`)"),
+                    span,
+                ))
+            }
+            ExprKind::StructLit(..) => return Ok(e.ty.clone().expect("made typed by the type checker")),
+            ExprKind::MethodCall(..) => return self.method_call(e, scopes),
+            // `ada.birthday()`, `order.user.birthday()`: the parser's guess was
+            // a module; a variable of a struct type wins.
+            ExprKind::RemoteCall(m, _, _) if self.struct_receiver(m, scopes).is_some() => {
+                let ExprKind::RemoteCall(m, f, args) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
+                let recv = self.struct_receiver(&m, scopes).unwrap();
+                e.kind = ExprKind::MethodCall(Box::new(recv), f, args);
+                return self.method_call(e, scopes);
+            }
+            // `User("Ada", age: 36)`: a struct construction.
+            ExprKind::Call(name, _) if !self.sigs.contains_key(name.as_str()) && scopes.lookup(name).is_none() && self.struct_sig(name).is_some() => {
+                return self.construct(e, scopes);
+            }
             ExprKind::Receive(after) => {
                 if self.pure {
                     return Err(CompileError::new(format!("pure function `{}` cannot use `receive`", self.name), span));
@@ -814,6 +989,29 @@ impl FnCtx<'_> {
             }
             ExprKind::MapUpdate(base, entries) => {
                 let bt = self.expr(base, scopes)?;
+                if let Type::Struct(s, args) = &bt {
+                    // `{...user, age: 37}`: the same struct, some fields replaced.
+                    let sig = self.struct_sig(s).cloned().expect("a known struct");
+                    let fields = sig.fields.as_ref().unwrap();
+                    let mut seen: Vec<String> = Vec::new();
+                    for (k, v) in entries.iter_mut() {
+                        let ExprKind::Atom(name) = &k.kind else {
+                            return Err(CompileError::new(format!("`{{...value}}` of a struct `{bt}` replaces fields by name: `{{...value, age: 37}}`"), k.span));
+                        };
+                        let Some(field) = fields.iter().find(|f| f.name == *name) else {
+                            return Err(CompileError::new(no_field(s, name, fields), k.span));
+                        };
+                        if seen.contains(name) {
+                            return Err(CompileError::new(format!("field `{name}` is given twice"), k.span));
+                        }
+                        seen.push(name.clone());
+                        k.ty = Some(Type::AtomLit(name.clone()));
+                        let want = field_type(&sig, field, args, span)?;
+                        let t = self.expr_expecting(v, Some(&want), scopes)?;
+                        coerce(&want, v, &t)?;
+                    }
+                    bt.clone()
+                } else {
                 let Type::Map(kt, vt) = &bt else {
                     return Err(CompileError::new(format!("`{{...m}}` needs a map, found `{bt}`"), base.span));
                 };
@@ -827,6 +1025,7 @@ impl FnCtx<'_> {
                     coerce(vt, v, &t)?;
                 }
                 bt.clone()
+                }
             }
             ExprKind::Field(target, field) => {
                 if let ExprKind::Var(name) = &target.kind {
@@ -839,6 +1038,15 @@ impl FnCtx<'_> {
                 }
                 let tt = self.expr(target, scopes)?;
                 match &tt {
+                    Type::Struct(s, args) => {
+                        let sig = self.struct_sig(s).cloned().expect("a known struct");
+                        let fields = sig.fields.as_ref().unwrap();
+                        match fields.iter().find(|f| f.name == *field) {
+                            Some(f) => field_type(&sig, f, args, span)?,
+                            // `ada.with_value`: the function with `ada` filled in.
+                            None => return self.method_value(e, scopes),
+                        }
+                    }
                     Type::Map(kt, vt) if !has_unknown(&tt) && (**kt == Type::Atom || list_widens(&Type::Atom, kt)) => (**vt).clone(),
                     Type::Map(kt, _) if !has_unknown(&tt) => {
                         return Err(CompileError::new(
@@ -1107,6 +1315,195 @@ impl FnCtx<'_> {
         Ok(ty)
     }
 
+    /// The entry of struct `name` (a full name) in its interface.
+    fn struct_sig(&self, name: &str) -> Option<&Sig> {
+        let iface = if name == self.module { Some(self.sigs) } else { self.others.get(name) };
+        iface.and_then(|i| i.get(STRUCT))
+    }
+
+    /// For `RemoteCall` module text `m` (`ada`, `order.user`): the value it
+    /// reads, if its first name is a variable and the value is a struct.
+    fn struct_receiver(&self, m: &str, scopes: &Scopes) -> Option<Expr> {
+        let mut parts = m.split('.');
+        let first = parts.next()?;
+        scopes.lookup(first)?;
+        let span = Span::new(0, 0);
+        let mut recv = Expr::new(ExprKind::Var(first.to_string()), span);
+        for p in parts {
+            recv = Expr::new(ExprKind::Field(Box::new(recv), p.to_string()), span);
+        }
+        matches!(self.expr(&mut recv.clone(), scopes), Ok(Type::Struct(..))).then_some(recv)
+    }
+
+    /// `User("Ada", age: 36)`: positional fields in order, then named ones;
+    /// left-out fields take their defaults. Becomes a `StructLit`.
+    fn construct(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        let ExprKind::Call(name, args) = &mut e.kind else { unreachable!() };
+        let name = name.clone();
+        if self.pure {
+            return Err(CompileError::new(format!("pure function `{}` cannot use structs yet (pure functions run natively)", self.name), span));
+        }
+        let sig = self.struct_sig(&name).cloned().unwrap();
+        let fields = sig.fields.clone().unwrap();
+        let mut slots: Vec<Option<Expr>> = vec![None; fields.len()];
+        let mut named = false;
+        for (i, a) in std::mem::take(args).into_iter().enumerate() {
+            match a.kind {
+                ExprKind::NamedArg(f, v) => {
+                    let Some(k) = fields.iter().position(|x| x.name == f) else {
+                        return Err(CompileError::new(no_field(&name, &f, &fields), a.span));
+                    };
+                    if slots[k].is_some() {
+                        return Err(CompileError::new(format!("field `{f}` is given twice"), a.span));
+                    }
+                    slots[k] = Some(*v);
+                    named = true;
+                }
+                _ => {
+                    if named {
+                        return Err(CompileError::new("positional fields come before named ones: `User(\"Ada\", age: 36)`", a.span));
+                    }
+                    if i >= fields.len() {
+                        return Err(CompileError::new(format!("struct `{name}` has {} field(s), but more values were given", fields.len()), a.span));
+                    }
+                    slots[i] = Some(a);
+                }
+            }
+        }
+        let missing: Vec<String> =
+            fields.iter().zip(&slots).filter(|(f, s)| s.is_none() && f.default.is_none()).map(|(f, _)| format!("`{}`", f.name)).collect();
+        if !missing.is_empty() {
+            return Err(CompileError::new(
+                format!("struct `{name}` needs a value for field(s) {} (they have no default)", missing.join(", ")),
+                span,
+            ));
+        }
+        let mut values: Vec<Expr> = slots
+            .into_iter()
+            .zip(&fields)
+            .map(|(s, f)| s.unwrap_or_else(|| {
+                let mut d = f.default.clone().unwrap();
+                d.span = span;
+                d
+            }))
+            .collect();
+        let ctor = Sig { fields: None, ..sig.clone() };
+        let ty = self.call(&name, &ctor, &mut values, scopes, span)?;
+        e.kind = ExprKind::StructLit(name, fields.iter().map(|f| f.name.clone()).zip(values).collect());
+        e.ty = Some(ty.clone());
+        Ok(ty)
+    }
+
+    /// The function `f` of struct `s` that `value.f` may name: its first
+    /// parameter is the struct, and it is exported (or called inside `s`).
+    fn method_sig(&self, s: &str, f: &str, span: Span) -> Result<Sig> {
+        let iface = if s == self.module { Some(self.sigs) } else { self.others.get(s) };
+        let Some(sig) = iface.and_then(|i| i.get(f)) else {
+            let fields = self.struct_sig(s).and_then(|x| x.fields.clone()).unwrap_or_default();
+            return Err(CompileError::new(no_field(s, f, &fields), span));
+        };
+        if !matches!(sig.params.first(), Some(Type::Struct(n, _)) if n == s) {
+            return Err(CompileError::new(
+                format!("`value.{f}(...)` passes the value as the first argument, but the first parameter of `{s}.{f}` is not a `{s}`: call it as `{s}.{f}(...)`"),
+                span,
+            ));
+        }
+        if !sig.exported && s != self.module {
+            return Err(CompileError::new(format!("function `{f}` is not exported by struct `{s}` (mark it `export`)"), span));
+        }
+        Ok(sig.clone())
+    }
+
+    /// `value.f(args)`: `S.f(value, args)`, the value evaluated first.
+    fn method_call(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        let ExprKind::MethodCall(recv, f, args) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
+        let mut recv = *recv;
+        let rt = self.expr(&mut recv, scopes)?;
+        let Type::Struct(s, _) = &rt else {
+            return Err(CompileError::new(format!("`.{f}(...)` calls a function of a struct, and this is a `{rt}`"), recv.span));
+        };
+        self.method_sig(s, &f, span)?;
+        // The checked value stands in as a variable while the call is checked.
+        let tmp = fresh("recv");
+        let mut inner = scopes.clone();
+        inner.stack.push(HashMap::from([(tmp.clone(), rt.clone())]));
+        let mut all = vec![Expr::new(ExprKind::Var(tmp.clone()), recv.span)];
+        all.extend(args);
+        e.kind = if *s == self.module { ExprKind::Call(f, all) } else { ExprKind::RemoteCall(s.clone(), f, all) };
+        let ty = self.expr(e, &inner)?;
+        match &mut e.kind {
+            ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) if matches!(&args[0].kind, ExprKind::Var(n) if *n == tmp) => args[0] = recv,
+            _ => unreachable!("a struct function's call"),
+        }
+        Ok(ty)
+    }
+
+    /// `ada.with_value` (no parentheses): the function with `ada` as its first
+    /// argument, `ada` evaluated once:
+    /// `((recv@) => (arg@1, ...) => S.f(recv@, arg@1, ...))(ada)`.
+    fn method_value(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        let ExprKind::Field(recv, f) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
+        let recv = *recv;
+        let rt = recv.ty.clone().expect("typed");
+        let Type::Struct(s, _) = &rt else { unreachable!() };
+        let sig = self.method_sig(s, &f, span)?;
+        if let Some(t) = &sig.receives {
+            return Err(CompileError::new(format!("`{s}.{f}` takes messages (`receives {t}`), so it cannot be used as a value"), span));
+        }
+        // The type parameters from the value, then from the expected type.
+        let mut found: HashMap<String, Vec<Type>> = HashMap::new();
+        collect_vars(&sig.params[0], &rt, &sig.type_params, &mut found);
+        let want = self.want.borrow_mut().take();
+        if let Some(Type::Fn(ps, r)) = &want {
+            if ps.len() + 1 == sig.params.len() {
+                for (p, a) in sig.params[1..].iter().zip(ps).chain(std::iter::once((&sig.ret, &**r))) {
+                    if !has_unknown_var(a) {
+                        collect_vars(p, a, &sig.type_params, &mut found);
+                    }
+                }
+            }
+        }
+        let mut bound = HashMap::new();
+        for v in &sig.type_params {
+            let Some(t) = found.get(v).and_then(|ts| infer_var(ts)) else {
+                return Err(CompileError::new(
+                    format!("cannot tell what type parameter `{v}` of `{s}.{f}` is here: use it where a function type is expected, or wrap it in a lambda"),
+                    span,
+                ));
+            };
+            bound.insert(v.clone(), t);
+        }
+        let subst = |t: &Type| t.subst(&|n| bound.get(n).cloned()).map_err(|m| CompileError::new(m, span));
+        let params: Vec<Type> = sig.params[1..].iter().map(subst).collect::<Result<_>>()?;
+        let ret = subst(&sig.ret)?;
+        let me = fresh("recv");
+        let names: Vec<String> = (1..=params.len()).map(|i| format!("arg@{i}")).collect();
+        let mut call_args = vec![Expr::new(ExprKind::Var(me.clone()), span)];
+        call_args.extend(names.iter().map(|n| Expr::new(ExprKind::Var(n.clone()), span)));
+        let call = if *s == self.module { ExprKind::Call(f.clone(), call_args) } else { ExprKind::RemoteCall(s.clone(), f.clone(), call_args) };
+        let fn_type = Type::Fn(params.clone(), Box::new(ret.clone()));
+        let inner = Lambda {
+            params: names.into_iter().zip(&params).map(|(n, t)| (n, Some(t.clone()), span)).collect(),
+            ret: Some(ret),
+            body: vec![Stmt::Return { value: Some(Expr::new(call, span)), span }],
+            expr_body: true,
+        };
+        let outer = Lambda {
+            params: vec![(me, Some(rt.clone()), span)],
+            ret: Some(fn_type.clone()),
+            body: vec![Stmt::Return { value: Some(Expr::new(ExprKind::Lambda(Box::new(inner)), span)), span }],
+            expr_body: true,
+        };
+        let mut outer = Expr::new(ExprKind::Lambda(Box::new(outer)), span);
+        self.lambda(&mut outer, None, scopes)?;
+        e.kind = ExprKind::Apply(Box::new(outer), vec![recv]);
+        e.ty = Some(fn_type.clone());
+        Ok(fn_type)
+    }
+
     /// The common type of the items of a list or of a map's keys or values:
     /// the first known one, except that mixed numbers become float (and int64
     /// next to int becomes int). Converts the items to it. `Void` if there are
@@ -1171,6 +1568,19 @@ impl FnCtx<'_> {
             Pattern::Literal(_) | Pattern::Typed(..) | Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) | Pattern::After(_) => {
                 Err(CompileError::new(format!("this pattern can never match a `{t}`"), pattern.span().unwrap_or(span)))
             }
+            Pattern::Struct(name, fields, s) => {
+                self.normalize_struct(name, fields, *s)?;
+                let Type::Struct(n, args) = t else {
+                    return Err(CompileError::new(format!("a `{name}(...)` pattern needs a `{name}`, found `{t}`"), *s));
+                };
+                if n != name {
+                    return Err(CompileError::new(format!("a `{name}(...)` pattern needs a `{name}`, found `{t}`"), *s));
+                }
+                for ((_, p), ft) in fields.iter_mut().zip(struct_fields(n, args)) {
+                    self.bind(p, &ft, span, scopes, out)?;
+                }
+                Ok(())
+            }
             Pattern::Map(entries, _, s) => {
                 let Type::Map(kt, vt) = t else {
                     let hint = match t {
@@ -1190,6 +1600,29 @@ impl FnCtx<'_> {
                 Ok(())
             }
         }
+    }
+
+    /// A struct pattern with every field named, in declaration order (left-out
+    /// fields as `_`).
+    fn normalize_struct(&self, name: &str, fields: &mut Vec<(Option<String>, Pattern)>, span: Span) -> Result<()> {
+        let Some(sig) = self.struct_sig(name) else {
+            return Err(CompileError::new(format!("unknown struct `{name}`"), span));
+        };
+        let decl = sig.fields.clone().unwrap();
+        let mut slots: Vec<Option<Pattern>> = vec![None; decl.len()];
+        for (i, (n, p)) in std::mem::take(fields).into_iter().enumerate() {
+            let k = match n {
+                Some(n) => decl.iter().position(|f| f.name == n).ok_or_else(|| CompileError::new(no_field(name, &n, &decl), p.span().unwrap_or(span)))?,
+                None if i < decl.len() => i,
+                None => return Err(CompileError::new(format!("struct `{name}` has {} field(s), but the pattern has more", decl.len()), span)),
+            };
+            if slots[k].is_some() {
+                return Err(CompileError::new(format!("field `{}` appears twice in this pattern", decl[k].name), span));
+            }
+            slots[k] = Some(p);
+        }
+        *fields = decl.iter().zip(slots).map(|(f, p)| (Some(f.name.clone()), p.unwrap_or(Pattern::Skip))).collect();
+        Ok(())
     }
 
     /// Map literal keys: like `unify`.
@@ -1410,7 +1843,10 @@ impl FnCtx<'_> {
                 let narrowed = Type::union(matched).map_err(|m| CompileError::new(m, *s))?;
                 self.bind_pat(inner, &narrowed, scopes)
             }
-            Pattern::Tuple(..) | Pattern::List(..) | Pattern::Map(..) => {
+            Pattern::Struct(..) | Pattern::Tuple(..) | Pattern::List(..) | Pattern::Map(..) => {
+                if let Pattern::Struct(name, fields, s) = pattern {
+                    self.normalize_struct(name, fields, *s)?;
+                }
                 let mut per_member: Vec<Vec<(String, Type)>> = Vec::new();
                 for m in t.members() {
                     if let Some(b) = self.bind_member(pattern, m, scopes)? {
@@ -1451,6 +1887,13 @@ impl FnCtx<'_> {
             (Pattern::Tuple(items, _), Type::Tuple(types)) if items.len() == types.len() => {
                 for (p, t) in items.iter_mut().zip(types) {
                     if !sub(p, t, &mut out)? {
+                        return Ok(None);
+                    }
+                }
+            }
+            (Pattern::Struct(name, fields, _), Type::Struct(n, args)) if name == n => {
+                for ((_, p), ft) in fields.iter_mut().zip(struct_fields(n, args)) {
+                    if !sub(p, &ft, &mut out)? {
                         return Ok(None);
                     }
                 }
@@ -2094,6 +2537,9 @@ fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut HashMap<String, V
         (Type::Tuple(ps), Type::Tuple(az)) if ps.len() == az.len() => {
             ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
         }
+        (Type::Struct(pn, ps), Type::Struct(an, az)) if pn == an && ps.len() == az.len() => {
+            ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
+        }
         (Type::Fn(ps, pr), Type::Fn(az, ar)) if ps.len() == az.len() => {
             ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
             collect_vars(pr, ar, vars, out);
@@ -2234,6 +2680,10 @@ fn covers_let(p: &Pattern, t: &Type) -> bool {
             Type::Map(_, v) => entries.iter().all(|(_, p)| covers_let(p, v)) && rest.as_deref().is_none_or(|r| covers_let(r, t)),
             _ => false,
         },
+        Pattern::Struct(name, fields, _) => match t {
+            Type::Struct(n, args) if n == name => fields.iter().zip(struct_fields(n, args)).all(|((_, p), ft)| covers_let(p, &ft)),
+            _ => false,
+        },
     }
 }
 
@@ -2282,6 +2732,8 @@ enum P {
     Some(u8),
     /// `p1 | p2`.
     Or(Vec<P>),
+    /// `User(...)`: the struct's full name and a pattern for each field.
+    Struct(String, Vec<P>),
 }
 
 fn to_p(p: &Pattern) -> P {
@@ -2300,6 +2752,7 @@ fn to_p(p: &Pattern) -> P {
         Pattern::Prefix(..) => P::Some(3),
         Pattern::Equal(_) | Pattern::After(_) => P::Some(9),
         Pattern::Or(alts, _) => P::Or(alts.iter().map(to_p).collect()),
+        Pattern::Struct(name, fields, _) => P::Struct(name.clone(), fields.iter().map(|(_, p)| to_p(p)).collect()),
     }
 }
 
@@ -2338,6 +2791,7 @@ fn compatible(p: &P, m: &Type) -> bool {
             }
         },
         P::Tuple(items) => matches!(m, Type::Tuple(ts) if ts.len() == items.len()),
+        P::Struct(n, _) => matches!(m, Type::Struct(s, _) if s == n),
         P::Nil | P::Cons(..) => matches!(m, Type::List(_)),
         P::Some(0) => matches!(m, Type::Int | Type::Int64 | Type::Float),
         P::Some(3) => *m == Type::String,
@@ -2356,6 +2810,7 @@ enum W {
     Tuple(Vec<W>),
     Nil,
     Cons(Box<W>, Box<W>),
+    Struct(String, Vec<W>),
 }
 
 impl std::fmt::Display for W {
@@ -2373,6 +2828,10 @@ impl std::fmt::Display for W {
             W::Tuple(items) => {
                 let items: Vec<String> = items.iter().map(|w| w.to_string()).collect();
                 write!(f, "({})", items.join(", "))
+            }
+            W::Struct(n, items) => {
+                let items: Vec<String> = items.iter().map(|w| w.to_string()).collect();
+                write!(f, "{n}({})", items.join(", "))
             }
             W::Nil => f.write_str("[]"),
             W::Cons(..) => {
@@ -2464,6 +2923,32 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
             let w = useful(&rows2, &q2, &tys2)?;
             let (items, rest) = w.split_at(n);
             Some(std::iter::once(W::Tuple(items.to_vec())).chain(rest.iter().cloned()).collect())
+        }
+        Type::Struct(n, args) => {
+            let ts = struct_fields(n, args);
+            let k = ts.len();
+            let spec = |p: &P| match norm(p) {
+                P::Any => Some(vec![P::Any; k]),
+                P::Struct(_, items) => Some(items),
+                _ => None,
+            };
+            let rows2: Vec<Vec<P>> = rows
+                .iter()
+                .filter_map(|r| {
+                    spec(&r[0]).map(|mut v| {
+                        v.extend_from_slice(&r[1..]);
+                        v
+                    })
+                })
+                .collect();
+            let mut q2 = spec(&q[0])?;
+            q2.extend_from_slice(&q[1..]);
+            let mut tys2 = ts.clone();
+            tys2.extend_from_slice(&tys[1..]);
+            let w = useful(&rows2, &q2, &tys2)?;
+            let (items, rest) = w.split_at(k);
+            let short = n.rsplit('.').next().unwrap_or(n).to_string();
+            Some(std::iter::once(W::Struct(short, items.to_vec())).chain(rest.iter().cloned()).collect())
         }
         Type::List(elem) => {
             let try_nil = || {
@@ -2558,6 +3043,20 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
     }
 }
 
+/// "struct `User` has no field `x`", with the fields it has.
+fn no_field(s: &str, f: &str, fields: &[StructField]) -> String {
+    let names: Vec<String> = fields.iter().map(|f| format!("`{}`", f.name)).collect();
+    format!("struct `{s}` has no field or function `{f}` (its fields: {})", names.join(", "))
+}
+
+/// A field's type in a struct value of type arguments `args`.
+fn field_type(sig: &Sig, field: &StructField, args: &[Type], span: Span) -> Result<Type> {
+    field
+        .ty
+        .subst(&|n| sig.type_params.iter().position(|p| p == n).and_then(|i| args.get(i).cloned()))
+        .map_err(|m| CompileError::new(m, span))
+}
+
 /// See `FnCtx::unify`.
 fn common_type(types: &[Type]) -> Type {
     let known: Vec<&Type> = types.iter().filter(|t| !has_unknown(t)).collect();
@@ -2594,7 +3093,7 @@ fn pure_type(name: &str, t: &Type, span: Span) -> Result<()> {
             format!("pure function `{name}` cannot use `int`; use `int64` (pure functions run natively on 64-bit integers)"),
             span,
         )),
-        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) | Type::Pid(_) | Type::Fn(..) => Err(CompileError::new(
+        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) | Type::Pid(_) | Type::Fn(..) | Type::Struct(..) => Err(CompileError::new(
             format!("pure function `{name}` cannot use `{t}` yet: pure functions run natively and only support int64, float and bool"),
             span,
         )),
@@ -2707,6 +3206,7 @@ fn list_widens(expected: &Type, found: &Type) -> bool {
         (Type::List(a), Type::List(b)) => fits(a, b),
         (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| fits(a, b)),
         (Type::Map(ak, av), Type::Map(bk, bv)) => fits(ak, bk) && fits(av, bv),
+        (Type::Struct(a, xs), Type::Struct(b, ys)) => a == b && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| fits(x, y)),
         _ => false,
     }
 }

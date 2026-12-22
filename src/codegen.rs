@@ -330,8 +330,29 @@ fn type_spec(l: usize, ty: &Type) -> String {
             let ps: Vec<String> = ps.iter().map(|t| type_spec(l, t)).collect();
             format!("{{type,{l},'fun',[{{type,{l},product,[{}]}},{}]}}", ps.join(","), type_spec(l, ret))
         }
+        // `#{'__struct__' := 'Elixir.Potion.User', atom() => term()}`
+        Type::Struct(n, _) => format!(
+            "{{type,{l},map,[{{type,{l},map_field_exact,[{{atom,{l},'__struct__'}},{{atom,{l},{}}}]}},{{type,{l},map_field_assoc,[{{type,{l},atom,[]}},{{type,{l},term,[]}}]}}]}}",
+            atom(&struct_atom(n))
+        ),
         Type::Named(..) => unreachable!("the parser resolves type names"),
     }
+}
+
+/// The `__struct__` of a struct's values: the name of its Elixir module
+/// (`'Elixir.Potion.User'`), as in Elixir.
+pub fn struct_atom(name: &str) -> String {
+    bridge_module(name)
+}
+
+/// `is_map(V) andalso is_map_key('__struct__', V) andalso map_get('__struct__', V) =:= 'Elixir.Potion.User'`:
+/// a guard that the value is of that struct (its fields are not checked).
+fn struct_test(l: usize, name: &str, v: &str) -> String {
+    let key = format!("{{atom,{l},'__struct__'}}");
+    let is_map = remote(l, "erlang", "is_map", &[v.to_string()]);
+    let has = remote(l, "erlang", "is_map_key", &[key.clone(), v.to_string()]);
+    let eq = op2(l, "=:=", remote(l, "erlang", "map_get", &[key, v.to_string()]), format!("{{atom,{l},{}}}", atom(&struct_atom(name))));
+    op2(l, "andalso", is_map, op2(l, "andalso", has, eq))
 }
 
 /// The `list<T>` types whose checker functions `'$potion_is_<n>'/1` the module needs.
@@ -380,6 +401,7 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         }
         Type::AtomLit(a) => op2(l, "=:=", var_v.clone(), format!("{{atom,{l},{}}}", atom(a))),
         Type::Union(ms) => ms.iter().map(|m| type_test(l, m, v, checkers)).reduce(|a, b| op2(l, "orelse", a, b)).unwrap(),
+        Type::Struct(n, _) => struct_test(l, n, &var_v),
         Type::Named(..) => unreachable!("the parser resolves type names"),
     }
 }
@@ -416,6 +438,7 @@ fn guard_test(l: usize, ty: &Type, v: &str) -> String {
         }
         Type::Union(ms) => ms.iter().map(|m| guard_test(l, m, v)).reduce(|a, b| op2(l, "orelse", a, b)).unwrap(),
         Type::Var(_) => format!("{{atom,{l},true}}"),
+        Type::Struct(n, _) => struct_test(l, n, v),
         Type::Named(..) => unreachable!("the parser resolves type names"),
     }
 }
@@ -582,6 +605,10 @@ pub fn bridge(module: &Module, source: &str) -> String {
     ];
     let mut exports: Vec<String> = exported.iter().map(|f| format!("{{{},{}}}", atom(&f.name), f.params.len())).collect();
     exports.push("{'__info__',1}".into());
+    if module.fields.is_some() {
+        exports.push("{'__struct__',0}".into());
+        exports.push("{'__struct__',1}".into());
+    }
     forms.push(format!("{{attribute,{l},export,[{}]}}", exports.join(",")));
     // A Potion function named like a BIF (`length/1`) must call itself.
     let own: Vec<String> = exported.iter().map(|f| format!("{{{},{}}}", atom(&f.name), f.params.len())).collect();
@@ -598,17 +625,67 @@ pub fn bridge(module: &Module, source: &str) -> String {
             remote(fl, &target, &f.name, &args)
         ));
     }
-    let funs: Vec<String> = exported
+    let mut funs: Vec<String> = exported
         .iter()
         .map(|f| format!("{{tuple,{l},[{{atom,{l},{}}},{{integer,{l},{}}}]}}", atom(&f.name), f.params.len()))
         .collect();
+    if module.fields.is_some() {
+        for n in 0..2 {
+            funs.push(format!("{{tuple,{l},[{{atom,{l},'__struct__'}},{{integer,{l},{n}}}]}}"));
+        }
+    }
     let list = |items: &[String]| items.iter().rev().fold(format!("{{nil,{l}}}"), |acc, x| format!("{{cons,{l},{x},{acc}}}"));
     let clause = |key: &str, body: String| format!("{{clause,{l},[{{atom,{l},{key}}}],[],[{body}]}}");
+    // A struct is an Elixir struct: `%Potion.User{}` builds one.
+    let mut info_struct = format!("{{atom,{l},nil}}");
+    if let Some(fields) = &module.fields {
+        let default = |f: &StructField| f.default.as_ref().map(|d| const_code(l, d)).unwrap_or(format!("{{atom,{l},nil}}"));
+        let key = |k: &str| format!("{{atom,{l},{}}}", atom(k));
+        let mut entries = vec![format!("{{map_field_assoc,{l},{},{}}}", key("__struct__"), key(&me))];
+        entries.extend(fields.iter().map(|f| format!("{{map_field_assoc,{l},{},{}}}", key(&f.name), default(f))));
+        forms.push(format!("{{function,{l},'__struct__',0,[{{clause,{l},[],[],[{{map,{l},[{}]}}]}}]}}", entries.join(",")));
+        // '__struct__'(KV) -> lists:foldl(fun({K, V}, Acc) -> Acc#{K := V} end, '__struct__'(), KV).
+        let fun = format!(
+            "{{'fun',{l},{{clauses,[{{clause,{l},[{{tuple,{l},[{{var,{l},'K'}},{{var,{l},'V'}}]}},{{var,{l},'Acc'}}],[],[{{map,{l},{{var,{l},'Acc'}},[{{map_field_exact,{l},{{var,{l},'K'}},{{var,{l},'V'}}}}]}}]}}]}}}}"
+        );
+        let mut body = remote(l, "lists", "foldl", &[fun, format!("{{call,{l},{{atom,{l},'__struct__'}},[]}}"), format!("{{var,{l},'KV'}}")]);
+        // The fields without a default must be given, as with `@enforce_keys`.
+        let required: Vec<&StructField> = fields.iter().filter(|f| f.default.is_none()).collect();
+        if !required.is_empty() {
+            let given = required
+                .iter()
+                .map(|f| remote(l, "lists", "keymember", &[key(&f.name), format!("{{integer,{l},1}}"), format!("{{var,{l},'KV'}}")]))
+                .reduce(|a, b| op2(l, "andalso", a, b))
+                .unwrap();
+            let names: Vec<String> = required.iter().map(|f| format!(":{}", f.name)).collect();
+            let message = format!("the following keys must also be given when building struct {}: [{}]", me.trim_start_matches("Elixir."), names.join(", "));
+            let raise = remote(l, "erlang", "error", &[remote(l, "Elixir.ArgumentError", "exception", &[binary_lit(l, &message)])]);
+            body = format!(
+                "{{'case',{l},{given},[{{clause,{l},[{{atom,{l},true}}],[],[{body}]}},{{clause,{l},[{{atom,{l},false}}],[],[{raise}]}}]}}"
+            );
+        }
+        forms.push(format!("{{function,{l},'__struct__',1,[{{clause,{l},[{{var,{l},'KV'}}],[],[{body}]}}]}}"));
+        let infos: Vec<String> = fields
+            .iter()
+            .map(|f| {
+                format!(
+                    "{{map,{l},[{{map_field_assoc,{l},{},{}}},{{map_field_assoc,{l},{},{}}},{{map_field_assoc,{l},{},{{atom,{l},{}}}}}]}}",
+                    key("default"),
+                    default(f),
+                    key("field"),
+                    key(&f.name),
+                    key("required"),
+                    f.default.is_none()
+                )
+            })
+            .collect();
+        info_struct = list(&infos);
+    }
     let clauses = [
         clause("functions", list(&funs)),
         clause("macros", format!("{{nil,{l}}}")),
         clause("module", format!("{{atom,{l},{}}}", atom(&me))),
-        clause("struct", format!("{{atom,{l},nil}}")),
+        clause("struct", info_struct),
         clause("deprecated", format!("{{nil,{l}}}")),
         clause("exports_md5", format!("{{bin,{l},[]}}")),
         format!(
@@ -641,6 +718,29 @@ fn not_loaded(l: usize, module: &str) -> String {
 pub fn atom(name: &str) -> String {
     let escaped = name.replace('\\', "\\\\").replace('\'', "\\'");
     format!("'{escaped}'")
+}
+
+/// A constant (a field's default) as an expression.
+fn const_code(l: usize, e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Int(s) => format!("{{integer,{l},{s}}}"),
+        ExprKind::Float(s) => format!("{{float,{l},{s}}}"),
+        ExprKind::ToFloat(inner) => match &inner.kind {
+            ExprKind::Int(s) => format!("{{float,{l},{s}.0}}"),
+            _ => const_code(l, inner),
+        },
+        ExprKind::Bool(b) => format!("{{atom,{l},{b}}}"),
+        ExprKind::Atom(a) => format!("{{atom,{l},{}}}", atom(a)),
+        ExprKind::Str(text) => binary_lit(l, text),
+        ExprKind::Unary(UnOp::Neg, inner) => format!("{{op,{l},'-',{}}}", const_code(l, inner)),
+        ExprKind::List(items) => items.iter().rev().fold(format!("{{nil,{l}}}"), |acc, x| format!("{{cons,{l},{},{acc}}}", const_code(l, x))),
+        ExprKind::Tuple(items) => format!("{{tuple,{l},[{}]}}", items.iter().map(|x| const_code(l, x)).collect::<Vec<_>>().join(",")),
+        ExprKind::Map(entries) => format!(
+            "{{map,{l},[{}]}}",
+            entries.iter().map(|(k, v)| format!("{{map_field_assoc,{l},{},{}}}", const_code(l, k), const_code(l, v))).collect::<Vec<_>>().join(",")
+        ),
+        _ => unreachable!("the type checker allows only constants as defaults"),
+    }
 }
 
 fn string_lit(s: &str) -> String {
@@ -960,6 +1060,16 @@ impl FnGen {
             Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) | Pattern::After(_) => {
                 unreachable!("the type checker requires `else` for these patterns in `let`")
             }
+            Pattern::Struct(name, fields, _) => {
+                let mut parts = vec![format!("{{map_field_exact,{l},{{atom,{l},'__struct__'}},{{atom,{l},{}}}}}", atom(&struct_atom(name)))];
+                for (f, sub) in fields {
+                    if !matches!(sub, Pattern::Skip) {
+                        let sp = self.pattern(l, sub, key_env, env, post);
+                        parts.push(format!("{{map_field_exact,{l},{{atom,{l},{}}},{sp}}}", atom(f.as_deref().unwrap())));
+                    }
+                }
+                format!("{{map,{l},[{}]}}", parts.join(","))
+            }
             Pattern::Or(..) => unreachable!("the type checker rejects `|` in `let`"),
         }
     }
@@ -1026,6 +1136,16 @@ impl FnGen {
             Pattern::Tuple(items, _) => {
                 let parts: Vec<String> = items.iter().map(|p| self.mpattern(l, p, key_env, env, c)).collect();
                 format!("{{tuple,{l},[{}]}}", parts.join(","))
+            }
+            Pattern::Struct(name, fields, _) => {
+                let mut parts = vec![format!("{{map_field_exact,{l},{{atom,{l},'__struct__'}},{{atom,{l},{}}}}}", atom(&struct_atom(name)))];
+                for (f, sub) in fields {
+                    if !matches!(sub, Pattern::Skip) {
+                        let sp = self.mpattern(l, sub, key_env, env, c);
+                        parts.push(format!("{{map_field_exact,{l},{{atom,{l},{}}},{sp}}}", atom(f.as_deref().unwrap())));
+                    }
+                }
+                format!("{{map,{l},[{}]}}", parts.join(","))
             }
             Pattern::List(items, rest, _) => {
                 let mut list = match rest {
@@ -1389,6 +1509,14 @@ impl FnGen {
                 format!("{{tuple,{l},[{}]}}", items.join(","))
             }
             ExprKind::Map(entries) => format!("{{map,{l},[{}]}}", self.map_fields(entries, env).join(",")),
+            ExprKind::StructLit(name, fields) => {
+                let mut parts = vec![format!("{{map_field_assoc,{l},{{atom,{l},'__struct__'}},{{atom,{l},{}}}}}", atom(&struct_atom(name)))];
+                for (f, v) in fields {
+                    parts.push(format!("{{map_field_assoc,{l},{{atom,{l},{}}},{}}}", atom(f), self.expr(v, env)));
+                }
+                format!("{{map,{l},[{}]}}", parts.join(","))
+            }
+            ExprKind::NamedArg(..) | ExprKind::MethodCall(..) => unreachable!("the type checker removes these"),
             ExprKind::MapUpdate(base, entries) => {
                 let b = self.expr(base, env);
                 format!("{{map,{l},{b},[{}]}}", self.map_fields(entries, env).join(","))

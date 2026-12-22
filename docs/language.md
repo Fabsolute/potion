@@ -1,7 +1,8 @@
 # The language
 
-A Potion file holds one module. A module is a set of functions; functions
-are private to their module unless marked `export`.
+A Potion file holds one module, and any number of [structs](#structs). A
+module is a set of functions; functions are private to their module unless
+marked `export`.
 
 ```potion
 module Temperature {
@@ -923,6 +924,128 @@ module Conversions {
     }
 }
 ```
+
+## Structs
+
+A struct is a value with named fields. It is declared at the top of a file,
+next to a module (or in a file of its own): fields first, separated by
+commas, then functions, as in a module.
+
+```potion
+struct User {
+    name: string,
+    age: int,
+    active: bool = true,
+
+    export function birthday(user: User): User {
+        return {...user, age: user.age + 1};
+    }
+
+    export function with_title(user: User, title: string): User {
+        return {...user, name: String.join([title, user.name], " ")};
+    }
+
+    export function guest(): User {
+        return User("Guest", age: 0, active: false);
+    }
+}
+
+module Accounts {
+    export function main(): string {
+        let ada = User("Ada", age: 36).birthday();
+        let titled = List.map(["Dr.", "Prof."], ada.with_title);
+        return match User.guest() {
+            User(name, active: false) -> name,
+            User(name) -> String.join([name, ada.name], " and "),
+        };
+    }
+}
+```
+
+- The struct's name is a type everywhere, without `export`, and follows
+  `namespace` and `use` like a module name (`Shop.Item`). A struct and a
+  module cannot have the same full name.
+- `User("Ada", age: 36)` builds one: values for the first fields in order,
+  then named ones (`name: value`). A field with a default (`active: bool =
+  true`, a constant) may be left out; any other missing field, an unknown
+  field or a field given twice is an error. Named arguments exist only
+  here.
+- `user.age` reads a field (an unknown field is an error).
+  `{...user, age: 37}` is a copy with fields replaced, of the same struct.
+- `value.f(args)` calls function `f` of the value's struct with the value
+  first: `ada.birthday()` is `User.birthday(ada)`, which also works, as do
+  `ada |> User.birthday()` and `List.map(users, User.birthday)`. The first
+  parameter must be the struct; a function without one is called as
+  `User.guest()`. There is no `this`. Only structs have dot calls, and a
+  field and a function of a struct cannot share a name.
+- Without parentheses, `ada.with_title` is a function value with `ada`
+  filled in, here a `(string) => User`; `ada` is evaluated once, when the
+  value is made. `User.with_title` stays the plain function.
+- A pattern takes a struct apart like a construction: `User(name, active:
+  false)` binds `name` and matches only inactive users; fields it leaves
+  out are not checked. `match` checks that every value is covered.
+- A struct can be a member of a union with other structs (each value knows
+  its struct), and of a union with anything but a map:
+
+```potion
+struct Cat { name: string, lives: int = 9 }
+struct Dog { name: string }
+
+module Pets {
+    type Pet = Cat | Dog;
+
+    export function describe(pet: Pet): string {
+        return match pet {
+            Cat(name, lives: 9) -> String.join([name, "(young)"], " "),
+            Cat(name) -> name,
+            d: Dog -> d.name,
+        };
+    }
+}
+```
+
+- A struct can take type parameters: `struct Page<T> { items: list<T>,
+  next: int }` is used as `Page<string>`; `Page(["a"], next: 2)` infers it.
+  Its functions write their own: `function size<T>(page: Page<T>): int`.
+- Structs are immutable, like every value: a call gives a new struct, so a
+  call whose struct result is not used is a warning:
+
+```potion
+struct Counter {
+    count: int,
+    export function add(c: Counter): Counter {
+        return {...c, count: c.count + 1};
+    }
+}
+
+module Counting {
+    export function f(c: Counter): int {
+        // warning: this `Counter` is not used ...
+        c.add();
+        return c.count;
+    }
+}
+```
+
+```potion
+// error: struct `Point` needs a value for field(s) `y` (they have no default)
+struct Point { x: int, y: int }
+
+module Geometry {
+    export function origin(): Point {
+        return Point(0);
+    }
+}
+```
+
+- On the BEAM a struct is a map with the fields as atom keys and
+  `'__struct__' => 'Elixir.Potion.User'`, the shape of an Elixir struct:
+  with Elixir on, `%Potion.User{name: "Ada", age: 36}` builds one (see
+  [interop](interop.md)). Its functions are those of BEAM module
+  `'Potion.User'`, taking the struct first.
+- Not yet: structs in pure functions, and structs private to a module.
+  Outside a project, a struct in another file is found like a module, by
+  the file's name (`User.potion`); in a project, in any file.
 
 ## Calling other modules
 

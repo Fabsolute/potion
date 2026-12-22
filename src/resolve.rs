@@ -85,9 +85,15 @@ pub fn resolve(
             *m = c;
         }
     };
+    let locals: Vec<String> = me.functions.iter().map(|f| f.name.clone()).collect();
     for f in &mut module.functions {
         for s in &mut f.body {
-            stmt(s, &mut fix);
+            stmt(s, &locals, &mut fix);
+        }
+    }
+    for field in module.fields.iter_mut().flatten() {
+        if let Some(d) = &mut field.default {
+            expr(d, &locals, &mut fix);
         }
     }
     if let Some(e) = err {
@@ -103,21 +109,52 @@ pub fn resolve(
     Ok(())
 }
 
-fn stmt(s: &mut Stmt, fix: &mut dyn FnMut(&mut String, Span)) {
+fn stmt(s: &mut Stmt, locals: &[String], fix: &mut dyn FnMut(&mut String, Span)) {
+    if let Stmt::LetPattern { pattern, span, .. } | Stmt::IfLet { pattern, span, .. } = s {
+        pat(pattern, *span, fix);
+    }
     for e in s.exprs_mut() {
-        expr(e, fix);
+        expr(e, locals, fix);
     }
     for b in s.blocks_mut() {
-        b.iter_mut().for_each(|s| stmt(s, fix));
+        b.iter_mut().for_each(|s| stmt(s, locals, fix));
     }
 }
 
-fn expr(e: &mut Expr, fix: &mut dyn FnMut(&mut String, Span)) {
+/// Whether `name` is written like a struct (or module) name.
+pub fn upper(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_uppercase())
+}
+
+fn expr(e: &mut Expr, locals: &[String], fix: &mut dyn FnMut(&mut String, Span)) {
     let span = e.span;
-    if let ExprKind::RemoteCall(m, _, _) | ExprKind::FnRef(m, _) = &mut e.kind {
-        fix(m, span);
+    match &mut e.kind {
+        // `Shop.Item(...)`: a struct construction, not function `Item` of `Shop`.
+        ExprKind::RemoteCall(m, f, args) if upper(f) => {
+            let mut name = format!("{m}.{f}");
+            fix(&mut name, span);
+            e.kind = ExprKind::Call(name, std::mem::take(args));
+        }
+        ExprKind::RemoteCall(m, _, _) | ExprKind::FnRef(m, _) => fix(m, span),
+        // `User(...)`: a struct construction.
+        ExprKind::Call(name, _) if upper(name) && !locals.contains(name) => fix(name, span),
+        ExprKind::Match(_, arms) => {
+            for arm in arms.iter_mut() {
+                pat(&mut arm.pattern, arm.span, fix);
+            }
+        }
+        _ => {}
     }
-    e.children_mut().into_iter().for_each(|a| expr(a, fix));
+    e.children_mut().into_iter().for_each(|a| expr(a, locals, fix));
+}
+
+fn pat(p: &mut Pattern, span: Span, fix: &mut dyn FnMut(&mut String, Span)) {
+    if let Pattern::Struct(name, _, s) = p {
+        fix(name, *s);
+    }
+    for c in p.children_mut() {
+        pat(c, span, fix);
+    }
 }
 
 /// Replaces other modules' type names (`Shop.Price`, `Money<int>` from a
@@ -142,6 +179,41 @@ pub fn qualified_types(module: &mut Module, modules: &dyn Fn(&str) -> Option<Mod
     Ok(())
 }
 
+/// The structs the types written in `module` name (after [`qualified_types`]).
+pub fn type_structs(module: &Module) -> Vec<String> {
+    fn walk(t: &Type, out: &mut Vec<String>) {
+        match t {
+            Type::Struct(n, args) => {
+                if !out.contains(n) {
+                    out.push(n.clone());
+                }
+                args.iter().for_each(|a| walk(a, out));
+            }
+            Type::List(e) | Type::Pid(e) => walk(e, out),
+            Type::Map(k, v) => {
+                walk(k, out);
+                walk(v, out);
+            }
+            Type::Fn(ps, r) => {
+                ps.iter().for_each(|t| walk(t, out));
+                walk(r, out);
+            }
+            Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) => ts.iter().for_each(|t| walk(t, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    let mut copy = module.clone();
+    let _ = crate::parser::each_type(&mut copy, &mut |t: &mut Type, _: Span, _: &[String]| {
+        walk(t, &mut out);
+        Ok(())
+    });
+    for d in &copy.types {
+        walk(&d.ty, &mut out);
+    }
+    out
+}
+
 /// The modules named by other modules' types in `module`, with a position.
 pub fn type_modules(module: &Module) -> Vec<(String, Span)> {
     let mut out: Vec<(String, Span)> = Vec::new();
@@ -150,9 +222,15 @@ pub fn type_modules(module: &Module) -> Vec<(String, Span)> {
         let mut names = Vec::new();
         qualified_names(t, &mut names);
         for n in names {
-            let m = n.rsplit_once('.').map(|(m, _)| m.to_string()).unwrap_or_default();
-            if !out.iter().any(|(o, _)| *o == m) {
-                out.push((m, span));
+            // `Shop.Price` is a type of module `Shop`, or struct `Shop.Price`.
+            let mut ms = vec![n.clone()];
+            if let Some((m, _)) = n.rsplit_once('.') {
+                ms.push(m.to_string());
+            }
+            for m in ms {
+                if !out.iter().any(|(o, _)| *o == m) {
+                    out.push((m, span));
+                }
             }
         }
         Ok(())
@@ -166,13 +244,18 @@ pub fn type_modules(module: &Module) -> Vec<(String, Span)> {
 
 fn qualified_names(t: &Type, out: &mut Vec<String>) {
     match t {
+        // After `parser::resolve_types` every name left is another module's
+        // type or a struct.
         Type::Named(n, args) => {
-            if n.contains('.') {
-                out.push(n.clone());
-            }
+            out.push(n.clone());
             args.iter().for_each(|a| qualified_names(a, out));
         }
-        Type::List(e) => qualified_names(e, out),
+        Type::Struct(_, args) => args.iter().for_each(|a| qualified_names(a, out)),
+        Type::List(e) | Type::Pid(e) => qualified_names(e, out),
+        Type::Fn(ps, r) => {
+            ps.iter().for_each(|t| qualified_names(t, out));
+            qualified_names(r, out);
+        }
         Type::Map(k, v) => {
             qualified_names(k, out);
             qualified_names(v, out);
@@ -191,8 +274,31 @@ fn has_qualified(t: &Type) -> bool {
 /// `name` (written in module `from`, with type arguments `args`) as its
 /// definition.
 fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> Option<Module>, stack: &mut Vec<String>) -> Result<Type, String> {
+    // A struct: `User`, `Shop.Item`.
+    let lookup = |c: &str| if c == from.name { Some(from.clone()) } else { modules(c) };
+    let mut structs: Vec<Module> = candidates(from, name).iter().filter_map(|c| lookup(c)).filter(|m| m.fields.is_some()).collect();
+    if let Some(ns) = &from.namespace {
+        let local = format!("{ns}.{name}");
+        if let Some(pos) = structs.iter().position(|m| m.name == local) {
+            structs = vec![structs.swap_remove(pos)];
+        }
+    }
+    if structs.len() > 1 {
+        let list: Vec<String> = structs.iter().map(|m| format!("struct `{}`", m.name)).collect();
+        return Err(format!("`{name}` is ambiguous: it can mean {}; write the full name", list.join(" or ")));
+    }
+    if let Some(s) = structs.pop() {
+        if s.type_params.len() != args.len() {
+            return Err(if s.type_params.is_empty() {
+                format!("struct `{name}` takes no type arguments")
+            } else {
+                format!("struct `{name}` takes {} type argument(s): `{name}<{}>`", s.type_params.len(), s.type_params.join(", "))
+            });
+        }
+        return Ok(Type::Struct(s.name, args));
+    }
     let Some((mref, tname)) = name.rsplit_once('.') else {
-        return Ok(Type::Named(name.to_string(), args));
+        return Err(crate::parser::unknown_type(name));
     };
     let mut found: Vec<Module> = Vec::new();
     for c in candidates(from, mref) {

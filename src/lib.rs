@@ -93,6 +93,8 @@ pub struct CompileOutput {
     /// The file holds only `extern module` declarations: there is nothing to
     /// compile (`forms` is empty, `module` is the file name).
     pub extern_only: bool,
+    /// `module` or `struct`.
+    pub kind: &'static str,
 }
 
 impl CompileOutput {
@@ -192,16 +194,21 @@ fn compile_units(
         /// A `lib` module: compiled only if called.
         lib: bool,
     }
-    let parse_unit = |path: PathBuf, source: String| -> Result<Unit, FileError> {
+    // One unit for each declaration of the file (its module and structs).
+    let parse_unit = |path: PathBuf, source: String| -> Result<Vec<Unit>, FileError> {
         match lexer::lex(&source).and_then(parser::parse) {
-            Ok(module) => Ok(Unit { path, source, module, lib: false }),
+            Ok(module) => Ok(module
+                .split()
+                .into_iter()
+                .map(|module| Unit { path: path.clone(), source: source.clone(), module, lib: false })
+                .collect()),
             Err(error) => Err(FileError { path, source, error }),
         }
     };
 
     let mut units = Vec::new();
     for (path, source) in files {
-        units.push(parse_unit(path, source)?);
+        units.extend(parse_unit(path, source)?);
     }
     let given = units.len();
     // Shared extern declarations of the whole project, with the given files'
@@ -214,8 +221,13 @@ fn compile_units(
             search,
         )),
     };
-    for u in &units {
-        index = index.with_file(&u.path, &u.module);
+    for (k, u) in units.iter().enumerate() {
+        if units[..k].iter().any(|p| p.path == u.path) {
+            continue;
+        }
+        let mut whole = u.module.clone();
+        whole.structs = units[k + 1..].iter().filter(|v| v.path == u.path).map(|v| v.module.clone()).collect();
+        index = index.with_file(&u.path, &whole);
     }
     let shared = index.shared();
     if let Some(c) = shared.collisions.first() {
@@ -238,8 +250,11 @@ fn compile_units(
                     continue;
                 }
                 if let Some(path) = find_declared(&units[i].path, &units[i].module, &c, search) {
+                    if units.iter().any(|u| externs_same_path(&u.path, &path)) {
+                        continue;
+                    }
                     let source = std::fs::read_to_string(&path).unwrap_or_default();
-                    units.push(parse_unit(path, source)?);
+                    units.extend(parse_unit(path, source)?);
                 }
             }
         }
@@ -252,9 +267,10 @@ fn compile_units(
         .map(|((file, text), m)| Unit { path: builtin::path_of(file), source: text.to_string(), module: m.clone(), lib: true })
         .collect();
     for (file, text) in &options.extra_lib {
-        let mut u = parse_unit(builtin::path_of(file), text.clone())?;
-        u.lib = true;
-        lib.push(u);
+        for mut u in parse_unit(builtin::path_of(file), text.clone())? {
+            u.lib = true;
+            lib.push(u);
+        }
     }
     for u in lib {
         if !units.iter().any(|v| v.module.name == u.module.name) {
@@ -279,6 +295,23 @@ fn compile_units(
             return Err(FileError { path: u.path.clone(), source: u.source.clone(), error });
         }
     }
+    // A file's `use` lines count for all its declarations; the first one reports them.
+    for k in 0..units.len() {
+        if units[..k].iter().any(|p| p.path == units[k].path) {
+            continue;
+        }
+        let others: Vec<usize> = (k + 1..units.len()).filter(|&j| units[j].path == units[k].path).collect();
+        for j in others {
+            for i in 0..units[k].module.uses.len() {
+                let used = units[j].module.uses.get(i).is_some_and(|u| u.used);
+                units[k].module.uses[i].used |= used;
+                if let Some(u) = units[j].module.uses.get_mut(i) {
+                    u.used = true;
+                    u.known = true;
+                }
+            }
+        }
+    }
     // Other modules' types by their definitions.
     let snapshot: Vec<ast::Module> = units.iter().map(|u| u.module.clone()).collect();
     for u in &mut units {
@@ -297,7 +330,9 @@ fn compile_units(
         let mut k = 0;
         while k < reached.len() {
             if let Some(u) = units.iter().find(|u| u.module.name == reached[k]) {
-                for (name, _) in remote_modules(&u.module) {
+                let mut names: Vec<String> = remote_modules(&u.module).into_iter().map(|(n, _)| n).collect();
+                names.extend(resolve::type_structs(&u.module));
+                for name in names {
                     if !reached.contains(&name) {
                         reached.push(name);
                     }
@@ -326,7 +361,11 @@ fn compile_units(
                 path: u.path.clone(),
                 source: u.source.clone(),
                 error: CompileError::new(
-                    format!("module `{}` is also defined in {}", u.module.name, prev.path.display()),
+                    if prev.path == u.path {
+                        format!("`{}` is declared twice in this file", u.module.name)
+                    } else {
+                        format!("{} `{}` is also defined in {} (as a {})", u.module.kind(), u.module.name, prev.path.display(), prev.module.kind())
+                    },
                     u.module.span,
                 ),
             });
@@ -411,6 +450,7 @@ fn compile_units(
                     source: u.source.clone(),
                     warnings,
                     extern_only: true,
+                    kind: "module",
                 };
             }
             let limited = rustgen::limited_functions(&u.module, &program);
@@ -430,6 +470,7 @@ fn compile_units(
                 source: u.source.clone(),
                 warnings,
                 extern_only: false,
+                kind: u.module.kind(),
             }
         })
         .collect())
@@ -485,8 +526,39 @@ pub fn check_file_with(
     search: &[PathBuf],
     index: &externs::ExternIndex,
 ) -> Result<ast::Module, CompileError> {
-    let mut module = parser::parse(lexer::lex(source)?)?;
-    let index = index.with_file(path, &module);
+    let whole = parser::parse(lexer::lex(source)?)?;
+    let index = index.with_file(path, &whole);
+    let decls = whole.split();
+    let mut checked = Vec::new();
+    for d in &decls {
+        checked.push(check_declaration(path, source, search, &index, d.clone(), &decls)?);
+    }
+    let mut main = checked.remove(0);
+    for s in &mut checked {
+        for (i, u) in s.uses.iter_mut().enumerate() {
+            if let Some(m) = main.uses.get_mut(i) {
+                m.used |= u.used;
+            }
+            u.used = true;
+            u.known = true;
+        }
+    }
+    main.structs = checked;
+    Ok(main)
+}
+
+/// [`check_file_with`] for one declaration of the file; `file` holds them all.
+fn check_declaration(
+    path: &Path,
+    source: &str,
+    search: &[PathBuf],
+    index: &externs::ExternIndex,
+    mut module: ast::Module,
+    file: &[ast::Module],
+) -> Result<ast::Module, CompileError> {
+    let own_name = module.name.clone();
+    let sibling = |c: &str| file.iter().find(|m| m.name == c && m.name != own_name).cloned();
+    let index = index.clone();
     let shared = index.shared();
     let calls = remote_modules(&module);
     let used: Vec<String> = calls.iter().map(|(n, _)| n.clone()).collect();
@@ -500,7 +572,7 @@ pub fn check_file_with(
         let files = index.module_files(&module.name);
         if let Some(other) = files.iter().find(|p| !externs_same_path(p, path)) {
             return Err(CompileError::new(
-                format!("module `{}` is also defined in {}", module.name, other.display()),
+                format!("{} `{}` is also defined in {}", module.kind(), module.name, other.display()),
                 module.span,
             ));
         }
@@ -509,7 +581,7 @@ pub fn check_file_with(
     let mut found: std::collections::HashMap<String, PathBuf> = std::collections::HashMap::new();
     for (name, _) in &named {
         for c in resolve::candidates(&module, name) {
-            if c == module.name || found.contains_key(&c) {
+            if c == module.name || found.contains_key(&c) || sibling(&c).is_some() {
                 continue;
             }
             let file = if index.by_content {
@@ -536,7 +608,7 @@ pub fn check_file_with(
     let all: Vec<String> = index.modules.iter().map(|(n, _)| n.clone()).collect();
     resolve::resolve(
         &mut module,
-        &|c| found.contains_key(c) || lib_module(c).is_some(),
+        &|c| found.contains_key(c) || lib_module(c).is_some() || sibling(c).is_some(),
         &|n| shared.modules.contains_key(n) || module_has_extern(source, n),
         index.by_content.then_some(all.as_slice()),
     )?;
@@ -548,6 +620,9 @@ pub fn check_file_with(
         if let Some(m) = cache.borrow().get(name) {
             return m.clone();
         }
+        if let Some(m) = sibling(name) {
+            return Some(m);
+        }
         let file = found.get(name).cloned().or_else(|| {
             if index.by_content {
                 index.module_files(name).first().map(|p| p.to_path_buf())
@@ -556,7 +631,10 @@ pub fn check_file_with(
             }
         });
         let m = match file {
-            Some(f) => std::fs::read_to_string(&f).ok().and_then(|t| lexer::lex(&t).and_then(parser::parse).ok()),
+            Some(f) => std::fs::read_to_string(&f)
+                .ok()
+                .and_then(|t| lexer::lex(&t).and_then(parser::parse).ok())
+                .and_then(|m| m.split().into_iter().find(|d| d.name == name)),
             None => lib_module(name).cloned(),
         };
         cache.borrow_mut().insert(name.to_string(), m.clone());
@@ -569,7 +647,25 @@ pub fn check_file_with(
     };
     resolve::qualified_types(&mut module, &load)?;
     let mut interfaces = shared.interfaces();
-    for (name, span) in remote_modules(&module) {
+    let mut deps = remote_modules(&module);
+    for s in resolve::type_structs(&module) {
+        if !deps.iter().any(|(n, _)| *n == s) {
+            deps.push((s, module.span));
+        }
+    }
+    // The structs those name too (a field of another struct's type).
+    let mut k = 0;
+    while k < deps.len() {
+        if let Some(m) = modules(&deps[k].0) {
+            for s in resolve::type_structs(&m) {
+                if !deps.iter().any(|(n, _)| *n == s) {
+                    deps.push((s, deps[k].1));
+                }
+            }
+        }
+        k += 1;
+    }
+    for (name, span) in deps {
         if name == module.name {
             continue;
         }
@@ -655,7 +751,7 @@ pub fn find_declared(from_file: &Path, from: &ast::Module, full: &str, search: &
                 continue;
             }
             let declared = std::fs::read_to_string(&p).ok().and_then(|s| lexer::lex(&s).and_then(parser::parse).ok());
-            if declared.is_some_and(|m| m.name == full) {
+            if declared.is_some_and(|m| m.name == full || m.structs.iter().any(|s| s.name == full)) {
                 return Some(p);
             }
         }
@@ -668,20 +764,41 @@ pub fn find_declared(from_file: &Path, from: &ast::Module, full: &str, search: &
 /// the position of the first call to each.
 pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
     use ast::{ExprKind, Stmt};
+    fn add(m: &str, span: error::Span, out: &mut Vec<(String, error::Span)>) {
+        if !out.iter().any(|(n, _)| n == m) {
+            out.push((m.to_string(), span));
+        }
+    }
+    fn pat(p: &ast::Pattern, span: error::Span, out: &mut Vec<(String, error::Span)>) {
+        if let ast::Pattern::Struct(name, _, s) = p {
+            add(name, *s, out);
+        }
+        p.children().into_iter().for_each(|c| pat(c, span, out));
+    }
     fn expr(e: &ast::Expr, out: &mut Vec<(String, error::Span)>) {
-        if let ExprKind::RemoteCall(m, _, _) | ExprKind::FnRef(m, _) = &e.kind {
-            if !out.iter().any(|(n, _)| n == m) {
-                out.push((m.clone(), e.span));
-            }
+        match &e.kind {
+            ExprKind::RemoteCall(m, f, _) if resolve::upper(f) => add(&format!("{m}.{f}"), e.span, out),
+            ExprKind::RemoteCall(m, _, _) | ExprKind::FnRef(m, _) => add(m, e.span, out),
+            // A struct construction (a local function of that name is listed too: harmless).
+            ExprKind::Call(name, _) if resolve::upper(name) => add(name, e.span, out),
+            ExprKind::StructLit(name, _) => add(name, e.span, out),
+            ExprKind::Match(_, arms) => arms.iter().for_each(|a| pat(&a.pattern, a.span, out)),
+            _ => {}
         }
         e.children().into_iter().for_each(|a| expr(a, out));
     }
     fn stmt(s: &Stmt, out: &mut Vec<(String, error::Span)>) {
+        if let Stmt::LetPattern { pattern, span, .. } | Stmt::IfLet { pattern, span, .. } = s {
+            pat(pattern, *span, out);
+        }
         s.exprs().into_iter().for_each(|e| expr(e, out));
         s.blocks().into_iter().flatten().for_each(|s| stmt(s, out));
     }
     let mut out = Vec::new();
     module.functions.iter().flat_map(|f| &f.body).for_each(|s| stmt(s, &mut out));
+    for d in module.fields.iter().flatten().filter_map(|f| f.default.as_ref()) {
+        expr(d, &mut out);
+    }
     out.retain(|(name, _)| !module.externs.iter().any(|e| &e.name == name));
     out
 }
