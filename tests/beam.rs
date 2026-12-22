@@ -2611,3 +2611,42 @@ fn default_type_arguments() {
         assert!(err.contains(want), "{src}: {err}");
     }
 }
+
+#[test]
+fn application_projects() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `[application] supervisor = "App"`: `run` starts the application (and
+    // so `App`) first; the build writes `<name>.app`.
+    let root = out_dir("application").join("demo");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("potion.toml"), "[project]\nname = \"demo\"\n\n[application]\nsupervisor = \"App\"\n").unwrap();
+    std::fs::write(
+        root.join("src/app.potion"),
+        "server Counter(count: int = 0) { export call get(state: Counter): int { return state.count; } \
+         export cast add(state: Counter, n: int): Counter { return {...state, count: state.count + n}; } }\n\
+         supervisor App { child clicks = Counter(count: 100); }\n\
+         module Main { export function hits(): int { App.clicks.add(1); return App.clicks.get(); } }",
+    )
+    .unwrap();
+    let potion = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(&root).output().unwrap();
+    let out = potion(&["run", "Main", "hits"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "101");
+    let app = std::fs::read_to_string(root.join("_build/demo.app")).unwrap();
+    assert!(app.contains("{mod,{'Potion.App',[]}}") && app.contains("{applications,['kernel','stdlib']}"), "{app}");
+    // The supervisor must exist and be a supervisor.
+    std::fs::write(root.join("potion.toml"), "[project]\nname = \"demo\"\n[application]\nsupervisor = \"Counter\"\n").unwrap();
+    let out = potion(&["build"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("names no supervisor: `Counter` is a server"), "{}", String::from_utf8_lossy(&out.stderr));
+    std::fs::write(root.join("potion.toml"), "[project]\nname = \"Demo\"\n[application]\nsupervisor = \"App\"\n").unwrap();
+    let out = potion(&["build"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("an application's `project.name` is its OTP name"), "{}", String::from_utf8_lossy(&out.stderr));
+    // Without `[application]`, `start` has nothing to start.
+    std::fs::write(root.join("potion.toml"), "[project]\nname = \"demo\"\n").unwrap();
+    let out = potion(&["start"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("`start` needs a potion.toml with `[application]"), "{}", String::from_utf8_lossy(&out.stderr));
+}

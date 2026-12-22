@@ -8,6 +8,7 @@ USAGE:
     potion build [<file.potion>...] [-o <dir>] [-I <dir>] [--emit-erl] [--keep-abstr] [--no-nif] [--beam-fallback]
     potion check [<file.potion>...] [-I <dir>]
     potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] [-I <dir>]
+    potion start              build an [application] project and run it until stopped
     potion deps  [update]     fetch and compile the project's Hex dependencies
                               (update: also lets the next build move Rust crates)
                               (`update`: move to the newest allowed versions)
@@ -18,7 +19,10 @@ directories, modules are found by the name they declare, and `run` takes a
 module name. The output directory, beam_fallback and no_nif come from potion.toml
 unless given here. Its [dependencies] are Hex packages (`jason = \"~> 1.4\"`),
 fetched and compiled with Elixir's Mix; exact versions and checksums are kept
-in potion.lock. `build` and `run` fetch missing ones first.
+in potion.lock. `build` and `run` fetch missing ones first. With
+`[application] supervisor = \"App\"` the project is an OTP application: `run`
+starts it (its dependencies, then `App`) before calling the function, and
+`start` starts it and keeps running.
 
 Without a potion.toml, modules called as `Other.f()` are found as Other.potion
 (System.Math as System/Math.potion or Math.potion) next to the calling file,
@@ -150,7 +154,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         println!("dependencies ready: {} (versions in {})", names.join(", "), potion::deps::LOCK_FILE);
         return Ok(());
     }
-    if !matches!(cmd, "build" | "run" | "check") {
+    if !matches!(cmd, "build" | "run" | "check" | "start") {
         return Err(format!("error: unknown command `{cmd}`\n\n{USAGE}"));
     }
     // A project: the one the first file belongs to, or the current directory's.
@@ -185,10 +189,23 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     };
     // Hex packages: fetched (if needed) and compiled before building.
     let dep_paths = match (&project, cmd) {
-        (Some(p), "build" | "run") => potion::deps::ensure(p, potion::deps::Fetch::Locked).map_err(|e| format!("error: {e}"))?,
+        (Some(p), "build" | "run" | "start") => potion::deps::ensure(p, potion::deps::Fetch::Locked).map_err(|e| format!("error: {e}"))?,
         _ => Vec::new(),
     };
     let mut run_module = None;
+    if cmd == "start" && project.as_ref().is_none_or(|p| p.application.is_none()) {
+        return Err(format!("error: `start` needs a {} with `[application] supervisor = \"App\"`", potion::project::FILE));
+    }
+    // `[application] supervisor = "App"` names a supervisor of the project.
+    if let Some((p, sup)) = project.as_ref().and_then(|p| Some((p, p.application.as_ref()?))) {
+        if !outputs.iter().any(|o| !o.extern_only && &o.module == sup && o.kind == "supervisor") {
+            let what = match outputs.iter().find(|o| &o.module == sup) {
+                Some(o) => format!("`{sup}` is a {}", o.kind),
+                None => format!("project `{}` has no `{sup}`", p.name),
+            };
+            return Err(format!("error: {}: [application] `supervisor = \"{sup}\"` names no supervisor: {what}", potion::project::FILE));
+        }
+    }
     if let Some(p) = &project {
         // In a project `run` names a module (or a file); listed files narrow the outputs.
         if cmd == "run" && opts.files.is_empty() {
@@ -275,12 +292,56 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
             }
         }
     }
+    // An application: its `.app` file, next to the modules.
+    let app = project.as_ref().and_then(|p| Some((p, p.application.as_ref()?)));
+    if let Some((p, sup)) = app {
+        let modules: Vec<String> = outputs.iter().filter(|o| !o.extern_only).map(|o| potion::codegen::beam_module(&o.module)).collect();
+        // The Hex packages' own application names, from their `.app` files.
+        let mut apps: Vec<String> = Vec::new();
+        for dir in dep_paths.iter().filter(|d| d.starts_with(potion::deps::dir(p))) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|e| e == "app") {
+                    if let Some(stem) = path.file_stem() {
+                        apps.push(stem.to_string_lossy().to_string());
+                    }
+                }
+            }
+        }
+        apps.sort();
+        let file = out_dir.join(format!("{}.app", p.name));
+        std::fs::write(&file, p.app_file(sup, &modules, &apps)).map_err(|e| format!("error: cannot write {}: {e}", file.display()))?;
+        if cmd == "build" {
+            println!("wrote {} (application `{}`, started with supervisor `{sup}`)", file.display(), p.name);
+        }
+    }
     if cmd == "build" {
         return Ok(());
     }
     let mut dep_paths = dep_paths;
     if project.as_ref().is_some_and(|p| p.elixir) && dep_paths.is_empty() {
         dep_paths = potion::deps::elixir_paths();
+    }
+    // `[application]`: started first (`run`), or only (`start`).
+    let start_app = app.map(|(p, _)| {
+        format!(
+            "case application:ensure_all_started({}) of {{ok, _}} -> ok; {{error, Why}} -> io:format(standard_error, \"error: application `~s` did not start: ~tp~n\", [{}, Why]), halt(1) end, ",
+            potion::codegen::atom(&p.name),
+            potion::codegen::atom(&p.name)
+        )
+    });
+    let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
+    if cmd == "start" {
+        let p = project.as_ref().unwrap();
+        let call = format!("{}io:format(\"started ~s (stop with Ctrl-C)~n\", [{}]).", start_app.unwrap_or_default(), potion::codegen::atom(&p.name));
+        let status = Command::new(&erl)
+            .args(["-noshell", "+pc", "unicode", "-pa"])
+            .arg(out_dir)
+            .args(dep_paths.iter().flat_map(|p| [std::ffi::OsStr::new("-pa"), p.as_os_str()]))
+            .args(["-eval", &call])
+            .status()
+            .map_err(|e| format!("error: could not run `{erl}`: {e}"))?;
+        return if status.success() { Ok(()) } else { Err("error: the Erlang VM exited with an error".into()) };
     }
     let (module, rest) = match run_module {
         Some(m) => m,
@@ -296,12 +357,12 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     // run: call Module:Function(Args...) in a fresh VM and print the result.
     let (func, fargs) = rest.split_first().ok_or("error: `run` needs a function name")?;
     let call = format!(
-        "io:format(\"~tp~n\", [{}:{}({})]), halt().",
+        "{}io:format(\"~tp~n\", [{}:{}({})]), halt().",
+        start_app.unwrap_or_default(),
         potion::codegen::atom(&potion::codegen::beam_module(&module)),
         potion::codegen::atom(func),
         fargs.join(", ")
     );
-    let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
     let status = Command::new(&erl)
         // `+pc unicode`: print UTF-8 binaries (strings) as text.
         .args(["-noshell", "+pc", "unicode", "-pa"])

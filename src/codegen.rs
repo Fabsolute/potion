@@ -1033,7 +1033,11 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
     if !starts.is_empty() {
         forms.push(function(l, "start_child@", 1, &starts));
     }
-    let mut exports: Vec<String> = ["start/0", "start_link/0", "init/1"]
+    // OTP application callbacks, for `[application] supervisor = "App"`:
+    // the application's top supervisor.
+    forms.push(function(l, "start", 2, &[clause(l, &[var(l, "_Type"), var(l, "_Args")], &[local(l, "start_link", &[])])]));
+    forms.push(function(l, "stop", 1, &[clause(l, &[var(l, "_State")], &[format!("{{atom,{l},ok}}")])]));
+    let mut exports: Vec<String> = ["start/0", "start_link/0", "init/1", "start/2", "stop/1"]
         .iter()
         .map(|e| {
             let (n, a) = e.split_once('/').unwrap();

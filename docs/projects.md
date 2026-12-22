@@ -22,6 +22,9 @@ jsx = "~> 3.1"
 
 [rust-dependencies]      # crates for `extern rust`, as in Cargo.toml
 libm = "0.2"
+
+[application]            # optional: the project is an OTP application
+supervisor = "App"       # the supervisor it starts
 ```
 
 Unknown keys are errors. `no_nif = true` turns `beam_fallback` on unless it is
@@ -51,6 +54,26 @@ potion run ShoppingCart total 3 9.99
 
 Without a `potion.toml`, everything works on single files as described in
 [the language](language.md#calling-other-modules).
+
+## Applications
+
+With `[application] supervisor = "App"`, the project is an OTP application
+named after `project.name` (which must then be lowercase letters, digits and
+`_`). Without the section it is a library: nothing starts by itself.
+
+- `potion build` also writes `<name>.app` into the output directory: the
+  modules, the Hex packages' applications, and `App` as the application's
+  top supervisor.
+- `potion run Module function` starts the application first (its
+  dependencies, then `App`), so the function can use `App`'s children
+  without calling `App.start()`.
+- `potion start` builds the project, starts the application and keeps
+  running until stopped.
+- From Erlang: `application:ensure_all_started(name)` with the output
+  directory on the code path.
+
+`App` must be a [supervisor](language.md#servers-and-supervisors) of the
+project.
 
 ## Hex dependencies
 

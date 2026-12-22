@@ -15,6 +15,9 @@
 //!
 //! [dependencies]           # Hex packages
 //! jason = "~> 1.4"
+//!
+//! [application]            # optional: the project is an OTP application
+//! supervisor = "App"       # started with it, after its dependencies
 //! ```
 //!
 //! In a project every `.potion` file under the `source` directories is part of
@@ -55,6 +58,9 @@ pub struct Project {
     /// Crates for `extern rust`: name → Cargo.toml value as TOML text
     /// (`"0.2"`, `{ version = "1", features = ["x"] }`).
     pub rust_dependencies: Vec<(String, String)>,
+    /// `[application] supervisor = "App"`: the project is an OTP application
+    /// that starts this supervisor. `None`: a library.
+    pub application: Option<String>,
 }
 
 
@@ -68,6 +74,13 @@ struct File {
     dependencies: BTreeMap<String, String>,
     #[serde(default, rename = "rust-dependencies")]
     rust_dependencies: BTreeMap<String, toml::Value>,
+    application: Option<ApplicationSection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplicationSection {
+    supervisor: String,
 }
 
 #[derive(Deserialize)]
@@ -120,7 +133,30 @@ fn default_output() -> String {
     "_build".into()
 }
 
+fn valid_app_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase()) && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
 impl Project {
+    /// The `.app` file of an `[application]` project (OTP's application
+    /// resource file): its `modules` (BEAM names), the `applications` it
+    /// needs started first, and the supervisor's module as its callback.
+    pub fn app_file(&self, supervisor: &str, modules: &[String], applications: &[String]) -> String {
+        let q = |s: &str| crate::codegen::atom(s);
+        let mut apps = vec!["kernel".to_string(), "stdlib".to_string()];
+        apps.extend(applications.iter().filter(|a| !apps.contains(a)).cloned().collect::<Vec<_>>());
+        format!(
+            "{{application,{},[{{description,\"{}\"}},{{vsn,\"{}\"}},{{modules,[{}]}},{{registered,[{}]}},{{applications,[{}]}},{{mod,{{{},[]}}}}]}}.\n",
+            q(&self.name),
+            self.name.replace('"', ""),
+            self.version.replace('"', ""),
+            modules.iter().map(|m| q(m)).collect::<Vec<_>>().join(","),
+            q(&crate::codegen::beam_module(supervisor)),
+            apps.iter().map(|a| q(a)).collect::<Vec<_>>().join(","),
+            q(&crate::codegen::beam_module(supervisor)),
+        )
+    }
+
     /// The project that `start` (a file or directory) belongs to: the nearest
     /// `potion.toml` in it or above it. `None` if there is none.
     pub fn find(start: &Path) -> Option<Result<Project, String>> {
@@ -166,7 +202,22 @@ impl Project {
             }
             rust_dependencies.push((name, value.to_string()));
         }
+        let application = parsed.application.map(|a| a.supervisor);
+        if let Some(s) = &application {
+            let valid = !s.is_empty()
+                && s.split('.').all(|part| part.starts_with(|c: char| c.is_ascii_uppercase()) && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+            if !valid {
+                return Err(format!("[application] `supervisor = \"{s}\"` needs a supervisor's full name, as in `supervisor = \"App\"`"));
+            }
+        }
+        if !valid_app_name(&parsed.project.name) && application.is_some() {
+            return Err(format!(
+                "an application's `project.name` is its OTP name: lowercase letters, digits and `_`, starting with a letter (not `{}`)",
+                parsed.project.name
+            ));
+        }
         Ok(Project {
+            application,
             rust: parsed.build.rust,
             rust_dependencies,
             name: parsed.project.name,
