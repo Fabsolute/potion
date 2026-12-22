@@ -827,6 +827,7 @@ impl FnGen {
             return code;
         }
         match first {
+            Stmt::IfLet { .. } => unreachable!("the type checker makes `if let` a `match`"),
             Stmt::Return { value: Some(value), .. } => vec![self.expr(value, &env)],
             Stmt::Return { value: None, .. } => vec![void(line)],
             Stmt::Let { name, value, .. } => {

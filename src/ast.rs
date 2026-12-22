@@ -420,6 +420,17 @@ pub enum Stmt {
         else_body: Option<Vec<Stmt>>,
         span: Span,
     },
+    /// `if let (:ok, x) = value { ... } else { ... }`: the first block runs
+    /// (with the pattern's names) if the value matches, else the `else`
+    /// block, if any; the function goes on after it either way. The type
+    /// checker turns it into a `match` statement.
+    IfLet {
+        pattern: Pattern,
+        value: Expr,
+        then_body: Vec<Stmt>,
+        else_body: Option<Vec<Stmt>>,
+        span: Span,
+    },
     Expr {
         expr: Expr,
         span: Span,
@@ -433,6 +444,7 @@ impl Stmt {
             | Stmt::LetPattern { span, .. }
             | Stmt::Return { span, .. }
             | Stmt::If { span, .. }
+            | Stmt::IfLet { span, .. }
             | Stmt::Expr { span, .. } => *span,
         }
     }
@@ -882,7 +894,9 @@ impl Stmt {
     /// The expressions directly in this statement (not in nested blocks).
     pub fn exprs(&self) -> Vec<&Expr> {
         match self {
-            Stmt::LetPattern { pattern, value, .. } => std::iter::once(value).chain(pattern.keys()).collect(),
+            Stmt::LetPattern { pattern, value, .. } | Stmt::IfLet { pattern, value, .. } => {
+                std::iter::once(value).chain(pattern.keys()).collect()
+            }
             Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
             Stmt::Return { value: None, .. } => vec![],
@@ -893,7 +907,9 @@ impl Stmt {
     /// in the statement's expressions.
     pub fn blocks(&self) -> Vec<&[Stmt]> {
         let own: Vec<&[Stmt]> = match self {
-            Stmt::If { then_body, else_body, .. } => std::iter::once(then_body.as_slice()).chain(else_body.as_deref()).collect(),
+            Stmt::If { then_body, else_body, .. } | Stmt::IfLet { then_body, else_body, .. } => {
+                std::iter::once(then_body.as_slice()).chain(else_body.as_deref()).collect()
+            }
             Stmt::LetPattern { else_body: Some(b), .. } => vec![b.as_slice()],
             _ => vec![],
         };
@@ -906,7 +922,9 @@ impl Stmt {
 
     pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
         match self {
-            Stmt::LetPattern { pattern, value, .. } => std::iter::once(value).chain(pattern.keys_mut()).collect(),
+            Stmt::LetPattern { pattern, value, .. } | Stmt::IfLet { pattern, value, .. } => {
+                std::iter::once(value).chain(pattern.keys_mut()).collect()
+            }
             Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
             Stmt::Return { value: None, .. } => vec![],
@@ -930,6 +948,16 @@ impl Stmt {
                 for k in pattern.keys_mut() {
                     expr_blocks_mut(k, &mut out);
                 }
+                if let Some(b) = else_body {
+                    out.push(b);
+                }
+            }
+            Stmt::IfLet { pattern, value, then_body, else_body, .. } => {
+                expr_blocks_mut(value, &mut out);
+                for k in pattern.keys_mut() {
+                    expr_blocks_mut(k, &mut out);
+                }
+                out.push(then_body);
                 if let Some(b) = else_body {
                     out.push(b);
                 }

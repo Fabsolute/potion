@@ -34,6 +34,19 @@ module Patterns {
         };
     }
 
+    // `if let`: the block runs if the value matches; the function goes on
+    // after it either way.
+    export function first_big(prices: list<int>): string {
+        if let [first, ..._] = prices {
+            if first > 100 {
+                return "big";
+            }
+        } else {
+            return "empty";
+        }
+        return "small";
+    }
+
     // `as` nests; a list pattern in `let` needs a list of the right length
     // (here at least one element), or it raises.
     export function first_pair(pairs: list<(int, int)>): (int, (int, int), list<(int, int)>) {

@@ -350,8 +350,8 @@ module Matching {
   matched: in `(:ok, n) as whole` on a `Result<int, string>`, `whole` is
   `(:ok, int)`.
 - `p1 | p2 | ...` matches what any alternative matches, at the top of an
-  arm or nested (`(:day, :sat | :sun)`), in `match` and `receive`, not in
-  `let`. Every alternative must bind the same names; a name
+  arm or nested (`(:day, :sat | :sun)`), in `match`, `receive` and `if
+  let`, not in `let`. Every alternative must bind the same names; a name
   has the union of its types in the alternatives (`(:i, x) | (:f, x)` on
   `(:i, int) | (:f, float)` makes `x` an `int | float`). A guard or `as`
   after the last alternative applies to the whole group:
@@ -722,6 +722,41 @@ module Statements {
 - `if cond { ... } else if cond { ... } else { ... }`. Conditions must be
   `bool`. Variables declared in a block are only visible in it.
 - `return expr;` and, in `void` functions, `return;`.
+
+### `if let`
+
+```potion
+module IfLet {
+    function find_user(id: int): Option<string> {
+        if id == 1 {
+            return (:ok, "ann");
+        }
+        return :none;
+    }
+
+    export function greet(id: int, prices: list<int>): (string, int) {
+        let note = "first price";
+        if let (:ok, user) = find_user(id) {
+            return (user, 0);
+        } else if let [_, second, ..._] = prices {
+            return ("second price", second);
+        }
+        if let (:ok, first) = List.first(prices) {
+            return (note, first);
+        }
+        return ("nobody", -1);
+    }
+}
+```
+
+- `if let pattern = value { ... }` runs the block, with the pattern's
+  names, if the value matches; otherwise the `else` block, if there is one.
+  Either way the function goes on after it, unlike `let ... else`.
+- The names are only visible inside the first block. `else if` and
+  `else if let` chain.
+- It takes the same patterns as `match` arms, `|` groups included; there
+  is no extra condition after the pattern. A pattern that matches every
+  value is an error (use `let`). Not in pure functions.
 
 ## Operators
 

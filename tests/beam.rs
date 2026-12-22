@@ -1458,6 +1458,9 @@ fn patterns_example() {
             &p("day_off(sun)", "<<\"weekend\">>"),
             &p("day_off({vacation, <<\"summer\">>})", "<<\"summer\">>"),
             &p("day_off(work)", "<<\"no\">>"),
+            &p("first_big([200])", "<<\"big\">>"),
+            &p("first_big([2])", "<<\"small\">>"),
+            &p("first_big([])", "<<\"empty\">>"),
         ],
     );
 
@@ -1481,6 +1484,28 @@ module Alts {
             [1, ..._] | [_, 1, ..._] -> "has a 1 early",
             _ -> "long",
         };
+    }
+    function find(id: int): Option<string> {
+        if id == 1 {
+            return (:ok, "ann");
+        }
+        return :none;
+    }
+    export function if_let(id: int, xs: list<int>, d: :sat | :sun | :mon): (string, int, string) {
+        let who = "nobody";
+        let n = 0;
+        let kind = "work";
+        if let (:ok, name) = find(id) {
+            return (name, 0, kind);
+        } else if let [_, second, ..._] = xs {
+            return (who, second, kind);
+        } else if List.length(xs) == 1 {
+            return (who, 1, kind);
+        }
+        if let :sat | :sun = d {
+            return (who, n, "weekend");
+        }
+        return (who, n, kind);
     }
     export function msg(): string receives :ping | :pong | :stop {
         return receive {
@@ -1507,6 +1532,11 @@ module Alts {
             &a("lists([5, 1, 2])", "<<\"has a 1 early\">>"),
             &a("lists([5, 6])", "<<\"long\">>"),
             "begin self() ! pong, 'Potion.Alts':msg() =:= <<\"game\">> end",
+            &a("if_let(1, [], mon)", "{<<\"ann\">>, 0, <<\"work\">>}"),
+            &a("if_let(2, [4, 5], mon)", "{<<\"nobody\">>, 5, <<\"work\">>}"),
+            &a("if_let(2, [4], mon)", "{<<\"nobody\">>, 1, <<\"work\">>}"),
+            &a("if_let(2, [], sat)", "{<<\"nobody\">>, 0, <<\"weekend\">>}"),
+            &a("if_let(2, [], mon)", "{<<\"nobody\">>, 0, <<\"work\">>}"),
         ],
     );
 
@@ -1516,6 +1546,9 @@ module Alts {
         ("module Bad { export function f(p: (atom, int)): int { return match p { (:a, n) | (:b, m) -> 1, _ -> 0 }; } }", "must bind the same names"),
         ("module Bad { export function f(p: (atom, int)): int { let (:a, n) | (:b, n) = p; return n; } }", "not in `let`"),
         ("module Bad { export function f(d: :a | :b): int { return match d { :a | :b -> 1, :a -> 2 }; } }", "can never run"),
+        ("module Bad { export function f(x: (int, int)): int { if let (a, b) = x { return a; } return 0; } }", "matches every value"),
+        ("module Bad { export function f(o: Option<int>): int { if let (:ok, n) = o { return n; } return n; } }", "unknown variable `n`"),
+        ("module Bad { export pure function f(x: int64): int64 { if let 1 = x { return 1; } return 0; } }", "cannot use `if let`"),
     ] {
         let e = err(src);
         assert!(e.contains(want), "{src}: {e}");

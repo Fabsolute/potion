@@ -35,6 +35,7 @@
 //! spawn    := "spawn" call                      (`spawn`, `send`, `self` and `after` are contextual)
 //!           | "return" expr? ";"
 //!           | "if" expr block ("else" (block | if-stmt))?
+//!           | "if" "let" pattern "=" expr block ("else" (block | if-stmt))?   (if-stmt covers both forms)
 //!           | expr ";"
 //! call     := IDENT "(" args? ")" | path "." IDENT "(" args? ")"
 //! literal  := INT | FLOAT | "true" | "false" | STRING | ":" IDENT | ":" STRING
@@ -271,7 +272,7 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
             let span = s.span();
             match s {
                 Stmt::Let { ty: Some(t), .. } => fix(t, span)?,
-                Stmt::LetPattern { pattern, .. } => {
+                Stmt::LetPattern { pattern, .. } | Stmt::IfLet { pattern, .. } => {
                     for t in pattern.types_mut() {
                         fix(t, span)?;
                     }
@@ -1160,18 +1161,32 @@ impl Parser {
 
     fn if_stmt(&mut self) -> Result<Stmt> {
         let span = self.expect(Tok::If)?;
+        if self.eat(&Tok::Let) {
+            // `if let pattern = value { ... } else ...`
+            let pattern = self.pattern()?;
+            self.expect(Tok::Assign).map_err(|_| self.unexpected("`=` after the pattern of `if let`"))?;
+            let value = self.expr()?;
+            let then_body = self.block()?;
+            let else_body = self.else_part()?;
+            return Ok(Stmt::IfLet { pattern, value, then_body, else_body, span });
+        }
         let cond = self.expr()?;
         let then_body = self.block()?;
-        let else_body = if self.eat(&Tok::Else) {
-            if *self.peek() == Tok::If {
-                Some(vec![self.if_stmt()?])
-            } else {
-                Some(self.block()?)
-            }
-        } else {
-            None
-        };
+        let else_body = self.else_part()?;
         Ok(Stmt::If { cond, then_body, else_body, span })
+    }
+
+    /// `else { ... }`, `else if ...` or `else if let ...` (a block holding
+    /// that statement), or nothing.
+    fn else_part(&mut self) -> Result<Option<Vec<Stmt>>> {
+        if !self.eat(&Tok::Else) {
+            return Ok(None);
+        }
+        if *self.peek() == Tok::If {
+            Ok(Some(vec![self.if_stmt()?]))
+        } else {
+            Ok(Some(self.block()?))
+        }
     }
 
     pub fn expr(&mut self) -> Result<Expr> {

@@ -490,10 +490,35 @@ impl FnCtx<'_> {
                 scopes.stack.last_mut().unwrap().insert(name.clone(), vt);
                 Ok(false)
             }
+            Stmt::IfLet { .. } => {
+                // `match value { pattern -> then, _ -> else }`, as a statement.
+                let Stmt::IfLet { pattern, value, then_body, else_body, span } =
+                    std::mem::replace(stmt, Stmt::Return { value: None, span: Span::new(0, 0) })
+                else {
+                    unreachable!()
+                };
+                if self.pure {
+                    return Err(CompileError::new(format!("pure function `{}` cannot use `if let` yet (pure functions have no `match`)", self.name), span));
+                }
+                let first = pattern.span().unwrap_or(span);
+                let arms = vec![
+                    MatchArm { pattern, guard: None, body: ArmBody::Block(then_body), span: first },
+                    MatchArm { pattern: Pattern::Skip, guard: None, body: ArmBody::Block(else_body.unwrap_or_default()), span },
+                ];
+                let vspan = value.span;
+                *stmt = Stmt::Expr { expr: Expr::new(ExprKind::Match(Box::new(value), arms), vspan), span };
+                self.stmt(stmt, scopes).map_err(|e| {
+                    if e.span == span && e.message.contains("can never run") {
+                        CompileError::new("this `if let` pattern matches every value, so it always runs: use `let` instead", first)
+                    } else {
+                        e
+                    }
+                })
+            }
             Stmt::LetPattern { pattern, value, else_body, span } => {
                 if pattern.has_or() {
                     return Err(CompileError::new(
-                        "`|` alternatives can be used in `match` and `receive`, not in `let`",
+                        "`|` alternatives can be used in `match`, `receive` and `if let`, not in `let`",
                         pattern.span().unwrap_or(*span),
                     ));
                 }
