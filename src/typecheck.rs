@@ -592,7 +592,9 @@ impl FnCtx<'_> {
                 };
                 Type::Pid(Box::new(sig.receives.clone().unwrap_or(Type::Void)))
             }
-            ExprKind::Call(name, args) if !self.sigs.contains_key(name.as_str()) && (name == "self" || name == "send") => {
+            // The built-in functions (`native function` in lib/Core.potion), unless
+            // the module has its own function of that name.
+            ExprKind::Call(name, args) if !self.sigs.contains_key(name.as_str()) && crate::builtin::native_function(name).is_some() => {
                 if self.pure {
                     return Err(CompileError::new(format!("pure function `{}` cannot use `{name}`", self.name), span));
                 }

@@ -261,6 +261,9 @@ pub struct Module {
     /// `pure module`: every function in it is pure.
     pub pure: bool,
     pub functions: Vec<Function>,
+    /// `native function`s (lib/Core.potion only): declarations, kept out of
+    /// `functions` so that nothing checks or compiles them.
+    pub natives: Vec<Function>,
     pub span: Span,
     /// `extern module` declarations in the same file.
     pub externs: Vec<ExternModule>,
@@ -355,6 +358,9 @@ pub struct Function {
     /// `pure function`, or any function of a `pure module`. Pure functions may only
     /// call pure functions and are additionally compiled to a Rust NIF.
     pub pure: bool,
+    /// `native function send<T>(...): void;` in lib/Core.potion: a function
+    /// the compiler implements (no body); see `parser::NATIVE_FUNCTIONS`.
+    pub native: bool,
     pub name: String,
     /// `function first<T>(...)`: the type parameters, empty if not generic.
     pub type_params: Vec<String>,

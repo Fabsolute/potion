@@ -797,7 +797,11 @@ module LibTour {
 `lib/Core.potion` also declares the types the compiler implements itself,
 as `export native type int;`, `export native type list<T>;` and so on, so
 that they have a place in the source (go to definition lands there).
-`native type` is allowed only there.
+`native type` is allowed only there. The built-in functions are declared
+there the same way, without a body: `export native function send<T>(to:
+pid<T>, message: T): void;` and `export native function self<T>(): pid<T>
+receives T;`. They are called by their bare names, and a module's own
+function of the same name replaces them in that module.
 
 A lib module is compiled into a program's output only if the program calls
 one of its functions. A module of the program with the same name as a lib

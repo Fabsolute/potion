@@ -33,6 +33,13 @@ module Core {
     // takes no messages.
     export native type pid<T>;
 
+    // Sends `message` to the process `to`. The message must fit the type
+    // the process takes (checked at compile time).
+    export native function send<T>(to: pid<T>, message: T): void;
+
+    // The process running this function, in a function that `receives T`.
+    export native function self<T>(): pid<T> receives T;
+
     // The result of something that can fail.
     export type Result<T, E> = (:ok, T) | (:error, E);
 

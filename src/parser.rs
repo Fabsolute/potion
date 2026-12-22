@@ -14,6 +14,7 @@
 //! tparams  := "<" IDENT ("," IDENT)* ">"                   (type parameters, uppercase first letter)
 //! typedecl := "export"? "type" IDENT tparams? "=" type ";"   (inside a module; `type` is contextual)
 //!           | "export"? "native" "type" IDENT tparams? ";"   (only in lib/Core.potion; `native` is contextual)
+//! function := ... | "export"? "native" "function" IDENT tparams? "(" params ")" (":" type)? ("receives" type)? ";"   (only in lib/Core.potion)
 //! params   := param ("," param)*
 //! param    := IDENT ":" type
 //! type     := "int" | "int64" | "float" | "bool" | "void" | "atom" | "string" | "list" "<" type ">"
@@ -84,8 +85,20 @@ pub const NATIVE_TYPES: [(&str, usize); 10] = [
     ("pid", 1),
 ];
 
+/// The functions the compiler implements itself (checked and compiled by
+/// name): what `native function` may declare.
+pub const NATIVE_FUNCTIONS: [&str; 2] = ["send", "self"];
+
 fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     let module = parse_tokens(tokens)?;
+    for f in &module.natives {
+        if !lib || module.name != "Core" {
+            return Err(CompileError::new(
+                "`native function` is only for the built-in functions of the `Core` module (lib/Core.potion)",
+                f.span,
+            ));
+        }
+    }
     for d in module.types.iter().filter(|d| d.native) {
         if !lib || module.name != "Core" {
             return Err(CompileError::new(
@@ -132,7 +145,7 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
                 span,
             ));
         }
-        let module = Module { name: String::new(), namespace, uses, pure: false, functions: Vec::new(), span, externs, types: Vec::new() };
+        let module = Module { name: String::new(), namespace, uses, pure: false, functions: Vec::new(), natives: Vec::new(), span, externs, types: Vec::new() };
         return Ok(module);
     }
     if p.word("use") || p.word("namespace") {
@@ -288,7 +301,7 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
         }
         Ok(())
     }
-    for func in module.functions.iter_mut() {
+    for func in module.functions.iter_mut().chain(module.natives.iter_mut()) {
         let tparams = func.type_params.clone();
         let mut ffix = |t: &mut Type, span: Span| f(t, span, &tparams);
         for p in func.params.iter_mut() {
@@ -414,6 +427,7 @@ impl Parser {
         let (name, _) = self.ident()?;
         self.expect(Tok::LBrace)?;
         let mut functions = Vec::new();
+        let mut natives = Vec::new();
         let mut types = Vec::new();
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
             // `type` is only a word here, so it stays usable as a name.
@@ -462,11 +476,15 @@ impl Parser {
                 continue;
             }
             let mut f = self.function()?;
+            if f.native {
+                natives.push(f);
+                continue;
+            }
             f.pure |= pure;
             functions.push(f);
         }
         self.expect(Tok::RBrace)?;
-        Ok(Module { name, namespace: None, uses: Vec::new(), pure, functions, span, externs: Vec::new(), types })
+        Ok(Module { name, namespace: None, uses: Vec::new(), pure, functions, natives, span, externs: Vec::new(), types })
     }
 
     fn extern_module(&mut self) -> Result<ExternModule> {
@@ -608,7 +626,12 @@ impl Parser {
             }
         }
         let visibility = if self.eat(&Tok::Export) { Visibility::Export } else { Visibility::Private };
-        let pure = self.eat(&Tok::Pure);
+        // `native function send<T>(...): void;`: only in lib/Core.potion.
+        let native = self.word("native") && self.tok_at(1) == Some(&Tok::Function);
+        if native {
+            self.advance();
+        }
+        let pure = !native && self.eat(&Tok::Pure);
         if *self.peek() == Tok::Export {
             return Err(CompileError::new("write `export pure function`, not `pure export function`", self.span()));
         }
@@ -629,7 +652,15 @@ impl Parser {
         } else {
             None
         };
-        let mut body = self.block()?;
+        let mut body = if native {
+            self.expect(Tok::Semi).map_err(|_| self.unexpected("`;`: a `native function` has no body"))?;
+            if !NATIVE_FUNCTIONS.contains(&name.as_str()) {
+                return Err(CompileError::new(format!("the compiler has no built-in function `{name}`"), span));
+            }
+            Vec::new()
+        } else {
+            self.block()?
+        };
         let mut params = Vec::new();
         let mut taking_apart = Vec::new();
         for (p, pattern) in with_patterns {
@@ -640,7 +671,7 @@ impl Parser {
             params.push(p);
         }
         body.splice(0..0, taking_apart);
-        Ok(Function { visibility, pure, name, type_params, params, ret, receives, body, span })
+        Ok(Function { visibility, pure, native, name, type_params, params, ret, receives, body, span })
     }
 
     /// `<T, U>` after the name of a function or a type, if present.
@@ -1778,6 +1809,11 @@ mod tests {
         assert!(lib("module Core { native type text; }").unwrap_err().contains("no built-in type `text`"));
         assert!(lib("module Core { native type list; }").unwrap_err().contains("takes 1 type parameter(s)"));
         assert!(lib("module Core { native type map<K, V>; }").is_ok());
+        assert!(err("module M { export native function send<T>(to: pid<T>, message: T): void; }").contains("only for the built-in functions"));
+        assert!(lib("module List { native function send<T>(to: pid<T>, message: T): void; }").unwrap_err().contains("only for the built-in functions"));
+        assert!(lib("module Core { native function print(s: string): void; }").unwrap_err().contains("no built-in function `print`"));
+        assert!(lib("module Core { native function send<T>(to: pid<T>, message: T): void { } }").unwrap_err().contains("has no body"));
+        assert!(lib("module Core { export native function self<T>(): pid<T> receives T; }").is_ok());
         // `native` stays an ordinary name; a module of the program named
         // `Core` keeps the built-in types.
         let m = parse(lex("module Core { function f(native: int): Option<int> { let type = native; return (:ok, type); } }").unwrap()).unwrap();

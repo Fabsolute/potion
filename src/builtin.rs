@@ -55,6 +55,12 @@ pub fn modules() -> &'static [Module] {
     })
 }
 
+/// The built-in function `name` as `lib/Core.potion` declares it (`native
+/// function`); the compiler checks and compiles its calls itself.
+pub fn native_function(name: &str) -> Option<&'static crate::ast::Function> {
+    modules().iter().find(|m| m.name == "Core")?.natives.iter().find(|f| f.name == name)
+}
+
 /// The exported types of the lib modules, as written (not yet resolved):
 /// every module can use them by name.
 pub fn prelude() -> &'static [TypeDecl] {
@@ -112,6 +118,19 @@ mod tests {
         assert_eq!(super::source_of("Core").map(|(f, _)| f), Some("Core.potion"));
         // Core declares every type the compiler implements.
         let core = &super::modules()[0];
+        for name in crate::parser::NATIVE_FUNCTIONS {
+            let f = super::native_function(name).unwrap_or_else(|| panic!("lib/Core.potion lacks `native function {name}`"));
+            assert_eq!(f.visibility, crate::ast::Visibility::Export, "{name}");
+        }
+        let sig = |n: &str| {
+            let f = super::native_function(n).unwrap();
+            let params: Vec<String> = f.params.iter().map(|p| format!("{}: {}", p.name, p.ty)).collect();
+            let receives = f.receives.as_ref().map(|t| format!(" receives {t}")).unwrap_or_default();
+            format!("{}<{}>({}): {}{receives}", f.name, f.type_params.join(", "), params.join(", "), f.ret)
+        };
+        // What the type checker implements.
+        assert_eq!(sig("send"), "send<T>(to: pid<T>, message: T): void");
+        assert_eq!(sig("self"), "self<T>(): pid<T> receives T");
         for (name, arity) in crate::parser::NATIVE_TYPES {
             let d = core.types.iter().find(|d| d.name == name).unwrap_or_else(|| panic!("lib/Core.potion lacks `native type {name}`"));
             assert!(d.native && d.export && d.params.len() == arity, "{name}");
