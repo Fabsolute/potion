@@ -57,6 +57,11 @@
   "supervisor" @context
   name: (identifier) @name) @item
 
-(child_declaration
-  "child" @context
+(supervisor_child
+  value: (_) @context
+  "as" @context
   name: (identifier) @name) @item
+
+(supervisor_child
+  value: (call_expression function: (_) @name)
+  !name) @item

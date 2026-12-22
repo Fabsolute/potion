@@ -169,7 +169,7 @@ module.exports = grammar({
       ),
     ),
 
-    // `supervisor App(strategy: :one_for_one) { child clicks = Counter(); }`
+    // `supervisor App(strategy: :one_for_one) { Cache(); Cache() as Sessions; }`
     supervisor_declaration: $ => seq(
       'supervisor',
       field('name', $.identifier),
@@ -177,14 +177,13 @@ module.exports = grammar({
       field('body', $.supervisor_body),
     ),
 
-    supervisor_body: $ => seq('{', repeat($.child_declaration), '}'),
+    supervisor_body: $ => seq('{', repeat($.supervisor_child), '}'),
 
-    // `child clicks = Counter(count: 100);`, `child stats = Stats;`
-    child_declaration: $ => seq(
-      'child',
-      field('name', $.identifier),
-      '=',
+    // `Counter(count: 100) as Clicks;`, `Payments();`: a server with its
+    // initial state, or a nested supervisor; `as` names a copy.
+    supervisor_child: $ => seq(
       field('value', $._expression),
+      optional(seq('as', field('name', $.identifier))),
       ';',
     ),
 

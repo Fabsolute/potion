@@ -2283,12 +2283,14 @@ server Cache(items: map<string, string> = {}) {
 }
 server Ticker() {}
 supervisor App(strategy: :one_for_one, max_restarts: 3) {
-    child clicks = Counter(count: 100);
-    child stats = Stats;
+    Counter(count: 100) as Clicks;
+    Payments();
+    Shop.Payments() as PaymentsEu;
+    Gateway(ledger: Ledger);
 }
 module M {
     export function f(call: int, cast: int, child: int, timeout: int, server: server<Cache>): int {
-        App.clicks.add(1);
+        App.PaymentsEu.Ledger.add(1);
         return server.get("x") + call + cast + child + timeout;
     }
 }
@@ -2406,17 +2408,32 @@ module M {
         (field_name)
         (integer)))
     (supervisor_body
-      (child_declaration
-        (identifier)
+      (supervisor_child
         (call_expression
           (identifier)
           (argument_list
             (named_argument
               (field_name)
-              (integer)))))
-      (child_declaration
-        (identifier)
-        (identifier))))
+              (integer))))
+        (identifier))
+      (supervisor_child
+        (call_expression
+          (identifier)
+          (argument_list)))
+      (supervisor_child
+        (call_expression
+          (remote_function
+            (identifier)
+            (identifier))
+          (argument_list))
+        (identifier))
+      (supervisor_child
+        (call_expression
+          (identifier)
+          (argument_list
+            (named_argument
+              (field_name)
+              (identifier)))))))
   (module_declaration
     (identifier)
     (module_body
@@ -2453,6 +2470,7 @@ module M {
           (expression_statement
             (call_expression
               (remote_function
+                (identifier)
                 (identifier)
                 (identifier)
                 (identifier))

@@ -989,7 +989,7 @@
           "type": "REPEAT",
           "content": {
             "type": "SYMBOL",
-            "name": "child_declaration"
+            "name": "supervisor_child"
           }
         },
         {
@@ -998,25 +998,9 @@
         }
       ]
     },
-    "child_declaration": {
+    "supervisor_child": {
       "type": "SEQ",
       "members": [
-        {
-          "type": "STRING",
-          "value": "child"
-        },
-        {
-          "type": "FIELD",
-          "name": "name",
-          "content": {
-            "type": "SYMBOL",
-            "name": "identifier"
-          }
-        },
-        {
-          "type": "STRING",
-          "value": "="
-        },
         {
           "type": "FIELD",
           "name": "value",
@@ -1024,6 +1008,31 @@
             "type": "SYMBOL",
             "name": "_expression"
           }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": "as"
+                },
+                {
+                  "type": "FIELD",
+                  "name": "name",
+                  "content": {
+                    "type": "SYMBOL",
+                    "name": "identifier"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
         },
         {
           "type": "STRING",
