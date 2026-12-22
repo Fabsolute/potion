@@ -44,7 +44,9 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
         })),
         document_formatting_provider: Some(OneOf::Left(true)),
         document_symbol_provider: Some(OneOf::Left(true)),
-        completion_provider: Some(CompletionOptions::default()),
+        // `.` asks for completions by itself (`App.`, `user.`): editors only
+        // ask on their own while a word is being typed.
+        completion_provider: Some(CompletionOptions { trigger_characters: Some(vec![".".into()]), ..Default::default() }),
         definition_provider: Some(OneOf::Left(true)),
         references_provider: Some(OneOf::Left(true)),
         document_highlight_provider: Some(OneOf::Left(true)),
@@ -179,9 +181,12 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                 let tdp = &p.text_document_position;
                 let text = docs.get(&tdp.text_document.uri.to_string()).map(String::as_str).unwrap_or("");
                 let here = uri_to_path(&tdp.text_document.uri);
+                // Typed `.` with nothing known after it (`3.`): no keyword list.
+                let after_dot = p.context.as_ref().and_then(|c| c.trigger_character.as_deref()) == Some(".");
                 let items = namespace_completions(text, tdp, here.as_deref())
                     .or_else(|| dot_completions(text, here.as_deref(), tdp))
                     .or_else(|| remote_completions(text, tdp))
+                    .or_else(|| after_dot.then(Vec::new))
                     .unwrap_or_else(|| {
                     let mut items = ctor_completions(text, here.as_deref(), tdp).unwrap_or_default();
                     items.extend(completions(text));
