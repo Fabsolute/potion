@@ -1959,3 +1959,26 @@ fn extern_rust_functions() {
     let err = build_project(&root, potion::Options::default()).unwrap_err();
     assert!(err.contains("unknown Rust crate `nope`") && err.contains("[rust-dependencies]"), "{err}");
 }
+
+#[test]
+fn collections_example() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("collections");
+    build_files(&[("Collections.potion", &read_example("Collections.potion"))], &potion::Options::default(), &dir);
+    let p = |call: &str, want: &str| format!("'Potion.Collections':{call} =:= {want}");
+    assert_erlang(
+        &dir,
+        &[
+            &p("summary()", "{[1, 2, 3, 5, 8], [<<\"a\">>, <<\"b\">>, <<\"c\">>, <<\"d\">>], 8, 18}"),
+            &p("rest([1, 2, 3], 2)", "[3]"),
+            &p("with_tax(#{<<\"tea\">> => 4.0})", "#{<<\"tea\">> => 5.0}"),
+            &p("cheap(#{<<\"tea\">> => 4.0, <<\"cake\">> => 12.0})", "#{<<\"tea\">> => 4.0}"),
+            &p("double_first([])", "none"),
+            &p("parse_age(<<\"abc\">>)", "{ok, 30}"),
+            &p("parse_age(<<>>)", "{error, <<\"bad age\">>}"),
+        ],
+    );
+}

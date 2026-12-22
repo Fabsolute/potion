@@ -1,0 +1,62 @@
+// The lib's list, map, Option and Result helpers.
+// Run: potion run examples/Collections.potion summary
+
+module Collections {
+    // [1, 2, 3, 5, 8]
+    export function sorted(): list<int> {
+        return List.sort([5, 3, 8, 1, 2]);
+    }
+
+    // ["a", "b", "c", "d"]: each line split into words, all in one list.
+    export function words(lines: list<string>): list<string> {
+        return List.flat_map(lines, (line) => String.split(line, " "));
+    }
+
+    // Everything after the first n items.
+    export function rest(xs: list<int>, n: int): list<int> {
+        return List.drop(xs, n);
+    }
+
+    // Map.map changes the values, Map.filter keeps the entries that pass.
+    export function with_tax(prices: map<string, float>): map<string, float> {
+        return Map.map(prices, (p) => p * 1.25);
+    }
+
+    export function cheap(prices: map<string, float>): map<string, float> {
+        return Map.filter(prices, (name, price) => price < 10.0);
+    }
+
+    // Option.map works on the value only when there is one.
+    export function double_first(xs: list<int>): Option<int> {
+        let first: Option<int> = match (xs) {
+            [x, ..._] -> (:ok, x),
+            [] -> :none,
+        };
+        return Option.map(first, (x) => x * 2);
+    }
+
+    export function first_or_zero(xs: list<int>): int {
+        return Option.unwrap_or(double_first(xs), 0);
+    }
+
+    // Result.map changes a value, Result.map_error a reason.
+    // A stand-in parser: the length of the text, or an error when it is empty.
+    function digits(text: string): Result<int, atom> {
+        if text == "" {
+            return (:error, :empty);
+        }
+        return (:ok, String.length(text));
+    }
+
+    export function parse_age(text: string): Result<int, string> {
+        return digits(text) |> Result.map(_, (n) => n * 10) |> Result.map_error(_, (reason) => "bad age");
+    }
+
+    export function age_or_default(text: string): int {
+        return Result.unwrap_or(parse_age(text), 18);
+    }
+
+    export function summary(): (list<int>, list<string>, int, int) {
+        return (sorted(), words(["a b", "c d"]), first_or_zero([4, 5]), age_or_default(""));
+    }
+}
