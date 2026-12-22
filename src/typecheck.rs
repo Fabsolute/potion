@@ -8,6 +8,8 @@ use crate::error::{CompileError, Result, Span, Warning};
 /// A function's type signature as seen by callers.
 #[derive(Debug, Clone)]
 pub struct Sig {
+    /// `function first<T>(...)`: inferred at each call.
+    pub type_params: Vec<String>,
     pub params: Vec<Type>,
     pub ret: Type,
     pub pure: bool,
@@ -38,6 +40,7 @@ pub fn interface(module: &Module) -> Interface {
         .iter()
         .map(|f| {
             let sig = Sig {
+                type_params: f.type_params.clone(),
                 params: f.params.iter().map(|p| p.ty.clone()).collect(),
                 ret: f.ret.clone(),
                 pure: f.pure,
@@ -72,6 +75,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
         .iter()
         .map(|f| {
             let sig = Sig {
+                type_params: f.type_params.clone(),
                 params: f.params.iter().map(|p| p.ty.clone()).collect(),
                 ret: f.ret.clone(),
                 pure: false,
@@ -120,6 +124,7 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
                     return Err(CompileError::new(format!("parameter `{}` cannot have type `void`", p.name), p.span));
                 }
             }
+            generic_signature(&f.type_params, &f.params, &f.ret, false, &f.name, f.span)?;
         }
         // In its own file every declared function is callable.
         let mut local = extern_interface(ext);
@@ -151,6 +156,7 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
 
     let module = &mut *module;
     for f in &mut module.functions {
+        generic_signature(&f.type_params, &f.params, &f.ret, f.pure, &f.name, f.span)?;
         let mut scopes = Scopes { stack: vec![HashMap::new()] };
         for p in &f.params {
             if scopes.stack[0].contains_key(&p.name) {
@@ -1225,11 +1231,144 @@ impl FnCtx<'_> {
                 span,
             ));
         }
+        if !sig.type_params.is_empty() {
+            return self.generic_call(name, sig, args, scopes, span);
+        }
         for (arg, pt) in args.iter_mut().zip(&sig.params) {
             let at = self.expr(arg, scopes)?;
             coerce(pt, arg, &at)?;
         }
         Ok(sig.ret.clone())
+    }
+
+    /// A call of a generic function: each type parameter is inferred from the
+    /// arguments, like the element type of a list literal of the values it
+    /// stands for (numbers mix to float, distinct types form a union).
+    fn generic_call(&self, name: &str, sig: &Sig, args: &mut [Expr], scopes: &Scopes, span: Span) -> Result<Type> {
+        let mut found: HashMap<String, Vec<Type>> = HashMap::new();
+        let mut arg_types = Vec::new();
+        for (arg, pt) in args.iter_mut().zip(&sig.params) {
+            let at = self.expr(arg, scopes)?;
+            collect_vars(pt, &at, &sig.type_params, &mut found);
+            arg_types.push(at);
+        }
+        let mut bound: HashMap<String, Type> = HashMap::new();
+        for v in &sig.type_params {
+            if let Some(ts) = found.get(v) {
+                let t = infer_var(ts).ok_or_else(|| {
+                    let ts: Vec<String> = ts.iter().map(|t| format!("`{t}`")).collect();
+                    CompileError::new(
+                        format!("`{name}`: type parameter `{v}` cannot be both {}", ts.join(" and ")),
+                        span,
+                    )
+                })?;
+                bound.insert(v.clone(), t);
+            }
+        }
+        // A parameter the arguments do not determine is unknown (`?`), which
+        // is only allowed where an empty list's element type could be.
+        let subst = |t: &Type| {
+            t.subst(&|n| sig.type_params.iter().any(|p| p == n).then(|| bound.get(n).cloned().unwrap_or(Type::Void)))
+                .map_err(|m| CompileError::new(m, span))
+        };
+        for ((arg, pt), at) in args.iter_mut().zip(&sig.params).zip(&arg_types) {
+            let want = subst(pt)?;
+            coerce(&want, arg, at)?;
+        }
+        let ret = subst(&sig.ret)?;
+        if sig.ret != Type::Void && !unknown_ok(&ret) {
+            let missing: Vec<&String> = sig.type_params.iter().filter(|p| !bound.contains_key(*p)).collect();
+            let what = missing.first().map(|p| format!("`{p}`")).unwrap_or_else(|| "a type parameter".into());
+            return Err(CompileError::new(
+                format!("cannot tell what {what} is in this call of `{name}`: no argument gives it a type"),
+                span,
+            ));
+        }
+        Ok(ret)
+    }
+}
+
+/// Checks a generic function's type parameters: each appears in the
+/// signature, and pure functions have none.
+fn generic_signature(tparams: &[String], params: &[Param], ret: &Type, pure: bool, name: &str, span: Span) -> Result<()> {
+    if tparams.is_empty() {
+        return Ok(());
+    }
+    if pure {
+        return Err(CompileError::new(
+            format!("pure function `{name}` cannot be generic yet: pure functions run natively and only support int64, float and bool"),
+            span,
+        ));
+    }
+    let mut used = Vec::new();
+    params.iter().for_each(|p| p.ty.vars(&mut used));
+    ret.vars(&mut used);
+    for t in tparams {
+        if !used.contains(t) {
+            return Err(CompileError::new(
+                format!("type parameter `{t}` of `{name}` is not used in its parameters or return type"),
+                span,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Records, for each type parameter (of `vars`) in a parameter type `p`, the
+/// part of the argument type `a` it lines up with.
+fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut HashMap<String, Vec<Type>>) {
+    match (p, a) {
+        (Type::Var(n), a) if vars.contains(n) => {
+            // The unknown element type of `[]` says nothing.
+            if *a != Type::Void {
+                out.entry(n.clone()).or_default().push(a.clone());
+            }
+        }
+        (Type::List(pe), Type::List(ae)) => collect_vars(pe, ae, vars, out),
+        (Type::Map(pk, pv), Type::Map(ak, av)) => {
+            collect_vars(pk, ak, vars, out);
+            collect_vars(pv, av, vars, out);
+        }
+        (Type::Tuple(ps), Type::Tuple(az)) if ps.len() == az.len() => {
+            ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
+        }
+        // `Option<T>` against `(:ok, int)`: each member of the argument lines
+        // up with the parameter member it can belong to.
+        (Type::Union(pm), a) => {
+            for am in a.members() {
+                if let Some(m) = pm.iter().find(|m| !Type::disjoint(m, am)) {
+                    collect_vars(m, am, vars, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The type a type parameter stands for, from the types it lines up with:
+/// the type itself if they agree, else as for a list literal of such values.
+fn infer_var(ts: &[Type]) -> Option<Type> {
+    if ts.iter().all(|t| *t == ts[0]) {
+        return Some(ts[0].clone());
+    }
+    let widened: Vec<Type> = ts.iter().map(Type::widen).collect();
+    let mut candidates = vec![common_type(&widened)];
+    candidates.extend(Type::union(widened.clone()));
+    candidates.extend(Type::union(ts.to_vec()));
+    let fits = |c: &Type, t: &Type| c == t || list_widens(c, t) || (*c == Type::Float && matches!(t, Type::Int | Type::Int64));
+    candidates.into_iter().find(|c| ts.iter().all(|t| fits(c, t)))
+}
+
+/// Whether the unknown type `?` (from a type parameter no argument
+/// determines) appears only as a list's element type or a map's key or value
+/// type, as for an empty literal.
+fn unknown_ok(t: &Type) -> bool {
+    match t {
+        Type::Void => false,
+        Type::List(e) => **e == Type::Void || unknown_ok(e),
+        Type::Map(k, v) => (**k == Type::Void || unknown_ok(k)) && (**v == Type::Void || unknown_ok(v)),
+        Type::Tuple(ts) | Type::Union(ts) => ts.iter().all(unknown_ok),
+        _ => true,
     }
 }
 
@@ -1655,7 +1794,7 @@ fn pure_type(name: &str, t: &Type, span: Span) -> Result<()> {
             format!("pure function `{name}` cannot use `int`; use `int64` (pure functions run natively on 64-bit integers)"),
             span,
         )),
-        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) => Err(CompileError::new(
+        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) => Err(CompileError::new(
             format!("pure function `{name}` cannot use `{t}` yet: pure functions run natively and only support int64, float and bool"),
             span,
         )),
@@ -1762,6 +1901,9 @@ fn list_widens(expected: &Type, found: &Type) -> bool {
         (Type::Atom, Type::AtomLit(_)) => true,
         (_, Type::Union(fs)) => fs.iter().all(|f| fits(expected, f)),
         (Type::Union(ms), f) => ms.iter().any(|m| fits(m, f)),
+        // An empty list (or one from a generic call that fixes no element type).
+        (Type::List(_), Type::List(b)) if **b == Type::Void => true,
+        (Type::Map(..), Type::Map(bk, _)) if **bk == Type::Void => true,
         (Type::List(a), Type::List(b)) => fits(a, b),
         (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| fits(a, b)),
         (Type::Map(ak, av), Type::Map(bk, bv)) => fits(ak, bk) && fits(av, bv),
@@ -2231,5 +2373,52 @@ mod tests {
         err("function f(x: int): R { let y = x?; return (:ok, y); }", "needs a value with an `(:ok, value)`");
         err("function g(): R { return (:ok, 1); } function f(b: bool): R { let x = b && g()? == 1; return (:ok, 1); }", "cannot be used here");
         err("function g(): R { return (:ok, 1); } function f(x: int): R { return match (x) { _ -> (:ok, g()?) }; }", "cannot be used here");
+    }
+
+    #[test]
+    fn generics() {
+        let run = |src: &str| -> Result<(), String> {
+            let mut m = parse(lex(src).map_err(|e| e.message)?).map_err(|e| e.message)?;
+            super::check(&mut m).map_err(|e| e.message)
+        };
+        let ok = |body: &str| {
+            let src = format!("module M {{ {body} }}");
+            run(&src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        };
+        let err = |body: &str, want: &str| {
+            let src = if body.starts_with("extern") { body.to_string() } else { format!("module M {{ {body} }}") };
+            let e = run(&src).expect_err(&src);
+            assert!(e.contains(want), "{src}: {e}");
+        };
+        let first = "function first<T>(xs: list<T>): Option<T> { return match (xs) { [] -> :none, [x, ..._] -> (:ok, x) }; }";
+        ok(first);
+        ok(&format!("{first} function f(): Option<int> {{ return first([1]); }}"));
+        ok(&format!("{first} function f(): (:ok, float) | :none {{ return first([1, 2.5]); }}"));
+        err(&format!("{first} function f(): Option<string> {{ return first([1]); }}"), "expected `(:ok, string) | :none`, found `(:ok, int) | :none`");
+        err(&format!("{first} function f(): int {{ return first([]); }}"), "cannot tell what `T` is");
+        ok(&format!("{first} function f<U>(xs: list<U>): Option<U> {{ return first(xs); }}"));
+        ok(&format!("{first} function f(xss: list<list<int>>): Option<int> {{ let xs = first(xss)?; return first(xs); }}"));
+        ok("function len<T>(xs: list<T>): int { return match (xs) { [] -> 0, [_, ...r] -> 1 + len(r) }; }");
+        ok("function e<T>(): list<T> { return []; } function f(): list<int> { let xs: list<int> = e(); return xs; }");
+        ok("function same<T>(a: T, b: T): bool { return a == b; } function f(): bool { return same(1, 2.5); }");
+        ok("function get<K, V>(m: map<K, V>, k: K): Option<V> { let {[k]: v} = m else { return :none; }; return (:ok, v); }");
+        ok("type Pair<A> = (A, A); function f(): Pair<float> { return (1, 2.5); }");
+        ok("function f(): Result<int, string> { return (:error, \"x\"); }");
+        ok("type Result = int; function f(): Result { return 1; }");
+        err("function f<T>(x: T): T { return x + x; }", "cannot be applied to `T` and `T`");
+        err("function f<T>(x: T, y: int): bool { return x == y; }", "cannot be applied to `T` and `int`");
+        err("function f<T>(x: T): T | :none { return x; }", "may stand for any type");
+        err("type Either<A, B> = A | B; function f() { }", "may stand for any type");
+        err("pure function f<T>(x: T): T { return x; }", "cannot be generic");
+        err("function f<T>(x: int): int { return x; }", "not used in its parameters");
+        err("function f<t>(x: t): t { return x; }", "uppercase");
+        err("function f<T, T>(x: T): T { return x; }", "listed twice");
+        err("type T = int; function f<T>(x: T): T { return x; }", "has the name of a type");
+        err("function f(x: Result<int>) { }", "takes 2 type argument(s)");
+        err("function f(x: Option) { }", "takes 1 type argument(s)");
+        err("function f<T>(x: T<int>) { }", "takes no type arguments");
+        err("function f<T>(x: T): int { return match (x) { n: int -> n, _ -> 0 }; }", "cannot be checked against `T`");
+        err("extern module lists { function reverse<t>(xs: list<t>): list<t>; } module X { }", "uppercase");
+        err("extern module lists { function reverse<T>(xs: list<int>): int; } module X { }", "not used in its parameters");
     }
 }

@@ -77,6 +77,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/Pure.potion](examples/Pure.potion), [Crypto.potion](examples/Crypto.potion) | pure functions compiled to Rust |
 | [examples/Inventory.potion](examples/Inventory.potion) | tuples and maps |
 | [examples/Results.potion](examples/Results.potion) | union types, `match`, `?` and `let ... else` |
+| [examples/Generics.potion](examples/Generics.potion) | generic functions and types, `Result` and `Option` |
 | [examples/Interop.potion](examples/Interop.potion) | calling Erlang and Elixir with `extern` |
 | [examples/lists.potion](examples/lists.potion) | a file of shared extern declarations |
 | [examples/shop](examples/shop) | a project: modules found by content, shared externs |

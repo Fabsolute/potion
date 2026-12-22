@@ -46,6 +46,10 @@ module Interop {
   value), nested ones too, so the cost grows with their size. Tuples are
   checked for their size and each element; a union is checked member by
   member, and an atom literal type (`:ok`) by comparing the atom.
+- A generic extern function (`function reverse<T>(xs: list<T>): list<T>;`)
+  is checked against the type at the call, with each type parameter replaced
+  by what it was inferred as: `lists.reverse(["a"])` checks for a
+  `list<string>`. A part whose type is unknown is not checked.
 - `unchecked function` passes the result through without the check. It is
   faster, but a wrong declaration then fails later and somewhere else.
 - A `void` extern function's result is dropped; the call returns `ok`.
@@ -185,6 +189,10 @@ compiled. Defining `defmodule Potion.Geometry` in the project is an error.
 | `map<K, V>` | map | map |
 | `:ok` | the atom `ok` | `:ok` |
 | `A \| B` | either (a union in the spec) | either |
+| `T` (type parameter) | any term (a type variable in the spec) | any term |
 
 Every function gets a `-spec` from its Potion types, so Dialyzer and the
-Elixir bridge see them.
+Elixir bridge see them. Generic functions get type variables:
+`first<T>(xs: list<T>): Option<T>` is `-spec first([T]) -> {ok, T} | none.`
+Arguments from Erlang and Elixir are not checked, so they may pass any
+terms.

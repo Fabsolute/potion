@@ -232,7 +232,8 @@ module Division {
   (`int | :none`, used instead of null) or named with `type Name = ...;`
   inside a module. A `type` name is local to its module: other modules see
   the full type in the function's signature. Recursive types are not
-  supported yet.
+  supported yet. Names may take type parameters (see [generics](#generics)),
+  and `Result<T, E>` and `Option<T>` are built in.
 - The members must be told apart at run time by the kind of value, a
   tuple's size and atoms: `int | int64`, `list<int> | list<string>` (the
   empty list is both), `map<...> | map<...>` and `bool | atom` are errors.
@@ -396,6 +397,84 @@ module Orders {
   `{badmatch, List}` and a missing key `{badkey, Key}`.
 - A parameter may be a pattern with a type: `(w, h): (int, int)`. It follows
   the rules of `let` without `else`.
+
+## Generics
+
+```potion
+extern module lists {
+    function reverse<T>(xs: list<T>): list<T>;
+}
+
+module Boxes {
+    type Pair<T> = (T, T);
+
+    export function first<T>(xs: list<T>): Option<T> {
+        return match (xs) {
+            [] -> :none,
+            [x, ..._] -> (:ok, x),
+        };
+    }
+
+    export function or_default<T>(value: Option<T>, default: T): T {
+        return match (value) {
+            (:ok, v) -> v,
+            :none -> default,
+        };
+    }
+
+    export function swap<A, B>(pair: (A, B)): (B, A) {
+        let (a, b) = pair;
+        return (b, a);
+    }
+
+    export function twice<T>(x: T): Pair<T> {
+        return (x, x);
+    }
+
+    export function last(xs: list<int>): int {
+        return or_default(first(lists.reverse(xs)), 0);
+    }
+
+    export function find_user(id: int): Result<string, atom> {
+        if (id > 0) {
+            return (:ok, "ada");
+        }
+        return (:error, :not_found);
+    }
+}
+```
+
+- `function name<T, U>(...)` declares type parameters; extern functions can
+  have them too. Each must appear in the parameters or the return type, and
+  starts with an uppercase letter.
+- `type Name<T> = ...;` declares a generic type. Two are built in, in every
+  module:
+
+  ```text
+  type Result<T, E> = (:ok, T) | (:error, E);
+  type Option<T> = (:ok, T) | :none;
+  ```
+
+  `Option` uses `:ok` (not `:some`) so that `?` works on it. A module may
+  define its own `Result` or `Option`, which then replaces the built-in one
+  in that module.
+- Type arguments are inferred at each call from the arguments; there is no
+  `first<int>(...)`. A type parameter gets the type of the values it lines
+  up with, as the element type of a list literal would: `first([1, 2.5])`
+  makes `T` a `float` (and the `1` a `1.0`), and values of different types
+  that can be told apart make a union. A type parameter that no argument
+  determines is unknown: allowed only where an empty list's element type
+  could be (`let xs: list<int> = lists.reverse([]);`), and otherwise an error.
+- Inside a generic function a value of type `T` can be stored, passed,
+  returned, put in lists, tuples and maps, and compared with `==` to
+  another `T`. It cannot be used with `+`, `<` and the like, nor matched by a
+  pattern that looks at it (`n: int`): `T` may be any type. There are no
+  constraints such as `T: number` yet.
+- `T | :none` is an error, because `T` could itself be `:none`; use
+  `Option<T>`.
+- Types are erased: on the BEAM a generic function is one ordinary
+  function, whatever the types at the call.
+- Pure functions cannot be generic yet.
 
 ## Functions
 

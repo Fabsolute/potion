@@ -258,13 +258,33 @@ fn expr_calls(e: &Expr, out: &mut Vec<String>) {
 /// `-spec f(T1, ...) -> R.` from the Potion signature.
 fn spec(f: &Function, name: &str) -> String {
     let l = f.span.line;
-    let args: Vec<String> = f.params.iter().map(|p| type_spec(l, &p.ty)).collect();
+    // A type parameter that appears once is any term (`_`): erlc warns about
+    // a type variable used only once.
+    let mut count: HashMap<String, usize> = HashMap::new();
+    fn walk(t: &Type, count: &mut HashMap<String, usize>) {
+        match t {
+            Type::Var(n) => *count.entry(n.clone()).or_default() += 1,
+            Type::List(e) => walk(e, count),
+            Type::Map(k, v) => {
+                walk(k, count);
+                walk(v, count);
+            }
+            Type::Tuple(ts) | Type::Union(ts) => ts.iter().for_each(|t| walk(t, count)),
+            _ => {}
+        }
+    }
+    f.params.iter().for_each(|p| walk(&p.ty, &mut count));
+    walk(&f.ret, &mut count);
+    let once = |t: &Type| {
+        t.subst(&|n| (count.get(n) == Some(&1)).then(|| Type::Var("_".into()))).unwrap_or_else(|_| t.clone())
+    };
+    let args: Vec<String> = f.params.iter().map(|p| type_spec(l, &once(&p.ty))).collect();
     format!(
         "{{attribute,{l},spec,{{{{{},{}}},[{{type,{l},'fun',[{{type,{l},product,[{}]}},{}]}}]}}}}",
         atom(name),
         f.params.len(),
         args.join(","),
-        type_spec(l, &f.ret)
+        type_spec(l, &once(&f.ret))
     )
 }
 
@@ -299,7 +319,8 @@ fn type_spec(l: usize, ty: &Type) -> String {
             let ms: Vec<String> = ms.iter().map(|t| type_spec(l, t)).collect();
             format!("{{type,{l},union,[{}]}}", ms.join(","))
         }
-        Type::Named(_) => unreachable!("the parser resolves type names"),
+        Type::Var(n) => format!("{{var,{l},'{n}'}}"),
+        Type::Named(..) => unreachable!("the parser resolves type names"),
     }
 }
 
@@ -337,13 +358,15 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::Bool => bif("is_boolean"),
         Type::Atom => bif("is_atom"),
         Type::String => bif("is_binary"),
-        Type::Void => format!("{{atom,{l},true}}"),
+        // Types are erased: a type parameter's values are not checked.
+        Type::Void | Type::Var(_) => format!("{{atom,{l},true}}"),
+        Type::List(e) if matches!(**e, Type::Var(_)) => bif("is_list"),
         Type::List(_) | Type::Tuple(_) | Type::Map(..) => {
             local(l, &checker_name(checker_index(checkers, ty)), &[var_v.clone()])
         }
         Type::AtomLit(a) => op2(l, "=:=", var_v.clone(), format!("{{atom,{l},{}}}", atom(a))),
         Type::Union(ms) => ms.iter().map(|m| type_test(l, m, v, checkers)).reduce(|a, b| op2(l, "orelse", a, b)).unwrap(),
-        Type::Named(_) => unreachable!("the parser resolves type names"),
+        Type::Named(..) => unreachable!("the parser resolves type names"),
     }
 }
 
@@ -376,7 +399,8 @@ fn guard_test(l: usize, ty: &Type, v: &str) -> String {
             test
         }
         Type::Union(ms) => ms.iter().map(|m| guard_test(l, m, v)).reduce(|a, b| op2(l, "orelse", a, b)).unwrap(),
-        Type::Named(_) => unreachable!("the parser resolves type names"),
+        Type::Var(_) => format!("{{atom,{l},true}}"),
+        Type::Named(..) => unreachable!("the parser resolves type names"),
     }
 }
 

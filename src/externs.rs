@@ -264,6 +264,7 @@ impl Shared {
                     .iter()
                     .map(|(f, _)| {
                         let sig = Sig {
+                            type_params: f.type_params.clone(),
                             params: f.params.iter().map(|p| p.ty.clone()).collect(),
                             ret: f.ret.clone(),
                             pure: false,

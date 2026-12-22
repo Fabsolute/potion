@@ -21,7 +21,8 @@ Potion is young. Things that do not exist yet:
   Rust).
 - No processes, messages or `receive`. Call Erlang or Elixir for those.
 - No anonymous functions or function values.
-- No generics beyond `list<T>` and `map<K, V>`.
+- Generics have no constraints (`T: number`), no explicit type arguments
+  (`first<int>(...)`), and pure functions cannot be generic.
 - Pure functions only use `int64`, `float` and `bool`: no unions, `match`
   or `?` there yet.
 - Reading a missing map key raises `{badkey, Key}`; there is no

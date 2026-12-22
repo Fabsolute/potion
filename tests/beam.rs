@@ -1055,3 +1055,79 @@ module Corners {
         ],
     );
 }
+
+#[test]
+fn generics() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("generics");
+    build("Generics.potion", &dir);
+    let g = |call: &str, want: &str| format!("'Potion.Generics':{call} =:= {want}");
+    assert_erlang(
+        &dir,
+        &[
+            &g("demo()", "{<<\"ada\">>, 5}"),
+            &g("first([])", "none"),
+            &g("first([a, b])", "{ok, a}"),
+            &g("get(#{a => 1}, a)", "{ok, 1}"),
+            &g("get(#{a => 1}, b)", "none"),
+            &g("or_default(none, 1.5)", "1.5"),
+            &g("count([<<\"x\">>, <<\"y\">>, <<\"x\">>], <<\"x\">>)", "2"),
+            &g("swap({1, a})", "{a, 1}"),
+            &g("twice(x)", "{x, x}"),
+            &g("first_of_first([[3, 4], [5]])", "{ok, 3}"),
+            &g("first_of_first([])", "none"),
+            &g("first_of_first([[]])", "none"),
+            &g("last([1, 2, 3])", "{ok, 3}"),
+        ],
+    );
+    // Generic functions of another module, and generic extern functions whose
+    // results are checked against the type at the call (`T` replaced).
+    let src = r#"
+extern module lists {
+    function reverse<T>(xs: list<T>): list<T>;
+    function nth<T>(n: int, xs: list<T>): T;
+}
+extern module erlang {
+    function list_to_tuple<T>(xs: list<T>): (T, T);
+}
+module UseGenerics {
+    export function head(): int {
+        return Generics.or_default(Generics.first([7, 8]), 0);
+    }
+    export function mixed(): float {
+        // `T` is `float`: 1 becomes 1.0.
+        return Generics.or_default(Generics.first([1, 2.5]), 0);
+    }
+    export function names(): list<string> { return lists.reverse(["a", "b"]); }
+    export function second(): atom { return lists.nth(2, [:x, :y]); }
+    export function pair(xs: list<int>): (int, int) { return erlang.list_to_tuple(xs); }
+    export function empty(): list<int> {
+        let xs: list<int> = lists.reverse([]);
+        return xs;
+    }
+}
+"#;
+    // Next to examples/Generics.potion, so that `Generics.first` is found.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join("UseGenerics.potion");
+    let outs = potion::compile_sources_with(vec![(path, src.to_string())], &[], &potion::Options::default())
+        .unwrap_or_else(|e| panic!("{}", e.render()));
+    for out in &outs {
+        let forms = potion::write_forms(out, &dir).unwrap();
+        potion::erlc(&forms, &dir).unwrap();
+    }
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.UseGenerics':head() =:= 7",
+            "'Potion.UseGenerics':mixed() =:= 1.0",
+            "'Potion.UseGenerics':names() =:= [<<\"b\">>, <<\"a\">>]",
+            "'Potion.UseGenerics':second() =:= y",
+            "'Potion.UseGenerics':pair([1, 2]) =:= {1, 2}",
+            "try 'Potion.UseGenerics':pair([1, 2, 3]) of _ -> false catch error:{bad_return_type, {erlang, list_to_tuple, 1}, <<\"(int, int)\">>, {1, 2, 3}} -> true end",
+            "'Potion.UseGenerics':empty() =:= []",
+        ],
+    );
+}

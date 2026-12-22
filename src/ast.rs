@@ -28,8 +28,12 @@ pub enum Type {
     /// `int | :none`: one of the members, which can be told apart at run time.
     /// Always built by [`Type::union`]: flat, sorted, without duplicates.
     Union(Vec<Type>),
-    /// A `type` name; the parser replaces it with its definition.
-    Named(String),
+    /// A `type` name with its type arguments (`Result<int, string>`); the
+    /// parser replaces it with its definition.
+    Named(String, Vec<Type>),
+    /// A type parameter of a generic function (`T` in `function first<T>`).
+    /// Its values can be stored, passed, returned and compared with `==`.
+    Var(String),
 }
 
 /// What a shallow run-time test (`is_integer`, `is_list`, ...) sees of a value.
@@ -42,7 +46,8 @@ fn tag(t: &Type) -> u8 {
         Type::List(_) => 4,
         Type::Tuple(_) => 5,
         Type::Map(..) => 6,
-        Type::Union(_) | Type::Named(_) => 7,
+        Type::Union(_) | Type::Named(..) => 7,
+        Type::Var(_) => 8,
     }
 }
 
@@ -52,6 +57,8 @@ impl Type {
     /// never disjoint: the empty one belongs to both.
     pub fn disjoint(a: &Type, b: &Type) -> bool {
         match (a, b) {
+            // A type parameter may stand for any type.
+            (Type::Var(_), _) | (_, Type::Var(_)) => false,
             (Type::Union(xs), _) => xs.iter().all(|x| Type::disjoint(x, b)),
             (_, Type::Union(ys)) => ys.iter().all(|y| Type::disjoint(a, y)),
             (Type::AtomLit(x), Type::AtomLit(y)) => x != y,
@@ -86,6 +93,17 @@ impl Type {
         for (i, a) in out.iter().enumerate() {
             for b in &out[i + 1..] {
                 if !Type::disjoint(a, b) {
+                    if let Some(v) = [a, b].into_iter().find(|t| matches!(t, Type::Var(_))) {
+                        let other = if v == a { b } else { a };
+                        let hint = if matches!(other, Type::Var(_)) {
+                            String::new()
+                        } else {
+                            format!(" (for \"a value or nothing\" use `Option<{v}>`, which is `(:ok, {v}) | :none`)")
+                        };
+                        return Err(format!(
+                            "type parameter `{v}` may stand for any type, `{other}` too, so they cannot form a union{hint}"
+                        ));
+                    }
                     return Err(format!("`{a}` and `{b}` cannot be told apart at run time, so they cannot form a union"));
                 }
             }
@@ -117,15 +135,42 @@ impl Type {
 
     /// Replaces `type` names with `lookup`'s answer and rebuilds unions (which
     /// checks them).
-    pub fn resolve(&self, lookup: &dyn Fn(&str) -> std::result::Result<Type, String>) -> std::result::Result<Type, String> {
+    pub fn resolve(&self, lookup: &dyn Fn(&str, Vec<Type>) -> std::result::Result<Type, String>) -> std::result::Result<Type, String> {
         Ok(match self {
-            Type::Named(n) => lookup(n)?,
+            Type::Named(n, args) => lookup(n, args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?)?,
             Type::List(e) => Type::list(e.resolve(lookup)?),
             Type::Map(k, v) => Type::map(k.resolve(lookup)?, v.resolve(lookup)?),
             Type::Tuple(items) => Type::Tuple(items.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             Type::Union(ms) => Type::union(ms.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?)?,
             t => t.clone(),
         })
+    }
+
+    /// Replaces type parameters with `f`'s answer (those it leaves stay), and
+    /// rebuilds unions.
+    pub fn subst(&self, f: &dyn Fn(&str) -> Option<Type>) -> std::result::Result<Type, String> {
+        Ok(match self {
+            Type::Var(n) => f(n).unwrap_or_else(|| self.clone()),
+            Type::List(e) => Type::list(e.subst(f)?),
+            Type::Map(k, v) => Type::map(k.subst(f)?, v.subst(f)?),
+            Type::Tuple(items) => Type::Tuple(items.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
+            Type::Union(ms) => Type::union(ms.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?)?,
+            t => t.clone(),
+        })
+    }
+
+    /// The type parameters in the type, each once, in order.
+    pub fn vars(&self, out: &mut Vec<String>) {
+        match self {
+            Type::Var(n) if !out.contains(n) => out.push(n.clone()),
+            Type::List(e) => e.vars(out),
+            Type::Map(k, v) => {
+                k.vars(out);
+                v.vars(out);
+            }
+            Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) => ts.iter().for_each(|t| t.vars(out)),
+            _ => {}
+        }
     }
 
     pub fn list(elem: Type) -> Type {
@@ -153,7 +198,12 @@ impl std::fmt::Display for Type {
             Type::Map(k, _) if **k == Type::Void => return f.write_str("map<?, ?>"),
             Type::Map(k, v) => return write!(f, "map<{k}, {v}>"),
             Type::AtomLit(a) => return write!(f, ":{}", atom_text(a)),
-            Type::Named(n) => return f.write_str(n),
+            Type::Named(n, args) if args.is_empty() => return f.write_str(n),
+            Type::Named(n, args) => {
+                let args: Vec<String> = args.iter().map(|t| t.to_string()).collect();
+                return write!(f, "{n}<{}>", args.join(", "));
+            }
+            Type::Var(n) => return f.write_str(n),
             Type::Union(ms) => {
                 let ms: Vec<String> = ms.iter().map(|t| t.to_string()).collect();
                 return f.write_str(&ms.join(" | "));
@@ -179,6 +229,8 @@ pub fn atom_text(a: &str) -> String {
 #[derive(Debug, Clone)]
 pub struct TypeDecl {
     pub name: String,
+    /// `type Result<T, E> = ...`: the type parameters, empty for a plain name.
+    pub params: Vec<String>,
     pub ty: Type,
     pub span: Span,
 }
@@ -255,6 +307,8 @@ pub struct ExternFunction {
     /// The Erlang/Elixir function's real name (`encode!` in
     /// `function encode! as encode(...)`).
     pub target: String,
+    /// `function reverse<T>(...)`: the type parameters, empty if not generic.
+    pub type_params: Vec<String>,
     pub params: Vec<Param>,
     pub ret: Type,
     /// `unchecked function`: the return value is trusted, not checked at run time.
@@ -287,6 +341,8 @@ pub struct Function {
     /// call pure functions and are additionally compiled to a Rust NIF.
     pub pure: bool,
     pub name: String,
+    /// `function first<T>(...)`: the type parameters, empty if not generic.
+    pub type_params: Vec<String>,
     pub params: Vec<Param>,
     pub ret: Type,
     pub body: Vec<Stmt>,

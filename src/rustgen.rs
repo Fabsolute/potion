@@ -315,7 +315,7 @@ fn rust_type(t: &Type) -> &'static str {
         Type::Float => "f64",
         Type::Bool => "bool",
         Type::Void => "()",
-        Type::Int | Type::Atom | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::AtomLit(_) | Type::Union(_) | Type::Named(_) => {
+        Type::Int | Type::Atom | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::AtomLit(_) | Type::Union(_) | Type::Named(..) | Type::Var(_) => {
             unreachable!("the type checker keeps `{t}` out of pure functions")
         }
     }

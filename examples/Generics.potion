@@ -1,0 +1,74 @@
+// Generic functions and types. `Result<T, E>` and `Option<T>` are built in:
+//   type Result<T, E> = (:ok, T) | (:error, E);
+//   type Option<T> = (:ok, T) | :none;
+extern module lists {
+    // Extern functions can be generic too.
+    function reverse<T>(xs: list<T>): list<T>;
+}
+
+module Generics {
+    // A generic type of this module.
+    type Pair<T> = (T, T);
+
+    // `T` is inferred at each call from the arguments.
+    export function first<T>(xs: list<T>): Option<T> {
+        return match (xs) {
+            [] -> :none,
+            [x, ..._] -> (:ok, x),
+        };
+    }
+
+    export function get<K, V>(m: map<K, V>, key: K): Option<V> {
+        let {[key]: value} = m else {
+            return :none;
+        };
+        return (:ok, value);
+    }
+
+    export function or_default<T>(value: Option<T>, default: T): T {
+        return match (value) {
+            (:ok, v) -> v,
+            :none -> default,
+        };
+    }
+
+    export function count<T>(xs: list<T>, wanted: T): int {
+        return match (xs) {
+            [] -> 0,
+            [x, ...rest] if x == wanted -> 1 + count(rest, wanted),
+            [_, ...rest] -> count(rest, wanted),
+        };
+    }
+
+    export function swap<A, B>(pair: (A, B)): (B, A) {
+        let (a, b) = pair;
+        return (b, a);
+    }
+
+    export function twice<T>(x: T): Pair<T> {
+        return (x, x);
+    }
+
+    // `?` works on `Option` and `Result`.
+    export function first_of_first<T>(xss: list<list<T>>): Option<T> {
+        let xs = first(xss)?;
+        return first(xs);
+    }
+
+    export function parse_age(text: string): Result<int, string> {
+        return match (text) {
+            "" -> (:error, "empty"),
+            _ -> (:ok, 42),
+        };
+    }
+
+    export function last<T>(xs: list<T>): Option<T> {
+        return first(lists.reverse(xs));
+    }
+
+    export function demo(): (string, int) {
+        let price = or_default(get({tea: 3, coffee: 5}, :tea), 0);
+        let name = or_default(first(["ada", "grace"]), "nobody");
+        return swap((price + count([1, 2, 1], 1), name));
+    }
+}
