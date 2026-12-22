@@ -1016,6 +1016,62 @@ module Loops {
   `for` statement to a recursive fun that carries the variables its body
   assigns.
 
+### `while`
+
+```potion
+module Loops {
+    export function collatz(start: int): int {
+        let n = start;
+        let steps = 0;
+        while n != 1 {
+            n = match n % 2 {
+                0 -> n / 2,
+                _ -> 3 * n + 1,
+            };
+            steps = steps + 1;
+        }
+        return steps;
+    }
+
+    export function drain(queue: list<int>): int {
+        let rest = queue;
+        let total = 0;
+        while let [first, ...more] = rest {
+            total = total + first;
+            rest = more;
+        }
+        return total;
+    }
+
+    export function first_square_above(limit: int): int {
+        let k = 1;
+        while true {
+            if k * k > limit {
+                return k * k;
+            }
+            k = k + 1;
+        }
+    }
+}
+```
+
+- `while cond { ... }` runs the body while the condition (a `bool`, with
+  no parentheses) holds. `while let pattern = value { ... }` runs it while
+  the value matches the pattern, with the pattern's names; the first value
+  that does not match ends the loop. The condition or value is evaluated
+  again before every round and sees what the body assigned.
+- A statement with no value. `break`, `continue`, `return`, `?`,
+  assignment to outer variables and labels (`outer: while ...`) work as in
+  a `for` statement; `?` cannot be used in the condition. There is no
+  `do ... while` and no `[while ...]`. `|` is not allowed in a `while let`
+  pattern.
+- `while true { ... }` that no `break` leaves never ends, so a function
+  needs no `return` after it.
+- A warning when a loop may never end: its condition reads only variables
+  (no call or `receive`), the body assigns none of them, and nothing in it
+  leaves the loop (`break`, `return`, `?`).
+- Each round runs in constant stack space. Not in pure functions yet.
+
 ## Operators
 
 From lowest to highest precedence:

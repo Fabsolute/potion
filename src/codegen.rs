@@ -1325,6 +1325,29 @@ fn merge(outer: &Env, inner: &Env) -> Env {
     out
 }
 
+/// `{done, A...}`.
+fn done_tuple(l: usize, values: &[String]) -> String {
+    let mut items = vec![format!("{{atom,{l},done}}")];
+    items.extend(values.iter().cloned());
+    format!("{{tuple,{l},[{}]}}", items.join(","))
+}
+
+/// The variables declared outside a loop that its body (or a loop in it)
+/// assigns, by their declaration (see `bind`).
+fn carried_vars(body: &[Stmt], env: &Env) -> Vec<String> {
+    let mut assigned = Vec::new();
+    assigned_names(body, &mut assigned);
+    let mut carried: Vec<String> = Vec::new();
+    for n in assigned {
+        if let Some(o) = env.get(&format!("#{n}")) {
+            if !carried.contains(o) {
+                carried.push(o.clone());
+            }
+        }
+    }
+    carried
+}
+
 /// The names assigned in `stmts` and the blocks in them (not in lambdas).
 fn assigned_names(stmts: &[Stmt], out: &mut Vec<String>) {
     for s in stmts {
@@ -1372,9 +1395,9 @@ struct FnGen {
 struct Loop {
     id: u32,
     label: Option<String>,
-    /// The fun's variable and the variable of the elements left.
+    /// The fun's variable, and for a `for` the variable of the elements left.
     fun: String,
-    tail: String,
+    tail: Option<String>,
     /// The carried variables, by the name of their declaration (see `bind`).
     carried: Vec<String>,
 }
@@ -1528,6 +1551,7 @@ impl FnGen {
                 body.extend(self.seq(rest, env2, conts, line));
                 body
             }
+            Stmt::While { label, pattern, cond, body, .. } => self.while_stmt(line, label, pattern.as_ref(), cond, body, rest, env, conts),
             Stmt::Expr { expr: Expr { kind: ExprKind::For(f), .. }, .. } if matches!(f.body, ForBody::Each(_)) => {
                 self.for_stmt(line, f, rest, env, conts)
             }
@@ -1683,7 +1707,7 @@ impl FnGen {
     /// The call of the loop's fun for its next element, with the carried
     /// variables' values now.
     fn next_element(&self, lp: &Loop, env: &Env, l: usize) -> String {
-        let mut args = vec![var(l, &lp.tail)];
+        let mut args: Vec<String> = lp.tail.iter().map(|t| var(l, t)).collect();
         args.extend(lp.carried.iter().map(|o| var(l, &env[&format!("@{o}")])));
         format!("{{call,{l},{},[{}]}}", var(l, &lp.fun), args.join(","))
     }
@@ -1704,17 +1728,7 @@ impl FnGen {
     /// filter is tested for each in the body, after earlier elements ran.
     fn for_stmt<'a>(&mut self, l: usize, f: &'a For, rest: &'a [Stmt], env: Env, conts: &[Cont<'a>]) -> Vec<String> {
         let ForBody::Each(body) = &f.body else { unreachable!() };
-        // The outer variables the body (or a loop in it) assigns.
-        let mut assigned = Vec::new();
-        assigned_names(body, &mut assigned);
-        let mut carried: Vec<String> = Vec::new();
-        for n in assigned {
-            if let Some(o) = env.get(&format!("#{n}")) {
-                if !carried.contains(o) {
-                    carried.push(o.clone());
-                }
-            }
-        }
+        let carried = carried_vars(body, &env);
         // The elements: a list comprehension over the generators.
         let mut quals: Vec<String> = Vec::new();
         let mut names: Vec<String> = Vec::new();
@@ -1748,45 +1762,27 @@ impl FnGen {
         let element = |e: &Env| format!("{{tuple,{l},[{}]}}", names.iter().map(|n| var(l, &e[n])).collect::<Vec<_>>().join(","));
         let elements = format!("{{lc,{l},{},[{}]}}", element(&genv), quals.join(","));
         // The fun's clauses.
-        self.loop_count += 1;
-        let id = self.loop_count;
-        let fun = self.fresh("Loop");
-        let tail = self.fresh("Rest");
+        let lp = self.new_loop(f.label.clone(), true, carried.clone());
+        let tail = lp.tail.clone().unwrap();
         let tuple = |items: Vec<String>| format!("{{tuple,{l},[{}]}}", items.join(","));
-        let fresh_carried = |g: &mut Self, e: &mut Env| -> Vec<String> {
-            carried
-                .iter()
-                .map(|o| {
-                    let v = g.fresh("Carried");
-                    e.insert(format!("@{o}"), v.clone());
-                    var(l, &v)
-                })
-                .collect()
-        };
-        let mut end_env = env.clone();
-        let end_params = fresh_carried(self, &mut end_env);
-        let mut done = vec![format!("{{atom,{l},done}}")];
-        done.extend(end_params.clone());
+        let (end_params, _) = self.fresh_carried(l, &carried, &env);
         let mut params0 = vec![format!("{{nil,{l}}}")];
-        params0.extend(end_params);
-        let clause0 = format!("{{clause,{l},[{}],[],[{}]}}", params0.join(","), tuple(done));
-        let mut benv = merge(&env, &end_env);
-        let carried_params = fresh_carried(self, &mut benv);
-        let benv0 = merge(&benv, &benv);
-        let mut benv = benv0;
+        params0.extend(end_params.iter().cloned());
+        let clause0 = format!("{{clause,{l},[{}],[],[{}]}}", params0.join(","), done_tuple(l, &end_params));
+        let (carried_params, mut benv) = self.fresh_carried(l, &carried, &env);
         let elem_vars: Vec<String> = names
             .iter()
             .map(|n| {
                 let v = self.fresh_var(n);
-                shadow(&mut benv, &n, &v);
-                // Bound by a pattern: not assignable, so no `#`.
-                benv.remove(&format!("#{n}"));
+                // Bound by a pattern: not assignable.
+                shadow(&mut benv, n, &v);
                 var(l, &v)
             })
             .collect();
         let mut params1 = vec![format!("{{cons,{l},{},{}}}", tuple(elem_vars), var(l, &tail))];
         params1.extend(carried_params);
-        self.loops.push(Loop { id, label: f.label.clone(), fun: fun.clone(), tail: tail.clone(), carried: carried.clone() });
+        let fun = lp.fun.clone();
+        self.loops.push(lp);
         let mut code = self.seq(body, benv.clone(), &[], l);
         if let Some(g) = &f.filter {
             let test = format!("{{block,{l},[{}]}}", self.expr(g, &benv));
@@ -1799,14 +1795,94 @@ impl FnGen {
         let mut args = vec![elements];
         args.extend(carried.iter().map(|o| var(l, &env[&format!("@{o}")])));
         let call = format!("{{call,{l},{fun_code},[{}]}}", args.join(","));
-        // After the loop.
-        let mut after_env = env.clone();
-        let after_vals = fresh_carried(self, &mut after_env);
-        let after_env = merge(&env, &after_env);
-        let mut done_p = vec![format!("{{atom,{l},done}}")];
-        done_p.extend(after_vals.clone());
+        self.after_loop(l, call, &carried, rest, env, conts)
+    }
+
+    /// A `while` statement:
+    ///
+    /// ```erlang
+    /// case (fun Loop(A...) ->
+    ///           case <cond> of true -> <body: Loop(A...) at its end>; _ -> {done, A...} end
+    ///       end)(A...) of ... (as for a `for`)
+    /// ```
+    ///
+    /// With `while let`, the `case` matches the value against the pattern.
+    #[allow(clippy::too_many_arguments)]
+    fn while_stmt<'a>(
+        &mut self,
+        l: usize,
+        label: &Option<String>,
+        pattern: Option<&Pattern>,
+        cond: &Expr,
+        body: &'a [Stmt],
+        rest: &'a [Stmt],
+        env: Env,
+        conts: &[Cont<'a>],
+    ) -> Vec<String> {
+        let carried = carried_vars(body, &env);
+        let lp = self.new_loop(label.clone(), false, carried.clone());
+        let fun = lp.fun.clone();
+        let (params, benv) = self.fresh_carried(l, &carried, &env);
+        // The condition is evaluated in the fun, for each round.
+        self.loops.push(lp);
+        let value = self.expr(cond, &benv);
+        let mut before = Vec::new();
+        let (p, g, code) = match pattern {
+            None => (format!("{{atom,{l},true}}"), String::from("[]"), self.seq(body, benv.clone(), &[], l)),
+            Some(pat) => {
+                let mut c = Clause::default();
+                let mut penv = benv.clone();
+                let p = self.mpattern(l, pat, &benv, &mut penv, &mut c);
+                before = c.before;
+                let mut code = c.after;
+                code.extend(self.seq(body, penv, &[], l));
+                (p, guards(&c.guards), code)
+            }
+        };
+        self.loops.pop();
+        let done = done_tuple(l, &params);
+        before.push(format!(
+            "{{'case',{l},{value},[{{clause,{l},[{p}],{g},[{}]}},{{clause,{l},[{{var,{l},'_'}}],[],[{done}]}}]}}",
+            code.join(",")
+        ));
+        let clause = format!("{{clause,{l},[{}],[],[{}]}}", params.join(","), before.join(","));
+        let fun_code = format!("{{named_fun,{l},{},[{clause}]}}", atom(&fun));
+        let args: Vec<String> = carried.iter().map(|o| var(l, &env[&format!("@{o}")])).collect();
+        let call = format!("{{call,{l},{fun_code},[{}]}}", args.join(","));
+        self.after_loop(l, call, &carried, rest, env, conts)
+    }
+
+    /// A new loop's id, fun and elements' variable.
+    fn new_loop(&mut self, label: Option<String>, elements: bool, carried: Vec<String>) -> Loop {
+        self.loop_count += 1;
+        let fun = self.fresh("Loop");
+        let tail = elements.then(|| self.fresh("Rest"));
+        Loop { id: self.loop_count, label, fun, tail, carried }
+    }
+
+    /// Fresh variables for the carried variables, and `env` with them as
+    /// their values.
+    fn fresh_carried(&mut self, l: usize, carried: &[String], env: &Env) -> (Vec<String>, Env) {
+        let mut e = env.clone();
+        let vars = carried
+            .iter()
+            .map(|o| {
+                let v = self.fresh("Carried");
+                e.insert(format!("@{o}"), v.clone());
+                var(l, &v)
+            })
+            .collect();
+        let merged = merge(&e, &e);
+        (vars, merged)
+    }
+
+    /// What follows a loop's `call`: the statements after it, or a
+    /// `return`, or the `break` or `continue` of a loop around it.
+    fn after_loop<'a>(&mut self, l: usize, call: String, carried: &[String], rest: &'a [Stmt], env: Env, conts: &[Cont<'a>]) -> Vec<String> {
+        let tuple = |items: Vec<String>| format!("{{tuple,{l},[{}]}}", items.join(","));
+        let (after_vals, after_env) = self.fresh_carried(l, carried, &env);
         let rest_code = self.seq(rest, after_env.clone(), conts, l);
-        let mut clauses = vec![format!("{{clause,{l},[{}],[],[{}]}}", tuple(done_p), rest_code.join(","))];
+        let mut clauses = vec![format!("{{clause,{l},[{}],[],[{}]}}", done_tuple(l, &after_vals), rest_code.join(","))];
         let v = var(l, &self.fresh_tmp());
         let returned = self.ret(l, v.clone());
         clauses.push(format!("{{clause,{l},[{}],[],[{returned}]}}", tuple(vec![format!("{{atom,{l},ret}}"), v])));
@@ -1817,15 +1893,13 @@ impl FnGen {
             let mut exit_p = vec![format!("{{atom,{l},exit}}"), tagv.clone()];
             exit_p.extend(after_vals);
             let outer_vals: Vec<String> = outer.carried.iter().map(|o| var(l, &after_env[&format!("@{o}")])).collect();
-            let mut brk = vec![format!("{{atom,{l},done}}")];
-            brk.extend(outer_vals.clone());
             let cont = self.next_element(outer, &after_env, l);
             let mut pass = vec![format!("{{atom,{l},exit}}"), tagv.clone()];
-            pass.extend(outer_vals);
+            pass.extend(outer_vals.clone());
             let dispatch = format!(
                 "{{'case',{l},{tagv},[{{clause,{l},[{{integer,{l},{}}}],[],[{}]}},{{clause,{l},[{{integer,{l},{}}}],[],[{cont}]}},{{clause,{l},[{{var,{l},'_'}}],[],[{}]}}]}}",
                 2 * outer.id,
-                tuple(brk),
+                done_tuple(l, &outer_vals),
                 2 * outer.id + 1,
                 tuple(pass)
             );

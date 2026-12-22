@@ -124,7 +124,7 @@ pub fn resolve(
 }
 
 fn stmt(s: &mut Stmt, locals: &[String], fix: &mut dyn FnMut(&mut String, Span) -> bool) {
-    if let Stmt::LetPattern { pattern, span, .. } | Stmt::IfLet { pattern, span, .. } = s {
+    if let Stmt::LetPattern { pattern, span, .. } | Stmt::IfLet { pattern, span, .. } | Stmt::While { pattern: Some(pattern), span, .. } = s {
         pat(pattern, *span, fix);
     }
     for e in s.exprs_mut() {

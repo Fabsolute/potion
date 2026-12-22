@@ -881,7 +881,7 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
         e.children().into_iter().for_each(|a| expr(a, out));
     }
     fn stmt(s: &Stmt, out: &mut Vec<(String, error::Span)>) {
-        if let Stmt::LetPattern { pattern, span, .. } | Stmt::IfLet { pattern, span, .. } = s {
+        if let Stmt::LetPattern { pattern, span, .. } | Stmt::IfLet { pattern, span, .. } | Stmt::While { pattern: Some(pattern), span, .. } = s {
             pat(pattern, *span, out);
         }
         s.exprs().into_iter().for_each(|e| expr(e, out));

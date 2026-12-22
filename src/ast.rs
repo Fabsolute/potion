@@ -646,6 +646,16 @@ pub enum Stmt {
         else_body: Option<Vec<Stmt>>,
         span: Span,
     },
+    /// `while cond { ... }`, or `while let pattern = value { ... }` (with
+    /// `pattern`) which ends when the value does not match; `label` names it
+    /// for `break` and `continue` (`outer: while ...`).
+    While {
+        label: Option<String>,
+        pattern: Option<Pattern>,
+        cond: Expr,
+        body: Vec<Stmt>,
+        span: Span,
+    },
     Expr {
         expr: Expr,
         span: Span,
@@ -663,6 +673,7 @@ impl Stmt {
             | Stmt::Assign { span, .. }
             | Stmt::Break { span, .. }
             | Stmt::Continue { span, .. }
+            | Stmt::While { span, .. }
             | Stmt::Expr { span, .. } => *span,
         }
     }
@@ -1270,6 +1281,7 @@ impl Stmt {
             Stmt::LetPattern { pattern, value, .. } | Stmt::IfLet { pattern, value, .. } => {
                 std::iter::once(value).chain(pattern.keys()).collect()
             }
+            Stmt::While { pattern, cond, .. } => std::iter::once(cond).chain(pattern.iter().flat_map(|p| p.keys())).collect(),
             Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
             Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => vec![],
@@ -1284,6 +1296,7 @@ impl Stmt {
                 std::iter::once(then_body.as_slice()).chain(else_body.as_deref()).collect()
             }
             Stmt::LetPattern { else_body: Some(b), .. } => vec![b.as_slice()],
+            Stmt::While { body, .. } => vec![body.as_slice()],
             _ => vec![],
         };
         let mut out = own;
@@ -1298,6 +1311,7 @@ impl Stmt {
             Stmt::LetPattern { pattern, value, .. } | Stmt::IfLet { pattern, value, .. } => {
                 std::iter::once(value).chain(pattern.keys_mut()).collect()
             }
+            Stmt::While { pattern, cond, .. } => std::iter::once(cond).chain(pattern.iter_mut().flat_map(|p| p.keys_mut())).collect(),
             Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
             Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => vec![],
@@ -1324,6 +1338,15 @@ impl Stmt {
                 if let Some(b) = else_body {
                     out.push(b);
                 }
+            }
+            Stmt::While { pattern, cond, body, .. } => {
+                expr_blocks_mut(cond, &mut out);
+                for p in pattern.iter_mut() {
+                    for k in p.keys_mut() {
+                        expr_blocks_mut(k, &mut out);
+                    }
+                }
+                out.push(body);
             }
             Stmt::IfLet { pattern, value, then_body, else_body, .. } => {
                 expr_blocks_mut(value, &mut out);

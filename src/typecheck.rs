@@ -880,6 +880,7 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
     }
     for f in &module.functions {
         unused_structs(&f.body, &mut out);
+        loop_warnings(&f.body, &mut out);
     }
     // A server waiting on a `call` to a server of its own type: if it is
     // itself, it never answers.
@@ -1328,6 +1329,26 @@ impl FnCtx<'_> {
                 })?;
                 ASSIGNED.with(|a| a.borrow_mut().insert(id));
                 Ok(false)
+            }
+            Stmt::While { label, pattern, cond, body, span } => {
+                let span = *span;
+                if self.pure {
+                    return Err(CompileError::new(format!("pure function `{}` cannot use `while` yet", self.name), span));
+                }
+                if let Some(l) = label {
+                    if self.loops.borrow().iter().any(|x| x.as_deref() == Some(l.as_str())) {
+                        return Err(CompileError::new(format!("a loop around this one is already labelled `{l}`: choose another name"), span));
+                    }
+                }
+                // The condition is part of each round: a `break` in it leaves
+                // this loop.
+                self.loops.borrow_mut().push(label.clone());
+                let r = self.while_inner(pattern.as_mut(), cond, body, scopes, span);
+                self.loops.borrow_mut().pop();
+                r?;
+                // `while true { ... }` that nothing leaves: the code after it
+                // never runs.
+                Ok(pattern.is_none() && matches!(cond.kind, ExprKind::Bool(true)) && !breaks_out(body, label.as_deref(), 0))
             }
             Stmt::Break { label, span } => self.leave_loop("break", label.as_deref(), *span),
             Stmt::Continue { label, span } => self.leave_loop("continue", label.as_deref(), *span),
@@ -2699,7 +2720,7 @@ impl FnCtx<'_> {
         }
         if self.in_for.get() > 0 {
             return Err(CompileError::new(
-                "`?` cannot be used in the head of a `for` or in `[for ...]` and `{for ...}`: use a `for` statement, or handle the error with `match`",
+                "`?` cannot be used in the head of a `for` or `while`, or in `[for ...]` and `{for ...}`: handle the error with `match`, or use `?` in the body of a loop",
                 span,
             ));
         }
@@ -2978,6 +2999,36 @@ impl FnCtx<'_> {
 
     /// Checks a `match`. Returns its type and whether every arm leaves the
     /// function (only for a statement).
+    /// A `while`'s condition (or `while let` pattern) and body.
+    fn while_inner(&self, pattern: Option<&mut Pattern>, cond: &mut Expr, body: &mut Vec<Stmt>, scopes: &Scopes, span: Span) -> Result<()> {
+        let mut inner = scopes.clone();
+        match pattern {
+            None => {
+                let t = self.no_try(|| self.expr(cond, &inner))?;
+                expect_type(&Type::Bool, &t, cond.span)?;
+            }
+            Some(p) => {
+                if p.has_or() {
+                    return Err(CompileError::new("`|` alternatives cannot be used in `while let`: write two loops, or a `match` in the body", p.span().unwrap_or(span)));
+                }
+                let vt = self.no_try(|| self.expr(cond, &inner))?;
+                let mut seen: Vec<&str> = Vec::new();
+                for (name, s) in p.names() {
+                    if seen.contains(&name) {
+                        return Err(CompileError::new(format!("`{name}` appears twice in this pattern"), s));
+                    }
+                    seen.push(name);
+                }
+                let Some(bound) = self.bind_pat(p, &vt, &inner)? else {
+                    return Err(CompileError::new(format!("this pattern can never match a `{vt}`"), p.span().unwrap_or(span)));
+                };
+                inner.push(bound.into_iter().collect());
+            }
+        }
+        self.block(body, &mut inner)?;
+        Ok(())
+    }
+
     /// `break` or `continue`: needs a loop around (with that label).
     fn leave_loop(&self, word: &str, label: Option<&str>, span: Span) -> Result<bool> {
         let loops = self.loops.borrow();
@@ -3796,6 +3847,79 @@ thread_local! {
     /// Reads of an outer `let` in a lambda, without `as const`: an error if
     /// the variable is assigned anywhere (see `FnCtx::lambda_reads_ok`).
     static LAMBDA_READS: std::cell::RefCell<Vec<(u32, String, Span)>> = Default::default();
+}
+
+/// Whether a `break` in `body` leaves the loop whose body it is (labelled
+/// `label`); `depth` counts the loops in between.
+fn breaks_out(body: &[Stmt], label: Option<&str>, depth: u32) -> bool {
+    body.iter().any(|s| match s {
+        Stmt::Break { label: None, .. } => depth == 0,
+        Stmt::Break { label: Some(l), .. } => label == Some(l.as_str()),
+        Stmt::While { body, .. } => breaks_out(body, label, depth + 1),
+        Stmt::Expr { expr: Expr { kind: ExprKind::For(f), .. }, .. } if matches!(f.body, ForBody::Each(_)) => {
+            let ForBody::Each(b) = &f.body else { unreachable!() };
+            breaks_out(b, label, depth + 1)
+        }
+        _ => s.blocks().iter().any(|b| breaks_out(b, label, depth)),
+    })
+}
+
+/// A `while` whose condition reads only variables (no call, no `receive`)
+/// that its body does not assign, and that nothing leaves: it never ends.
+fn loop_warnings(stmts: &[Stmt], out: &mut Vec<Warning>) {
+    fn plain(e: &Expr, vars: &mut Vec<String>) -> bool {
+        match &e.kind {
+            ExprKind::Var(n) => {
+                vars.push(n.clone());
+                true
+            }
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Atom(_) | ExprKind::Str(_) => true,
+            ExprKind::Unary(..)
+            | ExprKind::Binary(..)
+            | ExprKind::Field(..)
+            | ExprKind::Index(..)
+            | ExprKind::Tuple(_)
+            | ExprKind::List(_)
+            | ExprKind::Map(_)
+            | ExprKind::ToFloat(_) => e.children().into_iter().all(|c| plain(c, vars)),
+            _ => false,
+        }
+    }
+    fn leaves(stmts: &[Stmt]) -> bool {
+        fn has_try(e: &Expr) -> bool {
+            matches!(e.kind, ExprKind::Try(_)) || e.children().into_iter().any(has_try)
+        }
+        stmts.iter().any(|s| matches!(s, Stmt::Return { .. }) || s.exprs().into_iter().any(has_try) || s.blocks().iter().any(|b| leaves(b)))
+    }
+    fn assigned(stmts: &[Stmt], out: &mut Vec<String>) {
+        for s in stmts {
+            if let Stmt::Assign { name, .. } = s {
+                out.push(name.clone());
+            }
+            s.blocks().iter().for_each(|b| assigned(b, out));
+        }
+    }
+    for s in stmts {
+        if let Stmt::While { label, cond, body, span, .. } = s {
+            let mut vars = Vec::new();
+            if !matches!(cond.kind, ExprKind::Bool(true)) && plain(cond, &mut vars) {
+                let mut changed = Vec::new();
+                assigned(body, &mut changed);
+                if !vars.iter().any(|v| changed.contains(v)) && !breaks_out(body, label.as_deref(), 0) && !leaves(body) {
+                    let what = if vars.is_empty() {
+                        "its condition reads no variable".to_string()
+                    } else {
+                        vars.dedup();
+                        format!("its condition reads only {}, which the body does not change", vars.iter().map(|v| format!("`{v}`")).collect::<Vec<_>>().join(", "))
+                    };
+                    out.push(Warning::new(format!("this loop may never end: {what}, and nothing leaves it (`break`, `return`)"), *span));
+                }
+            }
+        }
+        for b in s.blocks() {
+            loop_warnings(b, out);
+        }
+    }
 }
 
 /// The atom literal types in `t`.

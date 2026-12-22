@@ -3204,7 +3204,7 @@ fn for_loops() {
         ],
     );
     let cases: &[(&str, &str)] = &[
-        ("module U { function g(): Result<int, string> { return (:ok, 1); } export function f(): Result<list<int>, string> { return (:ok, [for x in [1] => g()?]); } }", "`?` cannot be used in the head of a `for` or in `[for ...]`"),
+        ("module U { function g(): Result<int, string> { return (:ok, 1); } export function f(): Result<list<int>, string> { return (:ok, [for x in [1] => g()?]); } }", "`?` cannot be used in the head of a `for` or `while`, or in `[for ...]`"),
         ("module U { function g(): Result<list<int>, string> { return (:ok, [1]); } export function f(): Result<int, string> { for x in g()? {} return (:ok, 1); } }", "`?` cannot be used in the head of a `for`"),
         ("module U { export function f() { break; } }", "`break` is only for a `for` statement, and there is none around it"),
         ("module U { export function f() { for x in [1] { let g = () => { continue; }; } } }", "`continue` cannot leave a loop from inside a lambda"),
@@ -3285,4 +3285,62 @@ fn assignment_and_loop_control() {
     let dir2 = out_dir("assignment_ok");
     build_files(&[("V.potion", ok)], &potion::Options::default(), &dir2);
     assert_erlang(&dir2, &["'Potion.V':f() =:= 3"]);
+}
+
+#[test]
+fn while_loops() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("While.potion");
+    let cases = std::fs::read_to_string("tests/while_cases.potion").unwrap();
+    let dir = out_dir("while_loops");
+    build_files(&[("While.potion", &example), ("W.potion", &cases)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.While':demo() =:= {111, 6, 64, 1}",
+            "'Potion.W':collatz(6) =:= 8",
+            "'Potion.W':drain([1, 2, 3]) =:= 6",
+            "'Potion.W':forever() =:= 50",
+            // `break outer` and `continue outer` from two loops inside.
+            "'Potion.W':find([[1, 2], [3, 200, 6]]) =:= 3",
+            "'Potion.W':find([[1, 2], [200, 6]]) =:= -1",
+            "'Potion.W':evens(7) =:= [0, 2, 4, 6]",
+            // Constant stack: a million rounds.
+            "'Potion.W':big() =:= 500000500000",
+            "'Potion.W':parse_all([<<\"1\">>, <<\"2\">>]) =:= {ok, 3}",
+            "'Potion.W':parse_all([<<\"1\">>, <<\"z\">>]) =:= {error, <<\"z\">>}",
+        ],
+    );
+    let errors: &[(&str, &str)] = &[
+        ("module U { export function f(n: int) { while n { } } }", "expected `bool`"),
+        ("module U { function g(): Result<bool, string> { return (:ok, true); } export function f(): Result<int, string> { while g()? { } return (:ok, 1); } }", "`?` cannot be used in the head of a `for` or `while`"),
+        ("module U { export function f(x: Option<int>) { while let (:ok, a) | (:ok, a) = x { } } }", "`|` alternatives cannot be used in `while let`"),
+        ("module U { export function f(n: int) { a: while n > 0 { a: while n > 1 { } } } }", "a loop around this one is already labelled `a`"),
+        ("module U { export pure function f(n: int64): int64 { while n > 0 { } return n; } }", "cannot use `while` yet"),
+        // Only `while true` without a way out counts as never ending.
+        ("module U { export function f(n: int): int { while n > 0 { n = n - 1; } } }", "must return"),
+        ("module U { export function f(): int { while true { break; } } }", "must return"),
+    ];
+    for (src, expected) in errors {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+    let warned = |src: &str| -> Vec<String> {
+        let module = potion::check_file(std::path::Path::new("U.potion"), src, &[]).unwrap_or_else(|e| panic!("{}", e.message));
+        potion::typecheck::warnings(&module).into_iter().map(|w| w.message).collect()
+    };
+    let w = warned("module U { export function f(n: int): int { while n > 0 { let x = 1; } return n; } }");
+    assert!(w.iter().any(|m| m.contains("this loop may never end: its condition reads only `n`")), "{w:?}");
+    for quiet in [
+        "module U { export function f(n: int): int { while n > 0 { n = n - 1; } return n; } }",
+        "module U { export function f(n: int): int { while n > 0 { break; } return n; } }",
+        "module U { export function f(n: int): int { while true { if n > 0 { return 1; } } } }",
+        "module U { function g(): bool { return false; } export function f(): int { while g() { } return 1; } }",
+    ] {
+        let w = warned(quiet);
+        assert!(!w.iter().any(|m| m.contains("never end")), "{quiet}: {w:?}");
+    }
 }

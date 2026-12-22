@@ -1,0 +1,69 @@
+module W {
+    export function collatz(start: int): int {
+        let n = start;
+        let steps = 0;
+        while n != 1 {
+            n = match n % 2 { 0 -> n / 2, _ -> 3 * n + 1 };
+            steps = steps + 1;
+        }
+        return steps;
+    }
+    export function drain(xs: list<int>): int {
+        let rest = xs;
+        let total = 0;
+        while let [first, ...more] = rest {
+            total = total + first;
+            rest = more;
+        }
+        return total;
+    }
+    export function forever(): int {
+        let i = 0;
+        while true {
+            i = i + 1;
+            if i == 50 { return i; }
+        }
+    }
+    export function find(rows: list<list<int>>): int {
+        let found = -1;
+        let i = 0;
+        outer: while i < 10 {
+            i = i + 1;
+            for row in rows {
+                for c in row {
+                    if c == i * 3 { found = c; break outer; }
+                    if c > 100 { continue outer; }
+                }
+            }
+        }
+        return found;
+    }
+    export function evens(limit: int): list<int> {
+        let out: list<int> = [];
+        let k = limit;
+        while k > 0 {
+            k = k - 1;
+            if k % 2 == 1 { continue; }
+            out = [k, ...out];
+        }
+        return out;
+    }
+    export function big(): int {
+        let i = 0;
+        let t = 0;
+        while i < 1000000 { i = i + 1; t = t + i; }
+        return t;
+    }
+    export function parse_all(xs: list<string>): Result<int, string> {
+        let rest = xs;
+        let t = 0;
+        while let [s, ...more] = rest {
+            t = t + parse(s)?;
+            rest = more;
+        }
+        return (:ok, t);
+    }
+    function parse(s: string): Result<int, string> {
+        return match Int.parse(s) { (:ok, n) -> (:ok, n), :none -> (:error, s) };
+    }
+}

@@ -576,7 +576,7 @@ fn block(s: &mut String, cx: &Ctx, stmts: &[Stmt], lvl: usize) {
                 writeln!(s, "{i}let mut {}: {t} = {};", var(name), expr(m, value)).unwrap();
             }
             Stmt::Assign { name, value, .. } => writeln!(s, "{i}{} = {};", var(name), expr(m, value)).unwrap(),
-            Stmt::Break { .. } | Stmt::Continue { .. } => unreachable!("the type checker keeps `for` out of pure functions"),
+            Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::While { .. } => unreachable!("the type checker keeps loops out of pure functions"),
             Stmt::Return { value: Some(Expr { kind: ExprKind::Call(f, args), .. }), .. }
                 if cx.looped && *f == cx.func.name =>
             {

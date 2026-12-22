@@ -460,7 +460,7 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
             let span = s.span();
             match s {
                 Stmt::Let { ty: Some(t), .. } => fix(t, span)?,
-                Stmt::LetPattern { pattern, .. } | Stmt::IfLet { pattern, .. } => {
+                Stmt::LetPattern { pattern, .. } | Stmt::IfLet { pattern, .. } | Stmt::While { pattern: Some(pattern), .. } => {
                     for t in pattern.types_mut() {
                         fix(t, span)?;
                     }
@@ -1607,13 +1607,17 @@ impl Parser {
                 self.eat(&Tok::Semi);
                 Ok(Stmt::Expr { expr, span })
             }
-            Tok::Ident(label) if self.tok_at(1) == Some(&Tok::Colon) && self.tok_at(2) == Some(&Tok::For) => {
+            Tok::While => self.while_stmt(None),
+            Tok::Ident(label) if self.tok_at(1) == Some(&Tok::Colon) && matches!(self.tok_at(2), Some(Tok::For | Tok::While)) => {
                 let label = label.clone();
                 if !label.starts_with(|c: char| c.is_ascii_lowercase()) {
                     return Err(CompileError::new(format!("a loop's label starts with a lowercase letter: `{}:`", label.to_lowercase()), span));
                 }
                 self.advance();
                 self.advance();
+                if *self.peek() == Tok::While {
+                    return self.while_stmt(Some(label));
+                }
                 let expr = self.for_expr(None, Some(label))?;
                 self.eat(&Tok::Semi);
                 Ok(Stmt::Expr { expr, span })
@@ -1952,6 +1956,22 @@ impl Parser {
         let then_body = self.block()?;
         let else_body = self.else_part()?;
         Ok(Stmt::If { cond, then_body, else_body, span })
+    }
+
+    /// `while cond { ... }` or `while let pattern = value { ... }`.
+    fn while_stmt(&mut self, label: Option<String>) -> Result<Stmt> {
+        let span = self.expect(Tok::While)?;
+        let pattern = if self.eat(&Tok::Let) {
+            let p = self.pattern()?;
+            self.expect(Tok::Assign).map_err(|_| self.unexpected("`=` after the pattern of `while let`"))?;
+            Some(p)
+        } else {
+            None
+        };
+        let cond = self.expr()?;
+        let body = self.block()?;
+        self.eat(&Tok::Semi);
+        Ok(Stmt::While { label, pattern, cond, body, span })
     }
 
     /// `else { ... }`, `else if ...` or `else if let ...` (a block holding
