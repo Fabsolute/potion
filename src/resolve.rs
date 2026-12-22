@@ -104,17 +104,11 @@ pub fn resolve(
 }
 
 fn stmt(s: &mut Stmt, fix: &mut dyn FnMut(&mut String, Span)) {
-    match s {
-        Stmt::LetPattern { pattern, value, .. } => {
-            expr(value, fix);
-            pattern.keys_mut().into_iter().for_each(|k| expr(k, fix));
-        }
-        Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => expr(e, fix),
-        Stmt::Return { value: None, .. } => {}
-        Stmt::If { cond, then_body, else_body, .. } => {
-            expr(cond, fix);
-            then_body.iter_mut().chain(else_body.iter_mut().flatten()).for_each(|s| stmt(s, fix));
-        }
+    for e in s.exprs_mut() {
+        expr(e, fix);
+    }
+    for b in s.blocks_mut() {
+        b.iter_mut().for_each(|s| stmt(s, fix));
     }
 }
 

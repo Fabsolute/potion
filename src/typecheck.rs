@@ -167,7 +167,15 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
         if f.pure {
             pure_type(&f.name, &f.ret, f.span)?;
         }
-        let ctx = FnCtx { sigs: &sigs, others, module: &module.name, ret: f.ret.clone(), name: &f.name, pure: f.pure };
+        let ctx = FnCtx {
+            sigs: &sigs,
+            others,
+            module: &module.name,
+            ret: f.ret.clone(),
+            name: &f.name,
+            pure: f.pure,
+            try_ok: std::cell::Cell::new(true),
+        };
         let returns = ctx.block(&mut f.body, &mut scopes)?;
         if !returns && f.ret != Type::Void {
             return Err(CompileError::new(
@@ -271,6 +279,7 @@ fn local_calls_expr(e: &Expr, module: &str, out: &mut Vec<String>) {
     e.children().into_iter().for_each(|a| local_calls_expr(a, module, out));
 }
 
+#[derive(Clone)]
 struct Scopes {
     stack: Vec<HashMap<String, Type>>,
 }
@@ -288,6 +297,17 @@ struct FnCtx<'a> {
     ret: Type,
     name: &'a str,
     pure: bool,
+    /// False while checking a place where `?` cannot be compiled (the right
+    /// side of `&&`/`||`, a guard, a `match` arm's value).
+    try_ok: std::cell::Cell<bool>,
+}
+
+/// Where a `match` is: a statement, the whole value of `let`/`return` (with the
+/// expected type, if written), or inside an expression.
+enum Mode {
+    Stmt,
+    Value(Option<Type>),
+    Nested,
 }
 
 impl FnCtx<'_> {
@@ -313,7 +333,7 @@ impl FnCtx<'_> {
     fn stmt(&self, stmt: &mut Stmt, scopes: &mut Scopes) -> Result<bool> {
         match stmt {
             Stmt::Let { name, ty, value, .. } => {
-                let vt = self.expr(value, scopes)?;
+                let vt = self.value_expr(value, scopes, Mode::Value(ty.clone()))?;
                 if vt == Type::Void || *ty == Some(Type::Void) {
                     return Err(CompileError::new(
                         format!("`{name}` cannot hold a `void` value"),
@@ -336,8 +356,8 @@ impl FnCtx<'_> {
                 scopes.stack.last_mut().unwrap().insert(name.clone(), vt);
                 Ok(false)
             }
-            Stmt::LetPattern { pattern, value, .. } => {
-                let vt = self.expr(value, scopes)?;
+            Stmt::LetPattern { pattern, value, else_body, span } => {
+                let vt = self.value_expr(value, scopes, Mode::Value(None))?;
                 let mut seen: Vec<&str> = Vec::new();
                 for (name, span) in pattern.names() {
                     if seen.contains(&name) {
@@ -345,11 +365,38 @@ impl FnCtx<'_> {
                     }
                     seen.push(name);
                 }
-                let mut bound = Vec::new();
-                self.bind(pattern, &vt, value.span, scopes, &mut bound).map_err(|err| match &value.kind {
-                    ExprKind::Map(entries) => shorthand_hint(err, entries),
-                    _ => err,
-                })?;
+                let bound = match self.bind_pat(pattern, &vt, scopes)? {
+                    Some(bound) => bound,
+                    None => {
+                        // Says what is wrong (a tuple pattern on a map, ...).
+                        let mut b = Vec::new();
+                        self.bind(pattern, &vt, value.span, scopes, &mut b).map_err(|err| match &value.kind {
+                            ExprKind::Map(entries) => shorthand_hint(err, entries),
+                            _ => err,
+                        })?;
+                        return Err(CompileError::new(format!("this pattern can never match a `{vt}`"), *span));
+                    }
+                };
+                match else_body {
+                    None if !covers_let(pattern, &vt) => {
+                        return Err(CompileError::new(
+                            format!("this pattern does not match every `{vt}`: add `else {{ ... }}` (`let pattern = value else {{ return ...; }};`) or use `match`"),
+                            *span,
+                        ));
+                    }
+                    None => {}
+                    Some(body) => {
+                        if useful(&[vec![to_p(pattern)]], &[P::Any], &[vt.clone()]).is_none() {
+                            return Err(CompileError::new("this pattern always matches, so the `else` block never runs: remove it", *span));
+                        }
+                        if !self.block(body, scopes)? {
+                            return Err(CompileError::new(
+                                "the `else` block of `let ... else` must leave the function with `return` on every path",
+                                *span,
+                            ));
+                        }
+                    }
+                }
                 let scope = scopes.stack.last_mut().unwrap();
                 for (name, t) in bound {
                     scope.insert(name, t);
@@ -366,7 +413,8 @@ impl FnCtx<'_> {
                 Ok(true)
             }
             Stmt::Return { value: Some(value), .. } => {
-                let vt = self.expr(value, scopes)?;
+                let expected = if self.ret == Type::Void { None } else { Some(self.ret.clone()) };
+                let vt = self.value_expr(value, scopes, Mode::Value(expected))?;
                 if self.ret == Type::Void {
                     return Err(CompileError::new(
                         "a `void` function cannot return a value (use `return;`)",
@@ -386,6 +434,10 @@ impl FnCtx<'_> {
                 };
                 Ok(t && e)
             }
+            Stmt::Expr { expr, .. } if matches!(expr.kind, ExprKind::Match(..)) => {
+                let (_, returns) = self.match_expr(expr, scopes, Mode::Stmt)?;
+                Ok(returns)
+            }
             Stmt::Expr { expr, .. } => {
                 self.expr(expr, scopes)?;
                 Ok(false)
@@ -393,9 +445,24 @@ impl FnCtx<'_> {
         }
     }
 
+    /// The value of `let` or `return`: a `match` there may have block arms.
+    fn value_expr(&self, e: &mut Expr, scopes: &mut Scopes, mode: Mode) -> Result<Type> {
+        if matches!(e.kind, ExprKind::Match(..)) {
+            Ok(self.match_expr(e, scopes, mode)?.0)
+        } else {
+            self.expr(e, scopes)
+        }
+    }
+
     fn expr(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
+        if matches!(e.kind, ExprKind::Match(..)) {
+            let mut inner = scopes.clone();
+            return Ok(self.match_expr(e, &mut inner, Mode::Nested)?.0);
+        }
         let ty = match &mut e.kind {
+            ExprKind::Match(..) => unreachable!(),
+            ExprKind::Try(inner) => self.try_expr(inner, scopes, span)?,
             // Integer literals are `int`, except in pure functions, where only
             // `int64` exists.
             ExprKind::Int(text) => {
@@ -420,7 +487,7 @@ impl FnCtx<'_> {
             }
             ExprKind::Float(_) => Type::Float,
             ExprKind::Bool(_) => Type::Bool,
-            ExprKind::Atom(_) => Type::Atom,
+            ExprKind::Atom(a) => Type::AtomLit(a.clone()),
             ExprKind::Str(_) => Type::String,
             ExprKind::List(items) => {
                 let elem = self.unify(items.iter_mut().collect(), scopes, "a list")?;
@@ -470,7 +537,7 @@ impl FnCtx<'_> {
                 }
                 let tt = self.expr(target, scopes)?;
                 match &tt {
-                    Type::Map(kt, vt) if **kt == Type::Atom => (**vt).clone(),
+                    Type::Map(kt, vt) if !has_unknown(&tt) && (**kt == Type::Atom || list_widens(&Type::Atom, kt)) => (**vt).clone(),
                     Type::Map(kt, _) if !has_unknown(&tt) => {
                         return Err(CompileError::new(
                             format!("`.{field}` reads the atom key `:{field}`, but this map has `{kt}` keys: write `[\"{field}\"]` for a string key"),
@@ -501,7 +568,7 @@ impl FnCtx<'_> {
                 if **tail_elem != Type::Void {
                     types.push((**tail_elem).clone());
                 }
-                let elem = common_type(&types);
+                let elem = common_type(&types.iter().map(Type::widen).collect::<Vec<_>>());
                 for h in heads.iter_mut() {
                     let t = h.ty.clone().expect("typed");
                     coerce(&elem, h, &t)?;
@@ -583,7 +650,14 @@ impl FnCtx<'_> {
             ExprKind::Binary(op, l, r) => {
                 let op = *op;
                 let mut lt = self.expr(l, scopes)?;
-                let mut rt = self.expr(r, scopes)?;
+                let mut rt = if matches!(op, BinOp::And | BinOp::Or) {
+                    let before = self.try_ok.replace(false);
+                    let t = self.expr(r, scopes);
+                    self.try_ok.set(before);
+                    t?
+                } else {
+                    self.expr(r, scopes)?
+                };
                 let integer = |t: &Type| matches!(t, Type::Int | Type::Int64);
                 // Mixed integer/float arithmetic and comparisons work in float.
                 let numeric_op = !matches!(op, BinOp::Rem | BinOp::And | BinOp::Or);
@@ -675,11 +749,7 @@ impl FnCtx<'_> {
             }
             types.push(t);
         }
-        let elem = common_type(&types);
-        for (item, t) in items.iter_mut().zip(&types) {
-            coerce(&elem, item, t)?;
-        }
-        Ok(elem)
+        join(&mut items, &types, true)
     }
 
     /// Binds the names of `pattern` against a value of type `t` (`span` is
@@ -721,7 +791,10 @@ impl FnCtx<'_> {
                 }
                 Ok(())
             }
-            Pattern::Map(entries, s) => {
+            Pattern::Literal(_) | Pattern::Typed(..) | Pattern::Range(..) | Pattern::Prefix(..) => {
+                Err(CompileError::new(format!("this pattern can never match a `{t}`"), pattern.span().unwrap_or(span)))
+            }
+            Pattern::Map(entries, _, s) => {
                 let Type::Map(kt, vt) = t else {
                     let hint = match t {
                         Type::Tuple(_) => "; to take a tuple apart write `let (a, b) = ...;`",
@@ -749,11 +822,7 @@ impl FnCtx<'_> {
             self.key(k, scopes)?;
         }
         let types: Vec<Type> = keys.iter().map(|k| k.ty.clone().expect("typed")).collect();
-        let elem = common_type(&types);
-        for (k, t) in keys.iter_mut().zip(&types) {
-            coerce(&elem, k, t)?;
-        }
-        Ok(elem)
+        join(&mut keys, &types, true)
     }
 
     /// Types a map key.
@@ -763,6 +832,331 @@ impl FnCtx<'_> {
             return Err(CompileError::new("a map key cannot be `void`", k.span));
         }
         Ok(t)
+    }
+
+    /// `value?`: the `T` of an `(:ok, T)` member (`void` for `:ok`); the other
+    /// members are returned from the function, so its return type must take them.
+    fn try_expr(&self, inner: &mut Expr, scopes: &Scopes, span: Span) -> Result<Type> {
+        if self.pure {
+            return Err(CompileError::new(
+                format!("pure function `{}` cannot use `?` (pure functions have no union types yet)", self.name),
+                span,
+            ));
+        }
+        if !self.try_ok.get() {
+            return Err(CompileError::new(
+                "`?` cannot be used here (on the right of `&&`/`||`, in a guard or in a `match` arm's value): compute it in a `let` first",
+                span,
+            ));
+        }
+        let t = self.expr(inner, scopes)?;
+        let (ok, errors) = try_split(&t);
+        if ok.is_empty() {
+            return Err(CompileError::new(
+                format!("`?` needs a value with an `(:ok, value)` or `:ok` member, found `{t}`"),
+                inner.span,
+            ));
+        }
+        let atom_ok = ok.iter().any(|t| *t == Type::Void);
+        if atom_ok && ok.len() > 1 {
+            return Err(CompileError::new(format!("`?` cannot take apart `{t}`: it has both `:ok` and `(:ok, value)`; use `match`"), span));
+        }
+        if self.ret == Type::Void && !errors.is_empty() {
+            return Err(CompileError::new(
+                format!("`?` returns `{}` from `{}`, which returns nothing (`void`): handle it with `match`", Type::union(errors.clone()).unwrap_or(Type::Void), self.name),
+                span,
+            ));
+        }
+        for err in &errors {
+            if self.ret != *err && !list_widens(&self.ret, err) {
+                return Err(CompileError::new(
+                    format!("`?` returns `{err}` from `{}`, but `{}` returns `{}`", self.name, self.name, self.ret),
+                    span,
+                ));
+            }
+        }
+        if atom_ok {
+            return Ok(Type::Void);
+        }
+        Type::union(ok).map_err(|m| CompileError::new(format!("`?` on `{t}`: {m}"), span))
+    }
+
+    /// Binds the names of `pattern` against a value of type `t` and returns
+    /// them, or `None` if the pattern can match no value of `t`. Typed names
+    /// and literals narrow a union to the members they match.
+    fn bind_pat(&self, pattern: &mut Pattern, t: &Type, scopes: &Scopes) -> Result<Option<Vec<(String, Type)>>> {
+        match pattern {
+            Pattern::Skip => Ok(Some(vec![])),
+            Pattern::Name(name, s) => {
+                if has_unknown(t) {
+                    return Err(CompileError::new(format!("cannot infer the type of `{name}` (an empty list or map)"), *s));
+                }
+                Ok(Some(vec![(name.clone(), t.clone())]))
+            }
+            Pattern::Literal(e) => {
+                let lt = self.expr(e, scopes)?;
+                let members = t.members();
+                let integer = |m: &&Type| matches!(m, Type::Int | Type::Int64);
+                let fits = match &lt {
+                    Type::Int if members.iter().any(integer) => {
+                        if !members.contains(&&Type::Int) {
+                            literal_to_int64(e)?;
+                        }
+                        true
+                    }
+                    Type::Int if members.contains(&&Type::Float) => {
+                        to_float(e);
+                        true
+                    }
+                    Type::AtomLit(a) => members.iter().any(|m| match m {
+                        Type::Atom => true,
+                        Type::AtomLit(b) => a == b,
+                        _ => false,
+                    }),
+                    lt => members.iter().any(|m| *m == lt),
+                };
+                Ok(fits.then(Vec::new))
+            }
+            Pattern::Range(lo, hi, s) => {
+                let value = |e: &Expr| -> Option<f64> {
+                    match &e.kind {
+                        ExprKind::Int(n) | ExprKind::Float(n) => n.parse().ok(),
+                        ExprKind::Unary(UnOp::Neg, inner) => match &inner.kind {
+                            ExprKind::Int(n) | ExprKind::Float(n) => n.parse::<f64>().ok().map(|v| -v),
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                };
+                let (a, b) = (value(lo).unwrap_or(0.0), value(hi).unwrap_or(0.0));
+                if a > b {
+                    return Err(CompileError::new("this range is empty: the first number must not be larger than the second", *s));
+                }
+                for e in [lo, hi] {
+                    let _ = self.expr(e, scopes)?;
+                }
+                let numeric_members = t.members().into_iter().any(numeric);
+                Ok(numeric_members.then(Vec::new))
+            }
+            Pattern::Prefix(_, rest, _) => {
+                if !t.members().contains(&&Type::String) {
+                    return Ok(None);
+                }
+                self.bind_pat(rest, &Type::String, scopes)
+            }
+            Pattern::Typed(inner, want, s) => {
+                let matched: Vec<Type> = t.members().into_iter().filter(|m| !Type::disjoint(m, want)).cloned().collect();
+                if matched.is_empty() {
+                    return Ok(None);
+                }
+                for m in &matched {
+                    if m != want && !list_widens(want, m) {
+                        return Err(CompileError::new(
+                            format!("`{want}` cannot be checked against `{m}` at run time: a typed pattern picks whole members of the value's type"),
+                            *s,
+                        ));
+                    }
+                }
+                let narrowed = Type::union(matched).map_err(|m| CompileError::new(m, *s))?;
+                self.bind_pat(inner, &narrowed, scopes)
+            }
+            Pattern::Tuple(..) | Pattern::List(..) | Pattern::Map(..) => {
+                let mut per_member: Vec<Vec<(String, Type)>> = Vec::new();
+                for m in t.members() {
+                    if let Some(b) = self.bind_member(pattern, m, scopes)? {
+                        per_member.push(b);
+                    }
+                }
+                if per_member.is_empty() {
+                    return Ok(None);
+                }
+                // A name bound in several members has the union of their types.
+                let mut out: Vec<(String, Type)> = Vec::new();
+                for (i, (name, _)) in per_member[0].iter().enumerate() {
+                    let types: Vec<Type> = per_member.iter().map(|b| b[i].1.clone()).collect();
+                    let u = Type::union(types).map_err(|m| {
+                        let span = pattern.span().unwrap_or(Span::new(0, 0));
+                        CompileError::new(format!("`{name}` would have a type that is not allowed: {m}; match more of the value"), span)
+                    })?;
+                    out.push((name.clone(), u));
+                }
+                Ok(Some(out))
+            }
+        }
+    }
+
+    /// `bind_pat` for a tuple, list or map pattern against one (non-union) type.
+    fn bind_member(&self, pattern: &mut Pattern, m: &Type, scopes: &Scopes) -> Result<Option<Vec<(String, Type)>>> {
+        let mut out = Vec::new();
+        let sub = |p: &mut Pattern, t: &Type, out: &mut Vec<(String, Type)>| -> Result<bool> {
+            Ok(match self.bind_pat(p, t, scopes)? {
+                Some(b) => {
+                    out.extend(b);
+                    true
+                }
+                None => false,
+            })
+        };
+        match (pattern, m) {
+            (Pattern::Tuple(items, _), Type::Tuple(types)) if items.len() == types.len() => {
+                for (p, t) in items.iter_mut().zip(types) {
+                    if !sub(p, t, &mut out)? {
+                        return Ok(None);
+                    }
+                }
+            }
+            (Pattern::List(items, rest, _), Type::List(elem)) => {
+                for p in items.iter_mut() {
+                    if !sub(p, elem, &mut out)? {
+                        return Ok(None);
+                    }
+                }
+                if let Some(r) = rest {
+                    if !sub(r, m, &mut out)? {
+                        return Ok(None);
+                    }
+                }
+            }
+            (Pattern::Map(entries, rest, _), Type::Map(kt, vt)) => {
+                if has_unknown(m) {
+                    return Err(CompileError::new("an empty map literal has no keys to take apart", Span::new(0, 0)));
+                }
+                for (k, p) in entries.iter_mut() {
+                    let found = self.key(k, scopes)?;
+                    coerce(kt, k, &found)?;
+                    if !sub(p, vt, &mut out)? {
+                        return Ok(None);
+                    }
+                }
+                if let Some(r) = rest {
+                    if !sub(r, m, &mut out)? {
+                        return Ok(None);
+                    }
+                }
+            }
+            _ => return Ok(None),
+        }
+        Ok(Some(out))
+    }
+
+    /// Checks a `match`. Returns its type and whether every arm leaves the
+    /// function (only for a statement).
+    fn match_expr(&self, e: &mut Expr, scopes: &mut Scopes, mode: Mode) -> Result<(Type, bool)> {
+        let span = e.span;
+        let ExprKind::Match(value, arms) = &mut e.kind else { unreachable!() };
+        if self.pure {
+            return Err(CompileError::new(format!("pure function `{}` cannot use `match` yet", self.name), span));
+        }
+        let vt = self.expr(value, scopes)?;
+        let mut arm_types: Vec<(usize, Type)> = Vec::new();
+        let mut all_return = true;
+        for (i, arm) in arms.iter_mut().enumerate() {
+            let mut seen: Vec<&str> = Vec::new();
+            for (name, s) in arm.pattern.names() {
+                if seen.contains(&name) {
+                    return Err(CompileError::new(format!("`{name}` appears twice in this pattern"), s));
+                }
+                seen.push(name);
+            }
+            let bound = self
+                .bind_pat(&mut arm.pattern, &vt, scopes)?
+                .ok_or_else(|| CompileError::new(format!("this pattern can never match a `{vt}`"), arm.span))?;
+            scopes.stack.push(bound.into_iter().collect());
+            let result = (|| -> Result<()> {
+                if let Some(g) = &mut arm.guard {
+                    let before = self.try_ok.replace(false);
+                    let gt = self.expr(g, scopes);
+                    self.try_ok.set(before);
+                    expect_type(&Type::Bool, &gt?, g.span)?;
+                    guard_safe(g)?;
+                }
+                match &mut arm.body {
+                    ArmBody::Expr(body) => {
+                        let before = self.try_ok.replace(false);
+                        let t = self.expr(body, scopes);
+                        self.try_ok.set(before);
+                        arm_types.push((i, t?));
+                        all_return = false;
+                    }
+                    ArmBody::Block(body) => {
+                        if matches!(mode, Mode::Nested) {
+                            return Err(CompileError::new(
+                                "a block arm `-> { ... }` is only allowed when the `match` is a statement or the whole value of `let` or `return`",
+                                arm.span,
+                            ));
+                        }
+                        let returns = self.block(body, scopes)?;
+                        if !returns && matches!(mode, Mode::Value(_)) {
+                            return Err(CompileError::new(
+                                "this arm gives no value: when a `match` is used as a value, a block arm must leave the function with `return` (or write the value after `->`)",
+                                arm.span,
+                            ));
+                        }
+                        all_return &= returns;
+                    }
+                }
+                Ok(())
+            })();
+            scopes.stack.pop();
+            result?;
+        }
+        // Arms that can never run, and values no arm matches.
+        let mut rows: Vec<Vec<P>> = Vec::new();
+        for arm in arms.iter() {
+            let p = to_p(&arm.pattern);
+            if useful(&rows, std::slice::from_ref(&p), std::slice::from_ref(&vt)).is_none() {
+                return Err(CompileError::new("this arm can never run: the arms before it match every value it matches", arm.span));
+            }
+            if arm.guard.is_none() {
+                rows.push(vec![p]);
+            }
+        }
+        if let Some(w) = useful(&rows, &[P::Any], std::slice::from_ref(&vt)) {
+            let missing = w[0].to_string();
+            let msg = if missing == "_" {
+                format!("this `match` does not cover every `{vt}`: add a `_ -> ...` arm")
+            } else {
+                format!("this `match` does not cover `{missing}`: add an arm for it, or `_ -> ...`")
+            };
+            return Err(CompileError::new(msg, span));
+        }
+        let ty = match mode {
+            Mode::Stmt => Type::Void,
+            Mode::Value(Some(expected)) => {
+                for (i, t) in &arm_types {
+                    if let ArmBody::Expr(body) = &mut arms[*i].body {
+                        coerce(&expected, body, t)?;
+                    }
+                }
+                expected
+            }
+            Mode::Value(None) | Mode::Nested => {
+                let types: Vec<Type> = arm_types.iter().map(|(_, t)| t.clone()).collect();
+                if types.is_empty() {
+                    Type::Void
+                } else if types.contains(&Type::Void) {
+                    return Err(CompileError::new("an arm of this `match` gives no value (`void`), so the `match` has no value", span));
+                } else {
+                    let mut bodies: Vec<&mut Expr> = arms
+                        .iter_mut()
+                        .filter_map(|a| match &mut a.body {
+                            ArmBody::Expr(b) => Some(b),
+                            ArmBody::Block(_) => None,
+                        })
+                        .collect();
+                    join(&mut bodies, &types, false).map_err(|_| {
+                        let list: Vec<String> = types.iter().map(|t| format!("`{t}`")).collect();
+                        CompileError::new(
+                            format!("the arms of this `match` give values of types that cannot be told apart at run time: {}", list.join(", ")),
+                            span,
+                        )
+                    })?
+                }
+            }
+        };
+        let returns = all_return && arms.iter().all(|a| matches!(a.body, ArmBody::Block(_)));
+        e.ty = Some(ty.clone());
+        Ok((ty, returns))
     }
 
     fn call(&self, name: &str, sig: &Sig, args: &mut [Expr], scopes: &Scopes, span: Span) -> Result<Type> {
@@ -810,6 +1204,374 @@ fn shorthand_hint(mut err: CompileError, entries: &[(Expr, Expr)]) -> CompileErr
     err
 }
 
+/// Converts `items` (of types `types`) to one common type and returns it:
+/// their common type (numbers mix to float), else the union of their types if
+/// it is allowed. With `widen_first`, atom literal types count as `atom` first
+/// (`[:a, :b]` is a `list<atom>`).
+fn join(items: &mut [&mut Expr], types: &[Type], widen_first: bool) -> Result<Type> {
+    if items.is_empty() {
+        return Ok(Type::Void);
+    }
+    let base: Vec<Type> = if widen_first { types.iter().map(Type::widen).collect() } else { types.to_vec() };
+    let mut candidates = vec![common_type(&base)];
+    if let Ok(u) = Type::union(base.clone()) {
+        candidates.push(u);
+    }
+    if widen_first {
+        if let Ok(u) = Type::union(types.to_vec()) {
+            candidates.push(u);
+        }
+    }
+    let mut first_err = None;
+    for c in candidates {
+        let mut probes: Vec<Expr> = items.iter().map(|e| (**e).clone()).collect();
+        match probes.iter_mut().zip(types).try_for_each(|(p, t)| coerce(&c, p, t)) {
+            Ok(()) => {
+                for (item, p) in items.iter_mut().zip(probes) {
+                    **item = p;
+                }
+                return Ok(c);
+            }
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    Err(first_err.unwrap())
+}
+
+/// For `value?` on type `t`: the types `?` gives (`void` for `:ok`) and the
+/// members it returns.
+fn try_split(t: &Type) -> (Vec<Type>, Vec<Type>) {
+    let mut ok = Vec::new();
+    let mut errors = Vec::new();
+    for m in t.members() {
+        match m {
+            Type::Tuple(items) if items.len() == 2 && items[0] == Type::AtomLit("ok".into()) => ok.push(items[1].clone()),
+            Type::AtomLit(a) if a == "ok" => ok.push(Type::Void),
+            m => errors.push(m.clone()),
+        }
+    }
+    (ok, errors)
+}
+
+/// Whether a `let` pattern takes apart every value of type `t`. A list of the
+/// wrong length and a missing map key are run-time errors, not checked here.
+fn covers_let(p: &Pattern, t: &Type) -> bool {
+    if let Type::Union(ms) = t {
+        if !matches!(p, Pattern::Skip | Pattern::Name(..) | Pattern::Typed(..)) {
+            return ms.iter().all(|m| covers_let(p, m));
+        }
+    }
+    match p {
+        Pattern::Skip | Pattern::Name(..) => true,
+        Pattern::Typed(_, want, _) => t == want || list_widens(want, t),
+        Pattern::Literal(e) => matches!((&e.kind, t), (ExprKind::Atom(a), Type::AtomLit(b)) if a == b),
+        Pattern::Range(..) | Pattern::Prefix(..) => false,
+        Pattern::Tuple(items, _) => match t {
+            Type::Tuple(ts) => items.len() == ts.len() && items.iter().zip(ts).all(|(p, t)| covers_let(p, t)),
+            _ => false,
+        },
+        Pattern::List(items, rest, _) => match t {
+            Type::List(e) => items.iter().all(|p| covers_let(p, e)) && rest.as_deref().is_none_or(|r| covers_let(r, t)),
+            _ => false,
+        },
+        Pattern::Map(entries, rest, _) => match t {
+            Type::Map(_, v) => entries.iter().all(|(_, p)| covers_let(p, v)) && rest.as_deref().is_none_or(|r| covers_let(r, t)),
+            _ => false,
+        },
+    }
+}
+
+/// Guards run on the BEAM as guard expressions, which cannot call functions.
+fn guard_safe(e: &Expr) -> Result<()> {
+    let bad = |what: &str| {
+        Err(CompileError::new(
+            format!("a guard cannot use {what}: guards may only compare, compute and read map keys; compute the value before the `match`, or test it inside the arm"),
+            e.span,
+        ))
+    };
+    match &e.kind {
+        ExprKind::Call(..) | ExprKind::RemoteCall(..) | ExprKind::ExternCall(_) => return bad("function calls"),
+        ExprKind::ListConcat(..) => return bad("`[...a, ...b]`"),
+        ExprKind::MapUpdate(..) | ExprKind::MapMerge(..) => return bad("`{...m}`"),
+        ExprKind::Match(..) => return bad("`match`"),
+        ExprKind::Try(_) => return bad("`?`"),
+        ExprKind::Cast(Type::Int64, _) => return bad("a cast to `int64`"),
+        _ => {}
+    }
+    e.children().into_iter().try_for_each(guard_safe)
+}
+
+/// A pattern as the coverage check sees it.
+#[derive(Debug, Clone, PartialEq)]
+enum P {
+    Any,
+    Typed(Type),
+    /// A literal: `i:5`, `f:1.5`, `s:tea`, `a:ok` (`a:true` for `true`).
+    Lit(String),
+    Tuple(Vec<P>),
+    Nil,
+    Cons(Box<P>, Box<P>),
+    /// A map, range or string prefix pattern: matches some values of the kind
+    /// (by `tag`: 0 number, 3 string, 6 map), never all of them.
+    Some(u8),
+}
+
+fn to_p(p: &Pattern) -> P {
+    match p {
+        Pattern::Skip | Pattern::Name(..) => P::Any,
+        Pattern::Typed(_, t, _) => P::Typed(t.clone()),
+        Pattern::Literal(e) => P::Lit(lit_key(e)),
+        Pattern::Tuple(items, _) => P::Tuple(items.iter().map(to_p).collect()),
+        Pattern::List(items, rest, _) => {
+            let tail = rest.as_deref().map(to_p).unwrap_or(P::Nil);
+            items.iter().rev().fold(tail, |t, h| P::Cons(Box::new(to_p(h)), Box::new(t)))
+        }
+        Pattern::Map(..) => P::Some(6),
+        Pattern::Range(..) => P::Some(0),
+        Pattern::Prefix(..) => P::Some(3),
+    }
+}
+
+fn lit_key(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Int(n) => format!("i:{n}"),
+        ExprKind::Float(n) => format!("f:{n}"),
+        ExprKind::Str(s) => format!("s:{s}"),
+        ExprKind::Atom(a) => format!("a:{a}"),
+        ExprKind::Bool(b) => format!("a:{b}"),
+        ExprKind::Unary(UnOp::Neg, inner) => {
+            let k = lit_key(inner);
+            format!("{}-{}", &k[..2], &k[2..])
+        }
+        _ => "?".into(),
+    }
+}
+
+/// Whether pattern `p` can match a value of the (non-union) type `m`.
+fn compatible(p: &P, m: &Type) -> bool {
+    match p {
+        P::Any => true,
+        P::Typed(t) => !Type::disjoint(t, m),
+        P::Lit(k) => match &k[..2] {
+            "i:" => matches!(m, Type::Int | Type::Int64),
+            "f:" => *m == Type::Float,
+            "s:" => *m == Type::String,
+            _ => {
+                let a = &k[2..];
+                match m {
+                    Type::Atom => true,
+                    Type::AtomLit(b) => a == b,
+                    Type::Bool => a == "true" || a == "false",
+                    _ => false,
+                }
+            }
+        },
+        P::Tuple(items) => matches!(m, Type::Tuple(ts) if ts.len() == items.len()),
+        P::Nil | P::Cons(..) => matches!(m, Type::List(_)),
+        P::Some(0) => matches!(m, Type::Int | Type::Int64 | Type::Float),
+        P::Some(3) => *m == Type::String,
+        P::Some(_) => matches!(m, Type::Map(..)),
+    }
+}
+
+/// A value no arm matches, for error messages.
+#[derive(Debug, Clone)]
+enum W {
+    Any,
+    TypeAny(Type),
+    Lit(String),
+    Tuple(Vec<W>),
+    Nil,
+    Cons(Box<W>, Box<W>),
+}
+
+impl std::fmt::Display for W {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            W::Any => f.write_str("_"),
+            W::TypeAny(t) => write!(f, "_: {t}"),
+            W::Lit(k) => match &k[..2] {
+                "s:" => write!(f, "{:?}", &k[2..]),
+                "a:" if &k[2..] == "true" || &k[2..] == "false" => f.write_str(&k[2..]),
+                "a:" => write!(f, ":{}", atom_text(&k[2..])),
+                _ => f.write_str(&k[2..]),
+            },
+            W::Tuple(items) if items.len() == 1 => write!(f, "({},)", items[0]),
+            W::Tuple(items) => {
+                let items: Vec<String> = items.iter().map(|w| w.to_string()).collect();
+                write!(f, "({})", items.join(", "))
+            }
+            W::Nil => f.write_str("[]"),
+            W::Cons(..) => {
+                let mut items = Vec::new();
+                let mut w = self;
+                while let W::Cons(h, t) = w {
+                    items.push(h.to_string());
+                    w = t;
+                }
+                if !matches!(w, W::Nil) {
+                    items.push(format!("...{w}"));
+                }
+                write!(f, "[{}]", items.join(", "))
+            }
+        }
+    }
+}
+
+/// Maranget's usefulness check: a vector of values (one per column, of types
+/// `tys`) that `q` matches and no row matches, or `None`. With `q` all `_` it
+/// finds a value no arm covers; with an arm's pattern it tells whether the arm
+/// can ever run.
+fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
+    if q.is_empty() {
+        return rows.is_empty().then(Vec::new);
+    }
+    let t = &tys[0];
+    if let Type::Union(ms) = t {
+        for m in ms {
+            if !compatible(&q[0], m) {
+                continue;
+            }
+            let rows2: Vec<Vec<P>> = rows.iter().filter(|r| compatible(&r[0], m)).cloned().collect();
+            let mut tys2 = tys.to_vec();
+            tys2[0] = m.clone();
+            if let Some(mut w) = useful(&rows2, q, &tys2) {
+                if matches!(w[0], W::Any) {
+                    w[0] = W::TypeAny(m.clone());
+                }
+                return Some(w);
+            }
+        }
+        return None;
+    }
+    let norm = |p: &P| match p {
+        P::Typed(_) => P::Any,
+        p => p.clone(),
+    };
+    let rest_of = |r: &[P]| r[1..].to_vec();
+    // Rows whose first pattern is `_` (or covers the whole column type), without it.
+    let defaults = |rows: &[Vec<P>]| -> Vec<Vec<P>> { rows.iter().filter(|r| norm(&r[0]) == P::Any).map(|r| rest_of(r)).collect() };
+    let head = norm(&q[0]);
+    match t {
+        Type::Tuple(ts) => {
+            let n = ts.len();
+            let spec = |p: &P| match norm(p) {
+                P::Any => Some(vec![P::Any; n]),
+                P::Tuple(items) => Some(items),
+                _ => None,
+            };
+            let rows2: Vec<Vec<P>> = rows
+                .iter()
+                .filter_map(|r| {
+                    spec(&r[0]).map(|mut v| {
+                        v.extend_from_slice(&r[1..]);
+                        v
+                    })
+                })
+                .collect();
+            let mut q2 = spec(&q[0])?;
+            q2.extend_from_slice(&q[1..]);
+            let mut tys2 = ts.clone();
+            tys2.extend_from_slice(&tys[1..]);
+            let w = useful(&rows2, &q2, &tys2)?;
+            let (items, rest) = w.split_at(n);
+            Some(std::iter::once(W::Tuple(items.to_vec())).chain(rest.iter().cloned()).collect())
+        }
+        Type::List(elem) => {
+            let try_nil = || {
+                let rows2: Vec<Vec<P>> = rows.iter().filter(|r| matches!(norm(&r[0]), P::Any | P::Nil)).map(|r| rest_of(r)).collect();
+                let w = useful(&rows2, &q[1..], &tys[1..])?;
+                Some(std::iter::once(W::Nil).chain(w).collect::<Vec<W>>())
+            };
+            let try_cons = |qh: P, qt: P| {
+                let spec = |p: &P| match norm(p) {
+                    P::Any => Some(vec![P::Any, P::Any]),
+                    P::Cons(h, t) => Some(vec![*h, *t]),
+                    _ => None,
+                };
+                let rows2: Vec<Vec<P>> = rows
+                    .iter()
+                    .filter_map(|r| {
+                        spec(&r[0]).map(|mut v| {
+                            v.extend_from_slice(&r[1..]);
+                            v
+                        })
+                    })
+                    .collect();
+                let mut q2 = vec![qh, qt];
+                q2.extend_from_slice(&q[1..]);
+                let mut tys2 = vec![(**elem).clone(), t.clone()];
+                tys2.extend_from_slice(&tys[1..]);
+                let w = useful(&rows2, &q2, &tys2)?;
+                let cons = W::Cons(Box::new(w[0].clone()), Box::new(w[1].clone()));
+                Some(std::iter::once(cons).chain(w[2..].iter().cloned()).collect::<Vec<W>>())
+            };
+            match head {
+                P::Nil => try_nil(),
+                P::Cons(h, tl) => try_cons(*h, *tl),
+                _ => {
+                    // Split on `[]` and `[_, ...]` only if the rows use both;
+                    // otherwise the rows that match any list decide (this
+                    // also keeps the recursion on the tail finite).
+                    let has = |want_nil: bool| {
+                        rows.iter().any(|r| match norm(&r[0]) {
+                            P::Nil => want_nil,
+                            P::Cons(..) => !want_nil,
+                            _ => false,
+                        })
+                    };
+                    if has(true) && has(false) {
+                        try_nil().or_else(|| try_cons(P::Any, P::Any))
+                    } else {
+                        let w = useful(&defaults(rows), &q[1..], &tys[1..])?;
+                        let missing = if has(true) { W::Cons(Box::new(W::Any), Box::new(W::Any)) } else if has(false) { W::Nil } else { W::Any };
+                        Some(std::iter::once(missing).chain(w).collect())
+                    }
+                }
+            }
+        }
+        Type::Bool | Type::AtomLit(_) => {
+            let ctors: Vec<String> = match t {
+                Type::Bool => vec!["a:false".into(), "a:true".into()],
+                Type::AtomLit(a) => vec![format!("a:{a}")],
+                _ => unreachable!(),
+            };
+            for c in ctors {
+                if !matches!(&head, P::Any) && head != P::Lit(c.clone()) {
+                    continue;
+                }
+                let rows2: Vec<Vec<P>> = rows
+                    .iter()
+                    .filter(|r| matches!(norm(&r[0]), P::Any) || norm(&r[0]) == P::Lit(c.clone()))
+                    .map(|r| rest_of(r))
+                    .collect();
+                if let Some(w) = useful(&rows2, &q[1..], &tys[1..]) {
+                    return Some(std::iter::once(W::Lit(c)).chain(w).collect());
+                }
+            }
+            None
+        }
+        // Numbers, strings, atoms and maps: no list of literals covers them all.
+        _ => match head {
+            P::Lit(k) => {
+                let rows2: Vec<Vec<P>> = rows
+                    .iter()
+                    .filter(|r| matches!(norm(&r[0]), P::Any) || norm(&r[0]) == P::Lit(k.clone()))
+                    .map(|r| rest_of(r))
+                    .collect();
+                let w = useful(&rows2, &q[1..], &tys[1..])?;
+                Some(std::iter::once(W::Lit(k)).chain(w).collect())
+            }
+            _ => {
+                let w = useful(&defaults(rows), &q[1..], &tys[1..])?;
+                Some(std::iter::once(W::Any).chain(w).collect())
+            }
+        },
+    }
+}
+
 /// See `FnCtx::unify`.
 fn common_type(types: &[Type]) -> Type {
     let known: Vec<&Type> = types.iter().filter(|t| !has_unknown(t)).collect();
@@ -834,7 +1596,7 @@ fn has_unknown(t: &Type) -> bool {
     match t {
         Type::List(elem) => **elem == Type::Void || has_unknown(elem),
         Type::Map(k, v) => **k == Type::Void || has_unknown(k) || has_unknown(v),
-        Type::Tuple(items) => items.iter().any(has_unknown),
+        Type::Tuple(items) | Type::Union(items) => items.iter().any(has_unknown),
         _ => false,
     }
 }
@@ -846,7 +1608,7 @@ fn pure_type(name: &str, t: &Type, span: Span) -> Result<()> {
             format!("pure function `{name}` cannot use `int`; use `int64` (pure functions run natively on 64-bit integers)"),
             span,
         )),
-        Type::Atom | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) => Err(CompileError::new(
+        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) => Err(CompileError::new(
             format!("pure function `{name}` cannot use `{t}` yet: pure functions run natively and only support int64, float and bool"),
             span,
         )),
@@ -919,6 +1681,17 @@ fn coerce(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
         Ok(())
     } else if let (Type::Tuple(_), ExprKind::Map(entries)) = (expected, &e.kind) {
         Err(shorthand_hint(expect_type(expected, found, e.span).unwrap_err(), entries))
+    } else if let Type::Union(members) = expected {
+        // A value that needs converting to fit a member (`(:ok, 1)` where a
+        // member is `(:ok, float)`): the first member it fits.
+        for m in members {
+            let mut probe = e.clone();
+            if coerce(m, &mut probe, found).is_ok() {
+                *e = probe;
+                return Ok(());
+            }
+        }
+        expect_type(expected, found, e.span)
     } else if let (Type::Map(wk, wv), Type::Map(..), ExprKind::Map(entries)) = (expected, found, &mut e.kind) {
         for (k, v) in entries.iter_mut() {
             let t = k.ty.clone().expect("typed");
@@ -939,6 +1712,9 @@ fn list_widens(expected: &Type, found: &Type) -> bool {
     let fits = |a: &Type, b: &Type| a == b || list_widens(a, b);
     match (expected, found) {
         (Type::Int, Type::Int64) => true,
+        (Type::Atom, Type::AtomLit(_)) => true,
+        (_, Type::Union(fs)) => fs.iter().all(|f| fits(expected, f)),
+        (Type::Union(ms), f) => ms.iter().any(|m| fits(m, f)),
         (Type::List(a), Type::List(b)) => fits(a, b),
         (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| fits(a, b)),
         (Type::Map(ak, av), Type::Map(bk, bv)) => fits(ak, bk) && fits(av, bv),
@@ -965,6 +1741,13 @@ fn expect_type(expected: &Type, found: &Type, span: Span) -> Result<()> {
     }
 }
 
+/// `==` needs types that share values: one fits the other, possibly after
+/// atom literal types count as `atom` (`status == :error`).
+fn comparable(lt: &Type, rt: &Type) -> bool {
+    let fits = |a: &Type, b: &Type| a == b || list_widens(a, b);
+    fits(lt, rt) || fits(rt, lt) || fits(&lt.widen(), &rt.widen()) || fits(&rt.widen(), &lt.widen())
+}
+
 fn binary_type(op: BinOp, lt: &Type, rt: &Type, span: Span) -> Result<Type> {
     use BinOp::*;
     let mismatch = || {
@@ -975,7 +1758,7 @@ fn binary_type(op: BinOp, lt: &Type, rt: &Type, span: Span) -> Result<Type> {
         Add | Sub | Mul | Div if lt == rt && numeric(lt) => Ok(lt.clone()),
         Rem if lt == rt && integer(lt) => Ok(lt.clone()),
         Lt | Le | Gt | Ge if lt == rt && numeric(lt) => Ok(Type::Bool),
-        Eq | Ne if (lt == rt || list_widens(lt, rt) || list_widens(rt, lt)) && *lt != Type::Void => Ok(Type::Bool),
+        Eq | Ne if comparable(lt, rt) && *lt != Type::Void => Ok(Type::Bool),
         And | Or if *lt == Type::Bool && *rt == Type::Bool => Ok(Type::Bool),
         _ => Err(mismatch()),
     }
@@ -1154,7 +1937,7 @@ mod tests {
             function w(xs: list<int64>): list<int> { return xs; } }"#)
         .unwrap();
         let cases = [
-            ("module M { function f(): list<int> { return [1, :a]; } }", "expected `int`, found `atom`"),
+            ("module M { function f(): list<int> { return [1, :a]; } }", "expected `int`, found `:a`"),
             ("module M { function f() { let x = []; } }", "cannot infer the type of this empty list or map"),
             ("module M { function f(): atom { return \"ok\"; } }", "expected `atom`, found `string`"),
             ("module M { function f(x: list<int>): list<float> { return x; } }", "expected `list<float>`, found `list<int>`"),
@@ -1304,7 +2087,9 @@ mod tests {
         err("export function f(): int { let t = (1, 2); return t[0]; }", "only maps can be indexed");
         err("export function f(): int { let (a, b) = (1, 2, 3); return a; }", "has 2 element(s)");
         err("export function f(): int { let m = {}; return 1; }", "cannot infer the type");
-        err("export function f(): int { let m = {a: 1, b: \"x\"}; return 1; }", "expected `int`, found `string`");
+        // Values of different types that can be told apart give a union.
+        ok("export function f(): int | string { let m = {a: 1, b: \"x\"}; return m.a; }");
+        err("export function f(): int { let m = {a: [1], b: [\"x\"]}; return 1; }", "expected `int`, found `string`");
         err("export function f(): (int, int) { let a = 1; let b = 2; return {a, b}; }", "for a tuple write `(a, b)`");
         err("export function f(): int { let a = 1; let b = 2; let (x, y) = {a, b}; return x; }", "for a tuple write `(a, b)`");
         ok("export function f(): int { let m = {tea: 1, cake: 2}; let {tea} = m; let {cake: c, tea: t} = m; return tea + c + t; }");
@@ -1320,9 +2105,84 @@ mod tests {
         err("export function f(xs: list<int>): int { return xs[0]; }", "let [first, ...rest] = xs;");
         err("export function f(xs: list<int>): list<int> { return [...xs, \"a\"]; }", "cannot join a `list<int>` and a `list<string>`");
         err("export function f(): int { let [a] = (1,); return a; }", "needs a list");
-        err("export function f(): int { let m = {\"tea\": 1}; let {tea} = m; return tea; }", "expected `string`, found `atom`");
+        err("export function f(): int { let m = {\"tea\": 1}; let {tea} = m; return tea; }", "expected `string`, found `:tea`");
         err("export function f(): int { let {a} = 5; return a; }", "needs a map, found `int`");
         err("export pure function f(): int64 { let t = (1, 2); return 1; }", "cannot use `(int64, int64)`");
         err("export function f(): int { return Math.pi; }", "write `Math.pi()`");
+    }
+
+    #[test]
+    fn unions_and_match() {
+        let run = |body: &str| -> Result<(), String> {
+            let src = format!("module M {{ type R = (:ok, int) | (:error, string); {body} }}");
+            let mut m = parse(lex(&src).map_err(|e| e.message)?).map_err(|e| e.message)?;
+            super::check(&mut m).map_err(|e| e.message)
+        };
+        let ok = |body: &str| run(body).unwrap_or_else(|e| panic!("{body}: {e}"));
+        let err = |body: &str, want: &str| {
+            let e = run(body).expect_err(body);
+            assert!(e.contains(want), "{body}: {e}");
+        };
+        // Unions and atom literal types.
+        ok("function f(b: bool): R { if (b) { return (:error, \"no\"); } return (:ok, 1); }");
+        err("function f(): R { return (:okk, 1); }", "expected `(:error, string) | (:ok, int)`, found `(:okk, int)`");
+        ok("function f(): R { let r = (:ok, 5); return r; }");
+        ok("function f(x: int): int | :none { if (x > 0) { return x; } return :none; }");
+        ok("function f(): (:ok, float) | :none { return (:ok, 1); }");
+        err("function f(x: int | int64) { }", "cannot be told apart");
+        err("function f(x: list<int> | list<string>) { }", "cannot be told apart");
+        err("function f(x: bool | atom) { }", "cannot be told apart");
+        err("function f(x: int | string): int { return x + 1; }", "cannot be applied to `int | string`");
+        err("type T = list<T>; function f(x: T) { }", "refers to itself");
+        err("export type T = int; function f() { }", "local to their module");
+        err("function f(x: Unknown) { }", "unknown type `Unknown`");
+        err("pure function f(x: int64 | :none): int64 { return 1; }", "cannot use");
+        ok("function f(s: atom): bool { return s == :error; }");
+        // match: exhaustiveness and unreachable arms.
+        ok("function f(r: R): string { return match (r) { (:ok, 0) -> \"zero\", (:ok, n) if n > 100 -> \"big\", (:ok, _) -> \"small\", (:error, reason) -> reason, }; }");
+        err("function f(r: R): string { return match (r) { (:ok, _) -> \"ok\" }; }", "does not cover `(:error, _)`");
+        err("function f(r: R): string { return match (r) { (:ok, n) if n > 0 -> \"pos\", (:error, _) -> \"e\" }; }", "does not cover `(:ok, _)`");
+        err("function f(x: int): int { return match (x) { 0 -> 1, 1 -> 2 }; }", "does not cover every `int`");
+        err("function f(xs: list<int>): int { return match (xs) { [x, ..._] -> x }; }", "does not cover `[]`");
+        err("function f(b: bool): int { return match (b) { true -> 1 }; }", "does not cover `false`");
+        ok("function f(b: bool): int { return match (b) { true -> 1, false -> 0 }; }");
+        err("function f(x: int): int { return match (x) { _ -> 1, 0 -> 2 }; }", "can never run");
+        err("function f(r: R): int { return match (r) { (:ok, n) -> n, (:error, _) -> 0, (:ok, 5) -> 1 }; }", "can never run");
+        err("function f(x: int | :none): int { return match (x) { s: string -> 1, _ -> 0 }; }", "can never match");
+        err("function f(x: int | :none): int { return match (x) { n: int -> n }; }", "does not cover `:none`");
+        err("function f(x: int | string): int { return match (x) { n: int -> n }; }", "does not cover `_: string`");
+        err("function f(x: int): int { return match (x) { n: int64 -> 1 }; }", "cannot be checked against `int`");
+        err("function f(m: map<atom, int>): int { return match (m) { {tea: int} -> 1, _ -> 0 }; }", "is a type, not a name");
+        ok("function f(m: map<atom, int>): int { return match (m) { {tea: (t: int)} -> t, {coffee: 3} -> 3, _ -> 0 }; }");
+        // Arms' types.
+        ok("function f(x: int): :zero | :many { return match (x) { 0 -> :zero, _ -> :many }; }");
+        ok("function f(x: int): atom { let s = match (x) { 0 -> :zero, _ -> :many }; return s; }");
+        ok("function f(x: int): float { return match (x) { 0 -> 1, _ -> 2.5 }; }");
+        err("function f(x: int): int { let y = match (x) { 0 -> [1], _ -> [\"a\"] }; return 1; }", "cannot be told apart");
+        // Guards and block arms.
+        err("function g(): bool { return true; } function f(x: int): int { return match (x) { n if g() -> n, _ -> 0 }; }", "cannot use function calls");
+        ok("function f(m: map<atom, int>): int { return match (m) { _ if m.tea > 1 -> 1, _ -> 0 }; }");
+        err("function f(x: int): int { return 1 + match (x) { 0 -> { return 0; }, _ -> 1 }; }", "only allowed when the `match` is a statement");
+        err("function f(x: int): int { let y = match (x) { 0 -> { let z = 1; }, _ -> 1 }; return y; }", "this arm gives no value");
+        ok("function f(x: int): int { match (x) { 0 -> { return 1; } _ -> { return 2; } } }");
+        ok("function g(x: int) { } function f(x: int) { match (x) { 0 -> g(1), _ -> { g(2); } } g(3); }");
+        err("pure function f(x: int64): int64 { return match (x) { _ -> 1 }; }", "cannot use `match`");
+        err("function f(x: int): int { return match (x) { 9..1 -> 1, _ -> 0 }; }", "range is empty");
+        // let: patterns must fit the whole type, unless there is an `else`.
+        err("function f(r: R): int { let (:ok, n) = r; return n; }", "add `else");
+        ok("function f(r: R): int { let (:ok, n) = r else { return 0; }; return n; }");
+        err("function f(r: R): int { let (s, n) = r else { return 0; }; return 1; }", "always matches");
+        err("function f(r: R): int { let (:ok, n) = r else { let x = 1; }; return n; }", "must leave the function");
+        err("function f(x: int): int { let y = x else { return 0; }; return y; }", "needs a pattern");
+        ok("function f((a, (b, _)): (int, (int, string))): int { return a + b; }");
+        err("function f((:ok, n): R): int { return n; }", "add `else");
+        // `?`
+        ok("function g(): R { return (:ok, 1); } function f(): R { let x = g()?; return (:ok, x + 1); }");
+        ok("function g(): :ok | (:error, string) { return :ok; } function f(): R { g()?; return (:ok, 1); }");
+        err("function g(): R { return (:ok, 1); } function f() { let x = g()?; }", "returns nothing (`void`)");
+        err("function g(): R { return (:ok, 1); } function f(): (:ok, int) | :none { let x = g()?; return :none; }", "but `f` returns");
+        err("function f(x: int): R { let y = x?; return (:ok, y); }", "needs a value with an `(:ok, value)`");
+        err("function g(): R { return (:ok, 1); } function f(b: bool): R { let x = b && g()? == 1; return (:ok, 1); }", "cannot be used here");
+        err("function g(): R { return (:ok, 1); } function f(x: int): R { return match (x) { _ -> (:ok, g()?) }; }", "cannot be used here");
     }
 }

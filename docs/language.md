@@ -31,6 +31,8 @@ Comments start with `//` and run to the end of the line.
 | `list<T>` | `[1, 2, 3]`, `[]` | list |
 | `(T1, T2, ...)` | `(:ok, 5)`, `(x,)` | tuple `{ok, 5}` |
 | `map<K, V>` | `{tea: 3}`, `{"tea": 3}`, `{}` | map `#{tea => 3}` |
+| `:ok` | only the atom `ok` | atom |
+| `A \| B` | a value of type `A` or `B` | either |
 
 - `int` is unbounded, like Erlang integers. `int64` is checked: `+ - * /`
   and unary `-` on `int64` raise `int_overflow` when the result does not fit
@@ -119,6 +121,8 @@ module Lists {
   further patterns: `let [(a, b), ...rest] = pairs;`.
 - Lists cannot be indexed with `xs[i]`; use a pattern, or `lists:nth/2`
   through [extern](interop.md).
+- `match` takes lists apart with the same patterns, and also matches `[]`:
+  `match (xs) { [] -> 0, [first, ...rest] -> first }`.
 
 ## Maps
 
@@ -197,6 +201,201 @@ module Maps {
   tell `1` and `1.0` apart, and so do Potion's types.
 - Other map operations (size, keys, removing a key, iterating) go through
   Erlang's or Elixir's map functions with [extern](interop.md).
+
+## Union types
+
+```potion
+module Division {
+    type DivideResult = (:ok, int) | (:error, string);
+
+    export function divide(a: int, b: int): DivideResult {
+        if (b == 0) {
+            return (:error, "division by zero");
+        }
+        return (:ok, a / b);
+    }
+
+    export function find(xs: list<int>, wanted: int): int | :none {
+        return match (xs) {
+            [] -> :none,
+            [x, ..._] if x == wanted -> x,
+            [_, ...rest] -> find(rest, wanted),
+        };
+    }
+}
+```
+
+- An atom written as a type (`:ok`, `:none`, `:"two words"`) accepts only
+  that atom, so a typo such as `(:okk, 5)` is a compile error. `:ok` fits
+  where an `atom` is expected.
+- `A | B | ...` is a value of one of the members. Unions are written inline
+  (`int | :none`, used instead of null) or named with `type Name = ...;`
+  inside a module. A `type` name is local to its module: other modules see
+  the full type in the function's signature. Recursive types are not
+  supported yet.
+- The members must be told apart at run time by the kind of value, a
+  tuple's size and atoms: `int | int64`, `list<int> | list<string>` (the
+  empty list is both), `map<...> | map<...>` and `bool | atom` are errors.
+  `(:ok, int) | (:error, string)` is fine: the first elements differ.
+- A union value cannot be used as one of its members (`+` on `int | string`
+  is an error) until `match` has taken it apart.
+- An atom literal is of its literal type: `let r = (:ok, 5);` is an
+  `(:ok, int)`, which fits `DivideResult`. In lists and maps atoms count as
+  `atom` (`[:a, :b]` is a `list<atom>`). List and map literals whose values
+  have different types that can be told apart get a union element type
+  (`[1, :none]` is a `list<atom | int>`).
+- On the BEAM nothing changes: `(:ok, 5)` is `{ok, 5}`, and specs say
+  `{error, binary()} | {ok, integer()}`.
+
+## match
+
+```potion
+module Matching {
+    type DivideResult = (:ok, int) | (:error, string);
+
+    export function describe(result: DivideResult): string {
+        return match (result) {
+            (:ok, 0) -> "zero",
+            (:ok, n) if n > 100 -> "big",
+            (:ok, _) -> "small",
+            (:error, reason) -> reason,
+        };
+    }
+
+    export function classify(n: int): atom {
+        return match (n) {
+            0 -> :zero,
+            1..9 -> :digit,                   // both ends included
+            _ -> :other,
+        };
+    }
+
+    export function label(value: int | string | :none): string {
+        return match (value) {
+            n: int -> "a number",
+            "user:" + id -> id,               // a string starting with "user:"
+            s: string -> s,
+            :none -> "nothing",
+        };
+    }
+
+    export function halve(n: int): int {
+        let half = match (n % 2) {
+            0 -> n / 2,
+            _ -> {
+                return -1;                    // leaves `halve`
+            }
+        };
+        return half;
+    }
+
+    export function split(stock: map<atom, int>): (int, map<atom, int>) {
+        return match (stock) {
+            {tea, ...others} -> (tea, others),   // `others`: the other keys
+            _ -> (0, stock),
+        };
+    }
+}
+```
+
+- `match (value) { pattern -> result, ... }` is an expression. The first arm
+  whose pattern matches (and whose `if` guard is true) runs. It compiles to
+  an Erlang `case`.
+- Patterns:
+
+  | Pattern | Matches |
+  |---|---|
+  | `x`, `_` | anything (`x` is bound to it) |
+  | `0`, `-1.5`, `"tea"`, `:ok`, `true` | that value |
+  | `1..9` | a number from 1 to 9, both included |
+  | `"user:" + id` | a string that starts with `user:`; `id` is the rest |
+  | `n: int`, `_: string` | a value of that type, for a union |
+  | `(a, :ok, _)` | a tuple of that size |
+  | `[]`, `[a, b]`, `[first, ...rest]` | a list of that length (or longer, with `...`) |
+  | `{tea, coffee: c, "x": 1, [key]: v, ...others}` | a map with those keys (others may exist) |
+
+  Patterns nest. A typed name inside a map value needs parentheses:
+  `{tea: (t: int)}`, because `{tea: int}` would bind a name; that is an
+  error that says so.
+- In a `match`, a pattern that does not fit means the next arm is tried: a
+  map without the key, a list of another length.
+- A missing case is a compile error that names a value no arm covers:
+  ``this `match` does not cover `(:error, _)` ``. `_` covers the rest. An arm
+  with a guard does not count as covering its pattern. Numbers, strings and
+  maps need a `_` (or a name) to be covered. An arm that can never run
+  (earlier arms match everything it matches) is an error too.
+- Guards may compare, compute and read map keys (`if m.tea > 1`); they
+  cannot call functions, because the BEAM runs guards without side effects.
+  In a guard, a missing key makes the guard false, and `int64` arithmetic is
+  not checked for overflow.
+- `-> value` gives the arm's value. `-> { ... }` is a block of statements,
+  which gives no value: when the `match` is used as a value, a block arm must
+  leave the function with `return`. Block arms are allowed when the `match`
+  is a statement or the whole value of `let` or `return`. To give a map,
+  write `-> ({tea: 3})`.
+- The arms' values have one type: the expected type when there is one
+  (`return match ...`, `let x: T = match ...`), otherwise their common type
+  (`0 -> :zero, _ -> :many` gives `:many | :zero`; mixed numbers give
+  `float`), or an error if their types cannot be told apart.
+- A `match` statement needs no `;` after its `}`.
+
+## `?` and `let ... else`
+
+```potion
+module Orders {
+    type Result = (:ok, int) | (:error, string);
+
+    function find_user(id: int): Result {
+        if (id > 0) {
+            return (:ok, id * 10);
+        }
+        return (:error, "user not found");
+    }
+
+    function save(user: int): :ok | (:error, string) {
+        return :ok;
+    }
+
+    export function order(id: int): Result {
+        let user = find_user(id)?;            // the int, or return the error
+        save(user)?;                          // `:ok`, or return the error
+        return (:ok, user + 1);
+    }
+
+    export function order_or_zero(id: int): int {
+        let (:ok, user) = find_user(id) else {
+            return 0;
+        };
+        return user;
+    }
+
+    export function area((w, h): (int, int)): int {
+        return w * h;
+    }
+}
+```
+
+- `value?` gives `T` when the value is `(:ok, T)`; on a `:ok` member it gives
+  no value (`save(user)?;`). Any other member (`(:error, ...)`, `:none`, ...)
+  is returned from the function as it is, so the function's return type must
+  accept each of them; otherwise it is a compile error. It chains:
+  `load_cart(find_user(id)?)?`.
+- `?` needs a type with an `(:ok, T)` or a `:ok` member. It cannot be used in
+  a `void` function (it would have nowhere to return the error), in pure
+  functions, on the right of `&&`/`||`, in a guard, or in a `match` arm's
+  value; compute the value in a `let` first. The values in a statement that
+  come before a `?` are computed first, so the order of evaluation stays
+  left to right.
+- `let pattern = value else { ... };` takes any pattern. If it does not
+  match (including a list of another length or a missing map key), the
+  `else` block runs, and it must leave the function with `return`. A pattern
+  that always matches is an error (the `else` would never run).
+- Without `else`, a `let` pattern must fit every value of the type:
+  `let (:ok, n) = divide(4, 2);` is an error, because the result may be
+  `(:error, ...)`. As before, a list of another length raises
+  `{badmatch, List}` and a missing key `{badkey, Key}`.
+- A parameter may be a pattern with a type: `(w, h): (int, int)`. It follows
+  the rules of `let` without `else`.
 
 ## Functions
 
@@ -389,6 +588,9 @@ Besides types, the compiler checks that:
 - calls have the right number and types of arguments, and only call exported
   functions of other modules;
 - pure functions only call pure functions (see [pure functions](pure-functions.md)).
+- every `match` covers all values of its type and has no arm that can never
+  run, and every `let` pattern without `else` fits all values;
+- `?` only returns errors that the function's return type accepts.
 
 It warns about functions that no exported function can reach (not exported
 and never called, or only calling each other). They are still type-checked,

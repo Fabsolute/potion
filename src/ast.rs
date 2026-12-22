@@ -23,9 +23,111 @@ pub enum Type {
     /// A map from keys of one type to values of one type: `map<string, int>`,
     /// value `{"tea": 3}`.
     Map(Box<Type>, Box<Type>),
+    /// An atom literal type: `:ok` accepts only the atom `ok`.
+    AtomLit(String),
+    /// `int | :none`: one of the members, which can be told apart at run time.
+    /// Always built by [`Type::union`]: flat, sorted, without duplicates.
+    Union(Vec<Type>),
+    /// A `type` name; the parser replaces it with its definition.
+    Named(String),
+}
+
+/// What a shallow run-time test (`is_integer`, `is_list`, ...) sees of a value.
+fn tag(t: &Type) -> u8 {
+    match t {
+        Type::Int | Type::Int64 => 0,
+        Type::Float => 1,
+        Type::Bool | Type::Atom | Type::AtomLit(_) | Type::Void => 2,
+        Type::String => 3,
+        Type::List(_) => 4,
+        Type::Tuple(_) => 5,
+        Type::Map(..) => 6,
+        Type::Union(_) | Type::Named(_) => 7,
+    }
 }
 
 impl Type {
+    /// Whether no value has both types, as told by shallow run-time tests:
+    /// the kind of term, a tuple's size, and atom names. Two lists (or maps) are
+    /// never disjoint: the empty one belongs to both.
+    pub fn disjoint(a: &Type, b: &Type) -> bool {
+        match (a, b) {
+            (Type::Union(xs), _) => xs.iter().all(|x| Type::disjoint(x, b)),
+            (_, Type::Union(ys)) => ys.iter().all(|y| Type::disjoint(a, y)),
+            (Type::AtomLit(x), Type::AtomLit(y)) => x != y,
+            (Type::AtomLit(x), Type::Bool) | (Type::Bool, Type::AtomLit(x)) => x != "true" && x != "false",
+            (Type::AtomLit(x), Type::Void) | (Type::Void, Type::AtomLit(x)) => x != "ok",
+            (Type::Tuple(xs), Type::Tuple(ys)) => xs.len() != ys.len() || xs.iter().zip(ys).any(|(x, y)| Type::disjoint(x, y)),
+            _ => tag(a) != tag(b),
+        }
+    }
+
+    /// The union of `members`: nested unions are flattened, duplicates dropped,
+    /// atom literals absorbed by `atom`. Members must be disjoint (see
+    /// [`Type::disjoint`]); one member is the type itself.
+    pub fn union(members: Vec<Type>) -> std::result::Result<Type, String> {
+        let mut flat: Vec<Type> = Vec::new();
+        for m in members {
+            match m {
+                Type::Union(inner) => flat.extend(inner),
+                Type::Void => return Err("`void` cannot be part of a union".into()),
+                m => flat.push(m),
+            }
+        }
+        if flat.contains(&Type::Atom) {
+            flat.retain(|t| !matches!(t, Type::AtomLit(_)));
+        }
+        let mut out: Vec<Type> = Vec::new();
+        for m in flat {
+            if !out.contains(&m) {
+                out.push(m);
+            }
+        }
+        for (i, a) in out.iter().enumerate() {
+            for b in &out[i + 1..] {
+                if !Type::disjoint(a, b) {
+                    return Err(format!("`{a}` and `{b}` cannot be told apart at run time, so they cannot form a union"));
+                }
+            }
+        }
+        out.sort_by_key(|t| t.to_string());
+        Ok(if out.len() == 1 { out.pop().unwrap() } else { Type::Union(out) })
+    }
+
+    /// The members of a union, or the type itself.
+    pub fn members(&self) -> Vec<&Type> {
+        match self {
+            Type::Union(ms) => ms.iter().collect(),
+            t => vec![t],
+        }
+    }
+
+    /// The type with atom literal types widened to `atom` (`(:ok, int)` is
+    /// `(atom, int)`). A union whose widened members would overlap stays.
+    pub fn widen(&self) -> Type {
+        match self {
+            Type::AtomLit(_) => Type::Atom,
+            Type::List(e) => Type::list(e.widen()),
+            Type::Map(k, v) => Type::map(k.widen(), v.widen()),
+            Type::Tuple(items) => Type::Tuple(items.iter().map(Type::widen).collect()),
+            Type::Union(ms) => Type::union(ms.iter().map(Type::widen).collect()).unwrap_or_else(|_| self.clone()),
+            t => t.clone(),
+        }
+    }
+
+    /// Replaces `type` names with `lookup`'s answer and rebuilds unions (which
+    /// checks them).
+    pub fn resolve(&self, lookup: &dyn Fn(&str) -> std::result::Result<Type, String>) -> std::result::Result<Type, String> {
+        Ok(match self {
+            Type::Named(n) => lookup(n)?,
+            Type::List(e) => Type::list(e.resolve(lookup)?),
+            Type::Map(k, v) => Type::map(k.resolve(lookup)?, v.resolve(lookup)?),
+            Type::Tuple(items) => Type::Tuple(items.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
+            Type::Union(ms) => Type::union(ms.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?)?,
+            t => t.clone(),
+        })
+    }
+
     pub fn list(elem: Type) -> Type {
         Type::List(Box::new(elem))
     }
@@ -50,6 +152,12 @@ impl std::fmt::Display for Type {
             Type::List(elem) => return write!(f, "list<{elem}>"),
             Type::Map(k, _) if **k == Type::Void => return f.write_str("map<?, ?>"),
             Type::Map(k, v) => return write!(f, "map<{k}, {v}>"),
+            Type::AtomLit(a) => return write!(f, ":{}", atom_text(a)),
+            Type::Named(n) => return f.write_str(n),
+            Type::Union(ms) => {
+                let ms: Vec<String> = ms.iter().map(|t| t.to_string()).collect();
+                return f.write_str(&ms.join(" | "));
+            }
             Type::Tuple(items) if items.len() == 1 => return write!(f, "({},)", items[0]),
             Type::Tuple(items) => {
                 let items: Vec<String> = items.iter().map(|t| t.to_string()).collect();
@@ -58,6 +166,21 @@ impl std::fmt::Display for Type {
         };
         f.write_str(s)
     }
+}
+
+/// How an atom is written after `:`: `ok`, or `"hello world"` quoted.
+pub fn atom_text(a: &str) -> String {
+    let plain = a.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && a.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if plain { a.to_string() } else { format!("{a:?}") }
+}
+
+/// `type Result = (:ok, int) | (:error, string);` inside a module.
+#[derive(Debug, Clone)]
+pub struct TypeDecl {
+    pub name: String,
+    pub ty: Type,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -74,6 +197,8 @@ pub struct Module {
     pub span: Span,
     /// `extern module` declarations in the same file.
     pub externs: Vec<ExternModule>,
+    /// `type` declarations (already substituted into every type of the file).
+    pub types: Vec<TypeDecl>,
 }
 
 /// A `use System;` line. `used` and `known` are filled in by name resolution
@@ -182,10 +307,12 @@ pub enum Stmt {
         span: Span,
     },
     /// `let (status, _, value) = expr;`, `let {tea, coffee: c} = m;`: takes a
-    /// tuple or a map apart. `pattern` is a `Pattern::Tuple` or `Pattern::Map`.
+    /// value apart. With `else { ... }` (which must leave the function) the
+    /// pattern may fail to match.
     LetPattern {
         pattern: Pattern,
         value: Expr,
+        else_body: Option<Vec<Stmt>>,
         span: Span,
     },
     If {
@@ -221,11 +348,22 @@ pub enum Pattern {
     Tuple(Vec<Pattern>, Span),
     /// `{tea, coffee: c, "x": y, [key]: z}`: each key (an expression, like in a
     /// map literal) and the pattern its value must match. Other keys may exist;
-    /// a missing key raises `{badkey, Key}`.
-    Map(Vec<(Expr, Pattern)>, Span),
+    /// a missing key raises `{badkey, Key}`. `...rest` (last) binds a map of
+    /// the other keys.
+    Map(Vec<(Expr, Pattern)>, Option<Box<Pattern>>, Span),
     /// `[a, b]` (exactly two elements) or `[first, ...rest]`; a list of
     /// another length raises `{badmatch, List}`.
     List(Vec<Pattern>, Option<Box<Pattern>>, Span),
+    /// `0`, `-1.5`, `"tea"`, `:ok`, `true`.
+    Literal(Expr),
+    /// `n: int`, `_: string`: a value of that type (the inner pattern is a
+    /// name or `_`).
+    Typed(Box<Pattern>, Type, Span),
+    /// `1..9`: a number between the two literals, both included.
+    Range(Expr, Expr, Span),
+    /// `"user:" + id`: a string starting with the prefix; the rest is matched
+    /// by the inner pattern (a name or `_`).
+    Prefix(String, Box<Pattern>, Span),
 }
 
 impl Pattern {
@@ -235,8 +373,31 @@ impl Pattern {
             Pattern::Name(n, s) => vec![(n.as_str(), *s)],
             Pattern::Skip => vec![],
             Pattern::Tuple(items, _) => items.iter().flat_map(|p| p.names()).collect(),
-            Pattern::Map(entries, _) => entries.iter().flat_map(|(_, p)| p.names()).collect(),
+            Pattern::Map(entries, rest, _) => entries.iter().map(|(_, p)| p).chain(rest.as_deref()).flat_map(|p| p.names()).collect(),
             Pattern::List(items, rest, _) => items.iter().chain(rest.as_deref()).flat_map(|p| p.names()).collect(),
+            Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) => p.names(),
+            Pattern::Literal(_) | Pattern::Range(..) => vec![],
+        }
+    }
+
+    /// The types written in the pattern (`n: int`), for `type` name resolution.
+    pub fn types_mut(&mut self) -> Vec<&mut Type> {
+        match self {
+            Pattern::Typed(p, t, _) => std::iter::once(t).chain(p.types_mut()).collect(),
+            Pattern::Tuple(items, _) => items.iter_mut().flat_map(|p| p.types_mut()).collect(),
+            Pattern::List(items, rest, _) => items.iter_mut().chain(rest.as_deref_mut()).flat_map(|p| p.types_mut()).collect(),
+            Pattern::Map(entries, _, _) => entries.iter_mut().flat_map(|(_, p)| p.types_mut()).collect(),
+            Pattern::Prefix(_, p, _) => p.types_mut(),
+            _ => vec![],
+        }
+    }
+
+    pub fn span(&self) -> Option<Span> {
+        match self {
+            Pattern::Name(_, s) | Pattern::Tuple(_, s) | Pattern::Map(_, _, s) | Pattern::List(_, _, s) => Some(*s),
+            Pattern::Typed(_, _, s) | Pattern::Range(_, _, s) | Pattern::Prefix(_, _, s) => Some(*s),
+            Pattern::Literal(e) => Some(e.span),
+            Pattern::Skip => None,
         }
     }
 
@@ -245,8 +406,10 @@ impl Pattern {
         match self {
             Pattern::Name(..) | Pattern::Skip => vec![],
             Pattern::Tuple(items, _) => items.iter().flat_map(|p| p.keys()).collect(),
-            Pattern::Map(entries, _) => entries.iter().flat_map(|(k, p)| std::iter::once(k).chain(p.keys())).collect(),
+            Pattern::Map(entries, _, _) => entries.iter().flat_map(|(k, p)| std::iter::once(k).chain(p.keys())).collect(),
             Pattern::List(items, rest, _) => items.iter().chain(rest.as_deref()).flat_map(|p| p.keys()).collect(),
+            Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) => p.keys(),
+            Pattern::Literal(_) | Pattern::Range(..) => vec![],
         }
     }
 
@@ -254,10 +417,12 @@ impl Pattern {
         match self {
             Pattern::Name(..) | Pattern::Skip => vec![],
             Pattern::Tuple(items, _) => items.iter_mut().flat_map(|p| p.keys_mut()).collect(),
-            Pattern::Map(entries, _) => {
+            Pattern::Map(entries, _, _) => {
                 entries.iter_mut().flat_map(|(k, p)| std::iter::once(k).chain(p.keys_mut())).collect()
             }
             Pattern::List(items, rest, _) => items.iter_mut().chain(rest.as_deref_mut()).flat_map(|p| p.keys_mut()).collect(),
+            Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) => p.keys_mut(),
+            Pattern::Literal(_) | Pattern::Range(..) => vec![],
         }
     }
 }
@@ -350,6 +515,28 @@ pub enum ExprKind {
     /// integer type truncates toward zero; `(int64)` raises `int_overflow` when
     /// the value does not fit in 64 bits.
     Cast(Type, Box<Expr>),
+    /// `match (value) { pattern if guard -> result, ... }`
+    Match(Box<Expr>, Vec<MatchArm>),
+    /// `value?`: the `T` of `(:ok, T)` (or `ok` for `:ok`); any other value is
+    /// returned from the function.
+    Try(Box<Expr>),
+}
+
+#[derive(Debug, Clone)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub guard: Option<Expr>,
+    pub body: ArmBody,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum ArmBody {
+    /// `-> value`
+    Expr(Expr),
+    /// `-> { statements }`: gives no value; when the `match` is used as a value
+    /// it must leave the function with `return`.
+    Block(Vec<Stmt>),
 }
 
 #[derive(Debug, Clone)]
@@ -378,7 +565,16 @@ impl Expr {
     /// The direct subexpressions, in evaluation order.
     pub fn children(&self) -> Vec<&Expr> {
         match &self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) => vec![a],
+            ExprKind::Match(value, arms) => std::iter::once(&**value)
+                .chain(arms.iter().flat_map(|arm| {
+                    let body = match &arm.body {
+                        ArmBody::Expr(e) => Some(e),
+                        ArmBody::Block(_) => None,
+                    };
+                    arm.pattern.keys().into_iter().chain(arm.guard.as_ref()).chain(body)
+                }))
+                .collect(),
             ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::MapMerge(a, b) | ExprKind::ListConcat(a, b) => vec![a, b],
             ExprKind::ListCons(heads, tail) => heads.iter().chain(std::iter::once(&**tail)).collect(),
             ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) | ExprKind::List(args) | ExprKind::Tuple(args) => {
@@ -395,10 +591,46 @@ impl Expr {
         }
     }
 
+    /// The statement blocks directly in this expression (`match` arms).
+    pub fn blocks(&self) -> Vec<&[Stmt]> {
+        match &self.kind {
+            ExprKind::Match(_, arms) => arms
+                .iter()
+                .filter_map(|a| match &a.body {
+                    ArmBody::Block(b) => Some(b.as_slice()),
+                    ArmBody::Expr(_) => None,
+                })
+                .collect(),
+            _ => vec![],
+        }
+    }
+
+    pub fn blocks_mut(&mut self) -> Vec<&mut Vec<Stmt>> {
+        match &mut self.kind {
+            ExprKind::Match(_, arms) => arms
+                .iter_mut()
+                .filter_map(|a| match &mut a.body {
+                    ArmBody::Block(b) => Some(b),
+                    ArmBody::Expr(_) => None,
+                })
+                .collect(),
+            _ => vec![],
+        }
+    }
+
     /// The direct subexpressions, mutable.
     pub fn children_mut(&mut self) -> Vec<&mut Expr> {
         match &mut self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) => vec![a],
+            ExprKind::Match(value, arms) => std::iter::once(&mut **value)
+                .chain(arms.iter_mut().flat_map(|arm| {
+                    let body = match &mut arm.body {
+                        ArmBody::Expr(e) => Some(e),
+                        ArmBody::Block(_) => None,
+                    };
+                    arm.pattern.keys_mut().into_iter().chain(arm.guard.as_mut()).chain(body)
+                }))
+                .collect(),
             ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::MapMerge(a, b) | ExprKind::ListConcat(a, b) => vec![a, b],
             ExprKind::ListCons(heads, tail) => heads.iter_mut().chain(std::iter::once(&mut **tail)).collect(),
             ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) | ExprKind::List(args) | ExprKind::Tuple(args) => {
@@ -427,11 +659,86 @@ impl Stmt {
         }
     }
 
-    /// The nested blocks of an `if`.
+    /// The nested blocks of an `if` or a `let ... else`, and of `match` arms
+    /// in the statement's expressions.
     pub fn blocks(&self) -> Vec<&[Stmt]> {
-        match self {
+        let own: Vec<&[Stmt]> = match self {
             Stmt::If { then_body, else_body, .. } => std::iter::once(then_body.as_slice()).chain(else_body.as_deref()).collect(),
+            Stmt::LetPattern { else_body: Some(b), .. } => vec![b.as_slice()],
             _ => vec![],
+        };
+        let mut out = own;
+        for e in self.exprs() {
+            expr_blocks(e, &mut out);
+        }
+        out
+    }
+
+    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        match self {
+            Stmt::LetPattern { pattern, value, .. } => std::iter::once(value).chain(pattern.keys_mut()).collect(),
+            Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
+            Stmt::If { cond, .. } => vec![cond],
+            Stmt::Return { value: None, .. } => vec![],
+        }
+    }
+
+    /// Mutable statement blocks: `if`, `let ... else`, and `match` arms anywhere
+    /// in the statement's expressions.
+    pub fn blocks_mut(&mut self) -> Vec<&mut Vec<Stmt>> {
+        let mut out: Vec<&mut Vec<Stmt>> = Vec::new();
+        match self {
+            Stmt::If { cond, then_body, else_body, .. } => {
+                expr_blocks_mut(cond, &mut out);
+                out.push(then_body);
+                if let Some(b) = else_body {
+                    out.push(b);
+                }
+            }
+            Stmt::LetPattern { pattern, value, else_body, .. } => {
+                expr_blocks_mut(value, &mut out);
+                for k in pattern.keys_mut() {
+                    expr_blocks_mut(k, &mut out);
+                }
+                if let Some(b) = else_body {
+                    out.push(b);
+                }
+            }
+            Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => {
+                expr_blocks_mut(e, &mut out)
+            }
+            Stmt::Return { value: None, .. } => {}
+        }
+        out
+    }
+}
+
+/// The `match` arm blocks anywhere inside `e` (not inside those blocks).
+fn expr_blocks<'a>(e: &'a Expr, out: &mut Vec<&'a [Stmt]>) {
+    out.extend(e.blocks());
+    for c in e.children() {
+        expr_blocks(c, out);
+    }
+}
+
+fn expr_blocks_mut<'a>(e: &'a mut Expr, out: &mut Vec<&'a mut Vec<Stmt>>) {
+    if !matches!(e.kind, ExprKind::Match(..)) {
+        for c in e.children_mut() {
+            expr_blocks_mut(c, out);
+        }
+    } else if let ExprKind::Match(value, arms) = &mut e.kind {
+        expr_blocks_mut(value, out);
+        for arm in arms {
+            for k in arm.pattern.keys_mut() {
+                expr_blocks_mut(k, out);
+            }
+            if let Some(g) = &mut arm.guard {
+                expr_blocks_mut(g, out);
+            }
+            match &mut arm.body {
+                ArmBody::Block(b) => out.push(b),
+                ArmBody::Expr(x) => expr_blocks_mut(x, out),
+            }
         }
     }
 }

@@ -22,6 +22,7 @@ pub enum Tok {
     False,
     Extern,
     Unchecked,
+    Match,
     // punctuation
     LBrace,
     RBrace,
@@ -53,6 +54,12 @@ pub enum Tok {
     Pipe,
     /// `...` in `{...m, key: value}`
     Ellipsis,
+    /// `..` in a range pattern `1..9`
+    DotDot,
+    /// `->` in a `match` arm
+    Arrow,
+    /// `?` after a value: `find(id)?`
+    Question,
     Eof,
 }
 
@@ -72,7 +79,7 @@ impl Tok {
     pub fn keyword(&self) -> Option<&'static str> {
         match self {
             Tok::Module | Tok::Export | Tok::Pure | Tok::Function | Tok::Return | Tok::Let | Tok::If | Tok::Else
-            | Tok::True | Tok::False | Tok::Extern | Tok::Unchecked => Some(self.symbol()),
+            | Tok::True | Tok::False | Tok::Extern | Tok::Unchecked | Tok::Match => Some(self.symbol()),
             _ => None,
         }
     }
@@ -91,6 +98,7 @@ impl Tok {
             Tok::False => "false",
             Tok::Extern => "extern",
             Tok::Unchecked => "unchecked",
+            Tok::Match => "match",
             Tok::LBracket => "[",
             Tok::RBracket => "]",
             Tok::LBrace => "{",
@@ -118,6 +126,9 @@ impl Tok {
             Tok::Bang => "!",
             Tok::Pipe => "|",
             Tok::Ellipsis => "...",
+            Tok::DotDot => "..",
+            Tok::Arrow => "->",
+            Tok::Question => "?",
             Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Eof => "?",
         }
     }
@@ -187,6 +198,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                 "false" => Tok::False,
                 "extern" => Tok::Extern,
                 "unchecked" => Tok::Unchecked,
+                "match" => Tok::Match,
                 _ => Tok::Ident(s),
             };
             out.push(Token { tok, span });
@@ -265,6 +277,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
         let next = chars.get(i + 1).copied();
         let (tok, len) = match (c, next) {
             ('.', Some('.')) if chars.get(i + 2) == Some(&'.') => (Tok::Ellipsis, 3),
+            ('.', Some('.')) => (Tok::DotDot, 2),
+            ('-', Some('>')) => (Tok::Arrow, 2),
             ('=', Some('=')) => (Tok::EqEq, 2),
             ('!', Some('=')) => (Tok::NotEq, 2),
             ('<', Some('=')) => (Tok::Le, 2),
@@ -291,6 +305,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             ('>', _) => (Tok::Gt, 1),
             ('!', _) => (Tok::Bang, 1),
             ('|', _) => (Tok::Pipe, 1),
+            ('?', _) => (Tok::Question, 1),
             _ => return Err(CompileError::new(format!("unexpected character `{c}`"), span)),
         };
         for _ in 0..len {

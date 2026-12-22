@@ -1,0 +1,99 @@
+// Union types, `match`, `?` and `let ... else`.
+module Results {
+    // A union: one of the members, told apart at run time. `:ok` is a type
+    // that only the atom `ok` has.
+    type DivideResult = (:ok, int) | (:error, string);
+
+    export function divide(a: int, b: int): DivideResult {
+        if (b == 0) {
+            return (:error, "division by zero");
+        }
+        return (:ok, a / b);
+    }
+
+    // `match` picks the first arm whose pattern (and `if` guard) fits.
+    export function describe(a: int, b: int): string {
+        return match (divide(a, b)) {
+            (:ok, 0) -> "zero",
+            (:ok, n) if n > 100 -> "big",
+            (:ok, _) -> "small",
+            (:error, reason) -> reason,
+        };
+    }
+
+    // `int | :none` instead of null; typed patterns pick a member.
+    export function find(xs: list<int>, wanted: int): int | :none {
+        return match (xs) {
+            [] -> :none,
+            [x, ..._] if x == wanted -> x,
+            [_, ...rest] -> find(rest, wanted),
+        };
+    }
+
+    export function or_zero(value: int | :none): int {
+        return match (value) {
+            n: int -> n,
+            :none -> 0,
+        };
+    }
+
+    // Literals, ranges (both ends included) and string prefixes.
+    export function classify(n: int): atom {
+        return match (n) {
+            0 -> :zero,
+            1..9 -> :digit,
+            -9..-1 -> :negative_digit,
+            _ -> :other,
+        };
+    }
+
+    export function user_id(key: string): string | :none {
+        return match (key) {
+            "user:" + id -> id,
+            _ -> :none,
+        };
+    }
+
+    // A block arm runs statements; `return` leaves the function.
+    export function halve_even(n: int): int {
+        let half = match (n % 2) {
+            0 -> n / 2,
+            _ -> {
+                return -1;
+            }
+        };
+        return half;
+    }
+
+    // Maps: the rest of a map after the named keys.
+    export function without_tea(stock: map<atom, int>): (int, map<atom, int>) {
+        return match (stock) {
+            {tea, ...others} -> (tea, others),
+            _ -> (0, stock),
+        };
+    }
+
+    // `?` takes the value out of `(:ok, value)`; anything else is returned.
+    export function sum_quotients(a: int, b: int, c: int): DivideResult {
+        let x = divide(a, c)?;
+        let y = divide(b, c)?;
+        return (:ok, x + y);
+    }
+
+    export function nested(a: int, b: int, c: int): DivideResult {
+        return divide(divide(a, b)?, c);
+    }
+
+    // `let ... else`: a pattern that may not match, with a way out.
+    export function first_ok(results: list<DivideResult>): int {
+        let [(:ok, n), ..._] = results else {
+            return -1;
+        };
+        return n;
+    }
+
+    // Patterns in parameters.
+    export function area((w, h): (int, int)): int {
+        return w * h;
+    }
+}

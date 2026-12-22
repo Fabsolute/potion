@@ -2,22 +2,28 @@
 
 Potion is young. Things that do not exist yet:
 
-- No records, structs or `case`/`match`. Patterns only appear in `let`
-  (`let (a, b) = ...;`, `let [x, ...rest] = ...;`, `let {tea} = ...;`), and
-  a value that does not fit raises an error instead of trying another
-  branch. No patterns in function heads.
+- No records or structs. Function heads have no clauses: a parameter
+  pattern must fit every value of its type, so use `match` in the body to
+  choose between cases.
+- One pattern per `match` arm: no `:sat | :sun -> ...`, no `pattern as name`,
+  no `if let`, and a name in a pattern always binds a new variable (compare
+  with an existing one in a guard: `n if n == wanted`).
+- Guards cannot call functions.
+- `type` names are local to their module, and cannot refer to themselves.
+- No generic union operations: a union value is taken apart with `match`,
+  `?` or `let ... else`.
 - `atom`, `string` and lists only support `==` and `!=` in Potion itself;
   everything else goes through Erlang or Elixir functions with `extern`.
   Maps can be built, read and updated, but sizes, key lists, removal and
   iteration also go through `extern` (`maps:remove/2` and so on).
-- Lists cannot be indexed with `xs[i]`; only maps can. `...` is not allowed
-  in map patterns.
+- Lists cannot be indexed with `xs[i]`; only maps can.
 - No loops; use recursion (self tail calls in pure functions become loops in
   Rust).
 - No processes, messages or `receive`. Call Erlang or Elixir for those.
 - No anonymous functions or function values.
-- No generics beyond `list<T>`; no user-defined types.
-- Pure functions only use `int64`, `float` and `bool`.
+- No generics beyond `list<T>` and `map<K, V>`.
+- Pure functions only use `int64`, `float` and `bool`: no unions, `match`
+  or `?` there yet.
 - Reading a missing map key raises `{badkey, Key}`; there is no
   "get with default" syntax yet (use `maps:get/3` through `extern`).
 

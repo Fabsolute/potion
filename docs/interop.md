@@ -44,7 +44,8 @@ module Interop {
   `{bad_return_type, {Module, Function, Arity}, <<"expected type">>, Value}`.
   For lists and maps every element is checked (for maps every key and
   value), nested ones too, so the cost grows with their size. Tuples are
-  checked for their size and each element.
+  checked for their size and each element; a union is checked member by
+  member, and an atom literal type (`:ok`) by comparing the atom.
 - `unchecked function` passes the result through without the check. It is
   faster, but a wrong declaration then fails later and somewhere else.
 - A `void` extern function's result is dropped; the call returns `ok`.
@@ -182,6 +183,8 @@ compiled. Defining `defmodule Potion.Geometry` in the project is an error.
 | `list<T>` | list | list |
 | `(T1, T2)` | tuple `{A, B}` | tuple `{a, b}` |
 | `map<K, V>` | map | map |
+| `:ok` | the atom `ok` | `:ok` |
+| `A \| B` | either (a union in the spec) | either |
 
 Every function gets a `-spec` from its Potion types, so Dialyzer and the
 Elixir bridge see them.

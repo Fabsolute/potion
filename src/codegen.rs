@@ -294,6 +294,12 @@ fn type_spec(l: usize, ty: &Type) -> String {
             type_spec(l, k),
             type_spec(l, v)
         ),
+        Type::AtomLit(a) => format!("{{atom,{l},{}}}", atom(a)),
+        Type::Union(ms) => {
+            let ms: Vec<String> = ms.iter().map(|t| type_spec(l, t)).collect();
+            format!("{{type,{l},union,[{}]}}", ms.join(","))
+        }
+        Type::Named(_) => unreachable!("the parser resolves type names"),
     }
 }
 
@@ -335,6 +341,42 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::List(_) | Type::Tuple(_) | Type::Map(..) => {
             local(l, &checker_name(checker_index(checkers, ty)), &[var_v.clone()])
         }
+        Type::AtomLit(a) => op2(l, "=:=", var_v.clone(), format!("{{atom,{l},{}}}", atom(a))),
+        Type::Union(ms) => ms.iter().map(|m| type_test(l, m, v, checkers)).reduce(|a, b| op2(l, "orelse", a, b)).unwrap(),
+        Type::Named(_) => unreachable!("the parser resolves type names"),
+    }
+}
+
+/// A guard expression that is `true` iff the value `v` (an expression) has
+/// type `ty`, told apart from the other members of a union: shallow (a list's
+/// elements are not checked), so it can run in a guard.
+fn guard_test(l: usize, ty: &Type, v: &str) -> String {
+    let bif = |name: &str| remote(l, "erlang", name, &[v.to_string()]);
+    match ty {
+        Type::Int | Type::Int64 => bif("is_integer"),
+        Type::Float => bif("is_float"),
+        Type::Bool => bif("is_boolean"),
+        Type::Atom => bif("is_atom"),
+        Type::String => bif("is_binary"),
+        Type::List(_) => bif("is_list"),
+        Type::Map(..) => bif("is_map"),
+        Type::Void => op2(l, "=:=", v.to_string(), void(l)),
+        Type::AtomLit(a) => op2(l, "=:=", v.to_string(), format!("{{atom,{l},{}}}", atom(a))),
+        Type::Tuple(items) => {
+            let mut test = op2(
+                l,
+                "andalso",
+                bif("is_tuple"),
+                op2(l, "=:=", remote(l, "erlang", "tuple_size", &[v.to_string()]), format!("{{integer,{l},{}}}", items.len())),
+            );
+            for (i, t) in items.iter().enumerate() {
+                let elem = remote(l, "erlang", "element", &[format!("{{integer,{l},{}}}", i + 1), v.to_string()]);
+                test = op2(l, "andalso", test, guard_test(l, t, &elem));
+            }
+            test
+        }
+        Type::Union(ms) => ms.iter().map(|m| guard_test(l, m, v)).reduce(|a, b| op2(l, "orelse", a, b)).unwrap(),
+        Type::Named(_) => unreachable!("the parser resolves type names"),
     }
 }
 
@@ -590,6 +632,16 @@ fn int_lit(l: usize, v: i128) -> String {
     if v < 0 { op1(l, "-", format!("{{integer,{l},{}}}", v.unsigned_abs())) } else { format!("{{integer,{l},{v}}}") }
 }
 
+/// A clause's guards: `[]`, or one guard sequence of all the tests.
+fn guards(tests: &[String]) -> String {
+    if tests.is_empty() { "[]".to_string() } else { format!("[[{}]]", tests.join(",")) }
+}
+
+/// A list expression of `items`.
+fn list_of(l: usize, items: &[String]) -> String {
+    items.iter().rev().fold(format!("{{nil,{l}}}"), |acc, x| format!("{{cons,{l},{x},{acc}}}"))
+}
+
 /// `case E of true -> T; false -> F end`
 fn if_bool(l: usize, cond: String, on_true: &[String], on_false: &[String]) -> String {
     format!(
@@ -623,6 +675,41 @@ struct FnGen {
     pure_direct: HashSet<String>,
     /// No `$beam` bodies exist (no `beam_fallback`).
     native_only: bool,
+    /// Compiling a guard: map reads use `map_get/2` and `int64` arithmetic is
+    /// not checked (a guard cannot contain a `case`).
+    in_guard: bool,
+}
+
+/// Parts of a pattern compiled for a `case` clause (`match`, `let ... else`).
+#[derive(Default)]
+struct Clause {
+    /// Guard tests, all of which must hold.
+    guards: Vec<String>,
+    /// Matches to run before the `case` (computed map keys).
+    before: Vec<String>,
+    /// Matches to run at the start of the clause body (`...rest` of a map).
+    after: Vec<String>,
+}
+
+/// Something taken out of a statement before it runs: a `value?`, or a value
+/// computed before it (to keep the order of evaluation).
+enum Lifted {
+    Try(String, Expr),
+    Plain(String, Expr),
+}
+
+fn has_try(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Try(_) => true,
+        ExprKind::Match(value, _) => has_try(value),
+        ExprKind::Binary(BinOp::And | BinOp::Or, a, _) => has_try(a),
+        _ => e.children().into_iter().any(has_try),
+    }
+}
+
+fn has_call(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::Call(..) | ExprKind::RemoteCall(..) | ExprKind::ExternCall(_) | ExprKind::Match(..))
+        || e.children().into_iter().any(has_call)
 }
 
 impl FnGen {
@@ -684,6 +771,21 @@ impl FnGen {
         };
 
         let line = first.span().line;
+        if first.exprs().into_iter().any(has_try) {
+            // `let user = find(id)?;` runs as
+            // `case find(Id) of {ok, T} -> <the statement with T>, <rest>; E -> E end`.
+            let mut stmt = first.clone();
+            let mut lifted = Vec::new();
+            for e in stmt.exprs_mut() {
+                self.lift(e, &mut lifted);
+            }
+            let mut stmts = vec![stmt];
+            stmts.extend(rest.iter().cloned());
+            return self.lifted(&lifted, &stmts, env, conts, line);
+        }
+        if let Some(code) = self.match_stmt(first, rest, &env, conts, line) {
+            return code;
+        }
         match first {
             Stmt::Return { value: Some(value), .. } => vec![self.expr(value, &env)],
             Stmt::Return { value: None, .. } => vec![void(line)],
@@ -695,6 +797,24 @@ impl FnGen {
                 let mut body = vec![format!("{{match,{line},{},{val}}}", var(line, &v))];
                 body.extend(self.seq(rest, env2, conts, line));
                 body
+            }
+            Stmt::LetPattern { pattern, value, else_body: Some(else_body), .. } => {
+                // case Value of Pattern when Guards -> <rest>; _ -> <else> end
+                let val = self.expr(value, &env);
+                let mut env2 = env.clone();
+                let mut c = Clause::default();
+                let p = self.mpattern(line, pattern, &env, &mut env2, &mut c);
+                let mut body = c.after;
+                body.extend(self.seq(rest, env2, conts, line));
+                let else_code = self.seq(else_body, env.clone(), conts, line);
+                let mut out = c.before;
+                out.push(format!(
+                    "{{'case',{line},{val},[{{clause,{line},[{p}],{g},[{b}]}},{{clause,{line},[{{var,{line},'_'}}],[],[{e}]}}]}}",
+                    g = guards(&c.guards),
+                    b = body.join(","),
+                    e = else_code.join(","),
+                ));
+                out
             }
             Stmt::LetPattern { pattern, value, .. } => {
                 // `{A, Tmp@1} = Value, B = maps:get(tea, Tmp@1)`: a map pattern
@@ -758,18 +878,295 @@ impl FnGen {
                 }
                 list
             }
-            Pattern::Map(entries, _) => {
+            Pattern::Map(entries, rest, _) => {
                 let m = self.fresh_tmp();
+                let mut keys = Vec::new();
                 for (k, sub) in entries {
                     let kc = self.expr(k, key_env);
+                    keys.push(kc.clone());
                     let mut inner = Vec::new();
                     let sp = self.pattern(l, sub, key_env, env, &mut inner);
                     post.push(format!("{{match,{l},{sp},{}}}", remote(l, "maps", "get", &[kc, var(l, &m)])));
                     post.extend(inner);
                 }
+                if let Some(r) = rest {
+                    let rp = self.pattern(l, r, key_env, env, post);
+                    post.push(format!("{{match,{l},{rp},{}}}", remote(l, "maps", "without", &[list_of(l, &keys), var(l, &m)])));
+                }
                 var(l, &m)
             }
+            Pattern::Literal(e) => self.expr(e, key_env),
+            Pattern::Typed(inner, _, _) => self.pattern(l, inner, key_env, env, post),
+            Pattern::Range(..) | Pattern::Prefix(..) => unreachable!("the type checker requires `else` for these patterns in `let`"),
         }
+    }
+
+    /// The Erlang pattern for `p` in a `case` clause: unlike in `let`, a value
+    /// that does not fit makes the clause not match (a map without the key, a
+    /// list of another length). Binds names in `env`; keys see `key_env`.
+    fn mpattern(&mut self, l: usize, p: &Pattern, key_env: &Env, env: &mut Env, c: &mut Clause) -> String {
+        match p {
+            Pattern::Skip => format!("{{var,{l},'_'}}"),
+            Pattern::Name(name, _) => {
+                let v = self.fresh_var(name);
+                env.insert(name.clone(), v.clone());
+                var(l, &v)
+            }
+            Pattern::Literal(e) => self.expr(e, key_env),
+            Pattern::Typed(inner, ty, _) => {
+                let v = match &**inner {
+                    Pattern::Name(name, _) => {
+                        let v = self.fresh_var(name);
+                        env.insert(name.clone(), v.clone());
+                        v
+                    }
+                    _ => self.fresh_tmp(),
+                };
+                c.guards.push(guard_test(l, ty, &var(l, &v)));
+                var(l, &v)
+            }
+            Pattern::Range(lo, hi, _) => {
+                let v = var(l, &self.fresh_tmp());
+                let (lo, hi) = (self.expr(lo, key_env), self.expr(hi, key_env));
+                c.guards.push(op2(l, ">=", v.clone(), lo));
+                c.guards.push(op2(l, "=<", v.clone(), hi));
+                v
+            }
+            Pattern::Prefix(prefix, rest, _) => {
+                let codes: Vec<String> = prefix.chars().map(|ch| (ch as u32).to_string()).collect();
+                let utf8 = if prefix.is_ascii() { "default" } else { "[utf8]" };
+                let r = self.mpattern(l, rest, key_env, env, c);
+                format!(
+                    "{{bin,{l},[{{bin_element,{l},{{string,{l},[{}]}},default,{utf8}}},{{bin_element,{l},{r},default,[binary]}}]}}",
+                    codes.join(",")
+                )
+            }
+            Pattern::Tuple(items, _) => {
+                let parts: Vec<String> = items.iter().map(|p| self.mpattern(l, p, key_env, env, c)).collect();
+                format!("{{tuple,{l},[{}]}}", parts.join(","))
+            }
+            Pattern::List(items, rest, _) => {
+                let mut list = match rest {
+                    Some(r) => self.mpattern(l, r, key_env, env, c),
+                    None => format!("{{nil,{l}}}"),
+                };
+                let parts: Vec<String> = items.iter().map(|p| self.mpattern(l, p, key_env, env, c)).collect();
+                for p in parts.into_iter().rev() {
+                    list = format!("{{cons,{l},{p},{list}}}");
+                }
+                list
+            }
+            Pattern::Map(entries, rest, _) => {
+                let mut fields = Vec::new();
+                let mut keys = Vec::new();
+                for (k, sub) in entries {
+                    // Literal keys go in the pattern; other keys are computed
+                    // before the `case` into a variable.
+                    let kc = match &k.kind {
+                        ExprKind::Atom(_) | ExprKind::Int(_) | ExprKind::Bool(_) => self.expr(k, key_env),
+                        _ => {
+                            let t = var(l, &self.fresh_tmp());
+                            let code = self.expr(k, key_env);
+                            c.before.push(format!("{{match,{l},{t},{code}}}"));
+                            t
+                        }
+                    };
+                    keys.push(kc.clone());
+                    let sp = self.mpattern(l, sub, key_env, env, c);
+                    fields.push(format!("{{map_field_exact,{l},{kc},{sp}}}"));
+                }
+                let map = format!("{{map,{l},[{}]}}", fields.join(","));
+                match rest {
+                    None => map,
+                    Some(r) => {
+                        let m = var(l, &self.fresh_tmp());
+                        let mut ignored = Env::new();
+                        let rp = match &**r {
+                            Pattern::Name(..) => self.mpattern(l, r, key_env, env, c),
+                            _ => self.mpattern(l, r, key_env, &mut ignored, c),
+                        };
+                        c.after.push(format!("{{match,{l},{rp},{}}}", remote(l, "maps", "without", &[list_of(l, &keys), m.clone()])));
+                        format!("{{match,{l},{map},{m}}}")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes the `?` values (and what is evaluated before them) out of `e`,
+    /// left to right, replacing each with a variable.
+    fn lift(&mut self, e: &mut Expr, out: &mut Vec<Lifted>) {
+        if !has_try(e) {
+            return;
+        }
+        if let ExprKind::Try(inner) = &mut e.kind {
+            self.lift(inner, out);
+            let name = format!("try@{}", out.len() + 1);
+            let span = e.span;
+            let inner = std::mem::replace(&mut **inner, Expr::new(ExprKind::Bool(false), span));
+            out.push(Lifted::Try(name.clone(), inner));
+            let ty = e.ty.clone();
+            *e = Expr::new(ExprKind::Var(name), span);
+            e.ty = ty;
+            return;
+        }
+        if let ExprKind::Match(value, _) = &mut e.kind {
+            self.lift(value, out);
+            return;
+        }
+        if let ExprKind::Binary(BinOp::And | BinOp::Or, a, _) = &mut e.kind {
+            self.lift(a, out);
+            return;
+        }
+        let mut children = e.children_mut();
+        let last_try = children.iter().rposition(|c| has_try(c)).unwrap_or(0);
+        for (i, c) in children.iter_mut().enumerate() {
+            if has_try(c) {
+                self.lift(c, out);
+            } else if i < last_try && has_call(c) {
+                let name = format!("try@{}", out.len() + 1);
+                let span = c.span;
+                let ty = c.ty.clone();
+                let value = std::mem::replace(&mut **c, Expr::new(ExprKind::Var(name.clone()), span));
+                c.ty = ty;
+                out.push(Lifted::Plain(name, value));
+            }
+        }
+    }
+
+    /// Runs the lifted values in order, then `stmts` (the statement and the
+    /// rest of the block).
+    fn lifted(&mut self, lifted: &[Lifted], stmts: &[Stmt], env: Env, conts: &[Cont<'_>], l: usize) -> Vec<String> {
+        let Some((first, more)) = lifted.split_first() else {
+            return self.seq(stmts, env, conts, l);
+        };
+        match first {
+            Lifted::Plain(name, e) => {
+                let code = self.expr(e, &env);
+                let v = self.fresh_var(name);
+                let mut env2 = env;
+                env2.insert(name.clone(), v.clone());
+                let mut body = vec![format!("{{match,{l},{},{code}}}", var(l, &v))];
+                body.extend(self.lifted(more, stmts, env2, conts, l));
+                body
+            }
+            Lifted::Try(name, e) => {
+                let code = self.expr(e, &env);
+                let ty = e.ty.clone().expect("typed");
+                let v = self.fresh_var(name);
+                let mut env2 = env;
+                env2.insert(name.clone(), v.clone());
+                let continue_code = self.lifted(more, stmts, env2, conts, l).join(",");
+                let atom_ok = ty.members().iter().any(|m| matches!(m, Type::AtomLit(a) if a == "ok"));
+                let ok_pattern = if atom_ok {
+                    format!("{{match,{l},{{atom,{l},ok}},{}}}", var(l, &v))
+                } else {
+                    format!("{{tuple,{l},[{{atom,{l},ok}},{}]}}", var(l, &v))
+                };
+                let has_errors = ty.members().iter().any(|m| match m {
+                    Type::AtomLit(a) => a != "ok",
+                    Type::Tuple(items) => !(items.len() == 2 && items[0] == Type::AtomLit("ok".into())),
+                    _ => true,
+                });
+                let mut clauses = vec![format!("{{clause,{l},[{ok_pattern}],[],[{continue_code}]}}")];
+                if has_errors {
+                    let err = var(l, &self.fresh_tmp());
+                    clauses.push(format!("{{clause,{l},[{err}],[],[{err}]}}"));
+                }
+                vec![format!("{{'case',{l},{code},[{}]}}", clauses.join(","))]
+            }
+        }
+    }
+
+    /// The `case` clauses of a `match`. `body` compiles an arm's body (in the
+    /// arm's environment); patterns' `before` matches are added to `before`.
+    fn match_clauses(
+        &mut self,
+        arms: &[MatchArm],
+        env: &Env,
+        before: &mut Vec<String>,
+        body: &mut dyn FnMut(&mut Self, usize, Env) -> Vec<String>,
+    ) -> Vec<String> {
+        arms.iter()
+            .enumerate()
+            .map(|(i, arm)| {
+                let l = arm.span.line;
+                let mut env2 = env.clone();
+                let mut c = Clause::default();
+                let p = self.mpattern(l, &arm.pattern, env, &mut env2, &mut c);
+                before.append(&mut c.before);
+                if let Some(g) = &arm.guard {
+                    self.in_guard = true;
+                    c.guards.push(self.expr(g, &env2));
+                    self.in_guard = false;
+                }
+                let mut code = c.after;
+                code.extend(body(self, i, env2));
+                format!("{{clause,{l},[{p}],{},[{}]}}", guards(&c.guards), code.join(","))
+            })
+            .collect()
+    }
+
+    /// A `match` statement, or a `match` with block arms as the value of
+    /// `let`/`return`: the `case` ends the body, and what follows it is copied
+    /// into each arm that continues. `None` for any other statement.
+    fn match_stmt<'a>(&mut self, stmt: &'a Stmt, rest: &'a [Stmt], env: &Env, conts: &[Cont<'a>], line: usize) -> Option<Vec<String>> {
+        let has_blocks = |e: &Expr| matches!(&e.kind, ExprKind::Match(_, arms) if arms.iter().any(|a| matches!(a.body, ArmBody::Block(_))));
+        let (value, arms) = match stmt {
+            Stmt::Expr { expr, .. } => match &expr.kind {
+                ExprKind::Match(v, arms) => (v, arms),
+                _ => return None,
+            },
+            Stmt::Let { value, .. } | Stmt::LetPattern { value, .. } | Stmt::Return { value: Some(value), .. } if has_blocks(value) => {
+                match &value.kind {
+                    ExprKind::Match(v, arms) => (v, arms),
+                    _ => unreachable!(),
+                }
+            }
+            _ => return None,
+        };
+        let val = self.expr(value, env);
+        let mut before = Vec::new();
+        let mut inner: Vec<Cont<'a>> = conts.iter().map(|k| Cont { stmts: k.stmts, env: k.env.clone() }).collect();
+        inner.push(Cont { stmts: rest, env: env.clone() });
+        let outer_env = env.clone();
+        let clauses = self.match_clauses(arms, env, &mut before, &mut |g: &mut Self, i: usize, arm_env: Env| match &arms[i].body {
+            ArmBody::Block(b) => g.seq(b, arm_env, &inner, arms[i].span.line),
+            ArmBody::Expr(e) => {
+                let code = g.expr(e, &arm_env);
+                match stmt {
+                    Stmt::Expr { .. } => {
+                        let mut out = vec![code];
+                        out.extend(g.seq(rest, outer_env.clone(), conts, line));
+                        out
+                    }
+                    Stmt::Return { .. } => vec![code],
+                    // `let x = match ...`: bind the arm's value, then go on.
+                    _ => {
+                        let name = "match@1".to_string();
+                        let v = g.fresh_var(&name);
+                        let mut env2 = outer_env.clone();
+                        env2.insert(name.clone(), v.clone());
+                        let mut s = stmt.clone();
+                        match &mut s {
+                            Stmt::Let { value, .. } | Stmt::LetPattern { value, .. } => {
+                                let ty = value.ty.clone();
+                                *value = Expr::new(ExprKind::Var(name), value.span);
+                                value.ty = ty;
+                            }
+                            _ => unreachable!(),
+                        }
+                        let mut stmts = vec![s];
+                        stmts.extend(rest.iter().cloned());
+                        let mut out = vec![format!("{{match,{line},{},{code}}}", var(line, &v))];
+                        out.extend(g.seq(&stmts, env2, conts, line));
+                        out
+                    }
+                }
+            }
+        });
+        before.push(format!("{{'case',{line},{val},[{}]}}", clauses.join(",")));
+        Some(before)
     }
 
     fn map_fields(&mut self, entries: &[(Expr, Expr)], env: &Env) -> Vec<String> {
@@ -810,15 +1207,36 @@ impl FnGen {
                 let (ac, bc) = (self.expr(a, env), self.expr(b, env));
                 remote(l, "maps", "merge", &[ac, bc])
             }
+            // maps:get/2 raises {badkey, Key} for a missing key; in a guard,
+            // map_get/2 makes the guard fail instead.
             ExprKind::Field(m, field) => {
                 let mc = self.expr(m, env);
-                remote(l, "maps", "get", &[format!("{{atom,{l},{}}}", atom(field)), mc])
+                let f = if self.in_guard { ("erlang", "map_get") } else { ("maps", "get") };
+                remote(l, f.0, f.1, &[format!("{{atom,{l},{}}}", atom(field)), mc])
             }
-            // maps:get/2 raises {badkey, Key} for a missing key.
             ExprKind::Index(m, k) => {
                 let (mc, kc) = (self.expr(m, env), self.expr(k, env));
-                remote(l, "maps", "get", &[kc, mc])
+                let f = if self.in_guard { ("erlang", "map_get") } else { ("maps", "get") };
+                remote(l, f.0, f.1, &[kc, mc])
             }
+            ExprKind::Match(value, arms) => {
+                // Inside an expression every arm is a value (the type checker
+                // allows no block arms here).
+                let val = self.expr(value, env);
+                let mut before = Vec::new();
+                let clauses = self.match_clauses(arms, env, &mut before, &mut |g: &mut Self, i: usize, arm_env: Env| match &arms[i].body {
+                    ArmBody::Expr(e) => vec![g.expr(e, &arm_env)],
+                    ArmBody::Block(_) => unreachable!("no block arms inside an expression"),
+                });
+                let case = format!("{{'case',{l},{val},[{}]}}", clauses.join(","));
+                if before.is_empty() {
+                    case
+                } else {
+                    before.push(case);
+                    format!("{{block,{l},[{}]}}", before.join(","))
+                }
+            }
+            ExprKind::Try(_) => unreachable!("`?` is taken out of its statement first"),
             ExprKind::Int(s) => format!("{{integer,{l},{s}}}"),
             ExprKind::Float(s) => format!("{{float,{l},{s}}}"),
             ExprKind::Bool(b) => format!("{{atom,{l},{b}}}"),
@@ -939,6 +1357,9 @@ impl FnGen {
     /// `int64` is 64-bit: evaluates `value` and raises `int_overflow` if it left
     /// the i64 range (the native code raises the same error in the same cases).
     fn int_check(&mut self, l: usize, value: String) -> String {
+        if self.in_guard {
+            return value;
+        }
         let t = var(l, &self.fresh_tmp());
         let within = |lo: i128, hi: i128| {
             format!("[{},{}]", op2(l, ">=", t.clone(), int_lit(l, lo)), op2(l, "=<", t.clone(), int_lit(l, hi)))

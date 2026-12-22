@@ -883,3 +883,175 @@ module Checked {
         ],
     );
 }
+
+#[test]
+fn unions_and_match() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("results");
+    build("Results.potion", &dir);
+    let r = |call: &str, want: &str| format!("'Potion.Results':{call} =:= {want}");
+    assert_erlang(
+        &dir,
+        &[
+            &r("describe(10, 2)", "<<\"small\">>"),
+            &r("describe(1000, 2)", "<<\"big\">>"),
+            &r("describe(1, 0)", "<<\"division by zero\">>"),
+            &r("describe(0, 5)", "<<\"zero\">>"),
+            &r("find([1, 2, 3], 2)", "2"),
+            &r("find([1, 2], 5)", "none"),
+            &r("or_zero(none)", "0"),
+            &r("or_zero(4)", "4"),
+            &r("classify(0)", "zero"),
+            &r("classify(9)", "digit"),
+            &r("classify(-1)", "negative_digit"),
+            &r("classify(10)", "other"),
+            &r("user_id(<<\"user:42\">>)", "<<\"42\">>"),
+            &r("user_id(<<\"x\">>)", "none"),
+            &r("halve_even(8)", "4"),
+            &r("halve_even(7)", "-1"),
+            &r("without_tea(#{tea => 1, cake => 2})", "{1, #{cake => 2}}"),
+            &r("without_tea(#{cake => 2})", "{0, #{cake => 2}}"),
+            &r("sum_quotients(10, 20, 5)", "{ok, 6}"),
+            &r("sum_quotients(1, 2, 0)", "{error, <<\"division by zero\">>}"),
+            &r("nested(100, 5, 2)", "{ok, 10}"),
+            &r("nested(1, 0, 2)", "{error, <<\"division by zero\">>}"),
+            &r("first_ok([{error, <<\"x\">>}])", "-1"),
+            &r("first_ok([{ok, 3}, {error, <<\"x\">>}])", "3"),
+            &r("area({3, 4})", "12"),
+        ],
+    );
+    // Extern results of union and atom literal types are checked; `binary:match/2`
+    // is reachable although `match` is a keyword; computed keys, guards reading
+    // maps, `:ok` with `?`, evaluation order around `?`.
+    let src = r#"
+extern module erlang {
+    function binary_to_atom(s: string): :ok | (:error, string);
+    function list_to_tuple(xs: list<int>): (:ok, int) | :none;
+}
+extern module binary {
+    function match(subject: string, pattern: string): (int, int) | :nomatch;
+}
+extern module lists {
+    function reverse(xs: list<int>): list<int>;
+}
+module Checked {
+    export function good(): :ok | (:error, string) { return erlang.binary_to_atom("ok"); }
+    export function bad(): :ok | (:error, string) { return erlang.binary_to_atom("nope"); }
+    export function bad_tuple(): (:ok, int) | :none { return erlang.list_to_tuple([1, 2]); }
+    export function find(s: string): int {
+        return match (binary.match(s, "b")) {
+            (at, _) -> at,
+            :nomatch -> -1,
+        };
+    }
+    export function by_key(m: map<string, int>, k: string): int {
+        return match (m) {
+            {[k]: v} if v > m["min"] -> v,
+            _ -> 0,
+        };
+    }
+    function save(ok: bool): :ok | (:error, string) {
+        if (ok) { return :ok; }
+        return (:error, "not saved");
+    }
+    export function save_both(a: bool, b: bool): (:ok, int) | (:error, string) {
+        save(a)?;
+        save(b)?;
+        return (:ok, 2);
+    }
+    function step(xs: list<int>, x: int): (:ok, list<int>) | (:error, string) { return (:ok, [x, ...xs]); }
+    export function order(): (:ok, list<int>) | (:error, string) {
+        // The first argument runs before the `?` in the second.
+        let [a, b] = [lists.reverse([3, 4]), step(step([], 1)?, 2)?];
+        return (:ok, [...a, ...b]);
+    }
+}
+"#;
+    build_source("Checked", src, &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Checked':good() =:= ok",
+            "try 'Potion.Checked':bad() of _ -> false catch error:{bad_return_type, {erlang, binary_to_atom, 1}, <<\"(:error, string) | :ok\">>, nope} -> true end",
+            "try 'Potion.Checked':bad_tuple() of _ -> false catch error:{bad_return_type, _, <<\"(:ok, int) | :none\">>, {1, 2}} -> true end",
+            "'Potion.Checked':find(<<\"abc\">>) =:= 1",
+            "'Potion.Checked':find(<<\"xyz\">>) =:= -1",
+            "'Potion.Checked':by_key(#{<<\"a\">> => 5, <<\"min\">> => 1}, <<\"a\">>) =:= 5",
+            "'Potion.Checked':by_key(#{<<\"a\">> => 5}, <<\"a\">>) =:= 0",
+            "'Potion.Checked':save_both(true, true) =:= {ok, 2}",
+            "'Potion.Checked':save_both(true, false) =:= {error, <<\"not saved\">>}",
+            "'Potion.Checked':order() =:= {ok, [4, 3, 2, 1]}",
+        ],
+    );
+}
+
+#[test]
+fn match_corner_cases() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("match_corners");
+    let src = r#"
+module Corners {
+    type R = (:ok, int) | (:error, string);
+    function g(x: int): int { return x * 10; }
+    export function rest(m: map<atom, int>): (int, map<atom, int>) {
+        let {tea, ...others} = m;
+        return (tea, others);
+    }
+    export function nested(x: int): int {
+        return 1 + g(match (x) { 0 -> 1, _ -> 2 });
+    }
+    export function statement(x: int): int {
+        let base = 100;
+        match (x) {
+            0 -> g(1),
+            1 -> { return -1; }
+            _ -> {
+                g(2);
+            }
+        }
+        return base + x;
+    }
+    export function tea_or(m: map<atom, int>): int {
+        let {tea} = m else {
+            return -1;
+        };
+        return tea;
+    }
+    export function kind(v: int | string | R): string {
+        return match (v) {
+            n: int -> "int",
+            "café:" + rest -> rest,
+            s: string -> s,
+            e: (:error, string) -> "error",
+            (:ok, _) -> "ok",
+        };
+    }
+}
+"#;
+    build_source("Corners", src, &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Corners':rest(#{tea => 1, cake => 2}) =:= {1, #{cake => 2}}",
+            "try 'Potion.Corners':rest(#{cake => 2}) of _ -> false catch error:{badkey, tea} -> true end",
+            "'Potion.Corners':nested(0) =:= 11",
+            "'Potion.Corners':nested(5) =:= 21",
+            "'Potion.Corners':statement(0) =:= 100",
+            "'Potion.Corners':statement(1) =:= -1",
+            "'Potion.Corners':statement(7) =:= 107",
+            "'Potion.Corners':tea_or(#{tea => 3}) =:= 3",
+            "'Potion.Corners':tea_or(#{}) =:= -1",
+            "'Potion.Corners':kind(4) =:= <<\"int\">>",
+            "'Potion.Corners':kind(<<\"café:crème\"/utf8>>) =:= <<\"crème\"/utf8>>",
+            "'Potion.Corners':kind(<<\"plain\">>) =:= <<\"plain\">>",
+            "'Potion.Corners':kind({error, <<\"x\">>}) =:= <<\"error\">>",
+            "'Potion.Corners':kind({ok, 1}) =:= <<\"ok\">>",
+        ],
+    );
+}

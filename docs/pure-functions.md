@@ -47,8 +47,9 @@ pure module Geometry {          // every function of the module is pure
 - A pure function may only call pure functions, including exported pure
   functions of other modules. Other functions may call anything.
 - Pure functions use `int64`, `float` and `bool`. They cannot use `int`
-  (unbounded integers), `atom`, `string`, lists, tuples or maps, and cannot
-  call extern functions.
+  (unbounded integers), `atom`, `string`, lists, tuples, maps, atom literal
+  types or unions, cannot use `match` or `?`, and cannot call extern
+  functions.
 
 ```potion
 // error: pure function `f` cannot call non-pure function `g`

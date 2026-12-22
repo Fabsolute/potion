@@ -74,7 +74,9 @@ pub fn parse(tokens: Vec<Token>) -> Result<Module> {
                 span,
             ));
         }
-        return Ok(Module { name: String::new(), namespace, uses, pure: false, functions: Vec::new(), span, externs });
+        let mut module = Module { name: String::new(), namespace, uses, pure: false, functions: Vec::new(), span, externs, types: Vec::new() };
+        resolve_types(&mut module)?;
+        return Ok(module);
     }
     if p.word("use") || p.word("namespace") {
         return Err(CompileError::new("`namespace` and `use` go at the top of the file, before extern declarations", p.span()));
@@ -90,7 +92,103 @@ pub fn parse(tokens: Vec<Token>) -> Result<Module> {
     }
     p.expect(Tok::Eof)?;
     module.externs = externs;
+    resolve_types(&mut module)?;
     Ok(module)
+}
+
+const BUILTIN_TYPES: [&str; 9] = ["int", "int64", "float", "bool", "void", "atom", "string", "list", "map"];
+
+/// Replaces `type` names with their definitions everywhere in the file, and
+/// checks every union.
+fn resolve_types(module: &mut Module) -> Result<()> {
+    let decls = module.types.clone();
+    for (i, d) in decls.iter().enumerate() {
+        if BUILTIN_TYPES.contains(&d.name.as_str()) {
+            return Err(CompileError::new(format!("`{}` is a built-in type and cannot be redefined", d.name), d.span));
+        }
+        if decls[..i].iter().any(|e| e.name == d.name) {
+            return Err(CompileError::new(format!("type `{}` is defined twice", d.name), d.span));
+        }
+    }
+    fn expand(name: &str, decls: &[TypeDecl], stack: &mut Vec<String>) -> std::result::Result<Type, String> {
+        let Some(d) = decls.iter().find(|d| d.name == name) else {
+            return Err(format!(
+                "unknown type `{name}` (supported: int, int64, float, bool, void, atom, string, list<T>, map<K, V>, \
+                 (T1, T2, ...), :atom, A | B, and names declared with `type Name = ...;` in this module)"
+            ));
+        };
+        if stack.iter().any(|s| s == name) {
+            return Err(format!("type `{name}` refers to itself; recursive types are not supported yet"));
+        }
+        stack.push(name.to_string());
+        let t = d.ty.resolve(&|n| expand(n, decls, stack.clone().as_mut()));
+        stack.pop();
+        t
+    }
+    let fix = |t: &mut Type, span: Span| -> Result<()> {
+        *t = t.resolve(&|n| expand(n, &decls, &mut Vec::new())).map_err(|m| CompileError::new(m, span))?;
+        Ok(())
+    };
+    for d in module.types.iter_mut() {
+        let span = d.span;
+        fix(&mut d.ty, span)?;
+    }
+    fn stmts(body: &mut [Stmt], fix: &dyn Fn(&mut Type, Span) -> Result<()>) -> Result<()> {
+        for s in body.iter_mut() {
+            let span = s.span();
+            match s {
+                Stmt::Let { ty: Some(t), .. } => fix(t, span)?,
+                Stmt::LetPattern { pattern, .. } => {
+                    for t in pattern.types_mut() {
+                        fix(t, span)?;
+                    }
+                }
+                _ => {}
+            }
+            for e in s.exprs_mut() {
+                expr(e, fix)?;
+            }
+            for b in s.blocks_mut() {
+                stmts(b, fix)?;
+            }
+        }
+        Ok(())
+    }
+    fn expr(e: &mut Expr, fix: &dyn Fn(&mut Type, Span) -> Result<()>) -> Result<()> {
+        let span = e.span;
+        match &mut e.kind {
+            ExprKind::Cast(t, _) => fix(t, span)?,
+            ExprKind::Match(_, arms) => {
+                for arm in arms.iter_mut() {
+                    let span = arm.span;
+                    for t in arm.pattern.types_mut() {
+                        fix(t, span)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        for c in e.children_mut() {
+            expr(c, fix)?;
+        }
+        Ok(())
+    }
+    for f in module.functions.iter_mut() {
+        for p in f.params.iter_mut() {
+            fix(&mut p.ty, p.span)?;
+        }
+        fix(&mut f.ret, f.span)?;
+        stmts(&mut f.body, &fix)?;
+    }
+    for ext in module.externs.iter_mut() {
+        for f in ext.functions.iter_mut() {
+            for p in f.params.iter_mut() {
+                fix(&mut p.ty, p.span)?;
+            }
+            fix(&mut f.ret, f.span)?;
+        }
+    }
+    Ok(())
 }
 
 struct Parser {
@@ -154,6 +252,23 @@ impl Parser {
         Ok((path, span))
     }
 
+    fn tok_at(&self, k: usize) -> Option<&Tok> {
+        self.tokens.get(self.pos + k).map(|t| &t.tok)
+    }
+
+    fn word_at(&self, k: usize, w: &str) -> bool {
+        matches!(self.tok_at(k), Some(Tok::Ident(x)) if x == w)
+    }
+
+    /// A function name after `Module.`: an identifier, or `match`.
+    fn function_name(&mut self) -> Result<(String, Span)> {
+        if *self.peek() == Tok::Match {
+            let span = self.advance().span;
+            return Ok(("match".to_string(), span));
+        }
+        self.ident()
+    }
+
     fn ident(&mut self) -> Result<(String, Span)> {
         match self.peek().clone() {
             Tok::Ident(name) if name.ends_with(['?', '!']) => Err(CompileError::new(
@@ -179,13 +294,31 @@ impl Parser {
         let (name, _) = self.ident()?;
         self.expect(Tok::LBrace)?;
         let mut functions = Vec::new();
+        let mut types = Vec::new();
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
+            // `type` is only a word here, so it stays usable as a name.
+            let at_type = |k: usize| self.word_at(k, "type") && matches!(self.tok_at(k + 1), Some(Tok::Ident(_)));
+            if at_type(0) || (*self.peek() == Tok::Export && at_type(1)) {
+                if self.eat(&Tok::Export) {
+                    return Err(CompileError::new(
+                        "type names are local to their module for now; other modules see the full type in signatures",
+                        self.span(),
+                    ));
+                }
+                let tspan = self.advance().span;
+                let (tname, _) = self.ident()?;
+                self.expect(Tok::Assign)?;
+                let ty = self.ty()?;
+                self.expect(Tok::Semi)?;
+                types.push(TypeDecl { name: tname, ty, span: tspan });
+                continue;
+            }
             let mut f = self.function()?;
             f.pure |= pure;
             functions.push(f);
         }
         self.expect(Tok::RBrace)?;
-        Ok(Module { name, namespace: None, uses: Vec::new(), pure, functions, span, externs: Vec::new() })
+        Ok(Module { name, namespace: None, uses: Vec::new(), pure, functions, span, externs: Vec::new(), types })
     }
 
     fn extern_module(&mut self) -> Result<ExternModule> {
@@ -242,6 +375,11 @@ impl Parser {
                     self.advance();
                     n
                 }
+                // `binary:match/2` and friends: `match` is a keyword in Potion code.
+                Tok::Match => {
+                    self.advance();
+                    "match".to_string()
+                }
                 _ => return Err(self.unexpected("a function name")),
             };
             let fname = if matches!(self.peek(), Tok::Ident(w) if w == "as") {
@@ -275,14 +413,32 @@ impl Parser {
 
     /// `(` params? `)`
     fn params(&mut self) -> Result<Vec<Param>> {
+        Ok(self.params_with_patterns()?.into_iter().map(|(p, _)| p).collect())
+    }
+
+    /// Parameters; a parameter may be a pattern, `(w, h): (int, int)`, which
+    /// gets a hidden name (`arg@1`) and is taken apart at the start of the body.
+    fn params_with_patterns(&mut self) -> Result<Vec<(Param, Option<Pattern>)>> {
         self.expect(Tok::LParen)?;
         let mut params = Vec::new();
         if *self.peek() != Tok::RParen {
             loop {
+                if matches!(self.peek(), Tok::LParen | Tok::LBrace | Tok::LBracket) {
+                    let pspan = self.span();
+                    let pattern = self.pattern()?;
+                    self.expect(Tok::Colon)?;
+                    let ty = self.ty()?;
+                    let name = format!("arg@{}", params.len() + 1);
+                    params.push((Param { name, ty, span: pspan }, Some(pattern)));
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                    continue;
+                }
                 let (pname, pspan) = self.ident()?;
                 self.expect(Tok::Colon)?;
                 let ty = self.ty()?;
-                params.push(Param { name: pname, ty, span: pspan });
+                params.push((Param { name: pname, ty, span: pspan }, None));
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
@@ -309,15 +465,52 @@ impl Parser {
         }
         self.expect(Tok::Function)?;
         let (name, _) = self.ident()?;
-        let params = self.params()?;
+        let with_patterns = self.params_with_patterns()?;
         // No return type means `void`.
         let ret = if self.eat(&Tok::Colon) { self.ty()? } else { Type::Void };
-        let body = self.block()?;
+        let mut body = self.block()?;
+        let mut params = Vec::new();
+        let mut taking_apart = Vec::new();
+        for (p, pattern) in with_patterns {
+            if let Some(pattern) = pattern {
+                let value = Expr::new(ExprKind::Var(p.name.clone()), p.span);
+                taking_apart.push(Stmt::LetPattern { pattern, value, else_body: None, span: p.span });
+            }
+            params.push(p);
+        }
+        body.splice(0..0, taking_apart);
         Ok(Function { visibility, pure, name, params, ret, body, span })
     }
 
+    /// A type: `T`, or a union `T1 | T2 | ...` (checked when names are resolved).
     fn ty(&mut self) -> Result<Type> {
+        let first = self.ty_one()?;
+        if *self.peek() != Tok::Pipe {
+            return Ok(first);
+        }
+        let mut members = vec![first];
+        while self.eat(&Tok::Pipe) {
+            members.push(self.ty_one()?);
+        }
+        Ok(Type::Union(members))
+    }
+
+    fn ty_one(&mut self) -> Result<Type> {
         let span = self.span();
+        if self.eat(&Tok::Colon) {
+            // An atom literal type: `:ok`, `:"two words"`, `:true`.
+            return match self.peek().clone() {
+                Tok::Ident(n) | Tok::Str(n) => {
+                    self.advance();
+                    Ok(Type::AtomLit(n))
+                }
+                t if t.keyword().is_some() => {
+                    self.advance();
+                    Ok(Type::AtomLit(t.keyword().unwrap().to_string()))
+                }
+                _ => Err(self.unexpected("an atom name after `:` in a type (`:ok`)")),
+            };
+        }
         if *self.peek() == Tok::LBrace {
             return Err(CompileError::new("tuple types use parentheses: `(atom, int)`", span));
         }
@@ -378,10 +571,8 @@ impl Parser {
                 self.expect(Tok::Gt)?;
                 Ok(Type::map(key, value))
             }
-            other => Err(CompileError::new(
-                format!("unknown type `{other}` (supported: int, int64, float, bool, void, atom, string, list<T>, map<K, V>, (T1, T2, ...))"),
-                span,
-            )),
+            // A `type` name: replaced by its definition once the module is parsed.
+            _ => Ok(Type::Named(name)),
         }
     }
 
@@ -398,13 +589,19 @@ impl Parser {
     fn stmt(&mut self) -> Result<Stmt> {
         let span = self.span();
         match self.peek() {
-            Tok::Let if matches!(self.tokens.get(self.pos + 1).map(|t| &t.tok), Some(Tok::LParen | Tok::LBrace | Tok::LBracket)) => {
+            Tok::Let
+                if matches!(
+                    self.tok_at(1),
+                    Some(Tok::LParen | Tok::LBrace | Tok::LBracket | Tok::Colon | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Minus)
+                ) =>
+            {
                 self.advance();
                 let pattern = self.pattern()?;
                 self.expect(Tok::Assign)?;
                 let value = self.expr()?;
+                let else_body = if self.eat(&Tok::Else) { Some(self.block()?) } else { None };
                 self.expect(Tok::Semi)?;
-                Ok(Stmt::LetPattern { pattern, value, span })
+                Ok(Stmt::LetPattern { pattern, value, else_body, span })
             }
             Tok::Let => {
                 self.advance();
@@ -412,6 +609,12 @@ impl Parser {
                 let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
                 self.expect(Tok::Assign)?;
                 let value = self.expr()?;
+                if *self.peek() == Tok::Else {
+                    return Err(CompileError::new(
+                        "`let ... else` needs a pattern that can fail to match, as in `let (:ok, user) = find(id) else { ... };`",
+                        self.span(),
+                    ));
+                }
                 self.expect(Tok::Semi)?;
                 Ok(Stmt::Let { name, ty, value, span })
             }
@@ -422,6 +625,16 @@ impl Parser {
                 Ok(Stmt::Return { value, span })
             }
             Tok::If => self.if_stmt(),
+            Tok::Match => {
+                // A `match` statement needs no `;` after its `}`.
+                let expr = self.expr()?;
+                if matches!(expr.kind, ExprKind::Match(..)) {
+                    self.eat(&Tok::Semi);
+                } else {
+                    self.expect(Tok::Semi)?;
+                }
+                Ok(Stmt::Expr { expr, span })
+            }
             _ => {
                 let expr = self.expr()?;
                 self.expect(Tok::Semi)?;
@@ -430,11 +643,13 @@ impl Parser {
         }
     }
 
-    /// A pattern: a name, `_`, a tuple `(a, _, (b, c))` / `(a,)`, or a map
-    /// `{tea, coffee: c, "x": y, [key]: (a, b)}`.
+    /// A pattern: a name, `_`, a literal (`0`, `"tea"`, `:ok`, `true`), a range
+    /// `1..9`, a string prefix `"user:" + rest`, a typed name `n: int`, a
+    /// tuple `(a, _, (b, c))` / `(a,)`, a list `[first, ...rest]` or a map
+    /// `{tea, coffee: c, "x": y, [key]: (a, b), ...others}`.
     fn pattern(&mut self) -> Result<Pattern> {
         let start = self.span();
-        match self.peek() {
+        match self.peek().clone() {
             Tok::LParen => {
                 self.advance();
                 let mut items = Vec::new();
@@ -447,6 +662,10 @@ impl Parser {
                     }
                 }
                 self.expect(Tok::RParen)?;
+                if items.len() == 1 && !comma && matches!(items[0], Pattern::Typed(..)) {
+                    // `(t: int)` groups a typed name, as in `{tea: (t: int)}`.
+                    return Ok(items.pop().unwrap());
+                }
                 if items.is_empty() || (items.len() == 1 && !comma) {
                     return Err(CompileError::new(
                         "a tuple pattern has two or more elements, or one with a comma: `(a,)`",
@@ -458,11 +677,25 @@ impl Parser {
             Tok::LBrace => {
                 self.advance();
                 let mut entries = Vec::new();
+                let mut rest = None;
                 while *self.peek() != Tok::RBrace {
+                    if self.eat(&Tok::Ellipsis) {
+                        let r = self.pattern()?;
+                        if !matches!(r, Pattern::Name(..) | Pattern::Skip) {
+                            return Err(CompileError::new("`...` in a map pattern takes a name: `{tea, ...others}`", start));
+                        }
+                        rest = Some(Box::new(r));
+                        self.eat(&Tok::Comma);
+                        if *self.peek() != Tok::RBrace {
+                            return Err(CompileError::new("`...rest` goes last in a map pattern", self.span()));
+                        }
+                        break;
+                    }
                     let k = self.key_or_expr()?;
                     if let (ExprKind::Var(name), Tok::Comma | Tok::RBrace) = (&k.kind, self.peek()) {
                         // `{tea}` binds `tea` to the value of the key `:tea`.
-                        entries.push((Expr::new(ExprKind::Atom(name.clone()), k.span), Pattern::Name(name.clone(), k.span)));
+                        let p = self.name_pattern(name.clone(), k.span)?;
+                        entries.push((Expr::new(ExprKind::Atom(name.clone()), k.span), p));
                     } else {
                         let k = map_key(k)?;
                         self.expect(Tok::Colon).map_err(|_| self.unexpected("`:` after a key in a map pattern"))?;
@@ -476,7 +709,7 @@ impl Parser {
                 if entries.is_empty() {
                     return Err(CompileError::new("a map pattern names at least one key: `{tea}`", start));
                 }
-                Ok(Pattern::Map(entries, start))
+                Ok(Pattern::Map(entries, rest, start))
             }
             Tok::LBracket => {
                 self.advance();
@@ -499,11 +732,92 @@ impl Parser {
                 self.expect(Tok::RBracket)?;
                 Ok(Pattern::List(items, rest, start))
             }
+            Tok::Str(text) => {
+                let lit = self.primary()?;
+                if self.eat(&Tok::Plus) {
+                    let rest = self.pattern()?;
+                    if !matches!(rest, Pattern::Name(..) | Pattern::Skip) {
+                        return Err(CompileError::new("after `\"prefix\" +` comes a name or `_`: `\"user:\" + id`", start));
+                    }
+                    return Ok(Pattern::Prefix(text, Box::new(rest), start));
+                }
+                Ok(Pattern::Literal(lit))
+            }
+            Tok::Int(_) | Tok::Float(_) | Tok::Minus => {
+                let lo = self.number_literal()?;
+                if self.eat(&Tok::DotDot) {
+                    let hi = self.number_literal()?;
+                    return Ok(Pattern::Range(lo, hi, start));
+                }
+                Ok(Pattern::Literal(lo))
+            }
+            Tok::True | Tok::False | Tok::Colon => Ok(Pattern::Literal(self.primary()?)),
             _ => {
-                let (name, span) = self.ident().map_err(|_| self.unexpected("a name, `_`, `(`, `[` or `{` in a pattern"))?;
-                Ok(if name == "_" { Pattern::Skip } else { Pattern::Name(name, span) })
+                let (name, span) = self.ident().map_err(|_| self.unexpected("a pattern (a name, `_`, a literal, `(`, `[` or `{`)"))?;
+                let p = if name == "_" { Pattern::Skip } else { self.name_pattern(name, span)? };
+                if self.eat(&Tok::Colon) {
+                    let ty = self.ty()?;
+                    return Ok(Pattern::Typed(Box::new(p), ty, start));
+                }
+                Ok(p)
             }
         }
+    }
+
+    /// A name in a pattern; a type name there is almost certainly a typed
+    /// pattern written wrong (`{tea: int}`).
+    fn name_pattern(&self, name: String, span: Span) -> Result<Pattern> {
+        if BUILTIN_TYPES.contains(&name.as_str()) {
+            return Err(CompileError::new(
+                format!("`{name}` is a type, not a name to bind: to check the type write `x: {name}` (in a map, `{{key: (x: {name})}}`)"),
+                span,
+            ));
+        }
+        Ok(Pattern::Name(name, span))
+    }
+
+    /// `5`, `-1.5`: a number literal in a pattern.
+    fn number_literal(&mut self) -> Result<Expr> {
+        let span = self.span();
+        let neg = self.eat(&Tok::Minus);
+        let lit = match self.peek().clone() {
+            Tok::Int(n) => ExprKind::Int(n),
+            Tok::Float(n) => ExprKind::Float(n),
+            _ => return Err(self.unexpected("a number")),
+        };
+        let lspan = self.advance().span;
+        let e = Expr::new(lit, lspan);
+        Ok(if neg { Expr::new(ExprKind::Unary(UnOp::Neg, Box::new(e)), span) } else { e })
+    }
+
+    /// `match (value) { pattern if guard -> result, pattern -> { ... } }`
+    fn match_expr(&mut self) -> Result<Expr> {
+        let span = self.expect(Tok::Match)?;
+        let value = self.expr()?;
+        self.expect(Tok::LBrace).map_err(|_| self.unexpected("`{` after the value of `match`"))?;
+        let mut arms = Vec::new();
+        while *self.peek() != Tok::RBrace {
+            let aspan = self.span();
+            let pattern = self.pattern()?;
+            let guard = if self.eat(&Tok::If) { Some(self.expr()?) } else { None };
+            self.expect(Tok::Arrow).map_err(|_| self.unexpected("`->` after the pattern of a `match` arm"))?;
+            if *self.peek() == Tok::LBrace {
+                let body = self.block()?;
+                arms.push(MatchArm { pattern, guard, body: ArmBody::Block(body), span: aspan });
+                self.eat(&Tok::Comma);
+            } else {
+                let e = self.expr()?;
+                arms.push(MatchArm { pattern, guard, body: ArmBody::Expr(e), span: aspan });
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect(Tok::RBrace).map_err(|_| self.unexpected("`,` or `}` after a `match` arm"))?;
+        if arms.is_empty() {
+            return Err(CompileError::new("a `match` needs at least one arm", span));
+        }
+        Ok(Expr::new(ExprKind::Match(Box::new(value), arms), span))
     }
 
     fn if_stmt(&mut self) -> Result<Stmt> {
@@ -584,19 +898,31 @@ impl Parser {
                 let key = self.expr()?;
                 self.expect(Tok::RBracket)?;
                 e = Expr::new(ExprKind::Index(Box::new(e), Box::new(key)), span);
+            } else if self.eat(&Tok::Question) {
+                e = Expr::new(ExprKind::Try(Box::new(e)), span);
             } else if *self.peek() == Tok::Dot {
                 self.advance();
-                let field = match self.peek().keyword() {
-                    Some(k) => {
+                let mut try_it = false;
+                let field = match self.peek().clone() {
+                    t if t.keyword().is_some() => {
                         self.advance();
-                        k.to_string()
+                        t.keyword().unwrap().to_string()
                     }
-                    None => self.ident()?.0,
+                    // `m.tea?`: the lexer keeps a `?` right after a name in the name.
+                    Tok::Ident(n) if n.ends_with('?') && self.tok_at(1) != Some(&Tok::LParen) => {
+                        self.advance();
+                        try_it = true;
+                        n.trim_end_matches('?').to_string()
+                    }
+                    _ => self.ident()?.0,
                 };
                 if *self.peek() == Tok::LParen {
                     return Err(self.unexpected("no `(` here: only a module name can be called as `Module.function(...)`"));
                 }
                 e = Expr::new(ExprKind::Field(Box::new(e), field), span);
+                if try_it {
+                    e = Expr::new(ExprKind::Try(Box::new(e)), span);
+                }
             } else {
                 return Ok(e);
             }
@@ -790,6 +1116,14 @@ impl Parser {
                 Ok(Self::cons(run, acc, span).expect("a spread was seen"))
             }
             Tok::LBrace => self.brace(),
+            Tok::Match => self.match_expr(),
+            // `user?`: the lexer keeps a `?` right after a name in the name.
+            Tok::Ident(name) if name.ends_with('?') && !matches!(self.tok_at(1), Some(Tok::LParen | Tok::Dot)) => {
+                self.advance();
+                let base = name.trim_end_matches('?').to_string();
+                let var = Expr::new(ExprKind::Var(base), span);
+                Ok(Expr::new(ExprKind::Try(Box::new(var)), span))
+            }
             Tok::Ident(name) => {
                 self.advance();
                 if *self.peek() == Tok::Dot {
@@ -798,21 +1132,22 @@ impl Parser {
                     // postfix loop in `unary` takes these).
                     let mut names = vec![name];
                     let mut k = self.pos;
-                    while matches!(self.tokens.get(k).map(|t| &t.tok), Some(Tok::Dot))
-                        && matches!(self.tokens.get(k + 1).map(|t| &t.tok), Some(Tok::Ident(_)))
-                    {
-                        if let Some(Tok::Ident(n)) = self.tokens.get(k + 1).map(|t| &t.tok) {
-                            names.push(n.clone());
-                        }
+                    let name_at = |k: usize| match self.tokens.get(k).map(|t| &t.tok) {
+                        Some(Tok::Ident(n)) => Some(n.clone()),
+                        Some(Tok::Match) => Some("match".to_string()),
+                        _ => None,
+                    };
+                    while matches!(self.tokens.get(k).map(|t| &t.tok), Some(Tok::Dot)) && name_at(k + 1).is_some() {
+                        names.push(name_at(k + 1).unwrap());
                         k += 2;
                     }
                     if names.len() > 1 && matches!(self.tokens.get(k).map(|t| &t.tok), Some(Tok::LParen)) {
                         let mut module = names.swap_remove(0);
                         self.expect(Tok::Dot)?;
-                        let (mut func, _) = self.ident()?;
+                        let (mut func, _) = self.function_name()?;
                         while self.eat(&Tok::Dot) {
                             module = format!("{module}.{func}");
-                            func = self.ident()?.0;
+                            func = self.function_name()?.0;
                         }
                         self.expect(Tok::LParen)?;
                         let args = self.args()?;
@@ -909,6 +1244,8 @@ mod tests {
             ExprKind::ListConcat(a, b) => format!("({} ++ {})", show(a), show(b)),
             ExprKind::Index(m, k) => format!("{}[{}]", show(m), show(k)),
             ExprKind::Field(m, f) => format!("{}.{f}", show(m)),
+            ExprKind::Match(v, arms) => format!("match {} [{} arms]", show(v), arms.len()),
+            ExprKind::Try(a) => format!("{}?", show(a)),
         }
     }
 
@@ -1098,5 +1435,37 @@ mod tests {
 
         let err = parse(lex("module M { pure export function f() { } }").unwrap()).unwrap_err();
         assert!(err.message.contains("export pure function"), "{}", err.message);
+    }
+
+    #[test]
+    fn unions_match_and_try() {
+        let m = parse(lex("module M { type R = (:ok, int) | :none; function f(x: R | string): int | :none { return 1; } }").unwrap()).unwrap();
+        assert_eq!(m.types[0].ty.to_string(), "(:ok, int) | :none");
+        assert_eq!(m.functions[0].params[0].ty.to_string(), "(:ok, int) | :none | string");
+        assert_eq!(m.functions[0].ret.to_string(), ":none | int");
+        let e = parse_expr("match (x) { 0 -> 1, 1..9 if x > 2 -> 2, \"a:\" + rest -> 3, n: int -> { return 4; } {tea, ...others} -> 5, _ -> 6 }");
+        let ExprKind::Match(_, arms) = &e.kind else { panic!() };
+        assert_eq!(arms.len(), 6);
+        assert!(matches!(arms[1].pattern, Pattern::Range(..)) && arms[1].guard.is_some());
+        assert!(matches!(arms[2].pattern, Pattern::Prefix(ref p, _, _) if p == "a:"));
+        assert!(matches!(arms[3].pattern, Pattern::Typed(_, Type::Int, _)) && matches!(arms[3].body, ArmBody::Block(_)));
+        assert!(matches!(arms[4].pattern, Pattern::Map(_, Some(_), _)));
+        assert_eq!(show(&parse_expr("load(find(id)?)?")), "load(find(id)?)?");
+        assert_eq!(show(&parse_expr("user?.name")), "user?.name");
+        assert_eq!(show(&parse_expr("binary.match(s, p)")), "binary.match(s, p)");
+        let m = parse(lex("module M { function f((a, b): (int, int)) { let (:ok, u) = g() else { return; }; match (a) { _ -> 1 } } }").unwrap()).unwrap();
+        let body = &m.functions[0].body;
+        assert_eq!(m.functions[0].params[0].name, "arg@1");
+        assert!(matches!(&body[0], Stmt::LetPattern { pattern: Pattern::Tuple(..), .. }));
+        assert!(matches!(&body[1], Stmt::LetPattern { else_body: Some(_), .. }));
+        assert!(matches!(&body[2], Stmt::Expr { .. }));
+        for (bad, want) in [
+            ("module M { function f() { let x = match (1) { 1 => 2 }; } }", "`->`"),
+            ("module M { function f() { let x = g() else { return; }; } }", "needs a pattern"),
+            ("module M { function f() { let x = match (1) { {a, ...r, b} -> 1 }; } }", "goes last"),
+        ] {
+            let err = parse(lex(bad).unwrap()).unwrap_err().message;
+            assert!(err.contains(want), "{bad}: {err}");
+        }
     }
 }
