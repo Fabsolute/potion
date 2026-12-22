@@ -2,7 +2,7 @@
 Module with function
 ==================
 
-module Ahmet {
+module Sample {
     export function add(x: int, y: int): int {
         return x + y;
     }

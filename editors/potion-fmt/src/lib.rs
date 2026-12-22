@@ -608,11 +608,11 @@ pub fn format(src: &str) -> Result<String, FormatError> {
 mod tests {
     use super::*;
 
-    const UGLY: &str = "module Ahmet {\nexport function add(x:int, y:int):int{\nreturn x + y;\n}\n}";
+    const UGLY: &str = "module Sample {\nexport function add(x:int, y:int):int{\nreturn x + y;\n}\n}";
 
     #[test]
     fn formats_example() {
-        let want = "module Ahmet {\n    export function add(x: int, y: int): int {\n        return x + y;\n    }\n}\n";
+        let want = "module Sample {\n    export function add(x: int, y: int): int {\n        return x + y;\n    }\n}\n";
         assert_eq!(format(UGLY).unwrap(), want);
     }
 
