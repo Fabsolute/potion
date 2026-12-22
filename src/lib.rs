@@ -9,6 +9,7 @@ pub mod error;
 pub mod externs;
 pub mod foreign;
 pub mod lexer;
+pub mod lock;
 pub mod parser;
 pub mod project;
 pub mod resolve;
@@ -48,8 +49,8 @@ pub struct RustSetup {
     /// The project's `.rs` files (`[build] rust = true`): Rust module name
     /// (the file stem) and absolute path.
     pub modules: Vec<(String, PathBuf)>,
-    /// The lock file that pins the crates' versions (`potion-rust.lock`
-    /// next to `potion.toml`), if there are dependencies.
+    /// The project root, whose `potion.lock` pins the crates' versions
+    /// (its Rust section), if there are dependencies.
     pub lock: Option<PathBuf>,
 }
 
@@ -768,12 +769,13 @@ pub fn build_nif(out: &CompileOutput, out_dir: &Path, target_dir: Option<&Path>)
     std::fs::write(crate_dir.join("Cargo.toml"), rustgen::cargo_toml(&out.module, &out.rust_setup)).map_err(io)?;
     std::fs::write(crate_dir.join(".cargo").join("config.toml"), rustgen::CARGO_CONFIG).map_err(io)?;
     std::fs::write(crate_dir.join("lib.rs"), rust).map_err(io)?;
-    // Every NIF crate of a project has the same dependencies, so one lock
-    // file pins them all: copied in before the build, back after it.
+    // Every NIF crate of a project has the same dependencies, so the Rust
+    // section of potion.lock pins them all: written as the crate's
+    // Cargo.lock before the build, read back after it.
     let crate_lock = crate_dir.join("Cargo.lock");
-    if let Some(lock) = &out.rust_setup.lock {
-        if lock.is_file() {
-            std::fs::copy(lock, &crate_lock).map_err(io)?;
+    if let Some(root) = &out.rust_setup.lock {
+        if let Some(text) = lock::Lock::read(root)?.cargo_lock() {
+            std::fs::write(&crate_lock, text).map_err(io)?;
         }
     }
 
@@ -793,17 +795,11 @@ pub fn build_nif(out: &CompileOutput, out_dir: &Path, target_dir: Option<&Path>)
     if !output.status.success() {
         return Err(nif_build_error(out, &String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr)));
     }
-    if let Some(lock) = &out.rust_setup.lock {
-        // Without the crate's own entry, which differs per module (Cargo adds it back).
+    if let Some(root) = &out.rust_setup.lock {
         if let Ok(text) = std::fs::read_to_string(&crate_lock) {
-            let shared = text
-                .split("\n[[package]]\n")
-                .filter(|block| !block.starts_with("name = \"potion_nif_"))
-                .collect::<Vec<_>>()
-                .join("\n[[package]]\n");
-            if std::fs::read_to_string(lock).ok().as_deref() != Some(shared.as_str()) {
-                std::fs::write(lock, shared).map_err(io)?;
-            }
+            let mut lock = lock::Lock::read(root)?;
+            lock.set_cargo_lock(&text)?;
+            lock.write(root)?;
         }
     }
 

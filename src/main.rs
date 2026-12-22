@@ -9,6 +9,7 @@ USAGE:
     potion check [<file.potion>...] [-I <dir>]
     potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] [-I <dir>]
     potion deps  [update]     fetch and compile the project's Hex dependencies
+                              (update: also lets the next build move Rust crates)
                               (`update`: move to the newest allowed versions)
 
 In a project (a potion.toml in the current directory or above it), `build` and
@@ -127,8 +128,17 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
             Some("update") => potion::deps::Fetch::UpdateAll,
             Some(other) => return Err(format!("error: unknown `deps` command `{other}`")),
         };
+        // Crates: Cargo resolves them again, to the newest versions, at the next build.
+        if fetch == potion::deps::Fetch::UpdateAll && !project.rust_dependencies.is_empty() {
+            let mut lock = potion::lock::Lock::read(&project.root).map_err(|e| format!("error: {e}"))?;
+            lock.rust.clear();
+            lock.write(&project.root).map_err(|e| format!("error: {e}"))?;
+            println!("Rust crates: newest versions at the next build");
+        }
         if project.dependencies.is_empty() {
-            println!("no dependencies in {}", potion::project::FILE);
+            if project.rust_dependencies.is_empty() {
+                println!("no dependencies in {}", potion::project::FILE);
+            }
             return Ok(());
         }
         let paths = potion::deps::ensure(&project, fetch).map_err(|e| format!("error: {e}"))?;

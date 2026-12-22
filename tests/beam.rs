@@ -1925,7 +1925,9 @@ fn extern_rust_functions() {
             "'Potion.Native':square_side(16.0) == 4.0",
         ],
     );
-    assert!(root.join("potion-rust.lock").is_file());
+    let lock = std::fs::read_to_string(root.join("potion.lock")).unwrap();
+    assert!(lock.contains("[[rust.package]]\n") && lock.contains("name = \"libm\""), "{lock}");
+    assert!(!lock.contains("potion_nif_") && !root.join("Cargo.lock").exists(), "{lock}");
 
     // An exported declaration in another file; a pure function of another
     // module calling it is inlined into the caller's NIF.

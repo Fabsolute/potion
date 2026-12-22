@@ -57,8 +57,6 @@ pub struct Project {
     pub rust_dependencies: Vec<(String, String)>,
 }
 
-/// The file that pins the versions of `[rust-dependencies]`, next to `potion.toml`.
-pub const RUST_LOCK_FILE: &str = "potion-rust.lock";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -205,7 +203,7 @@ impl Project {
                 modules.push((name, path));
             }
         }
-        let lock = (!self.rust_dependencies.is_empty()).then(|| self.root.join(RUST_LOCK_FILE));
+        let lock = (!self.rust_dependencies.is_empty()).then(|| self.root.clone());
         Ok(crate::RustSetup { dependencies: self.rust_dependencies.clone(), modules, lock })
     }
 

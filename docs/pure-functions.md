@@ -160,8 +160,8 @@ module M {
   declaration files.
 - Crates are listed under `[rust-dependencies]` in `potion.toml`, with the
   value Cargo.toml would have (`libm = "0.2"`, or a table with `features`).
-  Their exact versions are kept in `potion-rust.lock` next to `potion.toml`;
-  commit it. With `rust = true` under `[build]`, each `.rs` file of the source
+  Their exact versions are kept in `potion.lock` next to `potion.toml`,
+  together with the Hex packages; commit it. With `rust = true` under `[build]`, each `.rs` file of the source
   directories is a Rust module named after the file (`src/geometry.rs` is
   `extern rust module geometry`). `std`, `core` and the number types need
   nothing. A path whose first part is none of these is an error before cargo

@@ -59,7 +59,10 @@ compiler uses Elixir's Mix for resolving, downloading, checksums and building,
 so Elixir must be installed.
 
 - Exact versions and checksums are kept in `potion.lock` in the project root.
-  Commit it.
+  Commit it. The same file pins the [Rust crates](#rust-dependencies) in a
+  section of its own, so changing one kind of dependency never moves the
+  other. A `potion.lock` in Mix's own format (from before Rust crates) still
+  works and is rewritten on the next change.
 - `potion build` and `potion run` fetch missing packages first.
   `potion deps` fetches and compiles them; `potion deps update` moves to the
   newest versions the requirements allow.
@@ -79,8 +82,11 @@ through `extern rust`; see [pure functions](pure-functions.md#calling-rust).
 
 - Each value is what Cargo.toml would have: a version (`libm = "0.2"`) or a
   table (`{ version = "1", default-features = false }`).
-- Exact versions are kept in `potion-rust.lock` in the project root (Cargo's
-  lock file, shared by the NIF crates of all modules). Commit it.
+- Exact versions and checksums are kept in the Rust section of `potion.lock`
+  (Cargo's lock file, shared by the NIF crates of all modules), next to the
+  Hex packages. There is no `Cargo.lock` to commit. New crates are added at
+  the next build without moving the others; `potion deps update` lets the
+  next build move them all to the newest versions allowed.
 - Cargo downloads and builds the crates with the NIF of each module that
   needs them.
 - With `rust = true` under `[build]`, every `.rs` file in the source

@@ -28,7 +28,8 @@ potion deps  [update]
   In a project the first argument is a module name, full name for modules in
   a namespace. Outside a project it is a file, and the file's module runs.
 - `deps` fetches and compiles the project's Hex packages; `deps update` moves
-  to the newest versions the requirements allow.
+  them to the newest versions the requirements allow, and lets the next build
+  do the same for the Rust crates.
 
 ## Options
 
