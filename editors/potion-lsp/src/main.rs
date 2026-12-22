@@ -488,7 +488,10 @@ fn remote_target(
         let sym = *tr.types.get(ty)?;
         return Some((path, target_text, tr, sym));
     }
-    let (module, function) = r.remote.get(&tok)?.clone();
+    let (module, function) = match r.lib_calls.get(&tok) {
+        Some((m, f)) => (m.clone(), Some(f.clone())),
+        None => r.remote.get(&tok)?.clone(),
+    };
     // A shared extern declared in another file of the project.
     if let Some(here) = here {
         let shared = project::shared(here, text);
@@ -1173,10 +1176,10 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 }
                 j += 1;
             }
-            // Modifiers before `function`: `export`? `pure`?
+            // Modifiers before `function`: `export`? `pure`/`native`?
             let mut visibility = String::new();
             for k in i.saturating_sub(2)..i {
-                if matches!(toks[k].text.as_str(), "export" | "pure" | "unchecked") {
+                if matches!(toks[k].text.as_str(), "export" | "pure" | "unchecked" | "native") {
                     visibility.push_str(&toks[k].text);
                     visibility.push(' ');
                 }
@@ -1372,6 +1375,16 @@ mod tests {
         assert_eq!(full_n(1, 26), "```potion\nexport native type int\n```\n\nIntegers of any size (Erlang integers).");
         assert!(full_n(1, 36).starts_with("```potion\nexport native type list<T>\n```\n\nA list"));
         assert_eq!(hover_text(src, 2, 50).as_deref(), Some("export type Result<T, E> = (:ok, T) | (:error, E)"));
+    }
+
+    #[test]
+    fn hover_native_functions() {
+        let src = "module M {\n    function f(p: pid<int>): void receives int {\n        send(p, 1);\n        send(self(), 2);\n    }\n}\n";
+        assert_eq!(hover_text(src, 2, 9).as_deref(), Some("export native function send<T>(to: pid<T>, message: T): void"));
+        assert_eq!(hover_text(src, 3, 16).as_deref(), Some("export native function self<T>(): pid<T> receives T"));
+        // the module's own `send` wins
+        let own = "module M {\n    function send(x: int): int {\n        return send(x);\n    }\n}\n";
+        assert_eq!(hover_text(own, 2, 17).as_deref(), Some("function send(x: int): int"));
     }
 
     #[test]

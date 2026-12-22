@@ -605,8 +605,17 @@
               "type": "FIELD",
               "name": "purity",
               "content": {
-                "type": "SYMBOL",
-                "name": "pure"
+                "type": "CHOICE",
+                "members": [
+                  {
+                    "type": "SYMBOL",
+                    "name": "pure"
+                  },
+                  {
+                    "type": "SYMBOL",
+                    "name": "native"
+                  }
+                ]
               }
             },
             {
@@ -701,12 +710,21 @@
           ]
         },
         {
-          "type": "FIELD",
-          "name": "body",
-          "content": {
-            "type": "SYMBOL",
-            "name": "block"
-          }
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
+              "name": "body",
+              "content": {
+                "type": "SYMBOL",
+                "name": "block"
+              }
+            },
+            {
+              "type": "STRING",
+              "value": ";"
+            }
+          ]
         }
       ]
     },

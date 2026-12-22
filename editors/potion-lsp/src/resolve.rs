@@ -67,6 +67,10 @@ pub struct Resolved {
     /// token index -> (lib module, type) for built-in types used by their
     /// bare names (`Option`, `Result`), unless this module has its own.
     pub lib_types: HashMap<usize, (String, String)>,
+    /// token index -> (lib module, function) for calls of native functions
+    /// by their bare names (`send(pid, msg)`, `self()`), unless this module
+    /// has its own function of that name.
+    pub lib_calls: HashMap<usize, (String, String)>,
 }
 
 impl Resolved {
@@ -397,6 +401,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
     let mut current_extern: Option<String> = None;
     let mut shorthand = std::collections::HashSet::new();
     let mut module: Option<(String, usize)> = None;
+    let mut lib_calls: HashMap<usize, (String, String)> = HashMap::new();
     // `type Name = ...;` at module level.
     let mut types: HashMap<String, usize> = HashMap::new();
     // Type parameters: (first token, last token, names) of their function or type.
@@ -665,6 +670,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     if txt(j + 1) == "(" {
                         if let Some(&id) = functions.get(&t.text) {
                             refs.insert(j, id);
+                        } else if potion::builtin::native_function(&t.text).is_some() {
+                            lib_calls.insert(j, ("Core".to_string(), t.text.clone()));
                         }
                     } else if let Some(id) =
                         scopes.iter().rev().find_map(|s| s.get(&t.text).copied())
@@ -717,7 +724,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             lib_types.insert(k, (m, name.clone()));
         }
     }
-    Some(Resolved { tokens, symbols, refs, remote, namespace, uses, extern_modules, extern_fns, module, functions, shorthand, types, remote_types, lib_types })
+    Some(Resolved { tokens, symbols, refs, remote, namespace, uses, extern_modules, extern_fns, module, functions, shorthand, types, remote_types, lib_types, lib_calls })
 }
 
 #[cfg(test)]

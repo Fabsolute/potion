@@ -1251,7 +1251,7 @@
     "fields": {
       "body": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "block",
@@ -1283,6 +1283,10 @@
         "multiple": false,
         "required": false,
         "types": [
+          {
+            "type": "native",
+            "named": true
+          },
           {
             "type": "pure",
             "named": true

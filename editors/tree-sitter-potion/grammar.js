@@ -122,7 +122,7 @@ module.exports = grammar({
 
     function_declaration: $ => seq(
       optional(field('visibility', $.visibility)),
-      optional(field('purity', $.pure)),
+      optional(field('purity', choice($.pure, $.native))),
       'function',
       field('name', $.identifier),
       optional(field('type_parameters', $.type_parameters)),
@@ -131,7 +131,8 @@ module.exports = grammar({
       optional(seq(':', field('return_type', $.type))),
       // `receives T`: the messages its process takes.
       optional(seq('receives', field('receives', $.type))),
-      field('body', $.block),
+      // `native function send<T>(...): void;`: built in (Core only).
+      choice(field('body', $.block), ';'),
     ),
 
     // `<T, U>` after a function or type name.

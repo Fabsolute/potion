@@ -1555,3 +1555,52 @@ module P {
               (after_arm
                 (identifier)
                 (atom)))))))))
+
+==================
+Native functions
+==================
+
+module Core {
+    export native function send<T>(to: pid<T>, message: T): void;
+    native function self<T>(): pid<T> receives T;
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (visibility)
+        (native)
+        (identifier)
+        (type_parameters
+          (identifier))
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier)))))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier)))
+      (function_declaration
+        (native)
+        (identifier)
+        (type_parameters
+          (identifier))
+        (parameter_list)
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))))))
