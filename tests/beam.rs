@@ -1639,6 +1639,31 @@ module Order {
         let b = receive { n: int -> n };
         return (r, a, b);
     }
+    // Each `|>` has its own `_`: the nearest one around it.
+    function pair(a: int, b: int): int receives int {
+        send(self(), a * 10 + b);
+        return a * 100 + b;
+    }
+    function drain(acc: list<int>): list<int> receives int {
+        return receive {
+            n: int -> drain([...acc, n]),
+            after 0 -> acc,
+        };
+    }
+    export function nested_first(): (int, list<int>) receives int {
+        let r = noisy(1) |> pair(noisy(2) |> pair(noisy(3), _));
+        return (r, drain([]));
+    }
+    export function nested_both(): (int, list<int>) receives int {
+        let r = noisy(1) |> pair(noisy(2) |> pair(noisy(3), _), _);
+        return (r, drain([]));
+    }
+    export function nested_simple(a: int, b: int, c: int): (int, int) receives int {
+        let r1 = a |> pair(b |> pair(c, _));
+        let r2 = a |> pair(b |> pair(c, _), _);
+        let ignored = drain([]);
+        return (r1, r2);
+    }
     export function call_var(x: int): int {
         let f = (y: int) => y + 1;
         return x |> f() |> Int.max(10, _);
@@ -1664,6 +1689,12 @@ module Order {
         &dir,
         &[
             &f("order()", "{2, 1, 2}"),
+            // pair(1, pair(3, 2)); messages: 1, 2, 3, then the inner and
+            // the outer pair.
+            &f("nested_first()", "{402, [1, 2, 3, 32, 312]}"),
+            // pair(pair(3, 2), 1)
+            &f("nested_both()", "{30201, [1, 2, 3, 32, 3021]}"),
+            &f("nested_simple(1, 2, 3)", "{402, 30201}"),
             &f("call_var(3)", "10"),
             &f("call_var(30)", "31"),
             &f("in_guard([7, 8])", "7"),

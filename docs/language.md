@@ -761,11 +761,15 @@ module Pipes {
   `x |> Int.to_string()`.
 - `_` may appear once, and only as a whole argument of that call:
   `x |> f(_ + 1)` is an error, and so is `_` anywhere else.
+- Each `|>` has its own `_`, so in nested pipes `_` is the value of the
+  nearest `|>` around it: `a |> f(x |> g(y, _))` is `f(a, g(y, x))`, and
+  `a |> f(x |> g(y, _), _)` is `f(g(y, x), a)`.
 - `?` after a piped call applies to that call's result, and the chain can
   go on after it: `text |> Int.parse()? |> Int.abs()`.
 - `|>` is left-associative and binds looser than `+` and tighter than
   comparisons: `xs |> List.length() > 3` compares the length.
-- The left side is evaluated before the other arguments of the call.
+- The left side is evaluated before the other arguments of the call, so
+  in `a |> f(x |> g(y, _))` the order is `a`, `x`, `y`.
 - It can be used in pure functions and guards, as any call can.
 
 ## Numbers and conversions
