@@ -45,7 +45,7 @@
 (type (identifier) @type)
 (cast_expression type: (type) @type.builtin)
 ((type (identifier) @type.builtin)
-  (#any-of? @type.builtin "int" "int64" "float" "bool" "void" "atom" "string" "pid"))
+  (#any-of? @type.builtin "int" "int64" "float" "bool" "void" "atom" "string" "pid" "bytes"))
 (generic_type name: (identifier) @type)
 ((generic_type name: (identifier) @type.builtin)
   (#any-of? @type.builtin "list" "map" "pid" "Result" "Option" "server" "Topic" "ref"))
@@ -188,3 +188,8 @@
 (topic_value name: (identifier) @type.builtin)
 (supervisor_child name: (identifier) @type)
 (supervisor_child value: (identifier) @type)
+
+; `bytes[u8(v), bytes(b, n), ...rest]`: segments read like calls.
+(bytes_open) @type.builtin
+(bytes_literal (call_expression function: (identifier) @function.builtin))
+(bytes_pattern (struct_pattern name: (identifier) @function.builtin))

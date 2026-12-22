@@ -3025,3 +3025,81 @@ module M {
                 (field_name))
               (unary_expression
                 (identifier)))))))))
+
+================
+Bytes
+================
+
+module M {
+    function f(d: bytes): bytes {
+        if let bytes[0x89, "PNG", ..._] = d {
+            return bytes[0xCA_FE];
+        }
+        let bytes[u8(v), bytes(b, v), ...rest] = d else {
+            return bytes[];
+        };
+        return bytes[0Xff, u16le(v), bytes(b), ...rest];
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (if_statement
+            (bytes_pattern
+              (bytes_open)
+              (integer)
+              (string
+                (string_content))
+              (rest_pattern
+                (identifier)))
+            (identifier)
+            (block
+              (return_statement
+                (bytes_literal
+                  (bytes_open)
+                  (integer)))))
+          (let_statement
+            (bytes_pattern
+              (bytes_open)
+              (struct_pattern
+                (identifier)
+                (identifier))
+              (struct_pattern
+                (identifier)
+                (identifier)
+                (identifier))
+              (rest_pattern
+                (identifier)))
+            (identifier)
+            (block
+              (return_statement
+                (bytes_literal
+                  (bytes_open)))))
+          (return_statement
+            (bytes_literal
+              (bytes_open)
+              (integer)
+              (call_expression
+                (identifier)
+                (argument_list
+                  (identifier)))
+              (call_expression
+                (identifier)
+                (argument_list
+                  (identifier)))
+              (spread
+                (identifier)))))))))

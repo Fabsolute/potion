@@ -468,6 +468,7 @@ module.exports = grammar({
       $.tuple_pattern,
       $.map_pattern,
       $.list_pattern,
+      $.bytes_pattern,
       $.parenthesized_pattern,
       $._literal_pattern,
       $.range_pattern,
@@ -538,6 +539,17 @@ module.exports = grammar({
 
     rest_pattern: $ => seq('...', $._pattern),
 
+    // `bytes[u8(version), bytes(body, size), 0x89, "PNG", ...rest]`: the
+    // segments read like calls (`u16le(n)`), `bytes(x, n)` takes n bytes.
+    bytes_pattern: $ => seq(
+      alias(token(seq('bytes', '[')), $.bytes_open),
+      optional(choice(
+        seq(commaSep1($._pattern), optional(seq(',', $.rest_pattern)), optional(',')),
+        seq($.rest_pattern, optional(',')),
+      )),
+      ']',
+    ),
+
     // `{tea, coffee: c, ...others}` (the rest last)
     map_pattern: $ => seq(
       '{',
@@ -600,6 +612,7 @@ module.exports = grammar({
       $.atom,
       $.string,
       $.list,
+      $.bytes_literal,
     ),
 
     binary_expression: $ => {
@@ -787,7 +800,8 @@ module.exports = grammar({
     identifier: _ => /[A-Za-z_][A-Za-z0-9_]*/,
 
     // `60_000`: a `_` only between two digits.
-    integer: _ => /[0-9](_?[0-9])*/,
+    // `60_000`, `0xCA_FE`
+    integer: _ => /0[xX][0-9a-fA-F](_?[0-9a-fA-F])*|[0-9](_?[0-9])*/,
 
     // A float needs digits on both sides of the dot; an exponent is only
     // allowed after a fraction (same as the compiler's lexer).
@@ -812,6 +826,14 @@ module.exports = grammar({
     escape_sequence: _ => token.immediate(/\\[ntr0\\"]/),
 
     list: $ => seq('[', commaSep(choice($._expression, $.spread)), optional(','), ']'),
+
+    // `bytes[u8(version), u16(size), ...body]`
+    bytes_literal: $ => seq(
+      alias(token(seq('bytes', '[')), $.bytes_open),
+      commaSep(choice($._expression, $.spread)),
+      optional(','),
+      ']',
+    ),
 
     comment: _ => token(seq('//', /[^\n]*/)),
   },

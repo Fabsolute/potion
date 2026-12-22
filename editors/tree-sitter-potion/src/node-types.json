@@ -28,6 +28,10 @@
             "named": true
           },
           {
+            "type": "bytes_literal",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -139,6 +143,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -259,6 +267,10 @@
         },
         {
           "type": "boolean",
+          "named": true
+        },
+        {
+          "type": "bytes_literal",
           "named": true
         },
         {
@@ -407,6 +419,10 @@
             "named": true
           },
           {
+            "type": "bytes_pattern",
+            "named": true
+          },
+          {
             "type": "equal_pattern",
             "named": true
           },
@@ -502,6 +518,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -622,6 +642,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -801,6 +825,10 @@
             "named": true
           },
           {
+            "type": "bytes_literal",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -973,6 +1001,232 @@
     }
   },
   {
+    "type": "bytes_literal",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "as_const",
+          "named": true
+        },
+        {
+          "type": "atom",
+          "named": true
+        },
+        {
+          "type": "binary_expression",
+          "named": true
+        },
+        {
+          "type": "boolean",
+          "named": true
+        },
+        {
+          "type": "bytes_literal",
+          "named": true
+        },
+        {
+          "type": "bytes_open",
+          "named": true
+        },
+        {
+          "type": "call_expression",
+          "named": true
+        },
+        {
+          "type": "cast_expression",
+          "named": true
+        },
+        {
+          "type": "catch_expression",
+          "named": true
+        },
+        {
+          "type": "field_expression",
+          "named": true
+        },
+        {
+          "type": "float",
+          "named": true
+        },
+        {
+          "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "index_expression",
+          "named": true
+        },
+        {
+          "type": "integer",
+          "named": true
+        },
+        {
+          "type": "lambda",
+          "named": true
+        },
+        {
+          "type": "list",
+          "named": true
+        },
+        {
+          "type": "list_comprehension",
+          "named": true
+        },
+        {
+          "type": "map",
+          "named": true
+        },
+        {
+          "type": "map_comprehension",
+          "named": true
+        },
+        {
+          "type": "match_expression",
+          "named": true
+        },
+        {
+          "type": "method_call_expression",
+          "named": true
+        },
+        {
+          "type": "parenthesized_expression",
+          "named": true
+        },
+        {
+          "type": "raise_expression",
+          "named": true
+        },
+        {
+          "type": "receive_expression",
+          "named": true
+        },
+        {
+          "type": "spawn_expression",
+          "named": true
+        },
+        {
+          "type": "spread",
+          "named": true
+        },
+        {
+          "type": "string",
+          "named": true
+        },
+        {
+          "type": "try_expression",
+          "named": true
+        },
+        {
+          "type": "tuple",
+          "named": true
+        },
+        {
+          "type": "unary_expression",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "bytes_pattern",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "as_pattern",
+          "named": true
+        },
+        {
+          "type": "atom",
+          "named": true
+        },
+        {
+          "type": "boolean",
+          "named": true
+        },
+        {
+          "type": "bytes_open",
+          "named": true
+        },
+        {
+          "type": "bytes_pattern",
+          "named": true
+        },
+        {
+          "type": "equal_pattern",
+          "named": true
+        },
+        {
+          "type": "float",
+          "named": true
+        },
+        {
+          "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "integer",
+          "named": true
+        },
+        {
+          "type": "list_pattern",
+          "named": true
+        },
+        {
+          "type": "map_pattern",
+          "named": true
+        },
+        {
+          "type": "negative_number",
+          "named": true
+        },
+        {
+          "type": "or_pattern",
+          "named": true
+        },
+        {
+          "type": "parenthesized_pattern",
+          "named": true
+        },
+        {
+          "type": "prefix_pattern",
+          "named": true
+        },
+        {
+          "type": "range_pattern",
+          "named": true
+        },
+        {
+          "type": "rest_pattern",
+          "named": true
+        },
+        {
+          "type": "string",
+          "named": true
+        },
+        {
+          "type": "struct_pattern",
+          "named": true
+        },
+        {
+          "type": "tuple_pattern",
+          "named": true
+        },
+        {
+          "type": "typed_pattern",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "call_expression",
     "named": true,
     "fields": {
@@ -1034,6 +1288,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -1157,6 +1415,10 @@
             "named": true
           },
           {
+            "type": "bytes_literal",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -1274,6 +1536,10 @@
         },
         {
           "type": "boolean",
+          "named": true
+        },
+        {
+          "type": "bytes_literal",
           "named": true
         },
         {
@@ -1485,6 +1751,10 @@
         },
         {
           "type": "boolean",
+          "named": true
+        },
+        {
+          "type": "bytes_literal",
           "named": true
         },
         {
@@ -1786,6 +2056,10 @@
             "named": true
           },
           {
+            "type": "bytes_literal",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -1906,6 +2180,10 @@
             "named": true
           },
           {
+            "type": "bytes_literal",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -2016,6 +2294,10 @@
             "named": true
           },
           {
+            "type": "bytes_pattern",
+            "named": true
+          },
+          {
             "type": "equal_pattern",
             "named": true
           },
@@ -2095,6 +2377,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -2225,6 +2511,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -2612,6 +2902,10 @@
             "named": true
           },
           {
+            "type": "bytes_literal",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -2732,6 +3026,10 @@
             "named": true
           },
           {
+            "type": "bytes_pattern",
+            "named": true
+          },
+          {
             "type": "equal_pattern",
             "named": true
           },
@@ -2811,6 +3109,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -2934,6 +3236,10 @@
             "named": true
           },
           {
+            "type": "bytes_literal",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -3045,6 +3351,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -3184,6 +3494,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -3374,6 +3688,10 @@
             "named": true
           },
           {
+            "type": "bytes_pattern",
+            "named": true
+          },
+          {
             "type": "equal_pattern",
             "named": true
           },
@@ -3459,6 +3777,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -3579,6 +3901,10 @@
         },
         {
           "type": "boolean",
+          "named": true
+        },
+        {
+          "type": "bytes_literal",
           "named": true
         },
         {
@@ -3705,6 +4031,10 @@
             "named": true
           },
           {
+            "type": "bytes_literal",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -3816,6 +4146,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -3945,6 +4279,10 @@
           "named": true
         },
         {
+          "type": "bytes_pattern",
+          "named": true
+        },
+        {
           "type": "equal_pattern",
           "named": true
         },
@@ -4052,6 +4390,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -4210,6 +4552,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -4374,6 +4720,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -4546,6 +4896,10 @@
             "named": true
           },
           {
+            "type": "bytes_pattern",
+            "named": true
+          },
+          {
             "type": "equal_pattern",
             "named": true
           },
@@ -4645,6 +4999,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -4762,6 +5120,10 @@
             "named": true
           },
           {
+            "type": "bytes_literal",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -4872,6 +5234,10 @@
             "named": true
           },
           {
+            "type": "bytes_pattern",
+            "named": true
+          },
+          {
             "type": "equal_pattern",
             "named": true
           },
@@ -4957,6 +5323,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -5107,6 +5477,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -5299,6 +5673,10 @@
             "named": true
           },
           {
+            "type": "bytes_literal",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -5450,6 +5828,10 @@
           "named": true
         },
         {
+          "type": "bytes_pattern",
+          "named": true
+        },
+        {
           "type": "equal_pattern",
           "named": true
         },
@@ -5587,6 +5969,10 @@
         },
         {
           "type": "boolean",
+          "named": true
+        },
+        {
+          "type": "bytes_literal",
           "named": true
         },
         {
@@ -5806,6 +6192,10 @@
             "named": true
           },
           {
+            "type": "bytes_literal",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -6001,6 +6391,10 @@
           "named": true
         },
         {
+          "type": "bytes_pattern",
+          "named": true
+        },
+        {
           "type": "equal_pattern",
           "named": true
         },
@@ -6085,6 +6479,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -6353,6 +6751,10 @@
           "named": true
         },
         {
+          "type": "bytes_literal",
+          "named": true
+        },
+        {
           "type": "call_expression",
           "named": true
         },
@@ -6560,6 +6962,10 @@
             "named": true
           },
           {
+            "type": "bytes_literal",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -6726,6 +7132,10 @@
           "named": true
         },
         {
+          "type": "bytes_pattern",
+          "named": true
+        },
+        {
           "type": "equal_pattern",
           "named": true
         },
@@ -6816,6 +7226,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_pattern",
             "named": true
           },
           {
@@ -6949,6 +7363,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -7148,6 +7566,10 @@
             "named": true
           },
           {
+            "type": "bytes_literal",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -7268,6 +7690,10 @@
             "named": true
           },
           {
+            "type": "bytes_literal",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -7381,6 +7807,10 @@
         },
         {
           "type": "boolean",
+          "named": true
+        },
+        {
+          "type": "bytes_pattern",
           "named": true
         },
         {
@@ -7641,6 +8071,10 @@
             "named": true
           },
           {
+            "type": "bytes_literal",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -7816,6 +8250,10 @@
             "named": true
           },
           {
+            "type": "bytes_literal",
+            "named": true
+          },
+          {
             "type": "call_expression",
             "named": true
           },
@@ -7936,6 +8374,10 @@
             "named": true
           },
           {
+            "type": "bytes_pattern",
+            "named": true
+          },
+          {
             "type": "equal_pattern",
             "named": true
           },
@@ -8015,6 +8457,10 @@
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "bytes_literal",
             "named": true
           },
           {
@@ -8244,6 +8690,10 @@
   {
     "type": "break",
     "named": false
+  },
+  {
+    "type": "bytes_open",
+    "named": true
   },
   {
     "type": "call",
