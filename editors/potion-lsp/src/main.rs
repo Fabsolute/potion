@@ -2000,9 +2000,9 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
 
 // ---------- completion ----------
 
-const KEYWORDS: [&str; 24] = [
+const KEYWORDS: [&str; 28] = [
     "module", "struct", "extern", "unchecked", "export", "pure", "inline", "function", "return", "let", "if", "else", "true", "false",
-    "namespace", "use", "match", "type", "receive", "receives", "spawn", "after", "for", "in",
+    "namespace", "use", "match", "type", "receive", "receives", "spawn", "after", "for", "in", "while", "const", "break", "continue",
 ];
 fn completions(text: &str) -> Vec<CompletionItem> {
     let mut items: Vec<CompletionItem> = KEYWORDS
@@ -2417,6 +2417,20 @@ mod cross_module_tests {
         let label = r.symbol_at(4, 9).unwrap();
         assert_eq!(r.symbols[label].kind, resolve::SymKind::Label);
         assert_eq!(r.symbol_at(6, 20), Some(label));
+    }
+
+    #[test]
+    fn while_loops() {
+        let src = "module M {\n    function f(xs: list<int>): int {\n        let rest = xs;\n        search: while let [x, ...more] = rest {\n            rest = more;\n            if x > 1 {\n                break search;\n            }\n        }\n        let g = () => rest;\n        return 0;\n    }\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        // the pattern's names in the body
+        assert_eq!(r.symbol_at(4, 20), r.symbol_at(3, 34));
+        assert_eq!(r.symbol_at(5, 16), r.symbol_at(3, 27));
+        // after the loop, `rest` is the `let`
+        assert_eq!(r.symbol_at(9, 23), r.symbol_at(2, 13));
+        let label = r.symbol_at(3, 10).unwrap();
+        assert_eq!(r.symbols[label].kind, resolve::SymKind::Label);
+        assert_eq!(r.symbol_at(6, 24), Some(label));
     }
 
     #[test]

@@ -12,8 +12,8 @@ use std::collections::HashMap;
 
 use potion_fmt::{Kind, Token};
 
-const KEYWORDS: [&str; 11] =
-    ["module", "export", "pure", "function", "return", "let", "if", "else", "true", "false", "for"];
+const KEYWORDS: [&str; 12] =
+    ["module", "export", "pure", "function", "return", "let", "if", "else", "true", "false", "for", "while"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymKind {
@@ -1306,6 +1306,28 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     continue;
                 }
             }
+            // `outer: while cond { ... }`: a label for the loop's body.
+            if t.text == "while" && t.kind == Kind::Word && j >= 2 && txt(j - 1) == ":" && tokens.get(j - 2).is_some_and(is_ident) {
+                let mut k = j + 1;
+                let mut d = 0usize;
+                while k < tokens.len() {
+                    let s = txt(k);
+                    if d == 0 && s == "{" && !opens_map(txt(k - 1)) {
+                        break;
+                    }
+                    match s {
+                        "(" | "[" | "{" => d += 1,
+                        ")" | "]" | "}" => d = d.saturating_sub(1),
+                        _ => {}
+                    }
+                    k += 1;
+                }
+                let end = matching_close(&tokens, k) + 1;
+                let id = symbols.len();
+                symbols.push(Symbol { name: tokens[j - 2].text.clone(), kind: SymKind::Label, def: j - 2 });
+                refs.insert(j - 2, id);
+                labels.push((tokens[j - 2].text.clone(), id, end));
+            }
             // `break outer;`, `continue outer;`
             if matches!(t.text.as_str(), "break" | "continue") && tokens.get(j + 1).is_some_and(is_ident) && txt(j + 2) == ";" {
                 let name = &tokens[j + 1].text;
@@ -1420,7 +1442,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 }
                 // `if let pattern = value { ... }`: the names are visible in
                 // the first block only.
-                "let" if j > 0 && txt(j - 1) == "if" => {
+                // `while let pattern = value { ... }` likewise.
+                "let" if j > 0 && matches!(txt(j - 1), "if" | "while") => {
                     let eq = scan_to(&tokens, j + 1, &["="]);
                     let names = bind_pattern(&tokens, j + 1, eq, SymKind::Variable, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs, &mut remote);
                     let block = scan_to(&tokens, eq + 1, &["{"]);
