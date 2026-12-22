@@ -1,0 +1,70 @@
+; Potion syntax highlighting
+; Zed: when patterns overlap, the later one wins, so generic rules come first.
+
+(identifier) @variable
+
+(comment) @comment
+
+[
+  "module"
+  "function"
+  "let"
+  "extern"
+] @keyword
+
+(elixir) @keyword
+(unchecked) @keyword
+
+[
+  "return"
+  "if"
+  "else"
+] @keyword
+
+(visibility) @keyword
+(pure) @keyword
+
+; Built-in types are plain identifiers in the grammar.
+(type (identifier) @type)
+(cast_expression type: (type) @type.builtin)
+((type (identifier) @type.builtin)
+  (#any-of? @type.builtin "int" "int64" "float" "bool" "void" "atom" "string"))
+(generic_type name: (identifier) @type.builtin)
+
+(module_declaration name: (identifier) @type)
+(extern_module name: (identifier) @type)
+(extern_module name: (dotted_name (identifier) @type))
+(extern_module alias: (identifier) @type)
+(extern_module "as" @keyword)
+(extern_function name: (identifier) @function)
+(extern_function name: (elixir_name) @function)
+(extern_function alias: (identifier) @function)
+(extern_function "as" @keyword)
+(function_declaration name: (identifier) @function)
+(call_expression function: (identifier) @function)
+(remote_function module: (identifier) @type)
+(namespace_declaration "namespace" @keyword)
+(use_declaration "use" @keyword)
+(path (identifier) @type)
+(remote_function name: (identifier) @function)
+(parameter name: (identifier) @variable.parameter)
+(let_statement name: (identifier) @variable)
+
+(string) @string
+(escape_sequence) @string.escape
+(atom) @string.special.symbol
+
+(integer) @number
+(float) @number
+(boolean) @boolean
+
+[
+  "+" "-" "*" "/" "%"
+  "==" "!=" "<" "<=" ">" ">="
+  "&&" "||" "!" "="
+] @operator
+
+["(" ")" "{" "}" "[" "]"] @punctuation.bracket
+(generic_type ["<" ">"] @punctuation.bracket)
+["," ";" ":" "."] @punctuation.delimiter
+

@@ -1,0 +1,22 @@
+{
+  "name": "tree-sitter-potion",
+  "version": "0.1.0",
+  "description": "Tree-sitter grammar for the Potion language",
+  "main": "bindings/node",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "generate": "tree-sitter generate",
+    "test": "tree-sitter test"
+  },
+  "devDependencies": {
+    "tree-sitter-cli": "^0.27.3"
+  },
+  "tree-sitter": [
+    {
+      "scope": "source.potion",
+      "file-types": ["potion"],
+      "highlights": "queries/highlights.scm"
+    }
+  ]
+}

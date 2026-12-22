@@ -4,7 +4,3 @@ _build/
 node_modules/
 erl_crash.dump
 .DS_Store
-
-# A git repository of its own: Zed builds the grammar from one of its commits
-# (see editors/README.md).
-editors/tree-sitter-potion/

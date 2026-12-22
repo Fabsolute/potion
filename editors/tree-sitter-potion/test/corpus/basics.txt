@@ -1,0 +1,514 @@
+==================
+Module with function
+==================
+
+module Ahmet {
+    export function add(x: int, y: int): int {
+        return x + y;
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    name: (identifier)
+    body: (module_body
+      (function_declaration
+        visibility: (visibility)
+        name: (identifier)
+        parameters: (parameter_list
+          (parameter name: (identifier) type: (type (identifier)))
+          (parameter name: (identifier) type: (type (identifier))))
+        return_type: (type (identifier))
+        body: (block
+          (return_statement
+            value: (binary_expression
+              left: (identifier)
+              right: (identifier))))))))
+
+==================
+Precedence and unary
+==================
+
+module M {
+    function f(): int {
+        return -g(x, 1) * (2 + 3) - a % b;
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    name: (identifier)
+    body: (module_body
+      (function_declaration
+        name: (identifier)
+        parameters: (parameter_list)
+        return_type: (type (identifier))
+        body: (block
+          (return_statement
+            value: (binary_expression
+              left: (binary_expression
+                left: (unary_expression
+                  operand: (call_expression
+                    function: (identifier)
+                    arguments: (argument_list (identifier) (integer))))
+                right: (parenthesized_expression
+                  (binary_expression left: (integer) right: (integer))))
+              right: (binary_expression
+                left: (identifier)
+                right: (identifier)))))))))
+
+==================
+Logical operators are left-associative with && above ||
+==================
+
+module M {
+    function f(): bool {
+        return a < b && b < c || d;
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    name: (identifier)
+    body: (module_body
+      (function_declaration
+        name: (identifier)
+        parameters: (parameter_list)
+        return_type: (type (identifier))
+        body: (block
+          (return_statement
+            value: (binary_expression
+              left: (binary_expression
+                left: (binary_expression left: (identifier) right: (identifier))
+                right: (binary_expression left: (identifier) right: (identifier)))
+              right: (identifier))))))))
+
+==================
+Let, if / else if / else, comments, floats and bools
+==================
+
+// leading comment
+module M {
+    function g(n: int): float {
+        let a: float = 1.5e3; // trailing
+        let b = true;
+        if n == 0 {
+            return a;
+        } else if !b {
+            return 2.0;
+        } else {
+            h(n);
+            return 0.25;
+        }
+    }
+}
+
+---
+
+(source_file
+  (comment)
+  (module_declaration
+    name: (identifier)
+    body: (module_body
+      (function_declaration
+                name: (identifier)
+        parameters: (parameter_list
+          (parameter name: (identifier) type: (type (identifier))))
+        return_type: (type (identifier))
+        body: (block
+          (let_statement name: (identifier) type: (type (identifier)) value: (float))
+          (comment)
+          (let_statement name: (identifier) value: (boolean))
+          (if_statement
+            condition: (binary_expression left: (identifier) right: (integer))
+            consequence: (block (return_statement value: (identifier)))
+            alternative: (else_clause
+              (if_statement
+                condition: (unary_expression operand: (identifier))
+                consequence: (block (return_statement value: (float)))
+                alternative: (else_clause
+                  (block
+                    (expression_statement
+                      (call_expression
+                        function: (identifier)
+                        arguments: (argument_list (identifier))))
+                    (return_statement value: (float))))))))))))
+
+==================
+Void functions: no return type, explicit void, bare return
+==================
+
+module M {
+    export function log(x: int) {
+        if x < 0 {
+            return;
+        }
+        show(x);
+    }
+
+    function nothing(): void {
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    name: (identifier)
+    body: (module_body
+      (function_declaration
+        visibility: (visibility)
+        name: (identifier)
+        parameters: (parameter_list
+          (parameter name: (identifier) type: (type (identifier))))
+        body: (block
+          (if_statement
+            condition: (binary_expression left: (identifier) right: (integer))
+            consequence: (block (return_statement)))
+          (expression_statement
+            (call_expression
+              function: (identifier)
+              arguments: (argument_list (identifier))))))
+      (function_declaration
+        name: (identifier)
+        parameters: (parameter_list)
+        return_type: (type (identifier))
+        body: (block)))))
+
+==================
+Pure modules and pure functions
+==================
+
+pure module P {
+    export pure function sq(x: int): int {
+        return x * x;
+    }
+    pure function id(x: int): int {
+        return x;
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    purity: (pure)
+    name: (identifier)
+    body: (module_body
+      (function_declaration
+        visibility: (visibility)
+        purity: (pure)
+        name: (identifier)
+        parameters: (parameter_list
+          (parameter name: (identifier) type: (type (identifier))))
+        return_type: (type (identifier))
+        body: (block
+          (return_statement
+            value: (binary_expression left: (identifier) right: (identifier)))))
+      (function_declaration
+        purity: (pure)
+        name: (identifier)
+        parameters: (parameter_list
+          (parameter name: (identifier) type: (type (identifier))))
+        return_type: (type (identifier))
+        body: (block
+          (return_statement value: (identifier)))))))
+
+==================
+Remote calls to other modules
+==================
+
+module Main {
+    export function f(): int {
+        return Geometry.area(3, 4) + g(1.5);
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    name: (identifier)
+    body: (module_body
+      (function_declaration
+        visibility: (visibility)
+        name: (identifier)
+        parameters: (parameter_list)
+        return_type: (type (identifier))
+        body: (block
+          (return_statement
+            value: (binary_expression
+              left: (call_expression
+                function: (remote_function module: (identifier) name: (identifier))
+                arguments: (argument_list (integer) (integer)))
+              right: (call_expression
+                function: (identifier)
+                arguments: (argument_list (float))))))))))
+
+==================
+Casts
+==================
+
+module M {
+    function f(x: float, n: int): int {
+        let y: float = (float) n / 2;
+        let b: int64 = (int64) n;
+        return (int) x * 2 + (int) -(x + y) - (n) - int_count;
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    name: (identifier)
+    body: (module_body
+      (function_declaration
+        name: (identifier)
+        parameters: (parameter_list
+          (parameter name: (identifier) type: (type (identifier)))
+          (parameter name: (identifier) type: (type (identifier))))
+        return_type: (type (identifier))
+        body: (block
+          (let_statement
+            name: (identifier)
+            type: (type (identifier))
+            value: (binary_expression
+              left: (cast_expression type: (type) value: (identifier))
+              right: (integer)))
+          (let_statement
+            name: (identifier)
+            type: (type (identifier))
+            value: (cast_expression type: (type) value: (identifier)))
+          (return_statement
+            value: (binary_expression
+              left: (binary_expression
+                left: (binary_expression
+                  left: (binary_expression
+                    left: (cast_expression type: (type) value: (identifier))
+                    right: (integer))
+                  right: (cast_expression
+                    type: (type)
+                    value: (unary_expression
+                      operand: (parenthesized_expression
+                        (binary_expression left: (identifier) right: (identifier))))))
+                right: (parenthesized_expression (identifier)))
+              right: (identifier))))))))
+
+==================
+Extern modules, atoms, strings and lists
+==================
+
+extern module lists {
+    function reverse(xs: list<int>): list<int>;
+    unchecked function go(s: string);
+}
+
+module I {
+    export function f(): list<list<string>> {
+        let a: atom = :"not ok";
+        return [["a\n", "b"], [], ] == lists.reverse([1, 2]) && a != :ok;
+    }
+}
+
+extern elixir module String as Str {
+    function upcase(s: string): string;
+}
+
+extern elixir module Date.Range {
+    function new(a: atom, b: atom): atom;
+}
+
+---
+
+(source_file
+  (extern_module
+    name: (identifier)
+    body: (extern_body
+      (extern_function
+        name: (identifier)
+        parameters: (parameter_list
+          (parameter
+            name: (identifier)
+            type: (type (generic_type name: (identifier) argument: (type (identifier))))))
+        return_type: (type (generic_type name: (identifier) argument: (type (identifier)))))
+      (extern_function
+        unchecked: (unchecked)
+        name: (identifier)
+        parameters: (parameter_list
+          (parameter name: (identifier) type: (type (identifier)))))))
+  (module_declaration
+    name: (identifier)
+    body: (module_body
+      (function_declaration
+        visibility: (visibility)
+        name: (identifier)
+        parameters: (parameter_list)
+        return_type: (type
+          (generic_type
+            name: (identifier)
+            argument: (type (generic_type name: (identifier) argument: (type (identifier))))))
+        body: (block
+          (let_statement name: (identifier) type: (type (identifier)) value: (atom))
+          (return_statement
+            value: (binary_expression
+              left: (binary_expression
+                left: (list
+                  (list
+                    (string (string_content) (escape_sequence))
+                    (string (string_content)))
+                  (list))
+                right: (call_expression
+                  function: (remote_function module: (identifier) name: (identifier))
+                  arguments: (argument_list (list (integer) (integer)))))
+              right: (binary_expression left: (identifier) right: (atom))))))))
+  (extern_module
+    elixir: (elixir)
+    name: (identifier)
+    alias: (identifier)
+    body: (extern_body
+      (extern_function
+        name: (identifier)
+        parameters: (parameter_list
+          (parameter name: (identifier) type: (type (identifier))))
+        return_type: (type (identifier)))))
+  (extern_module
+    elixir: (elixir)
+    name: (dotted_name (identifier) (identifier))
+    body: (extern_body
+      (extern_function
+        name: (identifier)
+        parameters: (parameter_list
+          (parameter name: (identifier) type: (type (identifier)))
+          (parameter name: (identifier) type: (type (identifier))))
+        return_type: (type (identifier))))))
+
+==================
+Extern-only file with exported functions
+==================
+
+extern module lists {
+    export function sum(xs: list<int>): int;
+    export unchecked function max(xs: list<int>): int;
+}
+
+---
+
+(source_file
+  (extern_module
+    name: (identifier)
+    body: (extern_body
+      (extern_function
+        visibility: (visibility)
+        name: (identifier)
+        parameters: (parameter_list
+          (parameter
+            name: (identifier)
+            type: (type (generic_type name: (identifier) argument: (type (identifier))))))
+        return_type: (type (identifier)))
+      (extern_function
+        visibility: (visibility)
+        unchecked: (unchecked)
+        name: (identifier)
+        parameters: (parameter_list
+          (parameter
+            name: (identifier)
+            type: (type (generic_type name: (identifier) argument: (type (identifier))))))
+        return_type: (type (identifier))))))
+
+==================
+Elixir names ending in ? or ! with aliases
+==================
+
+extern elixir module Jason {
+    export function encode! as encode(x: atom): string;
+    function valid? as is_valid(s: string): bool;
+    function decode as dec(s: string): atom;
+}
+
+module J {
+    function f(a: int): bool {
+        return a!=1 && Jason.is_valid("x");
+    }
+}
+
+---
+
+(source_file
+  (extern_module
+    elixir: (elixir)
+    name: (identifier)
+    body: (extern_body
+      (extern_function
+        visibility: (visibility)
+        name: (elixir_name)
+        alias: (identifier)
+        parameters: (parameter_list (parameter name: (identifier) type: (type (identifier))))
+        return_type: (type (identifier)))
+      (extern_function
+        name: (elixir_name)
+        alias: (identifier)
+        parameters: (parameter_list (parameter name: (identifier) type: (type (identifier))))
+        return_type: (type (identifier)))
+      (extern_function
+        name: (identifier)
+        alias: (identifier)
+        parameters: (parameter_list (parameter name: (identifier) type: (type (identifier))))
+        return_type: (type (identifier)))))
+  (module_declaration
+    name: (identifier)
+    body: (module_body
+      (function_declaration
+        name: (identifier)
+        parameters: (parameter_list (parameter name: (identifier) type: (type (identifier))))
+        return_type: (type (identifier))
+        body: (block
+          (return_statement
+            value: (binary_expression
+              left: (binary_expression left: (identifier) right: (integer))
+              right: (call_expression
+                function: (remote_function module: (identifier) name: (identifier))
+                arguments: (argument_list (string (string_content)))))))))))
+
+==================
+Namespaces and use
+==================
+
+namespace System.Text;
+use System;
+use Legacy;
+
+module Format {
+    function f(namespace: int): int {
+        return Math.square(namespace) + System.Math.cube(1);
+    }
+}
+
+---
+
+(source_file
+  (namespace_declaration path: (path (identifier) (identifier)))
+  (use_declaration path: (path (identifier)))
+  (use_declaration path: (path (identifier)))
+  (module_declaration
+    name: (identifier)
+    body: (module_body
+      (function_declaration
+        name: (identifier)
+        parameters: (parameter_list (parameter name: (identifier) type: (type (identifier))))
+        return_type: (type (identifier))
+        body: (block
+          (return_statement
+            value: (binary_expression
+              left: (call_expression
+                function: (remote_function module: (identifier) name: (identifier))
+                arguments: (argument_list (identifier)))
+              right: (call_expression
+                function: (remote_function module: (identifier) module: (identifier) name: (identifier))
+                arguments: (argument_list (integer))))))))))
