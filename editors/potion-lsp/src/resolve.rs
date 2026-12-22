@@ -25,6 +25,8 @@ pub enum SymKind {
     Type,
     /// A struct's field: `name` in `struct User(name: string)`.
     Field,
+    /// `outer` in `outer: for ...`, `break outer;`
+    Label,
 }
 
 /// What a `StructDecl` declares.
@@ -543,6 +545,24 @@ fn define_type_params(
 
 /// The first token from `start` on that is one of `stops` outside any
 /// brackets (or the closing bracket of the enclosing ones, or the end).
+/// The bracket that closes the one at `open` (`;` inside does not stop it).
+fn matching_close(tokens: &[Token], open: usize) -> usize {
+    let mut depth = 0usize;
+    for (k, t) in tokens.iter().enumerate().skip(open) {
+        match t.text.as_str() {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => {
+                depth -= 1;
+                if depth == 0 {
+                    return k;
+                }
+            }
+            _ => {}
+        }
+    }
+    tokens.len()
+}
+
 fn scan_to(tokens: &[Token], start: usize, stops: &[&str]) -> usize {
     let mut depth = 0usize;
     let mut k = start;
@@ -1183,6 +1203,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         // scope: (token, scope, names).
         let mut for_skips: HashMap<usize, usize> = HashMap::new();
         let mut for_names: Vec<(usize, usize, Vec<(String, usize)>)> = Vec::new();
+        // `outer: for ...`: (name, symbol, end of the loop).
+        let mut labels: Vec<(String, usize, usize)> = Vec::new();
         while j < tokens.len() {
             while let Some(&(end, keep)) = lambdas.last() {
                 if j < end {
@@ -1246,13 +1268,19 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                         // The body: after `if filter`, the block.
                         let body = if txt(k) == "{" { k } else { scan_to(&tokens, k, &["{"]) };
                         if txt(body) == "{" {
-                            end = Some(scan_to(&tokens, body + 1, &[]) + 1);
+                            end = Some(matching_close(&tokens, body) + 1);
                         }
                     }
                     break;
                 }
-                let end = if bracketed { scan_to(&tokens, j + 1, &[]) } else { end.unwrap_or(tokens.len()) };
+                let end = if bracketed { matching_close(&tokens, j - 1) } else { end.unwrap_or(tokens.len()) };
                 lambdas.push((end, keep));
+                if !bracketed && j >= 2 && txt(j - 1) == ":" && tokens.get(j - 2).is_some_and(is_ident) {
+                    let id = symbols.len();
+                    symbols.push(Symbol { name: tokens[j - 2].text.clone(), kind: SymKind::Label, def: j - 2 });
+                    refs.insert(j - 2, id);
+                    labels.push((tokens[j - 2].text.clone(), id, end));
+                }
                 j += 1;
                 continue;
             }
@@ -1277,6 +1305,15 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     j = body;
                     continue;
                 }
+            }
+            // `break outer;`, `continue outer;`
+            if matches!(t.text.as_str(), "break" | "continue") && tokens.get(j + 1).is_some_and(is_ident) && txt(j + 2) == ";" {
+                let name = &tokens[j + 1].text;
+                if let Some(&(_, id, _)) = labels.iter().rev().find(|(n, _, end)| n == name && *end > j) {
+                    refs.insert(j + 1, id);
+                }
+                j += 2;
+                continue;
             }
             match t.text.as_str() {
                 "(" | "[" => {
@@ -1393,14 +1430,14 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 }
                 // `let (a, _, b) = ...;`, `let {tea, coffee: c} = m;`,
                 // `let [first, ...rest] = xs;`, `let :ok = x else { ... };`
-                "let" if !(tokens.get(j + 1).is_some_and(is_ident) && matches!(txt(j + 2), "=" | ":")) => {
+                "let" | "const" if txt(j.wrapping_sub(1)) != "as" && !(tokens.get(j + 1).is_some_and(is_ident) && matches!(txt(j + 2), "=" | ":")) => {
                     let end = scan_to(&tokens, j + 1, &["="]);
                     let names = bind_pattern(&tokens, j + 1, end, SymKind::Variable, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs, &mut remote);
                     pending.push((scopes.len() - 1, names));
                     j = end;
                     continue;
                 }
-                "let" if tokens.get(j + 1).is_some_and(is_ident) => {
+                "let" | "const" if txt(j.wrapping_sub(1)) != "as" && tokens.get(j + 1).is_some_and(is_ident) => {
                     let id = symbols.len();
                     let name = tokens[j + 1].text.clone();
                     symbols.push(Symbol { name: name.clone(), kind: SymKind::Variable, def: j + 1 });

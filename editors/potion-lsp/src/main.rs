@@ -1327,6 +1327,7 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
             let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, text));
             format!("{}: {}", sym.name, binding_type(&r, &bindings, sym_id)?)
         }
+        resolve::SymKind::Label => format!("label {}", sym.name),
         _ => item_hover(text, &r, sym_id)? + &doc_comment(text, &r, sym_id),
     };
     Some(markdown(shown))
@@ -2399,6 +2400,23 @@ mod cross_module_tests {
         // after the comprehension, `n` is the `let`
         assert_eq!(r.symbol_at(7, 15), r.symbol_at(6, 12));
         assert_ne!(r.symbol_at(6, 32), r.symbol_at(6, 12));
+    }
+
+    #[test]
+    fn const_labels_assignment() {
+        let src = "module M {\n    function f(xs: list<int>): int {\n        const tax = 2;\n        let sum = 0;\n        outer: for x in xs {\n            sum = sum + x + tax;\n            break outer;\n        }\n        let g = () => sum as const;\n        return sum;\n    }\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        let tax = r.symbol_at(2, 15);
+        assert!(tax.is_some());
+        assert_eq!(r.symbol_at(5, 30), tax);
+        // the assignment and its value name the `let`
+        assert_eq!(r.symbol_at(5, 13), r.symbol_at(3, 13));
+        assert_eq!(r.symbol_at(5, 19), r.symbol_at(3, 13));
+        assert_eq!(r.symbol_at(8, 23), r.symbol_at(3, 13));
+        // `break outer;`
+        let label = r.symbol_at(4, 9).unwrap();
+        assert_eq!(r.symbols[label].kind, resolve::SymKind::Label);
+        assert_eq!(r.symbol_at(6, 20), Some(label));
     }
 
     #[test]
