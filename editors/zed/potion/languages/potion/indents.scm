@@ -9,3 +9,5 @@
 (argument_list ")" @end) @indent
 (extern_body "}" @end) @indent
 (list "]" @end) @indent
+(list_comprehension "]" @end) @indent
+(map_comprehension "}" @end) @indent

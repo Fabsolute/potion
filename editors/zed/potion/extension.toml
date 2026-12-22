@@ -8,8 +8,8 @@ description = "Potion language support: syntax highlighting, indentation, bracke
 # Zed builds the grammar from a git commit of this repository, in `path`. After
 # changing the grammar, commit it and run editors/zed/sync.sh to update `rev`.
 [grammars.potion]
-repository = "file:///Users/uvv/dev/personal/potion"
-rev = "e183a6494253ffd0de9255889f88f5030e049d7d"
+repository = "file:///private/tmp/claude-501/s/039783471383/scratchpad/pclone"
+rev = "1a0848d048a917cbcec5d754e7d61b3e7a3b9d0a"
 path = "editors/tree-sitter-potion"
 
 # potion.lock is TOML: the grammar of Zed's TOML extension, at the same commit.
