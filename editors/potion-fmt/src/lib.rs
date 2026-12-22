@@ -134,7 +134,17 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
                     *i += 1;
                 }
             };
-            digits(&mut i);
+            // `0xCA_FE`: hex digits, kept as written.
+            if chars[i] == '0' && matches!(chars.get(i + 1), Some('x' | 'X')) && chars.get(i + 2).is_some_and(|d| d.is_ascii_hexdigit()) {
+                i += 2;
+                while i < chars.len()
+                    && (chars[i].is_ascii_hexdigit() || (chars[i] == '_' && chars.get(i + 1).is_some_and(|d| d.is_ascii_hexdigit())))
+                {
+                    i += 1;
+                }
+            } else {
+                digits(&mut i);
+            }
             if chars.get(i) == Some(&'.') && chars.get(i + 1).is_some_and(|d| d.is_ascii_digit()) {
                 i += 1;
                 digits(&mut i);
@@ -1105,5 +1115,12 @@ return n;
 "#;
         assert_eq!(format(src).unwrap(), src);
         assert_eq!(format("module M {\nfunction f(): int {\nlet a=try(x|>g());\nreturn m.try(1);\n}\n}\n").unwrap(), "module M {\n    function f(): int {\n        let a = try (x |> g());\n        return m.try(1);\n    }\n}\n");
+    }
+
+    #[test]
+    fn hex_and_bytes() {
+        let src = "module M {\nfunction f(d: bytes): bytes {\nif let bytes[0x89,\"PNG\",..._]=d {return bytes[0xCA_FE];}\nlet bytes[u8(v),bytes(b,v),...rest]=d else {return bytes[];};\nreturn bytes[0Xff, u16le(v), ...rest];\n}\n}\n";
+        let want = "module M {\n    function f(d: bytes): bytes {\n        if let bytes[0x89, \"PNG\", ..._] = d {\n            return bytes[0xCA_FE];\n        }\n        let bytes[u8(v), bytes(b, v), ...rest] = d else {\n            return bytes[];\n        };\n        return bytes[0Xff, u16le(v), ...rest];\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
     }
 }
