@@ -2068,7 +2068,26 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Result<Expr> {
+        self.unary_with(true)
+    }
+
+    /// A unary expression; `?` after it only with `question`.
+    fn unary_with(&mut self, question: bool) -> Result<Expr> {
         let span = self.span();
+        // `try f(x)?` is `(try f(x))?`.
+        if self.eat(&Tok::Try) {
+            let inner = self.unary_with(false)?;
+            let mut e = Expr::new(ExprKind::TryCatch(Box::new(inner)), span);
+            while question && self.eat(&Tok::Question) {
+                e = Expr::new(ExprKind::Try(Box::new(e)), span);
+            }
+            return Ok(e);
+        }
+        // `raise "text"` (as a statement, or a `match` arm's value).
+        if self.eat(&Tok::Raise) {
+            let text = self.binary(0)?;
+            return Ok(Expr::new(ExprKind::Raise(Box::new(text)), span));
+        }
         if self.eat(&Tok::Minus) {
             let e = self.unary()?;
             return Ok(Expr::new(ExprKind::Unary(UnOp::Neg, Box::new(e)), span));
@@ -2091,7 +2110,7 @@ impl Parser {
                 let key = self.expr()?;
                 self.expect(Tok::RBracket)?;
                 e = Expr::new(ExprKind::Index(Box::new(e), Box::new(key)), span);
-            } else if self.eat(&Tok::Question) {
+            } else if question && self.eat(&Tok::Question) {
                 e = Expr::new(ExprKind::Try(Box::new(e)), span);
             } else if *self.peek() == Tok::Dot {
                 self.advance();
@@ -2667,6 +2686,8 @@ mod tests {
             ExprKind::For(f) => format!("for [{} sources]", f.sources.len()),
             ExprKind::AsConst(n) => format!("{n} as const"),
             ExprKind::Try(a) => format!("{}?", show(a)),
+            ExprKind::TryCatch(a) => format!("try {}", show(a)),
+            ExprKind::Raise(a) => format!("raise {}", show(a)),
             ExprKind::Receive(_) => "receive".to_string(),
             ExprKind::Spawn(a) => format!("spawn {}", show(a)),
             ExprKind::Lambda(l) => format!("lambda/{}", l.params.len()),

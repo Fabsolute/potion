@@ -25,6 +25,8 @@ pub enum Tok {
     Match,
     For,
     While,
+    Try,
+    Raise,
     Const,
     // punctuation
     LBrace,
@@ -86,7 +88,7 @@ impl Tok {
     pub fn keyword(&self) -> Option<&'static str> {
         match self {
             Tok::Module | Tok::Export | Tok::Pure | Tok::Function | Tok::Return | Tok::Let | Tok::If | Tok::Else
-            | Tok::True | Tok::False | Tok::Extern | Tok::Unchecked | Tok::Match | Tok::For | Tok::While | Tok::Const => Some(self.symbol()),
+            | Tok::True | Tok::False | Tok::Extern | Tok::Unchecked | Tok::Match | Tok::For | Tok::While | Tok::Const | Tok::Try | Tok::Raise => Some(self.symbol()),
             _ => None,
         }
     }
@@ -108,6 +110,8 @@ impl Tok {
             Tok::Match => "match",
             Tok::For => "for",
             Tok::While => "while",
+            Tok::Try => "try",
+            Tok::Raise => "raise",
             Tok::Const => "const",
             Tok::LBracket => "[",
             Tok::RBracket => "]",
@@ -213,6 +217,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                 "match" => Tok::Match,
                 "for" => Tok::For,
                 "while" => Tok::While,
+                "try" => Tok::Try,
+                "raise" => Tok::Raise,
                 "const" => Tok::Const,
                 _ => Tok::Ident(s),
             };

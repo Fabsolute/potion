@@ -1,0 +1,57 @@
+// `raise` and `try`: `raise "text"` stops the function with an error, for
+// things that should never happen; `try f(x)` turns an error into a value,
+// `(:error, (class, text))`. Failures a caller should handle belong in
+// `Result` and `Option`, which show in the type; `raise` does not.
+// Run: potion run examples/Try.potion demo
+
+server Counter(n: int = 0) {
+    export call add(state: Counter, by: int): (int, Counter) {
+        if by < 0 {
+            raise "a counter only goes up";
+        }
+        return (state.n + by, {...state, n: state.n + by});
+    }
+}
+
+module Try {
+    export function withdraw(balance: int, amount: int): int {
+        if amount < 0 {
+            raise "amount can't be negative";
+        }
+        return balance - amount;
+    }
+
+    // `raise` is also the value of a `match` arm, where it fits any type.
+    export function price(plan: string): int {
+        return match plan {
+            "basic" -> 10,
+            "pro" -> 25,
+            _ -> raise String.join(["unknown plan: ", plan], ""),
+        };
+    }
+
+    // `try ...?` passes the failure on.
+    export function total(plans: list<string>): Result<int, Failure> {
+        let sum = 0;
+        for p in plans {
+            sum = sum + try price(p)?;
+        }
+        return (:ok, sum);
+    }
+
+    function divide(a: int, b: int): int {
+        return a / b;
+    }
+
+    export function demo(): (Result<int, Failure>, Result<int, Failure>, Result<int, Failure>, Result<int, Failure>, Result<int, Failure>) {
+        // Not linked: its crash does not end this process.
+        let counter = Counter.start_detached();
+        let fine = try withdraw(100, 30);
+        let negative = try withdraw(100, -5);
+        // An error of the BEAM: its text.
+        let zero = try divide(1, 0);
+        // A `call` whose server raised: an exit, with the server's text.
+        let failed_call = try counter.add(-1);
+        return (fine, negative, zero, failed_call, total(["basic", "gold"]));
+    }
+}

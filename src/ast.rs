@@ -995,6 +995,11 @@ pub enum ExprKind {
     /// `value?`: the `T` of `(:ok, T)` (or `ok` for `:ok`); any other value is
     /// returned from the function.
     Try(Box<Expr>),
+    /// `try f(x)`: `(:ok, value)`, or `(:error, Failure)` when it raised
+    /// (`:ok` for a `void` call).
+    TryCatch(Box<Expr>),
+    /// `raise "text"`: an Erlang error whose reason is the string.
+    Raise(Box<Expr>),
     /// The message a `receive` takes: the value of the `match` that
     /// `receive { ... }` is parsed into, with the `after` time if any (the
     /// `after` arm has the pattern [`Pattern::After`]).
@@ -1164,7 +1169,7 @@ impl Expr {
     /// The direct subexpressions, in evaluation order.
     pub fn children(&self) -> Vec<&Expr> {
         match &self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::Spawn(a) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a) => vec![a],
             ExprKind::Receive(after) => after.iter().map(|a| &**a).collect(),
             ExprKind::Apply(f, args) => std::iter::once(&**f).chain(args.iter()).collect(),
             ExprKind::Pipe(a, b) => vec![a, b],
@@ -1240,7 +1245,7 @@ impl Expr {
     /// The direct subexpressions, mutable.
     pub fn children_mut(&mut self) -> Vec<&mut Expr> {
         match &mut self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::Spawn(a) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a) => vec![a],
             ExprKind::Receive(after) => after.iter_mut().map(|a| &mut **a).collect(),
             ExprKind::Apply(f, args) => std::iter::once(&mut **f).chain(args.iter_mut()).collect(),
             ExprKind::Pipe(a, b) => vec![a, b],

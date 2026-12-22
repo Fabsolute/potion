@@ -1406,11 +1406,30 @@ impl FnCtx<'_> {
                 let (_, returns) = self.match_expr(expr, scopes, Mode::Stmt)?;
                 Ok(returns)
             }
+            // `raise "text";` ends the function.
+            Stmt::Expr { expr, .. } if matches!(expr.kind, ExprKind::Raise(_)) => {
+                self.raise(expr, scopes)?;
+                Ok(true)
+            }
             Stmt::Expr { expr, .. } => {
                 self.expr(expr, scopes)?;
                 Ok(false)
             }
         }
+    }
+
+    /// `raise text`: the text is a `string`.
+    fn raise(&self, e: &mut Expr, scopes: &Scopes) -> Result<()> {
+        let ExprKind::Raise(text) = &mut e.kind else { unreachable!() };
+        if self.pure {
+            return Err(CompileError::new(format!("pure function `{}` cannot use `raise` yet", self.name), e.span));
+        }
+        let t = self.expr(text, scopes)?;
+        if t != Type::String {
+            return Err(CompileError::new(format!("`raise` takes a `string`, the error's text; found `{t}`"), text.span));
+        }
+        e.ty = Some(Type::Void);
+        Ok(())
     }
 
     /// The value of `let` or `return`: a `match` there may have block arms.
@@ -1434,6 +1453,38 @@ impl FnCtx<'_> {
         let ty = match &mut e.kind {
             ExprKind::Match(..) => unreachable!(),
             ExprKind::For(f) => self.for_expr(f, scopes, span)?,
+            ExprKind::Raise(_) => {
+                return Err(CompileError::new(
+                    "`raise` is a statement (`raise \"text\";`) or the value of a `match` arm (`_ -> raise \"text\"`)",
+                    span,
+                ))
+            }
+            ExprKind::TryCatch(inner) => {
+                if self.pure {
+                    return Err(CompileError::new(format!("pure function `{}` cannot use `try` yet", self.name), span));
+                }
+                fn has_question(e: &Expr) -> Option<Span> {
+                    match &e.kind {
+                        ExprKind::Try(_) => Some(e.span),
+                        ExprKind::Lambda(_) => None,
+                        _ => e.children().into_iter().find_map(has_question),
+                    }
+                }
+                if let Some(at) = has_question(inner) {
+                    return Err(CompileError::new(
+                        "`?` cannot be used inside `try`, which gives errors as a value: put it after, as in `try f(x)?`",
+                        at,
+                    ));
+                }
+                let t = self.expr(inner, scopes)?;
+                let failure = Type::Tuple(vec![
+                    Type::union(vec![Type::AtomLit("error".into()), Type::AtomLit("exit".into()), Type::AtomLit("throw".into())]).unwrap(),
+                    Type::String,
+                ]);
+                let failed = Type::Tuple(vec![Type::AtomLit("error".into()), failure]);
+                let ok = if t == Type::Void { Type::AtomLit("ok".into()) } else { Type::Tuple(vec![Type::AtomLit("ok".into()), t]) };
+                Type::union(vec![ok, failed]).map_err(|m| CompileError::new(m, span))?
+            }
             ExprKind::NamedArg(name, _) => {
                 return Err(CompileError::new(
                     format!("`{name}: ...` is a named argument, which only a struct construction takes (`User(\"Ada\", age: 36)`)"),
@@ -3231,6 +3282,8 @@ impl FnCtx<'_> {
                     guard_safe(g)?;
                 }
                 match &mut arm.body {
+                    // `_ -> raise "text"` fits any type.
+                    ArmBody::Expr(body) if matches!(body.kind, ExprKind::Raise(_)) => self.raise(body, scopes)?,
                     ArmBody::Expr(body) => {
                         let before = self.try_ok.replace(false);
                         let t = self.expr(body, scopes);
@@ -3315,7 +3368,8 @@ impl FnCtx<'_> {
                 }
             }
         };
-        let returns = all_return && arms.iter().all(|a| matches!(a.body, ArmBody::Block(_)));
+        let raises = |a: &MatchArm| matches!(&a.body, ArmBody::Expr(b) if matches!(b.kind, ExprKind::Raise(_)));
+        let returns = all_return && arms.iter().all(|a| matches!(a.body, ArmBody::Block(_)) || raises(a));
         e.ty = Some(ty.clone());
         Ok((ty, returns))
     }
@@ -4096,6 +4150,7 @@ fn guard_safe(e: &Expr) -> Result<()> {
         ExprKind::Spawn(_) => return bad("`spawn`"),
         ExprKind::Apply(..) | ExprKind::Lambda(_) => return bad("function values"),
         ExprKind::Try(_) => return bad("`?`"),
+        ExprKind::TryCatch(_) | ExprKind::Raise(_) => return bad("`try` or `raise`"),
         ExprKind::Cast(Type::Int64, _) => return bad("a cast to `int64`"),
         _ => {}
     }

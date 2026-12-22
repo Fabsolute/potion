@@ -72,6 +72,10 @@ module Core {
     // returned), `:shutdown` (stopped, as by its supervisor), `:noproc` (it
     // was not running, or its node is gone), or `(:crash, why)` with the
     // error as text.
+    // What `try` gives when the expression raised: the class (`:error`
+    // for `raise` and errors such as `badarith`, `:exit` for a failed or
+    // timed-out `call`, `:throw`) and the error's text.
+    export type Failure = (:error | :exit | :throw, string);
     export type ExitReason = :normal | :shutdown | :noproc | (:crash, string);
 
     // What `monitor(target, key)` sends when `target` ends.

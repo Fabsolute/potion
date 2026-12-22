@@ -452,6 +452,69 @@ module Orders {
 - A parameter may be a pattern with a type: `(w, h): (int, int)`. It follows
   the rules of `let` without `else`.
 
+## `raise` and `try`
+
+```potion
+module Bank {
+    export function withdraw(balance: int, amount: int): int {
+        if amount < 0 {
+            raise "amount can't be negative";
+        }
+        return balance - amount;
+    }
+
+    export function price(plan: string): int {
+        return match plan {
+            "basic" -> 10,
+            "pro" -> 25,
+            _ -> raise "unknown plan",
+        };
+    }
+
+    export function demo(): (Result<int, Failure>, Result<int, Failure>) {
+        return (try withdraw(100, 30), try withdraw(100, -5));
+        // ((:ok, 70), (:error, (:error, "amount can't be negative")))
+    }
+
+    export function total(plans: list<string>): Result<int, Failure> {
+        let sum = 0;
+        for p in plans {
+            sum = sum + try price(p)?;
+        }
+        return (:ok, sum);
+    }
+}
+```
+
+- `raise text;` stops the function with an error whose text is the
+  `string` `text` (only a `string`). It ends the function, so no `return`
+  is needed after it. It is a statement, or the value of a `match` arm,
+  where it fits any type; anywhere else it is an error.
+- Erlang and Elixir see an ordinary error of class `error`, whose reason
+  is the string: `catch error:<<"amount can't be negative">>`. Through
+  `try`, a `Down` and a server's `terminate`, the text is the string
+  itself.
+- `Result` and `Option` stay the way for failures a caller should handle:
+  they show in the type, and `raise` does not. `raise` is for what should
+  never happen. The compiler does not enforce this.
+- `try expr` gives `(:ok, value)`, or `(:error, failure)` when the
+  expression raised, a `Result<T, Failure>`; for a `void` expression,
+  `:ok | (:error, Failure)`. `Failure` is `(:error | :exit | :throw,
+  string)`, built in: the Erlang class and the error's text. The text is
+  the string of `raise`, an Elixir exception's message, the reason of a
+  failed `call` (`"noproc"`, `"timeout"`, or what the server raised), or
+  the Erlang term as Erlang writes it (`"badarith"`).
+- `try` covers the call next to it (a unary expression) and binds tighter
+  than `?`: `try f(x)?` is `(try f(x))?`, which returns the failure from
+  the function. A pipe needs parentheses: `try (text |> Json.decode())`.
+  `?` inside the covered expression is an error. There is no `catch`
+  block.
+- A failing or timed-out `call` on a server is an exit, which `try`
+  catches. Nothing catches the process being killed.
+- `try` works in lambdas and in the head of a `for` or `while`; `try` on
+  something that cannot fail is allowed. Neither `try` nor `raise` works
+  in pure functions yet.
+
 ## Generics
 
 ```potion

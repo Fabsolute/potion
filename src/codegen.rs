@@ -2480,6 +2480,22 @@ impl FnGen {
             ExprKind::AsConst(name) => var(l, env.get(name).expect("type checker resolved variable")),
             ExprKind::FnRef(..) => unreachable!("the type checker makes it a lambda"),
             ExprKind::For(f) => self.for_code(l, f, env),
+            ExprKind::Raise(text) => remote(l, "erlang", "error", &[self.expr(text, env)]),
+            // try <inner> of V -> {ok, V} catch Class:Reason -> {error, {Class, Text}} end
+            ExprKind::TryCatch(inner) => {
+                let code = self.expr(inner, env);
+                let v = var(l, &self.fresh_tmp());
+                let ok = if inner.ty == Some(Type::Void) {
+                    clause(l, &[format!("{{var,{l},'_'}}")], &[format!("{{atom,{l},ok}}")])
+                } else {
+                    clause(l, &[v.clone()], &[format!("{{tuple,{l},[{{atom,{l},ok}},{v}]}}")])
+                };
+                let (class, reason) = (var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));
+                let text = remote(l, MONITOR_MODULE, "text@", &[reason.clone()]);
+                let failed = format!("{{tuple,{l},[{{atom,{l},error}},{{tuple,{l},[{class},{text}]}}]}}");
+                let catch = clause(l, &[format!("{{tuple,{l},[{class},{reason},{{var,{l},'_'}}]}}")], &[failed]);
+                format!("{{'try',{l},[{code}],[{ok}],[{catch}],[]}}")
+            }
             // begin Pipe = <left>, f(..., Pipe, ...) end: the left side first.
             ExprKind::Pipe(lhs, call) => {
                 let left = self.expr(lhs, env);

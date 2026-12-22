@@ -10,7 +10,7 @@
 %% The compiler embeds this module as abstract format (monitor.forms, made
 %% from this file; tests/beam.rs checks the two agree).
 -module('Potion.monitor@').
--export([monitor/2, demonitor/1, 'down@'/1, 'reason@'/1]).
+-export([monitor/2, demonitor/1, 'down@'/1, 'reason@'/1, 'text@'/1]).
 
 %% Target is a pid, a registered name (a supervisor's child: the process
 %% registered now, or DOWN with noproc at once), or a server opened per
@@ -55,4 +55,21 @@ reason(noconnection) -> noproc;
 reason({Error, [Frame | _]}) when is_tuple(Frame) -> crash(Error);
 reason(Other) -> crash(Other).
 
-crash(Term) -> {crash, unicode:characters_to_binary(io_lib:format("~0tp", [Term]))}.
+crash(Term) -> {crash, 'text@'(Term)}.
+
+%% The text of an error: the string of `raise`, an Elixir exception's
+%% message, the reason of a failed call ({noproc, {gen_server, call, ...}}
+%% gives "noproc"), or the term as Erlang writes it. `try` gives it too.
+'text@'(Text) when is_binary(Text) -> Text;
+'text@'(#{'__exception__' := true} = E) ->
+    try 'Elixir.Exception':message(E) of
+        Message when is_binary(Message) -> Message;
+        _ -> format(E)
+    catch _:_ -> format(E)
+    end;
+'text@'({Why, {gen_server, call, _}}) -> 'text@'(Why);
+%% An error with its stack trace (a server's crash): the error alone.
+'text@'({Error, [Frame | _]}) when is_tuple(Frame) -> 'text@'(Error);
+'text@'(Term) -> format(Term).
+
+format(Term) -> unicode:characters_to_binary(io_lib:format("~0tp", [Term])).

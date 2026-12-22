@@ -3420,3 +3420,58 @@ fn idle_timeout_and_terminate() {
         assert!(message.contains(expected), "{src}: {message}");
     }
 }
+
+#[test]
+fn try_and_raise() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("Try.potion");
+    let extra = "extern module erlang { unchecked function throw(x: string): int; }\n\
+    module TryUse {\n\
+        function boom() { raise \"boom\"; }\n\
+        export function nothing(): :ok | (:error, Failure) { return try boom(); }\n\
+        export function fine(): Result<int, Failure> { return try List.length([1]); }\n\
+        export function thrown(): Result<int, Failure> { return try erlang.throw(\"x\"); }\n\
+        export function down(): Option<ExitReason> receives Down<string> {\n\
+            monitor(spawn boom(), \"b\");\n\
+            return receive { (:down, _, reason) -> (:ok, reason), after 1000 -> :none };\n\
+        }\n\
+        export function in_lambda(): Result<int, Failure> { let f = (n: int) => try Try.withdraw(1, n); return f(-1); }\n\
+        export function head(): int { let n = 0; while try Try.withdraw(1, n) != (:ok, -2) { n = n + 1; } return n; }\n\
+    }\n";
+    let dir = out_dir("try");
+    build_files(&[("Try.potion", &example), ("TryUse.potion", extra)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Try':demo() =:= {{ok, 70}, {error, {error, <<\"amount can't be negative\">>}}, {error, {error, <<\"badarith\">>}}, \
+             {error, {exit, <<\"a counter only goes up\">>}}, {error, {error, <<\"unknown plan: gold\">>}}}",
+            "'Potion.Try':total([<<\"basic\">>, <<\"pro\">>]) =:= {ok, 35}",
+            "{'Potion.TryUse':nothing(), 'Potion.TryUse':fine()} =:= {{error, {error, <<\"boom\">>}}, {ok, 1}}",
+            // Erlang sees `raise` as an ordinary error.
+            "try 'Potion.Try':withdraw(1, -1) catch error:<<\"amount can't be negative\">> -> caught end =:= caught",
+            "'Potion.TryUse':thrown() =:= {error, {throw, <<\"x\">>}}",
+            // `Down` carries the text itself.
+            "'Potion.TryUse':down() =:= {ok, {crash, <<\"boom\">>}}",
+            "'Potion.TryUse':in_lambda() =:= {error, {error, <<\"amount can't be negative\">>}}",
+            "'Potion.TryUse':head() =:= 3",
+        ],
+    );
+    let errors: &[(&str, &str)] = &[
+        ("module U { function g(): Result<int, string> { return (:ok, 1); } export function f(): Result<int, Failure> { return try (g()? + 1); } }", "`?` cannot be used inside `try`"),
+        ("module U { export function f() { raise 5; } }", "`raise` takes a `string`, the error's text; found `int`"),
+        ("module U { export function f(): int { let x = 1 + raise \"a\"; return x; } }", "`raise` is a statement"),
+        ("module U { export pure function f(n: int64): int64 { if n < 0 { raise \"neg\"; } return n; } }", "cannot use `raise` yet"),
+        ("module U { export pure function f(n: int64): int64 { let r = try n; return n; } }", "cannot use `try` yet"),
+    ];
+    for (src, expected) in errors {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+    // A function ending in `raise` needs no `return`.
+    let dir2 = out_dir("try_ok");
+    build_files(&[("V.potion", "module V { export function f(n: int): int { if n > 0 { return n; } raise \"not positive\"; } }")], &potion::Options::default(), &dir2);
+    assert_erlang(&dir2, &["'Potion.V':f(2) =:= 2"]);
+}
