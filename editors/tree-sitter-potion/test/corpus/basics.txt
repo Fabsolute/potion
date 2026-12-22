@@ -2763,3 +2763,98 @@ module M {
                     (integer))))))
           (return_statement
             (integer)))))))
+
+================
+Assignment, const and loop control
+================
+
+module M {
+    function f(xs: list<int>): int {
+        const {tea} = m;
+        const :ok = g() else {
+            return 0;
+        };
+        let n = 0;
+        outer: for x in xs {
+            if x > 1 {
+                continue outer;
+            }
+            n = n + x;
+            break;
+        }
+        let h = () => n as const;
+        const (a, b) = (1, 2);
+        return n;
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (map_pattern
+              (map_pattern_entry
+                (identifier)))
+            (identifier))
+          (let_statement
+            (atom)
+            (call_expression
+              (identifier)
+              (argument_list))
+            (block
+              (return_statement
+                (integer))))
+          (let_statement
+            (identifier)
+            (integer))
+          (for_statement
+            (label
+              (identifier))
+            (for_source
+              (identifier)
+              (identifier))
+            (block
+              (if_statement
+                (binary_expression
+                  (identifier)
+                  (integer))
+                (block
+                  (continue_statement
+                    (identifier))))
+              (assignment_statement
+                (identifier)
+                (binary_expression
+                  (identifier)
+                  (identifier)))
+              (break_statement)))
+          (let_statement
+            (identifier)
+            (lambda
+              (lambda_parameters)
+              (as_const
+                (identifier))))
+          (let_statement
+            (tuple_pattern
+              (identifier)
+              (identifier))
+            (tuple
+              (integer)
+              (integer)))
+          (return_statement
+            (identifier)))))))

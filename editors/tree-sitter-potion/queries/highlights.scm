@@ -21,7 +21,15 @@
   "if"
   "else"
   "for"
+  "const"
+  "break"
+  "continue"
 ] @keyword
+
+(as_const "as" @keyword)
+(label (identifier) @label)
+(break_statement label: (identifier) @label)
+(continue_statement label: (identifier) @label)
 
 (for_source "in" @keyword)
 (for_source ".." @operator)

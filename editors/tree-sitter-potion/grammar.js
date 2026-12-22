@@ -28,6 +28,8 @@ module.exports = grammar({
     [$._expression, $.remote_function],
     // `-> { ... }` in a match arm: a block (a map result needs parentheses).
     [$.block, $.map],
+    // `{ outer: for ...` (a block) vs `{ tea: 1 }` (a map).
+    [$.label, $._map_key],
     // `((n: int))`: a parenthesized typed pattern vs a tuple of one.
     [$._pattern, $.parenthesized_pattern],
     // `(x)` / `(x, y)`: an expression or tuple, or lambda parameters if `=>` follows.
@@ -351,11 +353,29 @@ module.exports = grammar({
       $.return_statement,
       $.if_statement,
       $.for_statement,
+      $.assignment_statement,
+      $.break_statement,
+      $.continue_statement,
       $.expression_statement,
     ),
 
+    // `total = total + n;`
+    assignment_statement: $ => seq(
+      field('name', $.identifier),
+      '=',
+      field('value', $._expression),
+      ';',
+    ),
+
+    // `break;`, `break outer;`
+    break_statement: $ => seq('break', optional(field('label', $.identifier)), ';'),
+
+    continue_statement: $ => seq('continue', optional(field('label', $.identifier)), ';'),
+
     // `for n in xs { ... }`, `for row in 1..2, seat in seats if ok { ... }`
+    // `outer: for row in rows { ... }`
     for_statement: $ => seq(
+      optional(seq(field('label', $.label), ':')),
       'for',
       $._for_head,
       field('body', $.block),
@@ -373,6 +393,11 @@ module.exports = grammar({
       field('value', $._expression),
       optional(seq('..', field('end', $._expression))),
     ),
+
+    label: $ => $.identifier,
+
+    // `n as const`: a lambda reads the value the variable has when it is made.
+    as_const: $ => prec(PREC.unary + 1, seq(field('name', $.identifier), 'as', 'const')),
 
     // `[for n in xs if n > 1 => n * 2]`
     list_comprehension: $ => seq(
@@ -396,8 +421,9 @@ module.exports = grammar({
       '}',
     ),
 
+    // `const` cannot be assigned.
     let_statement: $ => seq(
-      'let',
+      choice('let', 'const'),
       // `let (a, _, (b, c)) = ...;` takes a tuple apart.
       // `let {tea, coffee: c} = m;` reads keys of a map.
       field('name', choice($.identifier, $._refutable_pattern)),
@@ -546,6 +572,7 @@ module.exports = grammar({
       $.map,
       $.list_comprehension,
       $.map_comprehension,
+      $.as_const,
       $.identifier,
       $.integer,
       $.float,
