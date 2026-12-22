@@ -755,7 +755,7 @@ module Pipes {
 - `x |> f(a, b)` is `f(x, a, b)`: the value on the left becomes the first
   argument of the call on the right. With `_` as an argument it goes there
   instead: `x |> f(a, _)` is `f(a, x)`.
-- The right side is always a call with parentheses, to a function of the
+- Otherwise the right side is a call with parentheses, to a function of the
   module, of another module, of an extern module, or to a variable holding
   a function (`x |> f()`). `x |> Int.to_string` is an error; write
   `x |> Int.to_string()`.
@@ -764,6 +764,15 @@ module Pipes {
 - Each `|>` has its own `_`, so in nested pipes `_` is the value of the
   nearest `|>` around it: `a |> f(x |> g(y, _))` is `f(a, g(y, x))`, and
   `a |> f(x |> g(y, _), _)` is `f(g(y, x), a)`.
+- The right side can also be a lambda with one parameter, which names the
+  value: `price |> (p) => p * p + 1`, or `total |> (limit) => prices |>
+  List.filter((p) => p > limit)` to use it inside another pipe. Nothing is
+  inserted into the calls in its body, and the pipe gives what the lambda
+  returns. The parameter's type comes from the value (writing it is
+  optional). The body reaches as far right as any lambda's, so `a |> (v)
+  => f(v) |> g()` is `g(f(a))` with the last step inside the lambda. Block
+  bodies, `return` and `?` follow the rules of other lambdas, and as other
+  lambdas it cannot be used in pure functions or guards.
 - `?` after a piped call applies to that call's result, and the chain can
   go on after it: `text |> Int.parse()? |> Int.abs()`.
 - `|>` is left-associative and binds looser than `+` and tighter than

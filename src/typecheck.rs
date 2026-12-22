@@ -1602,20 +1602,47 @@ impl FnCtx<'_> {
             return self.expr(e, scopes);
         }
         let rspan = rhs.span;
+        // `x |> (v) => body`: `v` is the value; it is `((v) => body)(x)`.
+        if let ExprKind::Lambda(lam) = &rhs.kind {
+            if lam.params.len() != 1 {
+                return Err(CompileError::new(
+                    format!(
+                        "a lambda on the right of `|>` takes the piped value as its one parameter, but this one has {}",
+                        lam.params.len()
+                    ),
+                    rspan,
+                ));
+            }
+            let lt = self.expr(lhs, scopes)?;
+            if lt == Type::Void {
+                return Err(CompileError::new("a `void` value cannot be piped", lhs.span));
+            }
+            let ft = self.lambda(rhs, Some(&Type::Fn(vec![lt.clone()], Box::new(unknown_var()))), scopes)?;
+            let Type::Fn(ps, ret) = ft else { unreachable!() };
+            coerce(&ps[0], lhs, &lt)?;
+            let lhs = std::mem::replace(&mut **lhs, Expr::new(ExprKind::Placeholder, span));
+            let f = std::mem::replace(&mut **rhs, Expr::new(ExprKind::Placeholder, span));
+            e.kind = ExprKind::Apply(Box::new(f), vec![lhs]);
+            e.ty = Some((*ret).clone());
+            return Ok(*ret);
+        }
         let args = match &mut rhs.kind {
             ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) => args,
             ExprKind::FnRef(m, f) => {
                 return Err(CompileError::new(
-                    format!("the right side of `|>` must be a call: write `{m}.{f}()`"),
+                    format!("the right side of `|>` must be a call or a lambda: write `{m}.{f}()`"),
                     rspan,
                 ))
             }
             ExprKind::Var(name) => {
-                return Err(CompileError::new(format!("the right side of `|>` must be a call: write `{name}()`"), rspan))
+                return Err(CompileError::new(
+                    format!("the right side of `|>` must be a call or a lambda: write `{name}()`"),
+                    rspan,
+                ))
             }
             _ => {
                 return Err(CompileError::new(
-                    "the right side of `|>` must be a function call, as in `x |> List.reverse()` or `x |> f(a, _)`",
+                    "the right side of `|>` must be a function call or a lambda, as in `x |> List.reverse()`, `x |> f(a, _)` or `x |> (v) => v * v`",
                     rspan,
                 ))
             }

@@ -46,7 +46,7 @@
 //! lambda   := "(" (IDENT (":" type)? ("," IDENT (":" type)?)*)? ")" (":" type)? "=>" (block | expr)   (a primary)
 //! fnref    := path "." IDENT   (no `(` after it, path starting uppercase: a function as a value; a variable `Config.port` is a map read)
 //! expr     := precedence climbing over || && == != < <= > >= |> + - * / % and unary - !
-//! pipe     := expr "|>" call "?"?   (`x |> f(a)` is `f(x, a)`; `x |> f(a, _)` is `f(a, x)`; between `+` and comparisons)
+//! pipe     := expr "|>" (call "?"? | lambda)   (`x |> f(a)` is `f(x, a)`; `x |> f(a, _)` is `f(a, x)`; `x |> (v) => e`; between `+` and comparisons)
 //! ```
 
 use crate::ast::*;

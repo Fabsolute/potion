@@ -28,6 +28,15 @@ module Pipes {
         return (:ok, n + 1);
     }
 
+    // A lambda on the right names the value, to use it more than once or
+    // inside another pipe. Its body reaches as far right as any lambda's,
+    // so the last `|>` here belongs to it.
+    export function named(total: int, prices: list<int>): (int, list<int>) {
+        let squared = total + 1 |> (t) => t * t;
+        let above = total |> (limit) => prices |> List.filter((p) => p > limit) |> List.reverse();
+        return (squared, above);
+    }
+
     // `|>` binds looser than `+` and tighter than comparisons.
     export function has_many(xs: list<int>): bool {
         return xs |> List.length() > 1 + 1;

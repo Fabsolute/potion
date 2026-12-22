@@ -1621,6 +1621,7 @@ fn pipes() {
             &p("doubled([1, 2, 3])", "[6, 4, 2]"),
             &p("parse_plus_one(<<\" 5 \">>)", "{ok, 6}"),
             &p("parse_plus_one(<<\"x\">>)", "none"),
+            &p("named(2, [1, 5, 3, 9])", "{9, [9, 3, 5]}"),
             &p("has_many([1, 2, 3])", "true"),
             &p("has_many([1, 2])", "false"),
         ],
@@ -1664,6 +1665,23 @@ module Order {
         let ignored = drain([]);
         return (r1, r2);
     }
+    // A lambda on the right: the value is its parameter, evaluated once.
+    export function lambda_once(): (int, list<int>) receives int {
+        let r = noisy(4) |> (p) => p * p + 1;
+        return (r, drain([]));
+    }
+    export function lambda_nested(y: int): int {
+        return 5 |> (v) => Int.max(v, 3 |> Int.max(y, _) |> Int.min(v * 2, _));
+    }
+    export function lambda_block(s: string): Option<int> {
+        return s |> (t): Option<int> => {
+            let n = Int.parse(t)?;
+            return (:ok, n * 2);
+        };
+    }
+    export function lambda_typed(): float {
+        return 3 |> (x: float) => x / 2.0;
+    }
     export function call_var(x: int): int {
         let f = (y: int) => y + 1;
         return x |> f() |> Int.max(10, _);
@@ -1695,6 +1713,12 @@ module Order {
             // pair(pair(3, 2), 1)
             &f("nested_both()", "{30201, [1, 2, 3, 32, 3021]}"),
             &f("nested_simple(1, 2, 3)", "{402, 30201}"),
+            &f("lambda_once()", "{17, [4]}"),
+            &f("lambda_nested(9)", "9"),
+            &f("lambda_nested(1)", "5"),
+            &f("lambda_block(<<\"4\">>)", "{ok, 8}"),
+            &f("lambda_block(<<\"z\">>)", "none"),
+            &f("lambda_typed()", "1.5"),
             &f("call_var(3)", "10"),
             &f("call_var(30)", "31"),
             &f("in_guard([7, 8])", "7"),
@@ -1711,7 +1735,11 @@ module Order {
         ("module Bad { export function f(x: int): int { return _; } }", "`_` stands for the value piped in"),
         ("module Bad { export function f(x: int): int { let g = (y: int) => y; return x |> g; } }", "write `g()`"),
         ("module Bad { export function f(xs: list<int>): int { return xs |> List.map((y) => _) |> List.length(); } }", "`_` stands for"),
-        ("module Bad { export function f(x: int): int { return x |> 1 + 2; } }", "must be a function call"),
+        ("module Bad { export function f(x: int): int { return x |> 1 + 2; } }", "must be a function call or a lambda"),
+        ("module Bad { export function f(x: int): int { return x |> (a, b) => a + b; } }", "its one parameter, but this one has 2"),
+        ("module Bad { export pure function f(x: int64): int64 { return x |> (v) => v; } }", "cannot use lambdas"),
+        ("module Bad { export function f(x: int): int { return x |> (v) => _; } }", "`_` stands for"),
+        ("module Bad { export function f(x: int): string { return x |> (v: string) => v; } }", "expected `string`, found `int`"),
     ] {
         let e = err(src);
         assert!(e.contains(want), "{src}: {e}");
