@@ -232,7 +232,9 @@ module Division {
   (`int | :none`, used instead of null) or named with `type Name = ...;`
   inside a module. A `type` name is private to its module unless it is
   `export type` (see [types of other modules](#types-of-other-modules));
-  either way other modules see the full type in the function's signature. Recursive types are not
+  either way other modules see the full type in the function's signature. `DivideResult` above is spelled out to show a union; it is the same
+  as the built-in `Result<int, string>` (see [generics](#generics)), which
+  is what code normally writes. Recursive types are not
   supported yet. Names may take type parameters (see [generics](#generics)),
   and `Result<T, E>` and `Option<T>` are built in.
 - The members must be told apart at run time by the kind of value, a
@@ -253,9 +255,7 @@ module Division {
 
 ```potion
 module Matching {
-    type DivideResult = (:ok, int) | (:error, string);
-
-    export function describe(result: DivideResult): string {
+    export function describe(result: Result<int, string>): string {
         return match (result) {
             (:ok, 0) -> "zero",
             (:ok, n) if n > 100 -> "big",
@@ -345,9 +345,7 @@ module Matching {
 
 ```potion
 module Orders {
-    type Result = (:ok, int) | (:error, string);
-
-    function find_user(id: int): Result {
+    function find_user(id: int): Result<int, string> {
         if (id > 0) {
             return (:ok, id * 10);
         }
@@ -358,7 +356,7 @@ module Orders {
         return :ok;
     }
 
-    export function order(id: int): Result {
+    export function order(id: int): Result<int, string> {
         let user = find_user(id)?;            // the int, or return the error
         save(user)?;                          // `:ok`, or return the error
         return (:ok, user + 1);

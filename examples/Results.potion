@@ -1,10 +1,9 @@
 // Union types, `match`, `?` and `let ... else`.
 module Results {
-    // A union: one of the members, told apart at run time. `:ok` is a type
-    // that only the atom `ok` has.
-    type DivideResult = (:ok, int) | (:error, string);
-
-    export function divide(a: int, b: int): DivideResult {
+    // `Result<int, string>` is the built-in union `(:ok, int) | (:error, string)`:
+    // one of the members, told apart at run time. `:ok` is a type that only
+    // the atom `ok` has.
+    export function divide(a: int, b: int): Result<int, string> {
         if (b == 0) {
             return (:error, "division by zero");
         }
@@ -74,18 +73,18 @@ module Results {
     }
 
     // `?` takes the value out of `(:ok, value)`; anything else is returned.
-    export function sum_quotients(a: int, b: int, c: int): DivideResult {
+    export function sum_quotients(a: int, b: int, c: int): Result<int, string> {
         let x = divide(a, c)?;
         let y = divide(b, c)?;
         return (:ok, x + y);
     }
 
-    export function nested(a: int, b: int, c: int): DivideResult {
+    export function nested(a: int, b: int, c: int): Result<int, string> {
         return divide(divide(a, b)?, c);
     }
 
     // `let ... else`: a pattern that may not match, with a way out.
-    export function first_ok(results: list<DivideResult>): int {
+    export function first_ok(results: list<Result<int, string>>): int {
         let [(:ok, n), ..._] = results else {
             return -1;
         };
