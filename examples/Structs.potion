@@ -42,6 +42,22 @@ module Structs {
     // Structs can form a union: each value knows its struct.
     type Pet = Cat | Dog;
 
+    // A struct declared inside a module is private to it: other modules
+    // cannot use it, and an exported function cannot take or return it.
+    struct Tally {
+        count: int = 0,
+        total: int = 0,
+
+        export function add(tally: Tally, n: int): Tally {
+            return {...tally, count: tally.count + 1, total: tally.total + n};
+        }
+    }
+
+    export function average_age(users: list<User>): int {
+        let t = List.reduce(users, Tally(), (acc, u) => acc.add(u.age));
+        return t.total / t.count;
+    }
+
     function describe(pet: Pet): string {
         // A pattern takes the fields like a construction: positional
         // ones in field order, then named ones; the rest are ignored.

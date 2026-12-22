@@ -978,7 +978,8 @@ module Accounts {
   call can take a piped value too (`"Dr." |> ada.with_title()`). The first
   parameter must be the struct; a function without one is called as
   `User.guest()`. There is no `this`. Only structs have dot calls, and a
-  field and a function of a struct cannot share a name.
+  field cannot share its name with a function that takes the struct first
+  (`value.x` could not tell them apart); other functions may.
 - Without parentheses, `ada.with_title` is a function value with `ada`
   filled in, here a `(string) => User`; `ada` is evaluated once, when the
   value is made. `User.with_title` stays the plain function.
@@ -1044,7 +1045,32 @@ module Geometry {
   with Elixir on, `%Potion.User{name: "Ada", age: 36}` builds one (see
   [interop](interop.md)). Its functions are those of BEAM module
   `'Potion.User'`, taking the struct first.
-- Not yet: structs in pure functions, and structs private to a module.
+- A struct declared inside a module, with the same syntax, is private to
+  that module (and its other structs): BEAM module `'Potion.Shop.Item'`,
+  written `Item` inside `Shop`. Other modules cannot use it, and an
+  exported function or type of the module cannot name it.
+
+```potion
+module Shop {
+    struct Item { name: string, price: int }
+
+    export function total(prices: list<int>): int {
+        let items = List.map(prices, (p) => Item("thing", price: p));
+        return List.reduce(items, 0, (acc, i) => acc + i.price);
+    }
+}
+```
+
+```potion
+// error: struct `Item` is private to module `Shop`, so exported function `cheapest` cannot use it
+module Shop {
+    struct Item { name: string, price: int }
+
+    export function cheapest(): Item { return Item("pen", price: 1); }
+}
+```
+
+- Not yet: structs in pure functions.
   Outside a project, a struct in another file is found like a module, by
   the file's name (`User.potion`); in a project, in any file.
 

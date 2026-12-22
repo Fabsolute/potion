@@ -165,6 +165,8 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
             fields: None,
             type_params: Vec::new(),
             structs: Vec::new(),
+            private_to: None,
+            private_structs: Vec::new(),
         };
         return Ok(module);
     }
@@ -184,6 +186,23 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
         }
         d.namespace = namespace.clone();
         d.uses = uses.clone();
+        // A module's own structs: `Shop.Item`, seen from the module as `Item`.
+        let inner = std::mem::take(&mut d.structs);
+        d.private_structs = inner.iter().map(|s| s.name.clone()).collect();
+        for mut s in inner {
+            s.name = format!("{}.{}", d.name, s.name);
+            s.namespace = Some(d.name.clone());
+            s.uses = uses.clone();
+            // The file's namespace stays visible inside the struct.
+            if let Some(ns) = &namespace {
+                s.uses.push(Use { path: ns.clone(), span: s.span, used: true, known: true });
+            }
+            s.private_to = Some(d.name.clone());
+            if let Some(prev) = decls.iter().find(|m| m.name == s.name) {
+                return Err(CompileError::new(format!("`{}` is already declared in this file (as a {})", s.name, prev.kind()), s.span));
+            }
+            decls.push(s);
+        }
         if let Some(prev) = decls.iter().find(|m| m.name == d.name) {
             return Err(CompileError::new(format!("`{}` is already declared in this file (as a {})", d.name, prev.kind()), d.span));
         }
@@ -550,6 +569,7 @@ impl Parser {
 
     fn module_body(&mut self, name: String, span: Span, pure: bool, fields: Option<Vec<StructField>>, type_params: Vec<String>) -> Result<Module> {
         let is_struct = fields.is_some();
+        let mut nested: Vec<Module> = Vec::new();
         let mut functions = Vec::new();
         let mut natives = Vec::new();
         let mut types = Vec::new();
@@ -599,6 +619,19 @@ impl Parser {
                 types.push(TypeDecl { name: tname, params, ty, export, native: false, span: tspan });
                 continue;
             }
+            // `struct Item { ... }` inside a module: private to it.
+            if self.word("struct") && matches!(self.tok_at(1), Some(Tok::Ident(_))) {
+                let span = self.span();
+                if is_struct {
+                    return Err(CompileError::new("a struct cannot be declared inside a struct", span));
+                }
+                let s = self.structure()?;
+                if nested.iter().any(|n| n.name == s.name) {
+                    return Err(CompileError::new(format!("struct `{}` is declared twice in this module", s.name), span));
+                }
+                nested.push(s);
+                continue;
+            }
             if is_struct && matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Colon) {
                 return Err(CompileError::new("fields come first in a struct, before its functions (and a comma goes between fields)", self.span()));
             }
@@ -627,7 +660,9 @@ impl Parser {
             types,
             fields,
             type_params,
-            structs: Vec::new(),
+            structs: nested,
+            private_to: None,
+            private_structs: Vec::new(),
         })
     }
 

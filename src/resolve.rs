@@ -24,6 +24,10 @@ pub fn candidates(module: &Module, reference: &str) -> Vec<String> {
             out.push(c);
         }
     };
+    // The module's own structs come first.
+    if module.private_structs.iter().any(|s| s == reference) {
+        push(format!("{}.{reference}", module.name));
+    }
     if let Some(ns) = &module.namespace {
         push(format!("{ns}.{reference}"));
     }
@@ -57,9 +61,12 @@ pub fn resolve(
             return false;
         }
         let mut found: Vec<String> = candidates(&me, m).into_iter().filter(|c| known(c)).collect();
-        // The file's own namespace comes first: it is never ambiguous with a
-        // `use` or with a module without a namespace.
-        if let Some(ns) = &me.namespace {
+        // The module's own structs, then the file's own namespace, come
+        // first: they are never ambiguous with a `use` or with a module
+        // without a namespace.
+        if me.private_structs.iter().any(|s| s == m) {
+            found = vec![format!("{}.{m}", me.name)];
+        } else if let Some(ns) = &me.namespace {
             let local = format!("{ns}.{m}");
             if found.contains(&local) {
                 found = vec![local];
@@ -288,7 +295,9 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
     // A struct: `User`, `Shop.Item`.
     let lookup = |c: &str| if c == from.name { Some(from.clone()) } else { modules(c) };
     let mut structs: Vec<Module> = candidates(from, name).iter().filter_map(|c| lookup(c)).filter(|m| m.fields.is_some()).collect();
-    if let Some(ns) = &from.namespace {
+    if let Some(pos) = structs.iter().position(|m| from.private_structs.iter().any(|s| format!("{}.{s}", from.name) == m.name)) {
+        structs = vec![structs.swap_remove(pos)];
+    } else if let Some(ns) = &from.namespace {
         let local = format!("{ns}.{name}");
         if let Some(pos) = structs.iter().position(|m| m.name == local) {
             structs = vec![structs.swap_remove(pos)];
@@ -299,6 +308,9 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
         return Err(format!("`{name}` is ambiguous: it can mean {}; write the full name", list.join(" or ")));
     }
     if let Some(s) = structs.pop() {
+        if let Some(owner) = s.private_to.as_ref().filter(|o| **o != from.name && from.private_to.as_ref() != Some(*o)) {
+            return Err(format!("struct `{}` is private to module `{owner}` (declare it outside the module to share it)", s.name));
+        }
         if s.type_params.len() != args.len() {
             return Err(if s.type_params.is_empty() {
                 format!("struct `{name}` takes no type arguments")

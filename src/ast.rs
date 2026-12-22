@@ -308,6 +308,11 @@ pub struct Module {
     /// [`crate::parser::parse`] returns: the file's `module`, or its first
     /// struct. [`Module::split`] separates them.
     pub structs: Vec<Module>,
+    /// A struct declared inside a module: that module's full name (only it
+    /// may use the struct).
+    pub private_to: Option<String>,
+    /// A module's own structs, by their short names (`Item` for `Shop.Item`).
+    pub private_structs: Vec<String>,
 }
 
 /// A field of a `struct`: `active: bool = true`.

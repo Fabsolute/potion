@@ -111,7 +111,8 @@ pub fn interface(module: &Module) -> Interface {
             params: fields.iter().map(|f| f.ty.clone()).collect(),
             ret: ty,
             pure: false,
-            exported: true,
+            // A struct declared inside a module is private to it.
+            exported: module.private_to.is_none(),
             external: None,
             lib: false,
             receives: None,
@@ -240,12 +241,41 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
         }
     })?;
     if let Some(fields) = &module.fields {
-        for f in &module.functions {
+        // Only a function `value.f` can name (first parameter the struct) clashes.
+        let dot = |f: &Function| matches!(f.params.first().map(|p| &p.ty), Some(Type::Struct(n, _)) if *n == module.name);
+        for f in module.functions.iter().filter(|f| dot(f)) {
             if let Some(field) = fields.iter().find(|x| x.name == f.name) {
                 return Err(CompileError::new(
                     format!("`{}` is both a field and a function of struct `{}`: `value.{}` could not tell them apart", f.name, module.name, f.name),
                     field.span,
                 ));
+            }
+        }
+    }
+    // A module's own structs stay inside it: not in an exported signature.
+    if module.fields.is_none() {
+        let private = |t: &Type| {
+            let mut names = Vec::new();
+            struct_names(t, &mut names);
+            names.into_iter().find(|n| module.private_structs.iter().any(|s| format!("{}.{s}", module.name) == *n))
+        };
+        let err = |n: String, what: &str, span: Span| {
+            let short = n.rsplit('.').next().unwrap_or(&n).to_string();
+            Err(CompileError::new(
+                format!("struct `{short}` is private to module `{}`, so {what} cannot use it (declare the struct outside the module to share it)", module.name),
+                span,
+            ))
+        };
+        for f in module.functions.iter().filter(|f| f.visibility == Visibility::Export) {
+            for t in f.params.iter().map(|p| &p.ty).chain(std::iter::once(&f.ret)).chain(f.receives.iter()) {
+                if let Some(n) = private(t) {
+                    return err(n, &format!("exported function `{}`", f.name), f.span);
+                }
+            }
+        }
+        for d in module.types.iter().filter(|d| d.export) {
+            if let Some(n) = private(&d.ty) {
+                return err(n, &format!("exported type `{}`", d.name), d.span);
             }
         }
     }
@@ -349,6 +379,27 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The structs a type names.
+fn struct_names(t: &Type, out: &mut Vec<String>) {
+    match t {
+        Type::Struct(n, args) => {
+            out.push(n.clone());
+            args.iter().for_each(|t| struct_names(t, out));
+        }
+        Type::List(e) | Type::Pid(e) => struct_names(e, out),
+        Type::Map(k, v) => {
+            struct_names(k, out);
+            struct_names(v, out);
+        }
+        Type::Fn(ps, r) => {
+            ps.iter().for_each(|t| struct_names(t, out));
+            struct_names(r, out);
+        }
+        Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) => ts.iter().for_each(|t| struct_names(t, out)),
+        _ => {}
+    }
 }
 
 /// The `type` names left in a type (not resolved to anything).
@@ -1202,6 +1253,7 @@ impl FnCtx<'_> {
                     let sig = self.sigs.get(f.as_str()).cloned().ok_or_else(|| CompileError::new(format!("unknown function `{f}`"), span))?;
                     return self.function_value(e, None, &f, &sig, scopes);
                 }
+                self.check_private(&m, span)?;
                 let iface = self.others.get(m.as_str()).ok_or_else(|| {
                     CompileError::new(
                         format!("unknown variable or module `{m}` (no `{m}.potion` found; to call a function of module `{m}`, write `{m}.{f}()`)"),
@@ -1308,6 +1360,7 @@ impl FnCtx<'_> {
                 self.call(name, sig, args, scopes, span)?
             }
             ExprKind::RemoteCall(m, func, args) => {
+                self.check_private(m, span)?;
                 let iface = self.others.get(m.as_str()).ok_or_else(|| {
                     CompileError::new(format!("unknown module `{m}` (no `{m}.potion` found)"), span)
                 })?;
@@ -1341,6 +1394,21 @@ impl FnCtx<'_> {
         Ok(ty)
     }
 
+    /// Whether this module may use struct (or struct module) `s`: a struct
+    /// declared inside a module is private to that module and its structs.
+    fn check_private(&self, s: &str, span: Span) -> Result<()> {
+        let Some(sig) = self.struct_sig(s) else { return Ok(()) };
+        if sig.exported {
+            return Ok(());
+        }
+        let owner = s.rsplit_once('.').map(|(o, _)| o).unwrap_or_default();
+        let mine = self.module.rsplit_once('.').map(|(o, _)| o).unwrap_or_default();
+        if self.module == owner || self.module == s || (mine == owner && self.struct_sig(self.module).is_some()) {
+            return Ok(());
+        }
+        Err(CompileError::new(format!("struct `{s}` is private to module `{owner}` (declare it outside the module to share it)"), span))
+    }
+
     /// The entry of struct `name` (a full name) in its interface.
     fn struct_sig(&self, name: &str) -> Option<&Sig> {
         let iface = if name == self.module { Some(self.sigs) } else { self.others.get(name) };
@@ -1370,6 +1438,7 @@ impl FnCtx<'_> {
         if self.pure {
             return Err(CompileError::new(format!("pure function `{}` cannot use structs yet (pure functions run natively)", self.name), span));
         }
+        self.check_private(&name, span)?;
         let sig = self.struct_sig(&name).cloned().unwrap();
         let fields = sig.fields.clone().unwrap();
         let mut slots: Vec<Option<Expr>> = vec![None; fields.len()];
@@ -1424,6 +1493,7 @@ impl FnCtx<'_> {
     /// The function `f` of struct `s` that `value.f` may name: its first
     /// parameter is the struct, and it is exported (or called inside `s`).
     fn method_sig(&self, s: &str, f: &str, span: Span) -> Result<Sig> {
+        self.check_private(s, span)?;
         let iface = if s == self.module { Some(self.sigs) } else { self.others.get(s) };
         let Some(sig) = iface.and_then(|i| i.get(f)) else {
             let fields = self.struct_sig(s).and_then(|x| x.fields.clone()).unwrap_or_default();
@@ -1631,6 +1701,7 @@ impl FnCtx<'_> {
     /// A struct pattern with every field named, in declaration order (left-out
     /// fields as `_`).
     fn normalize_struct(&self, name: &str, fields: &mut Vec<(Option<String>, Pattern)>, span: Span) -> Result<()> {
+        self.check_private(name, span)?;
         let Some(sig) = self.struct_sig(name) else {
             return Err(CompileError::new(format!("unknown struct `{name}`"), span));
         };

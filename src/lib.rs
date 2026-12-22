@@ -752,8 +752,14 @@ pub fn find_declared(from_file: &Path, from: &ast::Module, full: &str, search: &
     let parts: Vec<&str> = full.split('.').collect();
     let nested = format!("{}.potion", parts.join("/"));
     let flat = format!("{}.potion", parts[parts.len() - 1]);
+    // A struct declared inside a module lives in the module's file.
+    let mut files = vec![nested, flat];
+    if parts.len() > 1 {
+        files.push(format!("{}.potion", parts[..parts.len() - 1].join("/")));
+        files.push(format!("{}.potion", parts[parts.len() - 2]));
+    }
     for dir in dirs {
-        for file in [&nested, &flat] {
+        for file in &files {
             let p = dir.join(file);
             if !exact_file(&p) {
                 continue;

@@ -2110,6 +2110,7 @@ fn structs() {
         &[
             "'Potion.Structs':demo() =:= {<<\"Ms. Ada\">>, 37, [<<\"Dr. Ada\">>, <<\"Prof. Ada\">>], [<<\"Ada\">>, <<\"Guest is away\">>], \
              <<\"Tom (a young cat), Rex (a dog), Old Tom\">>, 3}",
+            "'Potion.Structs':average_age(['Potion.User':guest(), 'Potion.User':birthday('Potion.User':guest())]) =:= 0",
             // A struct value is an Elixir struct: a map with `__struct__`.
             "'Potion.User':guest() =:= #{'__struct__' => 'Elixir.Potion.User', name => <<\"Guest\">>, age => 0, active => false}",
             // Its functions take it first, from Erlang too.
@@ -2120,7 +2121,7 @@ fn structs() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/Structs.potion");
     let m = potion::check_file(&path, &read_example("Structs.potion"), &[]).unwrap_or_else(|e| panic!("{}", e.message));
     assert_eq!(m.name, "Structs");
-    assert_eq!(m.structs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["User", "Page", "Cat", "Dog"]);
+    assert_eq!(m.structs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["User", "Page", "Cat", "Dog", "Structs.Tally"]);
 
     // A struct in another file, used only through a value: its file is found
     // by name, like a module's; `u.birthday()` is a call into `User`.
@@ -2179,6 +2180,48 @@ module Edge {
             "'Potion.Edge':other() =:= [3, 1]",
         ],
     );
+
+    // A struct inside a module is private to it (and to its other structs).
+    let shop = r#"
+namespace Store;
+module Shop {
+    struct Item {
+        name: string,
+        price: int,
+        export function discounted(item: Item): Item { return {...item, price: item.price - 1}; }
+        export function cheap(): Item { return Item("pen", price: 1); }
+        export function price(): int { return 0; }
+    }
+    struct Cart { items: list<Item> }
+    function total(cart: Cart): int { return List.reduce(cart.items, 0, (acc, i) => acc + i.price); }
+    export function main(): int {
+        let cart = Cart([Item("book", price: 10).discounted(), Item.cheap()]);
+        return match cart.items {
+            [Item(_, price: 9), ..._] -> total(cart),
+            _ -> 0,
+        };
+    }
+}"#;
+    let dir4 = out_dir("structs_private");
+    build_files(&[("Shop.potion", shop)], &potion::Options::default(), &dir4);
+    assert_erlang(&dir4, &["'Potion.Store.Shop':main() =:= 10", "'Potion.Store.Shop.Item':cheap() =:= #{'__struct__' => 'Elixir.Potion.Store.Shop.Item', name => <<\"pen\">>, price => 1}"]);
+    for (body, want) in [
+        ("export function f(): int { return Shop.Item.cheap().price; }", "struct `Store.Shop.Item` is private to module `Store.Shop`"),
+        ("export function f(): int { let i = Shop.Item(\"a\", price: 1); return 1; }", "is private to module `Store.Shop`"),
+        ("function f(i: Shop.Item) { }", "is private to module `Store.Shop`"),
+    ] {
+        let src = format!("namespace Store; module Other {{ {body} }}");
+        let err = compile_error(&[("Other.potion", &src), ("Shop.potion", shop)], &potion::Options::default());
+        assert!(err.contains(want), "{body}: {err}");
+    }
+    for (src, want) in [
+        ("module Leak { struct Secret { v: int } export function f(): Secret { return Secret(1); } }", "struct `Secret` is private to module `Leak`, so exported function `f` cannot use it"),
+        ("module Leak { struct Secret { v: int } export type S = list<Secret>; export function f(): int { return 1; } }", "so exported type `S` cannot use it"),
+        ("struct A { v: int, struct B { w: int } } module M { }", "a struct cannot be declared inside a struct"),
+    ] {
+        let err = compile_error(&[("M.potion", src)], &potion::Options::default());
+        assert!(err.contains(want), "{src}: {err}");
+    }
 
     // Errors.
     let user = "struct User { name: string, age: int, active: bool = true, \
