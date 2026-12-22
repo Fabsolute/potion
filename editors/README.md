@@ -4,12 +4,12 @@ Potion support for the [Zed](https://zed.dev) editor: syntax highlighting, forma
 
 | Directory | What it is |
 |---|---|
-| `tree-sitter-potion/` | Tree-sitter grammar and queries (highlighting, indentation, brackets, outline, text objects). This is a git repository of its own, because Zed builds grammars from a git commit. |
+| `tree-sitter-potion/` | Tree-sitter grammar and queries (highlighting, indentation, brackets, outline, text objects). Zed builds it from a commit of this repository. |
 | `potion-fmt/` | The formatter (`potion-fmt`). It keeps comments, and it refuses to write output whose tokens differ from the input. |
 | `potion-lsp/` | The language server (`potion-lsp`). It embeds the compiler's lexer, parser, name resolution and type checker. |
 | `zed/potion/` | Zed extension: the language and its grammar. It has no Rust code and installs right away. |
 | `zed/potion-lsp/` | Zed extension that starts `potion-lsp`. It is written in Rust and compiled to WebAssembly, so it needs rustup. |
-| `zed/sync.sh` | Copies the queries into `zed/potion` and sets the grammar's `rev` after a grammar commit. |
+| `zed/sync.sh` | Copies the queries into `zed/potion` and points the extension at the last commit that changed the grammar. |
 
 ## Installation
 
@@ -111,15 +111,19 @@ The server reloads the project when a `.potion` file is saved or a `potion.toml`
 
 ### After changing the grammar
 
+Zed does not read the grammar from the working tree. It fetches the commit named by `rev` in `zed/potion/extension.toml` from this repository (`repository`) and builds the grammar in the `path` subfolder. So a grammar change reaches Zed only after it is committed:
+
 ```bash
 cd editors/tree-sitter-potion
 npm install            # first time only: installs the tree-sitter CLI
 npx tree-sitter generate && npx tree-sitter test
-git commit -am "Describe the change"
-../zed/sync.sh         # copies the queries and updates rev in zed/potion/extension.toml
+git add . && git commit -m "Describe the change"
+../zed/sync.sh         # copies the queries and sets rev to the last commit that changed the grammar
 ```
 
-Then in Zed open Extensions and click **Rebuild** on Potion.
+Commit the generated `src/` too, since Zed compiles `src/parser.c` and does not run `tree-sitter generate`. `sync.sh` changes `zed/potion/extension.toml` and the copied queries, so commit those as well. Then in Zed open Extensions and click **Rebuild** on Potion.
+
+`repository` is a `file://` path to this checkout. If the repository moves, run `sync.sh` again. If it is published, `repository` can point at its URL instead.
 
 ### After changing the compiler
 
@@ -143,14 +147,11 @@ cd editors/potion-lsp && cargo test
 cd editors/tree-sitter-potion && npx tree-sitter test
 ```
 
-### Git
-
-`editors/tree-sitter-potion` is a nested git repository. Running `git add .` in the main repository records it as an embedded repository without its files. To avoid that, add `editors/tree-sitter-potion/` to the main repository's `.gitignore`, or move the grammar to a repository of its own and point `zed/potion/extension.toml` at it.
-
 ## Troubleshooting
 
 - **Logs:** run `zed: open log` from the command palette, or read `~/Library/Logs/Zed/Zed.log`.
 - **"Failed to install dev extension: compiling Rust extension":** rustup or the `wasm32-wasip2` target is missing (see step 3). Restart Zed after installing it, so Zed sees the new `PATH`.
 - **No diagnostics or completion:** check that `potion-lsp` is on your `PATH` or in `~/.local/bin`, then run `editor: restart language server`.
-- **Highlighting does not match the newest syntax:** run `zed/sync.sh` after the last grammar commit, then click **Rebuild** on the Potion extension.
+- **Highlighting does not match the newest syntax:** commit the grammar, run `zed/sync.sh`, then click **Rebuild** on the Potion extension.
+- **Zed cannot fetch the grammar:** `rev` must be a commit of the repository at `repository`. A commit that was amended or rebased away no longer exists there, so run `zed/sync.sh` again.
 - **New syntax is reported as an error:** the installed `potion-lsp` is older than the compiler. Reinstall it with `--force`.

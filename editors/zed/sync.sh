@@ -1,16 +1,24 @@
 #!/bin/sh
 # Copy the grammar's queries into the Zed extension and point the extension at
-# the grammar repo's latest commit. Run after committing in tree-sitter-potion.
+# the last commit of this repository that changed editors/tree-sitter-potion.
+# Zed builds the grammar from that commit, so commit grammar changes first.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 grammar="$here/../tree-sitter-potion"
-rev=$(git -C "$grammar" rev-parse HEAD)
-if [ -n "$(git -C "$grammar" status --porcelain -- grammar.js src queries)" ]; then
-  echo "warning: tree-sitter-potion has uncommitted changes; Zed only sees commit $rev" >&2
+repo=$(git -C "$grammar" rev-parse --show-toplevel)
+subdir=$(cd "$grammar" && pwd)
+subdir=${subdir#"$repo"/}
+rev=$(git -C "$repo" log -1 --format=%H -- "$subdir")
+if [ -z "$rev" ]; then
+  echo "error: $subdir is not committed yet; commit it first" >&2
+  exit 1
+fi
+if [ -n "$(git -C "$repo" status --porcelain -- "$subdir/grammar.js" "$subdir/src" "$subdir/queries")" ]; then
+  echo "warning: $subdir has uncommitted changes; Zed only sees commit $rev" >&2
 fi
 cp "$grammar"/queries/*.scm "$here/potion/languages/potion/"
-grammar_abs=$(cd "$grammar" && pwd)
-sed -i '' -e "s|^repository = \".*\"|repository = \"file://$grammar_abs\"|" \
-          -e "s/^rev = \".*\"/rev = \"$rev\"/" "$here/potion/extension.toml"
-echo "potion extension -> grammar $rev"
+sed -i '' -e "s|^repository = \".*\"|repository = \"file://$repo\"|" \
+          -e "s/^rev = \".*\"/rev = \"$rev\"/" \
+          -e "s|^path = \".*\"|path = \"$subdir\"|" "$here/potion/extension.toml"
+echo "potion extension -> grammar $rev ($subdir)"
 echo "In Zed: Extensions -> Potion -> Rebuild (or reinstall the dev extension)."
