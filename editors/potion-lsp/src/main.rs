@@ -1416,7 +1416,7 @@ mod tests {
     /// The formatter must not change what the compiler's lexer sees.
     #[test]
     fn formatting_preserves_compiler_tokens() {
-        let mut inputs: Vec<String> = ["../../examples/Ahmet.potion", "../../examples/Math.potion", "../../examples/Interop.potion"]
+        let mut inputs: Vec<String> = ["../../examples/Pipes.potion", "../../examples/Math.potion", "../../examples/Interop.potion"]
             .iter()
             .map(|p| std::fs::read_to_string(p).unwrap())
             .collect();
