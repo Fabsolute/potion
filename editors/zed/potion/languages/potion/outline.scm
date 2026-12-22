@@ -27,6 +27,7 @@
 (extern_function
   (visibility)? @context
   (unchecked)? @context
+  (pure)? @context
   "function" @context
   name: (identifier) @name
   parameters: (parameter_list) @context.extra
