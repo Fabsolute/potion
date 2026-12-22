@@ -54,6 +54,9 @@ pub struct Resolved {
     pub module: Option<(String, usize)>,
     /// Its functions: name -> symbol.
     pub functions: HashMap<String, usize>,
+    /// Map shorthand entries (`{tea}` = `{tea: tea}`, also in `let {tea} =
+    /// m;`): renaming the variable must keep the key.
+    pub shorthand: std::collections::HashSet<usize>,
 }
 
 impl Resolved {
@@ -162,6 +165,25 @@ impl Resolved {
     }
 }
 
+/// Does a `{` after `prev` start a map literal (not a block)?
+fn opens_map(prev: &str) -> bool {
+    matches!(
+        prev,
+        "return" | "let" | "..." | "=" | "(" | "[" | "," | ":" | "|" | "==" | "!=" | "&&" | "||" | "+" | "-" | "*" | "/"
+            | "%" | "<" | "<=" | ">=" | "!" | "{"
+    )
+}
+
+/// `a.b.c(`: a remote call (`module.function(`), unlike field reads `a.b`.
+fn is_call_path(tokens: &[Token], mut j: usize) -> bool {
+    while tokens.get(j + 1).is_some_and(|t| t.text == ".") && tokens.get(j + 2).is_some_and(is_ident) {
+        j += 2;
+    }
+    // `Math.` while typing counts as a module reference too.
+    tokens.get(j + 1).is_some_and(|t| t.text == "(")
+        || (tokens.get(j + 1).is_some_and(|t| t.text == ".") && !tokens.get(j + 2).is_some_and(is_ident))
+}
+
 fn is_ident(t: &Token) -> bool {
     t.kind == Kind::Word && !KEYWORDS.contains(&t.text.as_str())
 }
@@ -214,6 +236,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
     let mut extern_modules: HashMap<String, usize> = HashMap::new();
     let mut extern_fns: HashMap<(String, String), usize> = HashMap::new();
     let mut current_extern: Option<String> = None;
+    let mut shorthand = std::collections::HashSet::new();
     let mut module: Option<(String, usize)> = None;
     for i in 0..tokens.len() {
         let kind = match txt(i) {
@@ -304,16 +327,20 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             continue;
         }
         let mut depth = 0usize;
+        // Open braces of the body: true for a map literal.
+        let mut braces: Vec<bool> = Vec::new();
         // `let` bindings wait for their `;` before they become visible.
-        let mut pending: Vec<(usize, String, usize)> = Vec::new(); // (scope depth, name, sym)
+        let mut pending: Vec<(usize, Vec<(String, usize)>)> = Vec::new(); // (scope depth, names)
         while j < tokens.len() {
             let t = &tokens[j];
             match t.text.as_str() {
                 "{" => {
+                    braces.push(j > 0 && opens_map(txt(j - 1)));
                     depth += 1;
                     scopes.push(HashMap::new());
                 }
                 "}" => {
+                    braces.pop();
                     scopes.pop();
                     depth -= 1;
                     if depth == 0 {
@@ -321,24 +348,78 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     }
                 }
                 ";" => {
-                    if let Some((d, name, id)) = pending.pop() {
+                    if let Some((d, names)) = pending.pop() {
                         if let Some(scope) = scopes.get_mut(d) {
-                            scope.insert(name, id);
+                            for (name, id) in names {
+                                scope.insert(name, id);
+                            }
                         }
                     }
+                }
+                // `let (a, _, b) = ...;` / `let {tea, coffee: c} = m;`
+                "let" if matches!(txt(j + 1), "(" | "{" | "[") => {
+                    let mut k = j + 1;
+                    let mut stack: Vec<&str> = Vec::new();
+                    let mut names = Vec::new();
+                    loop {
+                        let s = txt(k);
+                        match s {
+                            // `{[key]: name}`: a computed key, not a pattern.
+                            "[" if stack.last() == Some(&"{") && matches!(txt(k - 1), "{" | ",") => stack.push("key"),
+                            "(" | "{" | "[" => stack.push(s),
+                            ")" | "}" | "]" => {
+                                stack.pop();
+                            }
+                            // `{[k]: z}`: `k` is a variable reference.
+                            _ if is_ident(&tokens[k]) && stack.contains(&"key") => {
+                                if let Some(id) = scopes.iter().rev().find_map(|sc| sc.get(s).copied()) {
+                                    refs.insert(k, id);
+                                }
+                            }
+                            _ if is_ident(&tokens[k])
+                                && !stack.contains(&"key")
+                                && txt(k + 1) != ":"
+                                && s != "_" =>
+                            {
+                                if stack.last() == Some(&"{") && matches!(txt(k - 1), "{" | ",") {
+                                    shorthand.insert(k);
+                                }
+                                let id = symbols.len();
+                                symbols.push(Symbol { name: s.to_string(), kind: SymKind::Variable, def: k });
+                                refs.insert(k, id);
+                                names.push((s.to_string(), id));
+                            }
+                            _ => {}
+                        }
+                        k += 1;
+                        if stack.is_empty() || k >= tokens.len() {
+                            break;
+                        }
+                    }
+                    pending.push((scopes.len() - 1, names));
+                    j = k;
+                    continue;
                 }
                 "let" if tokens.get(j + 1).is_some_and(is_ident) => {
                     let id = symbols.len();
                     let name = tokens[j + 1].text.clone();
                     symbols.push(Symbol { name: name.clone(), kind: SymKind::Variable, def: j + 1 });
                     refs.insert(j + 1, id);
-                    pending.push((scopes.len() - 1, name, id));
+                    pending.push((scopes.len() - 1, vec![(name, id)]));
                     j += 2;
                     // Skip the optional `: type`.
                     if txt(j) == ":" {
                         j += 2;
                     }
                     continue;
+                }
+                // A map key (`{tea: 1}`) or a field read (`m.tea`, `f().tea`).
+                _ if is_ident(t) && (txt(j + 1) == ":" || (j > 0 && txt(j - 1) == ".")) => {}
+                _ if is_ident(t) && txt(j + 1) == "." && !is_call_path(&tokens, j) => {
+                    // `m.tea.x`: the variable `m`, then field reads.
+                    if let Some(id) = scopes.iter().rev().find_map(|s| s.get(&t.text).copied()) {
+                        refs.insert(j, id);
+                    }
                 }
                 _ if is_ident(t) && txt(j + 1) == "." => {
                     // `Module.function` / `System.Math.function`: not a
@@ -375,6 +456,13 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     continue;
                 }
                 _ if is_ident(t) => {
+                    if braces.last() == Some(&true)
+                        && j > 0
+                        && matches!(txt(j - 1), "{" | ",")
+                        && matches!(txt(j + 1), "," | "}")
+                    {
+                        shorthand.insert(j);
+                    }
                     if txt(j + 1) == "(" {
                         if let Some(&id) = functions.get(&t.text) {
                             refs.insert(j, id);
@@ -391,7 +479,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         }
         i = j.max(i + 1);
     }
-    Some(Resolved { tokens, symbols, refs, remote, namespace, uses, extern_modules, extern_fns, module, functions })
+    Some(Resolved { tokens, symbols, refs, remote, namespace, uses, extern_modules, extern_fns, module, functions, shorthand })
 }
 
 #[cfg(test)]
@@ -516,6 +604,40 @@ module M {
         assert_eq!(r.remote_at(4, 62), Some(&("Legacy.Math".to_string(), Some("sq".to_string()))));
         // `x` after the dotted calls is still the parameter
         assert!(r.symbol_at(4, 45).is_some());
+    }
+
+    #[test]
+    fn tuples_maps_and_patterns() {
+        let src = "module M {\n    function f(m: map<atom, int>): int {\n        let tea = m.tea;\n        let (a, _, b) = (1, 2, 3);\n        let {coffee, milk: c} = {coffee: tea, milk: a};\n        let n = {tea, a: b};\n        return n.a + coffee + c + m[:x];\n    }\n    function g(xs: list<int>): list<int> {\n        let [h, ...tl] = xs;\n        let {[h]: v, ...[_, ...q]} = xs;\n        return [...tl, h, ...xs];\n    }\n}\n";
+        let r = resolve(src).unwrap();
+        // `m.tea`: `m` is the parameter, `tea` a field (not the later variable)
+        assert_eq!(defn(src, 2, 19), Some((1, 15)));
+        assert_eq!(defn(src, 2, 21), None);
+        assert!(r.remote.is_empty(), "{:?}", r.remote);
+        // tuple and map pattern bindings
+        assert_eq!(defn(src, 6, 23), Some((4, 13)));
+        assert_eq!(defn(src, 6, 30), Some((4, 27)));
+        assert_eq!(defn(src, 6, 34), Some((1, 15)));
+        // keys are not references: `coffee:` in the literal, `a:` in `{tea, a: b}`
+        assert_eq!(defn(src, 4, 34), None);
+        assert_eq!(defn(src, 5, 23), None);
+        // the value `tea` and shorthand `{tea}` refer to the variable
+        assert_eq!(defn(src, 4, 42), Some((2, 12)));
+        assert_eq!(defn(src, 5, 18), Some((2, 12)));
+        assert!(r.shorthand.contains(&r.token_at(5, 18).unwrap()));
+        assert!(r.shorthand.contains(&r.token_at(4, 14).unwrap()));
+        assert!(!r.shorthand.contains(&r.token_at(4, 27).unwrap()));
+        // `b` after `a:`
+        assert_eq!(defn(src, 5, 26), Some((3, 19)));
+        // list pattern with rest; spreads refer to variables
+        assert_eq!(defn(src, 11, 20), Some((9, 19)));
+        assert_eq!(defn(src, 11, 23), Some((9, 13)));
+        assert_eq!(defn(src, 11, 30), Some((8, 15)));
+        // computed pattern key: a reference; nested rest binds `q`
+        assert_eq!(defn(src, 10, 14), Some((9, 13)));
+        let r = resolve(src).unwrap();
+        assert!(r.symbols.iter().any(|s| s.name == "q" && s.kind == SymKind::Variable));
+        assert!(!r.symbols.iter().any(|s| s.name == "h" && s.def == r.token_at(10, 14).unwrap()));
     }
 
     #[test]

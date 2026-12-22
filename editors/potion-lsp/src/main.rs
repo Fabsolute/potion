@@ -317,6 +317,9 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                         let range = token_range(text, &r.tokens[t]);
                         if t == def && unaliased_extern {
                             TextEdit { range: Range::new(range.end, range.end), new_text: format!(" as {new_name}") }
+                        } else if r.shorthand.contains(&t) {
+                            // `{tea}` -> `{tea: new}`: the key stays.
+                            TextEdit { range, new_text: format!("{}: {new_name}", r.tokens[t].text) }
                         } else {
                             TextEdit { range, new_text: new_name.clone() }
                         }

@@ -512,3 +512,133 @@ module Format {
               right: (call_expression
                 function: (remote_function module: (identifier) module: (identifier) name: (identifier))
                 arguments: (argument_list (integer))))))))))
+
+==================
+Tuples and maps
+==================
+
+module M {
+    function f(m: map<atom, int>, t: (atom, int)): (int, int) {
+        let tea = 1;
+        let (a, _, (b, c)) = (1, 2, (3, 4,));
+        let n = {tea, coffee: 2, "milk": 3, [a]: 4, :cake: 5};
+        let u = {...n, tea:b};
+        return (u.tea + u[:coffee] + m["x"], System.Math.cube(t.x).y);
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    name: (identifier)
+    body: (module_body
+      (function_declaration
+        name: (identifier)
+        parameters: (parameter_list
+          (parameter name: (identifier)
+            type: (type (generic_type name: (identifier) argument: (type (identifier)) argument: (type (identifier)))))
+          (parameter name: (identifier)
+            type: (type (tuple_type element: (type (identifier)) element: (type (identifier))))))
+        return_type: (type (tuple_type element: (type (identifier)) element: (type (identifier))))
+        body: (block
+          (let_statement name: (identifier) value: (integer))
+          (let_statement
+            name: (tuple_pattern (identifier) (identifier) (tuple_pattern (identifier) (identifier)))
+            value: (tuple element: (integer) element: (integer) element: (tuple element: (integer) element: (integer))))
+          (let_statement name: (identifier)
+            value: (map
+              (map_entry shorthand: (identifier))
+              (map_entry key: (map_key) value: (integer))
+              (map_entry key: (string (string_content)) value: (integer))
+              (map_entry key: (computed_key (identifier)) value: (integer))
+              (map_entry key: (atom) value: (integer))))
+          (let_statement name: (identifier)
+            value: (map (spread (identifier)) (map_entry key: (map_key) value: (identifier))))
+          (return_statement
+            value: (tuple
+              element: (binary_expression
+                left: (binary_expression
+                  left: (field_expression value: (identifier) field: (field_name))
+                  right: (index_expression value: (identifier) index: (atom)))
+                right: (index_expression value: (identifier) index: (string (string_content))))
+              element: (field_expression
+                value: (call_expression
+                  function: (remote_function module: (identifier) module: (identifier) name: (identifier))
+                  arguments: (argument_list (field_expression value: (identifier) field: (field_name))))
+                field: (field_name)))))))))
+
+==================
+Map patterns
+==================
+
+module M {
+    function f(m: map<atom, int>): int {
+        let {tea, "milk": milk, coffee: (a, {b})} = m;
+        return tea;
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    name: (identifier)
+    body: (module_body
+      (function_declaration
+        name: (identifier)
+        parameters: (parameter_list
+          (parameter name: (identifier)
+            type: (type (generic_type name: (identifier) argument: (type (identifier)) argument: (type (identifier))))))
+        return_type: (type (identifier))
+        body: (block
+          (let_statement
+            name: (map_pattern
+              (map_pattern_entry shorthand: (identifier))
+              (map_pattern_entry key: (string (string_content)) pattern: (identifier))
+              (map_pattern_entry key: (map_key)
+                pattern: (tuple_pattern (identifier) (map_pattern (map_pattern_entry shorthand: (identifier))))))
+            value: (identifier))
+          (return_statement value: (identifier)))))))
+
+==================
+Spreads and list patterns
+==================
+
+module M {
+    function f(xs: list<int>): list<int> {
+        let [first, ...rest] = [0, ...xs, 4];
+        let [x, (y, {z, [x]: w}), ...[_, ..._]] = rest;
+        let m = {...{a: 1}, ...n};
+        return [...rest, first];
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    name: (identifier)
+    body: (module_body
+      (function_declaration
+        name: (identifier)
+        parameters: (parameter_list
+          (parameter name: (identifier) type: (type (generic_type name: (identifier) argument: (type (identifier))))))
+        return_type: (type (generic_type name: (identifier) argument: (type (identifier))))
+        body: (block
+          (let_statement
+            name: (list_pattern (identifier) (rest_pattern (identifier)))
+            value: (list (integer) (spread (identifier)) (integer)))
+          (let_statement
+            name: (list_pattern
+              (identifier)
+              (tuple_pattern (identifier)
+                (map_pattern
+                  (map_pattern_entry shorthand: (identifier))
+                  (map_pattern_entry key: (computed_key (identifier)) pattern: (identifier))))
+              (rest_pattern (list_pattern (identifier) (rest_pattern (identifier)))))
+            value: (identifier))
+          (let_statement
+            name: (identifier)
+            value: (map (spread (map (map_entry key: (map_key) value: (integer)))) (spread (identifier))))
+          (return_statement value: (list (spread (identifier)) (identifier))))))))

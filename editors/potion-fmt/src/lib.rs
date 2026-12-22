@@ -149,7 +149,10 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
             Kind::Number
         } else {
             let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
-            if TWO_CHAR_OPS.contains(&two.as_str()) {
+            if chars[i..].starts_with(&['.', '.', '.']) {
+                // `...xs` (spread / rest)
+                i += 3;
+            } else if TWO_CHAR_OPS.contains(&two.as_str()) {
                 i += 2;
             } else if ONE_CHAR_PUNCT.contains(c) {
                 i += 1;
@@ -198,6 +201,24 @@ fn check_balanced(tokens: &[Token]) -> Result<(), FormatError> {
 
 const KEYWORDS: [&str; 12] =
     ["module", "extern", "unchecked", "export", "pure", "function", "return", "let", "if", "else", "true", "false"];
+
+/// Does a `{` after `prev` start a map literal rather than a block? A block
+/// follows a declaration head or an `if` condition (an expression's end); a
+/// map follows an operator, `=`, `return`, `(`, `[`, `,` or `:`.
+fn opens_map(prev: Option<&Token>, in_map: bool) -> bool {
+    let Some(p) = prev else { return false };
+    if p.kind != Kind::Punct && p.kind != Kind::Word {
+        return false;
+    }
+    match p.text.as_str() {
+        // `let {tea} = m;`
+        "return" | "let" | "..." => true,
+        "{" => in_map,
+        "=" | "(" | "[" | "," | ":" | "|" | "==" | "!=" | "&&" | "||" | "+" | "-" | "*" | "/" | "%" | "<"
+        | "<=" | ">=" | "!" => true,
+        _ => false,
+    }
+}
 
 /// Does the token right before `idx` close a cast like `(int)`?
 fn after_cast(tokens: &[Token], idx: usize) -> bool {
@@ -275,6 +296,11 @@ pub fn format(src: &str) -> Result<String, FormatError> {
     // The statement itself was broken outside any bracket.
     let mut stmt_cont = false;
     let mut prev: Option<&Token> = None;
+    // The last token that is not a comment.
+    let mut prev_code: Option<&Token> = None;
+    // Open `{`: true for a map literal, false for a block.
+    let mut braces: Vec<bool> = Vec::new();
+    let mut prev_block_close = false;
     let mut prev_unary = false;
     // Open `<` of `list<...>` types.
     let mut generic_depth = 0usize;
@@ -301,8 +327,13 @@ pub fn format(src: &str) -> Result<String, FormatError> {
             continue;
         }
 
+        let map_open = t == "{" && opens_map(prev_code, braces.last() == Some(&true));
+        let map_close = t == "}" && braces.last() == Some(&true);
+        let block_close = t == "}" && !map_close;
+
         match t {
-            "{" => {
+            "{" if !map_open => {
+                braces.push(false);
                 out.push("{", true);
                 let trailing_comment = tokens
                     .get(idx + 1)
@@ -314,7 +345,8 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 out.cont = 0;
                 stmt_cont = false;
             }
-            "}" => {
+            "}" if !map_close => {
+                braces.pop();
                 out.newline();
                 out.pending_blank = false;
                 out.cont = 0;
@@ -347,10 +379,10 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 // continuation lines indented one level deeper.
                 if tok.newlines_before >= 1
                     && !out.at_line_start()
-                    && prev.is_some_and(|p| p.text != "}")
+                    && !prev_block_close
                 {
                     out.newline();
-                    let closing = matches!(t, ")" | "]");
+                    let closing = matches!(t, ")" | "]" | "}");
                     if !closing {
                         match brackets.last_mut() {
                             Some(top) => *top = true,
@@ -364,15 +396,15 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     }
                     out.cont = levels;
                 }
-                let generic_open = t == "<" && p == "list";
+                let generic_open = t == "<" && matches!(p, "list" | "map");
                 let generic_close = t == ">" && generic_depth > 0;
                 let space = if out.at_line_start() {
                     false
                 } else if generic_open || generic_close || prev_generic_open {
                     false
-                } else if matches!(t, ")" | "]" | "," | ";" | ":" | ".") {
+                } else if matches!(t, ")" | "]" | "}" | "," | ";" | ":" | ".") {
                     false
-                } else if matches!(p, "(" | "[" | "!" | ".") || prev_unary {
+                } else if matches!(p, "(" | "[" | "{" | "!" | "." | "...") || prev_unary {
                     false
                 } else if matches!(t, "(" | "[") {
                     // `f(x)` / `function f(` stick, `return (x)` / `a * (b)` don't.
@@ -396,14 +428,24 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 prev_generic_open = generic_open;
                 match t {
                     "(" | "[" => brackets.push(false),
+                    "{" => {
+                        brackets.push(false);
+                        braces.push(true);
+                    }
                     ")" | "]" => {
                         brackets.pop();
+                    }
+                    "}" => {
+                        brackets.pop();
+                        braces.pop();
                     }
                     _ => {}
                 }
             }
         }
         prev = Some(tok);
+        prev_code = Some(tok);
+        prev_block_close = block_close;
         prev_unary = unary;
     }
     out.newline();
@@ -574,6 +616,15 @@ module I {
         let src = "namespace System.Text;\nuse System;\nmodule M {\nfunction f(): list<int> {\nreturn [\nMath.square(1),\nSystem.Math.cube(f(1,\n2))\n];\n}\n}\n";
         let out = format(src).unwrap();
         let want = "namespace System.Text;\nuse System;\nmodule M {\n    function f(): list<int> {\n        return [\n            Math.square(1),\n            System.Math.cube(f(1,\n                2))\n        ];\n    }\n}\n";
+        assert_eq!(out, want);
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn tuples_and_maps() {
+        let src = "module M {\nfunction f(m:map<atom,map<atom,int>>,t:(atom,int)):(int,int) {\nlet (a,_,(b,c))=(1,2,(3,4,));\nlet n={tea,coffee:2,\"milk\":3,[a]:4,:cake:5};\nlet u={...n,tea:b,... {x:1}};\nlet [h,...tl]=[0,... xs,4];\nif u == {} {\nreturn (u.tea+u[:coffee],m[\"x\"]);\n}\nlet e = {};\nlet {tea,coffee:(x,{y})}=n;\nreturn {\nstock: n,\nminimum: {tea: 5}\n};\n}\n}\n";
+        let out = format(src).unwrap();
+        let want = "module M {\n    function f(m: map<atom, map<atom, int>>, t: (atom, int)): (int, int) {\n        let (a, _, (b, c)) = (1, 2, (3, 4,));\n        let n = {tea, coffee: 2, \"milk\": 3, [a]: 4, :cake: 5};\n        let u = {...n, tea: b, ...{x: 1}};\n        let [h, ...tl] = [0, ...xs, 4];\n        if u == {} {\n            return (u.tea + u[:coffee], m[\"x\"]);\n        }\n        let e = {};\n        let {tea, coffee: (x, {y})} = n;\n        return {\n            stock: n,\n            minimum: {tea: 5}\n        };\n    }\n}\n";
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
     }
