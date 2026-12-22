@@ -1412,3 +1412,27 @@ module Pats {
     let e = err("module Bad { export function f(x: int, y: int): int { return match x { ==y -> 1 }; } }");
     assert!(e.contains("does not cover"), "{e}");
 }
+
+#[test]
+fn patterns_example() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("patterns_example");
+    build("Patterns.potion", &dir);
+    let p = |call: &str, want: &str| format!("'Potion.Patterns':{call} =:= {want}");
+    assert_erlang(
+        &dir,
+        &[
+            &p("who(1, {user, 1})", "<<\"me\">>"),
+            &p("who(1, {user, 2})", "<<\"someone else\">>"),
+            &p("greet(1, {user, 1})", "<<\"hello, me\">>"),
+            &p("greet(1, {user, 2})", "<<\"not me\">>"),
+            &p("keep_positive({ok, 3})", "{ok, 3}"),
+            &p("keep_positive({ok, 0})", "{error, <<\"not positive\">>}"),
+            &p("keep_positive({error, <<\"x\">>})", "{error, <<\"x\">>}"),
+            &p("first_pair([{1, 2}, {3, 4}])", "{1, {1, 2}, [{3, 4}]}"),
+        ],
+    );
+}

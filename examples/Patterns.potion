@@ -1,0 +1,32 @@
+// `==id` matches a value equal to an existing variable; `pattern as name`
+// also binds the whole matched value.
+module Patterns {
+    export function who(id: int, message: (:user, int)): string {
+        return match (message) {
+            (:user, ==id) -> "me",
+            (:user, _) -> "someone else",
+        };
+    }
+
+    // In `let ... else`: the `else` block runs when the value differs.
+    export function greet(id: int, message: (:user, int)): string {
+        let (:user, ==id) = message else { return "not me"; };
+        return "hello, me";
+    }
+
+    // `whole` is the matched value with its narrowed type, `(:ok, int)`.
+    export function keep_positive(result: Result<int, string>): Result<int, string> {
+        return match (result) {
+            (:ok, n) as whole if n > 0 -> whole,
+            (:ok, _) -> (:error, "not positive"),
+            (:error, _) as failure -> failure,
+        };
+    }
+
+    // `as` nests; a list pattern in `let` needs a list of the right length
+    // (here at least one element), or it raises.
+    export function first_pair(pairs: list<(int, int)>): (int, (int, int), list<(int, int)>) {
+        let [(a, _) as first, ...rest] = pairs;
+        return (a, first, rest);
+    }
+}
