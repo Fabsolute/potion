@@ -928,15 +928,17 @@ module Conversions {
 ## Structs
 
 A struct is a value with named fields. It is declared at the top of a file,
-next to a module (or in a file of its own): fields first, separated by
-commas, then functions, as in a module.
+next to a module (or in a file of its own): its fields in parentheses,
+separated by commas (a trailing comma is fine), then its functions in
+braces, as in a module. A struct without functions ends with `;`:
+`struct Point(x: int, y: int);`.
 
 ```potion
-struct User {
+struct User(
     name: string,
     age: int,
     active: bool = true,
-
+) {
     export function birthday(user: User): User {
         return {...user, age: user.age + 1};
     }
@@ -990,8 +992,8 @@ module Accounts {
   its struct), and of a union with anything but a map:
 
 ```potion
-struct Cat { name: string, lives: int = 9 }
-struct Dog { name: string }
+struct Cat(name: string, lives: int = 9);
+struct Dog(name: string);
 
 module Pets {
     type Pet = Cat | Dog;
@@ -1006,15 +1008,14 @@ module Pets {
 }
 ```
 
-- A struct can take type parameters: `struct Page<T> { items: list<T>,
-  next: int }` is used as `Page<string>`; `Page(["a"], next: 2)` infers it.
+- A struct can take type parameters: `struct Page<T>(items: list<T>,
+  next: int);` is used as `Page<string>`; `Page(["a"], next: 2)` infers it.
   Its functions write their own: `function size<T>(page: Page<T>): int`.
 - Structs are immutable, like every value: a call gives a new struct, so a
   call whose struct result is not used is a warning:
 
 ```potion
-struct Counter {
-    count: int,
+struct Counter(count: int) {
     export function add(c: Counter): Counter {
         return {...c, count: c.count + 1};
     }
@@ -1031,7 +1032,7 @@ module Counting {
 
 ```potion
 // error: struct `Point` needs a value for field(s) `y` (they have no default)
-struct Point { x: int, y: int }
+struct Point(x: int, y: int);
 
 module Geometry {
     export function origin(): Point {
@@ -1052,7 +1053,7 @@ module Geometry {
 
 ```potion
 module Shop {
-    struct Item { name: string, price: int }
+    struct Item(name: string, price: int);
 
     export function total(prices: list<int>): int {
         let items = List.map(prices, (p) => Item("thing", price: p));
@@ -1064,7 +1065,7 @@ module Shop {
 ```potion
 // error: struct `Item` is private to module `Shop`, so exported function `cheapest` cannot use it
 module Shop {
-    struct Item { name: string, price: int }
+    struct Item(name: string, price: int);
 
     export function cheapest(): Item { return Item("pen", price: 1); }
 }

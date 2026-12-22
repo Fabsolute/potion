@@ -535,8 +535,8 @@ impl Parser {
         self.module_body(name, span, pure, None, Vec::new())
     }
 
-    /// `struct User { name: string, active: bool = true, export function ... }`:
-    /// fields first (separated by commas), then functions as in a module.
+    /// `struct User(name: string, active: bool = true) { functions }`, or
+    /// `struct Point(x: int, y: int);` without functions.
     fn structure(&mut self) -> Result<Module> {
         let span = self.advance().span;
         let (name, nspan) = self.ident()?;
@@ -544,9 +544,16 @@ impl Parser {
             return Err(CompileError::new(format!("a struct name starts with an uppercase letter: `{}`", upper_first(&name)), nspan));
         }
         let type_params = self.type_params()?;
-        self.expect(Tok::LBrace)?;
+        let form = format!("the fields go in parentheses: `struct {name}(name: string, age: int) {{ functions }}`");
+        if *self.peek() == Tok::LBrace {
+            return Err(CompileError::new(form, self.span()));
+        }
+        self.expect(Tok::LParen)?;
         let mut fields: Vec<StructField> = Vec::new();
-        while matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Colon) {
+        while *self.peek() != Tok::RParen {
+            if !(matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Colon)) {
+                return Err(self.unexpected("a field (`name: type`)"));
+            }
             let (fname, fspan) = self.ident()?;
             self.advance();
             if fields.iter().any(|f| f.name == fname) {
@@ -562,9 +569,39 @@ impl Parser {
         if fields.is_empty() {
             return Err(self.unexpected("a field (`name: type`): a struct has at least one"));
         }
-        let mut m = self.module_body(name, span, false, Some(fields), type_params)?;
+        self.expect(Tok::RParen)?;
+        // `struct Point(x: int, y: int);`: no functions.
+        let mut m = if self.eat(&Tok::Semi) {
+            self.bodyless_struct(name, span, Some(fields), type_params)?
+        } else {
+            if *self.peek() != Tok::LBrace {
+                return Err(self.unexpected("`{` with the struct's functions, or `;`"));
+            }
+            self.advance();
+            self.module_body(name, span, false, Some(fields), type_params)?
+        };
         m.span = span;
         Ok(m)
+    }
+
+    /// A struct without a body.
+    fn bodyless_struct(&mut self, name: String, span: Span, fields: Option<Vec<StructField>>, type_params: Vec<String>) -> Result<Module> {
+        Ok(Module {
+            name,
+            namespace: None,
+            uses: Vec::new(),
+            pure: false,
+            functions: Vec::new(),
+            natives: Vec::new(),
+            span,
+            externs: Vec::new(),
+            types: Vec::new(),
+            fields,
+            type_params,
+            structs: Vec::new(),
+            private_to: None,
+            private_structs: Vec::new(),
+        })
     }
 
     fn module_body(&mut self, name: String, span: Span, pure: bool, fields: Option<Vec<StructField>>, type_params: Vec<String>) -> Result<Module> {
@@ -633,7 +670,7 @@ impl Parser {
                 continue;
             }
             if is_struct && matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Colon) {
-                return Err(CompileError::new("fields come first in a struct, before its functions (and a comma goes between fields)", self.span()));
+                return Err(CompileError::new("a struct's fields go in its parentheses: `struct User(name: string, age: int) { functions }`", self.span()));
             }
             let mut f = self.function()?;
             if f.native {

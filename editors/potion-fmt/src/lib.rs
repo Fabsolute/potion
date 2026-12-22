@@ -256,51 +256,6 @@ enum Brace {
     Map,
     Block,
     Match,
-    /// A struct body: fields end at `,`, one per line.
-    Struct,
-    /// `struct Cat { name: string, lives: int = 9 }`, kept on one line.
-    StructLine,
-}
-
-/// Is the `{` at `idx` the body of `struct Name` or `struct Name<T>`?
-fn is_struct_body(tokens: &[Token], idx: usize) -> bool {
-    let code: Vec<usize> = (0..idx).rev().filter(|&i| tokens[i].kind != Kind::Comment).take(64).collect();
-    let mut k = 0;
-    if code.first().is_some_and(|&i| tokens[i].text == ">") {
-        let mut depth = 0i32;
-        while k < code.len() {
-            match tokens[code[k]].text.as_str() {
-                ">" => depth += 1,
-                "<" => depth -= 1,
-                _ => {}
-            }
-            k += 1;
-            if depth == 0 {
-                break;
-            }
-        }
-    }
-    matches!(
-        (code.get(k), code.get(k + 1)),
-        (Some(&n), Some(&s)) if tokens[n].kind == Kind::Word && tokens[s].text == "struct" && tokens[s].kind == Kind::Word
-    )
-}
-
-/// Was the struct body opening at `idx` written on one line, fields only?
-fn struct_on_one_line(tokens: &[Token], idx: usize) -> bool {
-    let mut depth = 0i32;
-    for t in &tokens[idx + 1..] {
-        if t.newlines_before > 0 || t.kind == Kind::Comment || t.text == "function" {
-            return false;
-        }
-        match t.text.as_str() {
-            "{" => depth += 1,
-            "}" if depth == 0 => return true,
-            "}" => depth -= 1,
-            _ => {}
-        }
-    }
-    false
 }
 
 /// Is the word at `idx` a keyword here? `match` is not one after `.`
@@ -437,7 +392,6 @@ pub fn format(src: &str) -> Result<String, FormatError> {
         }
         let t = tok.text.as_str();
         let mut unary = false;
-        let mut struct_line_closed = false;
 
         if tok.kind == Kind::Comment {
             if tok.newlines_before == 0 && !out.at_line_start() {
@@ -474,27 +428,16 @@ pub fn format(src: &str) -> Result<String, FormatError> {
         let match_open = t == "{" && (match_body || receive_open);
         // `{}`: an empty block stays on one line.
         let empty_block = tokens.get(idx + 1).is_some_and(|n| n.text == "}" && n.kind != Kind::Comment);
-        let struct_open = t == "{" && !empty_block && is_struct_body(&tokens, idx);
-        let struct_line = struct_open && struct_on_one_line(&tokens, idx);
-        let in_struct_line = braces.last() == Some(&Brace::StructLine);
         // A pattern starting the first arm (`{tea, ...rest} -> ...`) is a map.
-        let map_open = struct_line
-            || (t == "{"
-                && !match_open
-                && !struct_open
-                && opens_map(prev_code, in_map || braces.last() == Some(&Brace::Match)));
-        let map_close = t == "}" && (in_map || in_struct_line);
+        let map_open = t == "{"
+            && !match_open
+            && opens_map(prev_code, in_map || braces.last() == Some(&Brace::Match));
+        let map_close = t == "}" && in_map;
         let block_close = t == "}" && !map_close;
 
         match t {
             "{" if !map_open => {
-                braces.push(if match_open {
-                    Brace::Match
-                } else if struct_open {
-                    Brace::Struct
-                } else {
-                    Brace::Block
-                });
+                braces.push(if match_open { Brace::Match } else { Brace::Block });
                 out.push("{", true);
                 let line_indent = out.line.len() - out.line.trim_start().len();
                 let extra = (line_indent / 4).saturating_sub(out.indent);
@@ -536,8 +479,8 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     out.newline();
                 }
             }
-            // Between match arms and struct fields: one per line.
-            "," if brackets.is_empty() && matches!(braces.last(), Some(Brace::Match | Brace::Struct)) => {
+            // Between match arms: one arm per line.
+            "," if brackets.is_empty() && braces.last() == Some(&Brace::Match) => {
                 out.push(",", false);
                 out.cont = 0;
                 stmt_cont = false;
@@ -591,9 +534,6 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     false
                 } else if generic_open || generic_close || prev_generic_open {
                     false
-                } else if (t == "{" && struct_line) || (in_struct_line && (t == "}" || p == "{")) {
-                    // `struct Cat { name: string }`
-                    true
                 } else if matches!(t, ")" | "]" | "}" | "," | ";" | ":" | "." | "?" | ".." | "::") {
                     false
                 } else if matches!(p, "(" | "[" | "{" | "!" | "." | "..." | ".." | "::") || prev_unary {
@@ -628,7 +568,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     }
                     "{" => {
                         brackets.push(false);
-                        braces.push(if struct_line { Brace::StructLine } else { Brace::Map });
+                        braces.push(Brace::Map);
                     }
                     ")" | "]" => {
                         brackets.pop();
@@ -636,13 +576,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     }
                     "}" => {
                         brackets.pop();
-                        if braces.pop() == Some(Brace::StructLine) {
-                            // The declaration ends with its body.
-                            out.newline();
-                            out.cont = 0;
-                            stmt_cont = false;
-                            struct_line_closed = true;
-                        }
+                        braces.pop();
                     }
                     _ => {}
                 }
@@ -650,7 +584,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
         }
         prev = Some(tok);
         prev_code = Some(tok);
-        prev_block_close = (block_close && !in_struct_line) || struct_line_closed;
+        prev_block_close = block_close;
         prev_unary = unary;
     }
     out.newline();
@@ -922,15 +856,6 @@ module I {
     fn rust_paths() {
         let src = "extern rust module std::cmp as Cmp {\nfunction max(a:int64,b:int64):int64;\n}\nmodule M {\nfunction f():map<atom,atom> {\nreturn {a: :ok};\n}\n}\n";
         let want = "extern rust module std::cmp as Cmp {\n    function max(a: int64, b: int64): int64;\n}\nmodule M {\n    function f(): map<atom, atom> {\n        return {a: :ok};\n    }\n}\n";
-        let out = format(src).unwrap();
-        assert_eq!(out, want);
-        assert_eq!(format(&out).unwrap(), out);
-    }
-
-    #[test]
-    fn structs() {
-        let src = "struct User {\nname: string,\n    age: int,\n    active: bool = true,    // default\n\nexport function birthday(user: User): User {\nreturn {...user, age: user.age + 1};\n}\n}\nstruct Page<T> {\nitems: list<T>,\nnext: int = 0\n}\nstruct Cat { name: string, lives: int = 9 }\nstruct E {}\nmodule M {\nstruct Inner { x: int }\nfunction f(u: User): string {\nlet a = User(\"Ada\", age: 36).birthday();\nreturn match u {\nUser(name, active: false) -> name,\n_ -> \"\",\n};\n}\n}\n";
-        let want = "struct User {\n    name: string,\n    age: int,\n    active: bool = true,    // default\n\n    export function birthday(user: User): User {\n        return {...user, age: user.age + 1};\n    }\n}\nstruct Page<T> {\n    items: list<T>,\n    next: int = 0\n}\nstruct Cat { name: string, lives: int = 9 }\nstruct E {}\nmodule M {\n    struct Inner { x: int }\n    function f(u: User): string {\n        let a = User(\"Ada\", age: 36).birthday();\n        return match u {\n            User(name, active: false) -> name,\n            _ -> \"\",\n        };\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);

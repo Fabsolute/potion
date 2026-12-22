@@ -1,13 +1,14 @@
 // Structs: named fields, functions called on a value, and named arguments.
 // Run: potion run examples/Structs.potion demo
 
-// A struct is a top-level declaration, like a module: fields first, then
-// functions. Its name is a type everywhere, without `export`.
-struct User {
+// A struct is a top-level declaration, like a module: its fields in
+// parentheses, then its functions. Its name is a type everywhere, without
+// `export`.
+struct User(
     name: string,
     age: int,
     active: bool = true,    // a default: construction may leave it out
-
+) {
     // A function whose first parameter is the struct can be called on a
     // value: `ada.birthday()` is `User.birthday(ada)`.
     export function birthday(user: User): User {
@@ -26,17 +27,18 @@ struct User {
 }
 
 // A struct with a type parameter.
-struct Page<T> {
+struct Page<T>(
     items: list<T>,
     next: int = 0,
-
+) {
     export function size<T>(page: Page<T>): int {
         return List.length(page.items);
     }
 }
 
-struct Cat { name: string, lives: int = 9 }
-struct Dog { name: string }
+// A struct without functions ends with `;`.
+struct Cat(name: string, lives: int = 9);
+struct Dog(name: string);
 
 module Structs {
     // Structs can form a union: each value knows its struct.
@@ -44,10 +46,10 @@ module Structs {
 
     // A struct declared inside a module is private to it: other modules
     // cannot use it, and an exported function cannot take or return it.
-    struct Tally {
+    struct Tally(
         count: int = 0,
         total: int = 0,
-
+    ) {
         export function add(tally: Tally, n: int): Tally {
             return {...tally, count: tally.count + 1, total: tally.total + n};
         }

@@ -2125,7 +2125,7 @@ fn structs() {
 
     // A struct in another file, used only through a value: its file is found
     // by name, like a module's; `u.birthday()` is a call into `User`.
-    let user = "struct User { name: string, age: int, export function birthday(u: User): User { return {...u, age: u.age + 1}; } }";
+    let user = "struct User(name: string, age: int) { export function birthday(u: User): User { return {...u, age: u.age + 1}; } }";
     let users = "module Users { export function ada(): User { return User(\"Ada\", age: 36); } }";
     let app = "module App { export function main(): int { let u = Users.ada(); return u.birthday().age; } }";
     let dir2 = out_dir("structs_files");
@@ -2147,8 +2147,7 @@ fn structs() {
     // the extern module).
     let src = r#"
 extern module lists { function reverse(xs: list<int>): list<int>; }
-struct Box {
-    xs: list<int>,
+struct Box(xs: list<int>) {
     export function flip(b: Box): Box { return {...b, xs: lists.reverse(b.xs)}; }
     export function tag<T>(b: Box, x: T): (list<int>, T) { return (b.xs, x); }
     export function Make(n: int): Box { return Box([n, n + 1]); }
@@ -2185,14 +2184,15 @@ module Edge {
     let shop = r#"
 namespace Store;
 module Shop {
-    struct Item {
+    struct Item(
         name: string,
         price: int,
+    ) {
         export function discounted(item: Item): Item { return {...item, price: item.price - 1}; }
         export function cheap(): Item { return Item("pen", price: 1); }
         export function price(): int { return 0; }
     }
-    struct Cart { items: list<Item> }
+    struct Cart(items: list<Item>);
     function total(cart: Cart): int { return List.reduce(cart.items, 0, (acc, i) => acc + i.price); }
     export function main(): int {
         let cart = Cart([Item("book", price: 10).discounted(), Item.cheap()]);
@@ -2215,16 +2215,16 @@ module Shop {
         assert!(err.contains(want), "{body}: {err}");
     }
     for (src, want) in [
-        ("module Leak { struct Secret { v: int } export function f(): Secret { return Secret(1); } }", "struct `Secret` is private to module `Leak`, so exported function `f` cannot use it"),
-        ("module Leak { struct Secret { v: int } export type S = list<Secret>; export function f(): int { return 1; } }", "so exported type `S` cannot use it"),
-        ("struct A { v: int, struct B { w: int } } module M { }", "a struct cannot be declared inside a struct"),
+        ("module Leak { struct Secret(v: int); export function f(): Secret { return Secret(1); } }", "struct `Secret` is private to module `Leak`, so exported function `f` cannot use it"),
+        ("module Leak { struct Secret(v: int); export type S = list<Secret>; export function f(): int { return 1; } }", "so exported type `S` cannot use it"),
+        ("struct A(v: int) { struct B(w: int); } module M { }", "a struct cannot be declared inside a struct"),
     ] {
         let err = compile_error(&[("M.potion", src)], &potion::Options::default());
         assert!(err.contains(want), "{src}: {err}");
     }
 
     // Errors.
-    let user = "struct User { name: string, age: int, active: bool = true, \
+    let user = "struct User(name: string, age: int, active: bool = true) { \
                 export function rename(u: User, n: string): User { return {...u, name: n}; } \
                 export function guest(): User { return User(\"Guest\", age: 0); } }";
     for (body, want) in [
@@ -2248,14 +2248,16 @@ module Shop {
         assert!(err.contains(want), "{body}: {err}");
     }
     for (src, want) in [
-        ("struct User { name: string, function name(u: User): string { return u.name; } } module M { }", "both a field and a function"),
-        ("struct User { name: string, age: int = f() } module M { export function f(): int { return 1; } }", "a field's default is a constant"),
-        ("struct User { name: string } module User { }", "`User` is already declared in this file"),
-        ("struct User { name: string } module A { } module B { }", "a file has one `module`"),
-        ("struct user { name: string } module M { }", "a struct name starts with an uppercase letter: `User`"),
-        ("struct User { export function f(): int { return 1; } } module M { }", "a struct has at least one"),
-        ("struct User { name: string, export function f(): int { return 1; } age: int } module M { }", "fields come first in a struct"),
-        ("struct User { name: string, pure function f(): int64 { return 1; } } module M { }", "a struct's functions cannot be `pure` yet"),
+        ("struct User(name: string) { function name(u: User): string { return u.name; } } module M { }", "both a field and a function"),
+        ("struct User(name: string, age: int = f()); module M { export function f(): int { return 1; } }", "a field's default is a constant"),
+        ("struct User(name: string); module User { }", "`User` is already declared in this file"),
+        ("struct User(name: string); module A { } module B { }", "a file has one `module`"),
+        ("struct user(name: string); module M { }", "a struct name starts with an uppercase letter: `User`"),
+        ("struct User() { export function f(): int { return 1; } } module M { }", "a struct has at least one"),
+        ("struct User(name: string) { export function f(): int { return 1; } age: int } module M { }", "a struct's fields go in its parentheses"),
+        ("struct User { name: string, age: int } module M { }", "the fields go in parentheses: `struct User(name: string, age: int) { functions }`"),
+        ("struct User(name: string) module M { }", "`{` with the struct's functions, or `;`"),
+        ("struct User(name: string) { pure function f(): int64 { return 1; } } module M { }", "a struct's functions cannot be `pure` yet"),
         ("module M { function f(u: User) { } }", "unknown type `User`"),
     ] {
         let err = compile_error(&[("M.potion", src)], &potion::Options::default());
@@ -2279,7 +2281,7 @@ fn structs_are_elixir_structs() {
         eprintln!("skipping: erl or elixir not found");
         return;
     }
-    let src = "struct User { name: string, age: int = 1, export function birthday(u: User): User { return {...u, age: u.age + 1}; } }";
+    let src = "struct User(name: string, age: int = 1) { export function birthday(u: User): User { return {...u, age: u.age + 1}; } }";
     let dir = out_dir("structs_elixir");
     let outs = potion::compile_sources_with(vec![(PathBuf::from("User.potion"), src.to_string())], &[], &potion::Options::default())
         .unwrap_or_else(|e| panic!("{}", e.render()));
