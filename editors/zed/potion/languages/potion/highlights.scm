@@ -100,3 +100,5 @@
 (type_declaration (visibility) @keyword)
 (type_declaration (native) @keyword)
 (type_declaration name: (identifier) @type)
+(as_pattern "as" @keyword)
+(equal_pattern "==" @operator)
