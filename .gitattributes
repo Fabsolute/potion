@@ -1,1 +1,2 @@
 *.potion linguist-language=TypeScript -linguist-detectable
+potion.lock linguist-language=TOML

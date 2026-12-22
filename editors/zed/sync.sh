@@ -20,8 +20,12 @@ if [ -n "$(git -C "$repo" status --porcelain -- "$subdir/grammar.js" "$subdir/sr
   exit 1
 fi
 cp "$grammar"/queries/*.scm "$here/potion/languages/potion/"
-sed -i '' -e "s|^repository = \".*\"|repository = \"file://$repo\"|" \
-          -e "s/^rev = \".*\"/rev = \"$rev\"/" \
-          -e "s|^path = \".*\"|path = \"$subdir\"|" "$here/potion/extension.toml"
+# Only the [grammars.potion] section (up to its blank line): the TOML grammar
+# for potion.lock keeps its own repository and rev.
+sed -i '' -e "/^\[grammars\.potion\]/,/^$/{
+s|^repository = \".*\"|repository = \"file://$repo\"|
+s/^rev = \".*\"/rev = \"$rev\"/
+s|^path = \".*\"|path = \"$subdir\"|
+}" "$here/potion/extension.toml"
 echo "potion extension -> grammar $rev ($subdir)"
 echo "In Zed: Extensions -> Potion -> Rebuild (or reinstall the dev extension)."
