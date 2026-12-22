@@ -45,7 +45,13 @@ module.exports = grammar({
     source_file: $ => seq(
       optional($.namespace_declaration),
       repeat($.use_declaration),
-      repeat(choice($.module_declaration, $.struct_declaration, $.extern_module)),
+      repeat(choice(
+        $.module_declaration,
+        $.struct_declaration,
+        $.server_declaration,
+        $.supervisor_declaration,
+        $.extern_module,
+      )),
     ),
 
     // `namespace System.Text;`: the module's full name is System.Text.Format.
@@ -124,6 +130,63 @@ module.exports = grammar({
     ),
 
     struct_fields: $ => seq('(', commaSep1($.struct_field), optional(','), ')'),
+
+    // `server Cache(items: map<string, string> = {}) { handlers }`: an OTP
+    // gen_server whose state is the fields (`server` is contextual).
+    server_declaration: $ => seq(
+      'server',
+      field('name', $.identifier),
+      field('fields', $.server_fields),
+      field('body', $.server_body),
+    ),
+
+    server_fields: $ => seq('(', optional(seq(commaSep1($.struct_field), optional(','))), ')'),
+
+    server_body: $ => seq(
+      '{',
+      repeat(choice($.function_declaration, $.type_declaration, $.handler_declaration)),
+      '}',
+    ),
+
+    // `export call get(state: Cache, key: string): Option<string> timeout 1000 { ... }`,
+    // `export cast put(...): Cache { ... }`, `receive(state: Cache, m: T): Cache { ... }`.
+    handler_declaration: $ => choice(
+      seq(
+        optional(field('visibility', $.visibility)),
+        field('kind', choice('call', 'cast')),
+        field('name', $.identifier),
+        field('parameters', $.parameter_list),
+        optional(seq(':', field('return_type', $.type))),
+        optional(seq('timeout', field('timeout', $.integer))),
+        field('body', $.block),
+      ),
+      seq(
+        field('kind', 'receive'),
+        field('parameters', $.parameter_list),
+        ':',
+        field('return_type', $.type),
+        field('body', $.block),
+      ),
+    ),
+
+    // `supervisor App(strategy: :one_for_one) { child clicks = Counter(); }`
+    supervisor_declaration: $ => seq(
+      'supervisor',
+      field('name', $.identifier),
+      optional(field('options', $.argument_list)),
+      field('body', $.supervisor_body),
+    ),
+
+    supervisor_body: $ => seq('{', repeat($.child_declaration), '}'),
+
+    // `child clicks = Counter(count: 100);`, `child stats = Stats;`
+    child_declaration: $ => seq(
+      'child',
+      field('name', $.identifier),
+      '=',
+      field('value', $._expression),
+      ';',
+    ),
 
     struct_body: $ => seq(
       '{',

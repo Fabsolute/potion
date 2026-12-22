@@ -9,3 +9,9 @@
 
 (struct_declaration
   body: (struct_body "{" (_)* @class.inside "}")) @class.around
+
+(server_declaration
+  body: (server_body "{" (_)* @class.inside "}")) @class.around
+
+(handler_declaration
+  body: (block "{" (_)* @function.inside "}")) @function.around

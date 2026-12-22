@@ -2261,3 +2261,216 @@ module M {
               (match_arm
                 (identifier)
                 (string)))))))))
+
+==================
+Servers and supervisors
+==================
+
+server Cache(items: map<string, string> = {}) {
+    function init(state: Cache): Cache {
+        send_after(self(), :clean, 60000);
+        return state;
+    }
+    export call get(state: Cache, key: string): Option<string> timeout 1000 {
+        return Map.get(state.items, key);
+    }
+    export cast put(state: Cache, key: string): Cache {
+        return state;
+    }
+    receive(state: Cache, message: :clean): Cache {
+        return state;
+    }
+}
+server Ticker() {}
+supervisor App(strategy: :one_for_one, max_restarts: 3) {
+    child clicks = Counter(count: 100);
+    child stats = Stats;
+}
+module M {
+    export function f(call: int, cast: int, child: int, timeout: int, server: server<Cache>): int {
+        App.clicks.add(1);
+        return server.get("x") + call + cast + child + timeout;
+    }
+}
+
+---
+
+(source_file
+  (server_declaration
+    (identifier)
+    (server_fields
+      (struct_field
+        (field_name)
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier))
+            (type
+              (identifier))))
+        (map)))
+    (server_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (expression_statement
+            (call_expression
+              (identifier)
+              (argument_list
+                (call_expression
+                  (identifier)
+                  (argument_list))
+                (atom)
+                (integer))))
+          (return_statement
+            (identifier))))
+      (handler_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier))))
+        (integer)
+        (block
+          (return_statement
+            (call_expression
+              (remote_function
+                (identifier)
+                (identifier))
+              (argument_list
+                (field_expression
+                  (identifier)
+                  (field_name))
+                (identifier))))))
+      (handler_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (return_statement
+            (identifier))))
+      (handler_declaration
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (atom))))
+        (type
+          (identifier))
+        (block
+          (return_statement
+            (identifier))))))
+  (server_declaration
+    (identifier)
+    (server_fields)
+    (server_body))
+  (supervisor_declaration
+    (identifier)
+    (argument_list
+      (named_argument
+        (field_name)
+        (atom))
+      (named_argument
+        (field_name)
+        (integer)))
+    (supervisor_body
+      (child_declaration
+        (identifier)
+        (call_expression
+          (identifier)
+          (argument_list
+            (named_argument
+              (field_name)
+              (integer)))))
+      (child_declaration
+        (identifier)
+        (identifier))))
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))))))
+        (type
+          (identifier))
+        (block
+          (expression_statement
+            (call_expression
+              (remote_function
+                (identifier)
+                (identifier)
+                (identifier))
+              (argument_list
+                (integer))))
+          (return_statement
+            (binary_expression
+              (binary_expression
+                (binary_expression
+                  (binary_expression
+                    (call_expression
+                      (remote_function
+                        (identifier)
+                        (identifier))
+                      (argument_list
+                        (string
+                          (string_content))))
+                    (identifier))
+                  (identifier))
+                (identifier))
+              (identifier))))))))

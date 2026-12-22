@@ -42,3 +42,21 @@
   parameters: (parameter_list) @context.extra
   (":" @context.extra
    return_type: (type) @context.extra)?) @item
+
+(server_declaration
+  "server" @context
+  name: (identifier) @name) @item
+
+(handler_declaration
+  (visibility)? @context
+  kind: _ @context
+  name: (identifier)? @name
+  parameters: (parameter_list) @context.extra) @item
+
+(supervisor_declaration
+  "supervisor" @context
+  name: (identifier) @name) @item
+
+(child_declaration
+  "child" @context
+  name: (identifier) @name) @item

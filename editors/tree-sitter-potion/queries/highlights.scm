@@ -33,7 +33,7 @@
   (#any-of? @type.builtin "int" "int64" "float" "bool" "void" "atom" "string" "pid"))
 (generic_type name: (identifier) @type)
 ((generic_type name: (identifier) @type.builtin)
-  (#any-of? @type.builtin "list" "map" "pid" "Result" "Option"))
+  (#any-of? @type.builtin "list" "map" "pid" "Result" "Option" "server"))
 ((type (identifier) @type.builtin)
   (#any-of? @type.builtin "Result" "Option"))
 (type_parameters (identifier) @type)
@@ -113,7 +113,7 @@
 (spawn_expression "spawn" @keyword)
 (function_declaration "receives" @keyword)
 ((call_expression function: (identifier) @function.builtin)
-  (#any-of? @function.builtin "send" "self"))
+  (#any-of? @function.builtin "send" "self" "send_after"))
 (function_declaration (native) @keyword)
 
 ; Lambdas
@@ -156,3 +156,21 @@
   (#match? @type "^[A-Z]"))
 ((call_expression function: (remote_function name: (identifier) @type))
   (#match? @type "^[A-Z]"))
+
+; Servers and supervisors: `server Cache(...) { export call get(...) ... }`,
+; `supervisor App(strategy: :one_for_one) { child clicks = Counter(); }`.
+"server" @keyword
+"supervisor" @keyword
+(server_declaration name: (identifier) @type)
+(supervisor_declaration name: (identifier) @type)
+(handler_declaration kind: _ @keyword)
+(handler_declaration name: (identifier) @function)
+(handler_declaration "timeout" @keyword)
+(child_declaration "child" @keyword)
+(child_declaration name: (identifier) @property)
+; `App.clicks.add(1)`: `clicks` is a supervisor's child, not a module.
+((remote_function
+  module: (identifier)
+  "."
+  module: (identifier) @property)
+  (#match? @property "^[a-z]"))
