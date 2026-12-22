@@ -212,9 +212,9 @@ fn check_balanced(tokens: &[Token]) -> Result<(), FormatError> {
 
 // `receives` and `in` are contextual, but an atom after them is a value
 // (`receives :ping`, not `receives: ping`) and `in [...]` keeps its space.
-const KEYWORDS: [&str; 16] = [
+const KEYWORDS: [&str; 17] = [
     "module", "extern", "unchecked", "export", "pure", "function", "return", "let", "if", "else", "true", "false",
-    "match", "for", "in", "receives",
+    "match", "for", "in", "receives", "const",
 ];
 
 /// Indices of the `<` and `>` tokens that bracket type arguments or type
@@ -289,7 +289,7 @@ fn opens_map(prev: Option<&Token>, in_map: bool) -> bool {
     }
     match p.text.as_str() {
         // `let {tea} = m;`, `for (k, v) in {"a": 1} => ...`
-        "return" | "let" | "..." | "in" => true,
+        "return" | "let" | "const" | "..." | "in" => true,
         "{" => in_map,
         "=" | "(" | "[" | "," | ":" | "|" | "==" | "!=" | "&&" | "||" | "+" | "-" | "*" | "/" | "%" | "<"
         | "<=" | ">=" | "!" => true,
@@ -306,7 +306,7 @@ fn map_after_arrow(tokens: &[Token], idx: usize) -> bool {
     let Some(t1) = code.first() else { return false };
     match t1.kind {
         _ if t1.text == "..." => true,
-        Kind::Word if matches!(t1.text.as_str(), "return" | "let" | "if" | "match") => false,
+        Kind::Word if matches!(t1.text.as_str(), "return" | "let" | "const" | "if" | "match" | "for" | "break" | "continue") => false,
         Kind::Word => matches!(text(1), ":" | ",") || (text(1) == "}" && !KEYWORDS.contains(&t1.text.as_str())),
         Kind::Str | Kind::Number | Kind::Atom => text(1) == ":",
         _ if t1.text == "[" => {
@@ -1008,5 +1008,46 @@ return 0;
 }
 "#.to_string();
         assert_eq!(format(&src).unwrap(), want);
+    }
+
+    #[test]
+    fn const_labels_and_assignment() {
+        let src = r#"module M {
+function f(xs: list<int>): int {
+const {tea}=m;
+const :ok=g() else {return 0;};
+let n=0;
+outer:for x in xs{
+if x>1{continue outer;}
+n=n+x;
+break;
+}
+let h=()=>n as const;
+const (a,b)=(1,2);
+return n;
+}
+}
+"#;
+        let want = r#"module M {
+    function f(xs: list<int>): int {
+        const {tea} = m;
+        const :ok = g() else {
+            return 0;
+        };
+        let n = 0;
+        outer: for x in xs {
+            if x > 1 {
+                continue outer;
+            }
+            n = n + x;
+            break;
+        }
+        let h = () => n as const;
+        const (a, b) = (1, 2);
+        return n;
+    }
+}
+"#;
+        assert_eq!(format(src).unwrap(), want);
     }
 }
