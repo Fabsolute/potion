@@ -519,10 +519,16 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             ($k:expr) => {{
                 let k = $k;
                 let &(_, si) = matches_.last().unwrap();
+                if txt(k) == "after" && !matches!(txt(k + 1), "->" | "if" | "," | "as") {
+                    // `after timeout -> ...`: the time is an expression.
+                    scopes[si] = HashMap::new();
+                    k + 1
+                } else {
                 let end = scan_to(&tokens, k, &["if", "->"]);
                 let names = bind_pattern(&tokens, k, end, SymKind::Variable, &mut symbols, &mut refs, &mut shorthand, &scopes);
                 scopes[si] = names.into_iter().collect();
                 end
+                }
             }};
         }
         // `let` bindings wait for their `;` before they become visible.
@@ -542,7 +548,9 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     continue;
                 }
                 "{" => {
-                    let match_body = j > 0 && txt(j - 1) == ")" && last_close_match;
+                    // `match (x) {` or `receive {`
+                    let receive_body = j > 0 && txt(j - 1) == "receive" && !(j > 1 && matches!(txt(j - 2), "." | "function"));
+                    let match_body = (j > 0 && txt(j - 1) == ")" && last_close_match) || receive_body;
                     braces.push(!match_body && j > 0 && opens_map(txt(j - 1)));
                     depth += 1;
                     scopes.push(HashMap::new());
@@ -679,7 +687,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             continue;
         }
         let prev = if k > 0 { txt(k - 1) } else { "" };
-        if !(matches!(prev, ":" | "|" | "<" | "," | "(" | "=") && txt(k + 1) != ":" && txt(k + 1) != "(") {
+        if !(matches!(prev, ":" | "|" | "<" | "," | "(" | "=" | "receives") && txt(k + 1) != ":" && txt(k + 1) != "(") {
             continue;
         }
         let name = &tokens[k].text;
@@ -942,6 +950,18 @@ module M {
         assert_eq!(defn(src, 5, 59), Some((5, 42)));
         assert_eq!(defn(src, 5, 67), Some((2, 28)));
         assert!(!r.symbols.iter().any(|s| s.name == "as"));
+    }
+
+    #[test]
+    fn receive_arms() {
+        let src = "module P {\n    type Msg = :stop | (:add, int);\n    function run(total: int, timeout: int): int receives Msg {\n        return receive {\n            (:add, n) -> run(total + n, timeout),\n            :stop -> total,\n            after timeout -> total,\n        };\n    }\n}\n";
+        let r = resolve(src).unwrap();
+        assert_eq!(defn(src, 4, 38), Some((4, 19)));
+        // `after timeout`: the parameter, not a binding
+        assert_eq!(defn(src, 6, 20), Some((2, 29)));
+        assert!(!r.symbols.iter().any(|s| s.name == "after"));
+        // `receives Msg`
+        assert_eq!(defn(src, 2, 58), Some((1, 9)));
     }
 
     #[test]

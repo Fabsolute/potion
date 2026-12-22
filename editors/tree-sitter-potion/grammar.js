@@ -129,6 +129,8 @@ module.exports = grammar({
       field('parameters', $.parameter_list),
       // No return type means `void`.
       optional(seq(':', field('return_type', $.type))),
+      // `receives T`: the messages its process takes.
+      optional(seq('receives', field('receives', $.type))),
       field('body', $.block),
     ),
 
@@ -184,6 +186,7 @@ module.exports = grammar({
     _statement: $ => choice(
       // A `match` statement needs no `;`.
       prec(1, $.match_expression),
+      prec(1, $.receive_expression),
       $.let_statement,
       $.return_statement,
       $.if_statement,
@@ -299,6 +302,8 @@ module.exports = grammar({
       $.cast_expression,
       $.call_expression,
       $.match_expression,
+      $.receive_expression,
+      $.spawn_expression,
       $.try_expression,
       $.index_expression,
       $.field_expression,
@@ -376,6 +381,27 @@ module.exports = grammar({
       '->',
       field('body', choice(prec(1, $.block), $._expression)),
     ),
+
+    // `receive { msg -> ..., after 1000 -> ... }`: the next message of the
+    // process, matched like `match`.
+    receive_expression: $ => seq(
+      'receive',
+      '{',
+      repeat(seq($.match_arm, optional(','))),
+      optional(seq($.after_arm, optional(','))),
+      '}',
+    ),
+
+    // `after timeout -> :none`: when no message comes in time (last).
+    after_arm: $ => seq(
+      'after',
+      field('time', $._expression),
+      '->',
+      field('body', choice(prec(1, $.block), $._expression)),
+    ),
+
+    // `spawn counter(0)`: runs the call in a new process.
+    spawn_expression: $ => prec(PREC.unary, seq('spawn', field('call', $.call_expression))),
 
     // `divide(a, b)?`: the value of `(:ok, value)`, else return it.
     try_expression: $ => prec(PREC.call, seq(field('value', $._expression), '?')),

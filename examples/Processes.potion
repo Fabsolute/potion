@@ -7,7 +7,9 @@ module Processes {
     // counter runs in constant stack however many messages it takes.
     function counter(count: int) receives CounterMessage {
         receive {
-            :increment -> { counter(count + 1); }
+            :increment -> {
+                counter(count + 1);
+            }
             (:get, from) -> {
                 send(from, count);
                 counter(count);

@@ -400,7 +400,14 @@ pub fn format(src: &str) -> Result<String, FormatError> {
         }
 
         let in_map = braces.last() == Some(&Brace::Map);
-        let match_open = t == "{" && prev_code.is_some_and(|p| p.text == ")") && last_close_match;
+        // `match (x) {` and `receive {`: arms, one per line.
+        let receive_open = t == "{"
+            && prev_code.is_some_and(|p| p.text == "receive" && p.kind == Kind::Word)
+            && idx >= 2
+            && !matches!(tokens[..idx - 1].iter().rev().find(|t| t.kind != Kind::Comment).map(|t| t.text.as_str()), Some("." | "function"));
+        let match_open = t == "{" && ((prev_code.is_some_and(|p| p.text == ")") && last_close_match) || receive_open);
+        // `{}`: an empty block stays on one line.
+        let empty_block = tokens.get(idx + 1).is_some_and(|n| n.text == "}" && n.kind != Kind::Comment);
         // A pattern starting the first arm (`{tea, ...rest} -> ...`) is a map.
         let map_open = t == "{"
             && !match_open
@@ -416,7 +423,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 let trailing_comment = tokens
                     .get(idx + 1)
                     .is_some_and(|n| n.kind == Kind::Comment && n.newlines_before == 0);
-                if !trailing_comment {
+                if !trailing_comment && !empty_block {
                     out.newline();
                 }
                 out.indent += 1;
@@ -432,7 +439,10 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     .get(idx + 1)
                     .is_some_and(|n| matches!(n.text.as_str(), "," | ")" | "]" | ";" | "."));
                 (brackets, stmt_cont) = if goes_on { saved_state } else { (Vec::new(), false) };
-                out.newline();
+                let closes_empty = prev_code.is_some_and(|p| p.text == "{");
+                if !closes_empty {
+                    out.newline();
+                }
                 out.pending_blank = false;
                 out.cont = 0;
                 out.indent = out.indent.saturating_sub(1);
@@ -640,8 +650,7 @@ module M {
         }
         show(x);
     }
-    function n(): void {
-    }
+    function n(): void {}
 }
 ";
         assert_eq!(format(src).unwrap(), want);
@@ -770,6 +779,15 @@ module I {
     fn equal_and_as_patterns() {
         let src = "module M {\nfunction f(id:int):int {\nlet ==id = 1;\nlet [_, ...r] as all=xs;\nreturn match (r) {\n(:user, == id) -> 1,\n{k: ==id} -> 2,\n[(a,_) as first, ...r] as all -> 3,\n_ -> a==b,\n};\n}\n}\n";
         let want = "module M {\n    function f(id: int): int {\n        let ==id = 1;\n        let [_, ...r] as all = xs;\n        return match (r) {\n            (:user, ==id) -> 1,\n            {k: ==id} -> 2,\n            [(a, _) as first, ...r] as all -> 3,\n            _ -> a == b,\n        };\n    }\n}\n";
+        let out = format(src).unwrap();
+        assert_eq!(out, want);
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn receive_and_spawn() {
+        let src = "module P {\nfunction counter(count:int) receives int {\nreceive {\nn -> { counter(count+n); }\n:stop -> {}\n}\n}\nfunction w(t:int):Option<int> receives int {\nlet c=spawn counter(0);\nsend(c,self());\nreturn receive {\nn -> (:ok, n),\nafter t -> :none,\n};\n}\n}\n";
+        let want = "module P {\n    function counter(count: int) receives int {\n        receive {\n            n -> {\n                counter(count + n);\n            }\n            :stop -> {}\n        }\n    }\n    function w(t: int): Option<int> receives int {\n        let c = spawn counter(0);\n        send(c, self());\n        return receive {\n            n -> (:ok, n),\n            after t -> :none,\n        };\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);

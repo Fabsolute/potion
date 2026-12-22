@@ -1432,3 +1432,126 @@ module M {
               (match_arm
                 (identifier)
                 (integer)))))))))
+
+==================
+Processes
+==================
+
+module P {
+    function counter(count: int) receives (:get, pid<int>) | :stop {
+        receive {
+            (:get, from) -> {
+                send(from, count);
+                counter(count);
+            }
+            :stop -> {}
+        }
+    }
+    function wait(t: int): Option<int> receives int {
+        let c = spawn counter(0);
+        let d = spawn Other.run();
+        send(c, (:get, self()));
+        return receive {
+            n -> (:ok, n),
+            after t -> :none,
+        };
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (union_type
+            (type
+              (tuple_type
+                (type
+                  (atom))
+                (type
+                  (generic_type
+                    (identifier)
+                    (type
+                      (identifier))))))
+            (type
+              (atom))))
+        (block
+          (receive_expression
+            (match_arm
+              (tuple_pattern
+                (atom)
+                (identifier))
+              (block
+                (expression_statement
+                  (call_expression
+                    (identifier)
+                    (argument_list
+                      (identifier)
+                      (identifier))))
+                (expression_statement
+                  (call_expression
+                    (identifier)
+                    (argument_list
+                      (identifier))))))
+            (match_arm
+              (atom)
+              (map)))))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (spawn_expression
+              (call_expression
+                (identifier)
+                (argument_list
+                  (integer)))))
+          (let_statement
+            (identifier)
+            (spawn_expression
+              (call_expression
+                (remote_function
+                  (identifier)
+                  (identifier))
+                (argument_list))))
+          (expression_statement
+            (call_expression
+              (identifier)
+              (argument_list
+                (identifier)
+                (tuple
+                  (atom)
+                  (call_expression
+                    (identifier)
+                    (argument_list))))))
+          (return_statement
+            (receive_expression
+              (match_arm
+                (identifier)
+                (tuple
+                  (atom)
+                  (identifier)))
+              (after_arm
+                (identifier)
+                (atom)))))))))

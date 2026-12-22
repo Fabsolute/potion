@@ -10,7 +10,9 @@ module Patterns {
 
     // In `let ... else`: the `else` block runs when the value differs.
     export function greet(id: int, message: (:user, int)): string {
-        let (:user, ==id) = message else { return "not me"; };
+        let (:user, ==id) = message else {
+            return "not me";
+        };
         return "hello, me";
     }
 

@@ -1208,11 +1208,11 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
 
 // ---------- completion ----------
 
-const KEYWORDS: [&str; 16] = [
+const KEYWORDS: [&str; 20] = [
     "module", "extern", "unchecked", "export", "pure", "function", "return", "let", "if", "else", "true", "false",
-    "namespace", "use", "match", "type",
+    "namespace", "use", "match", "type", "receive", "receives", "spawn", "after",
 ];
-const TYPES: [&str; 8] = ["int", "int64", "float", "bool", "void", "atom", "string", "list"];
+const TYPES: [&str; 10] = ["int", "int64", "float", "bool", "void", "atom", "string", "list", "map", "pid"];
 
 fn completions(text: &str) -> Vec<CompletionItem> {
     let mut items: Vec<CompletionItem> = KEYWORDS
