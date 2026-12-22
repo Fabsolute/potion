@@ -1308,3 +1308,107 @@ module UsesLib {
         ],
     );
 }
+
+#[test]
+fn as_equal_and_guard_calls() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("as_equal_and_guard_calls");
+    let src = r#"
+module Pats {
+    export function positive(r: Result<int, string>): Result<int, string> {
+        return match r {
+            (:ok, n) as whole if n > 0 -> whole,
+            (:ok, _) -> (:ok, 0),
+            (:error, _) as e -> e,
+        };
+    }
+    export function narrowed(r: (:ok, int) | :none | (:error, string)): (:ok, int) | :none {
+        match r {
+            (:ok, _) as ok -> { return ok; }
+            :none as n -> { return n; }
+            _ -> { return :none; }
+        }
+    }
+    export function nested(xs: list<(int, int)>): (int, (int, int), list<(int, int)>) {
+        let [(a, _) as first, ..._] as all = xs;
+        return (a, first, all);
+    }
+    export function who(message: (atom, int), id: int): string {
+        return match message {
+            (:user, ==id) -> "me",
+            (:user, _) -> "someone else",
+            _ -> "?",
+        };
+    }
+    export function same(a: (:ok, int) | :none, want: int): bool {
+        let (:ok, ==want) = a else { return false; };
+        return true;
+    }
+    export function keyed(m: map<string, int>, k: string): int {
+        return match m { {[k]: n} as whole if Map.size(whole) == 1 -> n, _ -> 0 };
+    }
+    export function guards(m: map<atom, list<int>>): int {
+        return match m {
+            {a: xs} if List.length(xs) > 2 && Map.size(m) == 1 -> 1,
+            {a: [x, ..._]} if Map.has_key(m, :b) && Int.abs(x) > Int.max(1, Int.min(2, 3)) -> 2,
+            _ -> 0,
+        };
+    }
+    export function fabs(x: float): bool {
+        return match x { _ if Float.abs(x) > 1.0 -> true, _ -> false };
+    }
+    export function zero(n: int, d: int): atom {
+        return match n { _ if n / d > 1 -> :big, _ -> :other };
+    }
+}
+"#;
+    let mut modules = build_files(&[("Pats.potion", src)], &potion::Options::default(), &dir);
+    modules.sort();
+    assert!(modules.contains(&"Pats".to_string()));
+    let u = |call: &str, want: &str| format!("'Potion.Pats':{call} =:= {want}");
+    assert_erlang(
+        &dir,
+        &[
+            &u("positive({ok, 3})", "{ok, 3}"),
+            &u("positive({ok, -3})", "{ok, 0}"),
+            &u("positive({error, <<\"x\">>})", "{error, <<\"x\">>}"),
+            &u("narrowed(none)", "none"),
+            &u("narrowed({ok, 1})", "{ok, 1}"),
+            &u("narrowed({error, <<>>})", "none"),
+            &u("nested([{1, 2}, {3, 4}])", "{1, {1, 2}, [{1, 2}, {3, 4}]}"),
+            &u("who({user, 1}, 1)", "<<\"me\">>"),
+            &u("who({user, 2}, 1)", "<<\"someone else\">>"),
+            &u("same({ok, 3}, 3)", "true"),
+            &u("same({ok, 3}, 4)", "false"),
+            &u("same(none, 4)", "false"),
+            &u("keyed(#{<<\"a\">> => 1}, <<\"a\">>)", "1"),
+            &u("keyed(#{<<\"a\">> => 1, <<\"b\">> => 2}, <<\"a\">>)", "0"),
+            &u("guards(#{a => [1, 2, 3]})", "1"),
+            &u("guards(#{a => [5], b => []})", "2"),
+            &u("guards(#{a => [1], b => []})", "0"),
+            &u("fabs(-1.5)", "true"),
+            &u("fabs(0.5)", "false"),
+            // A division by zero in a guard makes it false.
+            &u("zero(5, 0)", "other"),
+            &u("zero(5, 2)", "big"),
+        ],
+    );
+    let err = |src: &str| compile_error(&[("Bad.potion", src)], &potion::Options::default());
+    let e = err("module Bad { function h(xs: list<int>): int { return 1; }\n export function f(xs: list<int>): int { return match xs { [x, ..._] if h(xs) > 0 -> x, _ -> 0 }; } }");
+    assert!(e.contains("a guard can only call the built-in functions"), "{e}");
+    let e = err("module Bad { export function f(xs: list<int>): int { return match xs { [x, ..._] if List.first(xs) == (:ok, 1) -> x, _ -> 0 }; } }");
+    assert!(e.contains("a guard can only call the built-in functions"), "{e}");
+    let e = err("module Bad { export function f(xs: list<int>, x: float): int { return match xs { [==x] -> 1, _ -> 0 }; } }");
+    assert!(e.contains("can never equal a value of type `int`"), "{e}");
+    let e = err("module Bad { export function f(xs: list<int>): int { return match xs { [==nope] -> 1, _ -> 0 }; } }");
+    assert!(e.contains("unknown variable `nope`"), "{e}");
+    let e = err("module Bad { export function f(r: Result<int, string>): int { return match r { (:ok, n) as n -> 1, _ -> 0 }; } }");
+    assert!(e.contains("`n` appears twice"), "{e}");
+    let e = err("module Bad { export function f(x: int, y: int): int { let ==y = x; return 1; } }");
+    assert!(e.contains("else"), "{e}");
+    let e = err("module Bad { export function f(x: int, y: int): int { return match x { ==y -> 1 }; } }");
+    assert!(e.contains("does not cover"), "{e}");
+}

@@ -297,6 +297,29 @@ module Matching {
             _ -> (0, stock),
         };
     }
+
+    export function who(message: (atom, int), id: int): string {
+        return match (message) {
+            (:user, ==id) -> "me",            // the value equals `id`
+            (:user, _) -> "someone else",
+            _ -> "not a user",
+        };
+    }
+
+    export function positive(result: Result<int, string>): Result<int, string> {
+        return match (result) {
+            (:ok, n) as whole if n > 0 -> whole,   // `whole`: the matched value
+            (:ok, _) -> (:error, "not positive"),
+            (:error, _) as failed -> failed,
+        };
+    }
+
+    export function busy(queue: list<int>, seen: map<int, bool>): bool {
+        return match (queue) {
+            [first, ..._] if List.length(queue) > 3 && !Map.has_key(seen, first) -> true,
+            _ -> false,
+        };
+    }
 }
 ```
 
@@ -315,10 +338,22 @@ module Matching {
   | `(a, :ok, _)` | a tuple of that size |
   | `[]`, `[a, b]`, `[first, ...rest]` | a list of that length (or longer, with `...`) |
   | `{tea, coffee: c, "x": 1, [key]: v, ...others}` | a map with those keys (others may exist) |
+  | `==id` | a value equal to the variable `id` (as `==`); binds nothing |
+  | `pattern as name` | what `pattern` matches; `name` is bound to the whole value |
 
   Patterns nest. A typed name inside a map value needs parentheses:
   `{tea: (t: int)}`, because `{tea: int}` would bind a name; that is an
   error that says so.
+- `as` works on any pattern, also nested (`[(a, _) as first, ...rest]`) and
+  in `let` and `let ... else`. The name has the type of what the pattern
+  matched: in `(:ok, n) as whole` on a `Result<int, string>`, `whole` is
+  `(:ok, int)`.
+- `==id` takes a variable from before the pattern (never a name bound
+  earlier in the same pattern) and compares with Potion's `==`: the types
+  must be able to share values, so an `int` variable never matches a
+  `float` value; that is a compile error, like `1 == 1.0`. Like a literal,
+  it does not count as covering a type. It works in `let ... else` (a plain
+  `let` cannot use it, because the value might differ).
 - In a `match`, a pattern that does not fit means the next arm is tried: a
   map without the key, a list of another length.
 - A missing case is a compile error that names a value no arm covers:
@@ -326,10 +361,16 @@ module Matching {
   with a guard does not count as covering its pattern. Numbers, strings and
   maps need a `_` (or a name) to be covered. An arm that can never run
   (earlier arms match everything it matches) is an error too.
-- Guards may compare, compute and read map keys (`if m.tea > 1`); they
-  cannot call functions, because the BEAM runs guards without side effects.
-  In a guard, a missing key makes the guard false, and `int64` arithmetic is
-  not checked for overflow.
+- Guards may compare, compute and read map keys (`if m.tea > 1`). The BEAM
+  runs guards without side effects, so the only functions they can call are
+  these lib functions, which become the matching BEAM guard functions with
+  the same result: `List.length`, `Map.size`, `Map.has_key`, `Int.abs`,
+  `Int.min`, `Int.max` and `Float.abs`. Other functions are an error.
+- On the BEAM a guard that fails is false, not an error: the next arm is
+  tried. In a guard, a missing key (`m.tea` without `tea`) and a division
+  by zero make the guard false instead of raising, and `int64` arithmetic is
+  not checked for overflow. The lib functions above cannot fail on values of
+  their types.
 - `-> value` gives the arm's value. `-> { ... }` is a block of statements,
   which gives no value: when the `match` is used as a value, a block arm must
   leave the function with `return`. Block arms are allowed when the `match`

@@ -921,7 +921,15 @@ impl FnGen {
             }
             Pattern::Literal(e) => self.expr(e, key_env),
             Pattern::Typed(inner, _, _) => self.pattern(l, inner, key_env, env, post),
-            Pattern::Range(..) | Pattern::Prefix(..) => unreachable!("the type checker requires `else` for these patterns in `let`"),
+            Pattern::As(inner, name, _) => {
+                let p = self.pattern(l, inner, key_env, env, post);
+                let v = self.fresh_var(name);
+                env.insert(name.clone(), v.clone());
+                format!("{{match,{l},{p},{}}}", var(l, &v))
+            }
+            Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) => {
+                unreachable!("the type checker requires `else` for these patterns in `let`")
+            }
         }
     }
 
@@ -937,6 +945,12 @@ impl FnGen {
                 var(l, &v)
             }
             Pattern::Literal(e) => self.expr(e, key_env),
+            Pattern::As(inner, name, _) => {
+                let p = self.mpattern(l, inner, key_env, env, c);
+                let v = self.fresh_var(name);
+                env.insert(name.clone(), v.clone());
+                format!("{{match,{l},{p},{}}}", var(l, &v))
+            }
             Pattern::Typed(inner, ty, _) => {
                 let v = match &**inner {
                     Pattern::Name(name, _) => {
@@ -948,6 +962,12 @@ impl FnGen {
                 };
                 c.guards.push(guard_test(l, ty, &var(l, &v)));
                 var(l, &v)
+            }
+            Pattern::Equal(e) => {
+                let v = var(l, &self.fresh_tmp());
+                let want = self.expr(e, key_env);
+                c.guards.push(op2(l, "=:=", v.clone(), want));
+                v
             }
             Pattern::Range(lo, hi, _) => {
                 let v = var(l, &self.fresh_tmp());

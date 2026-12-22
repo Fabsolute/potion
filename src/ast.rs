@@ -428,6 +428,12 @@ pub enum Pattern {
     /// `"user:" + id`: a string starting with the prefix; the rest is matched
     /// by the inner pattern (a name or `_`).
     Prefix(String, Box<Pattern>, Span),
+    /// `(:ok, n) as result`: the inner pattern, and the whole value bound to
+    /// the name (the span is the name's).
+    As(Box<Pattern>, String, Span),
+    /// `==id`: a value equal (as `==`) to the variable, a `Var` expression
+    /// that sees the names from before the pattern.
+    Equal(Expr),
 }
 
 impl Pattern {
@@ -440,7 +446,8 @@ impl Pattern {
             Pattern::Map(entries, rest, _) => entries.iter().map(|(_, p)| p).chain(rest.as_deref()).flat_map(|p| p.names()).collect(),
             Pattern::List(items, rest, _) => items.iter().chain(rest.as_deref()).flat_map(|p| p.names()).collect(),
             Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) => p.names(),
-            Pattern::Literal(_) | Pattern::Range(..) => vec![],
+            Pattern::As(p, n, s) => p.names().into_iter().chain(std::iter::once((n.as_str(), *s))).collect(),
+            Pattern::Literal(_) | Pattern::Range(..) | Pattern::Equal(_) => vec![],
         }
     }
 
@@ -451,7 +458,7 @@ impl Pattern {
             Pattern::Tuple(items, _) => items.iter_mut().flat_map(|p| p.types_mut()).collect(),
             Pattern::List(items, rest, _) => items.iter_mut().chain(rest.as_deref_mut()).flat_map(|p| p.types_mut()).collect(),
             Pattern::Map(entries, _, _) => entries.iter_mut().flat_map(|(_, p)| p.types_mut()).collect(),
-            Pattern::Prefix(_, p, _) => p.types_mut(),
+            Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => p.types_mut(),
             _ => vec![],
         }
     }
@@ -460,7 +467,8 @@ impl Pattern {
         match self {
             Pattern::Name(_, s) | Pattern::Tuple(_, s) | Pattern::Map(_, _, s) | Pattern::List(_, _, s) => Some(*s),
             Pattern::Typed(_, _, s) | Pattern::Range(_, _, s) | Pattern::Prefix(_, _, s) => Some(*s),
-            Pattern::Literal(e) => Some(e.span),
+            Pattern::As(p, _, s) => p.span().or(Some(*s)),
+            Pattern::Literal(e) | Pattern::Equal(e) => Some(e.span),
             Pattern::Skip => None,
         }
     }
@@ -472,7 +480,8 @@ impl Pattern {
             Pattern::Tuple(items, _) => items.iter().flat_map(|p| p.keys()).collect(),
             Pattern::Map(entries, _, _) => entries.iter().flat_map(|(k, p)| std::iter::once(k).chain(p.keys())).collect(),
             Pattern::List(items, rest, _) => items.iter().chain(rest.as_deref()).flat_map(|p| p.keys()).collect(),
-            Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) => p.keys(),
+            Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => p.keys(),
+            Pattern::Equal(e) => vec![e],
             Pattern::Literal(_) | Pattern::Range(..) => vec![],
         }
     }
@@ -485,7 +494,8 @@ impl Pattern {
                 entries.iter_mut().flat_map(|(k, p)| std::iter::once(k).chain(p.keys_mut())).collect()
             }
             Pattern::List(items, rest, _) => items.iter_mut().chain(rest.as_deref_mut()).flat_map(|p| p.keys_mut()).collect(),
-            Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) => p.keys_mut(),
+            Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => p.keys_mut(),
+            Pattern::Equal(e) => vec![e],
             Pattern::Literal(_) | Pattern::Range(..) => vec![],
         }
     }

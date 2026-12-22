@@ -25,6 +25,8 @@
 //! pattern  := IDENT | "_" | "(" pattern ("," pattern)* ","? ")"          (tuple: 2+, or 1 with a comma)
 //!           | "[" (pattern ("," pattern)*)? ("," "..." pattern)? "]"   (list; `...rest` last)
 //!           | "{" pentry ("," pentry)* ","? "}"      pentry := IDENT | key ":" pattern   (map)
+//!           | "==" IDENT                             (equal to an existing variable)
+//!           | pattern "as" IDENT                     (also binds the whole value; `as` is contextual)
 //!           | "return" expr? ";"
 //!           | "if" expr block ("else" (block | if-stmt))?
 //!           | expr ";"
@@ -768,8 +770,8 @@ impl Parser {
             Tok::Let
                 if matches!(
                     self.tok_at(1),
-                    Some(Tok::LParen | Tok::LBrace | Tok::LBracket | Tok::Colon | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Minus)
-                ) =>
+                    Some(Tok::LParen | Tok::LBrace | Tok::LBracket | Tok::Colon | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Minus | Tok::EqEq)
+                ) || self.word_at(2, "as") =>
             {
                 self.advance();
                 let pattern = self.pattern()?;
@@ -823,9 +825,31 @@ impl Parser {
     /// `1..9`, a string prefix `"user:" + rest`, a typed name `n: int`, a
     /// tuple `(a, _, (b, c))` / `(a,)`, a list `[first, ...rest]` or a map
     /// `{tea, coffee: c, "x": y, [key]: (a, b), ...others}`.
+    /// A pattern, maybe followed by `as name` (which binds the whole value).
     fn pattern(&mut self) -> Result<Pattern> {
+        let mut p = self.pattern_one()?;
+        while self.word("as") {
+            self.advance();
+            let (name, span) = self.ident().map_err(|_| self.unexpected("a name after `as`"))?;
+            if name == "_" {
+                return Err(CompileError::new("`as _` binds nothing: leave it out", span));
+            }
+            p = Pattern::As(Box::new(p), name, span);
+        }
+        Ok(p)
+    }
+
+    fn pattern_one(&mut self) -> Result<Pattern> {
         let start = self.span();
         match self.peek().clone() {
+            Tok::EqEq => {
+                self.advance();
+                let (name, span) = self.ident().map_err(|_| self.unexpected("a variable name after `==`"))?;
+                if name == "_" {
+                    return Err(CompileError::new("`==` in a pattern needs a variable: `==id`", span));
+                }
+                Ok(Pattern::Equal(Expr::new(ExprKind::Var(name), span)))
+            }
             Tok::LParen => {
                 self.advance();
                 let mut items = Vec::new();
@@ -838,7 +862,7 @@ impl Parser {
                     }
                 }
                 self.expect(Tok::RParen)?;
-                if items.len() == 1 && !comma && matches!(items[0], Pattern::Typed(..)) {
+                if items.len() == 1 && !comma && matches!(items[0], Pattern::Typed(..) | Pattern::As(..)) {
                     // `(t: int)` groups a typed name, as in `{tea: (t: int)}`.
                     return Ok(items.pop().unwrap());
                 }

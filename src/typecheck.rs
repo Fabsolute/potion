@@ -17,6 +17,26 @@ pub struct Sig {
     /// For a function of an `extern module`: the BEAM module atom and whether
     /// the result is checked at run time.
     pub external: Option<External>,
+    /// A function of a `lib` module (see [`mark_lib`]): some may be called in
+    /// guards.
+    pub lib: bool,
+}
+
+/// The `lib` functions a guard may call, as the BEAM guard functions that
+/// give the same result: (module, function, guard function, arguments swapped).
+pub const GUARD_FUNCTIONS: [(&str, &str, &str, bool); 7] = [
+    ("List", "length", "length", false),
+    ("Map", "size", "map_size", false),
+    ("Map", "has_key", "is_map_key", true),
+    ("Int", "abs", "abs", false),
+    ("Int", "min", "min", false),
+    ("Int", "max", "max", false),
+    ("Float", "abs", "abs", false),
+];
+
+/// Marks the functions of a `lib` module's interface.
+pub fn mark_lib(iface: &mut Interface) {
+    iface.values_mut().for_each(|s| s.lib = true);
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +66,7 @@ pub fn interface(module: &Module) -> Interface {
                 pure: f.pure,
                 exported: f.visibility == Visibility::Export,
                 external: None,
+                lib: false,
             };
             (f.name.clone(), sig)
         })
@@ -81,6 +102,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
                 pure: false,
                 exported: f.export,
                 external: Some(External { module: ext.beam_name(), function: f.target.clone(), unchecked: f.unchecked }),
+                lib: false,
             };
             (f.name.clone(), sig)
         })
@@ -805,6 +827,10 @@ impl FnCtx<'_> {
     fn bind(&self, pattern: &mut Pattern, t: &Type, span: Span, scopes: &Scopes, out: &mut Vec<(String, Type)>) -> Result<()> {
         match pattern {
             Pattern::Skip => Ok(()),
+            Pattern::As(inner, name, s) => {
+                self.bind(inner, t, span, scopes, out)?;
+                self.bind(&mut Pattern::Name(name.clone(), *s), t, span, scopes, out)
+            }
             Pattern::Name(name, s) => {
                 if has_unknown(t) {
                     return Err(CompileError::new(format!("cannot infer the type of `{name}` (an empty list or map)"), *s));
@@ -839,7 +865,7 @@ impl FnCtx<'_> {
                 }
                 Ok(())
             }
-            Pattern::Literal(_) | Pattern::Typed(..) | Pattern::Range(..) | Pattern::Prefix(..) => {
+            Pattern::Literal(_) | Pattern::Typed(..) | Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) => {
                 Err(CompileError::new(format!("this pattern can never match a `{t}`"), pattern.span().unwrap_or(span)))
             }
             Pattern::Map(entries, _, s) => {
@@ -935,6 +961,22 @@ impl FnCtx<'_> {
     fn bind_pat(&self, pattern: &mut Pattern, t: &Type, scopes: &Scopes) -> Result<Option<Vec<(String, Type)>>> {
         match pattern {
             Pattern::Skip => Ok(Some(vec![])),
+            Pattern::As(inner, name, s) => {
+                // The name has the members of `t` the inner pattern can match.
+                let mut matched = Vec::new();
+                for m in t.members() {
+                    if self.bind_pat(&mut (**inner).clone(), m, scopes)?.is_some() {
+                        matched.push(m.clone());
+                    }
+                }
+                let Some(mut out) = self.bind_pat(inner, t, scopes)? else { return Ok(None) };
+                if matched.is_empty() {
+                    return Ok(None);
+                }
+                let narrowed = Type::union(matched).map_err(|m| CompileError::new(m, *s))?;
+                out.extend(self.bind_pat(&mut Pattern::Name(name.clone(), *s), &narrowed, scopes)?.unwrap_or_default());
+                Ok(Some(out))
+            }
             Pattern::Name(name, s) => {
                 if has_unknown(t) {
                     return Err(CompileError::new(format!("cannot infer the type of `{name}` (an empty list or map)"), *s));
@@ -963,6 +1005,14 @@ impl FnCtx<'_> {
                     }),
                     lt => members.iter().any(|m| *m == lt),
                 };
+                Ok(fits.then(Vec::new))
+            }
+            Pattern::Equal(e) => {
+                let vt = self.expr(e, scopes)?;
+                let fits = t.members().into_iter().any(|m| comparable(m, &vt));
+                if !fits && t.members().len() == 1 {
+                    return Err(CompileError::new(format!("`{}` is a `{vt}`: it can never equal a value of type `{t}`", var_name(e)), e.span));
+                }
                 Ok(fits.then(Vec::new))
             }
             Pattern::Range(lo, hi, s) => {
@@ -1121,6 +1171,7 @@ impl FnCtx<'_> {
                     let gt = self.expr(g, scopes);
                     self.try_ok.set(before);
                     expect_type(&Type::Bool, &gt?, g.span)?;
+                    self.guard_calls(g);
                     guard_safe(g)?;
                 }
                 match &mut arm.body {
@@ -1210,6 +1261,22 @@ impl FnCtx<'_> {
         let returns = all_return && arms.iter().all(|a| matches!(a.body, ArmBody::Block(_)));
         e.ty = Some(ty.clone());
         Ok((ty, returns))
+    }
+
+    /// In a guard, calls of the `lib` functions in [`GUARD_FUNCTIONS`] become
+    /// calls of the BEAM guard functions.
+    fn guard_calls(&self, e: &mut Expr) {
+        if let ExprKind::RemoteCall(m, f, args) = &mut e.kind {
+            let lib = self.others.get(m.as_str()).and_then(|i| i.get(f.as_str())).is_some_and(|s| s.lib);
+            if let Some((_, _, bif, swap)) = GUARD_FUNCTIONS.iter().find(|(gm, gf, _, _)| lib && gm == m && gf == f) {
+                let mut args = std::mem::take(args);
+                if *swap {
+                    args.reverse();
+                }
+                e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: bif.to_string(), args, check: false });
+            }
+        }
+        e.children_mut().into_iter().for_each(|c| self.guard_calls(c));
     }
 
     fn call(&self, name: &str, sig: &Sig, args: &mut [Expr], scopes: &Scopes, span: Span) -> Result<Type> {
@@ -1445,15 +1512,16 @@ fn try_split(t: &Type) -> (Vec<Type>, Vec<Type>) {
 /// wrong length and a missing map key are run-time errors, not checked here.
 fn covers_let(p: &Pattern, t: &Type) -> bool {
     if let Type::Union(ms) = t {
-        if !matches!(p, Pattern::Skip | Pattern::Name(..) | Pattern::Typed(..)) {
+        if !matches!(p, Pattern::Skip | Pattern::Name(..) | Pattern::Typed(..) | Pattern::As(..)) {
             return ms.iter().all(|m| covers_let(p, m));
         }
     }
     match p {
         Pattern::Skip | Pattern::Name(..) => true,
+        Pattern::As(p, _, _) => covers_let(p, t),
         Pattern::Typed(_, want, _) => t == want || list_widens(want, t),
         Pattern::Literal(e) => matches!((&e.kind, t), (ExprKind::Atom(a), Type::AtomLit(b)) if a == b),
-        Pattern::Range(..) | Pattern::Prefix(..) => false,
+        Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) => false,
         Pattern::Tuple(items, _) => match t {
             Type::Tuple(ts) => items.len() == ts.len() && items.iter().zip(ts).all(|(p, t)| covers_let(p, t)),
             _ => false,
@@ -1478,7 +1546,15 @@ fn guard_safe(e: &Expr) -> Result<()> {
         ))
     };
     match &e.kind {
-        ExprKind::Call(..) | ExprKind::RemoteCall(..) | ExprKind::ExternCall(_) => return bad("function calls"),
+        ExprKind::ExternCall(c) if c.module == "erlang" && GUARD_FUNCTIONS.iter().any(|g| g.2 == c.function) => {}
+        ExprKind::Call(..) | ExprKind::RemoteCall(..) | ExprKind::ExternCall(_) => {
+            return Err(CompileError::new(
+                "a guard can only call the built-in functions the BEAM allows in guards: List.length, Map.size, \
+                 Map.has_key, Int.abs, Int.min, Int.max and Float.abs; compute other values before the `match`, \
+                 or test them inside the arm",
+                e.span,
+            ))
+        }
         ExprKind::ListConcat(..) => return bad("`[...a, ...b]`"),
         ExprKind::MapUpdate(..) | ExprKind::MapMerge(..) => return bad("`{...m}`"),
         ExprKind::Match(..) => return bad("`match`"),
@@ -1507,6 +1583,7 @@ enum P {
 fn to_p(p: &Pattern) -> P {
     match p {
         Pattern::Skip | Pattern::Name(..) => P::Any,
+        Pattern::As(p, _, _) => to_p(p),
         Pattern::Typed(_, t, _) => P::Typed(t.clone()),
         Pattern::Literal(e) => P::Lit(lit_key(e)),
         Pattern::Tuple(items, _) => P::Tuple(items.iter().map(to_p).collect()),
@@ -1517,6 +1594,7 @@ fn to_p(p: &Pattern) -> P {
         Pattern::Map(..) => P::Some(6),
         Pattern::Range(..) => P::Some(0),
         Pattern::Prefix(..) => P::Some(3),
+        Pattern::Equal(_) => P::Some(9),
     }
 }
 
@@ -1558,6 +1636,7 @@ fn compatible(p: &P, m: &Type) -> bool {
         P::Nil | P::Cons(..) => matches!(m, Type::List(_)),
         P::Some(0) => matches!(m, Type::Int | Type::Int64 | Type::Float),
         P::Some(3) => *m == Type::String,
+        P::Some(9) => true,
         P::Some(_) => matches!(m, Type::Map(..)),
     }
 }
@@ -1927,6 +2006,13 @@ fn expect_type(expected: &Type, found: &Type, span: Span) -> Result<()> {
         Ok(())
     } else {
         Err(CompileError::new(format!("type mismatch: expected `{expected}`, found `{found}`"), span))
+    }
+}
+
+fn var_name(e: &Expr) -> &str {
+    match &e.kind {
+        ExprKind::Var(n) => n,
+        _ => "?",
     }
 }
 
@@ -2348,7 +2434,7 @@ mod tests {
         ok("function f(x: int): float { return match (x) { 0 -> 1, _ -> 2.5 }; }");
         err("function f(x: int): int { let y = match (x) { 0 -> [1], _ -> [\"a\"] }; return 1; }", "cannot be told apart");
         // Guards and block arms.
-        err("function g(): bool { return true; } function f(x: int): int { return match (x) { n if g() -> n, _ -> 0 }; }", "cannot use function calls");
+        err("function g(): bool { return true; } function f(x: int): int { return match (x) { n if g() -> n, _ -> 0 }; }", "a guard can only call the built-in functions");
         ok("function f(m: map<atom, int>): int { return match (m) { _ if m.tea > 1 -> 1, _ -> 0 }; }");
         err("function f(x: int): int { return 1 + match (x) { 0 -> { return 0; }, _ -> 1 }; }", "only allowed when the `match` is a statement");
         err("function f(x: int): int { let y = match (x) { 0 -> { let z = 1; }, _ -> 1 }; return y; }", "this arm gives no value");

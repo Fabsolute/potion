@@ -292,7 +292,16 @@ fn compile_units(
         }
     }
 
-    let modules: typecheck::Interfaces = units.iter().flat_map(|u| typecheck::interfaces_of(&u.module)).collect();
+    let modules: typecheck::Interfaces = units
+        .iter()
+        .flat_map(|u| {
+            let mut ifaces = typecheck::interfaces_of(&u.module);
+            if u.lib {
+                ifaces.iter_mut().for_each(|(_, i)| typecheck::mark_lib(i));
+            }
+            ifaces
+        })
+        .collect();
     let mut interfaces = shared.interfaces();
     interfaces.extend(modules.clone());
     for u in &mut units {
@@ -489,7 +498,11 @@ pub fn check_file_with(
             })?;
         }
         if let Some(dep) = modules(&name) {
-            interfaces.extend(typecheck::interfaces_of(&dep));
+            let mut ifaces = typecheck::interfaces_of(&dep);
+            if lib_module(&name).is_some() {
+                ifaces.iter_mut().for_each(|(_, i)| typecheck::mark_lib(i));
+            }
+            interfaces.extend(ifaces);
         }
     }
     typecheck::check_with(&mut module, &interfaces)

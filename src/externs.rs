@@ -270,6 +270,7 @@ impl Shared {
                             pure: false,
                             exported: true,
                             external: Some(External { module: m.beam.clone(), function: f.target.clone(), unchecked: f.unchecked }),
+                            lib: false,
                         };
                         (f.name.clone(), sig)
                     })
