@@ -143,3 +143,16 @@
     field: (field_name) @type)
   field: (field_name) @function)
   (#match? @_root "^[A-Z]"))
+
+; Structs: `struct User { name: string }`, `User("Ada", age: 36)`,
+; `User(name, active: false) ->`, `ada.birthday()`.
+"struct" @keyword
+(struct_declaration name: (identifier) @type)
+(struct_pattern name: (identifier) @type)
+(struct_pattern name: (remote_function name: (identifier) @type))
+(method_call_expression name: (identifier) @function)
+; A capitalized call is a construction: `User(...)`, `Shop.Item(...)`.
+((call_expression function: (identifier) @type)
+  (#match? @type "^[A-Z]"))
+((call_expression function: (remote_function name: (identifier) @type))
+  (#match? @type "^[A-Z]"))

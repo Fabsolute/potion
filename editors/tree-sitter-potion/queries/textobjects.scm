@@ -6,3 +6,6 @@
 
 (comment) @comment.inside
 (comment)+ @comment.around
+
+(struct_declaration
+  body: (struct_body "{" (_)* @class.inside "}")) @class.around

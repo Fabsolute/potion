@@ -2113,3 +2113,132 @@ module M {
         (block
           (return_statement
             (identifier)))))))
+
+==================
+Structs
+==================
+
+struct User {
+    name: string,
+    active: bool = true,
+
+    export function birthday(user: User): User {
+        return {...user, age: user.age + 1};
+    }
+}
+struct Cat { name: string, lives: int = 9 }
+module M {
+    struct Tally { count: int }
+    function f(u: User): string {
+        let a = User("Ada", active: false).birthday();
+        return match u {
+            User(name, active: false) -> name,
+            Shop.Item(n) -> n,
+            _ -> "",
+        };
+    }
+}
+
+---
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (struct_body
+      (struct_field
+        (field_name)
+        (type
+          (identifier)))
+      (struct_field
+        (field_name)
+        (type
+          (identifier))
+        (boolean))
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (return_statement
+            (map
+              (spread
+                (identifier))
+              (map_entry
+                (map_key)
+                (binary_expression
+                  (field_expression
+                    (identifier)
+                    (field_name))
+                  (integer)))))))))
+  (struct_declaration
+    (identifier)
+    (struct_body
+      (struct_field
+        (field_name)
+        (type
+          (identifier)))
+      (struct_field
+        (field_name)
+        (type
+          (identifier))
+        (integer))))
+  (module_declaration
+    (identifier)
+    (module_body
+      (struct_declaration
+        (identifier)
+        (struct_body
+          (struct_field
+            (field_name)
+            (type
+              (identifier)))))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (method_call_expression
+              (call_expression
+                (identifier)
+                (argument_list
+                  (string
+                    (string_content))
+                  (named_argument
+                    (field_name)
+                    (boolean))))
+              (identifier)
+              (argument_list)))
+          (return_statement
+            (match_expression
+              (identifier)
+              (match_arm
+                (struct_pattern
+                  (identifier)
+                  (identifier)
+                  (struct_pattern_field
+                    (field_name)
+                    (boolean)))
+                (identifier))
+              (match_arm
+                (struct_pattern
+                  (remote_function
+                    (identifier)
+                    (identifier))
+                  (identifier))
+                (identifier))
+              (match_arm
+                (identifier)
+                (string)))))))))

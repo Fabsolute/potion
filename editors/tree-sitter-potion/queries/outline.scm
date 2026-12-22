@@ -3,6 +3,15 @@
   "module" @context
   name: (identifier) @name) @item
 
+(struct_declaration
+  "struct" @context
+  name: (identifier) @name) @item
+
+(struct_field
+  name: (field_name) @name
+  ":" @context.extra
+  type: (type) @context.extra) @item
+
 (function_declaration
   (visibility)? @context
   (pure)? @context

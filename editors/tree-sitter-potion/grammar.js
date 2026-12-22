@@ -34,13 +34,18 @@ module.exports = grammar({
     [$._expression, $.lambda_parameter],
     // `(int, int)`: a tuple type, or the parameters of a function type.
     [$.function_type, $.tuple_type],
+    // `Cat(name: n as m)`: a named field, not a typed name (the compiler
+    // asks for `(n: int)` there).
+    [$._pattern, $.type],
+    [$.method_call_expression, $.field_expression],
+    [$.type, $._literal_pattern],
   ],
 
   rules: {
     source_file: $ => seq(
       optional($.namespace_declaration),
       repeat($.use_declaration),
-      repeat(choice($.module_declaration, $.extern_module)),
+      repeat(choice($.module_declaration, $.struct_declaration, $.extern_module)),
     ),
 
     // `namespace System.Text;`: the module's full name is System.Text.Format.
@@ -106,7 +111,31 @@ module.exports = grammar({
       field('body', $.module_body),
     ),
 
-    module_body: $ => seq('{', repeat(choice($.function_declaration, $.type_declaration)), '}'),
+    module_body: $ => seq('{', repeat(choice($.function_declaration, $.type_declaration, $.struct_declaration)), '}'),
+
+    // `struct User { name: string, active: bool = true, function* }`
+    // (`struct` is contextual). Fields first, then types and functions.
+    struct_declaration: $ => seq(
+      'struct',
+      field('name', $.identifier),
+      optional(field('type_parameters', $.type_parameters)),
+      field('body', $.struct_body),
+    ),
+
+    struct_body: $ => seq(
+      '{',
+      optional(seq(commaSep1($.struct_field), optional(','))),
+      repeat(choice($.function_declaration, $.type_declaration, $.struct_declaration)),
+      '}',
+    ),
+
+    struct_field: $ => seq(
+      field('name', alias($.identifier, $.field_name)),
+      ':',
+      field('type', $.type),
+      // A default: construction may leave the field out.
+      optional(seq('=', field('default', $._expression))),
+    ),
 
     // `type Result = (:ok, int) | (:error, string);` (`type` is contextual).
     type_declaration: $ => seq(
@@ -256,6 +285,7 @@ module.exports = grammar({
     _pattern: $ => choice($.identifier, $._refutable_pattern, $.typed_pattern),
 
     _refutable_pattern: $ => choice(
+      $.struct_pattern,
       $.tuple_pattern,
       $.map_pattern,
       $.list_pattern,
@@ -269,6 +299,24 @@ module.exports = grammar({
     ),
 
     // `:sat | :sun`, `(:holiday, name) | (:vacation, name)`
+    // `User(name, active: false)`, `Shop.Item(...)`: positional fields in
+    // order, then named ones. A typed name inside needs `(n: int)`.
+    struct_pattern: $ => seq(
+      field('name', choice($.identifier, $.remote_function)),
+      '(',
+      optional(seq(
+        commaSep1(choice($.identifier, $._refutable_pattern, $.struct_pattern_field)),
+        optional(','),
+      )),
+      ')',
+    ),
+
+    struct_pattern_field: $ => seq(
+      field('field', alias($.identifier, $.field_name)),
+      ':',
+      field('pattern', $._pattern),
+    ),
+
     or_pattern: $ => prec.left(-1, seq($._pattern, '|', $._pattern)),
 
     // `==id`: a value equal to the variable `id`; binds nothing.
@@ -350,6 +398,7 @@ module.exports = grammar({
       $.unary_expression,
       $.cast_expression,
       $.call_expression,
+      $.method_call_expression,
       $.match_expression,
       $.receive_expression,
       $.spawn_expression,
@@ -414,7 +463,23 @@ module.exports = grammar({
       field('name', $.identifier),
     ),
 
-    argument_list: $ => seq('(', commaSep($._expression), ')'),
+    argument_list: $ => seq('(', commaSep(choice($._expression, $.named_argument)), optional(','), ')'),
+
+    // `User("Ada", age: 36)`: a field by name (struct construction).
+    named_argument: $ => seq(
+      field('name', alias($.identifier, $.field_name)),
+      ':',
+      field('value', $._expression),
+    ),
+
+    // `User("Ada").birthday()`: a function of the value's struct, with the
+    // value first. `ada.birthday()` parses as a remote call.
+    method_call_expression: $ => prec(PREC.call, seq(
+      field('receiver', $._expression),
+      '.',
+      field('name', $.identifier),
+      field('arguments', $.argument_list),
+    )),
 
     // `match (value) { pattern if guard -> result, ... }`
     // `match (x) { ... }` or `match x { ... }`
