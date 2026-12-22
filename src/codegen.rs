@@ -2288,6 +2288,21 @@ impl FnGen {
                 let mut parts = Vec::new();
                 let mut bound: Vec<&str> = Vec::new();
                 for seg in segs {
+                    // The size is a guard expression: it sees the names before
+                    // the pattern and those of earlier segments.
+                    let size = match &seg.kind {
+                        SegKind::Bytes(Some(n)) => {
+                            let mut size_env = key_env.clone();
+                            for name in &bound {
+                                size_env.insert(name.to_string(), env[*name].clone());
+                            }
+                            let before = std::mem::replace(&mut self.in_guard, true);
+                            let code = self.expr(n, &size_env);
+                            self.in_guard = before;
+                            code
+                        }
+                        _ => String::new(),
+                    };
                     let value = match (&seg.kind, &seg.value) {
                         (SegKind::Byte | SegKind::Text, Pattern::Literal(e)) => segment_literal(l, &seg.kind, e),
                         (_, Pattern::Literal(e)) => match crate::typecheck::literal_value(e) {
@@ -2295,13 +2310,6 @@ impl FnGen {
                             None => self.expr(e, key_env),
                         },
                         (_, p) => self.mpattern(l, p, key_env, env, c),
-                    };
-                    let size = match &seg.kind {
-                        SegKind::Bytes(Some(n)) => match &n.kind {
-                            ExprKind::Var(name) if bound.contains(&name.as_str()) => var(l, &env[name]),
-                            _ => self.expr(n, key_env),
-                        },
-                        _ => String::new(),
                     };
                     if let Pattern::Name(name, _) = &seg.value {
                         bound.push(name);

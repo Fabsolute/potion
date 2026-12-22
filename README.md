@@ -84,7 +84,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/While.potion](examples/While.potion) | `while`, `while let`, `while true` with `return`, a labelled `break` |
 | [examples/Idle.potion](examples/Idle.potion) | `idle_timeout` on servers opened per key, `terminate`, a kept handle opening the server again |
 | [examples/Try.potion](examples/Try.potion) | `raise` and `try`, `try ...?`, a failed server call caught |
-| [examples/Bytes.potion](examples/Bytes.potion) | `bytes[...]`: building and reading packets, sizes from earlier segments, `while let` over a stream, file kinds by their first bytes, `u4`/`u32le`/`f32` |
+| [examples/Bytes.potion](examples/Bytes.potion) | `bytes[...]`: building and reading packets, sizes from earlier segments (computed too), `while let` over a stream, file kinds by their first bytes, `u4`/`u32le`/`f32` |
 | [examples/For.potion](examples/For.potion) | `for`: lists, maps and ranges, filters, patterns, several sources; list, map and statement forms |
 | [examples/Timers.potion](examples/Timers.potion) | `send_after` gives a `ref<:timer>`; `cancel_timer`, before and after it fires |
 | [examples/Topics.potion](examples/Topics.potion) | `Topic<K, M>`: `join`, `publish`, `leave`, `members` for many processes |

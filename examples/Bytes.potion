@@ -18,6 +18,19 @@ module Packet {
         };
     }
 
+    // A frame whose 16-bit length counts its own two bytes too: the body's
+    // size is computed in the pattern.
+    export function frame(body: bytes): bytes {
+        return bytes[u16(Bytes.size(body) + 2), ...body];
+    }
+
+    export function unframe(data: bytes): Option<(bytes, bytes)> {
+        return match data {
+            bytes[u16(length), bytes(body, length - 2), ...rest] -> (:ok, (body, rest)),
+            _ -> :none,
+        };
+    }
+
     // Every packet in `stream`, in order, until the bytes run out or stop
     // making sense.
     export function all(stream: bytes): list<(int, string)> {

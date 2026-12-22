@@ -2039,14 +2039,7 @@ impl Parser {
                     self.advance();
                     let v = value(self)?;
                     let kind = match kind {
-                        SegKind::Bytes(_) if self.eat(&Tok::Comma) => {
-                            let n = match self.peek().clone() {
-                                Tok::Int(n) => Expr::new(ExprKind::Int(n), self.advance().span),
-                                Tok::Ident(n) => Expr::new(ExprKind::Var(n), self.advance().span),
-                                _ => return Err(self.unexpected("the number of bytes, a number or a name: `bytes(body, size)`")),
-                            };
-                            SegKind::Bytes(Some(n))
-                        }
+                        SegKind::Bytes(_) if self.eat(&Tok::Comma) => SegKind::Bytes(Some(self.expr()?)),
                         SegKind::Bytes(_) if pattern => {
                             return Err(CompileError::new("in a pattern, `bytes(x, n)` says how many bytes: `bytes(body, 4)`; `...rest` takes the rest", span))
                         }

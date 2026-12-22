@@ -90,4 +90,56 @@ module ByteCases {
             _ -> 3,
         };
     }
+
+    // Computed sizes.
+    export function framed(p: bytes): Option<bytes> {
+        return match p {
+            bytes[u16(len), bytes(body, len - 2), ..._] -> (:ok, body),
+            _ -> :none,
+        };
+    }
+
+    export function after_prefix(p: bytes, prefix: bytes): Option<bytes> {
+        let bytes[bytes(_, Bytes.size(prefix)), ...rest] = p else {
+            return :none;
+        };
+        return (:ok, rest);
+    }
+
+    export function by_map(p: bytes, m: map<atom, int>): Option<bytes> {
+        return match p {
+            bytes[bytes(x, m.size), ..._] -> (:ok, x),
+            _ -> :none,
+        };
+    }
+
+    export function divided(p: bytes, d: int): Option<bytes> {
+        return match p {
+            bytes[bytes(x, 4 / d), ..._] -> (:ok, x),
+            _ -> :none,
+        };
+    }
+
+    // The segment's `n` wins over the parameter `n`.
+    export function inner_name(p: bytes, n: int): Option<bytes> {
+        return match p {
+            bytes[u8(n), bytes(x, n * 2), ..._] -> (:ok, x),
+            _ -> :none,
+        };
+    }
+
+    export function long(b: bytes): bool {
+        return match b {
+            x if Bytes.size(x) > 2 -> true,
+            _ -> false,
+        };
+    }
+
+    function twice(n: int): int {
+        return n * 2;
+    }
+
+    export function built(x: bytes, n: int): bytes {
+        return bytes[bytes(x, twice(n))];
+    }
 }

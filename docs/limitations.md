@@ -25,8 +25,6 @@ Potion is young. Things that do not exist yet:
   supervisors, servers opened per key and topics: no separate links,
   supervisors only start the children they list (or open per key), and
   servers cannot be generic.
-- In `bytes[...]`, the number of bytes in `bytes(x, n)` is a number or a
-  name, not an expression (`bytes(body, size - 4)` does not exist).
 - `receives` functions and the built-in `send` and `self` cannot be used
   as values without wrapping them in a lambda; a lowercase extern module's
   function (`lists.reverse`) needs a lambda too. A generic function used as

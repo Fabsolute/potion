@@ -61,7 +61,7 @@ fn fresh(what: &str) -> String {
 
 /// The `lib` functions a guard may call, as the BEAM guard functions that
 /// give the same result: (module, function, guard function, arguments swapped).
-pub const GUARD_FUNCTIONS: [(&str, &str, &str, bool); 7] = [
+pub const GUARD_FUNCTIONS: [(&str, &str, &str, bool); 8] = [
     ("List", "length", "length", false),
     ("Map", "size", "map_size", false),
     ("Map", "has_key", "is_map_key", true),
@@ -69,6 +69,7 @@ pub const GUARD_FUNCTIONS: [(&str, &str, &str, bool); 7] = [
     ("Int", "min", "min", false),
     ("Int", "max", "max", false),
     ("Float", "abs", "abs", false),
+    ("Bytes", "size", "byte_size", false),
 ];
 
 /// Marks the functions of a `lib` module's interface.
@@ -2746,6 +2747,21 @@ impl FnCtx<'_> {
         let first = out.len();
         for (i, seg) in segs.iter_mut().enumerate() {
             let sspan = seg.span;
+            if let SegKind::Bytes(Some(n)) = &mut seg.kind {
+                // The size sees earlier segments, then the names before the pattern.
+                let mut inner = scopes.clone();
+                inner.push(out[first..].iter().cloned().collect());
+                if let Err(e) = self.size(n, &inner, true) {
+                    // Name the segments for an unknown name.
+                    return Err(match &n.kind {
+                        ExprKind::Var(name) if e.message.contains("unknown") => CompileError::new(
+                            format!("unknown variable `{name}`: the number of bytes comes from an earlier segment or a variable"),
+                            sspan,
+                        ),
+                        _ => e,
+                    });
+                }
+            }
             let (want, what) = match &seg.kind {
                 SegKind::Int { signed, bits: n, .. } => {
                     if let Pattern::Literal(e) = &seg.value {
@@ -2755,21 +2771,7 @@ impl FnCtx<'_> {
                     (Type::Int, "a name, `_` or an integer")
                 }
                 SegKind::Float { .. } => (Type::Float, "a name or `_`"),
-                SegKind::Bytes(n) => {
-                    match n.as_ref().map(|e| &e.kind) {
-                        Some(ExprKind::Var(name)) => {
-                            let t = out[first..].iter().rev().find(|(n, _)| n == name).map(|(_, t)| t.clone()).or_else(|| scopes.lookup(name));
-                            match t {
-                                Some(Type::Int) | Some(Type::Int64) => {}
-                                Some(t) => return Err(CompileError::new(format!("the number of bytes is an `int`; `{name}` is a `{t}`"), sspan)),
-                                None => return Err(CompileError::new(format!("unknown variable `{name}`: the number of bytes comes from an earlier segment or a variable"), sspan)),
-                            }
-                        }
-                        Some(ExprKind::Int(_)) | None => {}
-                        Some(_) => unreachable!("the parser takes a number or a name"),
-                    }
-                    (Type::Bytes, "a name or `_`")
-                }
+                SegKind::Bytes(_) => (Type::Bytes, "a name or `_`"),
                 SegKind::Byte => {
                     let Pattern::Literal(e) = &seg.value else { unreachable!() };
                     let v = lit_int(e).unwrap_or(-1);
@@ -2809,6 +2811,29 @@ impl FnCtx<'_> {
         Ok(())
     }
 
+    /// The `n` of `bytes(x, n)`: an `int`, not a negative literal; in a
+    /// pattern, an expression a guard allows.
+    fn size(&self, n: &mut Expr, scopes: &Scopes, pattern: bool) -> Result<()> {
+        let before = self.try_ok.replace(false);
+        let t = self.expr(n, scopes);
+        self.try_ok.set(before);
+        let t = t?;
+        if !matches!(t, Type::Int | Type::Int64) {
+            return Err(CompileError::new(format!("the number of bytes is an `int`, found `{t}`"), n.span));
+        }
+        if lit_int(n).is_some_and(|v| v < 0) {
+            return Err(CompileError::new("the number of bytes cannot be negative", n.span));
+        }
+        if pattern {
+            self.guard_calls(n);
+            guard_safe(n).map_err(|e| {
+                let m = e.message.replacen("a guard cannot use", "the number of bytes in a pattern is computed like a guard, which cannot use", 1);
+                CompileError::new(m.replacen("a guard can only call", "the number of bytes in a pattern is computed like a guard, which can only call", 1), e.span)
+            })?;
+        }
+        Ok(())
+    }
+
     /// `bytes[...]` built from its segments.
     fn bytes_expr(&self, segs: &mut [Segment<Expr>], span: Span, scopes: &Scopes) -> Result<Type> {
         let mut bits: u64 = 0;
@@ -2834,10 +2859,7 @@ impl FnCtx<'_> {
                     let t = self.expr(&mut seg.value, scopes)?;
                     expect_type(&Type::Bytes, &t, seg.value.span)?;
                     if let Some(n) = n {
-                        let nt = self.expr(n, scopes)?;
-                        if !matches!(nt, Type::Int | Type::Int64) {
-                            return Err(CompileError::new(format!("the number of bytes is an `int`, found `{nt}`"), n.span));
-                        }
+                        self.size(n, scopes, false)?;
                     }
                 }
                 SegKind::Byte => {
@@ -4344,7 +4366,7 @@ fn guard_safe(e: &Expr) -> Result<()> {
         ExprKind::Call(..) | ExprKind::RemoteCall(..) | ExprKind::ExternCall(_) => {
             return Err(CompileError::new(
                 "a guard can only call the built-in functions the BEAM allows in guards: List.length, Map.size, \
-                 Map.has_key, Int.abs, Int.min, Int.max and Float.abs; compute other values before the `match`, \
+                 Map.has_key, Int.abs, Int.min, Int.max, Float.abs and Bytes.size; compute other values before the `match`, \
                  or test them inside the arm",
                 e.span,
             ))

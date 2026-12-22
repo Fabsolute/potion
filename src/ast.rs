@@ -748,8 +748,9 @@ pub enum SegKind {
     Int { signed: bool, bits: u32, little: bool },
     /// `f32(x)`, `f64le(x)`.
     Float { bits: u32, little: bool },
-    /// `bytes(x, n)`: `n` bytes (an integer literal or a name); `bytes(x)`
-    /// when building: all of `x`.
+    /// `bytes(x, n)`: `n` bytes (an `int` expression; in a pattern one a
+    /// guard allows, which may read earlier segments); `bytes(x)` when
+    /// building: all of `x`.
     Bytes(Option<Expr>),
     /// `0x89`: one byte.
     Byte,
@@ -917,7 +918,15 @@ impl Pattern {
             Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => p.keys(),
             Pattern::Or(alts, _) => alts.iter().flat_map(|p| p.keys()).collect(),
             Pattern::Equal(e) => vec![e],
-            Pattern::Literal(_) | Pattern::Range(..) | Pattern::After(_) | Pattern::Bytes(..) => vec![],
+            // The sizes of `bytes(x, n)`.
+            Pattern::Bytes(segs, _) => segs
+                .iter()
+                .filter_map(|s| match &s.kind {
+                    SegKind::Bytes(Some(n)) => Some(n),
+                    _ => None,
+                })
+                .collect(),
+            Pattern::Literal(_) | Pattern::Range(..) | Pattern::After(_) => vec![],
         }
     }
 
@@ -933,7 +942,14 @@ impl Pattern {
             Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => p.keys_mut(),
             Pattern::Or(alts, _) => alts.iter_mut().flat_map(|p| p.keys_mut()).collect(),
             Pattern::Equal(e) => vec![e],
-            Pattern::Literal(_) | Pattern::Range(..) | Pattern::After(_) | Pattern::Bytes(..) => vec![],
+            Pattern::Bytes(segs, _) => segs
+                .iter_mut()
+                .filter_map(|s| match &mut s.kind {
+                    SegKind::Bytes(Some(n)) => Some(n),
+                    _ => None,
+                })
+                .collect(),
+            Pattern::Literal(_) | Pattern::Range(..) | Pattern::After(_) => vec![],
         }
     }
 }
