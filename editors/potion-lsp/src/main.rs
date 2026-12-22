@@ -180,9 +180,11 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                 let text = docs.get(&tdp.text_document.uri.to_string()).map(String::as_str).unwrap_or("");
                 let here = uri_to_path(&tdp.text_document.uri);
                 let items = namespace_completions(text, tdp, here.as_deref())
+                    .or_else(|| dot_completions(text, here.as_deref(), tdp))
                     .or_else(|| remote_completions(text, tdp))
                     .unwrap_or_else(|| {
-                    let mut items = completions(text);
+                    let mut items = ctor_completions(text, tdp).unwrap_or_default();
+                    items.extend(completions(text));
                     if let Some(here) = &here {
                         items.extend(module_completions(text, here));
                     }
@@ -358,8 +360,49 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
 
 /// Resolves `text` (the file at `path`) with module references turned into
 /// full names, using the modules of its project.
-fn analyze(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
+/// Resolves `text`, with struct members (`ada.age`, `ada.birthday()`)
+/// linked through the types the compiler gives the variables.
+fn resolve_typed(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
     let mut r = resolve::resolve(text)?;
+    if r.structs.is_empty() {
+        return Some(r);
+    }
+    let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, text));
+    let types: Vec<Option<String>> = (0..r.symbols.len())
+        .map(|s| match binding_type(&r, &bindings, s)? {
+            potion::ast::Type::Struct(full, _) => Some(full.clone()),
+            _ => None,
+        })
+        .collect();
+    r.link_members(&|s| types.get(s).cloned().flatten());
+    Some(r)
+}
+
+/// The compiler's type for variable or parameter symbol `sym`.
+fn binding_type<'a>(
+    r: &resolve::Resolved,
+    bindings: &'a [potion::typecheck::BindingType],
+    sym_id: usize,
+) -> Option<&'a potion::ast::Type> {
+    let sym = &r.symbols[sym_id];
+    if !matches!(sym.kind, resolve::SymKind::Variable | resolve::SymKind::Parameter) {
+        return None;
+    }
+    let def = &r.tokens[sym.def];
+    let at = |line: usize, col0: usize| (line, col0 + 1);
+    let name_at = at(def.line, def.col);
+    // A plain `let x` is recorded at its `let`.
+    let let_at = (sym.def > 0 && r.tokens[sym.def - 1].text == "let")
+        .then(|| at(r.tokens[sym.def - 1].line, r.tokens[sym.def - 1].col));
+    bindings
+        .iter()
+        .rev()
+        .find(|b| b.name == sym.name && (Some((b.span.line, b.span.col)) == let_at || (b.span.line, b.span.col) == name_at))
+        .map(|b| &b.ty)
+}
+
+fn analyze(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
+    let mut r = resolve_typed(path, text)?;
     let known: Vec<String> = path.map(|p| project::modules(p).into_iter().map(|(n, _)| n).collect()).unwrap_or_default();
     let own = r.module.as_ref().map(|(n, _)| n.clone());
     r.qualify(&|m| known.iter().any(|k| k == m) || own.as_deref() == Some(m));
@@ -373,7 +416,7 @@ fn with_symbol<T>(
     f: impl FnOnce(&resolve::Resolved, &str, usize) -> Option<T>,
 ) -> Option<T> {
     let text = docs.get(&tdp.text_document.uri.to_string())?;
-    let r = resolve::resolve(text)?;
+    let r = resolve_typed(uri_to_path(&tdp.text_document.uri).as_deref(), text)?;
     let line0 = tdp.position.line as usize;
     let line_text = text.lines().nth(line0).unwrap_or("");
     let col = utf16_to_char_col(line_text, tdp.position.character as usize);
@@ -534,6 +577,134 @@ fn lib_file(module: &str) -> Option<PathBuf> {
 }
 
 /// After `Module.`: the exported functions of Module.
+/// The fields and functions of a struct declared in `text`, as completions:
+/// after `value.` (`dot`), its fields and the functions taking it first;
+/// after `User.`, all its functions; inside `User(`, its fields as `name: `.
+fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<CompletionItem>> {
+    fn find(syms: Vec<DocumentSymbol>, name: &str) -> Option<DocumentSymbol> {
+        syms.into_iter().find_map(|s| if s.kind == SymbolKind::STRUCT && s.name == name { Some(s) } else { find(s.children.unwrap_or_default(), name) })
+    }
+    let s = find(document_symbols(text), name.rsplit('.').next().unwrap_or(name))?;
+    let items = s
+        .children
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|c| {
+            let detail = c.detail.clone().unwrap_or_default();
+            if c.kind == SymbolKind::FIELD {
+                return (dot || ctor).then(|| CompletionItem {
+                    label: c.name.clone(),
+                    kind: Some(CompletionItemKind::FIELD),
+                    detail: Some(detail),
+                    insert_text: ctor.then(|| format!("{}: ", c.name)),
+                    ..Default::default()
+                });
+            }
+            if ctor || c.kind != SymbolKind::FUNCTION {
+                return None;
+            }
+            // `(user: User, ...)`: also called on a value; `User.f` takes any.
+            let first_ty = detail.split_once('(').filter(|(_, a)| !a.starts_with(')')).and_then(|(_, a)| a.split_once(':')).map(|(_, t)| t.trim_start());
+            let takes_it = first_ty.is_some_and(|t| t.starts_with(&s.name) && !t[s.name.len()..].starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'));
+            (takes_it || !dot).then(|| CompletionItem {
+                label: c.name.clone(),
+                kind: Some(if dot { CompletionItemKind::METHOD } else { CompletionItemKind::FUNCTION }),
+                detail: Some(detail),
+                ..Default::default()
+            })
+        })
+        .collect();
+    Some(items)
+}
+
+/// After `value.`: the members of the value's struct (a variable or
+/// parameter the compiler typed, or a construction `User(...)`). After
+/// `User.`: the struct's functions.
+fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
+    let line0 = tdp.position.line as usize;
+    let line = text.lines().nth(line0).unwrap_or("");
+    let col = utf16_to_char_col(line, tdp.position.character as usize);
+    let before: String = line.chars().take(col).collect();
+    let before = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').strip_suffix('.')?;
+    let recv_end = before.chars().count();
+    if recv_end == 0 {
+        return None;
+    }
+    // The text without `.partial`, so that it may still type-check.
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let cut: String = line.chars().take(recv_end).chain(line.chars().skip(col)).collect();
+    lines[line0] = cut;
+    let fixed = lines.join("\n");
+    let r = resolve::resolve(&fixed)?;
+    let k = r.token_at(line0, recv_end.saturating_sub(1)).or_else(|| {
+        // `User("Ada").`: ends in `)`.
+        r.tokens.iter().position(|t| t.line == line0 + 1 && t.col + 1 == recv_end && t.text == ")")
+    })?;
+    let tok = &r.tokens[k];
+    if tok.text == ")" {
+        let mut d = 0i32;
+        let mut o = k;
+        loop {
+            match r.tokens[o].text.as_str() {
+                ")" => d += 1,
+                "(" => d -= 1,
+                _ => {}
+            }
+            if d == 0 || o == 0 {
+                break;
+            }
+            o -= 1;
+        }
+        let name = &r.tokens[o.checked_sub(1)?].text;
+        return r.structs.contains_key(name).then(|| struct_members(text, name, true, false)).flatten();
+    }
+    if r.structs.contains_key(&tok.text) {
+        return struct_members(text, &tok.text, false, false);
+    }
+    let sym = *r.refs.get(&k)?;
+    let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, &fixed));
+    let name = match binding_type(&r, &bindings, sym) {
+        Some(potion::ast::Type::Struct(full, _)) => full.clone(),
+        _ => {
+            // Not type-checked (an error elsewhere): the declared type, or
+            // the construction it was bound to.
+            let def = r.symbols[sym].def;
+            let next = |i: usize| r.tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
+            match (next(def + 1), next(def + 2)) {
+                (":", t) | ("=", t) if r.structs.contains_key(t) => t.to_string(),
+                _ => return None,
+            }
+        }
+    };
+    struct_members(text, &name, true, false)
+}
+
+/// Inside `User(`: the struct's fields, as `name: `.
+fn ctor_completions(text: &str, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
+    let r = resolve::resolve(text)?;
+    let line0 = tdp.position.line as usize + 1;
+    let col = utf16_to_char_col(text.lines().nth(line0 - 1).unwrap_or(""), tdp.position.character as usize);
+    let mut d = 0i32;
+    for k in (0..r.tokens.len()).rev() {
+        let t = &r.tokens[k];
+        if (t.line, t.col) >= (line0, col) {
+            continue;
+        }
+        match t.text.as_str() {
+            ")" | "]" | "}" => d += 1,
+            "[" | "{" if d == 0 => return None,
+            "(" | "[" | "{" => d -= 1,
+            ";" if d == 0 => return None,
+            _ => {}
+        }
+        if d < 0 {
+            let name = &r.tokens[k.checked_sub(1)?].text;
+            return r.structs.contains_key(name).then(|| struct_members(text, name, false, true)).flatten();
+        }
+    }
+    None
+}
+
 fn remote_completions(text: &str, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
     let line = text.lines().nth(tdp.position.line as usize).unwrap_or("");
     let col = utf16_to_char_col(line, tdp.position.character as usize);
@@ -799,7 +970,7 @@ fn type_name(t: &potion::ast::Type) -> String {
 /// compiler bound it, narrowed by its pattern), a function's signature, or a
 /// type declaration.
 fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<Hover> {
-    let r = resolve::resolve(text)?;
+    let r = resolve_typed(path, text)?;
     let tok = r.token_at(line0, col)?;
     let range = Some(token_range(text, &r.tokens[tok]));
     // `shown`: the code line, then (after a blank line) its doc comment.
@@ -819,19 +990,10 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
         return Some(markdown(shown + &doc_comment(&target_text, &tr, sym)));
     };
     let sym = &r.symbols[sym_id];
-    let def = &r.tokens[sym.def];
     let shown = match sym.kind {
         resolve::SymKind::Variable | resolve::SymKind::Parameter => {
             let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, text));
-            let at = |line: usize, col0: usize| (line, col0 + 1);
-            let name_at = at(def.line, def.col);
-            // A plain `let x` is recorded at its `let`.
-            let let_at = (sym.def > 0 && r.tokens[sym.def - 1].text == "let")
-                .then(|| at(r.tokens[sym.def - 1].line, r.tokens[sym.def - 1].col));
-            let b = bindings.iter().rev().find(|b| {
-                b.name == sym.name && (Some((b.span.line, b.span.col)) == let_at || (b.span.line, b.span.col) == name_at)
-            })?;
-            format!("{}: {}", sym.name, b.ty)
+            format!("{}: {}", sym.name, binding_type(&r, &bindings, sym_id)?)
         }
         _ => item_hover(text, &r, sym_id)? + &doc_comment(text, &r, sym_id),
     };
@@ -866,14 +1028,31 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
         return Some(format!("type parameter {}", sym.name));
     }
     let range = token_range(text, def);
-    document_symbols(text).into_iter().find_map(|m| {
-        if m.selection_range == range {
-            return Some(match m.detail {
-                Some(d) => format!("module {} ({d})", m.name),
-                None => format!("module {}", m.name),
-            });
+    // The outline entry at `range`, with its parent's name.
+    fn find(syms: Vec<DocumentSymbol>, parent: Option<&str>, range: Range) -> Option<(DocumentSymbol, Option<String>)> {
+        syms.into_iter().find_map(|s| {
+            if s.selection_range == range {
+                return Some((s, parent.map(str::to_string)));
+            }
+            let name = s.name.clone();
+            find(s.children.unwrap_or_default(), Some(&name), range)
+        })
+    }
+    let (c, parent) = find(document_symbols(text), None, range)?;
+    match c.kind {
+        SymbolKind::MODULE => {
+            return Some(match c.detail {
+                Some(d) => format!("module {} ({d})", c.name),
+                None => format!("module {}", c.name),
+            })
         }
-        let c = m.children?.into_iter().find(|c| c.selection_range == range)?;
+        SymbolKind::STRUCT => return Some(format!("struct {}{}", c.name, c.detail.unwrap_or_default())),
+        SymbolKind::FIELD => {
+            return Some(format!("{}.{}: {}", parent.unwrap_or_default(), c.name, c.detail.unwrap_or_default()))
+        }
+        _ => {}
+    }
+    {
         let detail = c.detail.unwrap_or_default();
         Some(if sym.kind == resolve::SymKind::Type {
             let (export, rest) = match detail.strip_prefix("export ") {
@@ -892,7 +1071,7 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
             let (mods, sig) = detail.split_at(detail.find(['<', '(']).unwrap_or(0));
             format!("{mods}function {}{sig}", c.name)
         })
-    })
+    }
 }
 
 // ---------- diagnostics ----------
@@ -918,11 +1097,8 @@ fn check(path: Option<&Path>, text: &str) -> Result<Vec<potion::Warning>, potion
             let index = project::index(path).map_err(|e| potion::CompileError::new(e, Default::default()))?;
             potion::check_file_with(path, text, &[], &index)?
         }
-        None => {
-            let mut module = potion::parser::parse(potion::lexer::lex(text)?)?;
-            potion::typecheck::check(&mut module)?;
-            module
-        }
+        // An unsaved buffer: checked as a file of its own (structs too).
+        None => potion::check_file(Path::new("untitled.potion"), text, &[])?,
     };
     Ok(potion::typecheck::warnings(&module))
 }
@@ -1073,10 +1249,123 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
     let Ok(tokens) = potion_fmt::tokenize(text) else { return Vec::new() };
     let toks: Vec<_> = tokens.iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
     let mut modules: Vec<DocumentSymbol> = Vec::new();
+    // Open modules and structs: (symbol, brace depth inside its body).
+    let mut stack: Vec<(DocumentSymbol, usize)> = Vec::new();
+    // A module or struct waiting for its body's `{` (or a struct's `;`).
+    let mut pending: Option<DocumentSymbol> = None;
+    let mut depth = 0usize;
+    fn add(stack: &mut [(DocumentSymbol, usize)], modules: &mut Vec<DocumentSymbol>, sym: DocumentSymbol) {
+        match stack.last_mut() {
+            Some((m, _)) => m.children.get_or_insert_with(Vec::new).push(sym),
+            None => modules.push(sym),
+        }
+    }
     let mut i = 0;
     while i + 1 < toks.len() {
         let t = toks[i].text.as_str();
         let name = &toks[i + 1];
+        match t {
+            "{" => {
+                depth += 1;
+                if let Some(p) = pending.take() {
+                    stack.push((p, depth));
+                }
+            }
+            "}" => {
+                if stack.last().is_some_and(|(_, d)| *d == depth) {
+                    let (sym, _) = stack.pop().unwrap();
+                    add(&mut stack, &mut modules, sym);
+                }
+                depth = depth.saturating_sub(1);
+            }
+            ";" => {
+                if let Some(p) = pending.take() {
+                    add(&mut stack, &mut modules, p);
+                }
+            }
+            _ => {}
+        }
+        if t == "struct"
+            && name.kind == potion_fmt::Kind::Word
+            && (i == 0 || matches!(toks[i - 1].text.as_str(), "{" | "}" | ";"))
+            && toks.get(i + 2).is_some_and(|n| matches!(n.text.as_str(), "(" | "<"))
+        {
+            // `struct Page<T>(items: list<T>, next: int = 0)`: the type
+            // parameters and fields as detail, the fields as children.
+            let mut detail = String::new();
+            let mut fields = Vec::new();
+            let mut j = i + 2;
+            let mut d = 0i32;
+            while j < toks.len() {
+                let s = toks[j].text.as_str();
+                match s {
+                    "(" | "<" | "[" => d += 1,
+                    ")" | ">" | "]" => d -= 1,
+                    _ => {}
+                }
+                if d == 1 && toks[j].kind == potion_fmt::Kind::Word && toks.get(j + 1).is_some_and(|c| c.text == ":")
+                    && matches!(toks[j - 1].text.as_str(), "(" | ",")
+                {
+                    // The field's type (and default) up to its `,` or `)`.
+                    let mut ty = String::new();
+                    let mut k = j + 2;
+                    let mut e = 0i32;
+                    while k < toks.len() {
+                        let s = toks[k].text.as_str();
+                        match s {
+                            "(" | "<" | "[" | "{" => e += 1,
+                            ")" | ">" | "]" | "}" if e > 0 => e -= 1,
+                            "," | ")" if e == 0 => break,
+                            _ => {}
+                        }
+                        if !ty.is_empty() && !matches!(s, ")" | "," | "<" | ">" | "]") && !ty.ends_with(['(', '<', '[']) {
+                            ty.push(' ');
+                        }
+                        ty.push_str(s);
+                        k += 1;
+                    }
+                    let r = token_range(text, toks[j]);
+                    #[allow(deprecated)]
+                    fields.push(DocumentSymbol {
+                        name: toks[j].text.clone(),
+                        detail: Some(ty.replace(" ,", ",")),
+                        kind: SymbolKind::FIELD,
+                        tags: None,
+                        deprecated: None,
+                        range: r,
+                        selection_range: r,
+                        children: None,
+                    });
+                }
+                if !detail.is_empty() && !matches!(s, "(" | ")" | "," | ":" | "<" | ">") && !detail.ends_with(['(', '<']) {
+                    detail.push(' ');
+                }
+                detail.push_str(s);
+                if matches!(s, "," | ":") {
+                    detail.push(' ');
+                }
+                j += 1;
+                if d == 0 && s == ")" {
+                    break;
+                }
+            }
+            let r = token_range(text, name);
+            #[allow(deprecated)]
+            let sym = DocumentSymbol {
+                name: name.text.clone(),
+                detail: Some(detail.replace("  ", " ").replace(" ,", ",").replace(", )", ")")),
+                kind: SymbolKind::STRUCT,
+                tags: None,
+                deprecated: None,
+                range: r,
+                selection_range: r,
+                children: Some(fields),
+            };
+            pending = Some(sym);
+            // Skip the fields (their `:` and defaults are not declarations).
+            i = j;
+            continue;
+        }
         if t == "module" && name.kind == potion_fmt::Kind::Word {
             // `extern module math as Math` is known in code as `Math`.
             let is_extern = i >= 1 && matches!(toks[i - 1].text.as_str(), "extern" | "elixir" | "rust");
@@ -1104,7 +1393,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 _ => None,
             };
             let detail = detail.map(|d| if show_target { format!("{d} {target}") } else { d.to_string() });
-            modules.push(DocumentSymbol {
+            pending = Some(DocumentSymbol {
                 name: name.text.clone(),
                 detail,
                 kind: SymbolKind::MODULE,
@@ -1150,10 +1439,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 selection_range: r,
                 children: None,
             };
-            match modules.last_mut() {
-                Some(m) => m.children.get_or_insert_with(Vec::new).push(sym),
-                None => modules.push(sym),
-            }
+            add(&mut stack, &mut modules, sym);
         } else if t == "function" && name.kind == potion_fmt::Kind::Word {
             // `function encode! as encode(...)`: code uses the alias.
             let aliased = toks.get(i + 2).is_some_and(|a| a.text == "as")
@@ -1200,20 +1486,24 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 selection_range: r,
                 children: None,
             };
-            match modules.last_mut() {
-                Some(m) => m.children.get_or_insert_with(Vec::new).push(sym),
-                None => modules.push(sym),
-            }
+            add(&mut stack, &mut modules, sym);
         }
         i += 1;
+    }
+    // An unclosed body while typing: keep what is open.
+    while let Some((sym, _)) = stack.pop() {
+        add(&mut stack, &mut modules, sym);
+    }
+    if let Some(p) = pending {
+        modules.push(p);
     }
     modules
 }
 
 // ---------- completion ----------
 
-const KEYWORDS: [&str; 21] = [
-    "module", "extern", "unchecked", "export", "pure", "inline", "function", "return", "let", "if", "else", "true", "false",
+const KEYWORDS: [&str; 22] = [
+    "module", "struct", "extern", "unchecked", "export", "pure", "inline", "function", "return", "let", "if", "else", "true", "false",
     "namespace", "use", "match", "type", "receive", "receives", "spawn", "after",
 ];
 const TYPES: [&str; 10] = ["int", "int64", "float", "bool", "void", "atom", "string", "list", "map", "pid"];
@@ -1233,7 +1523,18 @@ fn completions(text: &str) -> Vec<CompletionItem> {
             ..Default::default()
         }))
         .collect();
+    let struct_item = |s: DocumentSymbol| CompletionItem {
+        label: s.name,
+        kind: Some(CompletionItemKind::STRUCT),
+        detail: s.detail.map(|d| format!("struct {d}")),
+        ..Default::default()
+    };
     for m in document_symbols(text) {
+        if m.kind == SymbolKind::STRUCT {
+            // `User(...)`, `User.guest()`: its functions come after a `.`.
+            items.push(struct_item(m));
+            continue;
+        }
         if m.detail.as_deref().is_some_and(|d| d.starts_with("extern")) {
             // Called as `name.function(...)`.
             items.push(CompletionItem {
@@ -1245,6 +1546,10 @@ fn completions(text: &str) -> Vec<CompletionItem> {
             continue;
         }
         for f in m.children.unwrap_or_default() {
+            if f.kind == SymbolKind::STRUCT {
+                items.push(struct_item(f));
+                continue;
+            }
             items.push(CompletionItem {
                 label: f.name,
                 kind: Some(CompletionItemKind::FUNCTION),
@@ -1327,6 +1632,30 @@ mod tests {
             }
             _ => None,
         }
+    }
+
+    #[test]
+    fn struct_members_outline_and_hover() {
+        let src = "struct User(name: string, age: int = 0) {\n    export function older(user: User): User {\n        return {...user, age: user.age + 1};\n    }\n}\nmodule M {\n    struct Tally(count: int);\n    export function f(u: User): int {\n        let ada = User(\"Ada\").older();\n        return u.older().age + ada.age;\n    }\n}\n";
+        let r = resolve_typed(None, src).unwrap();
+        let age = r.structs["User"].fields[1].1;
+        let older = r.structs["User"].functions[0].1;
+        let at = |l: usize, c: usize| r.symbol_at(l, c);
+        // `{...user, age:`, `user.age`, `User("Ada").older()`, `ada.age`
+        assert_eq!(at(2, 25), Some(age));
+        assert_eq!(at(2, 35), Some(age));
+        assert_eq!(at(8, 30), Some(older));
+        assert_eq!(at(9, 17), Some(older));
+        assert_eq!(at(9, 35), Some(age));
+        let outline = document_symbols(src);
+        assert_eq!(outline[0].name, "User");
+        assert_eq!(outline[0].detail.as_deref(), Some("(name: string, age: int = 0)"));
+        let names: Vec<_> = outline[0].children.as_ref().unwrap().iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["name", "age", "older"]);
+        assert_eq!(outline[1].children.as_ref().unwrap()[0].name, "Tally");
+        assert_eq!(hover_text(src, 9, 35).as_deref(), Some("User.age: int = 0"));
+        assert_eq!(hover_text(src, 8, 19).as_deref(), Some("struct User(name: string, age: int = 0)"));
+        assert_eq!(hover_text(src, 8, 30).as_deref(), Some("export function older(user: User): User"));
     }
 
     #[test]
