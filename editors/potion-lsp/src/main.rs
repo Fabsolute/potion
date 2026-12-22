@@ -2452,6 +2452,20 @@ mod cross_module_tests {
     }
 
     #[test]
+    fn bytes_patterns() {
+        let src = "module M {\n    function f(d: bytes): int {\n        let bytes[u8(n), bytes(body, n), ...rest] = d else {\n            return 0x0F;\n        };\n        return n;\n    }\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        let n = r.symbol_at(2, 21);
+        assert!(n.is_some());
+        // the size names the earlier segment; the body uses it too
+        assert_eq!(r.symbol_at(2, 37), n);
+        assert_eq!(r.symbol_at(5, 16), n);
+        assert!(r.symbol_at(2, 31).is_some() && r.symbol_at(2, 46).is_some());
+        // `u8` and `bytes` are segment kinds, not names
+        assert_eq!(r.symbol_at(2, 18), None);
+    }
+
+    #[test]
     fn uri_roundtrip() {
         let p = Path::new("/tmp/a b/Éo.potion");
         let u = path_to_uri(p).unwrap();
