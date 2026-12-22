@@ -800,17 +800,48 @@ pub fn file_warnings(module: &Module, siblings: &[&Module]) -> Vec<Warning> {
     out
 }
 
+/// A topic whose crash can stop its supervisor: under `:one_for_one` (also
+/// the default), or under `:rest_for_one` after other children, the
+/// members end with the topic and each one counts as a restart.
+fn topic_warnings(module: &Module, out: &mut Vec<Warning>) {
+    let Some(sup) = &module.supervisor else { return };
+    for (i, c) in sup.children.iter().enumerate().filter(|(_, c)| c.topic.is_some()) {
+        let alone = sup.children.len() == 1;
+        let risky = match sup.strategy.as_str() {
+            "one_for_one" => !alone,
+            "rest_for_one" => i > 0,
+            _ => false,
+        };
+        if !risky {
+            continue;
+        }
+        let why = if sup.strategy == "one_for_one" {
+            "restarts its children one by one (`:one_for_one`, also the default)".to_string()
+        } else {
+            "lists children before it, which `:rest_for_one` restarts one by one".to_string()
+        };
+        out.push(Warning::new(
+            format!(
+                "topic `{}`: supervisor `{}` {why}. When the topic ends, its members end too, and each one counts as a restart: more than {} stop `{}`. List the topic first and write `supervisor {}(strategy: :rest_for_one)`",
+                c.name, module.name, sup.max_restarts, module.name, module.name
+            ),
+            c.span,
+        ));
+    }
+}
+
 /// The warnings of one declaration: unused functions and unused struct results.
 pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
-    let mut out: Vec<Warning> = unused_functions(module)
+    let mut out: Vec<Warning> = Vec::new();
+    topic_warnings(module, &mut out);
+    out.extend(unused_functions(module)
         .into_iter()
         .map(|f| {
             Warning::new(
                 format!("function `{}` is never used (it is not exported and no exported function calls it); it is left out of the output", f.name),
                 f.span,
             )
-        })
-        .collect();
+        }));
     fn unused_structs(stmts: &[Stmt], out: &mut Vec<Warning>) {
         for s in stmts {
             if let Stmt::Expr { expr, span } = s {

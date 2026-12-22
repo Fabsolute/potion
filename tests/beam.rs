@@ -2992,7 +2992,7 @@ fn topics() {
             export call seen(state: Board): int { return state.seen; }\n\
             receive(state: Board, message: Rooms.ChatMsg): Board { return {...state, seen: state.seen + 1}; }\n\
         }\n\
-        supervisor Site { Topic<string, Rooms.ChatMsg>() as Chat; Board(chat: Chat); }\n\
+        supervisor Site(strategy: :rest_for_one) { Topic<string, Rooms.ChatMsg>() as Chat; Board(chat: Chat); }\n\
         supervisor Two { Site() as Eu; Site() as Us; Topic<int, string>(); }\n\
         module T {\n\
             function quiet() receives string { receive { s -> {} } }\n\
@@ -3050,6 +3050,32 @@ fn topics() {
     }
     let message = compile_error(&[("S.potion", "supervisor S { Topic<string>(); }")], &potion::Options::default());
     assert!(message.contains("`,` and the message type"), "{message}");
+    // A topic whose crash can stop its supervisor is warned about, also in
+    // the editor's check; one alone, or first under `:rest_for_one`, not.
+    let board = "server B(n: int = 0) { export call n(state: B): int { return state.n; } }\n";
+    let warned = |sup: &str| -> Vec<String> {
+        let source = format!("{board}{sup}");
+        let outs = potion::compile_sources_with(vec![(PathBuf::from("S.potion"), source.clone())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+        let mut build: Vec<String> = outs.iter().flat_map(|o| o.warnings.iter().map(|w| w.message.clone())).collect();
+        let dir = out_dir("topic_warning");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("S.potion"), &source).unwrap();
+        let checked = potion::check_file(&dir.join("S.potion"), &source, &[]).unwrap_or_else(|e| panic!("{}", e.message));
+        let mut editor: Vec<String> = potion::typecheck::warnings(&checked).into_iter().map(|w| w.message).collect();
+        build.sort();
+        editor.sort();
+        assert_eq!(build, editor, "{sup}");
+        build.into_iter().filter(|m| m.starts_with("topic ")).collect()
+    };
+    let w = warned("supervisor S { Topic<string, int>() as Chat; B(); }");
+    assert!(
+        w.len() == 1 && w[0].contains("topic `Chat`: supervisor `S` restarts its children one by one (`:one_for_one`, also the default). When the topic ends, its members end too, and each one counts as a restart: more than 3 stop `S`. List the topic first and write `supervisor S(strategy: :rest_for_one)`"),
+        "{w:?}"
+    );
+    assert_eq!(warned("supervisor S(strategy: :rest_for_one) { B(); Topic<string, int>(); }").len(), 1);
+    assert!(warned("supervisor S { Topic<string, int>(); }").is_empty());
+    assert!(warned("supervisor S(strategy: :rest_for_one) { Topic<string, int>(); B(); }").is_empty());
+    assert!(warned("supervisor S(strategy: :one_for_all) { B(); Topic<string, int>(); }").is_empty());
     let message = compile_error(&[("S.potion", "supervisor S { manual Topic<string, int>(); }")], &potion::Options::default());
     assert!(message.contains("`manual` is for servers opened per key, not topics"), "{message}");
     // Checked as the editor does: the supervisor, the message type's module
@@ -3092,8 +3118,12 @@ fn editor_check_accepts_every_example() {
     for path in files {
         if path.extension().is_some_and(|e| e == "potion") {
             let source = std::fs::read_to_string(&path).unwrap();
-            if let Err(e) = potion::check_file(&path, &source, &[]) {
-                failures.push(format!("{}: {}", path.display(), e.message));
+            match potion::check_file(&path, &source, &[]) {
+                Err(e) => failures.push(format!("{}: {}", path.display(), e.message)),
+                // Examples show the advised way: no topic warning.
+                Ok(m) => failures.extend(
+                    potion::typecheck::warnings(&m).into_iter().filter(|w| w.message.starts_with("topic ")).map(|w| format!("{}: {}", path.display(), w.message)),
+                ),
             }
         }
     }

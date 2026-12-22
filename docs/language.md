@@ -1413,7 +1413,9 @@ server Board(chat: Topic<string, string>, seen: int = 0) {
     }
 }
 
-supervisor Site {
+// `:rest_for_one`, topic first: a topic crash restarts the topic and its
+// members once.
+supervisor Site(strategy: :rest_for_one) {
     Topic<string, string>() as Chat;    // key type, message type
     Board(chat: Chat);
 }
@@ -1444,7 +1446,9 @@ module News {
   of them counts as a restart: with `:one_for_one`, a topic with more
   members than `max_restarts` stops its supervisor when it crashes. List
   the topic first under `strategy: :rest_for_one`: then a topic crash
-  restarts it and the children after it once.
+  restarts it and the children after it once. The compiler warns about a
+  topic under `:one_for_one` (also the default) next to other children,
+  and under `:rest_for_one` after other children.
 - A member that ends, and `leave`, look through the whole table: fine for
   thousands of members, not yet for millions.
 - A topic is reached by its path like any child (`App.Chat`, or
