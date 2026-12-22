@@ -1599,7 +1599,7 @@ impl Parser {
                 let aspan = time.span;
                 value.kind = ExprKind::Receive(Some(Box::new(time)));
                 self.expect(Tok::Arrow).map_err(|_| self.unexpected("`->` after the time of `after`"))?;
-                let body = if *self.peek() == Tok::LBrace { ArmBody::Block(self.block()?) } else { ArmBody::Expr(self.expr()?) };
+                let body = if self.at_block() { ArmBody::Block(self.block()?) } else { ArmBody::Expr(self.expr()?) };
                 arms.push(MatchArm { pattern: Pattern::After(aspan), guard: None, body, span: aspan });
                 self.eat(&Tok::Comma);
                 if *self.peek() != Tok::RBrace {
@@ -1610,7 +1610,7 @@ impl Parser {
             let pattern = self.pattern()?;
             let guard = if self.eat(&Tok::If) { Some(self.expr()?) } else { None };
             self.expect(Tok::Arrow).map_err(|_| self.unexpected("`->` after the pattern of a `match` arm"))?;
-            if *self.peek() == Tok::LBrace {
+            if self.at_block() {
                 let body = self.block()?;
                 arms.push(MatchArm { pattern, guard, body: ArmBody::Block(body), span: aspan });
                 self.eat(&Tok::Comma);
@@ -1819,7 +1819,7 @@ impl Parser {
         self.expect(Tok::RParen)?;
         let ret = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
         self.expect(Tok::FatArrow).map_err(|_| self.unexpected("`=>` after the parameters of a lambda"))?;
-        let (body, expr_body) = if *self.peek() == Tok::LBrace {
+        let (body, expr_body) = if self.at_block() {
             (self.block()?, false)
         } else {
             let e = self.expr()?;
@@ -1867,6 +1867,46 @@ impl Parser {
     /// A map literal: `{}`, `{tea: 3, "x": 1, [k]: 2, coffee}`, with spreads
     /// `{...m, tea: 4, ...other}` (later entries win). Spreads become
     /// `MapUpdate` (entries onto a map) and `MapMerge` (map onto map).
+    /// After `->` or `=>`: whether a `{` starts a block rather than a map.
+    /// It is a map when what follows `{` is `...`, a name or literal and
+    /// `:` (`{items: {}}`, `{"tea": 1}`), `[key]:`, or a name and `,` or `}`
+    /// (`{tea}`, `{tea, coffee}`). `{}` is an empty block.
+    fn at_block(&self) -> bool {
+        if *self.peek() != Tok::LBrace {
+            return false;
+        }
+        let map = match self.tok_at(1) {
+            Some(Tok::Ellipsis) => true,
+            Some(Tok::Ident(_)) => matches!(self.tok_at(2), Some(Tok::Colon | Tok::Comma | Tok::RBrace)),
+            // `{module: 1}`: a keyword as a key.
+            // (Not `return :ok;`, `if`, `let` or `match`, which start statements.)
+            Some(t) if t.keyword().is_some() && !matches!(t, Tok::Return | Tok::Let | Tok::If | Tok::Match) => self.tok_at(2) == Some(&Tok::Colon),
+            Some(Tok::Str(_) | Tok::Int(_) | Tok::Float(_) | Tok::True | Tok::False) => self.tok_at(2) == Some(&Tok::Colon),
+            // `{:tea: 1}`: an atom key.
+            Some(Tok::Colon) => matches!(self.tok_at(2), Some(Tok::Ident(_))) && self.tok_at(3) == Some(&Tok::Colon),
+            Some(Tok::LBracket) => {
+                let mut depth = 0;
+                let mut k = 1;
+                loop {
+                    match self.tok_at(k) {
+                        Some(Tok::LBracket | Tok::LParen | Tok::LBrace) => depth += 1,
+                        Some(Tok::RBracket | Tok::RParen | Tok::RBrace) => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break self.tok_at(k + 1) == Some(&Tok::Colon);
+                            }
+                        }
+                        None | Some(Tok::Eof) => break false,
+                        _ => {}
+                    }
+                    k += 1;
+                }
+            }
+            _ => false,
+        };
+        !map
+    }
+
     fn brace(&mut self) -> Result<Expr> {
         enum Item {
             Pair(Expr, Expr),

@@ -385,8 +385,11 @@ module Matching {
 - `-> value` gives the arm's value. `-> { ... }` is a block of statements,
   which gives no value: when the `match` is used as a value, a block arm must
   leave the function with `return`. Block arms are allowed when the `match`
-  is a statement or the whole value of `let` or `return`. To give a map,
-  write `-> ({tea: 3})`.
+  is a statement or the whole value of `let` or `return`. A map is a value,
+  not a block: after `->` (and a lambda's `=>`), `{` starts a map when
+  `...`, a key and `:`, `[key]:`, or a name and `,` or `}` follow it
+  (`-> {...state, items: {}}`, `-> {tea: 3}`, `-> {tea}`); `{}` is an empty
+  block, and `({})` an empty map.
 - The arms' values have one type: the expected type when there is one
   (`return match ...`, `let x: T = match ...`), otherwise their common type
   (`0 -> :zero, _ -> :many` gives `:many | :zero`; mixed numbers give
@@ -722,7 +725,7 @@ module Lambdas {
     }
 
     export function tea(): map<atom, int> {
-        let make = () => ({tea: 3});    // a map body is put in parentheses
+        let make = () => {tea: 3};      // a map, not a block
         return make();
     }
 }
@@ -1105,9 +1108,11 @@ server Cache(items: map<string, string> = {}) {
         return {...state, items: {...state.items, [key]: value}};
     }
 
-    receive(state: Cache, message: :clean): Cache {
-        send_after(self(), :clean, 60000);
-        return {...state, items: {}};
+    receive(state: Cache, message: :clean | (:drop, string)): Cache {
+        return match message {
+            :clean -> {...state, items: {}},
+            (:drop, key) -> {...state, items: Map.filter(state.items, (k, _) => k != key)},
+        };
     }
 }
 

@@ -2465,3 +2465,49 @@ fn servers_in_elixir_supervisors() {
     let out = Command::new("elixir").args(["-pa"]).arg(&dir).args(["-e", &format!("Code.eval_string(~S|{code}|)")]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "ok", "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+#[test]
+fn map_values_after_arrows() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // After `->` and `=>`, `{` starts a map when `...`, `key:`, `[key]:`,
+    // `name,` or `name}` follows; otherwise (and `{}`) a block.
+    let src = r#"
+struct S(items: map<string, int>, n: int = 0);
+module Arms {
+    export function f(m: :clean | :reset | :stop | (:add, string)): (S, map<string, int>, map<atom, int>, map<atom, int>, map<string, int>) {
+        let s = S({"q": 1}, n: 2);
+        let tea = 3;
+        let t = match m {
+            :clean -> {...s, items: {}},
+            :reset -> ({...s, n: 0}),
+            (:add, k) -> {...s, items: {...s.items, [k]: 1}},
+            :stop -> { return (s, {}, {}, {}, {}); },
+        };
+        let a = match t.n { 0 -> {"x": 1}, _ -> {[String.join(["a", "b"], "")]: 2} };
+        let b = match t.n { 0 -> {tea}, _ -> {tea, coffee: 4} };
+        let g = (x: int) => {module: x, status: 0};
+        let h = (x: int) => { return {...t.items, ["z"]: x}; };
+        let none = () => {};
+        none();
+        return (t, a, b, {only: g(1).module}, h(5));
+    }
+}"#;
+    let dir = out_dir("map_arms");
+    build_files(&[("Arms.potion", src)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Arms':f(clean) =:= {#{'__struct__' => 'Elixir.Potion.S', items => #{}, n => 2}, #{<<\"ab\">> => 2}, #{tea => 3, coffee => 4}, #{only => 1}, #{<<\"z\">> => 5}}",
+            "element(3, 'Potion.Arms':f(reset)) =:= #{tea => 3}",
+            "element(1, 'Potion.Arms':f({add, <<\"w\">>})) =:= #{'__struct__' => 'Elixir.Potion.S', items => #{<<\"q\">> => 1, <<\"w\">> => 1}, n => 2}",
+        ],
+    );
+    let err = compile_error(
+        &[("B.potion", "struct S(n: int); module B { export function f(s: S): S { return match s.n { _ -> {n: 1} }; } }")],
+        &potion::Options::default(),
+    );
+    assert!(err.contains("a map is not a struct: build one with `S(...)`"), "{err}");
+}

@@ -3642,7 +3642,15 @@ fn expect_type(expected: &Type, found: &Type, span: Span) -> Result<()> {
     if expected == found {
         Ok(())
     } else {
-        Err(CompileError::new(format!("type mismatch: expected `{expected}`, found `{found}`"), span))
+        // `{items: {}}` is a map, not a struct.
+        let hint = match (expected, found) {
+            (Type::Struct(n, _), Type::Map(..)) => {
+                let short = n.rsplit('.').next().unwrap_or(n);
+                format!(" (a map is not a struct: build one with `{short}(...)`, or copy one with `{{...value, field: ...}}`)")
+            }
+            _ => String::new(),
+        };
+        Err(CompileError::new(format!("type mismatch: expected `{expected}`, found `{found}`{hint}"), span))
     }
 }
 

@@ -38,7 +38,8 @@ server Cache(items: map<string, string> = {}, reads: int = 0) {
     receive(state: Cache, message: :clean | (:expire, string)): Cache {
         return match message {
             :clean -> after_clean(state),
-            (:expire, key) -> without(state, key),
+            // A map update is a value after `->`.
+            (:expire, key) -> {...state, items: Map.filter(state.items, (k, _) => k != key)},
         };
     }
 
