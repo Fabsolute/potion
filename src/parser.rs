@@ -79,7 +79,7 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 12] = [
+pub const NATIVE_TYPES: [(&str, usize); 13] = [
     ("int", 0),
     ("int64", 0),
     ("float", 0),
@@ -92,6 +92,7 @@ pub const NATIVE_TYPES: [(&str, usize); 12] = [
     ("pid", 1),
     ("server", 1),
     ("Monitor", 0),
+    ("Topic", 2),
 ];
 
 /// The functions the compiler implements itself (checked and compiled by
@@ -350,9 +351,6 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
             return Err(unknown_type(name));
         };
         if d.native {
-            if !args.is_empty() {
-                return Err(format!("`{name}` takes no type arguments"));
-            }
             // `Monitor`, unless a struct of that name is found (another file
             // may declare one): `resolve::qualified_types` decides.
             return Ok(Type::Named(name.to_string(), args));
@@ -755,6 +753,50 @@ impl Parser {
             if manual {
                 self.advance();
             }
+            // `Topic<string, ChatMsg>()`: a topic (lib/Core.potion).
+            if self.word("Topic") && self.tok_at(1) == Some(&Tok::Lt) {
+                let cspan = self.advance().span;
+                self.advance();
+                let key = self.ty()?;
+                self.expect(Tok::Comma).map_err(|_| self.unexpected("`,` and the message type: `Topic<string, ChatMsg>()`"))?;
+                let message = self.ty()?;
+                self.expect(Tok::Gt)?;
+                self.expect(Tok::LParen).map_err(|_| self.unexpected("`()` after a topic: `Topic<string, ChatMsg>()`"))?;
+                self.expect(Tok::RParen).map_err(|_| self.unexpected("`)`: a topic takes no values"))?;
+                let (cname, named) = if self.word("as") {
+                    self.advance();
+                    let (n, nspan) = self.ident()?;
+                    if !n.starts_with(|c: char| c.is_ascii_uppercase()) {
+                        return Err(CompileError::new(format!("a child's name starts with an uppercase letter: `as {}`", upper_first(&n)), nspan));
+                    }
+                    (n, true)
+                } else {
+                    ("Topic".to_string(), false)
+                };
+                self.expect(Tok::Semi).map_err(|_| self.unexpected("`;` after a child (or `as Name;` to name it)"))?;
+                if sup.children.iter().any(|c| c.name == cname) {
+                    return Err(CompileError::new(format!("`{name}.{cname}` is listed twice: name a copy with `as`, as in `Topic<...>() as Other{cname};`"), cspan));
+                }
+                let ty = Type::Named("Topic".into(), vec![key, message]);
+                // Only for its type, resolved with the module's: see
+                // `resolve::qualified_types`, which drops it.
+                functions.push(Function {
+                    visibility: Visibility::Private,
+                    pure: false,
+                    native: false,
+                    inline: false,
+                    name: format!("child@{cname}"),
+                    type_params: Vec::new(),
+                    params: Vec::new(),
+                    ret: ty.clone(),
+                    receives: None,
+                    handler: None,
+                    body: Vec::new(),
+                    span: cspan,
+                });
+                sup.children.push(Child { name: cname, ty: "Topic".into(), named, keys: Vec::new(), manual: false, topic: Some(ty), supervisor: None, span: cspan });
+                continue;
+            }
             let mut value = self.expr()?;
             let cspan = value.span;
             let ty = match &value.kind {
@@ -831,7 +873,7 @@ impl Parser {
                 body: vec![Stmt::Return { value: Some(value), span: cspan }],
                 span: cspan,
             });
-            sup.children.push(Child { name: cname, ty, named, keys, manual, supervisor: None, span: cspan });
+            sup.children.push(Child { name: cname, ty, named, keys, manual, topic: None, supervisor: None, span: cspan });
         }
         self.expect(Tok::RBrace)?;
         if sup.children.is_empty() {
@@ -907,7 +949,7 @@ impl Parser {
                         "pid" => Type::Pid(Box::new(var(0))),
                         "server" => Type::Server(Box::new(var(0))),
                         "map" => Type::map(var(0), var(1)),
-                        other => Type::Native(other.to_string()),
+                        other => Type::Native(other.to_string(), (0..params.len()).map(var).collect()),
                     };
                     types.push(TypeDecl { name: tname, params, defaults: Vec::new(), converts_to, ty, export, native: true, span });
                     continue;

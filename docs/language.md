@@ -1390,6 +1390,64 @@ module Store {
   `{via, 'Potion.keyed@', {Pool, Key}}`, which `gen_server` takes as a name;
   see [interop](interop.md).
 
+### Topics
+
+A `Topic<K, M>` sends one message of type `M` to every process that joined
+a key of type `K`, like Elixir's `Registry` with duplicate keys. It is a
+supervisor's child:
+
+```potion
+server Board(chat: Topic<string, string>, seen: int = 0) {
+    // Joins again each time it starts.
+    function init(state: Board): Board {
+        state.chat.join("lund", self());
+        return state;
+    }
+
+    export call seen(state: Board): int {
+        return state.seen;
+    }
+
+    receive(state: Board, message: string): Board {
+        return {...state, seen: state.seen + 1};
+    }
+}
+
+supervisor Site {
+    Topic<string, string>() as Chat;    // key type, message type
+    Board(chat: Chat);
+}
+
+module News {
+    export function demo(): (int, int) {
+        Site.start();
+        Site.Chat.publish("lund", "hello");
+        Site.Chat.publish("oslo", "nobody hears this");
+        return (List.length(Site.Chat.members("lund")), Site.Board.seen());
+    }
+}
+```
+
+- `join(key, pid)`, `leave(key, pid)`, `publish(key, message)` and
+  `members(key)` (a `list<pid<M>>`). Types are checked: a process that
+  cannot take `M` cannot join, and a message of another type cannot be
+  published. A server joins as the process running now.
+- The members live in an ETS table: `publish` reads it and sends from the
+  calling process, so no single process handles every message, and a key
+  without members takes no space. One sender's messages reach every member
+  in the order they were sent; there is no order between senders. The
+  sender gets its own message when it is a member.
+- Joining twice with the same process is joining once. A member that ends
+  leaves by itself (one already gone when it joins is taken out at once).
+- If the topic's process ends, its members end too, as with `Registry`:
+  servers under a supervisor start again and join again in `init`.
+- A topic is reached by its path like any child (`App.Chat`, or
+  `App.Topic` without `as`; `App.Eu.Chat` in a named copy), can be passed
+  to a sibling (`Board(chat: Chat)`) or stored as a `Topic<K, M>` value. It
+  runs only under a supervisor. When it is not running, `members` gives
+  `[]`, `publish` and `leave` do nothing, and `join` raises.
+- Keys never become atoms, and no Elixir is needed.
+
 ## Calling other modules
 
 ```potion

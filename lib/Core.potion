@@ -78,6 +78,14 @@ module Core {
     // Stops a watch: no message of it comes after, not even one waiting.
     export native function demonitor(monitor: Monitor): void;
 
+    // A topic: messages of type `M` sent to every process that joined a
+    // key of type `K`. A supervisor's child, `Topic<string, ChatMsg>() as
+    // Chat;`, reached as `App.Chat`: `App.Chat.join(key, pid)`,
+    // `.leave(key, pid)`, `.publish(key, message)`, `.members(key)` (a
+    // `list<pid<M>>`). A member that ends leaves by itself; if the topic
+    // ends, its members end too.
+    export native type Topic<K, M>;
+
     // The result of something that can fail.
     export type Result<T, E> = (:ok, T) | (:error, E);
 

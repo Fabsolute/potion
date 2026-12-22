@@ -320,7 +320,8 @@ fn spec(f: &Function, name: &str) -> String {
 /// `list<T>` is `[T]`.
 fn type_spec(l: usize, ty: &Type) -> String {
     match ty {
-        Type::Native(_) => format!("{{type,{l},reference,[]}}"),
+        Type::Native(n, _) if n == "Topic" => format!("{{type,{l},atom,[]}}"),
+        Type::Native(..) => format!("{{type,{l},reference,[]}}"),
         Type::Int => format!("{{type,{l},integer,[]}}"),
         Type::Int64 => format!(
             "{{type,{l},range,[{{op,{l},'-',{{integer,{l},{}}}}},{{integer,{l},{}}}]}}",
@@ -416,7 +417,8 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         // The messages a process takes cannot be checked from outside, nor
         // what a function takes and gives: only its number of parameters.
         Type::Pid(_) => bif("is_pid"),
-        Type::Native(_) => bif("is_reference"),
+        Type::Native(n, _) if n == "Topic" => bif("is_atom"),
+        Type::Native(..) => bif("is_reference"),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, &var_v)),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, ps.len() as i128)]),
         // Types are erased: a type parameter's values are not checked.
@@ -454,7 +456,8 @@ fn guard_test(l: usize, ty: &Type, v: &str) -> String {
         Type::List(_) => bif("is_list"),
         Type::Map(..) => bif("is_map"),
         Type::Pid(_) => bif("is_pid"),
-        Type::Native(_) => bif("is_reference"),
+        Type::Native(n, _) if n == "Topic" => bif("is_atom"),
+        Type::Native(..) => bif("is_reference"),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, v)),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},{}}}", ps.len())]),
         Type::Void => op2(l, "=:=", v.to_string(), void(l)),
@@ -880,6 +883,13 @@ pub const KEYED_MODULE: &str = "Potion.keyed@";
 /// The module, as the `.abstr` contents of a build output.
 pub const KEYED_FORMS: &str = include_str!("runtime/keyed.forms");
 
+/// The run-time module of topics (see src/runtime/topic.erl), built along
+/// when a module uses one.
+pub const TOPIC_MODULE: &str = "Potion.topic@";
+
+/// The module, as the `.abstr` contents of a build output.
+pub const TOPIC_FORMS: &str = include_str!("runtime/topic.forms");
+
 /// The run-time module of `monitor` (see src/runtime/monitor.erl), built
 /// along when a module uses it.
 pub const MONITOR_MODULE: &str = "Potion.monitor@";
@@ -1088,6 +1098,11 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
             Some(child) => {
                 let p = if c.named { under(cl, &c.name) } else { prefix.clone() };
                 (format!("{{tuple,{cl},[{{atom,{cl},{}}},{{atom,{cl},start_link}},{}]}}", atom(&beam_module(child)), list_of(cl, &[p])), "supervisor")
+            }
+            // A topic: 'Potion.topic@':start_link(binary_to_atom(<<Prefix/binary, ".Chat">>)).
+            None if c.topic.is_some() => {
+                let name = remote(cl, "erlang", "binary_to_atom", &[under(cl, &c.name)]);
+                (format!("{{tuple,{cl},[{{atom,{cl},{}}},{{atom,{cl},start_link}},{}]}}", atom(TOPIC_MODULE), list_of(cl, &[name])), "worker")
             }
             None if !c.keys.is_empty() => {
                 let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name)).unwrap();

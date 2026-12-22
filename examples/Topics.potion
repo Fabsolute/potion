@@ -1,0 +1,53 @@
+// Topics: send one message to every process that joined a key (like
+// Elixir's `Registry` with duplicate keys). The members live in an ETS
+// table, and `publish` sends from the calling process.
+// Run: potion run examples/Topics.potion demo
+
+// Key type, message type.
+supervisor App {
+    Topic<string, Rooms.ChatMsg>() as Chat;
+}
+
+module Rooms {
+    export type ChatMsg = (:said, string, string);
+
+    // A member that repeats what it hears to `to`, and ends at "bye".
+    function echo(to: pid<ChatMsg | Down<string>>) receives ChatMsg {
+        receive {
+            (:said, who, "bye") -> {}
+            (:said, who, text) -> {
+                send(to, (:said, "echo", text));
+                echo(to);
+            }
+        }
+    }
+
+    function heard(): string receives ChatMsg | Down<string> {
+        return receive {
+            (:said, who, text) -> String.join([who, text], ": "),
+            (:down, who, reason) -> String.join([who, "left"], " "),
+        };
+    }
+
+    export function demo(): (list<string>, int, int, string) receives ChatMsg | Down<string> {
+        App.start();
+        let me = self();
+        App.Chat.join("lund", me);
+        let repeater = spawn echo(me);
+        App.Chat.join("lund", repeater);
+        let before = List.length(App.Chat.members("lund"));
+
+        // Both members hear it, the sender too: it joined.
+        App.Chat.publish("lund", (:said, "ada", "hello"));
+        App.Chat.publish("oslo", (:said, "bob", "nobody is here"));
+        let first = List.sort([heard(), heard()]);
+
+        // A member that ends leaves the topic by itself.
+        monitor(repeater, "echo");
+        App.Chat.publish("lund", (:said, "ada", "bye"));
+        let mine = heard();
+        let gone = heard();
+        App.Chat.leave("lund", me);
+        return (first, before, List.length(App.Chat.members("lund")), gone);
+    }
+}

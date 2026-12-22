@@ -506,6 +506,10 @@ fn compile_units(
     if outputs.iter().any(|o| o.forms.contains(&monitor)) {
         runtimes.push(runtime(codegen::MONITOR_MODULE, codegen::MONITOR_FORMS, "monitor.erl"));
     }
+    let topic = format!("'{}'", codegen::TOPIC_MODULE);
+    if outputs.iter().any(|o| o.forms.contains(&topic)) {
+        runtimes.push(runtime(codegen::TOPIC_MODULE, codegen::TOPIC_FORMS, "topic.erl"));
+    }
     Ok(outputs.into_iter().chain(runtimes).collect())
 }
 

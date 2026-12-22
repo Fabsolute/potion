@@ -2890,7 +2890,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("topic", potion::codegen::TOPIC_FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
@@ -2978,4 +2978,76 @@ fn monitors() {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
         assert!(message.contains(expected), "{src}: {message}");
     }
+}
+
+#[test]
+fn topics() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("Topics.potion");
+    let extra = "server Board(chat: Topic<string, Rooms.ChatMsg>, seen: int = 0) {\n\
+            function init(state: Board): Board { state.chat.join(\"lund\", self()); return state; }\n\
+            export call seen(state: Board): int { return state.seen; }\n\
+            receive(state: Board, message: Rooms.ChatMsg): Board { return {...state, seen: state.seen + 1}; }\n\
+        }\n\
+        supervisor Site { Topic<string, Rooms.ChatMsg>() as Chat; Board(chat: Chat); }\n\
+        supervisor Two { Site() as Eu; Site() as Us; Topic<int, string>(); }\n\
+        module T {\n\
+            function quiet() receives string { receive { s -> {} } }\n\
+            function gone() receives string {}\n\
+            export function boards(): (int, int, int) {\n\
+                Two.start();\n\
+                Two.Eu.Chat.publish(\"lund\", (:said, \"ada\", \"hi\"));\n\
+                Two.Eu.Chat.publish(\"lund\", (:said, \"ada\", \"again\"));\n\
+                Two.Us.Chat.publish(\"lund\", (:said, \"bob\", \"hi\"));\n\
+                return (Two.Eu.Board.seen(), Two.Us.Board.seen(), List.length(Two.Topic.members(1)));\n\
+            }\n\
+            export function twice(): int { let q = spawn quiet(); Two.Topic.join(1, q); Two.Topic.join(1, q); return List.length(Two.Topic.members(1)); }\n\
+            export function dead(): int { let p = spawn idle(1); Two.Topic.join(2, Two.Topic.members(1)[0]); return 0; }\n\
+            export function topic(): Topic<int, string> { return Two.Topic; }\n\
+        }\n";
+    let extra = extra.replace("Two.Topic.join(2, Two.Topic.members(1)[0]); return 0;", "Two.Topic.join(2, p); return List.length(Two.Topic.members(2));").replace("spawn idle(1)", "spawn gone()");
+    let dir = out_dir("topics");
+    let modules = build_files(&[("Topics.potion", &example), ("T.potion", &extra)], &potion::Options::default(), &dir);
+    assert!(modules.contains(&"topic@".to_string()), "{modules:?}");
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Rooms':demo() =:= {[<<\"ada: hello\">>, <<\"echo: hello\">>], 2, 0, <<\"echo left\">>}",
+            // Copies have their own topics; a server joins in `init`.
+            "begin {2, 1, 0} = 'Potion.T':boards(), true end",
+            // Joining twice is joining once.
+            "'Potion.T':twice() =:= 1",
+            // A process already gone is taken out at once.
+            "begin _ = 'Potion.T':dead(), timer:sleep(20), [] =:= 'Potion.topic@':members('Potion.Two.Topic', 2) end",
+            "'Potion.T':topic() =:= 'Potion.Two.Topic'",
+            // When the topic's process crashes, its members end too; the
+            // board restarts and joins again.
+            "begin [Q] = 'Potion.topic@':members('Potion.Two.Topic', 1), Ref = monitor(process, Q), OldBoard = whereis('Potion.Two.Eu.Board'), \
+             exit(whereis('Potion.Two.Topic'), kill), receive {'DOWN', Ref, _, _, _} -> ok after 1000 -> error(member_alive) end, \
+             Wait = fun W(0) -> timeout; W(N) -> case whereis('Potion.Two.Eu.Board') of B when is_pid(B), B =/= OldBoard -> ok; _ -> timer:sleep(10), W(N - 1) end end, \
+             exit(whereis('Potion.Two.Eu.Chat'), kill), ok = Wait(300), timer:sleep(50), \
+             1 =:= length('Potion.topic@':members('Potion.Two.Eu.Chat', <<\"lund\">>)) end",
+            // A topic that is not running: no members, `publish` does nothing,
+            // `join` raises.
+            "begin [] = 'Potion.topic@':members('Potion.Nope', 1), ok = 'Potion.topic@':publish('Potion.Nope', 1, x), \
+             {'EXIT', {{topic_not_running, 'Potion.Nope'}, _}} = (catch 'Potion.topic@':join('Potion.Nope', 1, self())), true end",
+        ],
+    );
+    let cases: &[(&str, &str)] = &[
+        ("module U { export function f() { App.Chat.publish(\"lund\", \"hi\"); } }", "the topic sends `(:said, string, string)` messages"),
+        ("module U { export function f() { App.Chat.publish(1, (:said, \"a\", \"b\")); } }", "the topic's keys are `string`"),
+        ("module U { function q() receives int { receive { n -> {} } } export function f() { App.Chat.join(\"lund\", spawn q()); } }", "the topic sends `(:said, string, string)` messages, and this process takes `int`: it cannot join"),
+        ("module U { export function f() { App.Chat.send(\"lund\"); } }", "a topic has `join(key, pid)`"),
+        ("module U { export function f() { App.Chat.members(); } }", "`members` takes 1 argument(s): `members(key)`, found 0"),
+        ("module U { export pure function f(): int64 { App.Chat.members(\"x\"); return 1; } }", "pure function `f` cannot use a topic"),
+    ];
+    for (src, expected) in cases {
+        let message = compile_error(&[("Topics.potion", &example), ("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+    let message = compile_error(&[("S.potion", "supervisor S { Topic<string>(); }")], &potion::Options::default());
+    assert!(message.contains("`,` and the message type"), "{message}");
 }

@@ -107,7 +107,7 @@ pub fn resolve(
         }
     }
     // A supervisor's children: `Cache();`, `Shop.Payments();`.
-    for c in module.supervisor.iter_mut().flat_map(|s| s.children.iter_mut()) {
+    for c in module.supervisor.iter_mut().flat_map(|s| s.children.iter_mut()).filter(|c| c.topic.is_none()) {
         fix(&mut c.ty, c.span);
     }
     if let Some(e) = err {
@@ -254,6 +254,15 @@ pub fn qualified_types(module: &mut Module, modules: &dyn Fn(&str) -> Option<Mod
             d.ty = d.ty.resolve(&|n, a| expand(&me, n, a, modules, &mut Vec::new())).map_err(|m| CompileError::new(m, d.span))?;
         }
     }
+    // A topic's type, resolved with the functions' (`child@Chat` held it).
+    if let Some(sup) = &mut module.supervisor {
+        for c in sup.children.iter_mut().filter(|c| c.topic.is_some()) {
+            let f = format!("child@{}", c.name);
+            if let Some(pos) = module.functions.iter().position(|g| g.name == f) {
+                c.topic = Some(module.functions.remove(pos).ret);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -265,7 +274,7 @@ fn supervisor_children(module: &mut Module, modules: &dyn Fn(&str) -> Option<Mod
     }
     let me = module.clone();
     let Some(sup) = &mut module.supervisor else { return Ok(()) };
-    for c in sup.children.iter_mut().filter(|c| c.supervisor.is_none()) {
+    for c in sup.children.iter_mut().filter(|c| c.supervisor.is_none() && c.topic.is_none()) {
         let mut found = if c.ty == module.name { None } else { modules(&c.ty) };
         // Not yet resolved (a module loaded alone, by the editor's check):
         // the names it may mean, as a whole build resolves them (its
@@ -343,7 +352,7 @@ pub fn type_structs(module: &Module) -> Vec<String> {
                 ps.iter().for_each(|t| walk(t, out));
                 walk(r, out);
             }
-            Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) => ts.iter().for_each(|t| walk(t, out)),
+            Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) | Type::Native(_, ts) => ts.iter().for_each(|t| walk(t, out)),
             _ => {}
         }
     }
@@ -395,7 +404,7 @@ fn qualified_names(t: &Type, out: &mut Vec<String>) {
             out.push(n.clone());
             args.iter().for_each(|a| qualified_names(a, out));
         }
-        Type::Struct(_, args) => args.iter().for_each(|a| qualified_names(a, out)),
+        Type::Struct(_, args) | Type::Native(_, args) => args.iter().for_each(|a| qualified_names(a, out)),
         Type::List(e) | Type::Pid(e) | Type::Server(e) => qualified_names(e, out),
         Type::Fn(ps, r) => {
             ps.iter().for_each(|t| qualified_names(t, out));
@@ -453,8 +462,11 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
     }
     let Some((mref, tname)) = name.rsplit_once('.') else {
         // A native type of lib/Core.potion with a capitalised name: `Monitor`.
-        if args.is_empty() && crate::parser::NATIVE_TYPES.iter().any(|(n, _)| *n == name && n.starts_with(|c: char| c.is_ascii_uppercase())) {
-            return Ok(Type::Native(name.to_string()));
+        if let Some((_, arity)) = crate::parser::NATIVE_TYPES.iter().find(|(n, _)| *n == name && n.starts_with(|c: char| c.is_ascii_uppercase())) {
+            if args.len() != *arity {
+                return Err(format!("`{name}` takes {arity} type argument(s)"));
+            }
+            return Ok(Type::Native(name.to_string(), args));
         }
         return Err(crate::parser::unknown_type(name));
     };

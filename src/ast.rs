@@ -43,8 +43,9 @@ pub enum Type {
     /// `(int, string) => bool`: a function value (a lambda or a named function).
     Fn(Vec<Type>, Box<Type>),
     /// A type that lib/Core.potion declares `native` with a capitalised
-    /// name, known by it: `Monitor` (an Erlang reference).
-    Native(String),
+    /// name, known by it, with its type arguments: `Monitor` (an Erlang
+    /// reference), `Topic<K, M>` (the atom it is registered under).
+    Native(String, Vec<Type>),
     /// A `struct` by its full name, with its type arguments (`Page<int>`).
     /// On the BEAM a map with the field names as atom keys and
     /// `'__struct__' => 'Elixir.Potion.<Name>'`, like an Elixir struct.
@@ -67,7 +68,9 @@ fn tag(t: &Type) -> u8 {
         Type::Var(_) => 8,
         Type::Pid(_) => 9,
         Type::Fn(..) => 10,
-        Type::Native(_) => 11,
+        // A topic is reached by its registered name.
+        Type::Native(n, _) if n == "Topic" => 2,
+        Type::Native(..) => 11,
     }
 }
 
@@ -162,6 +165,7 @@ impl Type {
             Type::Tuple(items) => Type::Tuple(items.iter().map(Type::widen).collect()),
             Type::Union(ms) => Type::union(ms.iter().map(Type::widen).collect()).unwrap_or_else(|_| self.clone()),
             Type::Struct(n, args) => Type::Struct(n.clone(), args.iter().map(Type::widen).collect()),
+            Type::Native(n, args) => Type::Native(n.clone(), args.iter().map(Type::widen).collect()),
             t => t.clone(),
         }
     }
@@ -182,6 +186,7 @@ impl Type {
             Type::Tuple(items) => Type::Tuple(items.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             Type::Union(ms) => Type::union(ms.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?)?,
             Type::Struct(n, args) => Type::Struct(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
+            Type::Native(n, args) => Type::Native(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             t => t.clone(),
         })
     }
@@ -199,6 +204,7 @@ impl Type {
             Type::Tuple(items) => Type::Tuple(items.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             Type::Union(ms) => Type::union(ms.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?)?,
             Type::Struct(n, args) => Type::Struct(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
+            Type::Native(n, args) => Type::Native(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             t => t.clone(),
         })
     }
@@ -216,7 +222,7 @@ impl Type {
                 k.vars(out);
                 v.vars(out);
             }
-            Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) | Type::Struct(_, ts) => ts.iter().for_each(|t| t.vars(out)),
+            Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) | Type::Struct(_, ts) | Type::Native(_, ts) => ts.iter().for_each(|t| t.vars(out)),
             _ => {}
         }
     }
@@ -257,7 +263,12 @@ impl std::fmt::Display for Type {
                 let args: Vec<String> = args.iter().map(|t| t.to_string()).collect();
                 return write!(f, "{n}<{}>", args.join(", "));
             }
-            Type::Var(n) | Type::Native(n) => return f.write_str(n),
+            Type::Var(n) => return f.write_str(n),
+            Type::Native(n, args) if args.is_empty() => return f.write_str(n),
+            Type::Native(n, args) => {
+                let args: Vec<String> = args.iter().map(|t| t.to_string()).collect();
+                return write!(f, "{n}<{}>", args.join(", "));
+            }
             Type::Union(ms) => {
                 // A function type in a union is grouped: `((int) => int) | :none`.
                 let ms: Vec<String> =
@@ -379,6 +390,9 @@ pub struct Child {
     /// `manual Room(number: _)`: opened only by `App.Room.start(3)`, not on
     /// first use.
     pub manual: bool,
+    /// `Topic<string, ChatMsg>()`: a topic, of type `Topic<K, M>` (resolved
+    /// in `resolve::qualified_types`; `ty` is then `Topic`).
+    pub topic: Option<Type>,
     /// For a supervisor child, its full name (set by
     /// `resolve::qualified_types`, which also drops its `child@` function);
     /// `None` for a server, whose type is the return type of `child@<name>`.

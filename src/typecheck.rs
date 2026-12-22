@@ -164,6 +164,7 @@ pub fn interface(module: &Module) -> Interface {
                     default: None,
                     span: c.span,
                 }),
+                None if c.topic.is_some() => Some(StructField { name: c.name.clone(), ty: c.topic.clone().unwrap(), default: None, span: c.span }),
                 None => {
                     let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name))?;
                     let server = Type::Server(Box::new(f.ret.clone()));
@@ -583,6 +584,12 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                         ));
                     }
                     seen.push((c.name.clone(), written));
+                    if let Some(t) = &c.topic {
+                        if !matches!(t, Type::Native(n, _) if n == "Topic") {
+                            return Err(CompileError::new(format!("`{t}` is not a topic"), c.span));
+                        }
+                        continue;
+                    }
                     let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name)).unwrap();
                     let Type::Struct(s, _) = &f.ret else { unreachable!() };
                     if !others.get(s).is_some_and(|i| i.contains_key(SERVER)) {
@@ -1387,13 +1394,13 @@ impl FnCtx<'_> {
                     args[1] = key;
                     let args = std::mem::take(args);
                     e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::MONITOR_MODULE.into(), function: "monitor".into(), args, check: false, rust: None });
-                    Type::Native("Monitor".into())
+                    Type::Native("Monitor".into(), Vec::new())
                 } else if name == "demonitor" {
                     if args.len() != 1 {
                         return Err(CompileError::new("`demonitor` takes the `Monitor` that `monitor` gave", span));
                     }
                     let t = self.expr(&mut args[0], scopes)?;
-                    coerce(&Type::Native("Monitor".into()), &mut args[0], &t)?;
+                    coerce(&Type::Native("Monitor".into(), Vec::new()), &mut args[0], &t)?;
                     let args = std::mem::take(args);
                     e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::MONITOR_MODULE.into(), function: "demonitor".into(), args, check: false, rust: None });
                     Type::Void
@@ -1705,7 +1712,7 @@ impl FnCtx<'_> {
                     if children.iter().any(|c| c.name == *name && matches!(c.ty, Type::Fn(..))) {
                         return Err(CompileError::new(format!("`{name}` is opened per key, so it is no single server to pass: pass the key, and reach it from the root, as in `App.{name}(42)`"), span));
                     }
-                    let Some(pos) = children.iter().position(|c| c.name == *name && matches!(c.ty, Type::Server(_))) else {
+                    let Some(pos) = children.iter().position(|c| c.name == *name && matches!(&c.ty, Type::Server(_) | Type::Native(..))) else {
                         return Err(CompileError::new(format!("unknown variable `{name}` (a server of this supervisor is named by its child: `Cache()` is `Cache`, `Cache() as Sessions` is `Sessions`)"), span));
                     };
                     if pos > at {
@@ -1986,7 +1993,7 @@ impl FnCtx<'_> {
         for p in parts {
             recv = Expr::new(ExprKind::Field(Box::new(recv), p.to_string()), span);
         }
-        matches!(self.expr(&mut recv.clone(), scopes), Ok(Type::Struct(..) | Type::Server(_))).then_some(recv)
+        matches!(self.expr(&mut recv.clone(), scopes), Ok(Type::Struct(..) | Type::Server(_) | Type::Native(..))).then_some(recv)
     }
 
     /// `User("Ada", age: 36)`: positional fields in order, then named ones;
@@ -2163,6 +2170,73 @@ impl FnCtx<'_> {
         Ok(ret)
     }
 
+    /// `topic.join(key, pid)`, `.leave(key, pid)`, `.publish(key, message)`,
+    /// `.members(key)` on a `Topic<K, M>`, through the run-time module
+    /// (`codegen::TOPIC_MODULE`).
+    fn topic_call(&self, e: &mut Expr, recv: Expr, k: &Type, m: &Type, f: &str, mut args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        if self.pure {
+            return Err(CompileError::new(format!("pure function `{}` cannot use a topic", self.name), span));
+        }
+        let wanted = match f {
+            "join" | "leave" | "publish" => 2,
+            "members" => 1,
+            _ => {
+                return Err(CompileError::new(
+                    format!("a topic has `join(key, pid)`, `leave(key, pid)`, `publish(key, message)` and `members(key)`, not `{f}`"),
+                    span,
+                ))
+            }
+        };
+        if args.len() != wanted {
+            let shape = match f {
+                "join" | "leave" => "(key, pid)",
+                "publish" => "(key, message)",
+                _ => "(key)",
+            };
+            return Err(CompileError::new(format!("`{f}` takes {wanted} argument(s): `{f}{shape}`, found {}", args.len()), span));
+        }
+        let t = self.expr(&mut args[0], scopes)?;
+        coerce(k, &mut args[0], &t).map_err(|err| CompileError::new(format!("the topic's keys are `{k}`: {}", err.message), err.span))?;
+        let ret = match f {
+            "join" | "leave" => {
+                // A server joins as the process running now.
+                let pt = self.expr(&mut args[1], scopes)?;
+                let pt = match converted(&pt) {
+                    Some(to) => {
+                        coerce(&to, &mut args[1], &pt)?;
+                        to
+                    }
+                    None => pt,
+                };
+                let Type::Pid(takes) = &pt else {
+                    return Err(CompileError::new(format!("`{f}` takes a process, a `pid<T>` or a server; found `{pt}`"), args[1].span));
+                };
+                if f == "join" {
+                    let mut probe = Expr::new(ExprKind::Var("message@".into()), span);
+                    probe.ty = Some(m.clone());
+                    if coerce(takes, &mut probe, m).is_err() {
+                        return Err(CompileError::new(
+                            format!("the topic sends `{m}` messages, and this process takes `{takes}`: it cannot join"),
+                            args[1].span,
+                        ));
+                    }
+                }
+                Type::Void
+            }
+            "publish" => {
+                let mt = self.expr(&mut args[1], scopes)?;
+                coerce(m, &mut args[1], &mt).map_err(|err| CompileError::new(format!("the topic sends `{m}` messages: {}", err.message), err.span))?;
+                Type::Void
+            }
+            _ => Type::list(Type::Pid(Box::new(m.clone()))),
+        };
+        let args: Vec<Expr> = std::iter::once(recv).chain(args).collect();
+        e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::TOPIC_MODULE.into(), function: f.into(), args, check: false, rust: None });
+        e.ty = Some(ret.clone());
+        Ok(ret)
+    }
+
     /// `value.f(args)`: `S.f(value, args)`, the value evaluated first.
     fn method_call(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
@@ -2183,6 +2257,12 @@ impl FnCtx<'_> {
             }
         }
         let rt = self.expr(&mut recv, scopes)?;
+        if let Type::Native(n, ts) = &rt {
+            if n == "Topic" && ts.len() == 2 {
+                let (k, m) = (ts[0].clone(), ts[1].clone());
+                return self.topic_call(e, recv, &k, &m, &f, args, scopes);
+            }
+        }
         if let Type::Server(state) = &rt {
             let Type::Struct(s, _) = &**state else { unreachable!() };
             return self.server_call(e, recv, s, f, args, scopes);

@@ -220,6 +220,7 @@ Supervisor.start_link(children, strategy: :one_for_one)
 | `map<K, V>` | map | map |
 | struct `User` | map with `'__struct__' => 'Elixir.Potion.User'` | `%Potion.User{}` |
 | `Monitor` | reference (from `erlang:monitor/2`) | reference |
+| `Topic<K, M>` | the atom it is registered under (`'Potion.App.Chat'`) | atom |
 | `server<Cache>` | pid, registered name (atom), or `{via, 'Potion.keyed@', {Pool, Key}}` for a server opened per key | pid, atom or `{:via, :"Potion.keyed@", {pool, key}}` |
 | `:ok` | the atom `ok` | `:ok` |
 | `A \| B` | either (a union in the spec) | either |
