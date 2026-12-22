@@ -1222,6 +1222,7 @@ module Twice {
         ("function f(x: Shop.Tagged) { }", "takes 1 type argument(s)"),
         ("function f(x: Shop.Price): int { return x; }", "expected `int`, found `(:eur, float) | (:usd, float)`"),
         ("function f(x: Price) { }", "unknown type `Price`"),
+        ("function f(x: Price) { }", "looked for in `Price.potion` next to this file, or in any file of a `potion.toml` project"),
     ] {
         let err = compile_error(&[("Uses.potion", &uses(body)), ("Shop.potion", shop)], &options);
         assert!(err.contains(want), "{body}: {err}");

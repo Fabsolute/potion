@@ -245,7 +245,17 @@ pub fn unknown_type(name: &str) -> String {
     format!(
         "unknown type `{name}` (supported: int, int64, float, bool, void, atom, string, list<T>, map<K, V>, \
          (T1, T2, ...), :atom, A | B, Result<T, E>, Option<T>, names declared with `type Name = ...;` in this module, \
-         structs, and `Module.Name` for a type another module exports)"
+         structs, and `Module.Name` for a type another module exports){}",
+        // Outside a `potion.toml` project, another file's struct or server
+        // is found by its file name.
+        if name.starts_with(|c: char| c.is_ascii_uppercase()) && !name.contains('.') {
+            format!(
+                "; a struct or server from another file is looked for in `{name}.potion` next to this file, \
+                 or in any file of a `potion.toml` project"
+            )
+        } else {
+            String::new()
+        }
     )
 }
 
