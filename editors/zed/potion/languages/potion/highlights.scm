@@ -168,5 +168,6 @@
 (handler_declaration name: (identifier) @function)
 (handler_declaration "timeout" @keyword)
 (supervisor_child "as" @keyword)
+(supervisor_child (manual) @keyword)
 (supervisor_child name: (identifier) @type)
 (supervisor_child value: (identifier) @type)
