@@ -118,3 +118,24 @@
 (lambda_parameter name: (identifier) @variable.parameter)
 (or_pattern "|" @operator)
 (if_statement "let" @keyword)
+
+; Function values: `Int.to_string`, `System.Math.area` without a call. Modules
+; start with a capital letter, variables don't, so `m.tea` stays a field.
+((field_expression
+  value: (identifier) @type
+  field: (field_name) @function)
+  (#match? @type "^[A-Z]"))
+((field_expression
+  value: (field_expression
+    value: (identifier) @_root
+    field: (field_name) @type)
+  field: (field_name) @function)
+  (#match? @_root "^[A-Z]"))
+((field_expression
+  value: (field_expression
+    value: (field_expression
+      value: (identifier) @_root
+      field: (field_name) @type)
+    field: (field_name) @type)
+  field: (field_name) @function)
+  (#match? @_root "^[A-Z]"))
