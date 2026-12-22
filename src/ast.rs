@@ -805,6 +805,9 @@ pub struct RustDecl {
     /// The file, if not the calling module's own.
     pub path: Option<std::path::PathBuf>,
     pub span: Span,
+    /// The declared parameter and result types.
+    pub params: Vec<Type>,
+    pub ret: Type,
 }
 
 #[derive(Debug, Clone)]

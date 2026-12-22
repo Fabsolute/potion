@@ -365,6 +365,10 @@ fn compile_units(
     if let Err((i, error)) = inline::expand(units.iter_mut().map(|u| &mut u.module).collect()) {
         return Err(FileError { path: units[i].path.clone(), source: units[i].source.clone(), error });
     }
+    // Rust calls from code on the BEAM go through generated pure functions.
+    for u in &mut units {
+        rust_wrappers(&mut u.module);
+    }
     // `extern rust` calls in the functions that are compiled.
     for u in &units {
         let mut calls = Vec::new();
@@ -936,4 +940,84 @@ fn nif_build_error(out: &CompileOutput, stdout: &str, stderr: &str) -> String {
     }
     shown.dedup();
     shown.join("\n\n")
+}
+
+/// Makes every `extern rust` call outside pure functions (lambdas included)
+/// a call of a generated private pure function that makes the call, so it
+/// runs in the NIF with the checks of any pure function. One per Rust
+/// function used; the names cannot clash with the module's functions.
+fn rust_wrappers(module: &mut ast::Module) {
+    use ast::{Expr, ExprKind, Stmt};
+    struct Wrappers {
+        taken: std::collections::HashSet<String>,
+        made: Vec<(String, String, ast::ExternCall, error::Span)>,
+    }
+    impl Wrappers {
+        fn name(&mut self, c: &ast::ExternCall, span: error::Span) -> String {
+            if let Some((_, name, _, _)) = self.made.iter().find(|(_, _, m, _)| m.module == c.module && m.function == c.function) {
+                return name.clone();
+            }
+            let clean: String = c.module.chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' }).collect();
+            let base = format!("rust__{clean}__{}", c.function);
+            let mut name = base.clone();
+            let mut n = 1;
+            while self.taken.contains(&name) {
+                n += 1;
+                name = format!("{base}_{n}");
+            }
+            self.taken.insert(name.clone());
+            let template = ast::ExternCall { args: Vec::new(), ..c.clone() };
+            self.made.push((c.module.clone(), name.clone(), template, span));
+            name
+        }
+        fn stmts(&mut self, body: &mut [Stmt]) {
+            for s in body.iter_mut() {
+                s.exprs_mut().into_iter().for_each(|e| self.expr(e));
+                s.blocks_mut().into_iter().for_each(|b| self.stmts(b));
+            }
+        }
+        fn expr(&mut self, e: &mut Expr) {
+            e.children_mut().into_iter().for_each(|c| self.expr(c));
+            e.blocks_mut().into_iter().for_each(|b| self.stmts(b));
+            if let ExprKind::ExternCall(c) = &mut e.kind {
+                if c.rust.is_some() {
+                    let name = self.name(c, e.span);
+                    let args = std::mem::take(&mut c.args);
+                    e.kind = ExprKind::Call(name, args);
+                }
+            }
+        }
+    }
+    let mut w = Wrappers { taken: module.functions.iter().map(|f| f.name.clone()).collect(), made: Vec::new() };
+    for f in module.functions.iter_mut().filter(|f| !f.pure) {
+        w.stmts(&mut f.body);
+    }
+    for (_, name, template, span) in w.made {
+        let decl = template.rust.clone().expect("rust call");
+        let params: Vec<ast::Param> =
+            decl.params.iter().enumerate().map(|(i, t)| ast::Param { name: format!("a{i}"), ty: t.clone(), span }).collect();
+        let args = params
+            .iter()
+            .map(|p| {
+                let mut v = Expr::new(ExprKind::Var(p.name.clone()), span);
+                v.ty = Some(p.ty.clone());
+                v
+            })
+            .collect();
+        let mut call = Expr::new(ExprKind::ExternCall(ast::ExternCall { args, ..template }), span);
+        call.ty = Some(decl.ret.clone());
+        module.functions.push(ast::Function {
+            visibility: ast::Visibility::Private,
+            pure: true,
+            native: false,
+            inline: false,
+            name,
+            type_params: Vec::new(),
+            params,
+            ret: decl.ret.clone(),
+            receives: None,
+            body: vec![Stmt::Return { value: Some(call), span }],
+            span,
+        });
+    }
 }

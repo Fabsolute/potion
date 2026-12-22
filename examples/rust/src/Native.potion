@@ -52,9 +52,14 @@ module Native {
         return Geometry.side(area);
     }
 
-    // Rust functions can't be called from a function that isn't pure:
-    // wrap them in a pure one, like cube_side.
+    // A function that is not pure can call Rust too: the compiler makes a
+    // pure function for the call, so it still runs natively.
     export function report(volume: float): string {
-        return String.join(["side", Float.to_string(cube_side(volume))], " ");
+        return String.join(["side", Float.to_string(Libm.cbrt(volume))], " ");
+    }
+
+    // Also as a value.
+    export function factorials(ns: list<float>): list<float> {
+        return List.map(ns, (n) => Libm.tgamma(n + 1.0));
     }
 }

@@ -1919,6 +1919,7 @@ fn extern_rust_functions() {
             "'Potion.Native':larger(3, 9) =:= 9",
             "'Potion.Native':rms(1.0, 7.0) == 5.0",
             "'Potion.Native':report(27.0) =:= <<\"side 3.0\">>",
+            "'Potion.Native':factorials([3.0, 4.0]) == [6.0, 24.0]",
             // An infinite Rust result is badarith, a panic an ordinary error.
             "(catch 'Potion.Native':factorial(200.0)) =:= {'EXIT', badarith} orelse element(1, element(2, catch 'Potion.Native':factorial(200.0))) =:= badarith",
             "element(1, element(2, catch 'Potion.Native':square_side(-1.0))) =:= {rust_panic, <<\"negative area: -1\">>}",
@@ -1939,6 +1940,30 @@ fn extern_rust_functions() {
     std::fs::write(root.join("src/b.potion"), "module B { export pure function twice(x: float): float { return A.root(x) * 2.0; } }").unwrap();
     let out = build_project(&root, potion::Options::default()).unwrap_or_else(|e| panic!("{e}"));
     assert_erlang(&out, &["'Potion.B':twice(9.0) == 6.0", "'Potion.A':root(4.0) == 2.0"]);
+    // From code on the BEAM: a call, a value, a lambda, an inline body; a
+    // panic or an infinite result still raises.
+    std::fs::write(
+        root.join("src/c.potion"),
+        "extern rust module f64 as F64b { pure function ln(x: float): float; }\n\
+         module C {\n\
+             inline function log2(x: float): float { return F64b.ln(x) / F64b.ln(2.0); }\n\
+             export function all(xs: list<float>): (float, list<float>, float, float) {\n\
+                 let f = (x: float) => F64.sqrt(x) * 2.0;\n\
+                 return (F64.sqrt(16.0), List.map(xs, F64.sqrt), f(9.0), log2(8.0));\n\
+             }\n\
+             export function bad(): float { return F64b.ln(0.0); }\n\
+         }",
+    )
+    .unwrap();
+    let out = build_project(&root, potion::Options::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_erlang(
+        &out,
+        &[
+            "'Potion.C':all([1.0, 4.0]) == {4.0, [1.0, 2.0], 6.0, 3.0}",
+            "element(1, element(2, catch 'Potion.C':bad())) =:= badarith",
+        ],
+    );
+    let _ = std::fs::remove_file(root.join("src/c.potion"));
 
     // no_nif and beam_fallback need every pure function on the BEAM.
     let no_nif = potion::Options { beam_fallback: true, no_nif: true, ..Default::default() };

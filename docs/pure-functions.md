@@ -144,21 +144,26 @@ module Stats {
 - Parameters and results are the types pure functions have: `int64` is `i64`,
   `float` is `f64`, `bool` is `bool`. Type parameters and `unchecked` are not
   allowed; Rust's compiler checks every call.
-- A Rust function can only be called from a pure function, which runs in the
-  NIF. Elsewhere it is an error that shows a pure wrapper to write:
+- A Rust function can be called from any Potion function, and used as a
+  value. From a pure function the call is a direct Rust call. Elsewhere the
+  compiler makes a private pure function that does the call (one per Rust
+  function used, named like `rust__f64__sqrt` in stack traces), so it runs
+  in the NIF with the same checks and conversion rules as any pure function:
 
 ```potion
-// error: can only be called from a pure function, so wrap it in one
 extern rust module f64 as F64 {
     pure function sqrt(x: float): float;
 }
 
-module M {
-    export function root(x: float): float {
-        return F64.sqrt(x);
+module Roots {
+    export function roots(xs: list<float>): (float, list<float>) {
+        return (F64.sqrt(2.0), List.map(xs, F64.sqrt));
     }
 }
 ```
+
+- Erlang and Elixir code cannot call a Rust function directly: give it an
+  `export pure function` that calls it.
 
 - The same rules as other extern modules apply: `as`, `export` and shared
   declaration files.

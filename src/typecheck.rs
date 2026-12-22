@@ -120,7 +120,12 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
                 ret: f.ret.clone(),
                 pure: ext.rust,
                 exported: f.export,
-                external: Some(External::new(&ext.beam_name(), &f.target, f.unchecked, RustDecl { path: None, span: f.span })),
+                external: Some(External::new(&ext.beam_name(), &f.target, f.unchecked, RustDecl {
+                    path: None,
+                    span: f.span,
+                    params: f.params.iter().map(|p| p.ty.clone()).collect(),
+                    ret: f.ret.clone(),
+                })),
                 lib: false,
                 receives: None,
                 inline: false,
@@ -1648,20 +1653,9 @@ impl FnCtx<'_> {
     }
 
     fn call(&self, name: &str, sig: &Sig, args: &mut [Expr], scopes: &Scopes, span: Span) -> Result<Type> {
+        // A Rust function from code on the BEAM goes through a generated pure
+        // function (see `rust_wrappers`).
         let rust = sig.external.as_ref().is_some_and(|e| e.rust.is_some());
-        if rust && !self.pure {
-            let ps: Vec<String> = sig.params.iter().enumerate().map(|(i, t)| format!("x{}: {t}", i + 1)).collect();
-            let xs: Vec<String> = (1..=sig.params.len()).map(|i| format!("x{i}")).collect();
-            return Err(CompileError::new(
-                format!(
-                    "`{name}` is a Rust function: it can only be called from a pure function, so wrap it in one: `pure function f({}): {} {{ return {name}({}); }}`",
-                    ps.join(", "),
-                    sig.ret,
-                    xs.join(", ")
-                ),
-                span,
-            ));
-        }
         if self.pure && sig.external.is_some() && !rust {
             return Err(CompileError::new(
                 format!("pure function `{}` cannot call extern function `{name}` (pure functions run natively)", self.name),
@@ -3020,24 +3014,24 @@ mod tests {
     #[test]
     fn extern_rust() {
         let check = |src: &str| crate::compile_to_forms(src).map(|_| ()).map_err(|e| e.message);
-        // Called from pure functions only; the error shows a wrapper.
         let ok = "extern rust module std::cmp as Cmp { pure function max(a: int64, b: int64): int64; }\n\
                   module M { export pure function f(a: int64): int64 { return Cmp.max(a, 0); } }";
         check(ok).unwrap();
+        // From code on the BEAM, as a call or a value: through a generated
+        // pure function, one per Rust function.
+        let src = "extern rust module f64 as F64 { pure function sqrt(x: float): float; }\n\
+             module M { export function f(xs: list<float>): (float, list<float>) { return (F64.sqrt(2.0), List.map(xs, F64.sqrt)); } }";
+        let out = crate::compile_to_forms(src).unwrap();
+        let rust = out.rust.unwrap();
+        assert_eq!(rust.matches("fn p_M__rust__f64__sqrt(").count(), 1, "{rust}");
+        assert!(out.forms.contains("rust__f64__sqrt"), "{}", out.forms);
+        // int to int64 needs a cast, as for any pure function.
         let err = check(
-            "extern rust module f64 as F64 { pure function sqrt(x: float): float; }\n\
-             module M { export function f(): float { return F64.sqrt(2.0); } }",
+            "extern rust module std::cmp as Cmp { pure function max(a: int64, b: int64): int64; }\n\
+             module M { export function f(n: int): int { return Cmp.max(n, 0); } }",
         )
         .unwrap_err();
-        assert!(err.contains("`F64.sqrt` is a Rust function: it can only be called from a pure function"), "{err}");
-        assert!(err.contains("`pure function f(x1: float): float { return F64.sqrt(x1); }`"), "{err}");
-        // As a value it is not pure-callable either.
-        let err = check(
-            "extern rust module f64 as F64 { pure function sqrt(x: float): float; }\n\
-             module M { export function f(xs: list<float>): list<float> { return List.map(xs, F64.sqrt); } }",
-        )
-        .unwrap_err();
-        assert!(err.contains("is a Rust function"), "{err}");
+        assert!(err.contains("int64"), "{err}");
         for (src, want) in [
             ("extern rust module m { pure function f(x: string): float; } module M {}", "parameter `x` of a Rust function must be `int64`, `float` or `bool`"),
             ("extern rust module m { pure function f(x: float): list<int>; } module M {}", "a Rust function must return `int64`, `float` or `bool`"),

@@ -273,7 +273,12 @@ impl Shared {
                                 &m.beam,
                                 &f.target,
                                 f.unchecked,
-                                crate::ast::RustDecl { path: Some(path.clone()), span: f.span },
+                                crate::ast::RustDecl {
+                                    path: Some(path.clone()),
+                                    span: f.span,
+                                    params: f.params.iter().map(|p| p.ty.clone()).collect(),
+                                    ret: f.ret.clone(),
+                                },
                             )),
                             lib: false,
                             receives: None,
