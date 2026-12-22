@@ -114,7 +114,7 @@
 (spawn_expression "spawn" @keyword)
 (function_declaration "receives" @keyword)
 ((call_expression function: (identifier) @function.builtin)
-  (#any-of? @function.builtin "send" "self" "send_after"))
+  (#any-of? @function.builtin "send" "self" "send_after" "monitor" "demonitor"))
 (function_declaration (native) @keyword)
 
 ; Lambdas
