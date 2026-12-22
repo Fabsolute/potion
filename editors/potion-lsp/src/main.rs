@@ -363,13 +363,14 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
 /// Resolves `text`, with struct members (`ada.age`, `ada.birthday()`)
 /// linked through the types the compiler gives the variables.
 fn resolve_typed(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
-    let r = resolve::resolve(text)?;
+    let mut r = resolve::resolve(text)?;
+    let sup_paths = link_supervisor_paths(path, &mut r);
     // Only files that may touch a struct need the type checker.
     let capitalized_call = r.tokens.windows(2).any(|w| {
         w[0].kind == potion_fmt::Kind::Word && w[0].text.starts_with(|c: char| c.is_ascii_uppercase()) && w[1].text == "("
     });
     let capitalized_type = r.remote.values().any(|(_, f)| f.is_none());
-    if r.structs.is_empty() && !capitalized_call && !capitalized_type {
+    if r.structs.is_empty() && !capitalized_call && !capitalized_type && !sup_paths {
         return Some(r);
     }
     let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, text));
@@ -402,6 +403,55 @@ fn struct_type_name(ty: &potion::ast::Type) -> Option<String> {
     }
 }
 
+/// `App.PaymentsEu.Ledger` with `App` a supervisor of another file: `App`
+/// is `(App, None)`, each entry `(App, Some("PaymentsEu.Ledger"))`, and what
+/// follows the server is left to `link_members`. Whether any was found.
+fn link_supervisor_paths(path: Option<&Path>, r: &mut resolve::Resolved) -> bool {
+    let txt = |r: &resolve::Resolved, i: usize| r.tokens.get(i).map(|t| t.text.clone()).unwrap_or_default();
+    let mut cache: HashMap<String, Option<resolve::Resolved>> = HashMap::new();
+    let mut found = false;
+    let mut k = 0;
+    while k < r.tokens.len() {
+        let t = txt(r, k);
+        let starts = t.starts_with(|c: char| c.is_ascii_uppercase())
+            && txt(r, k + 1) == "."
+            && (k == 0 || txt(r, k - 1) != ".")
+            && !r.refs.contains_key(&k)
+            && r.tokens[k].kind == potion_fmt::Kind::Word;
+        if !starts {
+            k += 1;
+            continue;
+        }
+        let tr = cache
+            .entry(t.clone())
+            .or_insert_with(|| struct_file(path, r, &t).map(|(_, tr)| tr).filter(|tr| tr.local_struct(&t).is_some_and(|sd| sd.kind == resolve::DeclKind::Supervisor)))
+            .clone();
+        let Some(tr) = tr else {
+            k += 1;
+            continue;
+        };
+        let mut segs = Vec::new();
+        let mut p = k;
+        while txt(r, p + 1) == "." && r.tokens.get(p + 2).is_some_and(|n| n.kind == potion_fmt::Kind::Word) {
+            p += 2;
+            segs.push(p);
+        }
+        let names: Vec<String> = segs.iter().map(|&s| txt(r, s)).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let path_syms = resolve::supervisor_path(&tr.structs, &t, &refs);
+        for &s in segs.iter().chain(std::iter::once(&k)) {
+            r.remote.remove(&s);
+        }
+        r.remote.insert(k, (t.clone(), None));
+        for n in 0..path_syms.len() {
+            r.remote.insert(segs[n], (t.clone(), Some(names[..=n].join("."))));
+        }
+        found = true;
+        k = p + 1;
+    }
+    found
+}
+
 /// The compiler's type for variable or parameter symbol `sym`.
 fn binding_type<'a>(
     r: &resolve::Resolved,
@@ -429,8 +479,7 @@ fn binding_type<'a>(
 /// a function returns, a field's type, a supervisor child's server.
 fn other_struct_return(path: Option<&Path>, r: &resolve::Resolved, st: &str, f: &str) -> Option<String> {
     let (_, tr) = struct_file(path, r, st)?;
-    let sd = tr.local_struct(st)?;
-    let &(_, id) = sd.functions.iter().chain(sd.fields.iter()).find(|(n, _)| n == f)?;
+    let id = tr.member(st.rsplit('.').next().unwrap_or(st), f)?;
     tr.member_type(id)
 }
 
@@ -602,7 +651,7 @@ fn remote_target(
     let short = module.rsplit('.').next().unwrap_or(&module);
     if let Some(sd) = tr.local_struct(short).filter(|_| tr.struct_full(short).as_deref() == Some(module.as_str())) {
         let sym = match &function {
-            Some(f) => sd.fields.iter().chain(sd.functions.iter()).find(|(n, _)| n == f)?.1,
+            Some(f) => tr.member(short, f)?,
             None => sd.sym,
         };
         return Some((path, target_text, tr, sym));
@@ -654,7 +703,38 @@ fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<C
             }
         })
     }
-    let s = find(document_symbols(text), name.rsplit('.').next().unwrap_or(name))?;
+    let all = document_symbols(text);
+    let s = find(all.clone(), name.rsplit('.').next().unwrap_or(name))?;
+    if s.kind == SymbolKind::OBJECT {
+        // The paths from it: an unnamed nested supervisor's entries are its
+        // own (`App.Ledger`).
+        fn flatten(all: &[DocumentSymbol], s: &DocumentSymbol, depth: usize, out: &mut Vec<DocumentSymbol>) {
+            for c in s.children.clone().unwrap_or_default() {
+                let sup = c.detail.as_deref().and_then(|d| d.strip_prefix("supervisor ")).map(str::to_string);
+                let unnamed = sup.as_deref().is_some_and(|t| t.rsplit('.').next() == Some(c.name.as_str()));
+                match sup.filter(|_| unnamed && depth < 8).and_then(|t| find(all.to_vec(), t.rsplit('.').next().unwrap_or(&t))) {
+                    Some(n) => flatten(all, &n, depth + 1, out),
+                    None => out.push(c),
+                }
+            }
+        }
+        let mut entries = Vec::new();
+        flatten(&all, &s, 0, &mut entries);
+        let mut items: Vec<CompletionItem> = entries
+            .into_iter()
+            .map(|c| CompletionItem {
+                label: c.name,
+                kind: Some(if c.detail.as_deref().is_some_and(|d| d.starts_with("supervisor")) { CompletionItemKind::MODULE } else { CompletionItemKind::FIELD }),
+                detail: c.detail,
+                ..Default::default()
+            })
+            .collect();
+        // `App.start()` (a nested one is reached through its path: `App.PaymentsEu.`).
+        if !dot && !ctor {
+            items.push(CompletionItem { label: "start".into(), kind: Some(CompletionItemKind::FUNCTION), detail: Some("(): void".into()), ..Default::default() });
+        }
+        return (!ctor).then_some(items);
+    }
     if s.kind != SymbolKind::STRUCT {
         return Some(process_members(s, dot, ctor));
     }
@@ -784,7 +864,8 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
     }
     lines[line0] = cut;
     let fixed = lines.join("\n");
-    let r = resolve::resolve(&fixed)?;
+    let mut r = resolve::resolve(&fixed)?;
+    link_supervisor_paths(path, &mut r);
     let k = r.token_at(line0, recv_end.saturating_sub(1)).or_else(|| {
         // `User("Ada").`: ends in `)`.
         r.tokens.iter().position(|t| t.line == line0 + 1 && t.col + 1 == recv_end && t.text == ")")
@@ -813,17 +894,17 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
         })?;
         return members_anywhere(text, path, &r, &name, true, false);
     }
+    // `App.PaymentsEu.Ledger.` (a supervisor's child), `user.address.`: the member's type.
+    if let Some((st, Some(f))) = r.remote.get(&k) {
+        let name = other_struct_return(path, &r, st, f)?;
+        return members_anywhere(text, path, &r, &name, true, false);
+    }
     // `User.`: a struct's functions.
     if tok.text.starts_with(|c: char| c.is_ascii_uppercase()) && !r.refs.get(&k).is_some_and(|&s| r.symbols[s].kind != resolve::SymKind::Type) {
         if let Some(items) = members_anywhere(text, path, &r, &tok.text, false, false) {
             return Some(items);
         }
         return None;
-    }
-    // `App.clicks.` (a supervisor's child), `user.address.`: the member's type.
-    if let Some((st, Some(f))) = r.remote.get(&k) {
-        let name = other_struct_return(path, &r, st, f)?;
-        return members_anywhere(text, path, &r, &name, true, false);
     }
     let sym = *r.refs.get(&k)?;
     if r.symbols[sym].kind == resolve::SymKind::Field {
@@ -1443,6 +1524,12 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             None => modules.push(sym),
         }
     }
+    // Supervisors of this file, for their entries' detail.
+    let supervisors: std::collections::HashSet<&str> = toks
+        .windows(2)
+        .filter(|w| w[0].text == "supervisor" && w[1].kind == potion_fmt::Kind::Word)
+        .map(|w| w[1].text.as_str())
+        .collect();
     let mut i = 0;
     while i + 1 < toks.len() {
         let t = toks[i].text.as_str();
@@ -1515,27 +1602,50 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             i = j;
             continue;
         }
-        if t == "child" && in_kind(SymbolKind::OBJECT) && name.kind == potion_fmt::Kind::Word && next(i + 2) == "=" {
-            // `child clicks = Counter(...)`: a server; `child stats = Stats;`: a supervisor.
-            let mut v = i + 3;
-            let mut target = next(v).to_string();
+        let entry_head = in_kind(SymbolKind::OBJECT)
+            && toks[i].kind == potion_fmt::Kind::Word
+            && i > 0
+            && matches!(toks[i - 1].text.as_str(), "{" | ";");
+        if entry_head {
+            // `Counter(count: 100) as Clicks;`: a server; `Payments();`: a
+            // supervisor of this file (its entries are reached through it).
+            let mut v = i;
+            let mut target = t.to_string();
             while next(v + 1) == "." {
                 target.push('.');
                 target.push_str(next(v + 2));
                 v += 2;
             }
-            let detail = if next(v + 1) == "(" { format!("server<{target}>") } else { format!("supervisor {target}") };
-            let r = token_range(text, name);
-            add(&mut stack, &mut modules, DocumentSymbol {
-                name: name.text.clone(),
-                detail: Some(detail),
-                kind: SymbolKind::FIELD,
-                tags: None,
-                deprecated: None,
-                range: r,
-                selection_range: r,
-                children: None,
-            });
+            if next(v + 1) == "(" {
+                let mut d = 0i32;
+                let mut c = v + 1;
+                while c < toks.len() {
+                    match toks[c].text.as_str() {
+                        "(" => d += 1,
+                        ")" => d -= 1,
+                        _ => {}
+                    }
+                    if d == 0 {
+                        break;
+                    }
+                    c += 1;
+                }
+                let named = next(c + 1) == "as" && toks.get(c + 2).is_some_and(|n| n.kind == potion_fmt::Kind::Word);
+                let at = if named { toks[c + 2] } else { toks[v] };
+                let short = target.rsplit('.').next().unwrap_or(&target);
+                let detail = if supervisors.contains(short) { format!("supervisor {target}") } else { format!("server<{target}>") };
+                let r = token_range(text, at);
+                add(&mut stack, &mut modules, DocumentSymbol {
+                    name: at.text.clone(),
+                    detail: Some(detail),
+                    kind: SymbolKind::FIELD,
+                    tags: None,
+                    deprecated: None,
+                    range: r,
+                    selection_range: r,
+                    children: None,
+                });
+            }
         }
         let handler_head = in_kind(SymbolKind::CLASS)
             && i > 0
@@ -1976,24 +2086,29 @@ mod tests {
 
     #[test]
     fn servers_and_supervisors() {
-        let src = "server Counter(count: int = 0) {\n    export call get(state: Counter): int {\n        return state.count;\n    }\n    export cast add(state: Counter, n: int): Counter {\n        return {...state, count: state.count + n};\n    }\n}\nsupervisor App(strategy: :one_for_one) {\n    child clicks = Counter(count: 100);\n    child errors = Counter();\n}\nmodule M {\n    export function f(c: server<Counter>): int {\n        App.clicks.add(5);\n        let e = App.errors;\n        return c.get() + e.get();\n    }\n}\n";
+        let src = "server Counter(count: int = 0) {\n    export call get(state: Counter): int {\n        return state.count;\n    }\n    export cast add(state: Counter, n: int): Counter {\n        return {...state, count: state.count + n};\n    }\n}\nsupervisor Pay {\n    Counter() as Ledger;\n}\nsupervisor App(strategy: :one_for_one) {\n    Counter(count: 100) as Clicks;\n    Pay();\n    Pay() as Eu;\n}\nmodule M {\n    export function f(c: server<Counter>): int {\n        App.Clicks.add(5);\n        let e = App.Eu.Ledger;\n        return c.get() + e.get() + App.Ledger.get();\n    }\n}\n";
         let r = resolve_typed(None, src).unwrap();
         let at = |l: usize, c: usize| r.symbol_at(l, c);
         let counter = &r.structs["Counter"];
         let (count, get, add) = (counter.fields[0].1, counter.functions[0].1, counter.functions[1].1);
         let app = &r.structs["App"];
-        // `state.count`, a child's `count: 100`, `App.clicks.add`, `App.errors`, `c.get()`, `e.get()`
-        assert_eq!(at(2, 22), Some(count));
-        assert_eq!(at(9, 27), Some(count));
-        assert_eq!(at(14, 12), Some(app.fields[0].1));
-        assert_eq!(at(14, 19), Some(add));
-        assert_eq!(at(15, 20), Some(app.fields[1].1));
-        assert_eq!(at(16, 17), Some(get));
-        assert_eq!(at(16, 27), Some(get));
-        assert_eq!(hover_text(src, 14, 19).as_deref(), Some("export cast add(state: Counter, n: int): Counter"));
-        assert_eq!(hover_text(src, 14, 12).as_deref(), Some("App.clicks: server<Counter>"));
-        assert_eq!(hover_text(src, 14, 8).as_deref(), Some("supervisor App(strategy: :one_for_one)"));
-        assert_eq!(hover_text(src, 9, 20).as_deref(), Some("server Counter(count: int = 0)"));
+        let ledger = r.structs["Pay"].fields[0].1;
+        // `count: 100`, `App.Clicks.add`, `App.Eu.Ledger`, `c.get()`, `e.get()`, `App.Ledger.get()`
+        assert_eq!(at(12, 14), Some(count));
+        assert_eq!(at(18, 12), Some(app.fields[0].1));
+        assert_eq!(at(18, 19), Some(add));
+        assert_eq!(at(19, 20), Some(app.fields[2].1));
+        assert_eq!(at(19, 23), Some(ledger));
+        assert_eq!(at(20, 17), Some(get));
+        assert_eq!(at(20, 27), Some(get));
+        assert_eq!(at(20, 41), Some(ledger));
+        assert_eq!(at(20, 48), Some(get));
+        assert_eq!(hover_text(src, 18, 19).as_deref(), Some("export cast add(state: Counter, n: int): Counter"));
+        assert_eq!(hover_text(src, 18, 12).as_deref(), Some("App.Clicks: server<Counter>"));
+        assert_eq!(hover_text(src, 18, 8).as_deref(), Some("supervisor App(strategy: :one_for_one)"));
+        assert_eq!(hover_text(src, 12, 6).as_deref(), Some("server Counter(count: int = 0)"));
+        let labels: Vec<String> = struct_members(src, "App", false, false).unwrap().into_iter().map(|c| c.label).collect();
+        assert_eq!(labels, ["Clicks", "Ledger", "Eu", "start"]);
         let defaults = "module M {\n    export type R<T, E = string> = (:ok, T) | (:error, E);\n    export type P<A, B = A> = (A, B);\n    export function f(r: R<int>): P<int> {\n        return (1, 2);\n    }\n}\n";
         let r = resolve::resolve(defaults).unwrap();
         // `B = A` uses the `A` before it; `E` is one parameter, `string` none.

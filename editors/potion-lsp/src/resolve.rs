@@ -52,6 +52,51 @@ pub struct StructDecl {
     pub span: (usize, usize),
     /// At the top of the file (not private to the module).
     pub top: bool,
+    /// A supervisor's entries, in order.
+    pub children: Vec<Child>,
+}
+
+/// `Counter(count: 100) as Clicks;` or `Payments();` in a supervisor.
+#[derive(Debug, Clone)]
+pub struct Child {
+    /// The `as` name, else the type's last segment.
+    pub name: String,
+    /// The entry's `Field` symbol (defined at the `as` name, or at the type).
+    pub field: usize,
+    /// The type as written (`Counter`, `Shop.Payments`).
+    pub ty: String,
+    pub named: bool,
+}
+
+/// The entries that path `segs` names from supervisor `sup`, one `Field`
+/// symbol per segment: `App.Ledger` (an unnamed nested supervisor adds
+/// nothing), `App.PaymentsEu.Ledger` (a named one adds its name). Stops at
+/// a server, or at a segment that names nothing.
+pub fn supervisor_path(structs: &HashMap<String, StructDecl>, sup: &str, segs: &[&str]) -> Vec<usize> {
+    fn find<'a>(structs: &'a HashMap<String, StructDecl>, sup: &str, name: &str, depth: usize) -> Option<&'a Child> {
+        let sd = structs.get(sup).filter(|sd| sd.kind == DeclKind::Supervisor)?;
+        sd.children.iter().find_map(|c| {
+            let short = c.ty.rsplit('.').next().unwrap_or(&c.ty);
+            let nested = structs.get(short).is_some_and(|n| n.kind == DeclKind::Supervisor);
+            if nested && !c.named {
+                (depth < 8).then(|| find(structs, short, name, depth + 1)).flatten()
+            } else {
+                (c.name == name).then_some(c)
+            }
+        })
+    }
+    let mut out = Vec::new();
+    let mut cur = sup.to_string();
+    for seg in segs {
+        let Some(c) = find(structs, &cur, seg, 0) else { break };
+        out.push(c.field);
+        let short = c.ty.rsplit('.').next().unwrap_or(&c.ty).to_string();
+        if !structs.get(&short).is_some_and(|n| n.kind == DeclKind::Supervisor) {
+            break;
+        }
+        cur = short;
+    }
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -261,6 +306,18 @@ impl Resolved {
         name.starts_with(|c: char| c.is_ascii_uppercase()).then_some(name)
     }
 
+    /// Member `name` of struct `short` (a field or function), or for a
+    /// supervisor the entry at path `name` (`PaymentsEu.Ledger`).
+    pub fn member(&self, short: &str, name: &str) -> Option<usize> {
+        let sd = self.structs.get(short)?;
+        if sd.kind == DeclKind::Supervisor {
+            let segs: Vec<&str> = name.split('.').collect();
+            let path = supervisor_path(&self.structs, short, &segs);
+            return (path.len() == segs.len()).then(|| path.last().copied()).flatten();
+        }
+        sd.fields.iter().chain(sd.functions.iter()).find(|(n, _)| n == name).map(|(_, s)| *s)
+    }
+
     /// The struct (or server) a member gives, as written: a field's declared
     /// type (`server<Cache>` gives `Cache`), a supervisor child's server, or
     /// what a function returns. Handlers give nothing (their reply is not
@@ -276,8 +333,12 @@ impl Resolved {
                 self.return_type_of(def)
             }
             SymKind::Field => {
-                // `child clicks = Counter(...)`, `field: Type`
-                let mut k = if def > 0 && txt(def - 1) == "child" { def + 2 } else if txt(def + 1) == ":" { def + 2 } else { return None };
+                // A supervisor's entry: its server or supervisor.
+                if let Some(c) = self.structs.values().flat_map(|sd| sd.children.iter()).find(|c| c.field == sym) {
+                    return Some(c.ty.clone());
+                }
+                // `field: Type`
+                let mut k = if txt(def + 1) == ":" { def + 2 } else { return None };
                 if txt(k) == "server" && txt(k + 1) == "<" {
                     k += 2;
                 }
@@ -751,18 +812,39 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             let sym = symbols.len();
             symbols.push(Symbol { name: tokens[i + 1].text.clone(), kind: SymKind::Type, def: i + 1 });
             refs.insert(i + 1, sym);
+            // `Counter(count: 100) as Clicks;`, `Shop.Payments();`
             let mut fields = Vec::new();
-            for k in open + 1..end {
-                if txt(k) == "child" && matches!(txt(k - 1), "{" | ";") && tokens.get(k + 1).is_some_and(is_ident) && txt(k + 2) == "=" {
-                    let id = symbols.len();
-                    symbols.push(Symbol { name: tokens[k + 1].text.clone(), kind: SymKind::Field, def: k + 1 });
-                    refs.insert(k + 1, id);
-                    fields.push((tokens[k + 1].text.clone(), id));
+            let mut children = Vec::new();
+            let mut k = open + 1;
+            while k < end {
+                let stop = scan_to(&tokens, k, &[";"]).min(end);
+                let mut p = k;
+                let mut ty = String::new();
+                while tokens.get(p).is_some_and(is_ident) {
+                    ty.push_str(txt(p));
+                    if txt(p + 1) != "." {
+                        break;
+                    }
+                    ty.push('.');
+                    p += 2;
                 }
+                if !ty.is_empty() && txt(p + 1) == "(" {
+                    let close = scan_to(&tokens, p + 2, &[]);
+                    let named = txt(close + 1) == "as" && tokens.get(close + 2).is_some_and(is_ident);
+                    let def = if named { close + 2 } else { p };
+                    let id = symbols.len();
+                    symbols.push(Symbol { name: tokens[def].text.clone(), kind: SymKind::Field, def });
+                    if named {
+                        refs.insert(def, id);
+                    }
+                    fields.push((tokens[def].text.clone(), id));
+                    children.push(Child { name: tokens[def].text.clone(), field: id, ty, named });
+                }
+                k = stop + 1;
             }
             structs.insert(
                 tokens[i + 1].text.clone(),
-                StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), top: brace_depth == 0 },
+                StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), top: brace_depth == 0, children },
             );
             continue;
         }
@@ -786,7 +868,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             }
             k = scan_to(&tokens, k + 1, &[","]) + 1;
         }
-        structs.insert(tokens[i + 1].text.clone(), StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), top: brace_depth == 0 });
+        structs.insert(tokens[i + 1].text.clone(), StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), top: brace_depth == 0, children: Vec::new() });
     }
     // The innermost struct whose declaration holds token `k`.
     let struct_at = |structs: &HashMap<String, StructDecl>, k: usize| -> Option<String> {
@@ -812,39 +894,63 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             _ => None,
         }
     };
-    // Children: `child clicks = Counter(count: 100);`, `child stats = Stats;`.
+    // Entries: the type (`Counter`, a struct or supervisor of this file or
+    // another's), its named arguments, and earlier siblings used as values
+    // (`Gateway(ledger: Ledger)`).
     for sd in structs.values().filter(|sd| sd.kind == DeclKind::Supervisor) {
-        for &(_, f) in &sd.fields {
-            let v = symbols[f].def + 2;
-            if !tokens.get(v).is_some_and(is_ident) || txt(v + 1) == "." {
-                continue;
-            }
-            let name = txt(v).to_string();
-            match structs.get(&name) {
-                Some(c) => {
-                    refs.insert(v, c.sym);
+        for (ci, c) in sd.children.iter().enumerate() {
+            let def = symbols[c.field].def;
+            // The type's last token, then its `(`.
+            let tt = if c.named {
+                // back from `) as Name` to the type before its `(`
+                let mut d = 0i32;
+                let mut o = def - 2;
+                loop {
+                    match txt(o) {
+                        ")" => d += 1,
+                        "(" => d -= 1,
+                        _ => {}
+                    }
+                    if d == 0 || o == 0 {
+                        break;
+                    }
+                    o -= 1;
+                }
+                o - 1
+            } else {
+                def
+            };
+            let short = c.ty.rsplit('.').next().unwrap_or(&c.ty).to_string();
+            let local = (!c.ty.contains('.')).then(|| structs.get(&short)).flatten();
+            match local {
+                Some(t) => {
+                    refs.insert(tt, t.sym);
                 }
                 None => {
-                    remote.insert(v, (name.clone(), None));
+                    remote.insert(tt, (c.ty.clone(), None));
                 }
             }
-            if txt(v + 1) == "(" {
-                let close = scan_to(&tokens, v + 2, &[]);
-                let mut k = v + 2;
-                while k < close {
-                    if tokens.get(k).is_some_and(is_ident) && txt(k + 1) == ":" && matches!(txt(k - 1), "(" | ",") {
-                        match structs.get(&name).and_then(|c| c.fields.iter().find(|(n, _)| n == txt(k))) {
-                            Some(&(_, id)) => {
-                                refs.insert(k, id);
-                            }
-                            None if !structs.contains_key(&name) => {
-                                remote.insert(k, (name.clone(), Some(txt(k).to_string())));
-                            }
-                            None => {}
+            let close = scan_to(&tokens, tt + 2, &[]);
+            let mut k = tt + 2;
+            while k < close {
+                if tokens.get(k).is_some_and(is_ident) && txt(k + 1) == ":" && matches!(txt(k - 1), "(" | ",") {
+                    match local.and_then(|t| t.fields.iter().find(|(n, _)| n == txt(k))) {
+                        Some(&(_, id)) => {
+                            refs.insert(k, id);
                         }
+                        None if local.is_none() => {
+                            remote.insert(k, (c.ty.clone(), Some(txt(k).to_string())));
+                        }
+                        None => {}
                     }
-                    k = scan_to(&tokens, k + 1, &[","]) + 1;
                 }
+                // `ledger: Ledger`: an earlier sibling.
+                if tokens.get(k).is_some_and(is_ident) && matches!(txt(k - 1), ":" | "(" | ",") && matches!(txt(k + 1), "," | ")") {
+                    if let Some(sib) = sd.children[..ci].iter().find(|s| s.name == txt(k)) {
+                        refs.insert(k, sib.field);
+                    }
+                }
+                k += 1;
             }
         }
     }
@@ -1215,24 +1321,22 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                         }
                         segs.push(next);
                     }
-                    let mut end = segs[segs.len() - 1] + 1;
-                    // `App.clicks.add(1)`: a lowercase segment is a member
-                    // (`clicks`, of the supervisor `App`); what follows it is
-                    // linked by its type (`link_members`).
-                    let split = (segs.len() >= 3 && txt(segs[0]).starts_with(|c: char| c.is_ascii_uppercase()))
-                        .then(|| (1..segs.len() - 1).find(|&p| txt(segs[p]).starts_with(|c: char| c.is_ascii_lowercase())))
-                        .flatten();
-                    let func = match split {
-                        Some(p) => {
-                            let f = segs[p];
-                            segs.truncate(p);
-                            end = f + 1;
-                            Some(f)
+                    // `App.PaymentsEu.Ledger.add(1)`: a path from a supervisor of
+                    // this file to a server; what follows is linked by the
+                    // server's type (`link_members`).
+                    if let Some(sd) = structs.get(txt(segs[0])).filter(|sd| sd.kind == DeclKind::Supervisor) {
+                        refs.insert(segs[0], sd.sym);
+                        let names: Vec<&str> = segs[1..].iter().map(|&s| txt(s)).collect();
+                        let path = supervisor_path(&structs, txt(segs[0]), &names);
+                        for (n, f) in path.iter().enumerate() {
+                            refs.insert(segs[1 + n], *f);
                         }
-                        // `System.Math.` while typing: all segments are the module.
-                        None if txt(end) == "." => None,
-                        None => segs.pop(),
-                    };
+                        j = segs[path.len()] + 1;
+                        continue;
+                    }
+                    let end = segs[segs.len() - 1] + 1;
+                    // `System.Math.` while typing: all segments are the module.
+                    let func = if txt(end) == "." { None } else { segs.pop() };
                     let module = segs.iter().map(|&s| txt(s)).collect::<Vec<_>>().join(".");
                     let mtok = segs[segs.len() - 1];
                     let function = func.map(|f| (f, tokens[f].text.clone()));
