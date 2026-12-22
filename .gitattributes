@@ -1,4 +1,0 @@
-# GitHub has no Potion grammar: colour .potion files as TypeScript, the
-# closest language it knows, without counting them as TypeScript in the
-# repository's language statistics.
-*.potion linguist-language=TypeScript -linguist-detectable
