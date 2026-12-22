@@ -66,6 +66,8 @@ pub struct Child {
     /// The type as written (`Counter`, `Shop.Payments`).
     pub ty: String,
     pub named: bool,
+    /// `Cart(user_id: _)`: the fields given at run time, the key.
+    pub keys: Vec<String>,
 }
 
 /// The entries that path `segs` names from supervisor `sup`, one `Field`
@@ -318,6 +320,11 @@ impl Resolved {
         sd.fields.iter().chain(sd.functions.iter()).find(|(n, _)| n == name).map(|(_, s)| *s)
     }
 
+    /// The supervisor entry whose field is `sym`.
+    pub fn child_of(&self, sym: usize) -> Option<&Child> {
+        self.structs.values().flat_map(|sd| sd.children.iter()).find(|c| c.field == sym)
+    }
+
     /// The struct (or server) a member gives, as written: a field's declared
     /// type (`server<Cache>` gives `Cache`), a supervisor child's server, or
     /// what a function returns. Handlers give nothing (their reply is not
@@ -405,7 +412,8 @@ impl Resolved {
             if let Some((n, _)) = self.structs.iter().find(|(_, sd)| sd.sym == s) {
                 return Some(n.clone());
             }
-            if self.symbols[s].kind == SymKind::Function {
+            // `App.Cart(42)`: a keyed entry gives its server.
+            if matches!(self.symbols[s].kind, SymKind::Function | SymKind::Field) {
                 return self.member_type(s);
             }
             return None;
@@ -818,7 +826,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             let mut k = open + 1;
             while k < end {
                 let stop = scan_to(&tokens, k, &[";"]).min(end);
-                let mut p = k;
+                let manual = txt(k) == "manual" && tokens.get(k + 1).is_some_and(is_ident);
+                let mut p = k + manual as usize;
                 let mut ty = String::new();
                 while tokens.get(p).is_some_and(is_ident) {
                     ty.push_str(txt(p));
@@ -831,6 +840,11 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 if !ty.is_empty() && txt(p + 1) == "(" {
                     let close = scan_to(&tokens, p + 2, &[]);
                     let named = txt(close + 1) == "as" && tokens.get(close + 2).is_some_and(is_ident);
+                    // `user_id: _`
+                    let keys: Vec<String> = (p + 2..close)
+                        .filter(|&a| txt(a) == "_" && txt(a - 1) == ":" && matches!(txt(a + 1), "," | ")"))
+                        .map(|a| txt(a - 2).to_string())
+                        .collect();
                     let def = if named { close + 2 } else { p };
                     let id = symbols.len();
                     symbols.push(Symbol { name: tokens[def].text.clone(), kind: SymKind::Field, def });
@@ -838,7 +852,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                         refs.insert(def, id);
                     }
                     fields.push((tokens[def].text.clone(), id));
-                    children.push(Child { name: tokens[def].text.clone(), field: id, ty, named });
+                    children.push(Child { name: tokens[def].text.clone(), field: id, ty, named, keys });
                 }
                 k = stop + 1;
             }

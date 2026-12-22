@@ -775,6 +775,28 @@ fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<C
     Some(items)
 }
 
+/// After `App.Cart.` for an entry opened per key (`Cart(user_id: _)`).
+fn keyed_items(c: &resolve::Child) -> Vec<CompletionItem> {
+    let keys = c.keys.join(", ");
+    let server = format!("server<{}>", c.ty);
+    let key_list = if c.keys.len() == 1 { "list<key>".to_string() } else { "list<(keys)>".to_string() };
+    [
+        ("find", format!("({keys}): Option<{server}>"), "The open server of a key, without opening it."),
+        ("keys", format!("(): {key_list}"), "The keys that are open."),
+        ("start", format!("({keys}): Result<{server}, :already_started>"), "Opens the server of a key."),
+        ("stop", format!("({keys}): void"), "Closes the server of a key."),
+    ]
+    .into_iter()
+    .map(|(name, detail, doc)| CompletionItem {
+        label: name.into(),
+        kind: Some(CompletionItemKind::FUNCTION),
+        detail: Some(detail),
+        documentation: Some(Documentation::String(doc.into())),
+        ..Default::default()
+    })
+    .collect()
+}
+
 /// The members of a server (`s.kind` CLASS) or supervisor (OBJECT): after
 /// `cache.` (`dot`) its call and cast handlers, without the state; after
 /// `Cache.` its functions and `start`; inside `Cache.start(` its fields;
@@ -901,6 +923,14 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
     }
     // `App.PaymentsEu.Ledger.` (a supervisor's child), `user.address.`: the member's type.
     if let Some((st, Some(f))) = r.remote.get(&k) {
+        // `App.Cart.` with `Cart(user_id: _)`: the entry's own functions.
+        let keyed = struct_file(path, &r, st).and_then(|(_, tr)| {
+            let id = tr.member(st.rsplit('.').next().unwrap_or(st), f)?;
+            tr.child_of(id).filter(|c| !c.keys.is_empty()).cloned()
+        });
+        if let Some(c) = keyed {
+            return Some(keyed_items(&c));
+        }
         let name = other_struct_return(path, &r, st, f)?;
         return members_anywhere(text, path, &r, &name, true, false);
     }
@@ -912,6 +942,9 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
         return None;
     }
     let sym = *r.refs.get(&k)?;
+    if let Some(c) = r.child_of(sym).filter(|c| !c.keys.is_empty()) {
+        return Some(keyed_items(c));
+    }
     if r.symbols[sym].kind == resolve::SymKind::Field {
         let name = r.member_type(sym)?;
         return members_anywhere(text, path, &r, &name, true, false);
@@ -1613,9 +1646,11 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             && matches!(toks[i - 1].text.as_str(), "{" | ";");
         if entry_head {
             // `Counter(count: 100) as Clicks;`: a server; `Payments();`: a
-            // supervisor of this file (its entries are reached through it).
-            let mut v = i;
-            let mut target = t.to_string();
+            // supervisor of this file (its entries are reached through it);
+            // `manual Room(city: _, number: _);`: one server per key.
+            let manual = t == "manual" && toks[i + 1].kind == potion_fmt::Kind::Word;
+            let mut v = i + manual as usize;
+            let mut target = toks[v].text.clone();
             while next(v + 1) == "." {
                 target.push('.');
                 target.push_str(next(v + 2));
@@ -1638,7 +1673,17 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 let named = next(c + 1) == "as" && toks.get(c + 2).is_some_and(|n| n.kind == potion_fmt::Kind::Word);
                 let at = if named { toks[c + 2] } else { toks[v] };
                 let short = target.rsplit('.').next().unwrap_or(&target);
-                let detail = if supervisors.contains(short) { format!("supervisor {target}") } else { format!("server<{target}>") };
+                let keys: Vec<&str> = (v + 2..c)
+                    .filter(|&a| toks[a].text == "_" && toks[a - 1].text == ":")
+                    .map(|a| toks[a - 2].text.as_str())
+                    .collect();
+                let detail = if supervisors.contains(short) {
+                    format!("supervisor {target}")
+                } else if keys.is_empty() {
+                    format!("server<{target}>")
+                } else {
+                    format!("{}server<{target}> by {}", if manual { "manual " } else { "" }, keys.join(", "))
+                };
                 let r = token_range(text, at);
                 add(&mut stack, &mut modules, DocumentSymbol {
                     name: at.text.clone(),
@@ -2114,6 +2159,15 @@ mod tests {
         assert_eq!(hover_text(src, 12, 6).as_deref(), Some("server Counter(count: int = 0)"));
         let labels: Vec<String> = struct_members(src, "App", false, false).unwrap().into_iter().map(|c| c.label).collect();
         assert_eq!(labels, ["Clicks", "Ledger", "Eu", "start"]);
+        let keyed = "server Cart(user_id: int, limit: int = 10) {\n    export call owner(state: Cart): int {\n        return state.user_id;\n    }\n}\nsupervisor App {\n    manual Cart(user_id: _, limit: 3);\n}\nmodule M {\n    export function f(): int {\n        return App.Cart(42).owner();\n    }\n}\n";
+        let r = resolve_typed(None, keyed).unwrap();
+        let entry = r.structs["App"].fields[0].1;
+        assert_eq!(r.child_of(entry).unwrap().keys, ["user_id"]);
+        // `user_id: _` names the field; `App.Cart(42).owner()`
+        assert_eq!(r.symbol_at(6, 17), Some(r.structs["Cart"].fields[0].1));
+        assert_eq!(r.symbol_at(10, 20), Some(entry));
+        assert_eq!(r.symbol_at(10, 30), Some(r.structs["Cart"].functions[0].1));
+        assert_eq!(hover_text(keyed, 10, 20).as_deref(), Some("App.Cart: manual server<Cart> by user_id"));
         let defaults = "module M {\n    export type R<T, E = string> = (:ok, T) | (:error, E);\n    export type P<A, B = A> = (A, B);\n    export function f(r: R<int>): P<int> {\n        return (1, 2);\n    }\n}\n";
         let r = resolve::resolve(defaults).unwrap();
         // `B = A` uses the `A` before it; `E` is one parameter, `string` none.
