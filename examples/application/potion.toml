@@ -1,0 +1,11 @@
+# An OTP application: `potion run` and `potion start` start `App` (after
+# the dependencies, if any) without `App.start()`.
+# Run: cd examples/application && potion run Visits today
+#  or: cd examples/application && potion start
+
+[project]
+name = "visits"
+version = "0.1.0"
+
+[application]
+supervisor = "App"

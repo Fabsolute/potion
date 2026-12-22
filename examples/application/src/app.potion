@@ -1,0 +1,24 @@
+// The application's top supervisor, named in potion.toml.
+server Counter(count: int = 0) {
+    export call get(state: Counter): int {
+        return state.count;
+    }
+
+    export cast add(state: Counter, n: int): Counter {
+        return {...state, count: state.count + n};
+    }
+}
+
+supervisor App {
+    Counter() as Visits;
+    Counter(count: 1_000) as Total;
+}
+
+module Visits {
+    // `App` is already running: the application started it.
+    export function today(): (int, int) {
+        App.Visits.add(3);
+        App.Total.add(3);
+        return (App.Visits.get(), App.Total.get());
+    }
+}

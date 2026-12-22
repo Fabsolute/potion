@@ -665,7 +665,9 @@ fn check_declaration(
     let mut k = 0;
     while k < deps.len() {
         if let Some(m) = modules(&deps[k].0) {
-            for s in resolve::type_structs(&m) {
+            // A supervisor's children too: `App` leads to `Payments`, and on.
+            let children = m.supervisor.iter().flat_map(|s| &s.children).map(|c| c.supervisor.clone().unwrap_or_else(|| c.ty.clone()));
+            for s in resolve::type_structs(&m).into_iter().chain(children) {
                 if !deps.iter().any(|(n, _)| *n == s) {
                     deps.push((s, deps[k].1));
                 }

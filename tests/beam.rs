@@ -2691,8 +2691,61 @@ fn application_projects() {
     std::fs::write(root.join("potion.toml"), "[project]\nname = \"Demo\"\n[application]\nsupervisor = \"App\"\n").unwrap();
     let out = potion(&["build"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("an application's `project.name` is its OTP name"), "{}", String::from_utf8_lossy(&out.stderr));
+    // The example project.
+    let example = root.parent().unwrap().join("example");
+    let _ = std::fs::remove_dir_all(&example);
+    std::fs::create_dir_all(example.join("src")).unwrap();
+    for f in ["potion.toml", "src/app.potion"] {
+        std::fs::copy(Path::new("examples/application").join(f), example.join(f)).unwrap();
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(["run", "Visits", "today"]).current_dir(&example).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{3,1003}", "{}", String::from_utf8_lossy(&out.stderr));
     // Without `[application]`, `start` has nothing to start.
     std::fs::write(root.join("potion.toml"), "[project]\nname = \"demo\"\n").unwrap();
     let out = potion(&["start"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("`start` needs a potion.toml with `[application]"), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn supervisor_paths_across_files() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // A file that names only `App`; `App`, `Payments`, `Ledger` and
+    // `Gateway` each in their own file. Checked as the editor does (plain
+    // folder and project), built, and run.
+    let files = [
+        ("Ledger.potion", "server Ledger(total: int = 0) { \
+            export call add(state: Ledger, n: int): (int, Ledger) { return (state.total + n, {...state, total: state.total + n}); } \
+            receive(state: Ledger, message: :reset): Ledger { return {...state, total: 0}; } }"),
+        ("Gateway.potion", "server Gateway(ledger: server<Ledger>) { export call pay(state: Gateway, n: int): int { return state.ledger.add(n); } }"),
+        ("Payments.potion", "supervisor Payments { Ledger(); Gateway(ledger: Ledger); }"),
+        ("App.potion", "supervisor App { Payments() as PaymentsEu; }"),
+        ("Use.potion", "module Use { export function f(): int { App.PaymentsEu.Ledger.add(1); let l = App.PaymentsEu.Ledger; \
+            send(App.PaymentsEu.Ledger, :reset); return App.PaymentsEu.Gateway.pay(2) + l.add(0); } }"),
+    ];
+    let mut plain = PathBuf::new();
+    for project in [false, true] {
+        let root = out_dir(if project { "paths_project" } else { "paths_plain" });
+        if !project {
+            plain = root.clone();
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        if project {
+            std::fs::write(root.join("potion.toml"), "[project]\nname = \"paths\"\n[build]\nsource = [\".\"]\n").unwrap();
+        }
+        for (name, text) in files {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        let user = root.join("Use.potion");
+        potion::check_file(&user, files[4].1, &[]).unwrap_or_else(|e| panic!("project {project}: {}", e.message));
+    }
+    let dir = plain;
+    let outs = potion::compile_files_with(&[dir.join("Use.potion")], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    for o in &outs {
+        potion::erlc(&potion::write_forms(o, &dir).unwrap(), &dir).unwrap();
+    }
+    assert_erlang(&dir, &["begin ok = 'Potion.App':start(), 4 =:= 'Potion.Use':f() end"]);
 }
