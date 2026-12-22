@@ -9,5 +9,5 @@ description = "Potion language support: syntax highlighting, indentation, bracke
 # changing the grammar, commit it and run editors/zed/sync.sh to update `rev`.
 [grammars.potion]
 repository = "file:///Users/uvv/dev/personal/potion"
-rev = "dcdca677689a2006726de1cd906981793a667d9b"
+rev = "4ddb33f036f1669c217f4620deeb6df40c1e3d45"
 path = "editors/tree-sitter-potion"
