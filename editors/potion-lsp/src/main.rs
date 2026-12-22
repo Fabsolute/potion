@@ -183,7 +183,7 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     .or_else(|| dot_completions(text, here.as_deref(), tdp))
                     .or_else(|| remote_completions(text, tdp))
                     .unwrap_or_else(|| {
-                    let mut items = ctor_completions(text, tdp).unwrap_or_default();
+                    let mut items = ctor_completions(text, here.as_deref(), tdp).unwrap_or_default();
                     items.extend(completions(text));
                     if let Some(here) = &here {
                         items.extend(module_completions(text, here));
@@ -363,8 +363,13 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
 /// Resolves `text`, with struct members (`ada.age`, `ada.birthday()`)
 /// linked through the types the compiler gives the variables.
 fn resolve_typed(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
-    let mut r = resolve::resolve(text)?;
-    if r.structs.is_empty() {
+    let r = resolve::resolve(text)?;
+    // Only files that may touch a struct need the type checker.
+    let capitalized_call = r.tokens.windows(2).any(|w| {
+        w[0].kind == potion_fmt::Kind::Word && w[0].text.starts_with(|c: char| c.is_ascii_uppercase()) && w[1].text == "("
+    });
+    let capitalized_type = r.remote.values().any(|(_, f)| f.is_none());
+    if r.structs.is_empty() && !capitalized_call && !capitalized_type {
         return Some(r);
     }
     let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, text));
@@ -374,8 +379,20 @@ fn resolve_typed(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
             _ => None,
         })
         .collect();
-    r.link_members(&|s| types.get(s).cloned().flatten());
-    Some(r)
+    // The struct a function of another file's struct returns.
+    let ret_cache = std::cell::RefCell::new(HashMap::<(String, String), Option<String>>::new());
+    let ret = |st: &str, f: &str| -> Option<String> {
+        let key = (st.to_string(), f.to_string());
+        if let Some(v) = ret_cache.borrow().get(&key) {
+            return v.clone();
+        }
+        let v = other_struct_return(path, &r, st, f);
+        ret_cache.borrow_mut().insert(key, v.clone());
+        v
+    };
+    let mut linked = r.clone();
+    linked.link_members(&|s| types.get(s).cloned().flatten(), &ret);
+    Some(linked)
 }
 
 /// The compiler's type for variable or parameter symbol `sym`.
@@ -399,6 +416,27 @@ fn binding_type<'a>(
         .rev()
         .find(|b| b.name == sym.name && (Some((b.span.line, b.span.col)) == let_at || (b.span.line, b.span.col) == name_at))
         .map(|b| &b.ty)
+}
+
+/// The struct that function `f` of struct `st` (of another file) returns.
+fn other_struct_return(path: Option<&Path>, r: &resolve::Resolved, st: &str, f: &str) -> Option<String> {
+    let (_, tr) = struct_file(path, r, st)?;
+    let sd = tr.local_struct(st)?;
+    let &(_, id) = sd.functions.iter().find(|(n, _)| n == f)?;
+    tr.return_type_of(tr.symbols[id].def)
+}
+
+/// The text and resolution of the file declaring struct `name` (as written
+/// in `r`'s file, or full), in the project of `path`.
+fn struct_file(path: Option<&Path>, r: &resolve::Resolved, name: &str) -> Option<(String, resolve::Resolved)> {
+    let here = path?;
+    let modules = project::modules(here);
+    let full = r.qualify_name(name, &|m| modules.iter().any(|(n, _)| n == m));
+    let file = project::module_file(here, &full)?;
+    let text = std::fs::read_to_string(&file).ok()?;
+    let tr = resolve::resolve(&text)?;
+    tr.local_struct(&full)?;
+    Some((text, tr))
 }
 
 fn analyze(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
@@ -552,6 +590,15 @@ fn remote_target(
         }
     }
     let (path, target_text, tr) = open(module_file(&module)?)?;
+    // A struct: the struct itself, or one of its fields or functions.
+    let short = module.rsplit('.').next().unwrap_or(&module);
+    if let Some(sd) = tr.local_struct(short).filter(|_| tr.struct_full(short).as_deref() == Some(module.as_str())) {
+        let sym = match &function {
+            Some(f) => sd.fields.iter().chain(sd.functions.iter()).find(|(n, _)| n == f)?.1,
+            None => sd.sym,
+        };
+        return Some((path, target_text, tr, sym));
+    }
     let sym = match &function {
         Some(f) => *tr.functions.get(f)?,
         None => tr.module.as_ref().filter(|(n, _)| *n == module)?.1,
@@ -580,6 +627,15 @@ fn lib_file(module: &str) -> Option<PathBuf> {
 /// The fields and functions of a struct declared in `text`, as completions:
 /// after `value.` (`dot`), its fields and the functions taking it first;
 /// after `User.`, all its functions; inside `User(`, its fields as `name: `.
+/// `struct_members` for a struct of this file or of another one.
+fn members_anywhere(text: &str, path: Option<&Path>, r: &resolve::Resolved, name: &str, dot: bool, ctor: bool) -> Option<Vec<CompletionItem>> {
+    if r.local_struct(name).is_some() {
+        return struct_members(text, name, dot, ctor);
+    }
+    let (other, _) = struct_file(path, r, name)?;
+    struct_members(&other, name, dot, ctor)
+}
+
 fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<CompletionItem>> {
     fn find(syms: Vec<DocumentSymbol>, name: &str) -> Option<DocumentSymbol> {
         syms.into_iter().find_map(|s| if s.kind == SymbolKind::STRUCT && s.name == name { Some(s) } else { find(s.children.unwrap_or_default(), name) })
@@ -632,7 +688,12 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
     }
     // The text without `.partial`, so that it may still type-check.
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-    let cut: String = line.chars().take(recv_end).chain(line.chars().skip(col)).collect();
+    let rest: String = line.chars().skip(col).collect();
+    let mut cut: String = line.chars().take(recv_end).chain(rest.chars()).collect();
+    // `let q = ada.` while typing: end the statement so the file checks.
+    if rest.trim().is_empty() && !cut.trim_end().ends_with([';', '{', ',', '(']) {
+        cut.push(';');
+    }
     lines[line0] = cut;
     let fixed = lines.join("\n");
     let r = resolve::resolve(&fixed)?;
@@ -655,11 +716,21 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
             }
             o -= 1;
         }
-        let name = &r.tokens[o.checked_sub(1)?].text;
-        return r.structs.contains_key(name).then(|| struct_members(text, name, true, false)).flatten();
+        // `User(...).` or `f(...).`: what the call gives.
+        let typed = resolve_typed(path, &fixed)?;
+        let ret = |st: &str, f: &str| other_struct_return(path, &typed, st, f);
+        let name = typed.value_struct_at(k, &|_| None, &ret).or_else(|| {
+            let n = &r.tokens[o.checked_sub(1)?].text;
+            n.starts_with(|c: char| c.is_ascii_uppercase()).then(|| n.clone())
+        })?;
+        return members_anywhere(text, path, &r, &name, true, false);
     }
-    if r.structs.contains_key(&tok.text) {
-        return struct_members(text, &tok.text, false, false);
+    // `User.`: a struct's functions.
+    if tok.text.starts_with(|c: char| c.is_ascii_uppercase()) && !r.refs.get(&k).is_some_and(|&s| r.symbols[s].kind != resolve::SymKind::Type) {
+        if let Some(items) = members_anywhere(text, path, &r, &tok.text, false, false) {
+            return Some(items);
+        }
+        return None;
     }
     let sym = *r.refs.get(&k)?;
     let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, &fixed));
@@ -671,16 +742,16 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
             let def = r.symbols[sym].def;
             let next = |i: usize| r.tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
             match (next(def + 1), next(def + 2)) {
-                (":", t) | ("=", t) if r.structs.contains_key(t) => t.to_string(),
+                (":", t) | ("=", t) if t.starts_with(|c: char| c.is_ascii_uppercase()) => t.to_string(),
                 _ => return None,
             }
         }
     };
-    struct_members(text, &name, true, false)
+    members_anywhere(text, path, &r, &name, true, false)
 }
 
 /// Inside `User(`: the struct's fields, as `name: `.
-fn ctor_completions(text: &str, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
+fn ctor_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
     let r = resolve::resolve(text)?;
     let line0 = tdp.position.line as usize + 1;
     let col = utf16_to_char_col(text.lines().nth(line0 - 1).unwrap_or(""), tdp.position.character as usize);
@@ -699,7 +770,10 @@ fn ctor_completions(text: &str, tdp: &TextDocumentPositionParams) -> Option<Vec<
         }
         if d < 0 {
             let name = &r.tokens[k.checked_sub(1)?].text;
-            return r.structs.contains_key(name).then(|| struct_members(text, name, false, true)).flatten();
+            if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+                return None;
+            }
+            return members_anywhere(text, path, &r, name, false, true);
         }
     }
     None
@@ -1656,6 +1730,34 @@ mod tests {
         assert_eq!(hover_text(src, 9, 35).as_deref(), Some("User.age: int = 0"));
         assert_eq!(hover_text(src, 8, 19).as_deref(), Some("struct User(name: string, age: int = 0)"));
         assert_eq!(hover_text(src, 8, 30).as_deref(), Some("export function older(user: User): User"));
+    }
+
+    #[test]
+    fn structs_of_other_files() {
+        let dir = std::env::temp_dir().join(format!("potion-lsp-structs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let user = "struct User(name: string, age: int = 0) {\n    export function older(user: User): User {\n        return {...user, age: user.age + 1};\n    }\n}\n";
+        let app = "module App {\n    export function f(u: User): int {\n        let ada = User(\"Ada\", age: 36);\n        return u.older().age + ada.age;\n    }\n}\n";
+        std::fs::write(dir.join("User.potion"), user).unwrap();
+        std::fs::write(dir.join("App.potion"), app).unwrap();
+        let path = dir.join("App.potion");
+        let r = analyze(Some(&path), app).unwrap();
+        let key = |l: usize, c: usize| r.remote_at(l, c).cloned();
+        let member = |m: &str| Some(("User".to_string(), Some(m.to_string())));
+        // `User(`, `age: 36`, `u.older()`, `.age` on its result, `ada.age`
+        assert_eq!(key(2, 18), Some(("User".to_string(), None)));
+        assert_eq!(key(2, 31), member("age"));
+        assert_eq!(key(3, 17), member("older"));
+        assert_eq!(key(3, 25), member("age"));
+        assert_eq!(key(3, 35), member("age"));
+        // The declaring file names the same field.
+        let ur = analyze(Some(&dir.join("User.potion")), user).unwrap();
+        assert_eq!(ur.project_key_at(0, 26), member("age"));
+        assert_eq!(ur.project_occurrences(&member("age").unwrap()).len(), 3);
+        let (target, _, tr, sym) = remote_target(&Docs::new(), Some(&path), app, 3, 25).unwrap();
+        assert_eq!(target.file_name().unwrap(), "User.potion");
+        assert_eq!(tr.symbols[sym].name, "age");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

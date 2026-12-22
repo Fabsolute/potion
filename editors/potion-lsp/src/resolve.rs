@@ -36,6 +36,8 @@ pub struct StructDecl {
     pub functions: Vec<(String, usize)>,
     /// Tokens from `struct` to the end of its declaration.
     pub span: (usize, usize),
+    /// At the top of the file (not private to the module).
+    pub top: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -47,6 +49,7 @@ pub struct Symbol {
     pub def: usize,
 }
 
+#[derive(Clone)]
 pub struct Resolved {
     pub tokens: Vec<Token>,
     pub symbols: Vec<Symbol>,
@@ -155,6 +158,13 @@ impl Resolved {
         if let Some(((m, f), _)) = self.extern_fns.iter().find(|(_, s)| **s == sym) {
             return Some((m.clone(), Some(f.clone())));
         }
+        // A struct of this file, or one of its fields or functions.
+        for (short, sd) in &self.structs {
+            let member = sd.fields.iter().chain(sd.functions.iter()).find(|(_, s)| *s == sym);
+            if sd.sym == sym || member.is_some() {
+                return Some((self.struct_full(short)?, member.map(|(n, _)| n.clone())));
+            }
+        }
         let (m, msym) = self.module.as_ref()?;
         if *msym == sym {
             return Some((m.clone(), None));
@@ -173,6 +183,17 @@ impl Resolved {
     /// (an extern block or this file's Potion module of that name), plus
     /// `Module.function` calls.
     pub fn project_occurrences(&self, key: &(String, Option<String>)) -> Vec<usize> {
+        let own_struct = self.structs.keys().find(|s| self.struct_full(s).as_deref() == Some(key.0.as_str()));
+        if let Some(sd) = own_struct.map(|s| &self.structs[s]) {
+            let local = match &key.1 {
+                None => Some(sd.sym),
+                Some(f) => sd.fields.iter().chain(sd.functions.iter()).find(|(n, _)| n == f).map(|(_, s)| *s),
+            };
+            let mut v = local.map(|s| self.occurrences(s)).unwrap_or_default();
+            v.extend(self.remote.iter().filter(|(_, k)| *k == key).map(|(t, _)| *t));
+            v.sort_unstable();
+            return v;
+        }
         let own = self.module.as_ref().filter(|(m, _)| *m == key.0);
         let local = match (&key.1, own) {
             (None, Some((_, s))) => Some(s),
@@ -191,66 +212,123 @@ impl Resolved {
         self.structs.get(full.rsplit('.').next().unwrap_or(full))
     }
 
-    /// Links `value.field`, `value.f()`, `value.f` and `{...value, field: v}`
-    /// to this file's struct declarations; `struct_of` gives the struct of
-    /// a variable or parameter symbol (from the type checker).
-    pub fn link_members(&mut self, struct_of: &dyn Fn(usize) -> Option<String>) {
+    /// The full name of struct `short` declared here: `Ns.User`, or
+    /// `Module.Item` for one private to the module.
+    pub fn struct_full(&self, short: &str) -> Option<String> {
+        let sd = self.structs.get(short)?;
+        let module = self.module.as_ref().map(|(m, _)| m.clone());
+        Some(match (sd.top, &self.namespace, module) {
+            (false, _, Some(m)) => format!("{m}.{short}"),
+            (_, Some(ns), _) => format!("{ns}.{short}"),
+            _ => short.to_string(),
+        })
+    }
+
+    /// The type a function returns, when it is a single name (`User`,
+    /// `Shop.Item`): `def` is the function's name token.
+    pub fn return_type_of(&self, def: usize) -> Option<String> {
         let txt = |i: usize| self.tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
-        let mut links: Vec<(usize, usize)> = Vec::new();
-        // The struct of the value ending at token `k`.
-        let value_struct = |k: usize| -> Option<String> {
-            match txt(k) {
-                ")" => {
-                    // `User("Ada")`: a construction.
-                    let mut d = 0i32;
-                    let mut o = k;
-                    loop {
-                        match txt(o) {
-                            ")" => d += 1,
-                            "(" => d -= 1,
-                            _ => {}
-                        }
-                        if d == 0 || o == 0 {
-                            break;
-                        }
-                        o -= 1;
-                    }
-                    let s = *self.refs.get(&o.checked_sub(1)?)?;
-                    self.structs.iter().find(|(_, sd)| sd.sym == s).map(|(n, _)| n.clone())
-                }
-                _ => {
-                    let s = *self.refs.get(&k)?;
-                    matches!(self.symbols[s].kind, SymKind::Variable | SymKind::Parameter)
-                        .then(|| struct_of(s))
-                        .flatten()
-                }
+        let open = (def..self.tokens.len().min(def + 64)).find(|&k| txt(k) == "(")?;
+        let close = scan_to(&self.tokens, open + 1, &[]);
+        if txt(close + 1) != ":" {
+            return None;
+        }
+        let mut name = txt(close + 2).to_string();
+        let mut k = close + 3;
+        while txt(k) == "." && self.tokens.get(k + 1).is_some_and(is_ident) {
+            name.push('.');
+            name.push_str(txt(k + 1));
+            k += 2;
+        }
+        name.starts_with(|c: char| c.is_ascii_uppercase()).then_some(name)
+    }
+
+    /// The struct (as written or full) of the value ending at token `k`: a
+    /// variable (`struct_of`), a construction `User(...)`, or a call whose
+    /// function returns one (`ret` for functions of other files' structs).
+    /// `value_struct` for callers outside: the struct of the value ending
+    /// at token `k`, from this resolution's links.
+    pub fn value_struct_at(
+        &self,
+        k: usize,
+        struct_of: &dyn Fn(usize) -> Option<String>,
+        ret: &dyn Fn(&str, &str) -> Option<String>,
+    ) -> Option<String> {
+        self.value_struct(k, struct_of, ret)
+    }
+
+    fn value_struct(
+        &self,
+        k: usize,
+        struct_of: &dyn Fn(usize) -> Option<String>,
+        ret: &dyn Fn(&str, &str) -> Option<String>,
+    ) -> Option<String> {
+        let txt = |i: usize| self.tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
+        if txt(k) != ")" {
+            let s = *self.refs.get(&k)?;
+            return matches!(self.symbols[s].kind, SymKind::Variable | SymKind::Parameter).then(|| struct_of(s)).flatten();
+        }
+        let mut d = 0i32;
+        let mut o = k;
+        loop {
+            match txt(o) {
+                ")" => d += 1,
+                "(" => d -= 1,
+                _ => {}
             }
-        };
-        let member = |sd: &StructDecl, name: &str| {
-            sd.fields.iter().chain(sd.functions.iter()).find(|(n, _)| n == name).map(|(_, id)| *id)
-        };
+            if d == 0 || o == 0 {
+                break;
+            }
+            o -= 1;
+        }
+        let callee = o.checked_sub(1)?;
+        if let Some(&s) = self.refs.get(&callee) {
+            if let Some((n, _)) = self.structs.iter().find(|(_, sd)| sd.sym == s) {
+                return Some(n.clone());
+            }
+            if self.symbols[s].kind == SymKind::Function {
+                return self.return_type_of(self.symbols[s].def);
+            }
+            return None;
+        }
+        match self.remote.get(&callee)? {
+            // `User(...)` of another file
+            (m, None) => Some(m.clone()),
+            (m, Some(f)) => ret(m, f),
+        }
+    }
+
+    /// Links `value.field`, `value.f()`, `value.f` and `{...value, field: v}`:
+    /// to this file's struct declarations, or as `(struct, Some(member))` in
+    /// `remote` for a struct of another file. `struct_of` gives the struct
+    /// of a variable or parameter symbol (from the type checker), `ret` the
+    /// struct a function of another file's struct returns.
+    pub fn link_members(&mut self, struct_of: &dyn Fn(usize) -> Option<String>, ret: &dyn Fn(&str, &str) -> Option<String>) {
         for j in 1..self.tokens.len() {
-            if txt(j) == "." && is_ident(&self.tokens.get(j + 1).cloned().unwrap_or_else(|| self.tokens[j].clone())) && !self.refs.contains_key(&(j + 1)) && !self.remote.contains_key(&(j + 1)) {
-                if let Some(sd) = value_struct(j - 1).and_then(|n| self.local_struct(&n)) {
-                    if let Some(id) = member(sd, txt(j + 1)) {
-                        links.push((j + 1, id));
-                    }
+            let text = |r: &Self, i: usize| r.tokens.get(i).map(|t| t.text.clone()).unwrap_or_default();
+            if text(self, j) == "."
+                && self.tokens.get(j + 1).is_some_and(is_ident)
+                && !self.refs.contains_key(&(j + 1))
+                && !self.remote.contains_key(&(j + 1))
+            {
+                if let Some(st) = self.value_struct(j - 1, struct_of, ret) {
+                    let name = text(self, j + 1);
+                    self.link(j + 1, &st, &name);
                 }
             }
             // `{...user, age: 37}`
-            if txt(j) == "..." && txt(j - 1) == "{" {
-                if let Some(sd) = value_struct(j + 1).and_then(|n| self.local_struct(&n)) {
+            if text(self, j) == "..." && text(self, j - 1) == "{" {
+                if let Some(st) = self.value_struct(j + 1, struct_of, ret) {
                     let mut d = 0i32;
                     let mut k = j + 2;
                     while k < self.tokens.len() {
-                        match txt(k) {
+                        match text(self, k).as_str() {
                             "(" | "[" | "{" => d += 1,
                             ")" | "]" | "}" if d == 0 => break,
                             ")" | "]" | "}" => d -= 1,
-                            ":" if d == 0 && txt(k - 2) == "," => {
-                                if let Some(id) = sd.fields.iter().find(|(n, _)| n == txt(k - 1)).map(|(_, id)| *id) {
-                                    links.push((k - 1, id));
-                                }
+                            ":" if d == 0 && text(self, k - 2) == "," => {
+                                let name = text(self, k - 1);
+                                self.link(k - 1, &st, &name);
                             }
                             _ => {}
                         }
@@ -259,7 +337,20 @@ impl Resolved {
                 }
             }
         }
-        self.refs.extend(links);
+    }
+
+    /// Token `t` names member `name` of struct `st`.
+    fn link(&mut self, t: usize, st: &str, name: &str) {
+        match self.local_struct(st) {
+            Some(sd) => {
+                if let Some(&(_, id)) = sd.fields.iter().chain(sd.functions.iter()).find(|(n, _)| n == name) {
+                    self.refs.insert(t, id);
+                }
+            }
+            None => {
+                self.remote.insert(t, (st.to_string(), Some(name.to_string())));
+            }
+        }
     }
 
     pub fn symbol_at(&self, line0: usize, col: usize) -> Option<usize> {
@@ -351,6 +442,7 @@ fn bind_pattern(
     shorthand: &mut std::collections::HashSet<usize>,
     scopes: &[HashMap<String, usize>],
     structs: &HashMap<String, StructDecl>,
+    remote: &mut HashMap<usize, (String, Option<String>)>,
 ) -> Vec<(String, usize)> {
     let txt = |i: usize| tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
     let mut stack: Vec<&str> = Vec::new();
@@ -372,8 +464,13 @@ fn bind_pattern(
             // `User(name, active: false)`, `Shop.Item(n)`: a struct pattern.
             _ if is_ident(&tokens[k]) && txt(k + 1) == "(" => {
                 if k == 0 || txt(k - 1) != "." {
-                    if let Some(sd) = structs.get(s) {
-                        refs.insert(k, sd.sym);
+                    match structs.get(s) {
+                        Some(sd) => {
+                            refs.insert(k, sd.sym);
+                        }
+                        None => {
+                            remote.insert(k, (s.to_string(), None));
+                        }
                     }
                 }
                 stack.push("S(");
@@ -385,9 +482,18 @@ fn bind_pattern(
             _ if is_ident(&tokens[k]) && txt(k + 1) == "." => {}
             // `active: false` in `User(...)`: a field, then its pattern.
             _ if is_ident(&tokens[k]) && stack.last() == Some(&"S(") && txt(k + 1) == ":" && matches!(txt(k - 1), "(" | ",") => {
-                let field = spats.last().and_then(|n| structs.get(n)).and_then(|sd| sd.fields.iter().find(|(f, _)| f == s));
-                if let Some(&(_, id)) = field {
-                    refs.insert(k, id);
+                match spats.last().map(|n| (n, structs.get(n))) {
+                    Some((_, Some(sd))) => {
+                        if let Some(&(_, id)) = sd.fields.iter().find(|(f, _)| f == s) {
+                            refs.insert(k, id);
+                        }
+                    }
+                    // `Shop.Item(n, price: p)`: the struct is the last segment,
+                    // its module is not known here.
+                    Some((n, None)) if k > 0 && !n.is_empty() => {
+                        remote.insert(k, (n.clone(), Some(s.to_string())));
+                    }
+                    _ => {}
                 }
                 k += 2;
                 continue;
@@ -536,7 +642,13 @@ pub fn resolve(text: &str) -> Option<Resolved> {
     // Structs: `struct User<T>?(field: type = default, ...) { ... }` or `;`.
     let mut structs: HashMap<String, StructDecl> = HashMap::new();
     let mut type_params: Vec<(usize, usize, Vec<(String, usize)>)> = Vec::new();
+    let mut brace_depth = 0usize;
     for i in 0..tokens.len() {
+        match txt(i) {
+            "{" => brace_depth += 1,
+            "}" => brace_depth = brace_depth.saturating_sub(1),
+            _ => {}
+        }
         if !(txt(i) == "struct"
             && tokens.get(i + 1).is_some_and(is_ident)
             && matches!(txt(i + 2), "(" | "<")
@@ -565,7 +677,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             }
             k = scan_to(&tokens, k + 1, &[","]) + 1;
         }
-        structs.insert(tokens[i + 1].text.clone(), StructDecl { sym, fields, functions: Vec::new(), span: (i, end) });
+        structs.insert(tokens[i + 1].text.clone(), StructDecl { sym, fields, functions: Vec::new(), span: (i, end), top: brace_depth == 0 });
     }
     // The innermost struct whose declaration holds token `k`.
     let struct_at = |structs: &HashMap<String, StructDecl>, k: usize| -> Option<String> {
@@ -687,7 +799,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             let mut k = j + 1;
             while k < close {
                 let colon = scan_to(&tokens, k, &[":", ","]).min(close);
-                let names = bind_pattern(&tokens, k, colon, SymKind::Parameter, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs);
+                let names = bind_pattern(&tokens, k, colon, SymKind::Parameter, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs, &mut remote);
                 scopes[0].extend(names);
                 k = scan_to(&tokens, colon, &[","]).min(close) + 1;
             }
@@ -726,7 +838,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     k + 1
                 } else {
                 let end = scan_to(&tokens, k, &["if", "->"]);
-                let names = bind_pattern(&tokens, k, end, SymKind::Variable, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs);
+                let names = bind_pattern(&tokens, k, end, SymKind::Variable, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs, &mut remote);
                 scopes[si] = names.into_iter().collect();
                 end
                 }
@@ -759,7 +871,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 };
                 if let Some(arrow) = arrow {
                     let keep = scopes.len();
-                    let names = bind_pattern(&tokens, j + 1, close, SymKind::Parameter, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs);
+                    let names = bind_pattern(&tokens, j + 1, close, SymKind::Parameter, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs, &mut remote);
                     scopes.push(names.into_iter().collect());
                     let body = arrow + 1;
                     let end = if txt(body) == "{" { scan_to(&tokens, body + 1, &[]) + 1 } else { scan_to(&tokens, body, &[","]) };
@@ -771,8 +883,17 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             match t.text.as_str() {
                 "(" | "[" => {
                     open.push("(");
-                    if t.text == "(" && j > 0 && structs.contains_key(txt(j - 1)) && !(j > 1 && txt(j - 2) == ".") {
-                        ctor.push((open.len(), txt(j - 1).to_string()));
+                    // `User(`: a construction of a struct of this file, or
+                    // (capitalized, not a function) of another file's.
+                    let callee = if j > 0 { txt(j - 1) } else { "" };
+                    let is_ctor = t.text == "("
+                        && !(j > 1 && txt(j - 2) == ".")
+                        && (structs.contains_key(callee)
+                            || (callee.starts_with(|c: char| c.is_ascii_uppercase())
+                                && !functions.contains_key(callee)
+                                && !own_fns.iter().any(|(n, _)| n == callee)));
+                    if is_ctor {
+                        ctor.push((open.len(), callee.to_string()));
                     }
                 }
                 ")" | "]" => {
@@ -787,9 +908,16 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     && matches!(txt(j - 1), "(" | ",")
                     && ctor.last().is_some_and(|c| c.0 == open.len()) =>
                 {
-                    let sd = &structs[&ctor.last().unwrap().1];
-                    if let Some(&(_, id)) = sd.fields.iter().find(|(f, _)| *f == t.text) {
-                        refs.insert(j, id);
+                    let st = &ctor.last().unwrap().1;
+                    match structs.get(st) {
+                        Some(sd) => {
+                            if let Some(&(_, id)) = sd.fields.iter().find(|(f, _)| *f == t.text) {
+                                refs.insert(j, id);
+                            }
+                        }
+                        None => {
+                            remote.insert(j, (st.clone(), Some(t.text.clone())));
+                        }
                     }
                 }
                 "," if matches_.last().is_some_and(|m| m.0 == open.len()) && txt(j + 1) != "}" => {
@@ -850,7 +978,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 // the first block only.
                 "let" if j > 0 && txt(j - 1) == "if" => {
                     let eq = scan_to(&tokens, j + 1, &["="]);
-                    let names = bind_pattern(&tokens, j + 1, eq, SymKind::Variable, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs);
+                    let names = bind_pattern(&tokens, j + 1, eq, SymKind::Variable, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs, &mut remote);
                     let block = scan_to(&tokens, eq + 1, &["{"]);
                     if_let.push((block, names));
                     j = eq;
@@ -860,7 +988,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 // `let [first, ...rest] = xs;`, `let :ok = x else { ... };`
                 "let" if !(tokens.get(j + 1).is_some_and(is_ident) && matches!(txt(j + 2), "=" | ":")) => {
                     let end = scan_to(&tokens, j + 1, &["="]);
-                    let names = bind_pattern(&tokens, j + 1, end, SymKind::Variable, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs);
+                    let names = bind_pattern(&tokens, j + 1, end, SymKind::Variable, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs, &mut remote);
                     pending.push((scopes.len() - 1, names));
                     j = end;
                     continue;
@@ -956,6 +1084,9 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     } else if let Some(sd) = structs.get(&t.text) {
                         // `User(...)`: a construction.
                         refs.insert(j, sd.sym);
+                    } else if txt(j + 1) == "(" && t.text.starts_with(|c: char| c.is_ascii_uppercase()) && !functions.contains_key(&t.text) {
+                        // A struct of another file.
+                        remote.insert(j, (t.text.clone(), None));
                     } else if let Some(&id) = functions.get(&t.text) {
                         refs.insert(j, id);
                     } else if txt(j + 1) == "(" && potion::builtin::native_function(&t.text).is_some() {
@@ -1008,6 +1139,9 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             remote_types.insert(ty, (module, tokens[ty].text.clone()));
         } else if let Some(m) = lib_type_module(name) {
             lib_types.insert(k, (m, name.clone()));
+        } else if name.starts_with(|c: char| c.is_ascii_uppercase()) && prev != "." && txt(k + 1) != "." {
+            // A struct of another file, used as a type.
+            remote.insert(k, (name.clone(), None));
         }
     }
     Some(Resolved { tokens, symbols, refs, remote, namespace, uses, extern_modules, extern_fns, module, functions, shorthand, types, remote_types, lib_types, lib_calls, structs })

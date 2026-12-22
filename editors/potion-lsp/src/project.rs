@@ -79,9 +79,17 @@ pub fn modules(path: &Path) -> Vec<(String, PathBuf)> {
                 .into_iter()
                 .filter_map(|f| {
                     let text = std::fs::read_to_string(&f).ok()?;
-                    let (name, _) = crate::resolve::resolve(&text)?.module?;
-                    Some((name, f))
+                    let r = crate::resolve::resolve(&text)?;
+                    // The module, and the structs at the top of the file.
+                    let mut out: Vec<(String, PathBuf)> = r.module.iter().map(|(n, _)| (n.clone(), f.clone())).collect();
+                    for (short, sd) in &r.structs {
+                        if sd.top {
+                            out.push((r.struct_full(short)?, f.clone()));
+                        }
+                    }
+                    Some(out)
                 })
+                .flatten()
                 .collect();
             PLAIN_MODULES.with(|c| c.borrow_mut().insert(key, m.clone()));
             m
