@@ -70,4 +70,21 @@ module A {
         for x in xs if x > limit { limit = x; c = c + 1; }
         return c;
     }
+    // A pattern name or lambda parameter hides the outer `x`, also after
+    // an inner block.
+    export function hide(r: Option<int>, c: bool): (int, int) {
+        let x = 1;
+        let h = (x: int) => {
+            if c { }
+            return x;
+        };
+        match r {
+            (:ok, x) -> {
+                if c { }
+                return (x, h(5));
+            }
+            :none -> {}
+        }
+        return (x, h(5));
+    }
 }

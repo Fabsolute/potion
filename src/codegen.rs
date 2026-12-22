@@ -1287,6 +1287,13 @@ fn bind_names(env: &mut Env, p: &Pattern) {
     }
 }
 
+/// A name bound by a pattern or a lambda parameter, hiding any variable of
+/// that name: it is not assignable, and `merge` leaves it alone.
+fn shadow(env: &mut Env, name: &str, v: &str) {
+    env.insert(name.to_string(), v.to_string());
+    env.remove(&format!("#{name}"));
+}
+
 /// `name = ...;` as the Erlang variable `v`.
 fn assign(env: &mut Env, name: &str, v: &str) {
     env.insert(name.to_string(), v.to_string());
@@ -1655,7 +1662,7 @@ impl FnGen {
             .iter()
             .map(|(name, _, _)| {
                 let v = self.fresh_var(name);
-                env2.insert(name.clone(), v.clone());
+                shadow(&mut env2, &name, &v);
                 var(l, &v)
             })
             .collect();
@@ -1771,7 +1778,7 @@ impl FnGen {
             .iter()
             .map(|n| {
                 let v = self.fresh_var(n);
-                benv.insert(n.clone(), v.clone());
+                shadow(&mut benv, &n, &v);
                 // Bound by a pattern: not assignable, so no `#`.
                 benv.remove(&format!("#{n}"));
                 var(l, &v)
@@ -1835,7 +1842,7 @@ impl FnGen {
             Pattern::Skip => format!("{{var,{l},'_'}}"),
             Pattern::Name(name, _) => {
                 let v = self.fresh_var(name);
-                env.insert(name.clone(), v.clone());
+                shadow(env, &name, &v);
                 var(l, &v)
             }
             Pattern::Tuple(items, _) => {
@@ -1875,7 +1882,7 @@ impl FnGen {
             Pattern::As(inner, name, _) => {
                 let p = self.pattern(l, inner, key_env, env, post);
                 let v = self.fresh_var(name);
-                env.insert(name.clone(), v.clone());
+                shadow(env, &name, &v);
                 format!("{{match,{l},{p},{}}}", var(l, &v))
             }
             Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) | Pattern::After(_) => {
@@ -1903,7 +1910,7 @@ impl FnGen {
             Pattern::Skip => format!("{{var,{l},'_'}}"),
             Pattern::Name(name, _) => {
                 let v = self.fresh_var(name);
-                env.insert(name.clone(), v.clone());
+                shadow(env, &name, &v);
                 var(l, &v)
             }
             Pattern::Literal(e) => self.expr(e, key_env),
@@ -1911,14 +1918,14 @@ impl FnGen {
             Pattern::As(inner, name, _) => {
                 let p = self.mpattern(l, inner, key_env, env, c);
                 let v = self.fresh_var(name);
-                env.insert(name.clone(), v.clone());
+                shadow(env, &name, &v);
                 format!("{{match,{l},{p},{}}}", var(l, &v))
             }
             Pattern::Typed(inner, ty, _) => {
                 let v = match &**inner {
                     Pattern::Name(name, _) => {
                         let v = self.fresh_var(name);
-                        env.insert(name.clone(), v.clone());
+                        shadow(env, &name, &v);
                         v
                     }
                     _ => self.fresh_tmp(),
@@ -2068,7 +2075,7 @@ impl FnGen {
                 let code = self.expr(e, &env);
                 let v = self.fresh_var(name);
                 let mut env2 = env;
-                env2.insert(name.clone(), v.clone());
+                shadow(&mut env2, &name, &v);
                 let mut body = vec![format!("{{match,{l},{},{code}}}", var(l, &v))];
                 body.extend(self.lifted(more, stmts, env2, conts, l));
                 body
@@ -2078,7 +2085,7 @@ impl FnGen {
                 let ty = e.ty.clone().expect("typed");
                 let v = self.fresh_var(name);
                 let mut env2 = env;
-                env2.insert(name.clone(), v.clone());
+                shadow(&mut env2, &name, &v);
                 let continue_code = self.lifted(more, stmts, env2, conts, l).join(",");
                 let atom_ok = ty.members().iter().any(|m| matches!(m, Type::AtomLit(a) if a == "ok"));
                 let ok_pattern = if atom_ok {
@@ -2179,7 +2186,7 @@ impl FnGen {
                         let name = "match@1".to_string();
                         let v = g.fresh_var(&name);
                         let mut env2 = outer_env.clone();
-                        env2.insert(name.clone(), v.clone());
+                        shadow(&mut env2, &name, &v);
                         let mut s = stmt.clone();
                         match &mut s {
                             Stmt::Let { value, .. } | Stmt::LetPattern { value, .. } => {
@@ -2318,7 +2325,7 @@ impl FnGen {
                     let v = self.fresh("Arg");
                     code.push(format!("{{match,{l},{},{value}}}", var(l, &v)));
                     let name = format!("spawn@{i}");
-                    env2.insert(name.clone(), v);
+                    shadow(&mut env2, &name, &v);
                     let ty = a.ty.clone();
                     *a = Expr::new(ExprKind::Var(name), a.span);
                     a.ty = ty;

@@ -3260,6 +3260,7 @@ fn assignment_and_loop_control() {
             "'Potion.A':lam() =:= {1, 10}",
             // The filter sees the assigned values.
             "'Potion.A':filt([1, 3, 2, 5, 4]) =:= 3",
+            "{'Potion.A':hide({ok, 7}, true), 'Potion.A':hide(none, true)} =:= {{7, 5}, {1, 5}}",
         ],
     );
     let errors: &[(&str, &str)] = &[
