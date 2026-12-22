@@ -42,7 +42,9 @@ module Lambdas {
     // With a written return type a lambda can use `?`, which leaves the lambda.
     export function parse_all(texts: list<string>): list<Result<int, string>> {
         return List.map(texts, (t): Result<int, string> => {
-            let (:ok, n) = Int.parse(t) else { return (:error, t); };
+            let (:ok, n) = Int.parse(t) else {
+                return (:error, t);
+            };
             return (:ok, n * 10);
         });
     }

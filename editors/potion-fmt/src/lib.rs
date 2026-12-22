@@ -48,7 +48,7 @@ impl std::fmt::Display for FormatError {
 
 impl std::error::Error for FormatError {}
 
-const TWO_CHAR_OPS: [&str; 8] = ["==", "!=", "<=", ">=", "&&", "||", "->", ".."];
+const TWO_CHAR_OPS: [&str; 9] = ["==", "!=", "<=", ">=", "&&", "||", "->", "=>", ".."];
 const ONE_CHAR_PUNCT: &str = "+-*/%=<>!(){}:;,.[]|&?";
 
 pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
@@ -233,7 +233,8 @@ fn generic_brackets(tokens: &[Token]) -> std::collections::HashSet<usize> {
                     }
                 }
                 // `.`: qualified type names (`Shop.Price`)
-                "," | "|" | "(" | ")" | "." => {}
+                // `=>`: function types (`list<(int) => bool>`)
+                "," | "|" | "(" | ")" | "." | "=>" => {}
                 _ if matches!(t.kind, Kind::Word | Kind::Atom) => {}
                 _ => break,
             }
@@ -788,6 +789,15 @@ module I {
     fn receive_and_spawn() {
         let src = "module P {\nfunction counter(count:int) receives int {\nreceive {\nn -> { counter(count+n); }\n:stop -> {}\n}\n}\nfunction w(t:int):Option<int> receives int {\nlet c=spawn counter(0);\nsend(c,self());\nreturn receive {\nn -> (:ok, n),\nafter t -> :none,\n};\n}\n}\n";
         let want = "module P {\n    function counter(count: int) receives int {\n        receive {\n            n -> {\n                counter(count + n);\n            }\n            :stop -> {}\n        }\n    }\n    function w(t: int): Option<int> receives int {\n        let c = spawn counter(0);\n        send(c, self());\n        return receive {\n            n -> (:ok, n),\n            after t -> :none,\n        };\n    }\n}\n";
+        let out = format(src).unwrap();
+        assert_eq!(out, want);
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn lambdas_and_function_types() {
+        let src = "module L {\nfunction f(g:(int)=>int, h:list<(int)=>bool>, k:((int)=>int)|:none, z:()=>void):(int)=>int {\nlet d=(x:int)=>x*2;\nlet m=()=>({tea:3});\nlet e=(t):Result<int,string> =>{\nreturn (:ok,t);\n};\nreturn List.map(xs,(t)=>{\nreturn t;\n});\n}\n}\n";
+        let want = "module L {\n    function f(g: (int) => int, h: list<(int) => bool>, k: ((int) => int) | :none, z: () => void): (int) => int {\n        let d = (x: int) => x * 2;\n        let m = () => ({tea: 3});\n        let e = (t): Result<int, string> => {\n            return (:ok, t);\n        };\n        return List.map(xs, (t) => {\n            return t;\n        });\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);

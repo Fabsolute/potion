@@ -29,6 +29,10 @@ module.exports = grammar({
     [$.block, $.map],
     // `((n: int))`: a parenthesized typed pattern vs a tuple of one.
     [$._pattern, $.parenthesized_pattern],
+    // `(x)` / `(x, y)`: an expression or tuple, or lambda parameters if `=>` follows.
+    [$._expression, $.lambda_parameter],
+    // `(int, int)`: a tuple type, or the parameters of a function type.
+    [$.function_type, $.tuple_type],
   ],
 
   rules: {
@@ -156,7 +160,28 @@ module.exports = grammar({
     // Types: int, int64, float, bool, void, atom, string, list<T>,
     // map<K, V>, and tuples (A, B).
     // `:ok` (an atom literal type), and unions `int | :none`.
-    type: $ => choice($.identifier, $.qualified_type, $.generic_type, $.tuple_type, $.atom, $.union_type),
+    type: $ => choice(
+      $.identifier,
+      $.qualified_type,
+      $.generic_type,
+      $.tuple_type,
+      $.atom,
+      $.union_type,
+      $.function_type,
+      $.parenthesized_type,
+    ),
+
+    // `(int, int) => int`, `() => void`; grouped inside a union:
+    // `((int) => int) | :none`.
+    function_type: $ => prec.right(-1, seq(
+      '(',
+      optional(seq(commaSep1(field('parameter', $.type)), optional(','))),
+      ')',
+      '=>',
+      field('return_type', $.type),
+    )),
+
+    parenthesized_type: $ => seq('(', $.type, ')'),
 
     // `Shop.Price`, `Store.Shop.Tagged`: a type exported by another module.
     qualified_type: $ => seq(
@@ -309,6 +334,7 @@ module.exports = grammar({
       $.index_expression,
       $.field_expression,
       $.parenthesized_expression,
+      $.lambda,
       $.tuple,
       $.map,
       $.identifier,
@@ -462,6 +488,22 @@ module.exports = grammar({
     computed_key: $ => seq('[', $._expression, ']'),
 
     parenthesized_expression: $ => seq('(', $._expression, ')'),
+
+    // `(x: int, y) => x + y`, `(t): Result<int, string> => { ... }`
+    lambda: $ => prec.right(-1, seq(
+      field('parameters', $.lambda_parameters),
+      optional(seq(':', field('return_type', $.type))),
+      '=>',
+      field('body', choice(prec(1, $.block), $._expression)),
+    )),
+
+    lambda_parameters: $ => seq(
+      '(',
+      optional(seq(commaSep1($.lambda_parameter), optional(','))),
+      ')',
+    ),
+
+    lambda_parameter: $ => seq(field('name', $.identifier), optional(seq(':', field('type', $.type)))),
 
     identifier: _ => /[A-Za-z_][A-Za-z0-9_]*/,
 

@@ -111,3 +111,8 @@
 ((call_expression function: (identifier) @function.builtin)
   (#any-of? @function.builtin "send" "self"))
 (function_declaration (native) @keyword)
+
+; Lambdas
+(lambda "=>" @operator)
+(function_type "=>" @operator)
+(lambda_parameter name: (identifier) @variable.parameter)

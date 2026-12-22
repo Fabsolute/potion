@@ -1604,3 +1604,143 @@ module Core {
               (identifier))))
         (type
           (identifier))))))
+
+==================
+Lambdas and function types
+==================
+
+module L {
+    function f(g: (int) => int, h: list<(int) => bool>, k: ((int) => int) | :none, z: () => void): (int) => int {
+        let d = (x: int) => x * 2;
+        let m = () => ({tea: 3});
+        let t = (a, b);
+        let p = (a);
+        let e = (t): Result<int, string> => {
+            return (:ok, t);
+        };
+        let r = List.map(xs, Int.to_string);
+        return (x) => x + by;
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (function_type
+                (type
+                  (identifier))
+                (type
+                  (identifier)))))
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (function_type
+                    (type
+                      (identifier))
+                    (type
+                      (identifier)))))))
+          (parameter
+            (identifier)
+            (type
+              (union_type
+                (type
+                  (parenthesized_type
+                    (type
+                      (function_type
+                        (type
+                          (identifier))
+                        (type
+                          (identifier))))))
+                (type
+                  (atom)))))
+          (parameter
+            (identifier)
+            (type
+              (function_type
+                (type
+                  (identifier))))))
+        (type
+          (function_type
+            (type
+              (identifier))
+            (type
+              (identifier))))
+        (block
+          (let_statement
+            (identifier)
+            (lambda
+              (lambda_parameters
+                (lambda_parameter
+                  (identifier)
+                  (type
+                    (identifier))))
+              (binary_expression
+                (identifier)
+                (integer))))
+          (let_statement
+            (identifier)
+            (lambda
+              (lambda_parameters)
+              (parenthesized_expression
+                (map
+                  (map_entry
+                    (map_key)
+                    (integer))))))
+          (let_statement
+            (identifier)
+            (tuple
+              (identifier)
+              (identifier)))
+          (let_statement
+            (identifier)
+            (parenthesized_expression
+              (identifier)))
+          (let_statement
+            (identifier)
+            (lambda
+              (lambda_parameters
+                (lambda_parameter
+                  (identifier)))
+              (type
+                (generic_type
+                  (identifier)
+                  (type
+                    (identifier))
+                  (type
+                    (identifier))))
+              (block
+                (return_statement
+                  (tuple
+                    (atom)
+                    (identifier))))))
+          (let_statement
+            (identifier)
+            (call_expression
+              (remote_function
+                (identifier)
+                (identifier))
+              (argument_list
+                (identifier)
+                (field_expression
+                  (identifier)
+                  (field_name)))))
+          (return_statement
+            (lambda
+              (lambda_parameters
+                (lambda_parameter
+                  (identifier)))
+              (binary_expression
+                (identifier)
+                (identifier)))))))))

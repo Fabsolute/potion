@@ -89,7 +89,9 @@ module List {
     // The first element for which `test` is true, or `:none`.
     export function find<T>(xs: list<T>, test: (T) => bool): Option<T> {
         match (xs) {
-            [] -> { return :none; }
+            [] -> {
+                return :none;
+            }
             [x, ...rest] -> {
                 if test(x) {
                     return (:ok, x);

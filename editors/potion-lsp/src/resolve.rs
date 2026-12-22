@@ -538,8 +538,37 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         }
         // `let` bindings wait for their `;` before they become visible.
         let mut pending: Vec<(usize, Vec<(String, usize)>)> = Vec::new(); // (scope depth, names)
+        // Lambdas whose body we are in: (first token after the body, scopes
+        // to keep when it ends).
+        let mut lambdas: Vec<(usize, usize)> = Vec::new();
         while j < tokens.len() {
+            while let Some(&(end, keep)) = lambdas.last() {
+                if j < end {
+                    break;
+                }
+                scopes.truncate(keep);
+                lambdas.pop();
+            }
             let t = &tokens[j];
+            // `(x: int, y) => body`, `(t): Result<int, string> => body`
+            if t.text == "(" {
+                let close = scan_to(&tokens, j + 1, &[]);
+                let arrow = match txt(close + 1) {
+                    "=>" => Some(close + 1),
+                    ":" => Some(scan_to(&tokens, close + 2, &["=>", "{"])).filter(|&a| txt(a) == "=>"),
+                    _ => None,
+                };
+                if let Some(arrow) = arrow {
+                    let keep = scopes.len();
+                    let names = bind_pattern(&tokens, j + 1, close, SymKind::Parameter, &mut symbols, &mut refs, &mut shorthand, &scopes);
+                    scopes.push(names.into_iter().collect());
+                    let body = arrow + 1;
+                    let end = if txt(body) == "{" { scan_to(&tokens, body + 1, &[]) + 1 } else { scan_to(&tokens, body, &[","]) };
+                    lambdas.push((end, keep));
+                    j = body;
+                    continue;
+                }
+            }
             match t.text.as_str() {
                 "(" | "[" => {
                     let after_match = t.text == "(" && j > 0 && txt(j - 1) == "match" && !(j > 1 && matches!(txt(j - 2), "." | "function"));
@@ -619,7 +648,11 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 }
                 // A map key (`{tea: 1}`) or a field read (`m.tea`, `f().tea`).
                 _ if is_ident(t) && (txt(j + 1) == ":" || (j > 0 && txt(j - 1) == ".")) => {}
-                _ if is_ident(t) && txt(j + 1) == "." && !is_call_path(&tokens, j) => {
+                _ if is_ident(t)
+                    && txt(j + 1) == "."
+                    && !is_call_path(&tokens, j)
+                    && scopes.iter().any(|s| s.contains_key(&t.text)) =>
+                {
                     // `m.tea.x`: the variable `m`, then field reads.
                     if let Some(id) = scopes.iter().rev().find_map(|s| s.get(&t.text).copied()) {
                         refs.insert(j, id);
@@ -667,16 +700,14 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     {
                         shorthand.insert(j);
                     }
-                    if txt(j + 1) == "(" {
-                        if let Some(&id) = functions.get(&t.text) {
-                            refs.insert(j, id);
-                        } else if potion::builtin::native_function(&t.text).is_some() {
-                            lib_calls.insert(j, ("Core".to_string(), t.text.clone()));
-                        }
-                    } else if let Some(id) =
-                        scopes.iter().rev().find_map(|s| s.get(&t.text).copied())
-                    {
+                    // A variable shadows a function of the same name; a bare
+                    // function name is also a function value (`twice(add_one)`).
+                    if let Some(id) = scopes.iter().rev().find_map(|s| s.get(&t.text).copied()) {
                         refs.insert(j, id);
+                    } else if let Some(&id) = functions.get(&t.text) {
+                        refs.insert(j, id);
+                    } else if txt(j + 1) == "(" && potion::builtin::native_function(&t.text).is_some() {
+                        lib_calls.insert(j, ("Core".to_string(), t.text.clone()));
                     }
                 }
                 _ => {}
@@ -713,7 +744,10 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 segs.push(segs[segs.len() - 1] + 2);
             }
             let end = segs[segs.len() - 1] + 1;
-            if segs.len() < 2 || matches!(txt(end), "(" | ".") || segs.iter().any(|s| refs.contains_key(s)) {
+            if segs.len() < 2
+                || matches!(txt(end), "(" | ".")
+                || segs.iter().any(|s| refs.contains_key(s) || remote.contains_key(s))
+            {
                 continue;
             }
             let ty = segs.pop().unwrap();
@@ -969,6 +1003,25 @@ module M {
         assert!(!r.symbols.iter().any(|s| s.name == "after"));
         // `receives Msg`
         assert_eq!(defn(src, 2, 58), Some((1, 9)));
+    }
+
+    #[test]
+    fn lambdas_and_function_values() {
+        let src = "module L {\n    function add_one(x: int): int {\n        return x + 1;\n    }\n    function f(by: int, xs: list<int>): list<string> {\n        let d = (x: int, y) => x * y * by;\n        let e = (t): Result<int, string> => {\n            let u = t;\n            return (:ok, u);\n        };\n        let g = List.map(xs, (p) => p + 1);\n        let add_one = 3;\n        return List.map(xs, Int.to_string);\n    }\n    function h(): int {\n        return twice(add_one);\n    }\n}\n";
+        let r = resolve(src).unwrap();
+        // lambda parameters, in an expression body and a block body
+        assert_eq!(defn(src, 5, 31), Some((5, 17)));
+        assert_eq!(defn(src, 5, 35), Some((5, 25)));
+        assert_eq!(defn(src, 5, 40), Some((4, 15)));
+        assert_eq!(defn(src, 7, 20), Some((6, 17)));
+        assert_eq!(defn(src, 10, 36), Some((10, 30)));
+        // the parameter is not visible after the lambda
+        assert!(r.symbols.iter().filter(|s| s.name == "x").count() == 2);
+        // `Int.to_string` without a call: a function value
+        assert_eq!(r.remote.get(&r.token_at(12, 33).unwrap()), Some(&("Int".to_string(), Some("to_string".to_string()))));
+        assert!(r.remote_types.is_empty(), "{:?}", r.remote_types);
+        // a bare function name as a value
+        assert_eq!(defn(src, 15, 22), Some((1, 13)));
     }
 
     #[test]
