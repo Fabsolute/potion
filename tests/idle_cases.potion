@@ -10,9 +10,28 @@ server Quick(id: int, n: int = 0) {
     }
 }
 
+// `:timeout` is an ordinary message, not the idle timer.
+server Bell(id: int, rings: int = 0) {
+    export call rings(state: Bell): int {
+        return state.rings;
+    }
+
+    receive(state: Bell, message: :timeout | :ring): Bell {
+        return {...state, rings: state.rings + 1};
+    }
+}
+
+server Mute(id: int) {
+    export call ping(state: Mute): int {
+        return state.id;
+    }
+}
+
 supervisor Hotel {
     manual Room(number: _) idle_timeout 30;
     Quick(id: _) idle_timeout 3;
+    Bell(id: _) idle_timeout 150;
+    Mute(id: _) idle_timeout 150;
 }
 
 module IdleUse {
@@ -22,6 +41,14 @@ module IdleUse {
 
     export function quick(n: int): server<Quick> {
         return Hotel.Quick(n);
+    }
+
+    export function bell(n: int): server<Bell> {
+        return Hotel.Bell(n);
+    }
+
+    export function mute(n: int): server<Mute> {
+        return Hotel.Mute(n);
     }
 
     export function opened(n: int): Result<server<Room>, :already_started> {

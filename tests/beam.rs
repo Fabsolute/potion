@@ -3417,6 +3417,19 @@ fn idle_timeout_and_terminate() {
             "begin ok = 'Potion.Hotel':start(), Q = 'Potion.IdleUse':quick(1), \
              Ns = [begin timer:sleep(I rem 6), 'Potion.Quick':bump(Q) end || I <- lists:seq(1, 300)], \
              300 =:= length([N || N <- Ns, is_integer(N)]) end",
+            // A user's `:timeout` is an ordinary message: `receive` takes it
+            // and the server stays open; one without `receive` drops it.
+            // Both still close when idle.
+            &format!(
+                "begin {}, B5 = 'Potion.IdleUse':bell(1), 0 = 'Potion.Bell':rings(B5),                  P5 = 'Potion.keyed@':'lookup@'({{'Potion.Hotel.Bell', 1}}), P5 ! timeout, timer:sleep(20),                  true = is_process_alive(P5), 1 = 'Potion.Bell':rings(B5),                  M5 = 'Potion.IdleUse':mute(1), 1 = 'Potion.Mute':ping(M5), PM5 = 'Potion.keyed@':'lookup@'({{'Potion.Hotel.Mute', 1}}),                  PM5 ! timeout, timer:sleep(20), true = is_process_alive(PM5),                  ok = Wait5(fun() -> not is_process_alive(P5) andalso not is_process_alive(PM5) end, 100), true end",
+                wait(5)
+            ),
+            // The idle timer running out with messages waiting (`:timeout`
+            // among them) loses none of them.
+            "begin B6 = 'Potion.IdleUse':bell(2), 0 = 'Potion.Bell':rings(B6), \
+             P6 = 'Potion.keyed@':'lookup@'({'Potion.Hotel.Bell', 2}), erlang:suspend_process(P6), \
+             P6 ! ring, P6 ! timeout, P6 ! ring, timer:sleep(250), erlang:resume_process(P6), timer:sleep(20), \
+             P6 = 'Potion.keyed@':'lookup@'({'Potion.Hotel.Bell', 2}), 3 =:= 'Potion.Bell':rings(B6) end",
             // `manual`: after closing when idle, the handle fails until `start`.
             &format!(
                 "begin {}, {{ok, R4}} = 'Potion.IdleUse':opened(3), 1 = 'Potion.Room':enter(R4), \

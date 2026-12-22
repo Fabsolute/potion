@@ -1639,8 +1639,7 @@ module Site {
   `Payments.start()`, `Payments.Ledger`. Each started supervisor runs once
   at a time: its servers' names are fixed.
 - Servers and supervisors are real OTP modules: see [interop](interop.md).
-- Not yet: generic servers, `link`, and closing a server after
-  some idle time.
+- Not yet: generic servers and `link`.
 
 ### Servers opened per key
 
@@ -1720,7 +1719,10 @@ module Store {
   App.Cart(42);`) goes on working: using it opens the server again (with
   `init`), and a call that reaches the server as it closes is sent once
   more. With `manual`, using it fails until `App.Cart.start(42)`.
-  `idle_timeout` needs a `_` field.
+  `idle_timeout` needs a `_` field. The idle timer has a message of its
+  own, so a `:timeout` sent to the server is an ordinary message: its
+  `receive` takes it (or it is logged and dropped), and it counts as
+  activity like any other.
 - A crashed server opens again with the same key, from its initial state,
   and a `server<Cart>` taken before still reaches it. Each key has its own
   restart limit, the supervisor's `max_restarts` in `max_seconds`: a key

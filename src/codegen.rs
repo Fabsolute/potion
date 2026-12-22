@@ -945,10 +945,33 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
         2,
         &[clause(l, &[s.clone(), t.clone()], &[remote(l, "gen_server", "start_link", &[me.clone(), idle_init.clone(), nil.clone()])])],
     ));
-    // Every reply gives the idle timeout ('idle@'(): infinity unless set),
-    // after which `handle_info(timeout, ...)` closes the server.
+    // Every reply calls 'idle@'(), which with an idle time set starts the
+    // idle timer anew (its own message, so that a user's `:timeout` is an
+    // ordinary message); the gen_server timeout is never used:
+    //   'idle@'() -> case erlang:get('idle@') of
+    //       undefined -> infinity;
+    //       T -> case erlang:get('idle_ref@') of undefined -> ok; Old -> erlang:cancel_timer(Old) end,
+    //            erlang:put('idle_ref@', erlang:start_timer(T, erlang:self(), 'idle@')), infinity
+    //   end.
     let idle = local(l, "idle@", &[]);
     let got = var(l, "Got");
+    let old = var(l, "Old");
+    let infinity = format!("{{atom,{l},infinity}}");
+    let cancel = format!(
+        "{{'case',{l},{},[{},{}]}}",
+        remote(l, "erlang", "get", &[format!("{{atom,{l},'idle_ref@'}}")]),
+        clause(l, &[format!("{{atom,{l},undefined}}")], &[format!("{{atom,{l},ok}}")]),
+        clause(l, &[old.clone()], &[remote(l, "erlang", "cancel_timer", &[old.clone()])])
+    );
+    let start = remote(
+        l,
+        "erlang",
+        "put",
+        &[
+            format!("{{atom,{l},'idle_ref@'}}"),
+            remote(l, "erlang", "start_timer", &[got.clone(), remote(l, "erlang", "self", &[]), format!("{{atom,{l},'idle@'}}")]),
+        ],
+    );
     forms.push(function(
         l,
         "idle@",
@@ -959,8 +982,8 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
             &[format!(
                 "{{'case',{l},{},[{},{}]}}",
                 remote(l, "erlang", "get", &[format!("{{atom,{l},'idle@'}}")]),
-                clause(l, &[format!("{{atom,{l},undefined}}")], &[format!("{{atom,{l},infinity}}")]),
-                clause(l, &[got.clone()], &[got.clone()])
+                clause(l, &[format!("{{atom,{l},undefined}}")], &[infinity.clone()]),
+                clause(l, &[got.clone()], &[cancel, start, infinity])
             )],
         )],
     ));
@@ -1122,16 +1145,17 @@ fn handle_info(module: &Module, checkers: &Checkers) -> Vec<String> {
     } else {
         function(l, "info@", 2, &[clause(l, &[m.clone(), s.clone()], &[body])])
     };
-    // handle_info(timeout, S): with an idle timeout set, the server closes
-    // (unless a message came just now);
-    //   case erlang:get('idle@') of
-    //       undefined -> 'info@'(timeout, S);
-    //       _ -> case erlang:process_info(erlang:self(), message_queue_len) of
-    //                {message_queue_len, 0} -> {stop, normal, S};
-    //                _ -> {noreply, S, 'idle@'()}
-    //            end
+    // handle_info({timeout, Ref, 'idle@'}, S): the idle timer ran out. The
+    // current timer with nothing waiting closes the server; with messages
+    // waiting it starts again; an old timer's message is dropped:
+    //   case erlang:get('idle_ref@') of
+    //       Ref -> case erlang:process_info(erlang:self(), message_queue_len) of
+    //                  {message_queue_len, 0} -> {stop, normal, S};
+    //                  _ -> {noreply, S, 'idle@'()}
+    //              end;
+    //       _ -> {noreply, S, infinity}
     //   end.
-    let timeout = format!("{{atom,{l},timeout}}");
+    let r = var(l, "Ref");
     let queue = remote(l, "erlang", "process_info", &[remote(l, "erlang", "self", &[]), format!("{{atom,{l},message_queue_len}}")]);
     let close = format!(
         "{{'case',{l},{queue},[{},{}]}}",
@@ -1140,11 +1164,12 @@ fn handle_info(module: &Module, checkers: &Checkers) -> Vec<String> {
     );
     let on_timeout = format!(
         "{{'case',{l},{},[{},{}]}}",
-        remote(l, "erlang", "get", &[format!("{{atom,{l},'idle@'}}")]),
-        clause(l, &[format!("{{atom,{l},undefined}}")], &[local(l, "info@", &[timeout.clone(), s.clone()])]),
-        clause(l, &[var(l, "_")], &[close])
+        remote(l, "erlang", "get", &[format!("{{atom,{l},'idle_ref@'}}")]),
+        clause(l, &[r.clone()], &[close]),
+        clause(l, &[var(l, "_")], &[format!("{{tuple,{l},[{{atom,{l},noreply}},{s},{{atom,{l},infinity}}]}}")])
     );
-    let mut clauses = vec![clause(l, &[timeout, s.clone()], &[on_timeout])];
+    let fired = format!("{{tuple,{l},[{{atom,{l},timeout}},{r},{{atom,{l},'idle@'}}]}}");
+    let mut clauses = vec![clause(l, &[fired, s.clone()], &[on_timeout])];
     if module.functions.iter().any(|f| f.name == handler_name("terminate")) {
         // The server traps exits (for `terminate`), but a linked process
         // ending still ends it, as without: {'EXIT', _, normal} is ignored,
