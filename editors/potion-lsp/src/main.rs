@@ -1422,17 +1422,8 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
 fn check(path: Option<&Path>, text: &str) -> Result<Vec<potion::Warning>, potion::CompileError> {
     let module = match path {
         // `lib/Core.potion` may declare `native type`s.
-        Some(path) if is_lib_file(path) => {
-            let mut module = potion::parser::parse_lib(potion::lexer::lex(text)?, true)?;
-            // The other lib modules, as the compiler sees them.
-            let others: potion::typecheck::Interfaces = potion::builtin::modules()
-                .iter()
-                .filter(|m| m.name != module.name)
-                .map(|m| (m.name.clone(), potion::typecheck::interface(m)))
-                .collect();
-            potion::typecheck::check_with(&mut module, &others)?;
-            module
-        }
+        // Against the other lib modules, as the compiler sees them.
+        Some(path) if is_lib_file(path) => potion::check_lib_file(text)?,
         Some(path) => {
             let index = project::index(path).map_err(|e| potion::CompileError::new(e, Default::default()))?;
             potion::check_file_with(path, text, &[], &index)?
