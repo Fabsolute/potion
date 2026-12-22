@@ -110,3 +110,4 @@
 (function_declaration "receives" @keyword)
 ((call_expression function: (identifier) @function.builtin)
   (#any-of? @function.builtin "send" "self"))
+(function_declaration (native) @keyword)
