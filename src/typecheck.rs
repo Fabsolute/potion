@@ -46,7 +46,7 @@ pub const SUPERVISOR: &str = " supervisor";
 
 /// The functions the compiler writes for a server or supervisor: a
 /// function of the program may not have these names.
-const SERVER_NAMES: [&str; 9] = ["start", "start_detached", "start_link", "child_spec", "handle_call", "handle_cast", "handle_info", "terminate", "code_change"];
+const SERVER_NAMES: [&str; 9] = ["start", "start_detached", "start_link", "start_link_idle", "child_spec", "handle_call", "handle_cast", "handle_info", "code_change"];
 
 /// The name a supervisor registers its child `child` under (an atom).
 pub fn child_name(supervisor: &str, child: &str) -> String {
@@ -331,8 +331,8 @@ fn check_server(module: &Module) -> Result<Option<Type>> {
                 f.span,
             ));
         }
-        if f.handler.is_some() && f.name == "init" {
-            return Err(CompileError::new("`init` is the server's start function: name the `call` or `cast` otherwise", f.span));
+        if f.handler.is_some() && (f.name == "init" || f.name == "terminate") {
+            return Err(CompileError::new(format!("`{}` is a function the server runs itself: name the `call` or `cast` otherwise", f.name), f.span));
         }
         let takes_state = f.params.first().is_some_and(|p| p.ty == state);
         let shape = |what: &str| Err(CompileError::new(what.replace("S", &state.to_string()), f.span));
@@ -340,6 +340,16 @@ fn check_server(module: &Module) -> Result<Option<Type>> {
             None if f.name == "init" => {
                 if f.params.len() != 1 || !takes_state || f.ret != state || f.visibility == Visibility::Export {
                     return shape("`init` takes the first state and gives the state the server starts with: `function init(state: S): S` (not exported)");
+                }
+            }
+            None if f.name == "terminate" => {
+                let reason_ok = f.params.get(1).is_some_and(|p| {
+                    let mut got: Vec<String> = p.ty.members().iter().map(|m| m.to_string()).collect();
+                    got.sort();
+                    got == [":normal", ":noproc", ":shutdown", "(:crash, string)"].iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
+                });
+                if f.params.len() != 2 || !takes_state || !reason_ok || f.ret != Type::Void || f.visibility == Visibility::Export {
+                    return shape("`terminate` runs when the server ends, with its last state and why: `function terminate(state: S, reason: ExitReason)` (not exported, no return value)");
                 }
             }
             None => {}
@@ -783,7 +793,7 @@ pub fn unused_functions(module: &Module) -> Vec<&Function> {
     let mut stack: Vec<&Function> = module
         .functions
         .iter()
-        .filter(|f| f.visibility == Visibility::Export || f.handler.is_some() || (module.server && f.name == "init") || f.name.starts_with("child@"))
+        .filter(|f| f.visibility == Visibility::Export || f.handler.is_some() || (module.server && (f.name == "init" || f.name == "terminate")) || f.name.starts_with("child@"))
         .collect();
     while let Some(f) = stack.pop() {
         if !reached.insert(f.name.as_str()) {
@@ -1821,7 +1831,11 @@ impl FnCtx<'_> {
                 if **tail_elem != Type::Void {
                     types.push((**tail_elem).clone());
                 }
-                let elem = common_type(&types.iter().map(Type::widen).collect::<Vec<_>>());
+                // Onto a list whose type takes the new elements: that type
+                // (`[reason, ...reasons]` stays a `list<ExitReason>`).
+                let fits = **tail_elem != Type::Void
+                    && heads.iter().all(|h| h.ty.as_ref().is_some_and(|t| t == &**tail_elem || list_widens(tail_elem, t)));
+                let elem = if fits { (**tail_elem).clone() } else { common_type(&types.iter().map(Type::widen).collect::<Vec<_>>()) };
                 for h in heads.iter_mut() {
                     let t = h.ty.clone().expect("typed");
                     coerce(&elem, h, &t)?;
@@ -3022,6 +3036,11 @@ impl FnCtx<'_> {
                 let Some(bound) = self.bind_pat(p, &vt, &inner)? else {
                     return Err(CompileError::new(format!("this pattern can never match a `{vt}`"), p.span().unwrap_or(span)));
                 };
+                for (name, t) in &bound {
+                    if let Some((_, at)) = p.names().into_iter().find(|(n, _)| n == name) {
+                        record(name, at, t);
+                    }
+                }
                 inner.push(bound.into_iter().collect());
             }
         }

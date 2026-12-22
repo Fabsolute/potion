@@ -187,7 +187,7 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
 
     forms.extend(extra_forms);
     if module.server {
-        forms.push(handle_info(module, &checkers));
+        forms.extend(handle_info(module, &checkers));
     }
 
     // Run-time checks of list, tuple and map results of extern calls (generated
@@ -786,7 +786,7 @@ fn server_module(module: &Module) -> Module {
     if !m.server {
         return m;
     }
-    let renamed: Vec<String> = m.functions.iter().filter(|f| f.handler.is_some() || f.name == "init").map(|f| f.name.clone()).collect();
+    let renamed: Vec<String> = m.functions.iter().filter(|f| f.handler.is_some() || f.name == "init" || f.name == "terminate").map(|f| f.name.clone()).collect();
     fn rename(e: &mut Expr, renamed: &[String]) {
         if let ExprKind::Call(n, _) = &mut e.kind {
             if renamed.contains(n) {
@@ -935,9 +935,51 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
         2,
         &[clause(l, &[name.clone(), s.clone()], &[remote(l, "gen_server", "start_link", &[local_name, me.clone(), s.clone(), nil.clone()])])],
     ));
+    // A key's server with an `idle_timeout`:
+    //   start_link_idle(S, T) -> gen_server:start_link(?MODULE, {'idle@', S, T}, []).
+    let t = var(l, "T");
+    let idle_init = format!("{{tuple,{l},[{{atom,{l},'idle@'}},{s},{t}]}}");
+    forms.push(function(
+        l,
+        "start_link_idle",
+        2,
+        &[clause(l, &[s.clone(), t.clone()], &[remote(l, "gen_server", "start_link", &[me.clone(), idle_init.clone(), nil.clone()])])],
+    ));
+    // Every reply gives the idle timeout ('idle@'(): infinity unless set),
+    // after which `handle_info(timeout, ...)` closes the server.
+    let idle = local(l, "idle@", &[]);
+    let got = var(l, "Got");
+    forms.push(function(
+        l,
+        "idle@",
+        0,
+        &[clause(
+            l,
+            &[],
+            &[format!(
+                "{{'case',{l},{},[{},{}]}}",
+                remote(l, "erlang", "get", &[format!("{{atom,{l},'idle@'}}")]),
+                clause(l, &[format!("{{atom,{l},undefined}}")], &[format!("{{atom,{l},infinity}}")]),
+                clause(l, &[got.clone()], &[got.clone()])
+            )],
+        )],
+    ));
     let has_init = module.functions.iter().any(|f| f.name == handler_name("init"));
+    let has_terminate = module.functions.iter().any(|f| f.name == handler_name("terminate"));
     let first = if has_init { local(l, &handler_name("init"), &[s.clone()]) } else { s.clone() };
-    forms.push(function(l, "init", 1, &[clause(l, &[s.clone()], &[format!("{{tuple,{l},[{{atom,{l},ok}},{first}]}}")])]));
+    let mut init_body = Vec::new();
+    if has_terminate {
+        // So that `terminate` runs when the supervisor stops the server.
+        init_body.push(remote(l, "erlang", "process_flag", &[format!("{{atom,{l},trap_exit}}"), format!("{{atom,{l},true}}")]));
+    }
+    init_body.push(format!("{{tuple,{l},[{{atom,{l},ok}},{first},{idle}]}}"));
+    let set_idle = remote(l, "erlang", "put", &[format!("{{atom,{l},'idle@'}}"), t.clone()]);
+    forms.push(function(
+        l,
+        "init",
+        1,
+        &[clause(l, &[idle_init], &[set_idle, local(l, "init", &[s.clone()])]), clause(l, &[s.clone()], &init_body)],
+    ));
     let msg = var(l, "Msg");
     let mut calls = Vec::new();
     let mut casts = Vec::new();
@@ -958,14 +1000,14 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
                     let (r, s2) = (var(fl, "R"), var(fl, "S2"));
                     format!(
                         "{{'case',{fl},{run},[{}]}}",
-                        clause(fl, &[format!("{{tuple,{fl},[{r},{s2}]}}")], &[format!("{{tuple,{fl},[{{atom,{fl},reply}},{r},{s2}]}}")])
+                        clause(fl, &[format!("{{tuple,{fl},[{r},{s2}]}}")], &[format!("{{tuple,{fl},[{{atom,{fl},reply}},{r},{s2},{idle}]}}")])
                     )
                 } else {
-                    format!("{{tuple,{fl},[{{atom,{fl},reply}},{run},{s}]}}")
+                    format!("{{tuple,{fl},[{{atom,{fl},reply}},{run},{s},{idle}]}}")
                 };
                 calls.push(clause(fl, &[pattern, var(fl, "_From"), s.clone()], &[body]));
             }
-            Handler::Cast => casts.push(clause(fl, &[pattern, s.clone()], &[format!("{{tuple,{fl},[{{atom,{fl},noreply}},{run}]}}")])),
+            Handler::Cast => casts.push(clause(fl, &[pattern, s.clone()], &[format!("{{tuple,{fl},[{{atom,{fl},noreply}},{run},{idle}]}}")])),
             Handler::Receive => {}
         }
     }
@@ -975,7 +1017,30 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
     casts.push(clause(l, &[msg.clone(), var(l, "_S")], &[unknown("unknown_cast")]));
     forms.push(function(l, "handle_call", 3, &calls));
     forms.push(function(l, "handle_cast", 2, &casts));
-    forms.push(function(l, "terminate", 2, &[clause(l, &[var(l, "_Reason"), var(l, "_S")], &[void(l)])]));
+    if has_terminate {
+        // terminate(Reason, S) -> 'terminate@handler'(S, 'Potion.monitor@':'reason@'(Reason)).
+        let r = var(l, "Reason");
+        let why = remote(l, MONITOR_MODULE, "reason@", &[r.clone()]);
+        forms.push(function(l, "terminate", 2, &[clause(l, &[r, s.clone()], &[local(l, &handler_name("terminate"), &[s.clone(), why])])]));
+    } else {
+        forms.push(function(l, "terminate", 2, &[clause(l, &[var(l, "_Reason"), var(l, "_S")], &[void(l)])]));
+    }
+    // A call through the server's handle: {via, ...} for a key's server,
+    // whose module retries a call that found it closing.
+    //   'call@'({via, M, _} = H, Msg, T) -> M:'call@'(H, Msg, T);
+    //   'call@'(H, Msg, T) -> gen_server:call(H, Msg, T).
+    let (h, vm2) = (var(l, "H"), var(l, "M"));
+    let via_h = format!("{{match,{l},{{tuple,{l},[{{atom,{l},via}},{vm2},{{var,{l},'_'}}]}},{h}}}");
+    let via_call = format!("{{call,{l},{{remote,{l},{vm2},{{atom,{l},'call@'}}}},[{h},{msg},{t}]}}");
+    forms.push(function(
+        l,
+        "call@",
+        3,
+        &[
+            clause(l, &[via_h, msg.clone(), t.clone()], &[via_call]),
+            clause(l, &[h.clone(), msg.clone(), t.clone()], &[remote(l, "gen_server", "call", &[h.clone(), msg.clone(), t.clone()])]),
+        ],
+    ));
     forms.push(function(
         l,
         "code_change",
@@ -1013,7 +1078,7 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
     let (v, d) = (var(l, "V"), var(l, "D"));
     let via_v = format!("{{match,{l},{{tuple,{l},[{{atom,{l},via}},{{var,{l},'_'}},{{var,{l},'_'}}]}},{v}}}");
     forms.push(function(l, DEST_OF_SERVER, 1, &[clause(l, &[via_v], &[local(l, PID_OF_SERVER, &[v.clone()])]), clause(l, &[d.clone()], &[d.clone()])]));
-    let exports = ["start/1", "start_detached/1", "start_link/1", "start_link/2", "init/1", "handle_call/3", "handle_cast/2", "handle_info/2", "terminate/2", "code_change/3", "pid@/1", "dest@/1"]
+    let exports = ["start/1", "start_detached/1", "start_link/1", "start_link/2", "start_link_idle/2", "call@/3", "init/1", "handle_call/3", "handle_cast/2", "handle_info/2", "terminate/2", "code_change/3", "pid@/1", "dest@/1"]
         .iter()
         .map(|e| {
             let (n, a) = e.split_once('/').unwrap();
@@ -1026,7 +1091,7 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
 
 /// A server's `handle_info/2`: a message its `receive` takes goes to it;
 /// any other is logged and dropped, as `receive` does.
-fn handle_info(module: &Module, checkers: &Checkers) -> String {
+fn handle_info(module: &Module, checkers: &Checkers) -> Vec<String> {
     let l = module.span.line.max(1);
     let (m, s) = (var(l, "Msg"), var(l, "S"));
     let warn = remote(
@@ -1038,23 +1103,59 @@ fn handle_info(module: &Module, checkers: &Checkers) -> String {
             list_of(l, &[remote(l, "erlang", "self", &[]), binary_lit(l, &module.name), m.clone()]),
         ],
     );
-    let drop = format!("{{tuple,{l},[{{atom,{l},noreply}},{s}]}}");
+    let idle = local(l, "idle@", &[]);
+    let drop = format!("{{tuple,{l},[{{atom,{l},noreply}},{s},{idle}]}}");
     let body = match module.functions.iter().find(|f| f.handler == Some(Handler::Receive)) {
         Some(f) => {
             let test = type_test(l, &f.params[1].ty, "Msg", checkers);
-            let take = format!("{{tuple,{l},[{{atom,{l},noreply}},{}]}}", local(l, &f.name, &[s.clone(), m.clone()]));
-            if_bool(l, test, &[take], &[warn, drop])
+            let take = format!("{{tuple,{l},[{{atom,{l},noreply}},{},{idle}]}}", local(l, &f.name, &[s.clone(), m.clone()]));
+            if_bool(l, test, &[take], &[warn, drop.clone()])
         }
-        None => format!("{{block,{l},[{warn},{drop}]}}"),
+        None => format!("{{block,{l},[{warn},{}]}}", drop.clone()),
     };
     let takes = module.functions.iter().find(|f| f.handler == Some(Handler::Receive)).is_some_and(|f| takes_down(&f.params[1].ty));
-    if takes {
+    let info = if takes {
         // A monitor's `DOWN` becomes its `Down<K>` first.
         let raw = var(l, "Raw");
         let made = format!("{{match,{l},{m},{}}}", remote(l, MONITOR_MODULE, "down@", &[raw.clone()]));
-        return function(l, "handle_info", 2, &[clause(l, &[raw, s], &[made, body])]);
+        function(l, "info@", 2, &[clause(l, &[raw, s.clone()], &[made, body])])
+    } else {
+        function(l, "info@", 2, &[clause(l, &[m.clone(), s.clone()], &[body])])
+    };
+    // handle_info(timeout, S): with an idle timeout set, the server closes
+    // (unless a message came just now);
+    //   case erlang:get('idle@') of
+    //       undefined -> 'info@'(timeout, S);
+    //       _ -> case erlang:process_info(erlang:self(), message_queue_len) of
+    //                {message_queue_len, 0} -> {stop, normal, S};
+    //                _ -> {noreply, S, 'idle@'()}
+    //            end
+    //   end.
+    let timeout = format!("{{atom,{l},timeout}}");
+    let queue = remote(l, "erlang", "process_info", &[remote(l, "erlang", "self", &[]), format!("{{atom,{l},message_queue_len}}")]);
+    let close = format!(
+        "{{'case',{l},{queue},[{},{}]}}",
+        clause(l, &[format!("{{tuple,{l},[{{atom,{l},message_queue_len}},{{integer,{l},0}}]}}")], &[format!("{{tuple,{l},[{{atom,{l},stop}},{{atom,{l},normal}},{s}]}}")]),
+        clause(l, &[var(l, "_")], &[drop.clone()])
+    );
+    let on_timeout = format!(
+        "{{'case',{l},{},[{},{}]}}",
+        remote(l, "erlang", "get", &[format!("{{atom,{l},'idle@'}}")]),
+        clause(l, &[format!("{{atom,{l},undefined}}")], &[local(l, "info@", &[timeout.clone(), s.clone()])]),
+        clause(l, &[var(l, "_")], &[close])
+    );
+    let mut clauses = vec![clause(l, &[timeout, s.clone()], &[on_timeout])];
+    if module.functions.iter().any(|f| f.name == handler_name("terminate")) {
+        // The server traps exits (for `terminate`), but a linked process
+        // ending still ends it, as without: {'EXIT', _, normal} is ignored,
+        // any other reason stops the server with it.
+        let exit = |r: &str| format!("{{tuple,{l},[{{atom,{l},'EXIT'}},{{var,{l},'_'}},{r}]}}");
+        clauses.push(clause(l, &[exit(&format!("{{atom,{l},normal}}")), s.clone()], &[drop.clone()]));
+        let r = var(l, "Reason");
+        clauses.push(clause(l, &[exit(&r), s.clone()], &[format!("{{tuple,{l},[{{atom,{l},stop}},{r},{s}]}}")]));
     }
-    function(l, "handle_info", 2, &[clause(l, &[m, s], &[body])])
+    clauses.push(clause(l, &[m.clone(), s.clone()], &[local(l, "info@", &[m.clone(), s.clone()])]));
+    vec![info, function(l, "handle_info", 2, &clauses)]
 }
 
 /// A supervisor's functions: `start/0` (registers it under its own name and
@@ -1108,10 +1209,14 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
                 let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name)).unwrap();
                 let Type::Struct(server, _) = &f.ret else { unreachable!() };
                 // A pool, 'Potion.keyed@':'pool@'(binary_to_atom(<<Prefix/binary, ".Cart">>), Entry),
-                // with Entry = {'Potion.App', 'Cart', Prefix, Manual, MaxRestarts, MaxSeconds}.
+                // with Entry = {'Potion.App', 'Cart', Prefix, Manual, MaxRestarts, MaxSeconds, Idle}.
                 let pool = remote(cl, "erlang", "binary_to_atom", &[under(cl, &c.name)]);
+                let idle = match c.idle_timeout {
+                    Some(ms) => format!("{{integer,{cl},{ms}}}"),
+                    None => format!("{{atom,{cl},infinity}}"),
+                };
                 let entry = format!(
-                    "{{tuple,{cl},[{me},{{atom,{cl},{}}},{},{{atom,{cl},{}}},{{integer,{cl},{}}},{{integer,{cl},{}}}]}}",
+                    "{{tuple,{cl},[{me},{{atom,{cl},{}}},{},{{atom,{cl},{}}},{{integer,{cl},{}}},{{integer,{cl},{}}},{idle}]}}",
                     atom(&c.name),
                     prefix,
                     c.manual,
@@ -1123,7 +1228,12 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
                 let ks: Vec<String> = (1..=c.keys.len()).map(|i| var(cl, &format!("K{i}"))).collect();
                 let key = if ks.len() == 1 { ks[0].clone() } else { format!("{{tuple,{cl},[{}]}}", ks.join(",")) };
                 let state = local(cl, &f.name, &std::iter::once(prefix.clone()).chain(ks.iter().cloned()).collect::<Vec<_>>());
-                keyed.push(clause(cl, &[format!("{{atom,{cl},{}}}", atom(&c.name)), key, prefix.clone()], &[remote(cl, &beam_module(server), "start_link", &[state])]));
+                // With an `idle_timeout`: start_link_idle(State, Idle).
+                let start_server = match c.idle_timeout {
+                    Some(_) => remote(cl, &beam_module(server), "start_link_idle", &[state, idle.clone()]),
+                    None => remote(cl, &beam_module(server), "start_link", &[state]),
+                };
+                keyed.push(clause(cl, &[format!("{{atom,{cl},{}}}", atom(&c.name)), key, prefix.clone()], &[start_server]));
                 (format!("{{tuple,{cl},[{{atom,{cl},{}}},{{atom,{cl},'pool@'}},{}]}}", atom(KEYED_MODULE), list_of(cl, &[pool, entry])), "supervisor")
             }
             None => {
@@ -2581,7 +2691,10 @@ impl FnGen {
                 items.extend(args.iter().map(|a| self.expr(a, env)));
                 let message = format!("{{tuple,{l},[{}]}}", items.join(","));
                 match timeout {
-                    Some(t) => remote(l, "gen_server", "call", &[server, message, format!("{{integer,{l},{t}}}")]),
+                    Some(t) => {
+                        let ExprKind::ServerCall(_, ty, ..) = &e.kind else { unreachable!() };
+                        remote(l, &beam_module(ty), "call@", &[server, message, format!("{{integer,{l},{t}}}")])
+                    }
                     None => remote(l, "gen_server", "cast", &[server, message]),
                 }
             }

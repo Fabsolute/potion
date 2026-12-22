@@ -808,6 +808,9 @@ impl Parser {
                 } else {
                     ("Topic".to_string(), false)
                 };
+                if let (Some(_), at) = (self.idle_timeout()?, cspan) {
+                    return Err(CompileError::new("`idle_timeout` is for servers opened per key, not topics", at));
+                }
                 self.expect(Tok::Semi).map_err(|_| self.unexpected("`;` after a child (or `as Name;` to name it)"))?;
                 if sup.children.iter().any(|c| c.name == cname) {
                     return Err(CompileError::new(format!("`{name}.{cname}` is listed twice: name a copy with `as`, as in `Topic<...>() as Other{cname};`"), cspan));
@@ -829,7 +832,7 @@ impl Parser {
                     body: Vec::new(),
                     span: cspan,
                 });
-                sup.children.push(Child { name: cname, ty: "Topic".into(), named, keys: Vec::new(), manual: false, topic: Some(ty), supervisor: None, span: cspan });
+                sup.children.push(Child { name: cname, ty: "Topic".into(), named, keys: Vec::new(), manual: false, idle_timeout: None, topic: Some(ty), supervisor: None, span: cspan });
                 continue;
             }
             let mut value = self.expr()?;
@@ -854,6 +857,7 @@ impl Parser {
             } else {
                 (ty.rsplit('.').next().unwrap_or(&ty).to_string(), false)
             };
+            let idle_timeout = self.idle_timeout()?;
             self.expect(Tok::Semi).map_err(|_| self.unexpected("`;` after a child (or `as Name;` to name it)"))?;
             // `Cart(user_id: _, limit: 100)`: the fields given `_` are the
             // key, given at run time (`App.Cart(42)`); their types are known
@@ -877,6 +881,15 @@ impl Parser {
             }
             if let Some(at) = stray(&value) {
                 return Err(CompileError::new("`_` stands for a whole field given at run time, as in `Cart(user_id: _)`", at));
+            }
+            if idle_timeout.is_some() && keys.is_empty() {
+                return Err(CompileError::new(
+                    format!(
+                        "`idle_timeout` is for servers opened per key, which open again when used: give the key fields `_`, as in `{}(id: _) idle_timeout 60_000;`",
+                        ty.rsplit('.').next().unwrap_or(&ty)
+                    ),
+                    cspan,
+                ));
             }
             if manual && keys.is_empty() {
                 return Err(CompileError::new(
@@ -908,7 +921,7 @@ impl Parser {
                 body: vec![Stmt::Return { value: Some(value), span: cspan }],
                 span: cspan,
             });
-            sup.children.push(Child { name: cname, ty, named, keys, manual, topic: None, supervisor: None, span: cspan });
+            sup.children.push(Child { name: cname, ty, named, keys, manual, idle_timeout, topic: None, supervisor: None, span: cspan });
         }
         self.expect(Tok::RBrace)?;
         if sup.children.is_empty() {
@@ -1956,6 +1969,24 @@ impl Parser {
         let then_body = self.block()?;
         let else_body = self.else_part()?;
         Ok(Stmt::If { cond, then_body, else_body, span })
+    }
+
+    /// `idle_timeout 600_000` after a supervisor's entry, if there.
+    fn idle_timeout(&mut self) -> Result<Option<i64>> {
+        if !self.word("idle_timeout") {
+            return Ok(None);
+        }
+        let at = self.span();
+        self.advance();
+        let Tok::Int(ms) = self.peek().clone() else {
+            return Err(self.unexpected("a number of milliseconds after `idle_timeout`, as in `idle_timeout 60_000`"));
+        };
+        self.advance();
+        let ms: i64 = ms.replace('_', "").parse().map_err(|_| CompileError::new("too big", at))?;
+        if ms <= 0 {
+            return Err(CompileError::new("an `idle_timeout` is a number of milliseconds above 0", at));
+        }
+        Ok(Some(ms))
     }
 
     /// `while cond { ... }` or `while let pattern = value { ... }`.

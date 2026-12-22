@@ -1378,6 +1378,15 @@ module Shop {
   server linked to the caller and gives a `server<Cache>`;
   `Cache.start_detached(...)` does not link it. If `init` fails, the server
   does not start and `start` raises (`{server_start_failed, Module, Reason}`).
+- `function terminate(state: Cache, reason: ExitReason)` (optional, not
+  exported, no return value) runs when the server ends, with its last
+  state: `:normal` when it closed for being idle (see `idle_timeout`
+  below), `:shutdown` when it was stopped or its supervisor stopped, and
+  `(:crash, text)` after an error in its own code (with the last state it
+  returned) or when a linked process crashed. It does not run when the
+  process is killed (`exit(Pid, kill)`), so it is no place for anything
+  that must not be lost. A server with `terminate` traps exits; this does
+  not change links: a linked process that crashes still ends it.
 - A `call` waits for the reply, `timeout` milliseconds at most (5000 without
   it); running out raises in the caller, as in Elixir. It gives a new state
   when its return type is `(Reply, State)`, decided by the declared type:
@@ -1558,23 +1567,51 @@ module Store {
 - `manual` before an entry: a server is opened only by `start`. Reaching a
   key that is not open then behaves like any server that is not running: a
   call fails, a cast is lost. `manual` needs a `_` field.
+- `idle_timeout` after an entry (after `as`, in milliseconds) closes a
+  key's server when it has received nothing for that long: no call, cast,
+  message or timer of its own. Closing this way is no crash: the server
+  does not start again and it does not count toward the restart limit;
+  its `terminate` gets `:normal`.
+
+  ```potion
+  server Cart(user_id: int, items: list<string> = []) {
+      export call add(state: Cart, item: string): (int, Cart) {
+          return (List.length(state.items) + 1, {...state, items: [item, ...state.items]});
+      }
+  }
+
+  supervisor App {
+      Cart(user_id: _) idle_timeout 600_000;            // 10 minutes
+      Cart(user_id: _) as Guests idle_timeout 60_000;
+  }
+  ```
+
+  Without `manual`, a `server<Cart>` kept from before (`let c =
+  App.Cart(42);`) goes on working: using it opens the server again (with
+  `init`), and a call that reaches the server as it closes is sent once
+  more. With `manual`, using it fails until `App.Cart.start(42)`.
+  `idle_timeout` needs a `_` field.
 - A crashed server opens again with the same key, from its initial state,
   and a `server<Cart>` taken before still reaches it. Each key has its own
   restart limit, the supervisor's `max_restarts` in `max_seconds`: a key
   that keeps crashing closes alone, and the other keys and the supervisor
   go on (one without `manual` opens again when it is next used). One that
   was stopped stays closed until it is started or, without `manual`, used.
-- Opening happens at `Shop.Cart(42)`: a `server<Cart>` kept from before a
-  stop does not open the server again (a call on it fails); write
-  `Shop.Cart(42)` again. `send` and `send_after` go to the server running
-  at that moment, and if its `init` fails, `Shop.Cart(42)` and `start`
-  raise.
+- Without `manual`, a `server<Cart>` kept from before a stop (or a close
+  for being idle, or too many crashes) opens the server again when it is
+  used: a call, a cast, or `send`. `send` and `send_after` go to the
+  server running at that moment, and if its `init` fails,
+  `Shop.Cart(42)` and `start` raise. A cast or message sent in the very
+  moment a server closes for being idle can be lost, as with any server
+  that ends; a call is not.
 - Paths work as for other children, also inside copies:
   `App.PaymentsEu.Cart(42)`. A server opened per key cannot be passed to a
   sibling (`Gateway(cart: Cart)`): there is no single one.
 - Keys never become atoms. A `server<Cart>` opened per key is the tuple
   `{via, 'Potion.keyed@', {Pool, Key}}`, which `gen_server` takes as a name;
-  see [interop](interop.md).
+  see [interop](interop.md). From Erlang, `gen_server:call` on it opens a closed
+  server too, but does not send a call again that met the server closing;
+  Potion's calls go through `'Potion.keyed@':'call@'/3`, which does.
 
 ### Topics
 

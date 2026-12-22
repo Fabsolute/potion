@@ -82,6 +82,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/Processes.potion](examples/Processes.potion) | `spawn`, `send`, `receive` and `after` |
 | [examples/Assign.potion](examples/Assign.potion) | `let` and `const`, assignment through `if`/`for`, `break`/`continue`/`return`/`?` in loops, labels, `n as const` |
 | [examples/While.potion](examples/While.potion) | `while`, `while let`, `while true` with `return`, a labelled `break` |
+| [examples/Idle.potion](examples/Idle.potion) | `idle_timeout` on servers opened per key, `terminate`, a kept handle opening the server again |
 | [examples/For.potion](examples/For.potion) | `for`: lists, maps and ranges, filters, patterns, several sources; list, map and statement forms |
 | [examples/Timers.potion](examples/Timers.potion) | `send_after` gives a `ref<:timer>`; `cancel_timer`, before and after it fires |
 | [examples/Topics.potion](examples/Topics.potion) | `Topic<K, M>`: `join`, `publish`, `leave`, `members` for many processes |

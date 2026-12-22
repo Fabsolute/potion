@@ -390,6 +390,9 @@ pub struct Child {
     /// `manual Room(number: _)`: opened only by `App.Room.start(3)`, not on
     /// first use.
     pub manual: bool,
+    /// `Cart(user_id: _) idle_timeout 600_000;`: a key's server closes after
+    /// receiving nothing for this many milliseconds.
+    pub idle_timeout: Option<i64>,
     /// `Topic<string, ChatMsg>()`: a topic, of type `Topic<K, M>` (resolved
     /// in `resolve::qualified_types`; `ty` is then `Topic`).
     pub topic: Option<Type>,

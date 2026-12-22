@@ -10,13 +10,13 @@
 %% The compiler embeds this module as abstract format (monitor.forms, made
 %% from this file; tests/beam.rs checks the two agree).
 -module('Potion.monitor@').
--export([monitor/2, demonitor/1, 'down@'/1]).
+-export([monitor/2, demonitor/1, 'down@'/1, 'reason@'/1]).
 
 %% Target is a pid, a registered name (a supervisor's child: the process
 %% registered now, or DOWN with noproc at once), or a server opened per
 %% key, {via, Module, Name}.
 monitor({via, Module, Name}, Key) ->
-    case Module:whereis_name(Name) of
+    case Module:'lookup@'(Name) of
         undefined ->
             Ref = erlang:make_ref(),
             _ = erlang:put({'Potion.monitor@', Ref}, Key),
@@ -42,7 +42,10 @@ demonitor(Ref) ->
     end;
 'down@'(Msg) -> Msg.
 
-%% ExitReason = :normal | :shutdown | :noproc | (:crash, string).
+%% ExitReason = :normal | :shutdown | :noproc | (:crash, string); also what
+%% a server's `terminate` gets.
+'reason@'(Reason) -> reason(Reason).
+
 reason(normal) -> normal;
 reason(shutdown) -> shutdown;
 reason({shutdown, _}) -> shutdown;

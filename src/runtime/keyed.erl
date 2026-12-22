@@ -11,15 +11,24 @@
 %% A server is reached as {via, 'Potion.keyed@', {Pool, Key}}, the way
 %% gen_server names it; keys never become atoms.
 %%
-%% Entry = {SupervisorModule, Child, Prefix, Manual, Intensity, Period}.
+%% Entry = {SupervisorModule, Child, Prefix, Manual, Intensity, Period, Idle}.
 %% SupervisorModule:'start_key@'(Child, Key, Prefix) starts the server.
+%%
+%% Idle is the entry's `idle_timeout` (or infinity): the server closes
+%% itself after that long without a message, with reason normal. It is then
+%% transient and significant in the key's supervisor, which ends with it
+%% (auto_shutdown): no restart, and no count against the restart limit.
+%%
+%% Unless the entry is `manual`, a handle kept from before opens the key's
+%% server again when it is used (whereis_name/1), and a call that found
+%% the server closing is sent once more ('call@'/3).
 %%
 %% The compiler embeds this module as abstract format (keyed.forms, made
 %% from this file; tests/beam.rs checks the two agree).
 -module('Potion.keyed@').
 -behaviour(supervisor).
 -export([init/1, 'pool@'/2, 'key@'/2, 'server@'/2, whereis_name/1, send/2, register_name/2, unregister_name/1,
-         'get@'/2, 'find@'/2, 'keys@'/1, 'stop@'/2, 'start@'/2]).
+         'get@'/2, 'find@'/2, 'keys@'/1, 'stop@'/2, 'start@'/2, 'lookup@'/1, 'call@'/3]).
 
 'pool@'(Pool, Entry) -> supervisor:start_link({local, Pool}, 'Potion.keyed@', {pool, Pool, Entry}).
 
@@ -28,14 +37,20 @@ init({pool, Pool, Entry}) ->
     true = ets:insert(Pool, {entry, Entry}),
     {ok, {#{strategy => one_for_one, intensity => 1, period => 1}, []}};
 init({key, Pool, Key}) ->
-    {_, _, _, _, Intensity, Period} = entry(Pool),
-    {ok, {#{strategy => one_for_one, intensity => Intensity, period => Period},
-          [#{id => server, start => {'Potion.keyed@', 'server@', [Pool, Key]}}]}}.
+    {_, _, _, _, Intensity, Period, Idle} = entry(Pool),
+    Server = #{id => server, start => {'Potion.keyed@', 'server@', [Pool, Key]}},
+    case Idle of
+        infinity ->
+            {ok, {#{strategy => one_for_one, intensity => Intensity, period => Period}, [Server]}};
+        _ ->
+            {ok, {#{strategy => one_for_one, intensity => Intensity, period => Period, auto_shutdown => any_significant},
+                  [Server#{restart => transient, significant => true}]}}
+    end.
 
 'key@'(Pool, Key) -> supervisor:start_link('Potion.keyed@', {key, Pool, Key}).
 
 'server@'(Pool, Key) ->
-    {Sup, Child, Prefix, _, _, _} = entry(Pool),
+    {Sup, Child, Prefix, _, _, _, _} = entry(Pool),
     case Sup:'start_key@'(Child, Key, Prefix) of
         {ok, Pid} ->
             true = ets:insert(Pool, {{key, Key}, Pid}),
@@ -55,7 +70,8 @@ running(Pool) ->
     catch error:badarg -> none
     end.
 
-whereis_name({Pool, Key}) ->
+%% The key's server now, or undefined.
+'lookup@'({Pool, Key}) ->
     try ets:lookup(Pool, {key, Key}) of
         [{_, Pid}] ->
             case erlang:is_process_alive(Pid) of
@@ -70,6 +86,46 @@ send(Name, Msg) ->
     case whereis_name(Name) of
         undefined -> erlang:exit({badarg, {Name, Msg}});
         Pid -> erlang:send(Pid, Msg), Pid
+    end.
+
+%% As 'lookup@'/1, but a closed server of an entry that is not `manual`
+%% opens again: a kept handle goes on working.
+whereis_name({Pool, Key} = Name) ->
+    case 'lookup@'(Name) of
+        undefined ->
+            case running(Pool) of
+                {_, _, _, false, _, _, _} ->
+                    reopen(Pool, Key),
+                    'lookup@'(Name);
+                _ -> undefined
+            end;
+        Pid -> Pid
+    end.
+
+%% Opens the key's server; if its old supervisor is still closing, waits
+%% for it first (at most a second).
+reopen(Pool, Key) ->
+    Spec = #{id => Key, start => {'Potion.keyed@', 'key@', [Pool, Key]}, restart => temporary, type => supervisor},
+    case catch supervisor:start_child(Pool, Spec) of
+        {error, {already_started, Old}} when is_pid(Old) ->
+            case 'lookup@'({Pool, Key}) of
+                undefined ->
+                    Ref = erlang:monitor(process, Old),
+                    receive
+                        {'DOWN', Ref, process, Old, _} -> _ = (catch supervisor:start_child(Pool, Spec)), ok
+                    after 1000 -> erlang:demonitor(Ref, [flush]), ok
+                    end;
+                _ -> ok
+            end;
+        _ -> ok
+    end.
+
+%% A call to a key's server. One that ends with noproc or normal was not
+%% taken (the server was closed, or closing for being idle): it is sent
+%% once more, which opens the server again unless `manual`.
+'call@'(Handle, Msg, Timeout) ->
+    try gen_server:call(Handle, Msg, Timeout)
+    catch exit:{Why, _} when Why =:= noproc; Why =:= normal -> gen_server:call(Handle, Msg, Timeout)
     end.
 
 register_name(_Name, _Pid) -> no.
@@ -91,10 +147,10 @@ open(Pool, Key) ->
 %% `App.Cart(42)`: opened first unless running, or `manual`, or the pool is
 %% not running (then a call fails as for any server that is not running).
 'get@'(Pool, Key) ->
-    case whereis_name({Pool, Key}) of
+    case 'lookup@'({Pool, Key}) of
         undefined ->
             case running(Pool) of
-                {_, _, _, false, _, _} -> open(Pool, Key);
+                {_, _, _, false, _, _, _} -> open(Pool, Key);
                 _ -> ok
             end;
         _ -> ok
@@ -102,7 +158,7 @@ open(Pool, Key) ->
     via(Pool, Key).
 
 'find@'(Pool, Key) ->
-    case whereis_name({Pool, Key}) of
+    case 'lookup@'({Pool, Key}) of
         undefined -> none;
         _ -> {ok, via(Pool, Key)}
     end.
@@ -124,7 +180,7 @@ open(Pool, Key) ->
     ok.
 
 'start@'(Pool, Key) ->
-    case whereis_name({Pool, Key}) of
+    case 'lookup@'({Pool, Key}) of
         undefined ->
             case running(Pool) of
                 none -> erlang:error({server_not_running, Pool});

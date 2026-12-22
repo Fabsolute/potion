@@ -2380,7 +2380,7 @@ module Main {
         ("server S(n: int) { export cast put(state: S): S timeout 5 { return state; } }", "only a server's `call` has a `timeout`"),
         ("server S(n: int) { export receive(state: S, m: int): S { return state; } }", "`receive` takes the messages sent to the server: it is not exported"),
         ("server S<T>(n: T) { }", "a server cannot take type parameters yet"),
-        ("server S(n: int) { export call init(state: S): int { return 1; } }", "`init` is the server's start function"),
+        ("server S(n: int) { export call init(state: S): int { return 1; } }", "`init` is a function the server runs itself"),
         ("struct U(n: int); module M { export function f(u: server<U>) { } }", "`server<U>`: `U` is not a server"),
         ("module M { function f() { let s = self(); } }", "`self()` is a `pid<T>`"),
     ] {
@@ -2800,9 +2800,9 @@ fn servers_opened_per_key() {
              true = is_pid(Wait(300)), {[], 9} =:= {'Potion.Cart':items(H), 'Potion.Cart':owner(H)} end",
             // One key crashing again and again closes alone (`App`'s limit,
             // 3 restarts in 5 seconds); the others and `App` stay.
-            "begin K = 'Potion.KeyedUse':held(11), Crash = fun C(0) -> ok; C(N) -> case 'Potion.keyed@':whereis_name(element(3, K)) of undefined -> ok; P -> \
+            "begin K = 'Potion.KeyedUse':held(11), Crash = fun C(0) -> ok; C(N) -> case 'Potion.keyed@':'lookup@'(element(3, K)) of undefined -> ok; P -> \
              Ref = monitor(process, P), exit(P, kill), receive {'DOWN', Ref, _, _, _} -> ok end, timer:sleep(20), C(N - 1) end end, Crash(6), \
-             undefined = 'Potion.keyed@':whereis_name(element(3, K)), true = is_pid(whereis('Potion.App')), \
+             undefined = 'Potion.keyed@':'lookup@'(element(3, K)), true = is_pid(whereis('Potion.App')), \
              true = lists:member(42, 'Potion.keyed@':'keys@'('Potion.App.Cart')), false = lists:member(11, 'Potion.keyed@':'keys@'('Potion.App.Cart')), \
              1 =:= 'Potion.Cart':add('Potion.KeyedUse':held(11), <<\"back\">>) end",
             // `manual`: not opened on use, so a call fails as for any server
@@ -3342,5 +3342,81 @@ fn while_loops() {
     ] {
         let w = warned(quiet);
         assert!(!w.iter().any(|m| m.contains("never end")), "{quiet}: {w:?}");
+    }
+}
+
+#[test]
+fn idle_timeout_and_terminate() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("Idle.potion");
+    let cases = std::fs::read_to_string("tests/idle_cases.potion").unwrap();
+    let dir = out_dir("idle");
+    build_files(&[("Idle.potion", &example), ("IdleUse.potion", &cases)], &potion::Options::default(), &dir);
+    // Each check binds its own names: the checks share one shell.
+    let wait = |n: u32| format!("Wait{n} = fun W(_, 0) -> timeout; W(F, N) -> case F() of true -> ok; _ -> timer:sleep(10), W(F, N - 1) end end");
+    assert_erlang(
+        &dir,
+        &[
+            // Closes when idle (`terminate` gets :normal), opens again on
+            // use (`init` loads), `stop` gives :shutdown.
+            "'Potion.Idle':demo() =:= {[1001], [], [<<\"milk\">>, <<\"tea\">>], [shutdown, normal]}",
+            // An error in the server's own code: `terminate` gets the crash
+            // and the last good state; the server starts again.
+            &format!(
+                "begin {}, C1 = 'Potion.App.Cart', H1 = {{via, 'Potion.keyed@', {{C1, 5}}}}, 1 = 'Potion.Cart':add(H1, <<\"x\">>), \
+                 Old1 = 'Potion.keyed@':'lookup@'({{C1, 5}}), ok = 'Potion.Cart':crash(H1), \
+                 ok = Wait1(fun() -> is_pid('Potion.keyed@':'lookup@'({{C1, 5}})) andalso 'Potion.keyed@':'lookup@'({{C1, 5}}) =/= Old1 end, 100), \
+                 [{{crash, <<\"badarith\">>}} | _] = 'Potion.Store':reasons(whereis('Potion.App.Store')), \
+                 [<<\"x\">>] =:= 'Potion.Cart':items(H1) end",
+                wait(1)
+            ),
+            // A linked process that crashes still ends the server (it traps
+            // exits for `terminate`); one that ends normally does not.
+            &format!(
+                "begin {}, C2 = 'Potion.App.Guests', H2 = {{via, 'Potion.keyed@', {{C2, 6}}}}, 1 = 'Potion.Cart':add(H2, <<\"y\">>), \
+                 P2 = 'Potion.keyed@':'lookup@'({{C2, 6}}), spawn(fun() -> link(P2) end), timer:sleep(20), \
+                 P2 = 'Potion.keyed@':'lookup@'({{C2, 6}}), spawn(fun() -> link(P2), exit(boom) end), \
+                 ok = Wait2(fun() -> not is_process_alive(P2) end, 100), \
+                 [{{crash, <<\"boom\">>}} | _] = 'Potion.Store':reasons(whereis('Potion.App.Store')), true end",
+                wait(2)
+            ),
+            // Killed: no `terminate`.
+            &format!(
+                "begin {}, C3 = 'Potion.App.Guests', H3 = {{via, 'Potion.keyed@', {{C3, 7}}}}, 1 = 'Potion.Cart':add(H3, <<\"z\">>), \
+                 Before3 = 'Potion.Store':reasons(whereis('Potion.App.Store')), P3 = 'Potion.keyed@':'lookup@'({{C3, 7}}), exit(P3, kill), \
+                 ok = Wait3(fun() -> not is_process_alive(P3) end, 100), timer:sleep(20), \
+                 Before3 =:= 'Potion.Store':reasons(whereis('Potion.App.Store')) end",
+                wait(3)
+            ),
+            // Calls keep working around the moment the server closes.
+            "begin ok = 'Potion.Hotel':start(), Q = 'Potion.IdleUse':quick(1), \
+             Ns = [begin timer:sleep(I rem 6), 'Potion.Quick':bump(Q) end || I <- lists:seq(1, 300)], \
+             300 =:= length([N || N <- Ns, is_integer(N)]) end",
+            // `manual`: after closing when idle, the handle fails until `start`.
+            &format!(
+                "begin {}, {{ok, R4}} = 'Potion.IdleUse':opened(3), 1 = 'Potion.Room':enter(R4), \
+                 ok = Wait4(fun() -> 'Potion.keyed@':'lookup@'({{'Potion.Hotel.Room', 3}}) =:= undefined end, 100), \
+                 {{'EXIT', {{noproc, _}}}} = (catch 'Potion.Room':enter(R4)), {{ok, _}} = 'Potion.IdleUse':opened(3), \
+                 1 =:= 'Potion.Room':enter(R4) end",
+                wait(4)
+            ),
+        ],
+    );
+    let errors: &[(&str, &str)] = &[
+        ("server S(n: int) { export call get(state: S): int { return state.n; } }\nsupervisor U { S(n: 1) idle_timeout 100; }", "`idle_timeout` is for servers opened per key"),
+        ("server S(n: int) { export call get(state: S): int { return state.n; } }\nsupervisor U { S(n: _) idle_timeout 0; }", "an `idle_timeout` is a number of milliseconds above 0"),
+        ("server S(n: int) { export call get(state: S): int { return state.n; } }\nsupervisor U { S(n: _) idle_timeout; }", "a number of milliseconds after `idle_timeout`"),
+        ("supervisor U { Topic<string, int>() idle_timeout 5; }", "`idle_timeout` is for servers opened per key, not topics"),
+        ("server S(n: int) { function terminate(state: S): void {} }", "`terminate` runs when the server ends"),
+        ("server S(n: int) { export function terminate(state: S, reason: ExitReason) {} }", "`terminate` runs when the server ends"),
+        ("server S(n: int) { function terminate(state: S, reason: ExitReason): int { return 1; } }", "`terminate` runs when the server ends"),
+        ("server S(n: int) { export cast terminate(state: S): S { return state; } }", "`terminate` is a function the server runs itself"),
+    ];
+    for (src, expected) in errors {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
     }
 }

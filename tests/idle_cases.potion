@@ -1,0 +1,30 @@
+server Room(number: int, guests: int = 0) {
+    export call enter(state: Room): (int, Room) {
+        return (state.guests + 1, {...state, guests: state.guests + 1});
+    }
+}
+
+server Quick(id: int, n: int = 0) {
+    export call bump(state: Quick): (int, Quick) {
+        return (state.n + 1, {...state, n: state.n + 1});
+    }
+}
+
+supervisor Hotel {
+    manual Room(number: _) idle_timeout 30;
+    Quick(id: _) idle_timeout 3;
+}
+
+module IdleUse {
+    export function room(n: int): server<Room> {
+        return Hotel.Room(n);
+    }
+
+    export function quick(n: int): server<Quick> {
+        return Hotel.Quick(n);
+    }
+
+    export function opened(n: int): Result<server<Room>, :already_started> {
+        return Hotel.Room.start(n);
+    }
+}

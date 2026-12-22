@@ -1,0 +1,85 @@
+// Servers opened per key that close when idle: `idle_timeout` after a
+// supervisor's entry, in milliseconds. `terminate` runs when a server ends
+// (closing when idle, stopped, or after an error in its own code), with
+// its last state.
+// Run: potion run examples/Idle.potion demo
+
+server Cart(user_id: int, items: list<string> = []) {
+    // Runs when the cart opens: also after it closed when idle.
+    function init(state: Cart): Cart {
+        return {...state, items: Idle.load(state.user_id)};
+    }
+
+    // Runs when the cart ends; not when its process is killed.
+    function terminate(state: Cart, reason: ExitReason) {
+        Idle.save(state.user_id, state.items, reason);
+    }
+
+    export call add(state: Cart, item: string): (int, Cart) {
+        let items = [item, ...state.items];
+        return (List.length(items), {...state, items: items});
+    }
+
+    export call items(state: Cart): list<string> {
+        return state.items;
+    }
+
+    // Fails on purpose: `terminate` gets `(:crash, ...)`.
+    export cast crash(state: Cart): Cart {
+        let zero = List.length(state.items) - List.length(state.items);
+        return {...state, user_id: state.user_id / zero};
+    }
+}
+
+// Where carts keep their items while closed.
+server Store(saved: map<int, list<string>> = {}, last: list<ExitReason> = []) {
+    export call get(state: Store, user_id: int): list<string> {
+        return Map.get_or(state.saved, user_id, []);
+    }
+
+    export cast put(state: Store, user_id: int, items: list<string>, reason: ExitReason): Store {
+        return {...state, saved: {...state.saved, [user_id]: items}, last: [reason, ...state.last]};
+    }
+
+    export call reasons(state: Store): list<ExitReason> {
+        return state.last;
+    }
+}
+
+supervisor App {
+    Store();
+    Cart(user_id: _) idle_timeout 100;              // closes after 100 ms without a message
+    Cart(user_id: _) as Guests idle_timeout 50;
+}
+
+module Idle {
+    export function load(user_id: int): list<string> {
+        return App.Store.get(user_id);
+    }
+
+    export function save(user_id: int, items: list<string>, reason: ExitReason) {
+        App.Store.put(user_id, items, reason);
+    }
+
+    export function demo(): (list<int>, list<int>, list<string>, list<ExitReason>) receives :wake {
+        App.start();
+        let cart = App.Cart(1001);
+        cart.add("tea");
+        cart.add("milk");
+        let open = App.Cart.keys();
+        sleep(300);
+        // Closed when idle: `terminate` saved the items.
+        let closed = App.Cart.keys();
+        // The kept handle opens the cart again; `init` loads the items.
+        let items = cart.items();
+        App.Cart.stop(1001);
+        return (open, closed, items, App.Store.reasons());
+    }
+
+    function sleep(ms: int) receives :wake {
+        receive {
+            _ -> {},
+            after ms -> {},
+        }
+    }
+}
