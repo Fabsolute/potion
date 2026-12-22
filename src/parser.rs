@@ -20,6 +20,7 @@
 //! type     := "int" | "int64" | "float" | "bool" | "void" | "atom" | "string" | "list" "<" type ">"
 //!           | "map" "<" type "," type ">" | "(" type "," (type ("," type)* ","?)? ")"
 //!           | ":" IDENT | type "|" type | path ("<" type ("," type)* ">")?   (atom literal, union, named; `Shop.Price`)
+//!           | "(" (type ("," type)*)? ")" "=>" type      (function type; `((int) => int) | :none` groups)
 //! block    := "{" stmt* "}"
 //! stmt     := "let" IDENT (":" type)? "=" expr ";"
 //!           | "let" pattern "=" expr ";"
@@ -42,6 +43,8 @@
 //! entry    := key ":" expr | IDENT | "..." expr     (`{tea}` is `{tea: tea}`; `...m` copies m, later wins)
 //! key      := IDENT (an atom) | literal | "[" expr "]"
 //! postfix  := primary ("[" expr "]" | "." IDENT)*  (`m.tea` is `m[:tea]`)
+//! lambda   := "(" (IDENT (":" type)? ("," IDENT (":" type)?)*)? ")" (":" type)? "=>" (block | expr)   (a primary)
+//! fnref    := path "." IDENT   (no `(` after it, path starting uppercase: a function as a value; a variable `Config.port` is a map read)
 //! expr     := precedence climbing over || && == != < <= > >= + - * / % and unary - !
 //! ```
 
@@ -286,6 +289,16 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
         let span = e.span;
         match &mut e.kind {
             ExprKind::Cast(t, _) => fix(t, span)?,
+            ExprKind::Lambda(l) => {
+                for (_, t, pspan) in l.params.iter_mut() {
+                    if let Some(t) = t {
+                        fix(t, *pspan)?;
+                    }
+                }
+                if let Some(t) = &mut l.ret {
+                    fix(t, span)?;
+                }
+            }
             ExprKind::Match(_, arms) => {
                 for arm in arms.iter_mut() {
                     let span = arm.span;
@@ -733,21 +746,31 @@ impl Parser {
             return Err(CompileError::new("tuple types use parentheses: `(atom, int)`", span));
         }
         if self.eat(&Tok::LParen) {
-            // A tuple type: `(atom, int)`, `(int,)` for one element.
+            // A tuple type: `(atom, int)`, `(int,)` for one element; a function
+            // type `(int, string) => bool`; `((int) => int)` groups.
             let mut items = Vec::new();
             let mut comma = false;
             while *self.peek() != Tok::RParen {
-                let t = self.ty()?;
-                if t == Type::Void {
-                    return Err(CompileError::new("a tuple cannot hold `void`", span));
-                }
-                items.push(t);
+                items.push(self.ty()?);
                 comma = self.eat(&Tok::Comma);
                 if !comma {
                     break;
                 }
             }
             self.expect(Tok::RParen)?;
+            if self.eat(&Tok::FatArrow) {
+                if items.contains(&Type::Void) {
+                    return Err(CompileError::new("a function cannot take a `void` parameter", span));
+                }
+                let ret = self.ty()?;
+                return Ok(Type::Fn(items, Box::new(ret)));
+            }
+            if items.contains(&Type::Void) {
+                return Err(CompileError::new("a tuple cannot hold `void`", span));
+            }
+            if items.len() == 1 && !comma && matches!(items[0], Type::Fn(..)) {
+                return Ok(items.pop().unwrap());
+            }
             if items.is_empty() {
                 return Err(CompileError::new("there is no empty tuple type", span));
             }
@@ -1234,6 +1257,59 @@ impl Parser {
     }
 
     /// `(` type-name `)`: the start of a cast.
+    /// Whether a lambda starts here: `(` ... `)` followed by `=>`, or by `:`
+    /// and a return type.
+    fn at_lambda(&self) -> bool {
+        let mut depth = 0usize;
+        let mut k = self.pos;
+        while let Some(t) = self.tokens.get(k).map(|t| &t.tok) {
+            match t {
+                Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return matches!(self.tokens.get(k + 1).map(|t| &t.tok), Some(Tok::FatArrow | Tok::Colon));
+                    }
+                }
+                Tok::Eof => return false,
+                _ => {}
+            }
+            k += 1;
+        }
+        false
+    }
+
+    /// `(x: int, y) => x + y`, `(x): string => { ... }`, `() => ...`.
+    fn lambda(&mut self) -> Result<Expr> {
+        let span = self.expect(Tok::LParen)?;
+        let mut params: Vec<(String, Option<Type>, Span)> = Vec::new();
+        while *self.peek() != Tok::RParen {
+            let (name, pspan) = self.ident().map_err(|_| self.unexpected("a parameter name"))?;
+            if params.iter().any(|(n, _, _)| *n == name) {
+                return Err(CompileError::new(format!("duplicate parameter `{name}`"), pspan));
+            }
+            let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
+            if ty == Some(Type::Void) {
+                return Err(CompileError::new(format!("parameter `{name}` cannot have type `void`"), pspan));
+            }
+            params.push((name, ty, pspan));
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RParen)?;
+        let ret = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
+        self.expect(Tok::FatArrow).map_err(|_| self.unexpected("`=>` after the parameters of a lambda"))?;
+        let (body, expr_body) = if *self.peek() == Tok::LBrace {
+            (self.block()?, false)
+        } else {
+            let e = self.expr()?;
+            let espan = e.span;
+            (vec![Stmt::Return { value: Some(e), span: espan }], true)
+        };
+        Ok(Expr::new(ExprKind::Lambda(Box::new(Lambda { params, ret, body, expr_body })), span))
+    }
+
     fn at_cast(&self) -> bool {
         let tok = |k: usize| self.tokens.get(self.pos + k).map(|t| &t.tok);
         matches!(tok(0), Some(Tok::LParen))
@@ -1467,6 +1543,16 @@ impl Parser {
                         let args = self.args()?;
                         return Ok(Expr::new(ExprKind::RemoteCall(module, func, args), span));
                     }
+                    // `Shop.price` (an uppercase module name, no `(`): a
+                    // function as a value; `System.Math.f` too.
+                    if names.len() > 1 && names[0].starts_with(|c: char| c.is_ascii_uppercase()) {
+                        for _ in 1..names.len() {
+                            self.expect(Tok::Dot)?;
+                            self.advance();
+                        }
+                        let func = names.pop().unwrap();
+                        return Ok(Expr::new(ExprKind::FnRef(names.join("."), func), span));
+                    }
                     Ok(Expr::new(ExprKind::Var(names.swap_remove(0)), span))
                 } else if self.eat(&Tok::LParen) {
                     let args = self.args()?;
@@ -1475,6 +1561,7 @@ impl Parser {
                     Ok(Expr::new(ExprKind::Var(name), span))
                 }
             }
+            Tok::LParen if self.at_lambda() => self.lambda(),
             Tok::LParen => {
                 // `(e)` groups; a comma makes a tuple: `(a, b)`, `(a,)`.
                 self.advance();
@@ -1562,6 +1649,9 @@ mod tests {
             ExprKind::Try(a) => format!("{}?", show(a)),
             ExprKind::Receive(_) => "receive".to_string(),
             ExprKind::Spawn(a) => format!("spawn {}", show(a)),
+            ExprKind::Lambda(l) => format!("lambda/{}", l.params.len()),
+            ExprKind::FnRef(m, f) => format!("{m}.{f}"),
+            ExprKind::Apply(f, args) => format!("{}({})", show(f), args.iter().map(show).collect::<Vec<_>>().join(", ")),
         }
     }
 

@@ -81,6 +81,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/Generics.potion](examples/Generics.potion) | generic functions and types, `Result` and `Option` |
 | [examples/Patterns.potion](examples/Patterns.potion) | `==id` and `as` patterns |
 | [examples/Processes.potion](examples/Processes.potion) | `spawn`, `send`, `receive` and `after` |
+| [examples/Lambdas.potion](examples/Lambdas.potion) | lambdas, function types, closures, `List.map` / `filter` / `reduce` |
 | [examples/Interop.potion](examples/Interop.potion) | calling Erlang and Elixir with `extern` |
 | [examples/lists.potion](examples/lists.potion) | a file of shared extern declarations |
 | [examples/shop](examples/shop) | a project: modules found by content, shared externs |

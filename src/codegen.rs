@@ -321,6 +321,10 @@ fn type_spec(l: usize, ty: &Type) -> String {
         }
         Type::Var(n) => format!("{{var,{l},'{n}'}}"),
         Type::Pid(_) => format!("{{type,{l},pid,[]}}"),
+        Type::Fn(ps, ret) => {
+            let ps: Vec<String> = ps.iter().map(|t| type_spec(l, t)).collect();
+            format!("{{type,{l},'fun',[{{type,{l},product,[{}]}},{}]}}", ps.join(","), type_spec(l, ret))
+        }
         Type::Named(..) => unreachable!("the parser resolves type names"),
     }
 }
@@ -359,8 +363,10 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::Bool => bif("is_boolean"),
         Type::Atom => bif("is_atom"),
         Type::String => bif("is_binary"),
-        // The messages a process takes cannot be checked from outside.
+        // The messages a process takes cannot be checked from outside, nor
+        // what a function takes and gives: only its number of parameters.
         Type::Pid(_) => bif("is_pid"),
+        Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, ps.len() as i128)]),
         // Types are erased: a type parameter's values are not checked.
         Type::Void | Type::Var(_) => format!("{{atom,{l},true}}"),
         Type::List(e) if matches!(**e, Type::Var(_)) => bif("is_list"),
@@ -387,6 +393,7 @@ fn guard_test(l: usize, ty: &Type, v: &str) -> String {
         Type::List(_) => bif("is_list"),
         Type::Map(..) => bif("is_map"),
         Type::Pid(_) => bif("is_pid"),
+        Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},{}}}", ps.len())]),
         Type::Void => op2(l, "=:=", v.to_string(), void(l)),
         Type::AtomLit(a) => op2(l, "=:=", v.to_string(), format!("{{atom,{l},{}}}", atom(a))),
         Type::Tuple(items) => {
@@ -1313,6 +1320,27 @@ impl FnGen {
         let l = e.span.line;
         match &e.kind {
             ExprKind::Receive(after) => self.receive(e, after.as_deref(), env),
+            // fun(P1, ...) -> <body> end; the body may use the names around it.
+            ExprKind::Lambda(lam) => {
+                let mut env2 = env.clone();
+                let params: Vec<String> = lam
+                    .params
+                    .iter()
+                    .map(|(name, _, _)| {
+                        let v = self.fresh_var(name);
+                        env2.insert(name.clone(), v.clone());
+                        var(l, &v)
+                    })
+                    .collect();
+                let body = self.seq(&lam.body, env2, &[], l);
+                format!("{{'fun',{l},{{clauses,[{{clause,{l},[{}],[],[{}]}}]}}}}", params.join(","), body.join(","))
+            }
+            ExprKind::FnRef(..) => unreachable!("the type checker makes it a lambda"),
+            ExprKind::Apply(f, args) => {
+                let fc = self.expr(f, env);
+                let args: Vec<String> = args.iter().map(|a| self.expr(a, env)).collect();
+                format!("{{call,{l},{fc},[{}]}}", args.join(","))
+            }
             ExprKind::Spawn(call) => {
                 // Arg = <value>, ..., erlang:spawn(fun() -> f(Arg, ...) end)
                 let mut call = (**call).clone();

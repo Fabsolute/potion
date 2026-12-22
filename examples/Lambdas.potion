@@ -1,0 +1,49 @@
+// Lambdas and function types: `(x: int) => x * 2` is a function value of
+// type `(int) => int`.
+module Lambdas {
+    function twice(f: (int) => int, x: int): int {
+        return f(f(x));
+    }
+
+    function add_one(x: int): int {
+        return x + 1;
+    }
+
+    // A lambda that uses a variable around it (`by`), returned as a value.
+    function multiply_by(by: int): (int) => int {
+        return (x) => x * by;
+    }
+
+    export function basics(): (int, int, int, int, string) {
+        let double = (x: int) => x * 2;
+        let n = double(4);                 // 8
+        let m = twice(double, 3);          // 12
+        let k = twice(add_one, 3);         // a named function as a value: 5
+        let triple = multiply_by(3);
+        let describe = (x: int) => {
+            if x > 0 {
+                return "positive";         // leaves the lambda, not `basics`
+            }
+            return "other";
+        };
+        return (n, m, k, triple(5), describe(-1));
+    }
+
+    // Parameter types come from the expected type: `List.filter` wants a
+    // `(int) => bool` here.
+    export function prices(prices: list<int>): (list<int>, int, list<string>, Option<int>) {
+        let big = List.filter(prices, (p) => p > 100);
+        let total = List.reduce(prices, 0, (sum, p) => sum + p);
+        let labels = List.map(prices, Int.to_string);
+        let first_big = List.find(prices, (p) => p > 100);
+        return (big, total, labels, first_big);
+    }
+
+    // With a written return type a lambda can use `?`, which leaves the lambda.
+    export function parse_all(texts: list<string>): list<Result<int, string>> {
+        return List.map(texts, (t): Result<int, string> => {
+            let (:ok, n) = Int.parse(t) else { return (:error, t); };
+            return (:ok, n * 10);
+        });
+    }
+}

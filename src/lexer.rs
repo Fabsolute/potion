@@ -58,6 +58,8 @@ pub enum Tok {
     DotDot,
     /// `->` in a `match` arm
     Arrow,
+    /// `=>` in a lambda `(x) => x + 1` and a function type `(int) => int`
+    FatArrow,
     /// `?` after a value: `find(id)?`
     Question,
     Eof,
@@ -128,6 +130,7 @@ impl Tok {
             Tok::Ellipsis => "...",
             Tok::DotDot => "..",
             Tok::Arrow => "->",
+            Tok::FatArrow => "=>",
             Tok::Question => "?",
             Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Eof => "?",
         }
@@ -280,6 +283,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             ('.', Some('.')) => (Tok::DotDot, 2),
             ('-', Some('>')) => (Tok::Arrow, 2),
             ('=', Some('=')) => (Tok::EqEq, 2),
+            ('=', Some('>')) => (Tok::FatArrow, 2),
             ('!', Some('=')) => (Tok::NotEq, 2),
             ('<', Some('=')) => (Tok::Le, 2),
             ('>', Some('=')) => (Tok::Ge, 2),

@@ -226,6 +226,8 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
             try_ok: std::cell::Cell::new(true),
             receives: f.receives.clone(),
             spawning: std::cell::Cell::new(false),
+            in_lambda: false,
+            infer: None,
         };
         let returns = ctx.block(&mut f.body, &mut scopes)?;
         if !returns && f.ret != Type::Void {
@@ -308,7 +310,7 @@ fn extern_calls_stmt(s: &Stmt, out: &mut Vec<(String, String)>) {
 
 fn extern_calls_expr(e: &Expr, out: &mut Vec<(String, String)>) {
     match &e.kind {
-        ExprKind::RemoteCall(m, f, _) => out.push((m.clone(), f.clone())),
+        ExprKind::RemoteCall(m, f, _) | ExprKind::FnRef(m, f) => out.push((m.clone(), f.clone())),
         ExprKind::ExternCall(c) => out.push((c.module.clone(), c.function.clone())),
         _ => {}
     }
@@ -388,6 +390,22 @@ struct FnCtx<'a> {
     receives: Option<Type>,
     /// True while checking the call of `spawn f(...)`.
     spawning: std::cell::Cell<bool>,
+    /// In a lambda.
+    in_lambda: bool,
+    /// While inferring a lambda's return type: the types its `return`s give.
+    infer: Option<std::cell::RefCell<Vec<Type>>>,
+}
+
+/// In an expected function type, a type parameter of the called function
+/// that the other arguments did not determine yet.
+fn unknown_var() -> Type {
+    Type::Var("?".into())
+}
+
+fn has_unknown_var(t: &Type) -> bool {
+    let mut v = Vec::new();
+    t.vars(&mut v);
+    v.iter().any(|n| n == "?")
 }
 
 /// Where a `match` is: a statement, the whole value of `let`/`return` (with the
@@ -497,6 +515,15 @@ impl FnCtx<'_> {
                 }
                 Ok(false)
             }
+            Stmt::Return { value: None, .. } if self.infer.is_some() => {
+                self.infer.as_ref().unwrap().borrow_mut().push(Type::Void);
+                Ok(true)
+            }
+            Stmt::Return { value: Some(value), .. } if self.infer.is_some() => {
+                let vt = self.value_expr(value, scopes, Mode::Value(None))?;
+                self.infer.as_ref().unwrap().borrow_mut().push(vt);
+                Ok(true)
+            }
             Stmt::Return { value: None, span } => {
                 if self.ret != Type::Void {
                     return Err(CompileError::new(
@@ -541,6 +568,11 @@ impl FnCtx<'_> {
 
     /// The value of `let` or `return`: a `match` there may have block arms.
     fn value_expr(&self, e: &mut Expr, scopes: &mut Scopes, mode: Mode) -> Result<Type> {
+        if let (ExprKind::Lambda(_), Mode::Value(expected)) = (&e.kind, &mode) {
+            let t = self.lambda(e, expected.as_ref(), scopes)?;
+            e.ty = Some(t.clone());
+            return Ok(t);
+        }
         if matches!(e.kind, ExprKind::Match(..)) {
             Ok(self.match_expr(e, scopes, mode)?.0)
         } else {
@@ -559,6 +591,9 @@ impl FnCtx<'_> {
             ExprKind::Receive(after) => {
                 if self.pure {
                     return Err(CompileError::new(format!("pure function `{}` cannot use `receive`", self.name), span));
+                }
+                if self.in_lambda {
+                    return Err(CompileError::new("`receive` cannot be used inside a lambda", span));
                 }
                 let Some(t) = self.receives.clone() else {
                     return Err(CompileError::new(
@@ -599,6 +634,9 @@ impl FnCtx<'_> {
                     return Err(CompileError::new(format!("pure function `{}` cannot use `{name}`", self.name), span));
                 }
                 if name == "self" {
+                    if self.in_lambda {
+                        return Err(CompileError::new("`self()` cannot be used inside a lambda: take it before, as in `let me = self();`", span));
+                    }
                     if !args.is_empty() {
                         return Err(CompileError::new("`self()` takes no arguments", span));
                     }
@@ -804,9 +842,78 @@ impl FnCtx<'_> {
                 coerce(kt, key, &t)?;
                 (**vt).clone()
             }
-            ExprKind::Var(name) => scopes
-                .lookup(name)
-                .ok_or_else(|| CompileError::new(format!("unknown variable `{name}`"), span))?,
+            ExprKind::Var(name) => match scopes.lookup(name) {
+                Some(t) => t,
+                // A function of this module as a value.
+                None if self.sigs.contains_key(name.as_str()) => {
+                    let name = name.clone();
+                    let sig = self.sigs[name.as_str()].clone();
+                    return self.function_value(e, None, &name, &sig, scopes);
+                }
+                None if crate::builtin::native_function(name).is_some() => {
+                    return Err(CompileError::new(
+                        format!("built-in `{name}` cannot be used as a value yet: wrap it in a lambda, as in `(p, m) => {name}(p, m)`"),
+                        span,
+                    ))
+                }
+                None => return Err(CompileError::new(format!("unknown variable `{name}`"), span)),
+            },
+            ExprKind::Lambda(_) => return self.lambda(e, None, scopes),
+            ExprKind::FnRef(m, f) => {
+                let (m, f) = (m.clone(), f.clone());
+                let first = m.split('.').next().unwrap_or_default().to_string();
+                if scopes.lookup(&first).is_some() {
+                    // `Config.port` where `Config` is a variable: map reads.
+                    let mut inner = Expr::new(ExprKind::Var(first), span);
+                    for seg in m.split('.').skip(1).chain(std::iter::once(f.as_str())) {
+                        inner = Expr::new(ExprKind::Field(Box::new(inner), seg.to_string()), span);
+                    }
+                    *e = inner;
+                    return self.expr(e, scopes);
+                }
+                if m == self.module {
+                    let sig = self.sigs.get(f.as_str()).cloned().ok_or_else(|| CompileError::new(format!("unknown function `{f}`"), span))?;
+                    return self.function_value(e, None, &f, &sig, scopes);
+                }
+                let iface = self.others.get(m.as_str()).ok_or_else(|| {
+                    CompileError::new(
+                        format!("unknown variable or module `{m}` (no `{m}.potion` found; to call a function of module `{m}`, write `{m}.{f}()`)"),
+                        span,
+                    )
+                })?;
+                let sig = iface
+                    .get(f.as_str())
+                    .cloned()
+                    .ok_or_else(|| CompileError::new(format!("module `{m}` has no function `{f}`"), span))?;
+                if !sig.exported {
+                    return Err(CompileError::new(format!("function `{f}` is not exported by module `{m}` (mark it `export`)"), span));
+                }
+                return self.function_value(e, Some(&m), &f, &sig, scopes);
+            }
+            ExprKind::Apply(..) => unreachable!("made by the type checker"),
+            // `f(x)` where `f` is a variable: a function value.
+            ExprKind::Call(name, args) if scopes.lookup(name).is_some() => {
+                let t = scopes.lookup(name).unwrap();
+                let Type::Fn(ps, ret) = &t else {
+                    return Err(CompileError::new(format!("`{name}` is a `{t}`, not a function"), span));
+                };
+                if ps.len() != args.len() {
+                    return Err(CompileError::new(
+                        format!("`{name}` takes {} argument(s) but {} were given", ps.len(), args.len()),
+                        span,
+                    ));
+                }
+                for (arg, pt) in args.iter_mut().zip(ps) {
+                    let at = self.expr_expecting(arg, Some(pt), scopes)?;
+                    coerce(pt, arg, &at)?;
+                }
+                let ret = (**ret).clone();
+                let mut f = Expr::new(ExprKind::Var(name.clone()), span);
+                f.ty = Some(t.clone());
+                let args = std::mem::take(args);
+                e.kind = ExprKind::Apply(Box::new(f), args);
+                ret
+            }
             ExprKind::Unary(op, inner) => {
                 let t = self.expr(inner, scopes)?;
                 match op {
@@ -1012,6 +1119,12 @@ impl FnCtx<'_> {
     /// `value?`: the `T` of an `(:ok, T)` member (`void` for `:ok`); the other
     /// members are returned from the function, so its return type must take them.
     fn try_expr(&self, inner: &mut Expr, scopes: &Scopes, span: Span) -> Result<Type> {
+        if self.infer.is_some() {
+            return Err(CompileError::new(
+                "`?` in a lambda needs the lambda's return type: write it, as in `(s: string): Result<int, string> => ...`",
+                span,
+            ));
+        }
         if self.pure {
             return Err(CompileError::new(
                 format!("pure function `{}` cannot use `?` (pure functions have no union types yet)", self.name),
@@ -1416,10 +1529,151 @@ impl FnCtx<'_> {
             return self.generic_call(name, sig, args, scopes, span);
         }
         for (arg, pt) in args.iter_mut().zip(&sig.params) {
-            let at = self.expr(arg, scopes)?;
+            let at = self.expr_expecting(arg, Some(pt), scopes)?;
             coerce(pt, arg, &at)?;
         }
         Ok(sig.ret.clone())
+    }
+
+    /// `expr`, with the expected type passed to a lambda (its parameter
+    /// types may then be left out).
+    fn expr_expecting(&self, e: &mut Expr, expected: Option<&Type>, scopes: &Scopes) -> Result<Type> {
+        if matches!(e.kind, ExprKind::Lambda(_)) {
+            let t = self.lambda(e, expected, scopes)?;
+            e.ty = Some(t.clone());
+            Ok(t)
+        } else {
+            self.expr(e, scopes)
+        }
+    }
+
+    /// A named function used as a value: `(arg@1, ...) => f(arg@1, ...)`
+    /// (`module` for another module's function, or an extern one, whose
+    /// result is then checked as in a call).
+    fn function_value(&self, e: &mut Expr, module: Option<&str>, name: &str, sig: &Sig, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        let shown = module.map(|m| format!("{m}.{name}")).unwrap_or_else(|| name.to_string());
+        if !sig.type_params.is_empty() {
+            return Err(CompileError::new(
+                format!("generic function `{shown}` cannot be used as a value yet: wrap it in a lambda with the types, as in `(xs: list<int>) => {shown}(xs)`"),
+                span,
+            ));
+        }
+        if let Some(t) = &sig.receives {
+            return Err(CompileError::new(
+                format!("`{shown}` takes messages (`receives {t}`), so it cannot be used as a value: start it with `spawn`"),
+                span,
+            ));
+        }
+        let names: Vec<String> = (1..=sig.params.len()).map(|i| format!("arg@{i}")).collect();
+        let args: Vec<Expr> = names.iter().map(|n| Expr::new(ExprKind::Var(n.clone()), span)).collect();
+        let call = match module {
+            Some(m) => ExprKind::RemoteCall(m.to_string(), name.to_string(), args),
+            None => ExprKind::Call(name.to_string(), args),
+        };
+        let lambda = Lambda {
+            params: names.into_iter().zip(&sig.params).map(|(n, t)| (n, Some(t.clone()), span)).collect(),
+            ret: Some(sig.ret.clone()),
+            body: vec![Stmt::Return { value: Some(Expr::new(call, span)), span }],
+            expr_body: true,
+        };
+        e.kind = ExprKind::Lambda(Box::new(lambda));
+        self.lambda(e, None, scopes)
+    }
+
+    /// Checks a lambda; `expected` is the function type the place wants, if
+    /// known (then parameter and return types may be left out).
+    fn lambda(&self, e: &mut Expr, expected: Option<&Type>, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        if self.pure {
+            return Err(CompileError::new(format!("pure function `{}` cannot use lambdas or function values", self.name), span));
+        }
+        let ExprKind::Lambda(lam) = &mut e.kind else { unreachable!() };
+        let (exp_params, exp_ret) = match expected {
+            Some(Type::Fn(ps, r)) if ps.len() == lam.params.len() => (Some(ps.clone()), Some((**r).clone())),
+            _ => (None, None),
+        };
+        let mut params = Vec::new();
+        let mut scope = HashMap::new();
+        for (i, (name, ty, pspan)) in lam.params.iter_mut().enumerate() {
+            let t = match ty {
+                Some(t) => t.clone(),
+                None => match exp_params.as_ref().map(|ps| ps[i].clone()) {
+                    Some(t) if !has_unknown_var(&t) => {
+                        *ty = Some(t.clone());
+                        t
+                    }
+                    _ => {
+                        return Err(CompileError::new(
+                            format!("cannot tell the type of parameter `{name}`: write it, as in `({name}: int) => ...`"),
+                            *pspan,
+                        ))
+                    }
+                },
+            };
+            if !name.contains('@') {
+                record(name, *pspan, &t);
+            }
+            scope.insert(name.clone(), t.clone());
+            params.push(t);
+        }
+        let mut inner = scopes.clone();
+        inner.stack.push(scope);
+        let ctx = |ret: Type, infer: bool| FnCtx {
+            sigs: self.sigs,
+            others: self.others,
+            module: self.module,
+            ret,
+            name: self.name,
+            pure: false,
+            try_ok: std::cell::Cell::new(true),
+            receives: None,
+            spawning: std::cell::Cell::new(false),
+            in_lambda: true,
+            infer: infer.then(|| std::cell::RefCell::new(Vec::new())),
+        };
+        let known = lam.ret.clone().or(exp_ret.filter(|t| !has_unknown_var(t)));
+        let ret = match known {
+            Some(t) => t,
+            None => {
+                // Inferred from what the `return`s give, on a copy (the real
+                // check below then converts numbers).
+                let c = ctx(Type::Void, true);
+                let mut body = lam.body.clone();
+                let returns = c.block(&mut body, &mut inner.clone())?;
+                let mut types = c.infer.unwrap().into_inner();
+                if !returns {
+                    types.push(Type::Void);
+                }
+                if types.iter().all(|t| *t == Type::Void) {
+                    Type::Void
+                } else if types.contains(&Type::Void) {
+                    return Err(CompileError::new("this lambda gives a value on some paths only", span));
+                } else {
+                    infer_var(&types).ok_or_else(|| {
+                        let ts: Vec<String> = types.iter().map(|t| format!("`{t}`")).collect();
+                        CompileError::new(
+                            format!("this lambda returns values of types that cannot be told apart at run time: {}", ts.join(", ")),
+                            span,
+                        )
+                    })?
+                }
+            }
+        };
+        if ret == Type::Void && lam.expr_body {
+            // `(x) => send(p, x)`: the value is the call's, not returned.
+            if let Some(Stmt::Return { value: Some(v), span }) = lam.body.pop() {
+                lam.body.push(Stmt::Expr { expr: v, span });
+            }
+        }
+        let c = ctx(ret.clone(), false);
+        let returns = c.block(&mut lam.body, &mut inner)?;
+        if !returns && ret != Type::Void {
+            return Err(CompileError::new(format!("this lambda must return a `{ret}` on every path"), span));
+        }
+        let t = Type::Fn(params, Box::new(ret));
+        e.ty = Some(t.clone());
+        Ok(t)
     }
 
     /// A call of a generic function: each type parameter is inferred from the
@@ -1427,11 +1681,26 @@ impl FnCtx<'_> {
     /// stands for (numbers mix to float, distinct types form a union).
     fn generic_call(&self, name: &str, sig: &Sig, args: &mut [Expr], scopes: &Scopes, span: Span) -> Result<Type> {
         let mut found: HashMap<String, Vec<Type>> = HashMap::new();
-        let mut arg_types = Vec::new();
-        for (arg, pt) in args.iter_mut().zip(&sig.params) {
-            let at = self.expr(arg, scopes)?;
-            collect_vars(pt, &at, &sig.type_params, &mut found);
-            arg_types.push(at);
+        let mut arg_types = vec![Type::Void; args.len()];
+        // Lambdas last: their parameter types come from the other arguments.
+        for (i, (arg, pt)) in args.iter_mut().zip(&sig.params).enumerate() {
+            if !matches!(arg.kind, ExprKind::Lambda(_)) {
+                let at = self.expr(arg, scopes)?;
+                collect_vars(pt, &at, &sig.type_params, &mut found);
+                arg_types[i] = at;
+            }
+        }
+        for (i, (arg, pt)) in args.iter_mut().zip(&sig.params).enumerate() {
+            if matches!(arg.kind, ExprKind::Lambda(_)) {
+                let known: HashMap<String, Type> =
+                    found.iter().filter_map(|(v, ts)| infer_var(ts).map(|t| (v.clone(), t))).collect();
+                let expected = pt
+                    .subst(&|n| sig.type_params.iter().any(|p| p == n).then(|| known.get(n).cloned().unwrap_or_else(unknown_var)))
+                    .map_err(|m| CompileError::new(m, span))?;
+                let at = self.expr_expecting(arg, Some(&expected), scopes)?;
+                collect_vars(pt, &at, &sig.type_params, &mut found);
+                arg_types[i] = at;
+            }
         }
         let mut bound: HashMap<String, Type> = HashMap::new();
         for v in &sig.type_params {
@@ -1512,6 +1781,10 @@ fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut HashMap<String, V
         }
         (Type::Tuple(ps), Type::Tuple(az)) if ps.len() == az.len() => {
             ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
+        }
+        (Type::Fn(ps, pr), Type::Fn(az, ar)) if ps.len() == az.len() => {
+            ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
+            collect_vars(pr, ar, vars, out);
         }
         // `Option<T>` against `(:ok, int)`: each member of the argument lines
         // up with the parameter member it can belong to.
@@ -1673,6 +1946,7 @@ fn guard_safe(e: &Expr) -> Result<()> {
         ExprKind::MapUpdate(..) | ExprKind::MapMerge(..) => return bad("`{...m}`"),
         ExprKind::Match(..) => return bad("`match` or `receive`"),
         ExprKind::Spawn(_) => return bad("`spawn`"),
+        ExprKind::Apply(..) | ExprKind::Lambda(_) => return bad("function values"),
         ExprKind::Try(_) => return bad("`?`"),
         ExprKind::Cast(Type::Int64, _) => return bad("a cast to `int64`"),
         _ => {}
@@ -1988,7 +2262,7 @@ fn pure_type(name: &str, t: &Type, span: Span) -> Result<()> {
             format!("pure function `{name}` cannot use `int`; use `int64` (pure functions run natively on 64-bit integers)"),
             span,
         )),
-        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) | Type::Pid(_) => Err(CompileError::new(
+        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) | Type::Pid(_) | Type::Fn(..) => Err(CompileError::new(
             format!("pure function `{name}` cannot use `{t}` yet: pure functions run natively and only support int64, float and bool"),
             span,
         )),
@@ -2148,6 +2422,9 @@ fn binary_type(op: BinOp, lt: &Type, rt: &Type, span: Span) -> Result<Type> {
         Add | Sub | Mul | Div if lt == rt && numeric(lt) => Ok(lt.clone()),
         Rem if lt == rt && integer(lt) => Ok(lt.clone()),
         Lt | Le | Gt | Ge if lt == rt && numeric(lt) => Ok(Type::Bool),
+        Eq | Ne if matches!(lt, Type::Fn(..)) || matches!(rt, Type::Fn(..)) => {
+            Err(CompileError::new(format!("functions cannot be compared with `{op}`"), span))
+        }
         Eq | Ne if comparable(lt, rt) && *lt != Type::Void => Ok(Type::Bool),
         And | Or if *lt == Type::Bool && *rt == Type::Bool => Ok(Type::Bool),
         _ => Err(mismatch()),

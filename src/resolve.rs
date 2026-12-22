@@ -114,7 +114,7 @@ fn stmt(s: &mut Stmt, fix: &mut dyn FnMut(&mut String, Span)) {
 
 fn expr(e: &mut Expr, fix: &mut dyn FnMut(&mut String, Span)) {
     let span = e.span;
-    if let ExprKind::RemoteCall(m, _, _) = &mut e.kind {
+    if let ExprKind::RemoteCall(m, _, _) | ExprKind::FnRef(m, _) = &mut e.kind {
         fix(m, span);
     }
     e.children_mut().into_iter().for_each(|a| expr(a, fix));

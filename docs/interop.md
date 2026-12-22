@@ -191,6 +191,7 @@ compiled. Defining `defmodule Potion.Geometry` in the project is an error.
 | `A \| B` | either (a union in the spec) | either |
 | `T` (type parameter) | any term (a type variable in the spec) | any term |
 | `pid<T>` | pid (`pid()` in the spec) | pid |
+| `(A, B) => R` | fun of arity 2 (`fun((A, B) -> R)` in the spec) | function of arity 2 |
 
 Every function gets a `-spec` from its Potion types, so Dialyzer and the
 Elixir bridge see them. Generic functions get type variables:
@@ -207,3 +208,11 @@ is logged and dropped. An exported `receives T` function called directly
 from Erlang or Elixir runs its `receive` in the caller's process; to run it
 as its own process, start it there: `spawn('Potion.Shop', worker, [Args])`,
 or call an exported Potion function that uses `spawn` and returns the pid.
+
+### Functions
+
+A Potion lambda is a BEAM fun, so Erlang and Elixir code can call one
+returned by a Potion function, and pass its own funs where a Potion function
+takes a function type. Such a fun is checked only for its number of
+parameters (`is_function(F, N)`) when an extern call returns it; what it
+returns when called is trusted.

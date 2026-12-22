@@ -611,6 +611,78 @@ module Functions {
 - Functions may be recursive and call each other in any order.
 - A call whose result is not used is a statement (`twice(n);`).
 
+## Lambdas and function types
+
+```potion
+module Lambdas {
+    function twice(f: (int) => int, x: int): int {
+        return f(f(x));
+    }
+
+    function add_one(x: int): int {
+        return x + 1;
+    }
+
+    function multiply_by(by: int): (int) => int {
+        return (x) => x * by;           // uses `by` from around it
+    }
+
+    export function demo(prices: list<int>): (int, int, int, list<int>, int, list<string>) {
+        let double = (x: int) => x * 2;
+        let big = List.filter(prices, (p) => p > 100);
+        let total = List.reduce(prices, 0, (sum, p) => sum + p);
+        let labels = List.map(prices, Int.to_string);
+        let triple = multiply_by(3);
+        return (double(4), twice(double, 3), twice(add_one, 3), big, total + triple(1), labels);
+    }
+
+    export function sign(x: int): string {
+        let describe = (n: int) => {
+            if n > 0 {
+                return "positive";      // leaves the lambda, not `sign`
+            }
+            return "other";
+        };
+        return describe(x);
+    }
+
+    export function tea(): map<atom, int> {
+        let make = () => ({tea: 3});    // a map body is put in parentheses
+        return make();
+    }
+}
+```
+
+- A lambda is `(params) => expr` or `(params) => { statements }`. A block
+  body gives its value with `return`; `return` and `?` leave the lambda, not
+  the function around it.
+- A function type is written `(int, string) => bool`, or `() => void`, and
+  can be used wherever a type can: parameters, return types, `let`, lists,
+  maps, tuples and generics (`function map<T, U>(xs: list<T>, f: (T) => U):
+  list<U>`). In a union it is put in parentheses: `((int) => int) | :none`.
+- A lambda's return type is inferred; it can also be written:
+  `(s: string): Result<int, string> => { ... }`. A lambda that uses `?` must
+  write it.
+- A parameter's type may be left out where the lambda's type is known from
+  where it is used: an argument (`List.filter(prices, (p) => p > 100)`), a
+  `let` with a type, or a `return`. Elsewhere leaving it out is an error.
+- A lambda can use the variables around it (a closure).
+- A function of the module (`add_one`) or another module's exported
+  function (`Int.to_string`, `Shop.price`) can be used as a value without
+  `()`. Generic functions, `receives` functions and the built-in `send` and
+  `self` cannot yet; wrap them in a lambda.
+- A variable holding a function is called like a function: `f(x)`. A
+  variable hides a module function of the same name.
+- `==` and `!=` on functions are compile errors. Two function types cannot
+  form a union (they cannot be told apart at run time), but a function type
+  and other types can.
+- Not in pure functions or guards. `receive` and `self()` cannot be used
+  inside a lambda (take `let me = self();` before it). Function types have
+  no `receives`, and `spawn` still takes a named function call.
+- Extern functions can take and return function types. A function coming
+  from Erlang or Elixir is only checked to be a function with the right
+  number of parameters (`is_function(F, N)`); what it returns is not checked.
+
 ## Statements
 
 ```potion
@@ -774,7 +846,7 @@ module LibTour {
 
 | Module | Functions |
 |---|---|
-| `List` | `first(xs)`, `last(xs)`, `nth(xs, i)`: `Option<T>`; `length(xs)`, `reverse(xs)`, `contains(xs, x)` |
+| `List` | `first(xs)`, `last(xs)`, `nth(xs, i)`: `Option<T>`; `length(xs)`, `reverse(xs)`, `contains(xs, x)`; `map(xs, f)`, `filter(xs, keep)`, `reduce(xs, start, f)`, `each(xs, f)`, `any(xs, test)`, `all(xs, test)`, `find(xs, test)`: `Option<T>` |
 | `Map` | `get(m, k)`: `Option<V>`; `get_or(m, k, default)`, `keys(m)`, `values(m)`, `remove(m, k)`, `size(m)`, `has_key(m, k)` |
 | `String` | `length(s)`, `upper(s)`, `lower(s)`, `trim(s)`, `split(s, sep)`, `join(parts, sep)`, `contains(s, part)` |
 | `Int` | `to_string(n)`, `parse(s)`: `Option<int>`; `abs(n)`, `min(a, b)`, `max(a, b)` |
@@ -783,6 +855,8 @@ module LibTour {
 
 - Functions that may find no value return an `Option` instead of raising.
 - `List.nth` counts from 0; a negative or too large index gives `:none`.
+- `List.reduce(xs, start, f)` calls `f(acc, x)` for each element from the
+  first: `List.reduce([1, 2, 3], 0, (sum, x) => sum + x)` is `6`.
 - `Map.keys` is sorted (Erlang's term order), and `Map.values` follows it.
 - `String.length` counts characters as people see them (grapheme
   clusters), not bytes; `upper`, `lower` and `trim` know Unicode.

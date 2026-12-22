@@ -2,6 +2,12 @@
 extern module lists {
     unchecked function reverse<T>(xs: list<T>): list<T>;
     unchecked function member<T>(x: T, xs: list<T>): bool;
+    unchecked function map<T, U>(f: (T) => U, xs: list<T>): list<U>;
+    unchecked function filter<T>(keep: (T) => bool, xs: list<T>): list<T>;
+    unchecked function foldl<T, A>(f: (T, A) => A, start: A, xs: list<T>): A;
+    function foreach<T>(f: (T) => void, xs: list<T>): void;
+    unchecked function any<T>(test: (T) => bool, xs: list<T>): bool;
+    unchecked function all<T>(test: (T) => bool, xs: list<T>): bool;
 }
 extern module erlang {
     unchecked function length<T>(xs: list<T>): int;
@@ -48,5 +54,48 @@ module List {
     // Whether `x` is an element (compared with `==`).
     export function contains<T>(xs: list<T>, x: T): bool {
         return lists.member(x, xs);
+    }
+
+    // `f` of each element, in order: `map([1, 2], (x) => x * 10)` is `[10, 20]`.
+    export function map<T, U>(xs: list<T>, f: (T) => U): list<U> {
+        return lists.map(f, xs);
+    }
+
+    // The elements for which `keep` is true, in order.
+    export function filter<T>(xs: list<T>, keep: (T) => bool): list<T> {
+        return lists.filter(keep, xs);
+    }
+
+    // Combines the elements from the first: `reduce([1, 2, 3], 0, (sum, x) => sum + x)` is 6.
+    export function reduce<T, A>(xs: list<T>, start: A, f: (A, T) => A): A {
+        return lists.foldl((x, acc) => f(acc, x), start, xs);
+    }
+
+    // Calls `f` with each element, in order.
+    export function each<T>(xs: list<T>, f: (T) => void) {
+        lists.foreach(f, xs);
+    }
+
+    // Whether `test` is true for some element (false for an empty list).
+    export function any<T>(xs: list<T>, test: (T) => bool): bool {
+        return lists.any(test, xs);
+    }
+
+    // Whether `test` is true for every element (true for an empty list).
+    export function all<T>(xs: list<T>, test: (T) => bool): bool {
+        return lists.all(test, xs);
+    }
+
+    // The first element for which `test` is true, or `:none`.
+    export function find<T>(xs: list<T>, test: (T) => bool): Option<T> {
+        match (xs) {
+            [] -> { return :none; }
+            [x, ...rest] -> {
+                if test(x) {
+                    return (:ok, x);
+                }
+                return find(rest, test);
+            }
+        }
     }
 }

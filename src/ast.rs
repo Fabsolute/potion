@@ -36,6 +36,8 @@ pub enum Type {
     Var(String),
     /// `pid<T>`: a process that takes messages of type `T`.
     Pid(Box<Type>),
+    /// `(int, string) => bool`: a function value (a lambda or a named function).
+    Fn(Vec<Type>, Box<Type>),
 }
 
 /// What a shallow run-time test (`is_integer`, `is_list`, ...) sees of a value.
@@ -51,6 +53,7 @@ fn tag(t: &Type) -> u8 {
         Type::Union(_) | Type::Named(..) => 7,
         Type::Var(_) => 8,
         Type::Pid(_) => 9,
+        Type::Fn(..) => 10,
     }
 }
 
@@ -132,6 +135,7 @@ impl Type {
             Type::AtomLit(_) => Type::Atom,
             Type::List(e) => Type::list(e.widen()),
             Type::Pid(m) => Type::Pid(Box::new(m.widen())),
+            Type::Fn(ps, r) => Type::Fn(ps.iter().map(Type::widen).collect(), Box::new(r.widen())),
             Type::Map(k, v) => Type::map(k.widen(), v.widen()),
             Type::Tuple(items) => Type::Tuple(items.iter().map(Type::widen).collect()),
             Type::Union(ms) => Type::union(ms.iter().map(Type::widen).collect()).unwrap_or_else(|_| self.clone()),
@@ -146,6 +150,10 @@ impl Type {
             Type::Named(n, args) => lookup(n, args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?)?,
             Type::List(e) => Type::list(e.resolve(lookup)?),
             Type::Pid(m) => Type::Pid(Box::new(m.resolve(lookup)?)),
+            Type::Fn(ps, r) => Type::Fn(
+                ps.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?,
+                Box::new(r.resolve(lookup)?),
+            ),
             Type::Map(k, v) => Type::map(k.resolve(lookup)?, v.resolve(lookup)?),
             Type::Tuple(items) => Type::Tuple(items.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             Type::Union(ms) => Type::union(ms.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?)?,
@@ -160,6 +168,7 @@ impl Type {
             Type::Var(n) => f(n).unwrap_or_else(|| self.clone()),
             Type::List(e) => Type::list(e.subst(f)?),
             Type::Pid(m) => Type::Pid(Box::new(m.subst(f)?)),
+            Type::Fn(ps, r) => Type::Fn(ps.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?, Box::new(r.subst(f)?)),
             Type::Map(k, v) => Type::map(k.subst(f)?, v.subst(f)?),
             Type::Tuple(items) => Type::Tuple(items.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             Type::Union(ms) => Type::union(ms.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?)?,
@@ -172,6 +181,10 @@ impl Type {
         match self {
             Type::Var(n) if !out.contains(n) => out.push(n.clone()),
             Type::List(e) | Type::Pid(e) => e.vars(out),
+            Type::Fn(ps, r) => {
+                ps.iter().for_each(|t| t.vars(out));
+                r.vars(out);
+            }
             Type::Map(k, v) => {
                 k.vars(out);
                 v.vars(out);
@@ -204,6 +217,10 @@ impl std::fmt::Display for Type {
             Type::List(elem) if **elem == Type::Void => return f.write_str("list<?>"),
             Type::List(elem) => return write!(f, "list<{elem}>"),
             Type::Pid(m) => return write!(f, "pid<{m}>"),
+            Type::Fn(ps, r) => {
+                let ps: Vec<String> = ps.iter().map(|t| t.to_string()).collect();
+                return write!(f, "({}) => {r}", ps.join(", "));
+            }
             Type::Map(k, _) if **k == Type::Void => return f.write_str("map<?, ?>"),
             Type::Map(k, v) => return write!(f, "map<{k}, {v}>"),
             Type::AtomLit(a) => return write!(f, ":{}", atom_text(a)),
@@ -214,7 +231,9 @@ impl std::fmt::Display for Type {
             }
             Type::Var(n) => return f.write_str(n),
             Type::Union(ms) => {
-                let ms: Vec<String> = ms.iter().map(|t| t.to_string()).collect();
+                // A function type in a union is grouped: `((int) => int) | :none`.
+                let ms: Vec<String> =
+                    ms.iter().map(|t| if matches!(t, Type::Fn(..)) { format!("({t})") } else { t.to_string() }).collect();
                 return f.write_str(&ms.join(" | "));
             }
             Type::Tuple(items) if items.len() == 1 => return write!(f, "({},)", items[0]),
@@ -565,6 +584,19 @@ pub enum UnOp {
     Not,
 }
 
+/// A lambda: `(x: int, y) => x + y`.
+#[derive(Debug, Clone)]
+pub struct Lambda {
+    /// Each parameter's name, type (if written) and position.
+    pub params: Vec<(String, Option<Type>, Span)>,
+    /// `(x: int): string => ...`: the return type, if written; otherwise
+    /// inferred.
+    pub ret: Option<Type>,
+    /// An expression body `=> x + 1` is `[return x + 1;]` (`expr_body` set).
+    pub body: Vec<Stmt>,
+    pub expr_body: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     Int(String),
@@ -620,6 +652,16 @@ pub enum ExprKind {
     Receive(Option<Box<Expr>>),
     /// `spawn f(args)`: the call (`Call` or `RemoteCall`) runs in a new process.
     Spawn(Box<Expr>),
+    /// `(x: int) => x * 2`, `(x) => { ... }`. The type checker also turns a
+    /// named function used as a value into one.
+    Lambda(Box<Lambda>),
+    /// `Shop.price` without `(`: another module's function as a value (the
+    /// parser's guess for `Upper.name`; a variable of that name makes it a
+    /// map read). The type checker turns it into a `Lambda`.
+    FnRef(String, String),
+    /// A call of a function value: `f(x)` where `f` is a variable (the type
+    /// checker turns such a `Call` into this).
+    Apply(Box<Expr>, Vec<Expr>),
 }
 
 #[derive(Debug, Clone)]
@@ -667,6 +709,8 @@ impl Expr {
         match &self.kind {
             ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::Spawn(a) => vec![a],
             ExprKind::Receive(after) => after.iter().map(|a| &**a).collect(),
+            ExprKind::Apply(f, args) => std::iter::once(&**f).chain(args.iter()).collect(),
+            ExprKind::Lambda(_) | ExprKind::FnRef(..) => vec![],
             ExprKind::Match(value, arms) => std::iter::once(&**value)
                 .chain(arms.iter().flat_map(|arm| {
                     let body = match &arm.body {
@@ -702,6 +746,7 @@ impl Expr {
                     ArmBody::Expr(_) => None,
                 })
                 .collect(),
+            ExprKind::Lambda(l) => vec![l.body.as_slice()],
             _ => vec![],
         }
     }
@@ -715,6 +760,7 @@ impl Expr {
                     ArmBody::Expr(_) => None,
                 })
                 .collect(),
+            ExprKind::Lambda(l) => vec![&mut l.body],
             _ => vec![],
         }
     }
@@ -724,6 +770,8 @@ impl Expr {
         match &mut self.kind {
             ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::Spawn(a) => vec![a],
             ExprKind::Receive(after) => after.iter_mut().map(|a| &mut **a).collect(),
+            ExprKind::Apply(f, args) => std::iter::once(&mut **f).chain(args.iter_mut()).collect(),
+            ExprKind::Lambda(_) | ExprKind::FnRef(..) => vec![],
             ExprKind::Match(value, arms) => std::iter::once(&mut **value)
                 .chain(arms.iter_mut().flat_map(|arm| {
                     let body = match &mut arm.body {
@@ -824,7 +872,11 @@ fn expr_blocks<'a>(e: &'a Expr, out: &mut Vec<&'a [Stmt]>) {
 }
 
 fn expr_blocks_mut<'a>(e: &'a mut Expr, out: &mut Vec<&'a mut Vec<Stmt>>) {
-    if !matches!(e.kind, ExprKind::Match(..)) {
+    if matches!(e.kind, ExprKind::Lambda(_)) {
+        if let ExprKind::Lambda(l) = &mut e.kind {
+            out.push(&mut l.body);
+        }
+    } else if !matches!(e.kind, ExprKind::Match(..)) {
         for c in e.children_mut() {
             expr_blocks_mut(c, out);
         }

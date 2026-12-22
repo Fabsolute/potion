@@ -585,7 +585,7 @@ pub fn find_declared(from_file: &Path, from: &ast::Module, full: &str, search: &
 pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
     use ast::{ExprKind, Stmt};
     fn expr(e: &ast::Expr, out: &mut Vec<(String, error::Span)>) {
-        if let ExprKind::RemoteCall(m, _, _) = &e.kind {
+        if let ExprKind::RemoteCall(m, _, _) | ExprKind::FnRef(m, _) = &e.kind {
             if !out.iter().any(|(n, _)| n == m) {
                 out.push((m.clone(), e.span));
             }

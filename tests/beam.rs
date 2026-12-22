@@ -1516,3 +1516,91 @@ module Waits {
         assert!(e.contains(want), "{src}: {e}");
     }
 }
+
+#[test]
+fn lambdas() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("lambdas");
+    build_files(&[("Lambdas.potion", &read_example("Lambdas.potion"))], &potion::Options::default(), &dir);
+    let p = |call: &str, want: &str| format!("'Potion.Lambdas':{call} =:= {want}");
+    assert_erlang(
+        &dir,
+        &[
+            &p("basics()", "{8, 12, 5, 15, <<\"other\">>}"),
+            &p("prices([50, 120, 200])", "{[120, 200], 370, [<<\"50\">>, <<\"120\">>, <<\"200\">>], {ok, 120}}"),
+            &p("prices([])", "{[], 0, [], none}"),
+            &p("parse_all([<<\"1\">>, <<\"x\">>])", "[{ok, 10}, {error, <<\"x\">>}]"),
+        ],
+    );
+
+    let src = r#"
+extern module erlang {
+    function hd(xs: list<(int) => int>): (int) => int;
+}
+module Fns {
+    export function lists(): (list<bool>, bool, bool, list<float>) {
+        let xs = [1, 2, 3];
+        let flags = List.map(xs, (x) => x > 1);
+        List.each(xs, (x) => { let y = x; });
+        return (flags, List.any(xs, (x) => x > 2), List.all(xs, (x) => x > 2), List.map(xs, (x) => (float) x / 2.0));
+    }
+    export function curried(): int {
+        let add = (x: int) => (y: int) => x + y;
+        let add2 = add(2);
+        return add2(3);
+    }
+    export function maybe_fn(f: ((int) => int) | :none): int {
+        return match f {
+            :none -> 0,
+            g: (int) => int -> g(1),
+        };
+    }
+    export function from_extern(fs: list<(int) => int>): int {
+        let f = erlang.hd(fs);
+        return f(4);
+    }
+    export function nothing() {
+        let f = () => {};
+        f();
+    }
+}
+"#;
+    let modules = build_files(&[("Fns.potion", src)], &potion::Options::default(), &dir);
+    assert!(modules.contains(&"Fns".to_string()));
+    let f = |call: &str, want: &str| format!("'Potion.Fns':{call} =:= {want}");
+    assert_erlang(
+        &dir,
+        &[
+            &f("lists()", "{[false, true, true], true, false, [0.5, 1.0, 1.5]}"),
+            &f("curried()", "5"),
+            &f("maybe_fn(none)", "0"),
+            &f("maybe_fn(fun(X) -> X * 7 end)", "7"),
+            &f("from_extern([fun(X) -> X + 1 end])", "5"),
+            &f("nothing()", "ok"),
+            // An extern function's result is checked: a function of the
+            // wrong arity raises.
+            "begin {'EXIT', {{bad_return_type, _, _, _}, _}} = (catch 'Potion.Fns':from_extern([fun() -> 1 end])), true end",
+        ],
+    );
+
+    let err = |src: &str| compile_error(&[("Bad.potion", src)], &potion::Options::default());
+    for (src, want) in [
+        ("module Bad { function f(): int { let g = (x) => x; return 1; } }", "cannot tell the type of parameter `x`"),
+        ("module Bad { function f(): bool { let g = (x: int) => x; return g == g; } }", "functions cannot be compared"),
+        ("module Bad { function f() receives int { let g = () => receive { n -> n }; } }", "`receive` cannot be used inside a lambda"),
+        ("module Bad { function f() receives int { let g = () => self(); } }", "`self()` cannot be used inside a lambda"),
+        ("module Bad { pure function f(): int64 { let g = (x: int64) => x; return 1; } }", "cannot use lambdas"),
+        ("module Bad { function id<T>(x: T): T { return x; } function f(): int { let g = id; return 1; } }", "cannot be used as a value yet"),
+        ("module Bad { function f(): int { let g = (s: string) => Int.parse(s)?; return 1; } }", "needs the lambda's return type"),
+        ("module Bad { function f(x: int): int { return x(1); } }", "`x` is a `int`, not a function"),
+        ("module Bad { function f(): int { let g = (x: int) => { if x > 0 { return [1]; } return [\"a\"]; }; return 1; } }", "cannot be told apart"),
+        ("module Bad { function f(g: ((int) => int) | ((string) => int)) {} }", "cannot be told apart"),
+        ("module Bad { function f(xs: list<int>): int { return match xs { [x, ..._] if List.any(xs, (y) => y > x) -> 1, _ -> 0 }; } }", "a guard"),
+    ] {
+        let e = err(src);
+        assert!(e.contains(want), "{src}: {e}");
+    }
+}
