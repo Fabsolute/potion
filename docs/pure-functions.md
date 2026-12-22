@@ -118,12 +118,12 @@ functions, with `extern rust module` and a Rust path written with `::`:
 
 ```potion
 extern rust module std::cmp as Cmp {
-    function max(a: int64, b: int64): int64;
+    pure function max(a: int64, b: int64): int64;
 }
 
 // Methods of f64 are reached through the type: f64::sqrt.
 extern rust module f64 as F64 {
-    function sqrt(x: float): float;
+    pure function sqrt(x: float): float;
 }
 
 module Stats {
@@ -137,6 +137,10 @@ module Stats {
 }
 ```
 
+- Each function is declared `pure` (`export pure function` to export it),
+  since it runs natively like a pure function. Leaving `pure` out is an
+  error that shows the spelling; `pure` in an Erlang or Elixir `extern`
+  block is an error too.
 - Parameters and results are the types pure functions have: `int64` is `i64`,
   `float` is `f64`, `bool` is `bool`. Type parameters and `unchecked` are not
   allowed; Rust's compiler checks every call.
@@ -146,7 +150,7 @@ module Stats {
 ```potion
 // error: can only be called from a pure function, so wrap it in one
 extern rust module f64 as F64 {
-    function sqrt(x: float): float;
+    pure function sqrt(x: float): float;
 }
 
 module M {

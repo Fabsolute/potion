@@ -8,7 +8,7 @@
 //! path     := IDENT ("." IDENT)*
 //! module   := "pure"? "module" IDENT "{" function* "}"
 //! extern   := "extern" "elixir"? "module" IDENT ("." IDENT)* ("as" IDENT)? "{" extern_fn* "}"
-//!           | "extern" "rust" "module" IDENT ("::" IDENT)* ("as" IDENT)? "{" extern_fn* "}"   (`rust`, `elixir` contextual; types int64/float/bool)
+//!           | "extern" "rust" "module" IDENT ("::" IDENT)* ("as" IDENT)? "{" ("export"? "pure" "function" ...)* "}"   (`rust`, `elixir` contextual; `pure` required; types int64/float/bool)
 //!             (dotted names only for Elixir; without `as` the last segment is the name, like Elixir's `alias`)
 //! extern_fn:= "export"? "unchecked"? "function" IDENT ("as" IDENT)? tparams? "(" params? ")" (":" type)? ";"
 //! function := "export"? ("pure" | "inline")? "function" IDENT tparams? "(" params? ")" (":" type)? block
@@ -556,16 +556,32 @@ impl Parser {
             if *self.peek() == Tok::Export {
                 return Err(CompileError::new("write `export unchecked function`, not `unchecked export function`", self.span()));
             }
-            if *self.peek() == Tok::Pure {
-                return Err(CompileError::new(
-                    "extern functions cannot be pure: declare them as `export? unchecked? function name(...): type;`",
-                    self.span(),
-                ));
-            }
             if rust && unchecked {
                 return Err(CompileError::new(
                     "Rust functions are always checked by the Rust compiler: leave out `unchecked`",
                     fspan,
+                ));
+            }
+            if *self.peek() == Tok::Pure {
+                if !rust {
+                    return Err(CompileError::new(
+                        "`pure` is only for functions of an `extern rust module`: Erlang and Elixir functions are declared as `export? unchecked? function name(...): type;`",
+                        self.span(),
+                    ));
+                }
+                self.advance();
+                if *self.peek() == Tok::Export {
+                    return Err(CompileError::new("write `export pure function`, not `pure export function`", self.span()));
+                }
+            } else if rust && *self.peek() == Tok::Function {
+                let name = match self.tok_at(1) {
+                    Some(Tok::Ident(n)) => n.clone(),
+                    _ => "name".to_string(),
+                };
+                let shown = if export { "export " } else { "" };
+                return Err(CompileError::new(
+                    format!("functions of an `extern rust module` run natively, so they are declared `pure`: write `{shown}pure function {name}(...)`"),
+                    self.span(),
                 ));
             }
             self.expect(Tok::Function)?;

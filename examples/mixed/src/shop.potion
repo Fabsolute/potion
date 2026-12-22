@@ -9,7 +9,7 @@ extern elixir module Receipt {
 
 // src/rust/discount.rs, callable from pure functions only.
 extern rust module discount as Discount {
-    function bulk(count: int64, cents: int64): int64;
+    pure function bulk(count: int64, cents: int64): int64;
 }
 
 module Shop {

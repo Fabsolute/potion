@@ -3021,11 +3021,11 @@ mod tests {
     fn extern_rust() {
         let check = |src: &str| crate::compile_to_forms(src).map(|_| ()).map_err(|e| e.message);
         // Called from pure functions only; the error shows a wrapper.
-        let ok = "extern rust module std::cmp as Cmp { function max(a: int64, b: int64): int64; }\n\
+        let ok = "extern rust module std::cmp as Cmp { pure function max(a: int64, b: int64): int64; }\n\
                   module M { export pure function f(a: int64): int64 { return Cmp.max(a, 0); } }";
         check(ok).unwrap();
         let err = check(
-            "extern rust module f64 as F64 { function sqrt(x: float): float; }\n\
+            "extern rust module f64 as F64 { pure function sqrt(x: float): float; }\n\
              module M { export function f(): float { return F64.sqrt(2.0); } }",
         )
         .unwrap_err();
@@ -3033,17 +3033,22 @@ mod tests {
         assert!(err.contains("`pure function f(x1: float): float { return F64.sqrt(x1); }`"), "{err}");
         // As a value it is not pure-callable either.
         let err = check(
-            "extern rust module f64 as F64 { function sqrt(x: float): float; }\n\
+            "extern rust module f64 as F64 { pure function sqrt(x: float): float; }\n\
              module M { export function f(xs: list<float>): list<float> { return List.map(xs, F64.sqrt); } }",
         )
         .unwrap_err();
         assert!(err.contains("is a Rust function"), "{err}");
         for (src, want) in [
-            ("extern rust module m { function f(x: string): float; } module M {}", "parameter `x` of a Rust function must be `int64`, `float` or `bool`"),
-            ("extern rust module m { function f(x: float): list<int>; } module M {}", "a Rust function must return `int64`, `float` or `bool`"),
-            ("extern rust module m { unchecked function f(x: float): float; } module M {}", "leave out `unchecked`"),
-            ("extern rust module m { function f<T>(x: float): float; } module M {}", "cannot have type parameters"),
-            ("extern rust module std.cmp { function f(x: float): float; } module M {}", "a Rust path is written with `::`"),
+            ("extern rust module m { pure function f(x: string): float; } module M {}", "parameter `x` of a Rust function must be `int64`, `float` or `bool`"),
+            ("extern rust module m { pure function f(x: float): list<int>; } module M {}", "a Rust function must return `int64`, `float` or `bool`"),
+            ("extern rust module m { unchecked pure function f(x: float): float; } module M {}", "leave out `unchecked`"),
+            ("extern rust module m { function f(x: float): float; } module M {}", "so they are declared `pure`: write `pure function f(...)`"),
+            ("extern rust module m { export function f(x: float): float; } module M {}", "write `export pure function f(...)`"),
+            ("extern rust module m { pure export function f(x: float): float; } module M {}", "write `export pure function`"),
+            ("extern module m { pure function f(x: float): float; } module M {}", "`pure` is only for functions of an `extern rust module`"),
+            ("extern elixir module M2 { export pure function f(x: float): float; } module M {}", "`pure` is only for functions of an `extern rust module`"),
+            ("extern rust module m { pure function f<T>(x: float): float; } module M {}", "cannot have type parameters"),
+            ("extern rust module std.cmp { pure function f(x: float): float; } module M {}", "a Rust path is written with `::`"),
         ] {
             let err = check(src).unwrap_err();
             assert!(err.contains(want), "{src}: {err}");

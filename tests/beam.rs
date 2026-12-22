@@ -1934,7 +1934,7 @@ fn extern_rust_functions() {
     let root = dir.join("shared");
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("potion.toml"), "[project]\nname = \"shared\"\n").unwrap();
-    std::fs::write(root.join("src/decls.potion"), "extern rust module f64 as F64 { export function sqrt(x: float): float; }").unwrap();
+    std::fs::write(root.join("src/decls.potion"), "extern rust module f64 as F64 { export pure function sqrt(x: float): float; }").unwrap();
     std::fs::write(root.join("src/a.potion"), "module A { export pure function root(x: float): float { return F64.sqrt(x); } }").unwrap();
     std::fs::write(root.join("src/b.potion"), "module B { export pure function twice(x: float): float { return A.root(x) * 2.0; } }").unwrap();
     let out = build_project(&root, potion::Options::default()).unwrap_or_else(|e| panic!("{e}"));
@@ -1948,14 +1948,14 @@ fn extern_rust_functions() {
     assert!(err.contains("`beam_fallback` (`--beam-fallback`)"), "{err}");
 
     // A declaration that does not fit the Rust function: the error points at it.
-    std::fs::write(root.join("src/decls.potion"), "extern rust module f64 as F64 {\n    export function sqrt(x: float): float;\n    export function powi(x: float, n: int64): float;\n}").unwrap();
+    std::fs::write(root.join("src/decls.potion"), "extern rust module f64 as F64 {\n    export pure function sqrt(x: float): float;\n    export pure function powi(x: float, n: int64): float;\n}").unwrap();
     std::fs::write(root.join("src/b.potion"), "module B { export pure function sq(x: float): float { return F64.powi(x, 2); } }").unwrap();
     let err = build_project(&root, potion::Options::default()).unwrap_err();
     assert!(err.contains("the Rust function `f64::powi` does not fit this declaration: mismatched types"), "{err}");
     assert!(err.contains("decls.potion:3:5"), "{err}");
 
     // A crate that is not a dependency.
-    std::fs::write(root.join("src/b.potion"), "extern rust module nope { function f(x: float): float; }\nmodule B { export pure function g(x: float): float { return nope.f(x); } }").unwrap();
+    std::fs::write(root.join("src/b.potion"), "extern rust module nope { pure function f(x: float): float; }\nmodule B { export pure function g(x: float): float { return nope.f(x); } }").unwrap();
     let err = build_project(&root, potion::Options::default()).unwrap_err();
     assert!(err.contains("unknown Rust crate `nope`") && err.contains("[rust-dependencies]"), "{err}");
 }

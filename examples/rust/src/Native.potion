@@ -4,23 +4,23 @@
 
 // The standard library: methods of f64 and std::cmp, no dependency needed.
 extern rust module f64 as F64 {
-    function sqrt(x: float): float;
+    pure function sqrt(x: float): float;
 }
 
 extern rust module std::cmp as Cmp {
-    function max(a: int64, b: int64): int64;
+    pure function max(a: int64, b: int64): int64;
 }
 
 // A crate from crates.io, listed under [rust-dependencies].
 extern rust module libm as Libm {
-    function tgamma(x: float): float;
-    function cbrt(x: float): float;
+    pure function tgamma(x: float): float;
+    pure function cbrt(x: float): float;
 }
 
 // src/geometry.rs.
 extern rust module geometry as Geometry {
-    function hypot(a: float, b: float): float;
-    function side(area: float): float;
+    pure function hypot(a: float, b: float): float;
+    pure function side(area: float): float;
 }
 
 module Native {
