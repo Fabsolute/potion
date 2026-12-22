@@ -993,11 +993,16 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
     let l = module.span.line.max(1);
     let m = beam_module(&module.name);
     let me = format!("{{atom,{l},{}}}", atom(&m));
-    let nil = format!("{{nil,{l}}}");
+    // Each copy of a supervisor registers its servers under its path, a
+    // prefix it is started with: `Potion.App`, then `.PaymentsEu` for a
+    // child `Payments() as PaymentsEu`. Only the root is registered itself.
+    let prefix = var(l, "Prefix");
+    let own_prefix = binary_lit(l, &m);
     let local_name = format!("{{tuple,{l},[{{atom,{l},local}},{me}]}}");
-    let start_link = remote(l, "supervisor", "start_link", &[local_name, me.clone(), nil.clone()]);
+    let start_link = remote(l, "supervisor", "start_link", &[local_name, me.clone(), own_prefix]);
     let mut forms = vec![format!("{{attribute,{l},behaviour,supervisor}}")];
     forms.push(function(l, "start_link", 0, &[clause(l, &[], &[start_link.clone()])]));
+    forms.push(function(l, "start_link", 1, &[clause(l, &[prefix.clone()], &[remote(l, "supervisor", "start_link", &[me.clone(), prefix.clone()])])]));
     // `App.start()`: linked, raises if a child cannot start.
     let started_ok = started(l, &m, start_link);
     forms.push(function(l, "start", 0, &[clause(l, &[], &[started_ok, void(l)])]));
@@ -1010,34 +1015,40 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
         (key("intensity"), format!("{{integer,{l},{}}}", sup.max_restarts)),
         (key("period"), format!("{{integer,{l},{}}}", sup.max_seconds)),
     ]);
+    // iolist_to_binary([Prefix, <<".Name">>])
+    let under = |cl: usize, name: &str| remote(cl, "erlang", "iolist_to_binary", &[list_of(cl, &[prefix.clone(), binary_lit(cl, &format!(".{name}"))])]);
     let mut specs = Vec::new();
     let mut starts = Vec::new();
     for c in &sup.children {
         let cl = c.span.line;
         let (start, kind) = match &c.supervisor {
-            Some(child) => (format!("{{tuple,{cl},[{{atom,{cl},{}}},{{atom,{cl},start_link}},{{nil,{cl}}}]}}", atom(&beam_module(child))), "supervisor"),
+            Some(child) => {
+                let p = if c.named { under(cl, &c.name) } else { prefix.clone() };
+                (format!("{{tuple,{cl},[{{atom,{cl},{}}},{{atom,{cl},start_link}},{}]}}", atom(&beam_module(child)), list_of(cl, &[p])), "supervisor")
+            }
             None => {
                 let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name)).unwrap();
                 let Type::Struct(server, _) = &f.ret else { unreachable!() };
-                let name = format!("{{atom,{cl},{}}}", atom(&crate::typecheck::child_name(&module.name, &c.name)));
-                let run = remote(cl, &beam_module(server), "start_link", &[name, local(cl, &f.name, &[])]);
-                starts.push(clause(cl, &[format!("{{atom,{cl},{}}}", atom(&c.name))], &[run]));
-                let args = format!("{{cons,{cl},{{atom,{cl},{}}},{{nil,{cl}}}}}", atom(&c.name));
+                // start_child@(Name, Prefix) -> 'Potion.Cache':start_link(binary_to_atom(<<Prefix/binary, ".Name">>), 'child@Name'(Prefix)).
+                let name = remote(cl, "erlang", "binary_to_atom", &[under(cl, &c.name)]);
+                let run = remote(cl, &beam_module(server), "start_link", &[name, local(cl, &f.name, &[prefix.clone()])]);
+                starts.push(clause(cl, &[format!("{{atom,{cl},{}}}", atom(&c.name)), prefix.clone()], &[run]));
+                let args = list_of(cl, &[format!("{{atom,{cl},{}}}", atom(&c.name)), prefix.clone()]);
                 (format!("{{tuple,{cl},[{me},{{atom,{cl},'start_child@'}},{args}]}}"), "worker")
             }
         };
         specs.push(map(vec![(key("id"), key(&c.name)), (key("start"), start), (key("type"), key(kind))]));
     }
     let init = format!("{{tuple,{l},[{{atom,{l},ok}},{{tuple,{l},[{flags},{}]}}]}}", list_of(l, &specs));
-    forms.push(function(l, "init", 1, &[clause(l, &[var(l, "_")], &[init])]));
+    forms.push(function(l, "init", 1, &[clause(l, &[prefix.clone()], &[init])]));
     if !starts.is_empty() {
-        forms.push(function(l, "start_child@", 1, &starts));
+        forms.push(function(l, "start_child@", 2, &starts));
     }
     // OTP application callbacks, for `[application] supervisor = "App"`:
     // the application's top supervisor.
     forms.push(function(l, "start", 2, &[clause(l, &[var(l, "_Type"), var(l, "_Args")], &[local(l, "start_link", &[])])]));
     forms.push(function(l, "stop", 1, &[clause(l, &[var(l, "_State")], &[format!("{{atom,{l},ok}}")])]));
-    let mut exports: Vec<String> = ["start/0", "start_link/0", "init/1", "start/2", "stop/1"]
+    let mut exports: Vec<String> = ["start/0", "start_link/0", "start_link/1", "init/1", "start/2", "stop/1"]
         .iter()
         .map(|e| {
             let (n, a) = e.split_once('/').unwrap();
@@ -1045,7 +1056,7 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
         })
         .collect();
     if !starts.is_empty() {
-        exports.push("{'start_child@',1}".into());
+        exports.push("{'start_child@',2}".into());
     }
     (exports, forms)
 }

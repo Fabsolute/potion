@@ -106,11 +106,9 @@ pub fn resolve(
             expr(d, &locals, &mut fix);
         }
     }
-    // `child payments = Payments;`
+    // A supervisor's children: `Cache();`, `Shop.Payments();`.
     for c in module.supervisor.iter_mut().flat_map(|s| s.children.iter_mut()) {
-        if let Some(name) = &mut c.supervisor {
-            fix(name, c.span);
-        }
+        fix(&mut c.ty, c.span);
     }
     if let Some(e) = err {
         return Err(e);
@@ -155,21 +153,25 @@ fn expr(e: &mut Expr, locals: &[String], fix: &mut dyn FnMut(&mut String, Span) 
                 fix(m, span);
             }
         }
-        // `App.cache.put(...)`: a call on supervisor `App`'s child `cache`.
+        // `App.PaymentsEu.Ledger.add(...)`: a call on a server reached by a
+        // path from supervisor `App`: `Field(App, "PaymentsEu.Ledger")`.
         ExprKind::RemoteCall(m, f, args) if upper(m) && m.contains('.') && {
             let mut whole = m.clone();
-            !fix(&mut whole, span) && {
-                let (sup, _) = m.rsplit_once('.').unwrap();
-                let mut sup = sup.to_string();
-                fix(&mut sup, span)
-            }
-        } =>
+            !fix(&mut whole, span)
+        } && path_from(m, span, fix).is_some() =>
         {
-            let (sup, child) = m.rsplit_once('.').unwrap();
-            let mut sup = sup.to_string();
-            fix(&mut sup, span);
-            let target = Expr::new(ExprKind::Field(Box::new(Expr::new(ExprKind::Var(sup), span)), child.to_string()), span);
+            let (sup, path) = path_from(m, span, fix).unwrap();
+            let target = Expr::new(ExprKind::Field(Box::new(Expr::new(ExprKind::Var(sup), span)), path), span);
             e.kind = ExprKind::MethodCall(Box::new(target), std::mem::take(f), std::mem::take(args));
+        }
+        // `App.Cache`, `App.PaymentsEu.Ledger` as values.
+        ExprKind::FnRef(m, f) if upper(m) && upper(f) && {
+            let mut whole = format!("{m}.{f}");
+            !fix(&mut whole, span)
+        } && path_from(&format!("{m}.{f}"), span, fix).is_some() =>
+        {
+            let (sup, path) = path_from(&format!("{m}.{f}"), span, fix).unwrap();
+            e.kind = ExprKind::Field(Box::new(Expr::new(ExprKind::Var(sup), span)), path);
         }
         ExprKind::RemoteCall(m, _, _) | ExprKind::FnRef(m, _) => {
             fix(m, span);
@@ -199,6 +201,19 @@ fn expr(e: &mut Expr, locals: &[String], fix: &mut dyn FnMut(&mut String, Span) 
     e.children_mut().into_iter().for_each(|a| expr(a, locals, fix));
 }
 
+/// `App.PaymentsEu.Ledger`: the longest leading part that names a module
+/// (its full name) and the rest of the path, if some part does.
+fn path_from(name: &str, span: Span, fix: &mut dyn FnMut(&mut String, Span) -> bool) -> Option<(String, String)> {
+    let dots: Vec<usize> = name.match_indices('.').map(|(i, _)| i).collect();
+    for &i in dots.iter().rev() {
+        let mut head = name[..i].to_string();
+        if fix(&mut head, span) {
+            return Some((head, name[i + 1..].to_string()));
+        }
+    }
+    None
+}
+
 fn pat(p: &mut Pattern, span: Span, fix: &mut dyn FnMut(&mut String, Span) -> bool) {
     if let Pattern::Struct(name, _, s) = p {
         fix(name, *s);
@@ -214,6 +229,7 @@ fn pat(p: &mut Pattern, span: Span, fix: &mut dyn FnMut(&mut String, Span) -> bo
 /// module part follows the rules of calls (see [`candidates`]); the type must
 /// be `export type`. `modules` gives a module by its full name.
 pub fn qualified_types(module: &mut Module, modules: &dyn Fn(&str) -> Option<Module>) -> Result<(), CompileError> {
+    supervisor_children(module, modules)?;
     let me = module.clone();
     let mut fix = |t: &mut Type, span: Span, _: &[String]| -> Result<(), CompileError> {
         if has_qualified(t) {
@@ -226,6 +242,41 @@ pub fn qualified_types(module: &mut Module, modules: &dyn Fn(&str) -> Option<Mod
         if has_qualified(&d.ty) {
             d.ty = d.ty.resolve(&|n, a| expand(&me, n, a, modules, &mut Vec::new())).map_err(|m| CompileError::new(m, d.span))?;
         }
+    }
+    Ok(())
+}
+
+/// A supervisor's children that are supervisors (`Payments();`): marks them
+/// and drops their `child@` functions, which only servers need.
+fn supervisor_children(module: &mut Module, modules: &dyn Fn(&str) -> Option<Module>) -> Result<(), CompileError> {
+    let Some(sup) = &mut module.supervisor else { return Ok(()) };
+    for c in sup.children.iter_mut().filter(|c| c.supervisor.is_none()) {
+        let found = if c.ty == module.name { None } else { modules(&c.ty) };
+        if let Some(m) = found.as_ref().filter(|m| m.fields.is_none() && m.supervisor.is_none()) {
+            return Err(CompileError::new(
+                format!("`{}` is a {}: a child is a server, `Cache(...)`, or a supervisor, `Payments()`", c.ty, m.kind()),
+                c.span,
+            ));
+        }
+        let is_sup = c.ty == module.name || found.is_some_and(|m| m.supervisor.is_some());
+        if !is_sup {
+            continue;
+        }
+        let f = format!("child@{}", c.name);
+        if let Some(pos) = module.functions.iter().position(|g| g.name == f) {
+            let g = module.functions.remove(pos);
+            let given = match g.body.first() {
+                Some(Stmt::Return { value: Some(e), .. }) => match &e.kind {
+                    ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) => !args.is_empty(),
+                    _ => false,
+                },
+                _ => false,
+            };
+            if given {
+                return Err(CompileError::new(format!("supervisor `{}` takes no values: `{}()`", c.ty, c.ty.rsplit('.').next().unwrap_or(&c.ty)), c.span));
+            }
+        }
+        c.supervisor = Some(c.ty.clone());
     }
     Ok(())
 }

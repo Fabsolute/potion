@@ -34,13 +34,13 @@ module Core {
     export native type pid<T>;
 
     // A running `server` whose state is `T` (a `server` declaration): what
-    // `Cache.start()` gives and what `App.cache` is. Its `call`s and `cast`s
+    // `Cache.start()` gives and what `App.Cache` is. Its `call`s and `cast`s
     // are called on it: `cache.get(key)`.
     //
     // It is also a `pid<T.receive>`, where `T.receive` is the message type
     // of the server's `receive` (`void` without one): it can be given to
     // `send`, or wherever such a pid is expected. A supervisor's child
-    // (`App.cache`) is its registered name: `send` uses the name, and
+    // (`App.Cache`) is its registered name: `send` uses the name, and
     // anywhere else it becomes the pid running now (raising
     // `{server_not_running, Name}` if there is none).
     export native type server<T>: pid<T.receive>;

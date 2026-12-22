@@ -13,36 +13,63 @@ server Counter(count: int = 0) {
 
     // Fails on purpose: dividing by zero crashes the server, and its
     // supervisor starts it again from its initial state (try it in `erl`:
-    // 'Potion.Counter':crash('Potion.App.clicks')).
+    // 'Potion.Counter':crash('Potion.App.Clicks')).
     export cast crash(state: Counter): Counter {
         return {...state, count: state.count / (state.count - state.count)};
     }
 }
 
-// Children start top to bottom and stop in reverse. A child is a server
-// with its initial state (built again at each restart) or another
-// supervisor. `strategy` is `:one_for_one` (the default: only the crashed
-// child restarts), `:one_for_all` or `:rest_for_one`; more than
-// `max_restarts` restarts in `max_seconds` stop the supervisor too.
-supervisor Stats(strategy: :one_for_all) {
-    child visits = Counter();
+server Ledger(total: int = 0) {
+    export call total(state: Ledger): int {
+        return state.total;
+    }
+
+    export call add(state: Ledger, n: int): (int, Ledger) {
+        return (state.total + n, {...state, total: state.total + n});
+    }
 }
 
+// Keeps the `Ledger` it was started with: the name that `Ledger` is
+// registered under, so it reaches the new one after a restart.
+server Gateway(ledger: server<Ledger>, fee: int = 1) {
+    export call pay(state: Gateway, amount: int): int {
+        return state.ledger.add(amount - state.fee);
+    }
+}
+
+// Children start top to bottom and stop in reverse. A child is a server
+// with its initial state (built again at each restart) or another
+// supervisor, `Payments()`. Inside a supervisor, `Ledger` is the `Ledger`
+// listed above, in the same copy. `strategy` is `:one_for_one` (the
+// default: only the crashed child restarts), `:one_for_all` or
+// `:rest_for_one`; more than `max_restarts` restarts in `max_seconds` stop
+// the supervisor too.
+supervisor Payments(strategy: :one_for_all) {
+    Ledger();
+    Gateway(ledger: Ledger);
+}
+
+// `as` names a copy. Paths start at the supervisor that was started: an
+// unnamed supervisor's children are its parent's (`App.Ledger`), a named
+// one adds its name (`App.PaymentsEu.Ledger`).
 supervisor App(strategy: :one_for_one, max_restarts: 3, max_seconds: 5) {
-    child clicks = Counter(count: 100);
-    child errors = Counter();
-    child stats = Stats;
+    Counter(count: 100) as Clicks;
+    Counter() as Errors;
+    Payments();
+    Payments() as PaymentsEu;
 }
 
 module Supervisors {
-    export function demo(): (int, int, int) {
+    export function demo(): (int, int, int, int) {
         App.start();
-        // `App.clicks` is a `server<Counter>`, found by the name the
+        // `App.Clicks` is a `server<Counter>`, found by the name the
         // supervisor registered it under: it keeps working after a restart.
-        App.clicks.add(5);
-        let errors = App.errors;
+        App.Clicks.add(5);
+        let errors = App.Errors;
         errors.add(1);
-        Stats.visits.add(2);
-        return (App.clicks.get(), errors.get(), Stats.visits.get());
+        App.Gateway.pay(10);
+        App.PaymentsEu.Gateway.pay(50);
+        App.PaymentsEu.Ledger.add(100);
+        return (App.Clicks.get(), errors.get(), App.Ledger.total(), App.PaymentsEu.Ledger.total());
     }
 }

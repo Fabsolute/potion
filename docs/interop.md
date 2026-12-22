@@ -195,8 +195,9 @@ registered name) in place of the state: `'Potion.Cache':get(Pid, <<"tea">>)`
 runs `gen_server:call(Pid, {get, <<"tea">>}, 5000)`. `start/1` and
 `start_detached/1` take the state map; `start_link/1,2` (state, or name and
 state) give `{ok, Pid}` as supervisors expect. A supervisor is a
-`supervisor` module with `start/0` and `start_link/0`; it registers its
-server children as `'Potion.App.clicks'`. With `elixir = true` both have a
+`supervisor` module with `start/0` and `start_link/0` (registered under
+its module name), and `start/2` and `stop/1` for an OTP application; it
+registers its servers by their paths, as `'Potion.App.PaymentsEu.Ledger'`. With `elixir = true` both have a
 `child_spec/1`, so an Elixir supervisor starts them directly:
 
 ```elixir

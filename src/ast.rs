@@ -353,12 +353,21 @@ pub struct Supervisor {
     pub children: Vec<Child>,
 }
 
-/// `child cache = Cache(...);` (a server, whose initial state the module's
-/// function `child@cache` builds) or `child payments = Payments;` (a supervisor).
+/// A supervisor's child: `Cache(...);` (a server, whose initial state the
+/// module's function `child@Cache` builds) or `Payments();` (a supervisor),
+/// maybe named with `as`: `Cache() as Sessions;`.
 #[derive(Debug, Clone)]
 pub struct Child {
+    /// The name in paths (`App.Sessions`): the `as` name, or the last part
+    /// of the type's name.
     pub name: String,
-    /// The supervisor's name, for a supervisor child (fixed by `resolve`);
+    /// The server or supervisor, as written (full name after `resolve`).
+    pub ty: String,
+    /// Named with `as`. An unnamed supervisor child adds nothing to paths:
+    /// its children are its parent's (`App.Ledger`).
+    pub named: bool,
+    /// For a supervisor child, its full name (set by
+    /// `resolve::qualified_types`, which also drops its `child@` function);
     /// `None` for a server, whose type is the return type of `child@<name>`.
     pub supervisor: Option<String>,
     pub span: Span,

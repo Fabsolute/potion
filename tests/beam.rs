@@ -2395,48 +2395,94 @@ fn supervisors() {
         eprintln!("skipping: erl not found");
         return;
     }
+    let example = read_example("Supervisors.potion");
+    // One more copy, and a lone `Payments`-like supervisor under `one_for_one`.
+    let extra = "supervisor Three { Payments(); Payments() as Eu; Payments() as Us; }\n\
+                 supervisor Solo { Ledger(); Gateway(ledger: Ledger, fee: 0); }\n";
     let dir = out_dir("supervisors");
-    build_files(&[("Supervisors.potion", &read_example("Supervisors.potion"))], &potion::Options::default(), &dir);
-    assert_erlang(&dir, &["'Potion.Supervisors':demo() =:= {105, 1, 2}"]);
-    // Another file that names only `App.clicks` (and a server type), checked
-    // as the editor does; a piped value goes into a server call.
+    build_files(&[("Supervisors.potion", &format!("{example}\n{extra}"))], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["'Potion.Supervisors':demo() =:= {105, 1, 9, 149}"]);
+    // A crashed child starts again from its initial state, under the same
+    // name; the other children keep theirs (`one_for_one`).
+    // `Old` and `Wait` (with suffix `k`, one per block of the same VM).
+    let wait = |name: &str, k: &str| {
+        format!(
+            "Old{k} = whereis('{name}'), Wait{k} = fun W(0) -> timeout; W(N) -> case whereis('{name}') of P when is_pid(P), P =/= Old{k} -> P; _ -> timer:sleep(10), W(N - 1) end end"
+        )
+    };
+    assert_erlang(
+        &dir,
+        &[
+            &format!(
+                "begin ok = 'Potion.App':start(), ok = 'Potion.Counter':add('Potion.App.Clicks', 5), \
+                 ok = 'Potion.Counter':add('Potion.App.Errors', 1), {}, ok = 'Potion.Counter':crash('Potion.App.Clicks'), \
+                 true = is_pid(Wait1(300)), \
+                 {{100, 1}} =:= {{'Potion.Counter':get('Potion.App.Clicks'), 'Potion.Counter':get('Potion.App.Errors')}} end",
+                wait("Potion.App.Clicks", "1")
+            ),
+            // Three copies of `Payments`, each with its own `Ledger`.
+            "begin ok = 'Potion.Three':start(), 9 = 'Potion.Gateway':pay('Potion.Three.Gateway', 10), \
+             49 = 'Potion.Gateway':pay('Potion.Three.Eu.Gateway', 50), 4 = 'Potion.Gateway':pay('Potion.Three.Us.Gateway', 5), \
+             [9, 49, 4] =:= [ 'Potion.Ledger':total(L) || L <- ['Potion.Three.Ledger', 'Potion.Three.Eu.Ledger', 'Potion.Three.Us.Ledger'] ] end",
+            // `Gateway` reaches the restarted `Ledger` (it keeps its name, not a pid).
+            &format!(
+                "begin ok = 'Potion.Solo':start(), 7 = 'Potion.Gateway':pay('Potion.Solo.Gateway', 7), {}, exit(Old2, kill), \
+                 true = is_pid(Wait2(300)), 3 =:= 'Potion.Gateway':pay('Potion.Solo.Gateway', 3) end",
+                wait("Potion.Solo.Ledger", "2")
+            ),
+        ],
+    );
+    // Other files that name only `App` (three files deep), checked as the
+    // editor does; `Payments.start()` alone has paths from `Payments`.
     let counter = "server Counter(count: int = 0) { export call plus(state: Counter, n: int): int { return state.count + n; } \
                    export cast add(state: Counter, n: int): Counter { return {...state, count: state.count + n}; } }";
-    let app = "supervisor App { child clicks = Counter(count: 1); }";
-    let user = "module Use { export function bump(): int { App.clicks.add(1); return 2 |> App.clicks.plus(); } \
+    let payments = "supervisor Payments { Counter() as Ledger; }";
+    let app = "supervisor App { Counter(count: 1); Payments() as PaymentsEu; }";
+    let user = "module Use { export function bump(): int { App.Counter.add(1); App.PaymentsEu.Ledger.add(5); \
+                return (2 |> App.Counter.plus()) + App.PaymentsEu.Ledger.plus(0); } \
+                export function alone(): int { Payments.start(); Payments.Ledger.add(3); return Payments.Ledger.plus(0); } \
                 export function via(c: server<Counter>): int { return 3 |> c.plus(); } }";
     let disk = out_dir("supervisors_disk");
     std::fs::create_dir_all(&disk).unwrap();
-    for (name, text) in [("Counter.potion", counter), ("App.potion", app), ("Use.potion", user)] {
+    for (name, text) in [("Counter.potion", counter), ("Payments.potion", payments), ("App.potion", app), ("Use.potion", user)] {
         std::fs::write(disk.join(name), text).unwrap();
     }
     potion::check_file(&disk.join("Use.potion"), user, &[]).unwrap_or_else(|e| panic!("{}", e.message));
     let dir5 = out_dir("supervisors_files");
-    build_files(&[("Use.potion", user), ("App.potion", app), ("Counter.potion", counter)], &potion::Options::default(), &dir5);
-    assert_erlang(&dir5, &["begin ok = 'Potion.App':start(), 4 =:= 'Potion.Use':bump() end", "5 =:= 'Potion.Use':via('Potion.App.clicks')"]);
-    // A crashed child starts again from its initial state, under the same
-    // name; the other children keep theirs (`one_for_one`).
+    let outs = potion::compile_files_with(&[disk.join("Use.potion")], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    for o in &outs {
+        potion::erlc(&potion::write_forms(o, &dir5).unwrap(), &dir5).unwrap();
+    }
     assert_erlang(
-        &dir,
+        &dir5,
         &[
-            "begin ok = 'Potion.App':start(), ok = 'Potion.Counter':add('Potion.App.clicks', 5), \
-             ok = 'Potion.Counter':add('Potion.App.errors', 1), \
-             Old = whereis('Potion.App.clicks'), ok = 'Potion.Counter':crash('Potion.App.clicks'), \
-             Wait = fun W(0) -> timeout; W(N) -> case whereis('Potion.App.clicks') of P when is_pid(P), P =/= Old -> P; _ -> timer:sleep(10), W(N - 1) end end, \
-             true = is_pid(Wait(300)), \
-             {100, 1} =:= {'Potion.Counter':get('Potion.App.clicks'), 'Potion.Counter':get('Potion.App.errors')} end",
+            "begin ok = 'Potion.App':start(), 9 =:= 'Potion.Use':bump() end",
+            "5 =:= 'Potion.Use':via('Potion.App.Counter')",
+            "3 =:= 'Potion.Use':alone()",
         ],
     );
+    let server = "server C(n: int = 0) { export call get(state: C): int { return state.n; } }\n";
     for (src, want) in [
-        ("supervisor App(strategy: :all) { child a = A(); }", "a strategy: `:one_for_one`, `:one_for_all` or `:rest_for_one`"),
-        ("supervisor App(speed: 3) { child a = A(); }", "a supervisor has no option `speed`"),
-        ("supervisor App { }", "a supervisor has at least one `child`"),
-        ("supervisor App { child a = 3; }", "a child is a server with its initial state"),
-        ("struct P(x: int); supervisor App { child p = P(1); }", "child `p` must be a server or a supervisor, and `P` is a struct"),
-        ("module M { } supervisor App { child m = M; }", "`M` is not a supervisor"),
-        ("server C(n: int = 0) { } supervisor App { child c = C(); } module M { export function f(): int { return App.d.get(); } }", "supervisor `App` has no server child `d` (its server children: `c`)"),
+        ("supervisor App(strategy: :all) { A(); }", "a strategy: `:one_for_one`, `:one_for_all` or `:rest_for_one`"),
+        ("supervisor App(speed: 3) { A(); }", "a supervisor has no option `speed`"),
+        ("supervisor App { }", "a supervisor has at least one child: `Cache();`"),
+        ("supervisor App { 3; }", "a child is a server with its initial state"),
+        ("supervisor App { child c = C(); }", "a supervisor lists its children: `Cache();`, `Payments();`, and names a copy with `as`"),
+        ("struct P(x: int); supervisor App { P(1); }", "child `P` must be a server or a supervisor, and `P` is a struct"),
+        ("module M { } supervisor App { M(); }", "`M` is a module: a child is a server"),
+        ("supervisor App { C() as sessions; }", "a child's name starts with an uppercase letter: `as Sessions`"),
+        ("supervisor App { C(); C(n: 1); }", "`App.C` is listed twice: name a copy with `as`"),
+        ("supervisor P { C(); } supervisor App { C(); P(); }", "`App.C` comes from both `C()` and `P()`: name one with `as`"),
+        ("supervisor P { C(); } supervisor App { P(); P(); }", "`App.P` is listed twice"),
+        ("supervisor P { C(); } supervisor App { P(); P() as Q; } module M { export function f(): int { return App.Q.get(); } }", "`App.Q` is a supervisor: reach its servers through it, as in `App.Q.C`"),
+        ("supervisor App { App(); }", "supervisor `App` cannot contain itself"),
+        ("supervisor A { C(); B(); } supervisor B { A(); }", "supervisor `A` contains itself: A → B → A"),
+        ("supervisor P { C(); } supervisor App { P(x: 1); }", "supervisor `P` takes no values: `P()`"),
+        ("server G(c: server<C>) { } supervisor App { G(c: C); C(); }", "`C` is listed after `G`: list it first"),
+        ("server G(c: server<C>) { } supervisor App { C() as One; G(c: C); }", "unknown variable `C` (a server of this supervisor is named by its child"),
+        ("supervisor App { C(); } module M { export function f(): int { return App.D.get(); } }", "supervisor `App` has no server `App.D` (it has: `App.C`)"),
     ] {
-        let err = compile_error(&[("App.potion", src)], &potion::Options::default());
+        let err = compile_error(&[("App.potion", &format!("{server}{src}"))], &potion::Options::default());
         assert!(err.contains(want), "{src}: {err}");
     }
 }
@@ -2452,7 +2498,7 @@ fn servers_in_elixir_supervisors() {
     let src = "server Counter(count: int = 0) { \
                export call get(state: Counter): int { return state.count; } \
                export cast add(state: Counter, n: int): Counter { return {...state, count: state.count + n}; } } \
-               supervisor App { child c = Counter(count: 7); }";
+               supervisor App { Counter(count: 7) as C; }";
     let outs = potion::compile_sources_with(vec![(PathBuf::from("Counter.potion"), src.to_string())], &[], &potion::Options::default())
         .unwrap_or_else(|e| panic!("{}", e.render()));
     for out in &outs {
@@ -2462,7 +2508,7 @@ fn servers_in_elixir_supervisors() {
         potion::erlc(&bridge, &dir).unwrap();
     }
     // `{Potion.Counter, count: 3}` and `Potion.App` as children of an Elixir supervisor.
-    let code = r#"{:ok, sup} = Supervisor.start_link([{Potion.Counter, count: 3}, Potion.App], strategy: :one_for_one); [{Potion.App, _, :supervisor, _}, {Potion.Counter, pid, :worker, _}] = Supervisor.which_children(sup); 3 = Potion.Counter.get(pid); :ok = Potion.Counter.add(:"Potion.App.c", 1); 8 = Potion.Counter.get(:"Potion.App.c"); IO.write("ok")"#;
+    let code = r#"{:ok, sup} = Supervisor.start_link([{Potion.Counter, count: 3}, Potion.App], strategy: :one_for_one); [{Potion.App, _, :supervisor, _}, {Potion.Counter, pid, :worker, _}] = Supervisor.which_children(sup); 3 = Potion.Counter.get(pid); :ok = Potion.Counter.add(:"Potion.App.C", 1); 8 = Potion.Counter.get(:"Potion.App.C"); IO.write("ok")"#;
     let out = Command::new("elixir").args(["-pa"]).arg(&dir).args(["-e", &format!("Code.eval_string(~S|{code}|)")]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "ok", "{}", String::from_utf8_lossy(&out.stderr));
 }
@@ -2548,11 +2594,11 @@ fn servers_as_pids() {
     // `receive` messages; a supervisor child becomes the pid running now.
     let counter = "server Counter(count: int = 0) { export call get(state: Counter): int { return state.count; } \
                    receive(state: Counter, message: :tick): Counter { return {...state, count: state.count + 1}; } }";
-    let app = "supervisor App { child c = Counter(); }";
+    let app = "supervisor App { Counter() as C; }";
     let user = r#"module Use {
         export function bump(s: server<Counter>): int { let p: pid<:tick> = s; tick(p); tick(s); return s.get(); }
-        export function child(): (pid<:tick>, list<pid<:tick>>) { return (App.c, [App.c]); }
-        export function named() { send(App.c, :tick); }
+        export function child(): (pid<:tick>, list<pid<:tick>>) { return (App.C, [App.C]); }
+        export function named() { send(App.C, :tick); }
         function tick(p: pid<:tick>) { send(p, :tick); }
     }"#;
     let dir = out_dir("servers_as_pids");
@@ -2562,9 +2608,9 @@ fn servers_as_pids() {
         &[
             "begin S = 'Potion.Counter':start(#{count => 0}), 2 =:= 'Potion.Use':bump(S) end",
             // Nothing registered: the conversion raises, `send` by name raises badarg.
-            "{server_not_running, 'Potion.App.c'} =:= element(1, element(2, catch 'Potion.Use':child()))",
+            "{server_not_running, 'Potion.App.C'} =:= element(1, element(2, catch 'Potion.Use':child()))",
             "badarg =:= element(1, element(2, catch 'Potion.Use':named()))",
-            "begin ok = 'Potion.App':start(), {P, [P]} = 'Potion.Use':child(), is_pid(P) andalso P =:= whereis('Potion.App.c') end",
+            "begin ok = 'Potion.App':start(), {P, [P]} = 'Potion.Use':child(), is_pid(P) andalso P =:= whereis('Potion.App.C') end",
         ],
     );
     for (src, want) in [
@@ -2628,8 +2674,8 @@ fn application_projects() {
         root.join("src/app.potion"),
         "server Counter(count: int = 0) { export call get(state: Counter): int { return state.count; } \
          export cast add(state: Counter, n: int): Counter { return {...state, count: state.count + n}; } }\n\
-         supervisor App { child clicks = Counter(count: 100); }\n\
-         module Main { export function hits(): int { App.clicks.add(1); return App.clicks.get(); } }",
+         supervisor App { Counter(count: 100) as Clicks; }\n\
+         module Main { export function hits(): int { App.Clicks.add(1); return App.Clicks.get(); } }",
     )
     .unwrap();
     let potion = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(&root).output().unwrap();

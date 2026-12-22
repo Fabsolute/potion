@@ -85,7 +85,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/Inline.potion](examples/Inline.potion) | `inline` functions |
 | [examples/Servers.potion](examples/Servers.potion) | servers (`gen_server`): `call`, `cast`, `receive`, `init`, `timeout`, `start`, `server<T>` as a `pid` |
 | [examples/Defaults.potion](examples/Defaults.potion) | default type arguments: `type Response<T, E = string>`, `struct Page<T, Meta = string>` |
-| [examples/Supervisors.potion](examples/Supervisors.potion) | supervisors: children, strategies, `App.clicks`, restarts |
+| [examples/Supervisors.potion](examples/Supervisors.potion) | supervisors: children, copies with `as`, paths (`App.PaymentsEu.Ledger`), siblings, strategies, restarts |
 | [examples/Structs.potion](examples/Structs.potion) | structs: named arguments, `value.f()`, `ada.with_title` as a function value, struct patterns and unions |
 | [examples/Collections.potion](examples/Collections.potion) | lib helpers: `List.sort` / `flat_map` / `drop`, `Map.map` / `filter`, `Option` and `Result` |
 | [examples/Interop.potion](examples/Interop.potion) | calling Erlang and Elixir with `extern` |

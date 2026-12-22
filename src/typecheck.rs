@@ -151,13 +151,22 @@ pub fn interface(module: &Module) -> Interface {
         out.insert(STRUCT.to_string(), sig);
     }
     if let Some(sup) = &module.supervisor {
+        // Its children in order: a server as `server<S>` under its name, a
+        // supervisor as `Struct(Sup)` under its `as` name, or `""` unnamed.
         let children: Vec<StructField> = sup
             .children
             .iter()
-            .filter(|c| c.supervisor.is_none())
-            .filter_map(|c| {
-                let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name))?;
-                Some(StructField { name: c.name.clone(), ty: Type::Server(Box::new(f.ret.clone())), default: None, span: c.span })
+            .filter_map(|c| match &c.supervisor {
+                Some(s) => Some(StructField {
+                    name: if c.named { c.name.clone() } else { String::new() },
+                    ty: Type::Struct(s.clone(), Vec::new()),
+                    default: None,
+                    span: c.span,
+                }),
+                None => {
+                    let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name))?;
+                    Some(StructField { name: c.name.clone(), ty: Type::Server(Box::new(f.ret.clone())), default: None, span: c.span })
+                }
             })
             .collect();
         let base = Sig {
@@ -381,6 +390,41 @@ fn converted(t: &Type) -> Option<Type> {
     .ok()
 }
 
+fn resolve_upper(name: &str) -> bool {
+    crate::resolve::upper(name)
+}
+
+/// The paths a supervisor child brings into its parent, with the server
+/// type at each (`Type::Void` for a named supervisor's own path): a server
+/// gives its name; a supervisor gives its children's paths, under its `as`
+/// name if it has one. `lookup` gives a supervisor's children; `stack` the
+/// supervisors around it (to find one that contains itself).
+fn entry_paths(entry: &StructField, lookup: &dyn Fn(&str) -> Option<Vec<StructField>>, stack: &mut Vec<String>) -> std::result::Result<Vec<(String, Type)>, String> {
+    let Type::Struct(sup, _) = &entry.ty else {
+        return Ok(vec![(entry.name.clone(), entry.ty.clone())]);
+    };
+    if let Some(pos) = stack.iter().position(|s| s == sup) {
+        let mut chain = stack[pos..].to_vec();
+        chain.push(sup.clone());
+        return Err(format!("supervisor `{sup}` contains itself: {}", chain.join(" → ")));
+    }
+    let Some(children) = lookup(sup) else {
+        return Err(format!("`{sup}` is not a supervisor (a child is a server, `Cache(...)`, or a supervisor, `Payments()`)"));
+    };
+    stack.push(sup.clone());
+    let mut out = Vec::new();
+    if !entry.name.is_empty() {
+        out.push((entry.name.clone(), Type::Void));
+    }
+    for c in &children {
+        for (p, t) in entry_paths(c, lookup, stack)? {
+            out.push((if entry.name.is_empty() { p } else { format!("{}.{p}", entry.name) }, t));
+        }
+    }
+    stack.pop();
+    Ok(out)
+}
+
 /// Checks a module that may call the modules in `others`.
 pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
     let mut receives = HashMap::new();
@@ -490,17 +534,39 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         }
     })?;
     if let Some(sup) = &module.supervisor {
+        let own = sigs.get(SUPERVISOR).and_then(|s| s.fields.clone());
+        let lookup = |n: &str| if n == module.name { own.clone() } else { others.get(n).and_then(|i| i.get(SUPERVISOR)).and_then(|s| s.fields.clone()) };
+        // Every path from this supervisor, with the child that brings it.
+        let mut seen: Vec<(String, String)> = Vec::new();
         for c in &sup.children {
             match &c.supervisor {
                 Some(name) => {
-                    if !others.get(name).is_some_and(|i| i.contains_key(SUPERVISOR)) && name != &module.name {
-                        return Err(CompileError::new(format!("`{name}` is not a supervisor (a child is a server, `Cache(...)`, or a supervisor)"), c.span));
-                    }
                     if name == &module.name {
-                        return Err(CompileError::new("a supervisor cannot be its own child", c.span));
+                        return Err(CompileError::new(format!("supervisor `{name}` cannot contain itself"), c.span));
+                    }
+                    let entry = StructField { name: if c.named { c.name.clone() } else { String::new() }, ty: Type::Struct(name.clone(), Vec::new()), default: None, span: c.span };
+                    let paths = entry_paths(&entry, &lookup, &mut vec![module.name.clone()]).map_err(|m| CompileError::new(m, c.span))?;
+                    let short = name.rsplit('.').next().unwrap_or(name);
+                    let written = if c.named { format!("{short}() as {}", c.name) } else { format!("{short}()") };
+                    for (p, _) in paths {
+                        if let Some((_, other)) = seen.iter().find(|(q, _)| *q == p) {
+                            return Err(CompileError::new(
+                                format!("`{}.{p}` comes from both `{other}` and `{written}`: name one with `as`, as in `{short}() as {short}2;`", module.name),
+                                c.span,
+                            ));
+                        }
+                        seen.push((p, written.clone()));
                     }
                 }
                 None => {
+                    let written = format!("{}()", c.ty.rsplit('.').next().unwrap_or(&c.ty));
+                    if let Some((_, other)) = seen.iter().find(|(q, _)| *q == c.name) {
+                        return Err(CompileError::new(
+                            format!("`{}.{}` comes from both `{other}` and `{written}`: name one with `as`, as in `{written} as Other{};`", module.name, c.name, c.name),
+                            c.span,
+                        ));
+                    }
+                    seen.push((c.name.clone(), written));
                     let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name)).unwrap();
                     let Type::Struct(s, _) = &f.ret else { unreachable!() };
                     if !others.get(s).is_some_and(|i| i.contains_key(SERVER)) {
@@ -1382,14 +1448,26 @@ impl FnCtx<'_> {
             ExprKind::Field(target, field) => {
                 if let ExprKind::Var(name) = &target.kind {
                     // `App.cache`: a supervisor's child, by its registered name.
-                    let sup = if *name == self.module { self.sigs.get(SUPERVISOR) } else { self.others.get(name.as_str()).and_then(|i| i.get(SUPERVISOR)) };
-                    if let (None, Some(sup)) = (scopes.lookup(name), sup) {
-                        let children = sup.fields.as_ref().unwrap();
-                        let Some(c) = children.iter().find(|c| c.name == *field) else {
-                            let names: Vec<String> = children.iter().map(|c| format!("`{}`", c.name)).collect();
-                            return Err(CompileError::new(format!("supervisor `{name}` has no server child `{field}` (its server children: {})", names.join(", ")), span));
+                    let is_sup = if *name == self.module { self.sigs.contains_key(SUPERVISOR) } else { self.others.get(name.as_str()).is_some_and(|i| i.contains_key(SUPERVISOR)) };
+                    if scopes.lookup(name).is_none() && is_sup {
+                        // `App.Cache`, `App.PaymentsEu.Ledger`: a server by its path
+                        // from supervisor `App`, as the name it is registered under.
+                        let lookup = |n: &str| {
+                            let i = if n == self.module { Some(self.sigs) } else { self.others.get(n) };
+                            i.and_then(|i| i.get(SUPERVISOR)).and_then(|s| s.fields.clone())
                         };
-                        let ty = c.ty.clone();
+                        let root = StructField { name: String::new(), ty: Type::Struct(name.clone(), Vec::new()), default: None, span };
+                        let paths = entry_paths(&root, &lookup, &mut Vec::new()).map_err(|m| CompileError::new(m, span))?;
+                        let ty = match paths.iter().find(|(p, _)| p == field) {
+                            Some((_, Type::Void)) => {
+                                return Err(CompileError::new(format!("`{name}.{field}` is a supervisor: reach its servers through it, as in `{name}.{field}.{}`", paths.iter().find_map(|(p, t)| (*t != Type::Void).then(|| p.strip_prefix(&format!("{field}.")).map(str::to_string)).flatten()).unwrap_or_else(|| "Cache".into())), span))
+                            }
+                            Some((_, t)) => t.clone(),
+                            None => {
+                                let names: Vec<String> = paths.iter().filter(|(_, t)| *t != Type::Void).map(|(p, _)| format!("`{name}.{p}`")).collect();
+                                return Err(CompileError::new(format!("supervisor `{name}` has no server `{name}.{field}` (it has: {})", names.join(", ")), span));
+                            }
+                        };
                         e.kind = ExprKind::Atom(child_name(name, field));
                         e.ty = Some(ty.clone());
                         return Ok(ty);
@@ -1524,6 +1602,34 @@ impl FnCtx<'_> {
                         format!("built-in `{name}` cannot be used as a value yet: wrap it in a lambda, as in `(p, m) => {name}(p, m)`"),
                         span,
                     ))
+                }
+                // `Gateway(ledger: Ledger)` in a supervisor: the `Ledger` of the same copy.
+                None if self.name.starts_with("child@") && self.sigs.contains_key(SUPERVISOR) && resolve_upper(name) => {
+                    let children = self.sigs[SUPERVISOR].fields.clone().unwrap_or_default();
+                    let me = self.name.trim_start_matches("child@");
+                    let at = children.iter().position(|c| c.name == me).unwrap_or(children.len());
+                    let Some(pos) = children.iter().position(|c| c.name == *name && matches!(c.ty, Type::Server(_))) else {
+                        return Err(CompileError::new(format!("unknown variable `{name}` (a server of this supervisor is named by its child: `Cache()` is `Cache`, `Cache() as Sessions` is `Sessions`)"), span));
+                    };
+                    if pos > at {
+                        return Err(CompileError::new(format!("`{name}` is listed after `{me}`: list it first, so it runs when `{me}` starts"), span));
+                    }
+                    let ty = children[pos].ty.clone();
+                    let typed = |kind: ExprKind, t: Type| {
+                        let mut x = Expr::new(kind, span);
+                        x.ty = Some(t);
+                        x
+                    };
+                    // binary_to_atom(iolist_to_binary([Prefix, <<".Ledger">>]))
+                    let parts = typed(
+                        ExprKind::List(vec![typed(ExprKind::Var("prefix@".into()), Type::String), typed(ExprKind::Str(format!(".{name}")), Type::String)]),
+                        Type::list(Type::String),
+                    );
+                    let call = |f: &str, arg: Expr, t: Type| {
+                        typed(ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: f.into(), args: vec![arg], check: false, rust: None }), t)
+                    };
+                    *e = call("binary_to_atom", call("iolist_to_binary", parts, Type::String), ty.clone());
+                    return Ok(ty);
                 }
                 None => return Err(CompileError::new(format!("unknown variable `{name}`"), span)),
             },

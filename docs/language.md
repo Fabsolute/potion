@@ -1171,7 +1171,7 @@ module Shop {
   expected, and put in a list literal of them. The message type must be the
   same, as between pids; a `pid` is never a `server`, and a
   `list<server<Cache>>` variable is not a `list<pid<...>>`. A supervisor's
-  child (`App.cache`) is its registered name: `send` and `send_after` use
+  child (`App.Cache`) is its registered name: `send` and `send_after` use
   the name, and the other conversions take the pid running now, raising
   `{server_not_running, Name}` when there is none.
 - A server with no state is `server Ticker() { ... }`. Servers cannot take
@@ -1207,38 +1207,69 @@ server Counter(count: int = 0) {
     }
 }
 
-supervisor Stats {
-    child visits = Counter();
+server Ledger(total: int = 0) {
+    export call add(state: Ledger, n: int): (int, Ledger) {
+        return (state.total + n, {...state, total: state.total + n});
+    }
+}
+
+server Gateway(ledger: server<Ledger>) {
+    export call pay(state: Gateway, amount: int): int {
+        return state.ledger.add(amount);
+    }
+}
+
+supervisor Payments(strategy: :one_for_all) {
+    Ledger();
+    Gateway(ledger: Ledger);    // the `Ledger` above, in the same copy
 }
 
 supervisor App(strategy: :one_for_one, max_restarts: 3, max_seconds: 5) {
-    child clicks = Counter(count: 100);
-    child errors = Counter();
-    child stats = Stats;
+    Counter(count: 100);
+    Counter() as Errors;
+    Payments();
+    Payments() as PaymentsEu;
 }
 
 module Site {
     export function demo(): int {
         App.start();
-        App.clicks.add(1);
-        let errors = App.errors;
+        App.Counter.add(1);
+        let errors = App.Errors;
         errors.add(1);
-        return App.clicks.get() + errors.get() + Stats.visits.get();
+        App.Gateway.pay(10);
+        App.PaymentsEu.Ledger.add(100);
+        return App.Counter.get() + errors.get();
     }
 }
 ```
 
-- A child is a server with its initial state (built again at each start) or
-  another supervisor. Children start top to bottom and stop in reverse.
+- A supervisor lists its children: a server with its initial state
+  (`Counter(count: 100);`, built again at each start) or another supervisor
+  (`Payments();`, which takes no values). Children start top to bottom and
+  stop in reverse.
+- A child is named after its type (`Counter`, `Payments`); `as` names a
+  copy, with a capitalised name: `Counter() as Errors;`.
+- Children are reached by a path from the supervisor that was started:
+  `App.Counter`, `App.Errors`. An unnamed supervisor child adds nothing to
+  the path (its children are its parent's: `App.Ledger`), a named one adds
+  its name (`App.PaymentsEu.Ledger`). Two children on the same path are an
+  error that asks for `as`, and so is a supervisor that contains itself.
+- A path gives a `server<Counter>`, the name the server is registered under
+  (`'Potion.App.PaymentsEu.Ledger'`), so it keeps working after a restart
+  and can be passed around.
+- Inside a supervisor, a server's initial state can name a server listed
+  before it: `Gateway(ledger: Ledger)` gives `Gateway` the `Ledger` of the
+  same copy, by its registered name, so it reaches the new `Ledger` after a
+  restart.
 - `strategy` is `:one_for_one` (the default: only the crashed child
   restarts), `:one_for_all` or `:rest_for_one`. More than `max_restarts`
   (default 3) restarts in `max_seconds` (default 5) stop the supervisor too.
-- `App.clicks` is a `server<Counter>` found by the name the supervisor
-  registered it under (`'Potion.App.clicks'`), so it keeps working after a
-  restart and can be passed around. Two children of one server type are
-  fine; a supervisor's children are registered by its name, so it runs once
-  at a time.
-- `App.start()` starts the supervisor linked to the caller.
+- `App.start()` starts the supervisor linked to the caller (in an
+  [application](projects.md#applications) the project starts it). A
+  supervisor started on its own has paths from itself: after
+  `Payments.start()`, `Payments.Ledger`. Each started supervisor runs once
+  at a time: its servers' names are fixed.
 - Servers and supervisors are real OTP modules: see [interop](interop.md).
 - Not yet: generic servers, monitors, `link`, and children added at run time.
 

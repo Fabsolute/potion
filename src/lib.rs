@@ -794,9 +794,11 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
             ExprKind::RemoteCall(m, f, _) if resolve::upper(f) => add(&format!("{m}.{f}"), e.span, out),
             ExprKind::RemoteCall(m, _, _) | ExprKind::FnRef(m, _) => {
                 add(m, e.span, out);
-                // `App.clicks.add(1)`: maybe a child of supervisor `App`.
-                if let Some((prefix, _)) = m.rsplit_once('.').filter(|_| resolve::upper(m)) {
-                    add(prefix, e.span, out);
+                // `App.PaymentsEu.Ledger.add(1)`: maybe a path from supervisor `App`.
+                if resolve::upper(m) {
+                    for (i, _) in m.match_indices('.') {
+                        add(&m[..i], e.span, out);
+                    }
                 }
             }
             // A struct construction (a local function of that name is listed too: harmless).
@@ -828,9 +830,7 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
         expr(d, &mut out);
     }
     for c in module.supervisor.iter().flat_map(|s| &s.children) {
-        if let Some(name) = &c.supervisor {
-            add(name, c.span, &mut out);
-        }
+        add(c.supervisor.as_ref().unwrap_or(&c.ty), c.span, &mut out);
     }
     out.retain(|(name, _)| !module.externs.iter().any(|e| &e.name == name));
     out

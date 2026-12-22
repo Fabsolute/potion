@@ -731,40 +731,47 @@ impl Parser {
         }
         self.expect(Tok::LBrace)?;
         let mut functions = Vec::new();
+        // `Cache();`, `Counter(count: 5) as Clicks;`, `Payments();`: a server
+        // with its initial state, or a supervisor (told apart once the
+        // modules are known: `resolve::qualified_types`).
         while *self.peek() != Tok::RBrace {
-            if !self.word("child") {
-                return Err(self.unexpected("`child name = Server(...);` or `child name = Supervisor;`"));
-            }
-            self.advance();
-            let (cname, cspan) = self.ident()?;
-            if sup.children.iter().any(|c| c.name == cname) {
-                return Err(CompileError::new(format!("child `{cname}` is declared twice"), cspan));
-            }
-            self.expect(Tok::Assign)?;
-            // `child payments = Payments;`: a supervisor (maybe `Shop.Payments`).
-            let mut k = 0;
-            while matches!(self.tok_at(k), Some(Tok::Ident(_))) && self.tok_at(k + 1) == Some(&Tok::Dot) {
-                k += 2;
-            }
-            if matches!(self.tok_at(k), Some(Tok::Ident(_))) && self.tok_at(k + 1) == Some(&Tok::Semi) {
-                let (path, _) = self.path()?;
-                self.expect(Tok::Semi)?;
-                sup.children.push(Child { name: cname, supervisor: Some(path), span: cspan });
-                continue;
+            if self.word("child") && matches!(self.tok_at(1), Some(Tok::Ident(_))) && self.tok_at(2) == Some(&Tok::Assign) {
+                return Err(CompileError::new(
+                    "a supervisor lists its children: `Cache();`, `Payments();`, and names a copy with `as`: `Cache() as Sessions;`",
+                    self.span(),
+                ));
             }
             let value = self.expr()?;
-            self.expect(Tok::Semi)?;
-            let server = match &value.kind {
+            let cspan = value.span;
+            let ty = match &value.kind {
                 ExprKind::Call(n, _) if n.starts_with(|c: char| c.is_ascii_uppercase()) => n.clone(),
                 ExprKind::RemoteCall(m, f, _) if f.starts_with(|c: char| c.is_ascii_uppercase()) => format!("{m}.{f}"),
                 _ => {
                     return Err(CompileError::new(
-                        "a child is a server with its initial state, `Cache(...)`, or a supervisor, `Payments`",
+                        "a child is a server with its initial state, `Cache(...)`, or a supervisor, `Payments()`",
                         value.span,
                     ))
                 }
             };
-            // The child's initial state, built each time it starts.
+            let (cname, named) = if self.word("as") {
+                self.advance();
+                let (n, nspan) = self.ident()?;
+                if !n.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    return Err(CompileError::new(format!("a child's name starts with an uppercase letter: `as {}`", upper_first(&n)), nspan));
+                }
+                (n, true)
+            } else {
+                (ty.rsplit('.').next().unwrap_or(&ty).to_string(), false)
+            };
+            self.expect(Tok::Semi).map_err(|_| self.unexpected("`;` after a child (or `as Name;` to name it)"))?;
+            if sup.children.iter().any(|c| c.name == cname) {
+                return Err(CompileError::new(
+                    format!("`{}.{cname}` is listed twice: name a copy with `as`, as in `{ty}() as Other{cname};`", name),
+                    cspan,
+                ));
+            }
+            // The child's initial state, built each time it starts, in the
+            // copy whose registered names start with `prefix@`.
             functions.push(Function {
                 visibility: Visibility::Private,
                 pure: false,
@@ -772,18 +779,18 @@ impl Parser {
                 inline: false,
                 name: format!("child@{cname}"),
                 type_params: Vec::new(),
-                params: Vec::new(),
-                ret: Type::Named(server, Vec::new()),
+                params: vec![Param { name: "prefix@".into(), ty: Type::String, span: cspan }],
+                ret: Type::Named(ty.clone(), Vec::new()),
                 receives: None,
                 handler: None,
                 body: vec![Stmt::Return { value: Some(value), span: cspan }],
                 span: cspan,
             });
-            sup.children.push(Child { name: cname, supervisor: None, span: cspan });
+            sup.children.push(Child { name: cname, ty, named, supervisor: None, span: cspan });
         }
         self.expect(Tok::RBrace)?;
         if sup.children.is_empty() {
-            return Err(CompileError::new("a supervisor has at least one `child`", span));
+            return Err(CompileError::new("a supervisor has at least one child: `Cache();`", span));
         }
         let mut m = self.bodyless_struct(name, span, None, Vec::new())?;
         m.functions = functions;
