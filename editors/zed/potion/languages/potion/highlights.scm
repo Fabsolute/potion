@@ -159,7 +159,7 @@
   (#match? @type "^[A-Z]"))
 
 ; Servers and supervisors: `server Cache(...) { export call get(...) ... }`,
-; `supervisor App(strategy: :one_for_one) { child clicks = Counter(); }`.
+; `supervisor App(strategy: :one_for_one) { Counter() as Clicks; }`.
 "server" @keyword
 "supervisor" @keyword
 (server_declaration name: (identifier) @type)
@@ -167,11 +167,6 @@
 (handler_declaration kind: _ @keyword)
 (handler_declaration name: (identifier) @function)
 (handler_declaration "timeout" @keyword)
-(child_declaration "child" @keyword)
-(child_declaration name: (identifier) @property)
-; `App.clicks.add(1)`: `clicks` is a supervisor's child, not a module.
-((remote_function
-  module: (identifier)
-  "."
-  module: (identifier) @property)
-  (#match? @property "^[a-z]"))
+(supervisor_child "as" @keyword)
+(supervisor_child name: (identifier) @type)
+(supervisor_child value: (identifier) @type)
