@@ -2118,17 +2118,19 @@ module M {
 Structs
 ==================
 
-struct User {
-    name: string,
-    active: bool = true,
-
+struct User(name: string, active: bool = true) {
     export function birthday(user: User): User {
         return {...user, age: user.age + 1};
     }
 }
-struct Cat { name: string, lives: int = 9 }
+struct Point(x: int, y: int);
+struct Page<T>(
+    items: list<T>,
+    next: int,
+) {
+}
 module M {
-    struct Tally { count: int }
+    struct Tally(count: int);
     function f(u: User): string {
         let a = User("Ada", active: false).birthday();
         return match u {
@@ -2144,7 +2146,7 @@ module M {
 (source_file
   (struct_declaration
     (identifier)
-    (struct_body
+    (struct_fields
       (struct_field
         (field_name)
         (type
@@ -2153,7 +2155,8 @@ module M {
         (field_name)
         (type
           (identifier))
-        (boolean))
+        (boolean)))
+    (struct_body
       (function_declaration
         (visibility)
         (identifier)
@@ -2178,7 +2181,7 @@ module M {
                   (integer)))))))))
   (struct_declaration
     (identifier)
-    (struct_body
+    (struct_fields
       (struct_field
         (field_name)
         (type
@@ -2186,14 +2189,30 @@ module M {
       (struct_field
         (field_name)
         (type
-          (identifier))
-        (integer))))
+          (identifier)))))
+  (struct_declaration
+    (identifier)
+    (type_parameters
+      (identifier))
+    (struct_fields
+      (struct_field
+        (field_name)
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier)))))
+      (struct_field
+        (field_name)
+        (type
+          (identifier))))
+    (struct_body))
   (module_declaration
     (identifier)
     (module_body
       (struct_declaration
         (identifier)
-        (struct_body
+        (struct_fields
           (struct_field
             (field_name)
             (type

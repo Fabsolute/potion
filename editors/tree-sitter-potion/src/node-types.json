@@ -4354,10 +4354,6 @@
           "named": true
         },
         {
-          "type": "struct_field",
-          "named": true
-        },
-        {
           "type": "type_declaration",
           "named": true
         }
@@ -4370,10 +4366,20 @@
     "fields": {
       "body": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "struct_body",
+            "named": true
+          }
+        ]
+      },
+      "fields": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "struct_fields",
             "named": true
           }
         ]
@@ -4518,6 +4524,21 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "struct_fields",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "struct_field",
+          "named": true
+        }
+      ]
     }
   },
   {

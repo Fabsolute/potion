@@ -507,8 +507,12 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 let prev_kind = prev.map(|p| p.kind.clone());
                 // Keep the author's line breaks inside a statement, as
                 // continuation lines indented one level deeper.
+                // After a comment line the break is the author's too, but a
+                // closing bracket there still goes back (`) {` after a field
+                // with a trailing comment).
+                let after_comment = out.at_line_start() && prev.is_some_and(|p| p.kind == Kind::Comment);
                 if tok.newlines_before >= 1
-                    && !out.at_line_start()
+                    && (!out.at_line_start() || (after_comment && matches!(t, ")" | "]") && !brackets.is_empty()))
                     && !prev_block_close
                 {
                     out.newline();
@@ -856,6 +860,15 @@ module I {
     fn rust_paths() {
         let src = "extern rust module std::cmp as Cmp {\nfunction max(a:int64,b:int64):int64;\n}\nmodule M {\nfunction f():map<atom,atom> {\nreturn {a: :ok};\n}\n}\n";
         let want = "extern rust module std::cmp as Cmp {\n    function max(a: int64, b: int64): int64;\n}\nmodule M {\n    function f(): map<atom, atom> {\n        return {a: :ok};\n    }\n}\n";
+        let out = format(src).unwrap();
+        assert_eq!(out, want);
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn structs() {
+        let src = "struct User(name: string, age: int, active: bool = true) {\nexport function birthday(user: User): User {\nreturn {...user, age: user.age + 1};\n}\n}\nstruct Point(x: int, y: int);\nstruct Page<T>(\nitems: list<T>,\n    next: int, // last\n) {\nexport function size<T>(p: Page<T>): int {\nreturn 1;\n}\n}\nmodule M {\nstruct Tally(count: int);\nfunction f(u: User): string {\nlet a = User(\"Ada\", age: 36).birthday();\nreturn match u {\nUser(name, active: false) -> name,\n_ -> \"\",\n};\n}\n}\n";
+        let want = "struct User(name: string, age: int, active: bool = true) {\n    export function birthday(user: User): User {\n        return {...user, age: user.age + 1};\n    }\n}\nstruct Point(x: int, y: int);\nstruct Page<T>(\n    items: list<T>,\n    next: int, // last\n) {\n    export function size<T>(p: Page<T>): int {\n        return 1;\n    }\n}\nmodule M {\n    struct Tally(count: int);\n    function f(u: User): string {\n        let a = User(\"Ada\", age: 36).birthday();\n        return match u {\n            User(name, active: false) -> name,\n            _ -> \"\",\n        };\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);

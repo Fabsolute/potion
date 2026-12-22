@@ -113,18 +113,20 @@ module.exports = grammar({
 
     module_body: $ => seq('{', repeat(choice($.function_declaration, $.type_declaration, $.struct_declaration)), '}'),
 
-    // `struct User { name: string, active: bool = true, function* }`
-    // (`struct` is contextual). Fields first, then types and functions.
+    // `struct User(name: string, active: bool = true) { function* }`,
+    // `struct Point(x: int, y: int);` (`struct` is contextual).
     struct_declaration: $ => seq(
       'struct',
       field('name', $.identifier),
       optional(field('type_parameters', $.type_parameters)),
-      field('body', $.struct_body),
+      field('fields', $.struct_fields),
+      choice(field('body', $.struct_body), ';'),
     ),
+
+    struct_fields: $ => seq('(', commaSep1($.struct_field), optional(','), ')'),
 
     struct_body: $ => seq(
       '{',
-      optional(seq(commaSep1($.struct_field), optional(','))),
       repeat(choice($.function_declaration, $.type_declaration, $.struct_declaration)),
       '}',
     ),
