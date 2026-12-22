@@ -661,11 +661,12 @@ module.exports = grammar({
 
     identifier: _ => /[A-Za-z_][A-Za-z0-9_]*/,
 
-    integer: _ => /[0-9]+/,
+    // `60_000`: a `_` only between two digits.
+    integer: _ => /[0-9](_?[0-9])*/,
 
     // A float needs digits on both sides of the dot; an exponent is only
     // allowed after a fraction (same as the compiler's lexer).
-    float: _ => token(/[0-9]+\.[0-9]+([eE][+-]?[0-9]+)?/),
+    float: _ => token(/[0-9](_?[0-9])*\.[0-9](_?[0-9])*([eE][+-]?[0-9](_?[0-9])*)?/),
 
     boolean: _ => choice('true', 'false'),
 

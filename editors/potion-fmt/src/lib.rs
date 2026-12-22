@@ -125,14 +125,19 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
             }
             Kind::Word
         } else if c.is_ascii_digit() {
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                i += 1;
-            }
+            // Digits, with `_` only between two digits (`60_000`).
+            let digits = |i: &mut usize| {
+                while *i < chars.len()
+                    && (chars[*i].is_ascii_digit()
+                        || (chars[*i] == '_' && chars.get(*i + 1).is_some_and(|d| d.is_ascii_digit())))
+                {
+                    *i += 1;
+                }
+            };
+            digits(&mut i);
             if chars.get(i) == Some(&'.') && chars.get(i + 1).is_some_and(|d| d.is_ascii_digit()) {
                 i += 1;
-                while i < chars.len() && chars[i].is_ascii_digit() {
-                    i += 1;
-                }
+                digits(&mut i);
                 if matches!(chars.get(i), Some('e' | 'E')) {
                     let mut j = i + 1;
                     if matches!(chars.get(j), Some('+' | '-')) {
@@ -140,9 +145,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
                     }
                     if chars.get(j).is_some_and(|d| d.is_ascii_digit()) {
                         i = j;
-                        while i < chars.len() && chars[i].is_ascii_digit() {
-                            i += 1;
-                        }
+                        digits(&mut i);
                     }
                 }
             }
@@ -901,6 +904,12 @@ module I {
     #[test]
     fn maps_after_arrows() {
         let src = "module M {\n    function f(s: S, m: atom): S {\n        let g = (x: S) => {...x, b: 2};\n        return match m {\n            :clean -> {...s, items: {}},\n            :reset -> {items: {}},\n            :atom -> {:tea: 1},\n            :key -> {[k]: v},\n            :one -> {tea},\n            :blk -> {\n                return s;\n            },\n            :none -> {},\n        };\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), src);
+    }
+
+    #[test]
+    fn digit_separators() {
+        let src = "module M {\n    function f(x: int): float {\n        let a = 60_000 + 1_000_000;\n        let _1 = 1._5;\n        return match x {\n            1_0 -> 1_000.5_5e1_0,\n            _ -> 2.0,\n        };\n    }\n}\n";
         assert_eq!(format(src).unwrap(), src);
     }
 

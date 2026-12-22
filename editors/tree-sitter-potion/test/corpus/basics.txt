@@ -2474,3 +2474,32 @@ module M {
                   (identifier))
                 (identifier))
               (identifier))))))))
+
+==================
+Digit separators
+==================
+
+module M {
+    function f(): float {
+        let _1 = 60_000;
+        return 1_000.5_5e1_0;
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (integer))
+          (return_statement
+            (float)))))))
