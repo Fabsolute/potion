@@ -412,12 +412,12 @@ fn is_unaliased_extern_header(r: &resolve::Resolved, t: usize) -> bool {
     }
     // Walk back over a dotted path (`Date.Range`) to `module`.
     let mut first = t;
-    while first >= 2 && r.tokens[first - 1].text == "." {
+    while first >= 2 && matches!(r.tokens[first - 1].text.as_str(), "." | "::") {
         first -= 2;
     }
     first >= 2
         && r.tokens[first - 1].text == "module"
-        && matches!(r.tokens[first - 2].text.as_str(), "extern" | "elixir")
+        && matches!(r.tokens[first - 2].text.as_str(), "extern" | "elixir" | "rust")
 }
 
 // ---------- other modules ----------
@@ -1079,11 +1079,11 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
         let name = &toks[i + 1];
         if t == "module" && name.kind == potion_fmt::Kind::Word {
             // `extern module math as Math` is known in code as `Math`.
-            let is_extern = i >= 1 && matches!(toks[i - 1].text.as_str(), "extern" | "elixir");
+            let is_extern = i >= 1 && matches!(toks[i - 1].text.as_str(), "extern" | "elixir" | "rust");
             // `Date.Range`: the target is the whole path, the name its last segment.
             let mut last = i + 1;
             while is_extern
-                && toks.get(last + 1).is_some_and(|d| d.text == ".")
+                && toks.get(last + 1).is_some_and(|d| d.text == "." || d.text == "::")
                 && toks.get(last + 2).is_some_and(|s| s.kind == potion_fmt::Kind::Word)
             {
                 last += 2;
@@ -1098,6 +1098,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             let before = |k: usize| if i >= k { toks[i - k].text.as_str() } else { "" };
             let detail = match (before(2), before(1)) {
                 ("extern", "elixir") => Some("extern elixir"),
+                ("extern", "rust") => Some("extern rust"),
                 (_, "extern") => Some("extern"),
                 (_, "pure") => Some("pure"),
                 _ => None,

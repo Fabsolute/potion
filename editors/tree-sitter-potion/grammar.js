@@ -54,16 +54,22 @@ module.exports = grammar({
     // Declarations of Erlang/Elixir functions callable as `math.sqrt(x)`.
     extern_module: $ => seq(
       'extern',
-      optional(field('elixir', $.elixir)),
+      optional(choice(field('elixir', $.elixir), field('rust', $.rust))),
       'module',
-      // `Date.Range` (Elixir only); without `as`, code uses the last segment.
-      field('name', choice($.identifier, $.dotted_name)),
+      // `Date.Range` (Elixir only), `std::cmp` (Rust only); without `as`,
+      // code uses the last segment.
+      field('name', choice($.identifier, $.dotted_name, $.rust_path)),
       // `extern module math as Math`: only the alias is usable in code.
       optional(seq('as', field('alias', $.identifier))),
       field('body', $.extern_body),
     ),
 
     dotted_name: $ => seq($.identifier, repeat1(seq('.', $.identifier))),
+
+    rust_path: $ => seq($.identifier, repeat1(seq('::', $.identifier))),
+
+    // Contextual: only a keyword right after `extern`.
+    rust: _ => 'rust',
 
     // Contextual: only a keyword right after `extern`.
     elixir: _ => 'elixir',

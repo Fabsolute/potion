@@ -13,6 +13,7 @@
 ] @keyword
 
 (elixir) @keyword
+(rust) @keyword
 (unchecked) @keyword
 
 [
@@ -39,6 +40,8 @@
 (module_declaration name: (identifier) @type)
 (extern_module name: (identifier) @type)
 (extern_module name: (dotted_name (identifier) @type))
+(extern_module name: (rust_path (identifier) @type))
+(rust_path "::" @punctuation.delimiter)
 (extern_module alias: (identifier) @type)
 (extern_module "as" @keyword)
 (extern_function name: (identifier) @function)

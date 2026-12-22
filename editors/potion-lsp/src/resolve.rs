@@ -450,12 +450,13 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         if tokens.get(i + 1).is_some_and(is_ident) {
             let is_extern_header = kind == SymKind::Module
                 && ((i >= 1 && txt(i - 1) == "extern")
-                    || (i >= 2 && txt(i - 2) == "extern" && txt(i - 1) == "elixir"));
+                    || (i >= 2 && txt(i - 2) == "extern" && matches!(txt(i - 1), "elixir" | "rust")));
             // `extern module math as Math`: code uses the alias, so that is
             // the definition; the target name is left alone (no rename).
             // `Date.Range`: without an alias the last segment is the name.
             let mut last = i + 1;
-            while is_extern_header && txt(last + 1) == "." && tokens.get(last + 2).is_some_and(is_ident) {
+            // `std::cmp` (Rust) likewise.
+            while is_extern_header && matches!(txt(last + 1), "." | "::") && tokens.get(last + 2).is_some_and(is_ident) {
                 last += 2;
             }
             // `function encode! as encode(...)` in an extern block: the alias.
@@ -1083,6 +1084,16 @@ module M {
         assert_eq!(r.symbols.iter().filter(|s| s.name == "name").count(), 1);
         // `match day {`: arms bind; `day` in a body is the parameter
         assert_eq!(defn(src, 10, 19), Some((1, 15)));
+    }
+
+    #[test]
+    fn rust_externs() {
+        let src = "extern rust module std::cmp as Cmp {\n    function max(a: int64, b: int64): int64;\n}\nextern rust module libm as Libm {\n    function cbrt(x: float): float;\n}\nmodule M {\n    export pure function f(a: int64): float {\n        return Libm.cbrt(1.0) + Cmp.max(a, 1);\n    }\n}\n";
+        let r = resolve(src).unwrap();
+        assert!(r.extern_modules.contains_key("Cmp") && r.extern_modules.contains_key("Libm"));
+        assert_eq!(defn(src, 8, 33), Some((0, 31)));
+        assert_eq!(defn(src, 8, 37), Some((1, 13)));
+        assert_eq!(defn(src, 8, 21), Some((4, 13)));
     }
 
     #[test]

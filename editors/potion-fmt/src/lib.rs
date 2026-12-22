@@ -149,7 +149,15 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
             Kind::Number
         } else {
             let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
-            if chars[i..].starts_with(&['.', '.', '.']) {
+            // `std::cmp` in `extern rust module std::cmp`: a path separator
+            // right after a name, kept as one token.
+            let rust_path = two == "::"
+                && start > 0
+                && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_')
+                && chars.get(i + 2).is_some_and(|n| n.is_alphabetic() || *n == '_');
+            if rust_path {
+                i += 2;
+            } else if chars[i..].starts_with(&['.', '.', '.']) {
                 // `...xs` (spread / rest)
                 i += 3;
             } else if TWO_CHAR_OPS.contains(&two.as_str()) {
@@ -526,9 +534,9 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     false
                 } else if generic_open || generic_close || prev_generic_open {
                     false
-                } else if matches!(t, ")" | "]" | "}" | "," | ";" | ":" | "." | "?" | "..") {
+                } else if matches!(t, ")" | "]" | "}" | "," | ";" | ":" | "." | "?" | ".." | "::") {
                     false
-                } else if matches!(p, "(" | "[" | "{" | "!" | "." | "..." | "..") || prev_unary {
+                } else if matches!(p, "(" | "[" | "{" | "!" | "." | "..." | ".." | "::") || prev_unary {
                     false
                 } else if t == "(" && after_generic_close {
                     false
@@ -839,6 +847,15 @@ module I {
     fn alternatives_if_let_and_bare_match() {
         let src = "module P {\nfunction f(day:atom):string {\nif let [first, ..._]=xs {\nreturn first;\n} else if let (:ok,v)=r {\nreturn v;\n}\nreturn match day {\n:sat|:sun -> \"weekend\",\n(:holiday, name) | (:vacation, name) as w -> name,\n(n: int)|(n: float) -> \"n\",\n_ -> match (day) {\n_ -> \"x\",\n},\n};\n}\n}\n";
         let want = "module P {\n    function f(day: atom): string {\n        if let [first, ..._] = xs {\n            return first;\n        } else if let (:ok, v) = r {\n            return v;\n        }\n        return match day {\n            :sat | :sun -> \"weekend\",\n            (:holiday, name) | (:vacation, name) as w -> name,\n            (n: int) | (n: float) -> \"n\",\n            _ -> match (day) {\n                _ -> \"x\",\n            },\n        };\n    }\n}\n";
+        let out = format(src).unwrap();
+        assert_eq!(out, want);
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn rust_paths() {
+        let src = "extern rust module std::cmp as Cmp {\nfunction max(a:int64,b:int64):int64;\n}\nmodule M {\nfunction f():map<atom,atom> {\nreturn {a: :ok};\n}\n}\n";
+        let want = "extern rust module std::cmp as Cmp {\n    function max(a: int64, b: int64): int64;\n}\nmodule M {\n    function f(): map<atom, atom> {\n        return {a: :ok};\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);

@@ -1178,6 +1178,20 @@
           {
             "type": "identifier",
             "named": true
+          },
+          {
+            "type": "rust_path",
+            "named": true
+          }
+        ]
+      },
+      "rust": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "rust",
+            "named": true
           }
         ]
       }
@@ -3771,6 +3785,21 @@
     }
   },
   {
+    "type": "rust_path",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "identifier",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "source_file",
     "named": true,
     "root": true,
@@ -4565,6 +4594,10 @@
     "named": false
   },
   {
+    "type": "::",
+    "named": false
+  },
+  {
     "type": ";",
     "named": false
   },
@@ -4712,6 +4745,10 @@
   {
     "type": "return",
     "named": false
+  },
+  {
+    "type": "rust",
+    "named": true
   },
   {
     "type": "spawn",

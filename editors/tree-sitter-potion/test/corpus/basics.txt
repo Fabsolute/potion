@@ -1974,3 +1974,80 @@ module P {
                 (identifier)
                 (string
                   (string_content))))))))))
+
+==================
+Rust externs
+==================
+
+extern rust module std::cmp as Cmp {
+    function max(a: int64, b: int64): int64;
+}
+extern rust module libm as Libm {
+    function cbrt(x: float): float;
+}
+module M {
+    export pure function f(rust: int64): int64 {
+        return Cmp.max(rust, 1);
+    }
+}
+
+---
+
+(source_file
+  (extern_module
+    (rust)
+    (rust_path
+      (identifier)
+      (identifier))
+    (identifier)
+    (extern_body
+      (extern_function
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier)))))
+  (extern_module
+    (rust)
+    (identifier)
+    (identifier)
+    (extern_body
+      (extern_function
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier)))))
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (visibility)
+        (pure)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (return_statement
+            (call_expression
+              (remote_function
+                (identifier)
+                (identifier))
+              (argument_list
+                (identifier)
+                (integer)))))))))
