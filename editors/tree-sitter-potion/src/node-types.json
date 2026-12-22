@@ -3142,9 +3142,19 @@
           }
         ]
       },
+      "native": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "native",
+            "named": true
+          }
+        ]
+      },
       "type": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "type",
@@ -3532,6 +3542,10 @@
   {
     "type": "namespace",
     "named": false
+  },
+  {
+    "type": "native",
+    "named": true
   },
   {
     "type": "pure",

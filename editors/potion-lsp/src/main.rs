@@ -513,6 +513,14 @@ fn remote_target(
     Some((path, target_text, tr, sym))
 }
 
+/// Whether `path` is a lib file: in the repository's `lib/` or the copy
+/// written by [`lib_file`].
+fn is_lib_file(path: &Path) -> bool {
+    let named = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| potion::builtin::FILES.iter().any(|(f, _)| *f == n));
+    let dir = path.parent().and_then(|d| d.file_name()).and_then(|d| d.to_str()).unwrap_or("");
+    named && (dir == "lib" || dir.starts_with("potion-lib-"))
+}
+
 /// The file of lib module `module` (`Core`), written out once so editors
 /// can open it.
 fn lib_file(module: &str) -> Option<PathBuf> {
@@ -697,7 +705,11 @@ fn module_completions(text: &str, here: &Path) -> Vec<CompletionItem> {
 fn module_exports(target: &Path) -> Option<Vec<CompletionItem>> {
     let src = std::fs::read_to_string(target).ok()?;
     // Unresolved: types as written (`Option<T>`, not expanded).
-    let m = potion::parser::parse_unresolved(potion::lexer::lex(&src).ok()?).ok()?;
+    let tokens = potion::lexer::lex(&src).ok()?;
+    let m = match is_lib_file(target) {
+        true => potion::parser::parse_lib(tokens, false).ok()?,
+        false => potion::parser::parse_unresolved(tokens).ok()?,
+    };
     let types = m.types.iter().filter(|d| d.export).map(|d| CompletionItem {
         label: d.name.clone(),
         kind: Some(CompletionItemKind::TYPE_PARAMETER),
@@ -787,14 +799,21 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
     let r = resolve::resolve(text)?;
     let tok = r.token_at(line0, col)?;
     let range = Some(token_range(text, &r.tokens[tok]));
-    let markdown = |shown: String| Hover {
-        contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value: format!("```potion\n{shown}\n```") }),
-        range,
+    // `shown`: the code line, then (after a blank line) its doc comment.
+    let markdown = |shown: String| {
+        let (code, doc) = shown.split_once("\n\n").unwrap_or((&shown, ""));
+        let mut value = format!("```potion\n{code}\n```");
+        if !doc.is_empty() {
+            value.push_str("\n\n");
+            value.push_str(doc);
+        }
+        Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range }
     };
     let Some(&sym_id) = r.refs.get(&tok) else {
         // Declared in another file, or in lib.
         let (_, target_text, tr, sym) = remote_target(docs, path, text, line0, col)?;
-        return item_hover(&target_text, &tr, sym).map(markdown);
+        let shown = item_hover(&target_text, &tr, sym)?;
+        return Some(markdown(shown + &doc_comment(&target_text, &tr, sym)));
     };
     let sym = &r.symbols[sym_id];
     let def = &r.tokens[sym.def];
@@ -811,9 +830,27 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
             })?;
             format!("{}: {}", sym.name, b.ty)
         }
-        _ => item_hover(text, &r, sym_id)?,
+        _ => item_hover(text, &r, sym_id)? + &doc_comment(text, &r, sym_id),
     };
     Some(markdown(shown))
+}
+
+/// The `//` comment lines right above a declaration, as "\n\n" + text, or
+/// "" when there are none.
+fn doc_comment(text: &str, r: &resolve::Resolved, sym_id: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut i = r.tokens[r.symbols[sym_id].def].line - 1;
+    let mut doc = Vec::new();
+    while i > 0 {
+        i -= 1;
+        let Some(c) = lines[i].trim().strip_prefix("//") else { break };
+        doc.push(c.strip_prefix(' ').unwrap_or(c));
+    }
+    if doc.is_empty() {
+        return String::new();
+    }
+    doc.reverse();
+    format!("\n\n{}", doc.join("\n"))
 }
 
 /// How a module, function or type declaration reads in a hover:
@@ -840,7 +877,9 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
                 Some(rest) => ("export ", rest),
                 None => ("", detail.as_str()),
             };
-            if rest.starts_with('<') {
+            if let Some(params) = rest.strip_prefix("native") {
+                format!("{export}native type {}{}", c.name, params.trim())
+            } else if rest.starts_with('<') {
                 format!("{export}type {}{rest}", c.name)
             } else {
                 format!("{export}type {} = {rest}", c.name)
@@ -860,6 +899,18 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
 /// On success returns the compiler's warnings (unused functions).
 fn check(path: Option<&Path>, text: &str) -> Result<Vec<potion::Warning>, potion::CompileError> {
     let module = match path {
+        // `lib/Core.potion` may declare `native type`s.
+        Some(path) if is_lib_file(path) => {
+            let mut module = potion::parser::parse_lib(potion::lexer::lex(text)?, true)?;
+            // The other lib modules, as the compiler sees them.
+            let others: potion::typecheck::Interfaces = potion::builtin::modules()
+                .iter()
+                .filter(|m| m.name != module.name)
+                .map(|m| (m.name.clone(), potion::typecheck::interface(m)))
+                .collect();
+            potion::typecheck::check_with(&mut module, &others)?;
+            module
+        }
         Some(path) => {
             let index = project::index(path).map_err(|e| potion::CompileError::new(e, Default::default()))?;
             potion::check_file_with(path, text, &[], &index)?
@@ -1061,15 +1112,18 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             });
         } else if t == "type"
             && name.kind == potion_fmt::Kind::Word
-            && toks.get(i + 2).is_some_and(|e| e.text == "=" || e.text == "<")
+            && toks.get(i + 2).is_some_and(|e| matches!(e.text.as_str(), "=" | "<" | ";"))
             && i > 0
-            && matches!(toks[i - 1].text.as_str(), "{" | "}" | ";" | "export")
+            && matches!(toks[i - 1].text.as_str(), "{" | "}" | ";" | "export" | "native")
         {
             // `type R = (:ok, int) | :none;`: the type as detail;
-            // `type Pair<T> = (T, T);`: `<T> = (T, T)`; `export ` first
-            // for an exported type.
-            let mut detail = if toks[i - 1].text == "export" { "export ".to_string() } else { String::new() };
-            let mut j = if toks[i + 2].text == "<" { i + 2 } else { i + 3 };
+            // `type Pair<T> = (T, T);`: `<T> = (T, T)`; `export ` and
+            // `native ` first (`native type list<T>;`: `native <T>`).
+            let before = |k: usize| if i >= k { toks[i - k].text.as_str() } else { "" };
+            let native = before(1) == "native";
+            let export = before(1) == "export" || (native && before(2) == "export");
+            let mut detail = format!("{}{}", if export { "export " } else { "" }, if native { "native " } else { "" });
+            let mut j = if matches!(toks[i + 2].text.as_str(), "<" | ";") { i + 2 } else { i + 3 };
             while j < toks.len() && toks[j].text != ";" {
                 let s = toks[j].text.as_str();
                 let glue = matches!(s, ")" | "," | ">" | "<" | ".")
@@ -1264,7 +1318,9 @@ mod tests {
 
     fn hover_text(src: &str, line0: usize, col: usize) -> Option<String> {
         match hover(&Docs::new(), None, src, line0, col)?.contents {
-            HoverContents::Markup(m) => Some(m.value.trim_start_matches("```potion\n").trim_end_matches("\n```").to_string()),
+            HoverContents::Markup(m) => {
+                Some(m.value.trim_start_matches("```potion\n").split("\n```").next().unwrap_or("").to_string())
+            }
             _ => None,
         }
     }
@@ -1303,6 +1359,18 @@ mod tests {
         assert_eq!(hover_text(src, 1, 17).as_deref(), Some("export type Price = int"));
         assert_eq!(hover_text(src, 2, 26).as_deref(), Some("export type Price = int"));
         assert_eq!(hover_text(src, 2, 35).as_deref(), Some("export type Option<T> = (:ok, T) | :none"));
+        let full = |line0, col| match hover(&Docs::new(), None, src, line0, col).unwrap().contents {
+            HoverContents::Markup(m) => m.value,
+            _ => String::new(),
+        };
+        assert_eq!(full(2, 37), "```potion\nexport type Option<T> = (:ok, T) | :none\n```\n\nA value, or nothing. `:ok` rather than `:some`, so that `?` works on it.");
+        let n = "module M {\n    export function f(n: int, xs: list<float>): int {\n        return n;\n    }\n}\n";
+        let full_n = |line0, col| match hover(&Docs::new(), None, n, line0, col).unwrap().contents {
+            HoverContents::Markup(m) => m.value,
+            _ => String::new(),
+        };
+        assert_eq!(full_n(1, 26), "```potion\nexport native type int\n```\n\nIntegers of any size (Erlang integers).");
+        assert!(full_n(1, 36).starts_with("```potion\nexport native type list<T>\n```\n\nA list"));
         assert_eq!(hover_text(src, 2, 50).as_deref(), Some("export type Result<T, E> = (:ok, T) | (:error, E)"));
     }
 

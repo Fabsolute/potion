@@ -98,3 +98,5 @@
 (qualified_type module: (identifier) @type)
 (qualified_type name: (identifier) @type)
 (type_declaration (visibility) @keyword)
+(type_declaration (native) @keyword)
+(type_declaration name: (identifier) @type)

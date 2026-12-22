@@ -1260,3 +1260,68 @@ module Shop {
                 (identifier))
               (argument_list
                 (identifier)))))))))
+
+==================
+Native types
+==================
+
+module Core {
+    export native type list<T>;
+    native type int;
+    export type Option<T> = (:ok, T) | :none;
+}
+module M {
+    function native(type: int): int {
+        let native = 1;
+        return native;
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (type_declaration
+        (visibility)
+        (native)
+        (identifier)
+        (type_parameters
+          (identifier)))
+      (type_declaration
+        (native)
+        (identifier))
+      (type_declaration
+        (visibility)
+        (identifier)
+        (type_parameters
+          (identifier))
+        (type
+          (union_type
+            (type
+              (tuple_type
+                (type
+                  (atom))
+                (type
+                  (identifier))))
+            (type
+              (atom)))))))
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (integer))
+          (return_statement
+            (identifier)))))))

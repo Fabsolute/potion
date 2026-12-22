@@ -396,9 +396,9 @@ pub fn resolve(text: &str) -> Option<Resolved> {
     for i in 0..tokens.len() {
         if txt(i) == "type"
             && tokens.get(i + 1).is_some_and(is_ident)
-            && matches!(txt(i + 2), "=" | "<")
+            && matches!(txt(i + 2), "=" | "<" | ";")
             && i > 0
-            && matches!(txt(i - 1), "{" | "}" | ";" | "export")
+            && matches!(txt(i - 1), "{" | "}" | ";" | "export" | "native")
         {
             let id = symbols.len();
             symbols.push(Symbol { name: tokens[i + 1].text.clone(), kind: SymKind::Type, def: i + 1 });

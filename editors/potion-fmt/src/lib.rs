@@ -758,6 +758,8 @@ module I {
         let out = format(src).unwrap();
         let q = format("module S {\nexport type Tagged<T> =(atom,T);\nexport function f(p:Shop.Price,t:Store.Shop.Tagged<int>):Core.Option<Shop.Price> {\nreturn Core.f(p);\n}\n}\n").unwrap();
         assert_eq!(q, "module S {\n    export type Tagged<T> = (atom, T);\n    export function f(p: Shop.Price, t: Store.Shop.Tagged<int>): Core.Option<Shop.Price> {\n        return Core.f(p);\n    }\n}\n");
+        let n = format("module Core {\nexport native type map<K,V>;\nnative type int;\n}\n").unwrap();
+        assert_eq!(n, "module Core {\n    export native type map<K, V>;\n    native type int;\n}\n");
         let want = "extern module lists {\n    function reverse<T>(xs: list<T>): list<T>;\n}\nmodule G {\n    type Pair<T> = (T, T);\n    export function get<K, V>(m: map<K, V>, k: K): Option<Pair<V>> {\n        let (a, b) = (1, 2);\n        if a < b && b > a {\n            return first(xs);\n        }\n        return a < B;\n    }\n}\n";
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);

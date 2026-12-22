@@ -99,13 +99,26 @@ module.exports = grammar({
     type_declaration: $ => seq(
       // `export type`: usable from other modules as `Module.Name`.
       optional(field('visibility', $.visibility)),
-      'type',
-      field('name', $.identifier),
-      optional(field('type_parameters', $.type_parameters)),
-      '=',
-      field('type', $.type),
+      choice(
+        seq(
+          'type',
+          field('name', $.identifier),
+          optional(field('type_parameters', $.type_parameters)),
+          '=',
+          field('type', $.type),
+        ),
+        // `export native type list<T>;`: built into the compiler (Core only).
+        seq(
+          field('native', $.native),
+          'type',
+          field('name', $.identifier),
+          optional(field('type_parameters', $.type_parameters)),
+        ),
+      ),
       ';',
     ),
+
+    native: _ => 'native',
 
     function_declaration: $ => seq(
       optional(field('visibility', $.visibility)),
