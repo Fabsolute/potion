@@ -93,7 +93,8 @@ through `extern rust`; see [pure functions](pure-functions.md#calling-rust).
   directories is a Rust module of the NIF crates, named after the file. Its
   name must be lowercase letters, digits and `_`, and may not be a crate's.
 
-Example: [examples/rust](../examples/rust).
+Examples: [examples/rust](../examples/rust), and
+[examples/mixed](../examples/mixed) next to Erlang and Elixir files.
 
 ## Erlang and Elixir files
 
@@ -115,5 +116,6 @@ with `extern`.
 - An Erlang module with a Potion module's BEAM name (`Potion.Shop.erl`) is an
   error. With the settings off, such files cause a warning.
 
-Example: [examples/mixed](../examples/mixed), where Potion calls Erlang,
-Erlang calls Potion, and Elixir calls both.
+Example: [examples/mixed](../examples/mixed), where Potion calls Erlang
+and Rust (`src/rust/discount.rs`, from a pure function), Erlang calls
+Potion, and Elixir calls both.

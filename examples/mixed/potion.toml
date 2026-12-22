@@ -1,8 +1,9 @@
-# Potion, Erlang and Elixir in one project, calling each other.
-# Run: potion run Shop receipt 3
+# Potion, Erlang, Elixir and Rust in one project, calling each other.
+# Run: potion run Shop receipt 12
 [project]
 name = "mixed"
 
 [build]
 erlang = true            # compile src/**/*.erl
 elixir = true            # compile src/**/*.ex, and write Elixir bridges (Potion.Shop)
+rust = true              # src/**/*.rs are Rust modules for pure functions

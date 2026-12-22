@@ -1,4 +1,4 @@
-// Potion calls Erlang and Elixir code of the same project through `extern`.
+// Potion calls Erlang, Elixir and Rust code of the same project through `extern`.
 extern module tax {
     function with_tax(cents: int): int;
 }
@@ -7,14 +7,24 @@ extern elixir module Receipt {
     function format(count: int, cents: int): string;
 }
 
+// src/rust/discount.rs, callable from pure functions only.
+extern rust module discount as Discount {
+    function bulk(count: int64, cents: int64): int64;
+}
+
 module Shop {
     export function unit_price(): int {
         return 250;
     }
 
-    // Potion → Erlang (which calls back into Potion for the price).
+    // Potion → Rust: a pure function runs natively and may call Rust.
+    pure function discounted(count: int64, cents: int64): int64 {
+        return Discount.bulk(count, cents);
+    }
+
+    // Potion → Rust, then Erlang (which calls back into Potion for the price).
     export function total(count: int): int {
-        return tax.with_tax(count * unit_price());
+        return tax.with_tax(discounted((int64) count, (int64) (count * unit_price())));
     }
 
     // Potion → Elixir (which calls Potion and Erlang).
