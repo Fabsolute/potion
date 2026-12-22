@@ -196,6 +196,11 @@ fn expr(e: &mut Expr, locals: &[String], fix: &mut dyn FnMut(&mut String, Span) 
                 pat(&mut arm.pattern, arm.span, fix);
             }
         }
+        ExprKind::For(f) => {
+            for s in f.sources.iter_mut() {
+                pat(&mut s.pattern, s.span, fix);
+            }
+        }
         // `App.cache`: a supervisor's child.
         ExprKind::Field(target, _) => {
             if let ExprKind::Var(name) = &mut target.kind {

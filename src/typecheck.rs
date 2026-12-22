@@ -643,6 +643,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 server_self: None,
                 spawning: std::cell::Cell::new(false),
                 in_lambda: false,
+                in_for: std::cell::Cell::new(0),
                 infer: None,
                 pipe: Default::default(),
                 want: Default::default(),
@@ -700,6 +701,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             server_self: server_self.clone().filter(|_| f.visibility != Visibility::Export || f.handler.is_some()),
             spawning: std::cell::Cell::new(false),
             in_lambda: false,
+            in_for: std::cell::Cell::new(0),
             infer: None,
             pipe: Default::default(),
             want: Default::default(),
@@ -1040,6 +1042,8 @@ struct FnCtx<'a> {
     spawning: std::cell::Cell<bool>,
     /// In a lambda.
     in_lambda: bool,
+    /// Inside a `for`'s body (how deep), where `return` and `?` cannot be.
+    in_for: std::cell::Cell<u32>,
     /// While inferring a lambda's return type: the types its `return`s give.
     infer: Option<std::cell::RefCell<Vec<Type>>>,
     /// The types of the values piped into the calls being checked (`_`).
@@ -1218,6 +1222,10 @@ impl FnCtx<'_> {
                 }
                 Ok(false)
             }
+            Stmt::Return { span, .. } if self.in_for.get() > 0 => Err(CompileError::new(
+                "`return` cannot be used in the body of a `for`, which runs for every element; compute the value with `[for ... => ...]` and return after it",
+                *span,
+            )),
             Stmt::Return { value: None, .. } if self.infer.is_some() => {
                 self.infer.as_ref().unwrap().borrow_mut().push(Type::Void);
                 Ok(true)
@@ -1289,6 +1297,7 @@ impl FnCtx<'_> {
         }
         let ty = match &mut e.kind {
             ExprKind::Match(..) => unreachable!(),
+            ExprKind::For(f) => self.for_expr(f, scopes, span)?,
             ExprKind::NamedArg(name, _) => {
                 return Err(CompileError::new(
                     format!("`{name}: ...` is a named argument, which only a struct construction takes (`User(\"Ada\", age: 36)`)"),
@@ -2567,6 +2576,9 @@ impl FnCtx<'_> {
                 span,
             ));
         }
+        if self.in_for.get() > 0 {
+            return Err(CompileError::new("`?` cannot be used in a `for`, which runs for every element: handle the error with `match` or `if let`", span));
+        }
         if !self.try_ok.get() {
             return Err(CompileError::new(
                 "`?` cannot be used here (on the right of `&&`/`||`, in a guard or in a `match` arm's value): compute it in a `let` first",
@@ -2842,6 +2854,96 @@ impl FnCtx<'_> {
 
     /// Checks a `match`. Returns its type and whether every arm leaves the
     /// function (only for a statement).
+    /// `[for ... => value]` (a list), `{for ... => [k]: v}` (a map), or a
+    /// `for` statement (`void`). The body runs in this function: not a lambda.
+    fn for_expr(&self, f: &mut For, scopes: &Scopes, span: Span) -> Result<Type> {
+        if self.pure {
+            return Err(CompileError::new(format!("pure function `{}` cannot use `for` yet", self.name), span));
+        }
+        // Everything in a `for` is `?`-free: see `try_expr`.
+        self.in_for.set(self.in_for.get() + 1);
+        let r = self.for_inner(f, scopes);
+        self.in_for.set(self.in_for.get() - 1);
+        r
+    }
+
+    fn for_inner(&self, f: &mut For, scopes: &Scopes) -> Result<Type> {
+        let mut inner = scopes.clone();
+        for src in f.sources.iter_mut() {
+            let et = match &mut src.to {
+                Some(to) => {
+                    for e in [&mut src.from, to] {
+                        let t = self.expr(e, &inner)?;
+                        coerce(&Type::Int, e, &t).map_err(|_| CompileError::new(format!("a range goes over numbers (`int`), found `{t}`"), e.span))?;
+                    }
+                    Type::Int
+                }
+                None => match self.expr(&mut src.from, &inner)? {
+                    Type::List(e) => *e,
+                    Type::Map(k, v) => {
+                        // Its `(key, value)` elements.
+                        let at = src.from.span;
+                        let m = std::mem::replace(&mut src.from, Expr::new(ExprKind::Bool(false), at));
+                        let t = Type::list(Type::Tuple(vec![(*k).clone(), (*v).clone()]));
+                        src.from = Expr::new(ExprKind::ExternCall(ExternCall { module: "maps".into(), function: "to_list".into(), args: vec![m], check: false, rust: None }), at);
+                        src.from.ty = Some(t);
+                        Type::Tuple(vec![*k, *v])
+                    }
+                    t => {
+                        return Err(CompileError::new(format!("a `for` goes over a list, a map or a range of numbers (`1..10`), not `{t}`"), src.from.span));
+                    }
+                },
+            };
+            fn has_or(p: &Pattern) -> bool {
+                matches!(p, Pattern::Or(..)) || p.children().into_iter().any(has_or)
+            }
+            if has_or(&src.pattern) {
+                return Err(CompileError::new("a `for` pattern cannot use `|` yet: filter with `if` instead", src.span));
+            }
+            let mut seen: Vec<&str> = Vec::new();
+            for (name, s) in src.pattern.names() {
+                if seen.contains(&name) {
+                    return Err(CompileError::new(format!("`{name}` appears twice in this pattern"), s));
+                }
+                seen.push(name);
+            }
+            let bound = self
+                .bind_pat(&mut src.pattern, &et, &inner)?
+                .ok_or_else(|| CompileError::new(format!("this pattern can never match a `{et}`"), src.span))?;
+            for (name, s) in src.pattern.names() {
+                if let Some((_, t)) = bound.iter().find(|(n, _)| n == name) {
+                    record(name, s, t);
+                }
+            }
+            inner.stack.push(bound.into_iter().collect());
+        }
+        if let Some(g) = &mut f.filter {
+            let gt = self.expr(g, &inner)?;
+            expect_type(&Type::Bool, &gt, g.span)?;
+        }
+        Ok(match &mut f.body {
+            ForBody::List(e) => {
+                let t = self.expr(e, &inner)?;
+                if t == Type::Void {
+                    return Err(CompileError::new("a list cannot hold `void`: this value is not a value", e.span));
+                }
+                Type::list(t)
+            }
+            ForBody::Map(k, v) => {
+                let kt = self.expr(k, &inner)?;
+                let vt = self.expr(v, &inner)?;
+                if kt == Type::Void || vt == Type::Void {
+                    return Err(CompileError::new("a map cannot hold `void`", k.span));
+                }
+                Type::map(kt, vt)
+            }
+            ForBody::Each(body) => {
+                self.block(body, &mut inner)?;
+                Type::Void
+            }
+        })
+    }
+
     fn match_expr(&self, e: &mut Expr, scopes: &mut Scopes, mode: Mode) -> Result<(Type, bool)> {
         let span = e.span;
         let ExprKind::Match(value, arms) = &mut e.kind else { unreachable!() };
@@ -3300,6 +3402,7 @@ impl FnCtx<'_> {
             server_self: None,
             spawning: std::cell::Cell::new(false),
             in_lambda: true,
+            in_for: std::cell::Cell::new(0),
             infer: infer.then(|| std::cell::RefCell::new(Vec::new())),
             pipe: Default::default(),
             want: Default::default(),

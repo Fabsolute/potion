@@ -121,7 +121,7 @@ fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
 }
 
 fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
-    let mut p = Parser { tokens, pos: 0, in_server: false };
+    let mut p = Parser { tokens, pos: 0, in_server: false, for_arrow: None };
     // `namespace` and `use` are only words here, so they stay usable as names.
     let mut namespace = None;
     if p.word("namespace") {
@@ -498,6 +498,14 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
                     }
                 }
             }
+            ExprKind::For(f) => {
+                for s in f.sources.iter_mut() {
+                    let span = s.span;
+                    for t in s.pattern.types_mut() {
+                        fix(t, span)?;
+                    }
+                }
+            }
             _ => {}
         }
         for c in e.children_mut() {
@@ -546,6 +554,9 @@ struct Parser {
     pos: usize,
     /// Inside a `server`: `call`, `cast` and `receive(` start handlers.
     in_server: bool,
+    /// In the head of `[for ... => v]`: the position of its `=>`, which
+    /// does not make the `(...)` before it a lambda.
+    for_arrow: Option<usize>,
 }
 
 impl Parser {
@@ -1576,6 +1587,16 @@ impl Parser {
                 Ok(Stmt::Return { value, span })
             }
             Tok::If => self.if_stmt(),
+            // A `for` statement needs no `;` after its `}`.
+            Tok::For => {
+                let expr = self.for_expr(None)?;
+                self.eat(&Tok::Semi);
+                Ok(Stmt::Expr { expr, span })
+            }
+            Tok::Ident(w) if (w == "break" || w == "continue") && self.tok_at(1) == Some(&Tok::Semi) => Err(CompileError::new(
+                format!("Potion has no `{w}`: a `for` runs its body for every element; skip elements with `if` in its head, as in `for x in xs if x > 0 {{ ... }}`"),
+                span,
+            )),
             Tok::Match => {
                 // A `match` statement needs no `;` after its `}`.
                 let expr = self.expr()?;
@@ -2025,6 +2046,9 @@ impl Parser {
                 Tok::RParen | Tok::RBracket | Tok::RBrace => {
                     depth -= 1;
                     if depth == 0 {
+                        if self.for_arrow == Some(k + 1) {
+                            return false;
+                        }
                         return matches!(self.tokens.get(k + 1).map(|t| &t.tok), Some(Tok::FatArrow | Tok::Colon));
                     }
                 }
@@ -2145,7 +2169,77 @@ impl Parser {
         !map
     }
 
+    /// `for pattern in source (, pattern in source)* (if filter)?` and then
+    /// `=> value` (`close` is `]`), `=> key: value` (`}`), or a block (a
+    /// statement, `close` is `None`).
+    fn for_expr(&mut self, close: Option<Tok>) -> Result<Expr> {
+        let span = self.expect(Tok::For)?;
+        // The `=>` of `[for ... => v]`: the first one outside brackets.
+        let arrow = close.as_ref().and_then(|_| {
+            let mut depth = 0usize;
+            let mut k = self.pos;
+            loop {
+                match self.tokens.get(k).map(|t| &t.tok)? {
+                    Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                    Tok::RParen | Tok::RBracket | Tok::RBrace if depth == 0 => return None,
+                    Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
+                    Tok::FatArrow if depth == 0 => return Some(k),
+                    Tok::Eof => return None,
+                    _ => {}
+                }
+                k += 1;
+            }
+        });
+        let was = std::mem::replace(&mut self.for_arrow, arrow);
+        let head = (|| -> Result<(Vec<ForSource>, Option<Expr>)> {
+            let mut sources = Vec::new();
+            loop {
+                let sspan = self.span();
+                let pattern = self.pattern()?;
+                if !self.word("in") {
+                    return Err(self.unexpected("`in` after the pattern of a `for`: `for x in xs`"));
+                }
+                self.advance();
+                let from = self.expr()?;
+                let to = if self.eat(&Tok::DotDot) { Some(self.expr()?) } else { None };
+                sources.push(ForSource { pattern, from, to, span: sspan });
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            let filter = if self.eat(&Tok::If) { Some(self.expr()?) } else { None };
+            Ok((sources, filter))
+        })();
+        self.for_arrow = was;
+        let (sources, filter) = head?;
+        let body = match close {
+            None => {
+                if *self.peek() == Tok::FatArrow {
+                    return Err(CompileError::new("`for ... => value` makes a list or a map: write it in `[ ]` or `{ }`, as in `[for x in xs => x * 2]`", self.span()));
+                }
+                ForBody::Each(self.block()?)
+            }
+            Some(close) => {
+                self.expect(Tok::FatArrow).map_err(|_| self.unexpected("`=>` and what the `for` makes, as in `[for x in xs => x * 2]`"))?;
+                if close == Tok::RBracket {
+                    ForBody::List(self.expr()?)
+                } else {
+                    let k = map_key(self.key_or_expr()?)?;
+                    self.expect(Tok::Colon).map_err(|_| self.unexpected("`:` after the key: `{for (k, v) in m => [k]: v}`"))?;
+                    ForBody::Map(k, self.expr()?)
+                }
+            }
+        };
+        Ok(Expr::new(ExprKind::For(Box::new(For { sources, filter, body })), span))
+    }
+
     fn brace(&mut self) -> Result<Expr> {
+        if self.tok_at(1) == Some(&Tok::For) {
+            self.advance();
+            let e = self.for_expr(Some(Tok::RBrace))?;
+            self.expect(Tok::RBrace).map_err(|_| self.unexpected("`}` after what a map `for` makes"))?;
+            return Ok(e);
+        }
         enum Item {
             Pair(Expr, Expr),
             Spread(Expr),
@@ -2271,6 +2365,12 @@ impl Parser {
                     }
                     _ => Err(self.unexpected("an atom name after `:` (`:ok`, `:\"two words\"`)")),
                 }
+            }
+            Tok::LBracket if self.tok_at(1) == Some(&Tok::For) => {
+                self.advance();
+                let e = self.for_expr(Some(Tok::RBracket))?;
+                self.expect(Tok::RBracket).map_err(|_| self.unexpected("`]` after what a list `for` makes"))?;
+                Ok(e)
             }
             Tok::LBracket => {
                 // `[a, b]`, with spreads: `[0, ...xs]` (cons cells, `xs` is not
@@ -2425,7 +2525,7 @@ mod tests {
     use crate::lexer::lex;
 
     fn parse_expr(src: &str) -> Expr {
-        let mut p = Parser { tokens: lex(src).unwrap(), pos: 0, in_server: false };
+        let mut p = Parser { tokens: lex(src).unwrap(), pos: 0, in_server: false, for_arrow: None };
         p.expr().unwrap()
     }
 
@@ -2460,6 +2560,7 @@ mod tests {
             ExprKind::Index(m, k) => format!("{}[{}]", show(m), show(k)),
             ExprKind::Field(m, f) => format!("{}.{f}", show(m)),
             ExprKind::Match(v, arms) => format!("match {} [{} arms]", show(v), arms.len()),
+            ExprKind::For(f) => format!("for [{} sources]", f.sources.len()),
             ExprKind::Try(a) => format!("{}?", show(a)),
             ExprKind::Receive(_) => "receive".to_string(),
             ExprKind::Spawn(a) => format!("spawn {}", show(a)),
@@ -2488,7 +2589,7 @@ mod tests {
         assert_eq!(show(&parse_expr("(a)")), "a");
         assert_eq!(show(&parse_expr("((int) x, (1, 2),)")), "(((int) x), (1, 2))");
         for bad in ["{:ok, 5}", "{1}", "()", "{status, 5}", "{name, count + 1}"] {
-            let mut p = Parser { tokens: lex(bad).unwrap(), pos: 0, in_server: false };
+            let mut p = Parser { tokens: lex(bad).unwrap(), pos: 0, in_server: false, for_arrow: None };
             let err = p.expr().unwrap_err().message;
             assert!(err.contains("tuple"), "{bad}: {err}");
         }
@@ -2515,14 +2616,14 @@ mod tests {
         assert!(matches!(&**rest, Pattern::Name(n, _) if n == "rest"));
         assert!(parse(lex("module M { function f() { let [...a, b] = g(); } }").unwrap()).unwrap_err().message.contains("goes last"));
         assert_eq!(show(&parse_expr("{a: 1, ...m, b: 2, ...n}")), "merge(%{merge(%{:a => 1}, m) | :b => 2}, n)");
-        let mut p = Parser { tokens: lex("{m | tea: 4}").unwrap(), pos: 0, in_server: false };
+        let mut p = Parser { tokens: lex("{m | tea: 4}").unwrap(), pos: 0, in_server: false, for_arrow: None };
         assert!(p.expr().unwrap_err().message.contains("{...m, key: value}"));
         assert_eq!(show(&parse_expr("{a: {b: 1}}")), "%{:a => %{:b => 1}}");
         assert_eq!(show(&parse_expr("m[\"a\"][k].b.c + 1")), "(m[\"a\"][k].b.c + 1)");
         assert_eq!(show(&parse_expr("f().x")), "f().x");
         assert_eq!(show(&parse_expr("System.Math.f(1).y")), "System.Math.f(1).y");
         assert_eq!(show(&parse_expr("-m.x")), "(-m.x)");
-        let mut p = Parser { tokens: lex("{f(): 1}").unwrap(), pos: 0, in_server: false };
+        let mut p = Parser { tokens: lex("{f(): 1}").unwrap(), pos: 0, in_server: false, for_arrow: None };
         assert!(p.expr().unwrap_err().message.contains("map key"));
         // A dot call: a function of the value's struct (checked by the type checker).
         assert_eq!(show(&parse_expr("m[1].x(2)")), "m[1].x(2)");

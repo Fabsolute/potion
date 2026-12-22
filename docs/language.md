@@ -914,6 +914,43 @@ module IfLet {
   is no extra condition after the pattern. A pattern that matches every
   value is an error (use `let`). Not in pure functions.
 
+### `for`
+
+```potion
+module Loops {
+    export function demo(orders: list<(:paid, string, int) | (:open, string)>): (list<int>, map<string, int>, list<string>) {
+        let xs = [5, 120, 7];
+        let doubled = [for n in xs => n * 2];                    // a list
+        let big = [for n in xs if n > 100 => n];                 // with a filter
+        let prices = {for (name, price) in {"tea": 3} => [name]: price * 2};   // a map
+        let paid = [for (:paid, who, _) in orders => who];       // other orders are skipped
+        for n in 1..3 {                                          // a statement
+            List.length(xs);
+        }
+        return (doubled, prices, paid);
+    }
+}
+```
+
+- `[for ... => value]` makes a list, `{for ... => key: value}` a map (the
+  key written as in a map literal: `[name]: v`, `tea: v`), and `for ... {
+  ... }` on its own is a statement, with no value.
+- Sources: a list, a map (its elements are `(key, value)`), or a range of
+  numbers `lo..hi`, both ends included; a range whose end is below its
+  start is empty. Ranges exist only as a `for` source.
+- `for x in xs, y in ys`: the later sources run for every element of the
+  earlier ones, and see their names.
+- Each source has a pattern, as in `match`; an element that does not match
+  is skipped, in all three forms. `|` is not allowed in a `for` pattern.
+- `if` takes any `bool` expression (not only what a guard allows), and sees
+  every source's names.
+- In the map form, a key made twice keeps the last value.
+- The body is not a lambda: it runs in the same process and function, so
+  `self()`, `send`, `monitor` and `receive` work in it as outside.
+- There is no `break` or `continue`; `return` and `?` cannot be used in a
+  `for` (each element runs the body). Not in pure functions yet.
+- Compiled to an Erlang list or map comprehension.
+
 ## Operators
 
 From lowest to highest precedence:

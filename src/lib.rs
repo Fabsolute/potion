@@ -867,6 +867,7 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
             ExprKind::Call(name, _) if resolve::upper(name) => add(name, e.span, out),
             ExprKind::StructLit(name, _) => add(name, e.span, out),
             ExprKind::Match(_, arms) => arms.iter().for_each(|a| pat(&a.pattern, a.span, out)),
+            ExprKind::For(f) => f.sources.iter().for_each(|s| pat(&s.pattern, s.span, out)),
             // `App.cache`: a supervisor's child.
             ExprKind::Field(target, _) => {
                 if let ExprKind::Var(name) = &target.kind {

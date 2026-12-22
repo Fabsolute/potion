@@ -1475,6 +1475,50 @@ impl FnGen {
         }
     }
 
+    /// A `for`: an Erlang list comprehension (`[V || ...]`), a map one
+    /// (`#{K => V || ...}`), or, as a statement, a list comprehension whose
+    /// result is dropped. Elements that do not match a pattern are skipped.
+    fn for_code(&mut self, l: usize, f: &For, env: &Env) -> String {
+        let mut env = env.clone();
+        let mut quals: Vec<String> = Vec::new();
+        let filter = |code: &str| format!("{{block,{l},[{code},{{atom,{l},true}}]}}");
+        for src in &f.sources {
+            let from = match &src.to {
+                // `lists:seq(Lo, max(Hi, Lo - 1))`: empty when `Hi < Lo`.
+                Some(to) => {
+                    let (lo, hi) = (var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));
+                    let (lc, hc) = (self.expr(&src.from, &env), self.expr(to, &env));
+                    quals.push(format!("{{generate,{l},{lo},{}}}", list_of(l, &[lc])));
+                    quals.push(format!("{{generate,{l},{hi},{}}}", list_of(l, &[hc])));
+                    let below = op2(l, "-", lo.clone(), format!("{{integer,{l},1}}"));
+                    remote(l, "lists", "seq", &[lo, remote(l, "erlang", "max", &[hi, below])])
+                }
+                None => self.expr(&src.from, &env),
+            };
+            let mut c = Clause::default();
+            let mut bound = env.clone();
+            let p = self.mpattern(l, &src.pattern, &env, &mut bound, &mut c);
+            quals.extend(c.before.iter().map(|b| filter(b)));
+            quals.push(format!("{{generate,{l},{p},{from}}}"));
+            quals.extend(c.guards);
+            quals.extend(c.after.iter().map(|b| filter(b)));
+            env = bound;
+        }
+        if let Some(g) = &f.filter {
+            quals.push(self.expr(g, &env));
+        }
+        let quals = quals.join(",");
+        match &f.body {
+            ForBody::List(e) => format!("{{lc,{l},{},[{quals}]}}", self.expr(e, &env)),
+            ForBody::Map(k, v) => format!("{{mc,{l},{{map_field_assoc,{l},{},{}}},[{quals}]}}", self.expr(k, &env), self.expr(v, &env)),
+            ForBody::Each(body) => {
+                let mut code = self.seq(body, env, &[], l);
+                code.push(format!("{{atom,{l},ok}}"));
+                format!("{{block,{l},[{{lc,{l},{{block,{l},[{}]}},[{quals}]}},{{atom,{l},ok}}]}}", code.join(","))
+            }
+        }
+    }
+
     /// The Erlang pattern for `p`, binding its names in `env`. Map patterns
     /// become a fresh variable; the matches that read their keys are added to
     /// `post`, in order. Key expressions see `key_env` (the names before the `let`).
@@ -1941,6 +1985,7 @@ impl FnGen {
                 format!("{{'fun',{l},{{clauses,[{{clause,{l},[{}],[],[{}]}}]}}}}", params.join(","), body.join(","))
             }
             ExprKind::FnRef(..) => unreachable!("the type checker makes it a lambda"),
+            ExprKind::For(f) => self.for_code(l, f, env),
             // begin Pipe = <left>, f(..., Pipe, ...) end: the left side first.
             ExprKind::Pipe(lhs, call) => {
                 let left = self.expr(lhs, env);

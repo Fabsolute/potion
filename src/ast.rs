@@ -993,6 +993,75 @@ pub enum ExprKind {
     /// A call of a function value: `f(x)` where `f` is a variable (the type
     /// checker turns such a `Call` into this).
     Apply(Box<Expr>, Vec<Expr>),
+    /// `[for n in xs => n * 2]`, `{for ... => [k]: v}`, or a `for` statement.
+    For(Box<For>),
+}
+
+/// `for x in xs, y in 1..n if x != y`: the sources (each runs for every
+/// element of the ones before), an optional filter, and what is made.
+#[derive(Debug, Clone)]
+pub struct For {
+    pub sources: Vec<ForSource>,
+    pub filter: Option<Expr>,
+    pub body: ForBody,
+}
+
+/// `pattern in from` or `pattern in from..to` (a range of numbers, both ends
+/// included). Elements that do not match the pattern are skipped. The type
+/// checker turns a map into its `(key, value)` list.
+#[derive(Debug, Clone)]
+pub struct ForSource {
+    pub pattern: Pattern,
+    pub from: Expr,
+    pub to: Option<Expr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum ForBody {
+    /// `[for ... => value]`: a list.
+    List(Expr),
+    /// `{for ... => [key]: value}`: a map.
+    Map(Expr, Expr),
+    /// `for ... { statements }`: a statement.
+    Each(Vec<Stmt>),
+}
+
+impl For {
+    fn exprs(&self) -> Vec<&Expr> {
+        let mut out: Vec<&Expr> = Vec::new();
+        for s in &self.sources {
+            out.push(&s.from);
+            out.extend(s.to.iter());
+            out.extend(s.pattern.keys());
+        }
+        out.extend(self.filter.iter());
+        match &self.body {
+            ForBody::List(e) => out.push(e),
+            ForBody::Map(k, v) => out.extend([k, v]),
+            ForBody::Each(_) => {}
+        }
+        out
+    }
+
+    fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        let mut out: Vec<&mut Expr> = Vec::new();
+        for s in &mut self.sources {
+            out.push(&mut s.from);
+            out.extend(s.to.iter_mut());
+            out.extend(s.pattern.keys_mut());
+        }
+        out.extend(self.filter.iter_mut());
+        match &mut self.body {
+            ForBody::List(e) => out.push(e),
+            ForBody::Map(k, v) => {
+                out.push(k);
+                out.push(v);
+            }
+            ForBody::Each(_) => {}
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1058,6 +1127,7 @@ impl Expr {
             ExprKind::Pipe(a, b) => vec![a, b],
             ExprKind::Placeholder => vec![],
             ExprKind::Lambda(_) | ExprKind::FnRef(..) => vec![],
+            ExprKind::For(f) => f.exprs(),
             ExprKind::NamedArg(_, a) => vec![a],
             ExprKind::MethodCall(recv, _, args) => std::iter::once(&**recv).chain(args.iter()).collect(),
             ExprKind::StructLit(_, fields) => fields.iter().map(|(_, e)| e).collect(),
@@ -1098,6 +1168,10 @@ impl Expr {
                 })
                 .collect(),
             ExprKind::Lambda(l) => vec![l.body.as_slice()],
+            ExprKind::For(f) => match &f.body {
+                ForBody::Each(b) => vec![b.as_slice()],
+                _ => vec![],
+            },
             _ => vec![],
         }
     }
@@ -1112,6 +1186,10 @@ impl Expr {
                 })
                 .collect(),
             ExprKind::Lambda(l) => vec![&mut l.body],
+            ExprKind::For(f) => match &mut f.body {
+                ForBody::Each(b) => vec![b],
+                _ => vec![],
+            },
             _ => vec![],
         }
     }
@@ -1125,6 +1203,7 @@ impl Expr {
             ExprKind::Pipe(a, b) => vec![a, b],
             ExprKind::Placeholder => vec![],
             ExprKind::Lambda(_) | ExprKind::FnRef(..) => vec![],
+            ExprKind::For(f) => f.exprs_mut(),
             ExprKind::NamedArg(_, a) => vec![a],
             ExprKind::MethodCall(recv, _, args) => std::iter::once(&mut **recv).chain(args.iter_mut()).collect(),
             ExprKind::StructLit(_, fields) => fields.iter_mut().map(|(_, e)| e).collect(),
@@ -1245,27 +1324,52 @@ fn expr_blocks<'a>(e: &'a Expr, out: &mut Vec<&'a [Stmt]>) {
 }
 
 fn expr_blocks_mut<'a>(e: &'a mut Expr, out: &mut Vec<&'a mut Vec<Stmt>>) {
-    if matches!(e.kind, ExprKind::Lambda(_)) {
-        if let ExprKind::Lambda(l) = &mut e.kind {
-            out.push(&mut l.body);
-        }
-    } else if !matches!(e.kind, ExprKind::Match(..)) {
+    if !matches!(e.kind, ExprKind::Lambda(_) | ExprKind::For(_) | ExprKind::Match(..)) {
         for c in e.children_mut() {
             expr_blocks_mut(c, out);
         }
-    } else if let ExprKind::Match(value, arms) = &mut e.kind {
-        expr_blocks_mut(value, out);
-        for arm in arms {
-            for k in arm.pattern.keys_mut() {
-                expr_blocks_mut(k, out);
+        return;
+    }
+    match &mut e.kind {
+        ExprKind::Lambda(l) => out.push(&mut l.body),
+        ExprKind::For(f) => {
+            let For { sources, filter, body } = &mut **f;
+            for s in sources.iter_mut() {
+                expr_blocks_mut(&mut s.from, out);
+                if let Some(t) = &mut s.to {
+                    expr_blocks_mut(t, out);
+                }
+                for k in s.pattern.keys_mut() {
+                    expr_blocks_mut(k, out);
+                }
             }
-            if let Some(g) = &mut arm.guard {
+            if let Some(g) = filter {
                 expr_blocks_mut(g, out);
             }
-            match &mut arm.body {
-                ArmBody::Block(b) => out.push(b),
-                ArmBody::Expr(x) => expr_blocks_mut(x, out),
+            match body {
+                ForBody::List(x) => expr_blocks_mut(x, out),
+                ForBody::Map(k, v) => {
+                    expr_blocks_mut(k, out);
+                    expr_blocks_mut(v, out);
+                }
+                ForBody::Each(b) => out.push(b),
             }
         }
+        ExprKind::Match(value, arms) => {
+            expr_blocks_mut(value, out);
+            for arm in arms {
+                for k in arm.pattern.keys_mut() {
+                    expr_blocks_mut(k, out);
+                }
+                if let Some(g) = &mut arm.guard {
+                    expr_blocks_mut(g, out);
+                }
+                match &mut arm.body {
+                    ArmBody::Block(b) => out.push(b),
+                    ArmBody::Expr(x) => expr_blocks_mut(x, out),
+                }
+            }
+        }
+        _ => unreachable!(),
     }
 }

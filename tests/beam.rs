@@ -3171,3 +3171,54 @@ fn timers_and_refs() {
         assert!(message.contains(expected), "{src}: {message}");
     }
 }
+
+#[test]
+fn for_loops() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("For.potion");
+    let extra = "module G {\n\
+        export function ranges(): (list<int>, list<int>, int) { return ([for n in 3..1 => n], [for n in 2..2 => n], List.length([for n in 1..0 => n])); }\n\
+        export function dup(): map<int, string> { return {for (k, v) in [(1, \"a\"), (1, \"b\")] => [k]: v}; }\n\
+        export function nested(): list<list<int>> { return [for xs in [[1, 2], [3]] => [for x in xs => x * 10]]; }\n\
+        export function lambdas(): list<list<int>> { return [for f in [(x: int) => x + 1] => List.map([1, 2], (y) => f(y))]; }\n\
+        export function typed(): list<int> { let xs: list<int | string> = [1, \"a\", 2]; return [for n: int in xs => n]; }\n\
+        export function names(): list<string> { return [for {name} in [{name: \"ada\"}, {name: \"bob\"}] => name]; }\n\
+    }\n";
+    let dir = out_dir("for_loops");
+    build_files(&[("For.potion", &example), ("G.potion", extra)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Loops':demo() =:= {[10, 240, 14, 600], [120, 300], #{<<\"tea\">> => 6, <<\"coffee\">> => 10}, [<<\"ada\">>, <<\"cy\">>], [{1, <<\"a\">>}, {1, <<\"b\">>}, {2, <<\"a\">>}], 3}",
+            // A range whose end is below its start is empty.
+            "'Potion.G':ranges() =:= {[], [2], 0}",
+            // A repeated key: the last one wins.
+            "'Potion.G':dup() =:= #{1 => <<\"b\">>}",
+            "'Potion.G':nested() =:= [[10, 20], [30]]",
+            "'Potion.G':lambdas() =:= [[2, 3]]",
+            "'Potion.G':typed() =:= [1, 2]",
+            "'Potion.G':names() =:= [<<\"ada\">>, <<\"bob\">>]",
+        ],
+    );
+    let cases: &[(&str, &str)] = &[
+        ("module U { export function f(): int { for x in [1] { return x; } return 0; } }", "`return` cannot be used in the body of a `for`"),
+        ("module U { function g(): Result<int, string> { return (:ok, 1); } export function f(): Result<list<int>, string> { return (:ok, [for x in [1] => g()?]); } }", "`?` cannot be used in a `for`"),
+        ("module U { export function f() { for x in [1] { break; } } }", "Potion has no `break`"),
+        ("module U { export function f() { for x in [1] { continue; } } }", "Potion has no `continue`"),
+        ("module U { export function f(): int { return [for x in 5 => x]; } }", "a `for` goes over a list, a map or a range of numbers (`1..10`), not `int`"),
+        ("module U { export function f(): list<int> { return [for x in 1..\"a\" => x]; } }", "a range goes over numbers (`int`), found `string`"),
+        ("module U { export function f(): list<int> { return [for x in [1] if x => x]; } }", "expected `bool`"),
+        ("module U { export function f(): list<int> { return [for (:ok, x) in [1] => x]; } }", "this pattern can never match a `int`"),
+        ("module U { export function f() { let xs = for x in [1] => x; } }", "expected an expression"),
+        ("module U { export function f() { for x in [1] => x; } }", "makes a list or a map: write it in `[ ]` or `{ }`"),
+        ("module U { export pure function f(): int64 { let xs = [for x in [1] => x]; return 1; } }", "pure function `f` cannot use `for` yet"),
+        ("module U { export function f(): list<int> { return [for x in [1] => x] ; } export function g(): int { return x; } }", "unknown"),
+    ];
+    for (src, expected) in cases {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+}

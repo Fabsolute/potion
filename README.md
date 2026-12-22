@@ -80,6 +80,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/Generics.potion](examples/Generics.potion) | generic functions and types, `Result` and `Option` |
 | [examples/Patterns.potion](examples/Patterns.potion) | `==id` and `as` patterns, alternatives (`:sat \| :sun`), `if let` |
 | [examples/Processes.potion](examples/Processes.potion) | `spawn`, `send`, `receive` and `after` |
+| [examples/For.potion](examples/For.potion) | `for`: lists, maps and ranges, filters, patterns, several sources; list, map and statement forms |
 | [examples/Timers.potion](examples/Timers.potion) | `send_after` gives a `ref<:timer>`; `cancel_timer`, before and after it fires |
 | [examples/Topics.potion](examples/Topics.potion) | `Topic<K, M>`: `join`, `publish`, `leave`, `members` for many processes |
 | [examples/Monitors.potion](examples/Monitors.potion) | `monitor` and `demonitor`: `Down<K>` messages, `ExitReason` |
