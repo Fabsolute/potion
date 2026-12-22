@@ -37,6 +37,7 @@
 ((type (identifier) @type.builtin)
   (#any-of? @type.builtin "Result" "Option"))
 (type_parameters (identifier) @type)
+(default_type_parameter name: (identifier) @type)
 
 (module_declaration name: (identifier) @type)
 (extern_module name: (identifier) @type)

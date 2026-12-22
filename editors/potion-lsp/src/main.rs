@@ -1706,7 +1706,8 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             let mut j = if matches!(toks[i + 2].text.as_str(), "<" | ";") { i + 2 } else { i + 3 };
             while j < toks.len() && toks[j].text != ";" {
                 let s = toks[j].text.as_str();
-                let glue = matches!(s, ")" | "," | ">" | "<" | ".")
+                // `server<T>: pid<T.receive>` (a native type's conversion)
+                let glue = matches!(s, ")" | "," | ">" | "<" | "." | ":")
                     || detail.ends_with(['(', '<', '.', ' '])
                     || detail.is_empty();
                 if !glue {
@@ -1993,6 +1994,13 @@ mod tests {
         assert_eq!(hover_text(src, 14, 12).as_deref(), Some("App.clicks: server<Counter>"));
         assert_eq!(hover_text(src, 14, 8).as_deref(), Some("supervisor App(strategy: :one_for_one)"));
         assert_eq!(hover_text(src, 9, 20).as_deref(), Some("server Counter(count: int = 0)"));
+        let defaults = "module M {\n    export type R<T, E = string> = (:ok, T) | (:error, E);\n    export type P<A, B = A> = (A, B);\n    export function f(r: R<int>): P<int> {\n        return (1, 2);\n    }\n}\n";
+        let r = resolve::resolve(defaults).unwrap();
+        // `B = A` uses the `A` before it; `E` is one parameter, `string` none.
+        assert_eq!(r.symbol_at(2, 25), r.symbol_at(2, 18));
+        assert_eq!(r.symbol_at(1, 26), None);
+        assert!(r.symbol_at(1, 21).is_some());
+        assert_eq!(hover_text(defaults, 3, 25).as_deref(), Some("export type R<T, E = string> = (:ok, T) | (:error, E)"));
     }
 
     #[test]

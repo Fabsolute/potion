@@ -226,6 +226,8 @@ fn generic_brackets(tokens: &[Token]) -> std::collections::HashSet<usize> {
         if tokens[i].text != "<" || ci == 0 || tokens[code[ci - 1]].kind != Kind::Word {
             continue;
         }
+        // `type R<T, E = string>`, `struct Page<T, Meta = string>`: defaults.
+        let declares = ci >= 2 && matches!(tokens[code[ci - 2]].text.as_str(), "type" | "struct");
         let mut depth = 0usize;
         let mut found = Vec::new();
         for &j in &code[ci..] {
@@ -246,6 +248,7 @@ fn generic_brackets(tokens: &[Token]) -> std::collections::HashSet<usize> {
                 // `.`: qualified type names (`Shop.Price`)
                 // `=>`: function types (`list<(int) => bool>`)
                 "," | "|" | "(" | ")" | "." | "=>" => {}
+                "=" if declares && depth == 1 => {}
                 _ if matches!(t.kind, Kind::Word | Kind::Atom) => {}
                 _ => break,
             }
@@ -911,6 +914,13 @@ module I {
     fn digit_separators() {
         let src = "module M {\n    function f(x: int): float {\n        let a = 60_000 + 1_000_000;\n        let _1 = 1._5;\n        return match x {\n            1_0 -> 1_000.5_5e1_0,\n            _ -> 2.0,\n        };\n    }\n}\n";
         assert_eq!(format(src).unwrap(), src);
+    }
+
+    #[test]
+    fn type_defaults() {
+        let src = "struct Page<T, Meta = string>(items: list<T>, meta: Meta);\nmodule M {\n    export type Response<T, E = string> = (:ok, T) | (:error, E);\n    export type Pair<A, B = A> = (A, B);\n    export native type server<T>: pid<T.receive>;\n}\n";
+        assert_eq!(format(src).unwrap(), src);
+        assert_eq!(format("module M {\n    type P<A,B=A> = (A, B);\n}\n").unwrap(), "module M {\n    type P<A, B = A> = (A, B);\n}\n");
     }
 
     #[test]

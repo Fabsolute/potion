@@ -124,7 +124,7 @@ module.exports = grammar({
     struct_declaration: $ => seq(
       'struct',
       field('name', $.identifier),
-      optional(field('type_parameters', $.type_parameters)),
+      optional(field('type_parameters', alias($.declared_type_parameters, $.type_parameters))),
       field('fields', $.struct_fields),
       choice(field('body', $.struct_body), ';'),
     ),
@@ -210,7 +210,7 @@ module.exports = grammar({
         seq(
           'type',
           field('name', $.identifier),
-          optional(field('type_parameters', $.type_parameters)),
+          optional(field('type_parameters', alias($.declared_type_parameters, $.type_parameters))),
           '=',
           field('type', $.type),
         ),
@@ -220,6 +220,8 @@ module.exports = grammar({
           'type',
           field('name', $.identifier),
           optional(field('type_parameters', $.type_parameters)),
+          // `server<T>: pid<T.receive>`: what it converts to.
+          optional(seq(':', field('converts_to', $.type))),
         ),
       ),
       ';',
@@ -244,6 +246,17 @@ module.exports = grammar({
 
     // `<T, U>` after a function or type name.
     type_parameters: $ => seq('<', commaSep1($.identifier), optional(','), '>'),
+
+    // `type Response<T, E = string>`, `struct Page<T, Meta = string>`: the
+    // last parameters may have a default.
+    declared_type_parameters: $ => seq(
+      '<',
+      commaSep1(choice($.identifier, $.default_type_parameter)),
+      optional(','),
+      '>',
+    ),
+
+    default_type_parameter: $ => seq(field('name', $.identifier), '=', field('default', $.type)),
 
     // Only exported functions are visible outside the module.
     visibility: _ => 'export',

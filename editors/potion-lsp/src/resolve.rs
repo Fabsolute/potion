@@ -447,8 +447,16 @@ fn define_type_params(
     }
     let mut names = Vec::new();
     let mut k = lt + 1;
-    while k < tokens.len() && tokens[k].text != ">" {
-        if is_ident(&tokens[k]) {
+    // `<T, E = string>`: a name after `<` or `,` (not inside a default's own
+    // `<...>`) is a parameter; a default (`= A`) is a use.
+    let mut depth = 0usize;
+    while k < tokens.len() && !(tokens[k].text == ">" && depth == 0) {
+        match tokens[k].text.as_str() {
+            "<" => depth += 1,
+            ">" => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 && is_ident(&tokens[k]) && matches!(tokens[k - 1].text.as_str(), "<" | ",") {
             let id = symbols.len();
             symbols.push(Symbol { name: tokens[k].text.clone(), kind: SymKind::Type, def: k });
             refs.insert(k, id);

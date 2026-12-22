@@ -2503,3 +2503,91 @@ module M {
             (integer))
           (return_statement
             (float)))))))
+
+==================
+Default type arguments
+==================
+
+struct Page<T, Meta = string>(items: list<T>, meta: Meta);
+module M {
+    export type Response<T, E = string> = (:ok, T) | (:error, E);
+    type Pair<A, B = A> = (A, B);
+    export native type server<T>: pid<T.receive>;
+}
+
+---
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (type_parameters
+      (identifier)
+      (default_type_parameter
+        (identifier)
+        (type
+          (identifier))))
+    (struct_fields
+      (struct_field
+        (field_name)
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier)))))
+      (struct_field
+        (field_name)
+        (type
+          (identifier)))))
+  (module_declaration
+    (identifier)
+    (module_body
+      (type_declaration
+        (visibility)
+        (identifier)
+        (type_parameters
+          (identifier)
+          (default_type_parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (union_type
+            (type
+              (tuple_type
+                (type
+                  (atom))
+                (type
+                  (identifier))))
+            (type
+              (tuple_type
+                (type
+                  (atom))
+                (type
+                  (identifier)))))))
+      (type_declaration
+        (identifier)
+        (type_parameters
+          (identifier)
+          (default_type_parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (tuple_type
+            (type
+              (identifier))
+            (type
+              (identifier)))))
+      (type_declaration
+        (visibility)
+        (native)
+        (identifier)
+        (type_parameters
+          (identifier))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (qualified_type
+                (identifier)
+                (identifier)))))))))
