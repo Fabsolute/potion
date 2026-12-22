@@ -22,6 +22,8 @@
   "else"
   "for"
   "while"
+  "try"
+  "raise"
   "const"
   "break"
   "continue"

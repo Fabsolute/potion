@@ -212,9 +212,9 @@ fn check_balanced(tokens: &[Token]) -> Result<(), FormatError> {
 
 // `receives` and `in` are contextual, but an atom after them is a value
 // (`receives :ping`, not `receives: ping`) and `in [...]` keeps its space.
-const KEYWORDS: [&str; 18] = [
+const KEYWORDS: [&str; 20] = [
     "module", "extern", "unchecked", "export", "pure", "function", "return", "let", "if", "else", "true", "false",
-    "match", "for", "in", "receives", "const", "while",
+    "match", "for", "in", "receives", "const", "while", "try", "raise",
 ];
 
 /// Indices of the `<` and `>` tokens that bracket type arguments or type
@@ -276,7 +276,8 @@ fn is_keyword(tokens: &[Token], idx: usize) -> bool {
         return false;
     }
     let prev = tokens[..idx].iter().rev().find(|t| t.kind != Kind::Comment);
-    !(t.text == "match" && prev.is_some_and(|p| matches!(p.text.as_str(), "." | "function")))
+    // `m.try`, `x.match(...)`: a field or function named like a keyword.
+    !(prev.is_some_and(|p| p.text == ".") || (t.text == "match" && prev.is_some_and(|p| p.text == "function")))
 }
 
 /// Does a `{` after `prev` start a map literal rather than a block? A block
@@ -1082,5 +1083,27 @@ return n;
 }
 "#;
         assert_eq!(format(src).unwrap(), want);
+    }
+
+    #[test]
+    fn raise_and_try() {
+        let src = r#"module M {
+    function f(x: int): int {
+        let m = {try: 1, raise: 2};
+        let a = try g(x)?;
+        let b = try (x |> g());
+        let c = match x {
+            0 -> raise "zero",
+            _ -> x,
+        };
+        if x < 0 {
+            raise "negative";
+        }
+        return m.try + -x;
+    }
+}
+"#;
+        assert_eq!(format(src).unwrap(), src);
+        assert_eq!(format("module M {\nfunction f(): int {\nlet a=try(x|>g());\nreturn m.try(1);\n}\n}\n").unwrap(), "module M {\n    function f(): int {\n        let a = try (x |> g());\n        return m.try(1);\n    }\n}\n");
     }
 }

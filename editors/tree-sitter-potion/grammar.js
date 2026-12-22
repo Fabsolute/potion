@@ -13,7 +13,10 @@ const PREC = {
   additive: 6,
   multiplicative: 7,
   unary: 8,
-  call: 9,
+  // `f(x)?`; `try f(x)?` is `(try f(x))?`.
+  question: 9,
+  catch: 10,
+  call: 11,
 };
 
 module.exports = grammar({
@@ -579,6 +582,8 @@ module.exports = grammar({
       $.receive_expression,
       $.spawn_expression,
       $.try_expression,
+      $.catch_expression,
+      $.raise_expression,
       $.index_expression,
       $.field_expression,
       $.parenthesized_expression,
@@ -699,7 +704,13 @@ module.exports = grammar({
     spawn_expression: $ => prec(PREC.unary, seq('spawn', field('call', $.call_expression))),
 
     // `divide(a, b)?`: the value of `(:ok, value)`, else return it.
-    try_expression: $ => prec(PREC.call, seq(field('value', $._expression), '?')),
+    try_expression: $ => prec(PREC.question, seq(field('value', $._expression), '?')),
+
+    // `try withdraw(100, -5)`: an error raised inside becomes a value.
+    catch_expression: $ => prec(PREC.catch, seq('try', field('value', $._expression))),
+
+    // `raise "amount can't be negative"`
+    raise_expression: $ => prec.right(0, seq('raise', field('value', $._expression))),
 
     // `m[key]`
     index_expression: $ => prec(PREC.call, seq(

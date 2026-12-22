@@ -2934,3 +2934,94 @@ module M {
                 (identifier))))
           (return_statement
             (identifier)))))))
+
+================
+Raise and try
+================
+
+module M {
+    function f(x: int): int {
+        let m = {try: 1, raise: 2};
+        let a = try g(x)?;
+        let b = try (x |> g());
+        let c = match x {
+            0 -> raise "zero",
+            _ -> x,
+        };
+        if x < 0 {
+            raise "negative";
+        }
+        return m.try + -x;
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (map
+              (map_entry
+                (map_key)
+                (integer))
+              (map_entry
+                (map_key)
+                (integer))))
+          (let_statement
+            (identifier)
+            (try_expression
+              (catch_expression
+                (call_expression
+                  (identifier)
+                  (argument_list
+                    (identifier))))))
+          (let_statement
+            (identifier)
+            (catch_expression
+              (parenthesized_expression
+                (binary_expression
+                  (identifier)
+                  (call_expression
+                    (identifier)
+                    (argument_list))))))
+          (let_statement
+            (identifier)
+            (match_expression
+              (identifier)
+              (match_arm
+                (integer)
+                (raise_expression
+                  (string
+                    (string_content))))
+              (match_arm
+                (identifier)
+                (identifier))))
+          (if_statement
+            (binary_expression
+              (identifier)
+              (integer))
+            (block
+              (expression_statement
+                (raise_expression
+                  (string
+                    (string_content))))))
+          (return_statement
+            (binary_expression
+              (field_expression
+                (identifier)
+                (field_name))
+              (unary_expression
+                (identifier)))))))))
