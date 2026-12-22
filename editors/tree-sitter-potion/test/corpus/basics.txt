@@ -1744,3 +1744,74 @@ module L {
               (binary_expression
                 (identifier)
                 (identifier)))))))))
+
+==================
+Pipes
+==================
+
+module P {
+    function f(xs: list<int>): bool {
+        let n = xs |> List.reverse() |> lists.map(double, _);
+        let m = text |> Int.parse()?;
+        return xs |> List.length() > 1 + 1;
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (binary_expression
+              (binary_expression
+                (identifier)
+                (call_expression
+                  (remote_function
+                    (identifier)
+                    (identifier))
+                  (argument_list)))
+              (call_expression
+                (remote_function
+                  (identifier)
+                  (identifier))
+                (argument_list
+                  (identifier)
+                  (identifier)))))
+          (let_statement
+            (identifier)
+            (binary_expression
+              (identifier)
+              (try_expression
+                (call_expression
+                  (remote_function
+                    (identifier)
+                    (identifier))
+                  (argument_list)))))
+          (return_statement
+            (binary_expression
+              (binary_expression
+                (identifier)
+                (call_expression
+                  (remote_function
+                    (identifier)
+                    (identifier))
+                  (argument_list)))
+              (binary_expression
+                (integer)
+                (integer)))))))))

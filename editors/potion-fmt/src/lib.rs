@@ -48,7 +48,7 @@ impl std::fmt::Display for FormatError {
 
 impl std::error::Error for FormatError {}
 
-const TWO_CHAR_OPS: [&str; 9] = ["==", "!=", "<=", ">=", "&&", "||", "->", "=>", ".."];
+const TWO_CHAR_OPS: [&str; 10] = ["==", "!=", "<=", ">=", "&&", "||", "|>", "->", "=>", ".."];
 const ONE_CHAR_PUNCT: &str = "+-*/%=<>!(){}:;,.[]|&?";
 
 pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
@@ -798,6 +798,15 @@ module I {
     fn lambdas_and_function_types() {
         let src = "module L {\nfunction f(g:(int)=>int, h:list<(int)=>bool>, k:((int)=>int)|:none, z:()=>void):(int)=>int {\nlet d=(x:int)=>x*2;\nlet m=()=>({tea:3});\nlet e=(t):Result<int,string> =>{\nreturn (:ok,t);\n};\nreturn List.map(xs,(t)=>{\nreturn t;\n});\n}\n}\n";
         let want = "module L {\n    function f(g: (int) => int, h: list<(int) => bool>, k: ((int) => int) | :none, z: () => void): (int) => int {\n        let d = (x: int) => x * 2;\n        let m = () => ({tea: 3});\n        let e = (t): Result<int, string> => {\n            return (:ok, t);\n        };\n        return List.map(xs, (t) => {\n            return t;\n        });\n    }\n}\n";
+        let out = format(src).unwrap();
+        assert_eq!(out, want);
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn pipes() {
+        let src = "module P {\nfunction f(xs:list<int>):string {\nlet n = xs|>List.reverse()|>lists.map(double,_);\nreturn xs\n|> List.filter((p) => p > 100)\n|>List.map(Int.to_string)\n|> String.join(\", \");\n}\n}\n";
+        let want = "module P {\n    function f(xs: list<int>): string {\n        let n = xs |> List.reverse() |> lists.map(double, _);\n        return xs\n            |> List.filter((p) => p > 100)\n            |> List.map(Int.to_string)\n            |> String.join(\", \");\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);

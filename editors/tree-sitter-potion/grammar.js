@@ -9,10 +9,11 @@ const PREC = {
   and: 2,
   equality: 3,
   compare: 4,
-  additive: 5,
-  multiplicative: 6,
-  unary: 7,
-  call: 8,
+  pipe: 5,
+  additive: 6,
+  multiplicative: 7,
+  unary: 8,
+  call: 9,
 };
 
 module.exports = grammar({
@@ -352,6 +353,8 @@ module.exports = grammar({
         [PREC.and, '&&'],
         [PREC.equality, choice('==', '!=')],
         [PREC.compare, choice('<', '<=', '>', '>=')],
+        // `xs |> List.map(f)`: the left value goes into the call.
+        [PREC.pipe, '|>'],
         [PREC.additive, choice('+', '-')],
         [PREC.multiplicative, choice('*', '/', '%')],
       ];
