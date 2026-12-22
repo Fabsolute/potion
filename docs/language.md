@@ -230,8 +230,9 @@ module Division {
   where an `atom` is expected.
 - `A | B | ...` is a value of one of the members. Unions are written inline
   (`int | :none`, used instead of null) or named with `type Name = ...;`
-  inside a module. A `type` name is local to its module: other modules see
-  the full type in the function's signature. Recursive types are not
+  inside a module. A `type` name is private to its module unless it is
+  `export type` (see [types of other modules](#types-of-other-modules));
+  either way other modules see the full type in the function's signature. Recursive types are not
   supported yet. Names may take type parameters (see [generics](#generics)),
   and `Result<T, E>` and `Option<T>` are built in.
 - The members must be told apart at run time by the kind of value, a
@@ -448,7 +449,7 @@ module Boxes {
   have them too. Each must appear in the parameters or the return type, and
   starts with an uppercase letter.
 - `type Name<T> = ...;` declares a generic type. Two are built in, in every
-  module:
+  module (they live in [`lib/Core.potion`](../lib/Core.potion)):
 
   ```text
   type Result<T, E> = (:ok, T) | (:error, E);
@@ -607,6 +608,60 @@ module Shapes {
   and is compiled too: `potion build Shapes.potion` writes both
   `Potion.Shapes.beam` and `Potion.Geometry.beam`. In a project, modules are
   found by the name they declare, whatever the file is called.
+
+## Types of other modules
+
+```potion
+// file: Shop.potion
+namespace Store;
+
+module Shop {
+    export type Price = (:eur, float) | (:usd, float);
+    export type Tagged<T> = (string, T);
+
+    export function cheap(): Price {
+        return (:eur, 1.5);
+    }
+}
+```
+
+```potion
+// file: Till.potion
+use Store;
+
+module Till {
+    type Line = Shop.Tagged<Shop.Price>;
+
+    export function line(): Line {
+        return ("tea", Shop.cheap());
+    }
+}
+```
+
+- `export type` lets other modules name a type: `Shop.Price`,
+  `Shop.Tagged<int>`. The module part follows the rules of calls
+  (`namespace`, `use`, full names such as `Store.Shop.Price`). A type
+  without `export` is private to its module.
+- Types are structural: `Shop.Price` is just a name for
+  `(:eur, float) | (:usd, float)`, so a value of that type needs no
+  conversion, and an exported function may use a private type in its
+  signature (callers see the full type).
+
+## The lib
+
+The [`lib/`](../lib) folder holds Potion modules that are built into the
+compiler and available to every program, with nothing to declare or import:
+
+- their exported types are used by their bare names (`Result`, `Option`,
+  from `lib/Core.potion`), or with the module name (`Core.Option<int>`);
+- their exported functions are called with the module name, like any other
+  module's: `List.first(xs)`.
+
+A lib module is compiled into a program's output only if the program calls
+one of its functions. A module of the program with the same name as a lib
+module replaces it (and a module's own `type Result` replaces the built-in
+`Result` in that module). The lib files are built into the `potion` binary,
+so it needs no files next to it.
 
 ## Namespaces and `use`
 

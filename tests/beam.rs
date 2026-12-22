@@ -54,7 +54,7 @@ impl Mode {
 
 /// Compiles to .beam and, unless `BeamOnly`, builds the NIF for pure functions.
 fn build_with(example: &str, source: &str, out_dir: &Path, mode: Mode) {
-    let options = potion::Options { beam_fallback: mode != Mode::Native };
+    let options = potion::Options { beam_fallback: mode != Mode::Native, ..Default::default() };
     let mut outs = potion::compile_sources_with(vec![(PathBuf::from(example), source.to_string())], &[], &options)
         .unwrap_or_else(|e| panic!("{}", e.render()));
     let out = outs.remove(0);
@@ -487,7 +487,7 @@ fn readable_erl_compiles_to_the_same_behaviour() {
     }
     // With the BEAM copy, the .erl alone (no NIF) must pass the pure checks: it has
     // int64 overflow checks, casts and BIF calls that erl_pp prints unqualified.
-    let options = potion::Options { beam_fallback: true };
+    let options = potion::Options { beam_fallback: true, ..Default::default() };
     let mut outs =
         potion::compile_sources_with(vec![(PathBuf::from("Pure.potion"), read_example("Pure.potion"))], &[], &options)
             .unwrap_or_else(|e| panic!("{}", e.render()));
@@ -1130,4 +1130,100 @@ module UseGenerics {
             "'Potion.UseGenerics':empty() =:= []",
         ],
     );
+}
+
+/// Compiles in-memory files (name, text) with options; writes every output.
+fn build_files(files: &[(&str, &str)], options: &potion::Options, dir: &Path) -> Vec<String> {
+    let sources = files.iter().map(|(n, t)| (PathBuf::from(n), t.to_string())).collect();
+    let outs = potion::compile_sources_with(sources, &[], options).unwrap_or_else(|e| panic!("{}", e.render()));
+    for out in &outs {
+        let forms = potion::write_forms(out, dir).unwrap();
+        potion::erlc(&forms, dir).unwrap();
+    }
+    outs.iter().map(|o| o.module.clone()).collect()
+}
+
+fn compile_error(files: &[(&str, &str)], options: &potion::Options) -> String {
+    let sources = files.iter().map(|(n, t)| (PathBuf::from(n), t.to_string())).collect();
+    match potion::compile_sources_with(sources, &[], options) {
+        Ok(_) => panic!("expected an error"),
+        Err(e) => e.error.message,
+    }
+}
+
+#[test]
+fn exported_types_and_lib() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("lib");
+    let shop = r#"
+namespace Store;
+module Shop {
+    export type Price = (:eur, float) | (:usd, float);
+    export type Tagged<T> = (string, T);
+    type Secret = int;
+    export function cheap(): Price { return (:eur, 1); }
+}
+"#;
+    let till = r#"
+use Store;
+module Till {
+    type Line = Shop.Tagged<Shop.Price>;
+    export function line(): Line { return ("tea", Shop.cheap()); }
+    export function amount(p: Store.Shop.Price): float {
+        return match (p) {
+            (:eur, a) -> a,
+            (:usd, a) -> a * 0.9,
+        };
+    }
+    export function first<T>(xs: list<T>): Core.Option<T> {
+        return match (xs) { [] -> :none, [x, ..._] -> (:ok, x) };
+    }
+    export function twice(): (int, int) { return Twice.twice(4); }
+}
+"#;
+    // A lib module, as if it were in lib/: its functions need no declaration.
+    let twice_lib = r#"
+module Twice {
+    export function twice<T>(x: T): (T, T) { return (x, x); }
+}
+"#;
+    let options = potion::Options { extra_lib: vec![("Twice.potion".into(), twice_lib.into())], ..Default::default() };
+    let modules = build_files(&[("Shop.potion", shop), ("Till.potion", till)], &options, &dir);
+    assert!(modules.contains(&"Twice".to_string()), "{modules:?}");
+    assert!(!modules.contains(&"Core".to_string()), "a lib module of types only is not compiled: {modules:?}");
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Till':line() =:= {<<\"tea\">>, {eur, 1.0}}",
+            "'Potion.Till':amount({usd, 10.0}) =:= 9.0",
+            "'Potion.Till':first([]) =:= none",
+            "'Potion.Till':twice() =:= {4, 4}",
+        ],
+    );
+    // A lib module nobody calls is left out; a program's module of the same
+    // name replaces it.
+    let plain = "module Plain { export function f(): int { return 1; } }";
+    let modules = build_files(&[("Plain.potion", plain)], &options, &dir);
+    assert_eq!(modules, ["Plain"]);
+    let own = "module Twice { export function twice(x: int): int { return x * 2; } }";
+    let user = "module User { export function f(): int { return Twice.twice(4); } }";
+    let modules = build_files(&[("User.potion", user), ("Twice.potion", own)], &options, &dir);
+    assert_eq!(modules, ["User", "Twice"]);
+    assert_erlang(&dir, &["'Potion.User':f() =:= 8"]);
+    // Errors.
+    let uses = |body: &str| format!("use Store; module Uses {{ {body} }}");
+    for (body, want) in [
+        ("function f(x: Shop.Secret) { }", "type `Secret` of module `Store.Shop` is not exported"),
+        ("function f(x: Shop.Nope) { }", "module `Store.Shop` has no type `Nope`"),
+        ("function f(x: Nowhere.T) { }", "unknown module `Nowhere` in type `Nowhere.T`"),
+        ("function f(x: Shop.Tagged) { }", "takes 1 type argument(s)"),
+        ("function f(x: Shop.Price): int { return x; }", "expected `int`, found `(:eur, float) | (:usd, float)`"),
+        ("function f(x: Price) { }", "unknown type `Price`"),
+    ] {
+        let err = compile_error(&[("Uses.potion", &uses(body)), ("Shop.potion", shop)], &options);
+        assert!(err.contains(want), "{body}: {err}");
+    }
 }

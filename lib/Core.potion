@@ -1,0 +1,9 @@
+// Built-in types, usable in every module by their names. The exported types
+// and functions of every module in `lib/` are built in.
+module Core {
+    // The result of something that can fail.
+    export type Result<T, E> = (:ok, T) | (:error, E);
+
+    // A value, or nothing. `:ok` rather than `:some`, so that `?` works on it.
+    export type Option<T> = (:ok, T) | :none;
+}

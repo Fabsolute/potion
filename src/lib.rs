@@ -2,6 +2,7 @@
 //! plus, for pure functions, Rust -> NIF library (via `cargo` + rustler).
 
 pub mod ast;
+pub mod builtin;
 pub mod codegen;
 pub mod deps;
 pub mod error;
@@ -27,6 +28,10 @@ pub struct Options {
     /// long-running calls, NIF not loaded). Off by default: pure functions then
     /// exist only in Rust and raise the BEAM error themselves.
     pub beam_fallback: bool,
+    /// More lib modules (file name, text) next to those of `lib/`, as if they
+    /// were in it: their functions are built in (for tests and tools; their
+    /// types are not added to the bare names).
+    pub extra_lib: Vec<(String, String)>,
 }
 
 pub struct CompileOutput {
@@ -143,10 +148,12 @@ fn compile_units(
         path: PathBuf,
         source: String,
         module: ast::Module,
+        /// A `lib` module: compiled only if called.
+        lib: bool,
     }
     let parse_unit = |path: PathBuf, source: String| -> Result<Unit, FileError> {
         match lexer::lex(&source).and_then(parser::parse) {
-            Ok(module) => Ok(Unit { path, source, module }),
+            Ok(module) => Ok(Unit { path, source, module, lib: false }),
             Err(error) => Err(FileError { path, source, error }),
         }
     };
@@ -182,7 +189,9 @@ fn compile_units(
     // (in a project every module is a unit already: no file lookup).
     let mut i = 0;
     while project.is_none() && i < units.len() {
-        for (name, _) in remote_modules(&units[i].module) {
+        let mut named = remote_modules(&units[i].module);
+        named.extend(resolve::type_modules(&units[i].module));
+        for (name, _) in named {
             for c in resolve::candidates(&units[i].module, &name) {
                 if units.iter().any(|u| u.module.name == c) {
                     continue;
@@ -194,6 +203,22 @@ fn compile_units(
             }
         }
         i += 1;
+    }
+    // The lib modules, unless the program has a module of the same name.
+    let mut lib: Vec<Unit> = builtin::FILES
+        .iter()
+        .zip(builtin::modules())
+        .map(|((file, text), m)| Unit { path: builtin::path_of(file), source: text.to_string(), module: m.clone(), lib: true })
+        .collect();
+    for (file, text) in &options.extra_lib {
+        let mut u = parse_unit(builtin::path_of(file), text.clone())?;
+        u.lib = true;
+        lib.push(u);
+    }
+    for u in lib {
+        if !units.iter().any(|v| v.module.name == u.module.name) {
+            units.push(u);
+        }
     }
     // Calls name modules by their full names from here on.
     let names: Vec<String> = units.iter().filter(|u| !u.module.is_extern_only()).map(|u| u.module.name.clone()).collect();
@@ -209,10 +234,21 @@ fn compile_units(
             return Err(FileError { path: u.path.clone(), source: u.source.clone(), error });
         }
     }
-    // Discovery loads every file a short name might mean; keep only the
-    // modules the given files actually reach.
-    if project.is_none() {
-        let mut reached: Vec<String> = units[..given].iter().map(|u| u.module.name.clone()).collect();
+    // Other modules' types by their definitions.
+    let snapshot: Vec<ast::Module> = units.iter().map(|u| u.module.clone()).collect();
+    for u in &mut units {
+        let result = resolve::qualified_types(&mut u.module, &|n| snapshot.iter().find(|m| m.name == n && !m.is_extern_only()).cloned());
+        if let Err(error) = result {
+            return Err(FileError { path: u.path.clone(), source: u.source.clone(), error });
+        }
+    }
+    // Discovery loads every file a short name might mean, and every lib
+    // module is loaded: keep only the modules the given files (in a project,
+    // all its files) actually reach.
+    {
+        let roots = |k: usize, u: &Unit| if project.is_some() { !u.lib } else { k < given };
+        let mut reached: Vec<String> =
+            units.iter().enumerate().filter(|(k, u)| roots(*k, u)).map(|(_, u)| u.module.name.clone()).collect();
         let mut k = 0;
         while k < reached.len() {
             if let Some(u) = units.iter().find(|u| u.module.name == reached[k]) {
@@ -227,7 +263,7 @@ fn compile_units(
         let mut idx = 0;
         units.retain(|u| {
             idx += 1;
-            idx <= given || reached.contains(&u.module.name)
+            roots(idx - 1, u) || reached.contains(&u.module.name)
         });
     }
     for u in &units {
@@ -356,6 +392,8 @@ pub fn check_file_with(
     let shared = index.shared();
     let calls = remote_modules(&module);
     let used: Vec<String> = calls.iter().map(|(n, _)| n.clone()).collect();
+    let mut named = calls.clone();
+    named.extend(resolve::type_modules(&module));
     if let Some(error) = shared.collision_for(path, &module, &used) {
         return Err(error);
     }
@@ -371,7 +409,7 @@ pub fn check_file_with(
     }
     // Which full names the calls may mean, and where those modules are.
     let mut found: std::collections::HashMap<String, PathBuf> = std::collections::HashMap::new();
-    for (name, _) in &calls {
+    for (name, _) in &named {
         for c in resolve::candidates(&module, name) {
             if c == module.name || found.contains_key(&c) {
                 continue;
@@ -386,24 +424,60 @@ pub fn check_file_with(
             }
         }
     }
+    // The lib modules that no file replaces.
+    let me = module.clone();
+    let lib_module = |c: &str| -> Option<&'static ast::Module> {
+        builtin::modules().iter().find(|m| m.name == c && !found.contains_key(c) && c != me.name)
+    };
     let all: Vec<String> = index.modules.iter().map(|(n, _)| n.clone()).collect();
     resolve::resolve(
         &mut module,
-        &|c| found.contains_key(c),
+        &|c| found.contains_key(c) || lib_module(c).is_some(),
         &|n| shared.modules.contains_key(n) || module_has_extern(source, n),
         index.by_content.then_some(all.as_slice()),
     )?;
+    // Other modules by full name, for their types and signatures: the files
+    // found above, a lib module, or (for a type of a module those name) a file
+    // found the same way.
+    let cache: std::cell::RefCell<std::collections::HashMap<String, Option<ast::Module>>> = Default::default();
+    let load = |name: &str| -> Option<ast::Module> {
+        if let Some(m) = cache.borrow().get(name) {
+            return m.clone();
+        }
+        let file = found.get(name).cloned().or_else(|| {
+            if index.by_content {
+                index.module_files(name).first().map(|p| p.to_path_buf())
+            } else {
+                find_declared(path, &me, name, search)
+            }
+        });
+        let m = match file {
+            Some(f) => std::fs::read_to_string(&f).ok().and_then(|t| lexer::lex(&t).and_then(parser::parse).ok()),
+            None => lib_module(name).cloned(),
+        };
+        cache.borrow_mut().insert(name.to_string(), m.clone());
+        m
+    };
+    let modules = |name: &str| -> Option<ast::Module> {
+        let mut m = load(name)?;
+        let _ = resolve::qualified_types(&mut m, &load);
+        Some(m)
+    };
+    resolve::qualified_types(&mut module, &load)?;
     let mut interfaces = shared.interfaces();
     for (name, span) in remote_modules(&module) {
         if name == module.name {
             continue;
         }
-        let Some(dep_path) = found.get(&name).cloned() else { continue };
-        let dep_source = std::fs::read_to_string(&dep_path).unwrap_or_default();
-        let dep = lexer::lex(&dep_source).and_then(parser::parse).map_err(|e| {
-            CompileError::new(format!("cannot load module `{name}` from {}: {e}", dep_path.display()), span)
-        })?;
-        interfaces.extend(typecheck::interfaces_of(&dep));
+        if let Some(dep_path) = found.get(&name).cloned() {
+            let dep_source = std::fs::read_to_string(&dep_path).unwrap_or_default();
+            lexer::lex(&dep_source).and_then(parser::parse).map_err(|e| {
+                CompileError::new(format!("cannot load module `{name}` from {}: {e}", dep_path.display()), span)
+            })?;
+        }
+        if let Some(dep) = modules(&name) {
+            interfaces.extend(typecheck::interfaces_of(&dep));
+        }
     }
     typecheck::check_with(&mut module, &interfaces)
         .map_err(|e| with_skipped_note(e, &index))
@@ -670,5 +744,21 @@ mod tests {
         assert!(err.message.contains("unknown module `Geometry`"), "{}", err.message);
         super::check_file(&elsewhere, &source, &[examples.clone()]).unwrap();
         assert_eq!(super::find_module(&elsewhere, "Geometry", &[examples.clone()]), Some(examples.join("Geometry.potion")));
+    }
+
+    #[test]
+    fn check_file_sees_lib_and_exported_types() {
+        let dir = std::env::temp_dir().join(format!("potion-check-types-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Shop.potion"), "module Shop { export type Price = (:eur, float); export type Box<T> = (T,); }").unwrap();
+        let path = dir.join("Till.potion");
+        let source = "module Till { export function f(p: Shop.Price, o: Option<int>, c: Core.Result<int, string>): Shop.Box<int> { return (1,); } }";
+        let m = super::check_file(&path, source, &[]).unwrap();
+        assert_eq!(m.functions[0].params[0].ty.to_string(), "(:eur, float)");
+        assert_eq!(m.functions[0].ret.to_string(), "(int,)");
+        let bad = "module Till { function f(p: Shop.Nope) { } }";
+        let err = super::check_file(&path, bad, &[]).unwrap_err();
+        assert!(err.message.contains("has no type `Nope`"), "{}", err.message);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

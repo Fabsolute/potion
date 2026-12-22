@@ -12,12 +12,12 @@
 //! extern_fn:= "export"? "unchecked"? "function" IDENT ("as" IDENT)? tparams? "(" params? ")" (":" type)? ";"
 //! function := "export"? "pure"? "function" IDENT tparams? "(" params? ")" (":" type)? block
 //! tparams  := "<" IDENT ("," IDENT)* ">"                   (type parameters, uppercase first letter)
-//! typedecl := "type" IDENT tparams? "=" type ";"          (inside a module; `type` is contextual)
+//! typedecl := "export"? "type" IDENT tparams? "=" type ";"   (inside a module; `type` is contextual)
 //! params   := param ("," param)*
 //! param    := IDENT ":" type
 //! type     := "int" | "int64" | "float" | "bool" | "void" | "atom" | "string" | "list" "<" type ">"
 //!           | "map" "<" type "," type ">" | "(" type "," (type ("," type)* ","?)? ")"
-//!           | ":" IDENT | type "|" type | IDENT ("<" type ("," type)* ">")?   (atom literal, union, named)
+//!           | ":" IDENT | type "|" type | path ("<" type ("," type)* ">")?   (atom literal, union, named; `Shop.Price`)
 //! block    := "{" stmt* "}"
 //! stmt     := "let" IDENT (":" type)? "=" expr ";"
 //!           | "let" pattern "=" expr ";"
@@ -43,6 +43,13 @@ use crate::error::{CompileError, Result, Span};
 use crate::lexer::{Tok, Token};
 
 pub fn parse(tokens: Vec<Token>) -> Result<Module> {
+    let mut module = parse_unresolved(tokens)?;
+    resolve_types(&mut module, crate::builtin::prelude())?;
+    Ok(module)
+}
+
+/// [`parse`] without replacing type names by their definitions.
+pub fn parse_unresolved(tokens: Vec<Token>) -> Result<Module> {
     let mut p = Parser { tokens, pos: 0 };
     // `namespace` and `use` are only words here, so they stay usable as names.
     let mut namespace = None;
@@ -77,8 +84,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Module> {
                 span,
             ));
         }
-        let mut module = Module { name: String::new(), namespace, uses, pure: false, functions: Vec::new(), span, externs, types: Vec::new() };
-        resolve_types(&mut module)?;
+        let module = Module { name: String::new(), namespace, uses, pure: false, functions: Vec::new(), span, externs, types: Vec::new() };
         return Ok(module);
     }
     if p.word("use") || p.word("namespace") {
@@ -95,7 +101,6 @@ pub fn parse(tokens: Vec<Token>) -> Result<Module> {
     }
     p.expect(Tok::Eof)?;
     module.externs = externs;
-    resolve_types(&mut module)?;
     Ok(module)
 }
 
@@ -103,7 +108,11 @@ const BUILTIN_TYPES: [&str; 9] = ["int", "int64", "float", "bool", "void", "atom
 
 /// Replaces `type` names with their definitions everywhere in the file, and
 /// checks every union.
-fn resolve_types(module: &mut Module) -> Result<()> {
+/// Replaces type names with their definitions everywhere in the module:
+/// its own `type`s, then the exported types of the `prelude` (the `lib`
+/// modules). Names of other modules' types (`Shop.Price`) stay, for
+/// [`crate::resolve::qualified_types`].
+pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
     let mut decls = module.types.clone();
     for (i, d) in decls.iter().enumerate() {
         if BUILTIN_TYPES.contains(&d.name.as_str()) {
@@ -113,10 +122,11 @@ fn resolve_types(module: &mut Module) -> Result<()> {
             return Err(CompileError::new(format!("type `{}` is defined twice", d.name), d.span));
         }
     }
-    // `Result` and `Option` exist in every module, unless it defines its own.
-    for d in builtin_generics(module.span) {
+    // The `lib` modules' exported types (`Result`, `Option`) exist in every
+    // module, unless it defines its own.
+    for d in prelude {
         if !decls.iter().any(|e| e.name == d.name) {
-            decls.push(d);
+            decls.push(d.clone());
         }
     }
     fn expand(name: &str, args: Vec<Type>, decls: &[TypeDecl], stack: &mut Vec<String>, tparams: &[String]) -> std::result::Result<Type, String> {
@@ -126,10 +136,15 @@ fn resolve_types(module: &mut Module) -> Result<()> {
             }
             return Ok(Type::Var(name.to_string()));
         }
+        if name.contains('.') {
+            // Another module's type: resolved once the modules are known.
+            return Ok(Type::Named(name.to_string(), args));
+        }
         let Some(d) = decls.iter().find(|d| d.name == name) else {
             return Err(format!(
                 "unknown type `{name}` (supported: int, int64, float, bool, void, atom, string, list<T>, map<K, V>, \
-                 (T1, T2, ...), :atom, A | B, Result<T, E>, Option<T>, and names declared with `type Name = ...;` in this module)"
+                 (T1, T2, ...), :atom, A | B, Result<T, E>, Option<T>, names declared with `type Name = ...;` in this module, \
+                 and `Module.Name` for a type another module exports)"
             ));
         };
         if d.params.len() != args.len() {
@@ -162,15 +177,30 @@ fn resolve_types(module: &mut Module) -> Result<()> {
         let own: Vec<Type> = d.params.iter().map(|p| Type::Var(p.clone())).collect();
         d.ty = expand(&d.name, own, &decls, &mut Vec::new(), &[]).map_err(|m| CompileError::new(m, d.span))?;
     }
+    let own_names: Vec<String> = module.types.iter().map(|d| d.name.clone()).collect();
     let check_params = |tparams: &[String], span: Span| -> Result<()> {
         for p in tparams {
-            if module.types.iter().any(|d| &d.name == p) {
+            if own_names.contains(p) {
                 return Err(CompileError::new(format!("type parameter `{p}` has the name of a type of this module"), span));
             }
         }
         Ok(())
     };
-    fn stmts(body: &mut [Stmt], fix: &dyn Fn(&mut Type, Span) -> Result<()>) -> Result<()> {
+    for f in &module.functions {
+        check_params(&f.type_params, f.span)?;
+    }
+    for f in module.externs.iter().flat_map(|e| &e.functions) {
+        check_params(&f.type_params, f.span)?;
+    }
+    let mut fix_all = |t: &mut Type, span: Span, tparams: &[String]| fix(t, span, tparams);
+    each_type(module, &mut fix_all)
+}
+
+/// Calls `f` on every type written in the module's functions and extern
+/// declarations (not its `type` declarations), with the type parameters in
+/// scope.
+pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[String]) -> Result<()>) -> Result<()> {
+    fn stmts(body: &mut [Stmt], fix: &mut dyn FnMut(&mut Type, Span) -> Result<()>) -> Result<()> {
         for s in body.iter_mut() {
             let span = s.span();
             match s {
@@ -191,7 +221,7 @@ fn resolve_types(module: &mut Module) -> Result<()> {
         }
         Ok(())
     }
-    fn expr(e: &mut Expr, fix: &dyn Fn(&mut Type, Span) -> Result<()>) -> Result<()> {
+    fn expr(e: &mut Expr, fix: &mut dyn FnMut(&mut Type, Span) -> Result<()>) -> Result<()> {
         let span = e.span;
         match &mut e.kind {
             ExprKind::Cast(t, _) => fix(t, span)?,
@@ -210,51 +240,24 @@ fn resolve_types(module: &mut Module) -> Result<()> {
         }
         Ok(())
     }
-    let mut functions = std::mem::take(&mut module.functions);
-    for f in functions.iter_mut() {
-        let tparams = f.type_params.clone();
-        check_params(&tparams, f.span)?;
-        let ffix = |t: &mut Type, span: Span| fix(t, span, &tparams);
-        for p in f.params.iter_mut() {
+    for func in module.functions.iter_mut() {
+        let tparams = func.type_params.clone();
+        let mut ffix = |t: &mut Type, span: Span| f(t, span, &tparams);
+        for p in func.params.iter_mut() {
             ffix(&mut p.ty, p.span)?;
         }
-        ffix(&mut f.ret, f.span)?;
-        stmts(&mut f.body, &ffix)?;
+        ffix(&mut func.ret, func.span)?;
+        stmts(&mut func.body, &mut ffix)?;
     }
-    let mut externs = std::mem::take(&mut module.externs);
-    for ext in externs.iter_mut() {
-        for f in ext.functions.iter_mut() {
-            check_params(&f.type_params, f.span)?;
-            for p in f.params.iter_mut() {
-                fix(&mut p.ty, p.span, &f.type_params)?;
+    for ext in module.externs.iter_mut() {
+        for func in ext.functions.iter_mut() {
+            for p in func.params.iter_mut() {
+                f(&mut p.ty, p.span, &func.type_params)?;
             }
-            fix(&mut f.ret, f.span, &f.type_params)?;
+            f(&mut func.ret, func.span, &func.type_params)?;
         }
     }
-    module.functions = functions;
-    module.externs = externs;
     Ok(())
-}
-
-/// The generic types every module has: `Result<T, E>` and `Option<T>`
-/// (`(:ok, T) | :none`, so that `?` works on it).
-fn builtin_generics(span: Span) -> Vec<TypeDecl> {
-    let var = |n: &str| Type::Named(n.to_string(), Vec::new());
-    let atom = |a: &str| Type::AtomLit(a.to_string());
-    vec![
-        TypeDecl {
-            name: "Result".into(),
-            params: vec!["T".into(), "E".into()],
-            ty: Type::Union(vec![Type::Tuple(vec![atom("ok"), var("T")]), Type::Tuple(vec![atom("error"), var("E")])]),
-            span,
-        },
-        TypeDecl {
-            name: "Option".into(),
-            params: vec!["T".into()],
-            ty: Type::Union(vec![Type::Tuple(vec![atom("ok"), var("T")]), atom("none")]),
-            span,
-        },
-    ]
 }
 
 struct Parser {
@@ -365,19 +368,14 @@ impl Parser {
             // `type` is only a word here, so it stays usable as a name.
             let at_type = |k: usize| self.word_at(k, "type") && matches!(self.tok_at(k + 1), Some(Tok::Ident(_)));
             if at_type(0) || (*self.peek() == Tok::Export && at_type(1)) {
-                if self.eat(&Tok::Export) {
-                    return Err(CompileError::new(
-                        "type names are local to their module for now; other modules see the full type in signatures",
-                        self.span(),
-                    ));
-                }
+                let export = self.eat(&Tok::Export);
                 let tspan = self.advance().span;
                 let (tname, _) = self.ident()?;
                 let params = self.type_params()?;
                 self.expect(Tok::Assign)?;
                 let ty = self.ty()?;
                 self.expect(Tok::Semi)?;
-                types.push(TypeDecl { name: tname, params, ty, span: tspan });
+                types.push(TypeDecl { name: tname, params, ty, export, span: tspan });
                 continue;
             }
             let mut f = self.function()?;
@@ -633,7 +631,13 @@ impl Parser {
             }
             return Ok(Type::Tuple(items));
         }
-        let (name, _) = self.ident().map_err(|_| self.unexpected("a type"))?;
+        let (mut name, _) = self.ident().map_err(|_| self.unexpected("a type"))?;
+        // Another module's type: `Shop.Price`, `System.Money.Amount`.
+        while *self.peek() == Tok::Dot {
+            self.advance();
+            name.push('.');
+            name.push_str(&self.ident().map_err(|_| self.unexpected("a type name after `.`"))?.0);
+        }
         match name.as_str() {
             "int" => Ok(Type::Int),
             "float" => Ok(Type::Float),

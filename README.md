@@ -66,6 +66,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 - [How the compiler works](docs/internals.md)
 - [Known limitations](docs/limitations.md)
 - [Editor support (Zed)](editors/README.md)
+- [lib/](lib): the built-in modules (`Result`, `Option`), Potion source compiled into `potion`
 
 ## Examples
 

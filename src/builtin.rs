@@ -1,0 +1,105 @@
+//! The `lib` modules: Potion source built into the compiler.
+//!
+//! Every module in `lib/` is available to every program. Its exported types
+//! (`Result`, `Option`) are used by their bare names, and its exported
+//! functions are called with the module's name (`List.first(xs)`), without
+//! `use` or declarations. A lib module is compiled into a program's output only
+//! if the program calls one of its functions. A program's own module of the
+//! same name replaces the lib module.
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use crate::ast::{Module, TypeDecl};
+
+/// The lib files: their names in `lib/` and their text, built into the binary.
+pub const FILES: &[(&str, &str)] = &[("Core.potion", include_str!("../lib/Core.potion"))];
+
+/// The path a lib file is reported under (in errors and in the `-file`
+/// attribute): `<potion lib>/Core.potion`. Editors can show the text from
+/// [`source_of`] or from files written by [`write_to`].
+pub fn path_of(file: &str) -> PathBuf {
+    PathBuf::from(format!("<potion lib>/{file}"))
+}
+
+/// Whether `path` is a lib file's reported path.
+pub fn is_lib_path(path: &Path) -> bool {
+    path.starts_with("<potion lib>")
+}
+
+/// The lib file that declares module `name`, and its text.
+pub fn source_of(name: &str) -> Option<(&'static str, &'static str)> {
+    modules().iter().zip(FILES).find(|(m, _)| m.name == name).map(|(_, f)| *f)
+}
+
+/// The parsed lib modules (types resolved), in [`FILES`] order.
+pub fn modules() -> &'static [Module] {
+    static MODULES: OnceLock<Vec<Module>> = OnceLock::new();
+    MODULES.get_or_init(|| {
+        FILES
+            .iter()
+            .map(|(file, text)| {
+                crate::lexer::lex(text)
+                    .and_then(crate::parser::parse)
+                    .unwrap_or_else(|e| panic!("lib/{file}: {}", e.render(file, text)))
+            })
+            .collect()
+    })
+}
+
+/// The exported types of the lib modules, as written (not yet resolved):
+/// every module can use them by name.
+pub fn prelude() -> &'static [TypeDecl] {
+    static PRELUDE: OnceLock<Vec<TypeDecl>> = OnceLock::new();
+    PRELUDE.get_or_init(|| {
+        let mut out: Vec<TypeDecl> = Vec::new();
+        for (file, text) in FILES {
+            let m = crate::lexer::lex(text)
+                .and_then(crate::parser::parse_unresolved)
+                .unwrap_or_else(|e| panic!("lib/{file}: {}", e.render(file, text)));
+            for d in m.types.into_iter().filter(|d| d.export) {
+                assert!(!out.iter().any(|o| o.name == d.name), "lib/{file}: type `{}` is exported twice in lib", d.name);
+                out.push(d);
+            }
+        }
+        out
+    })
+}
+
+/// Writes the lib files into `dir` (for editors: go to definition), returning
+/// their paths.
+pub fn write_to(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    std::fs::create_dir_all(dir)?;
+    FILES
+        .iter()
+        .map(|(file, text)| {
+            let p = dir.join(file);
+            if std::fs::read_to_string(&p).ok().as_deref() != Some(*text) {
+                std::fs::write(&p, text)?;
+            }
+            Ok(p)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_lib_file_is_built_in() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lib");
+        let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".potion"))
+            .collect();
+        on_disk.sort();
+        let mut listed: Vec<String> = super::FILES.iter().map(|(n, _)| n.to_string()).collect();
+        listed.sort();
+        assert_eq!(on_disk, listed, "add new lib files to builtin::FILES");
+        assert_eq!(super::modules().len(), super::FILES.len());
+        let names: Vec<&str> = super::prelude().iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["Result", "Option"]);
+        assert_eq!(super::source_of("Core").map(|(f, _)| f), Some("Core.potion"));
+    }
+}

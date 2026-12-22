@@ -13,7 +13,8 @@ front end (`src/main.rs`).
 | `lexer.rs` | source text to tokens |
 | `parser.rs` | recursive-descent parser; the grammar is in the file's header comment |
 | `ast.rs` | the syntax tree |
-| `resolve.rs` | `namespace` and `use`: rewrites every module reference to a full name |
+| `resolve.rs` | `namespace` and `use`: rewrites every module reference (calls, `Module.Type`) to a full name or definition |
+| `builtin.rs` | the `lib/` modules, built into the binary with `include_str!`; their exported types are the bare names every module has |
 | `typecheck.rs` | types, returns, scopes, the pure rule, warnings, unused-function pruning |
 | `externs.rs` | finds and merges shared `extern` declarations |
 | `codegen.rs` | Erlang abstract format and Elixir bridge modules |
@@ -31,8 +32,13 @@ front end (`src/main.rs`).
    names they declare.
 2. Shared extern declarations are collected from the project and merged;
    conflicts are errors.
-3. Name resolution turns `Math.f()` into `System.Math.f()` according to the
-   file's `namespace` and `use` lines.
+3. The `lib/` modules join the program, except those whose names the
+   program's own modules take. Name resolution turns `Math.f()` into
+   `System.Math.f()` according to the file's `namespace` and `use` lines, and
+   replaces other modules' types (`Shop.Price`) by their definitions. (The
+   parser has already replaced the module's own type names and the lib's
+   exported types.) Modules, lib modules included, that the given files (in
+   a project, its files) never call are dropped here.
 4. The type checker checks each module against the interfaces (exported
    signatures) of the modules and externs it calls. It also rewrites calls to
    extern functions into their real BEAM names and converts numbers where a

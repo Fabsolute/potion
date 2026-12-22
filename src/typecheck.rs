@@ -2323,7 +2323,6 @@ mod tests {
         err("function f(x: bool | atom) { }", "cannot be told apart");
         err("function f(x: int | string): int { return x + 1; }", "cannot be applied to `int | string`");
         err("type T = list<T>; function f(x: T) { }", "refers to itself");
-        err("export type T = int; function f() { }", "local to their module");
         err("function f(x: Unknown) { }", "unknown type `Unknown`");
         err("pure function f(x: int64 | :none): int64 { return 1; }", "cannot use");
         ok("function f(s: atom): bool { return s == :error; }");

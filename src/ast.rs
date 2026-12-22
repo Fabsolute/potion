@@ -90,7 +90,9 @@ impl Type {
                 out.push(m);
             }
         }
-        for (i, a) in out.iter().enumerate() {
+        // Another module's type name is checked once it is replaced.
+        let named = out.iter().any(|t| matches!(t, Type::Named(..)));
+        for (i, a) in out.iter().enumerate().filter(|_| !named) {
             for b in &out[i + 1..] {
                 if !Type::disjoint(a, b) {
                     if let Some(v) = [a, b].into_iter().find(|t| matches!(t, Type::Var(_))) {
@@ -231,6 +233,9 @@ pub struct TypeDecl {
     pub name: String,
     /// `type Result<T, E> = ...`: the type parameters, empty for a plain name.
     pub params: Vec<String>,
+    /// `export type`: other modules may name it (`Shop.Price`); exported
+    /// types of `lib` modules are usable everywhere by their bare name.
+    pub export: bool,
     pub ty: Type,
     pub span: Span,
 }

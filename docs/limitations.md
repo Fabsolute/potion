@@ -9,7 +9,7 @@ Potion is young. Things that do not exist yet:
   no `if let`, and a name in a pattern always binds a new variable (compare
   with an existing one in a guard: `n if n == wanted`).
 - Guards cannot call functions.
-- `type` names are local to their module, and cannot refer to themselves.
+- Types cannot refer to themselves (no recursive types).
 - No generic union operations: a union value is taken apart with `match`,
   `?` or `let ... else`.
 - `atom`, `string` and lists only support `==` and `!=` in Potion itself;

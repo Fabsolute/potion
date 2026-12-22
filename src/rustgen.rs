@@ -661,7 +661,7 @@ mod tests {
         assert!(!out.forms.contains("$beam"), "{}", out.forms);
         assert!(out.forms.contains("'f$nif_dirty'"), "{}", out.forms);
         // ...with `beam_fallback` the helper gets the `$beam` body the fallback path needs.
-        let opts = crate::Options { beam_fallback: true };
+        let opts = crate::Options { beam_fallback: true, ..Default::default() };
         let fb = crate::compile_sources_with(vec![("M.potion".into(), src.into())], &[], &opts).unwrap();
         assert!(fb[0].forms.contains("{function,1,'helper$beam',1,"), "{}", fb[0].forms);
         assert!(!fb[0].forms.contains("{function,1,'helper',1,"), "{}", fb[0].forms);

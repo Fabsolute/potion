@@ -164,7 +164,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
 
     // Without the NIF, pure functions only exist as BEAM code.
     let fallback = opts.beam_fallback || project.as_ref().is_some_and(|p| p.beam_fallback);
-    let options = potion::Options { beam_fallback: fallback || opts.no_nif };
+    let options = potion::Options { beam_fallback: fallback || opts.no_nif, ..Default::default() };
     let mut outputs = match &project {
         Some(p) => potion::compile_project(p, &options).map_err(|e| e.render())?,
         None => potion::compile_files_with(&opts.files, &opts.search, &options).map_err(|e| e.render())?,
