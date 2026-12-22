@@ -253,13 +253,18 @@ module.exports = grammar({
       $.prefix_pattern,
       $.equal_pattern,
       $.as_pattern,
+      $.or_pattern,
     ),
+
+    // `:sat | :sun`, `(:holiday, name) | (:vacation, name)`
+    or_pattern: $ => prec.left(-1, seq($._pattern, '|', $._pattern)),
 
     // `==id`: a value equal to the variable `id`; binds nothing.
     equal_pattern: $ => seq('==', field('value', $.identifier)),
 
     // `(:ok, n) as whole`: `whole` is the whole matched value.
-    as_pattern: $ => prec.left(seq(field('pattern', $._pattern), 'as', field('name', $.identifier))),
+    // `as` binds looser than `|`: `:a | :b as which` names either.
+    as_pattern: $ => prec.left(-2, seq(field('pattern', $._pattern), 'as', field('name', $.identifier))),
 
     _literal_pattern: $ => choice($.integer, $.float, $.negative_number, $.string, $.atom, $.boolean),
 
@@ -276,7 +281,8 @@ module.exports = grammar({
     prefix_pattern: $ => seq(field('prefix', $.string), '+', field('rest', $.identifier)),
 
     // `n: int`
-    typed_pattern: $ => seq(field('pattern', $.identifier), ':', field('type', $.type)),
+    // The `|` after a type is the type's (`n: int | float`).
+    typed_pattern: $ => prec(-1, seq(field('pattern', $.identifier), ':', field('type', $.type))),
 
     // `{tea: (t: int)}`
     parenthesized_pattern: $ => seq('(', $.typed_pattern, ')'),
@@ -314,7 +320,11 @@ module.exports = grammar({
 
     if_statement: $ => seq(
       'if',
-      field('condition', $._expression),
+      choice(
+        field('condition', $._expression),
+        // `if let [first, ..._] = xs { ... }`
+        seq('let', field('pattern', $._pattern), '=', field('value', $._expression)),
+      ),
       field('consequence', $.block),
       optional(field('alternative', $.else_clause)),
     ),
@@ -395,11 +405,10 @@ module.exports = grammar({
     argument_list: $ => seq('(', commaSep($._expression), ')'),
 
     // `match (value) { pattern if guard -> result, ... }`
+    // `match (x) { ... }` or `match x { ... }`
     match_expression: $ => seq(
       'match',
-      '(',
       field('value', $._expression),
-      ')',
       '{',
       repeat(seq($.match_arm, optional(','))),
       '}',

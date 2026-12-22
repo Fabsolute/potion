@@ -365,7 +365,9 @@ pub fn format(src: &str) -> Result<String, FormatError> {
     let mut saved: Vec<(Vec<bool>, bool, usize)> = Vec::new();
     // Open `(`/`[`: whether it is the `(` right after `match`.
     let mut parens: Vec<bool> = Vec::new();
-    let mut last_close_match = false;
+    // `match` keywords waiting for their body's `{`: (parens, braces) open
+    // at the keyword. The value may be `(x)` or a bare expression.
+    let mut match_pending: Vec<(usize, usize)> = Vec::new();
     let mut prev_block_close = false;
     let mut prev_unary = false;
     // `<`/`>` pairs of type arguments and parameters (`list<int>`,
@@ -408,7 +410,14 @@ pub fn format(src: &str) -> Result<String, FormatError> {
             && prev_code.is_some_and(|p| p.text == "receive" && p.kind == Kind::Word)
             && idx >= 2
             && !matches!(tokens[..idx - 1].iter().rev().find(|t| t.kind != Kind::Comment).map(|t| t.text.as_str()), Some("." | "function"));
-        let match_open = t == "{" && ((prev_code.is_some_and(|p| p.text == ")") && last_close_match) || receive_open);
+        if t == "match" && tok.kind == Kind::Word && is_keyword(&tokens, idx) {
+            match_pending.push((parens.len(), braces.len()));
+        }
+        let match_body = t == "{" && match_pending.last() == Some(&(parens.len(), braces.len()));
+        if match_body {
+            match_pending.pop();
+        }
+        let match_open = t == "{" && (match_body || receive_open);
         // `{}`: an empty block stays on one line.
         let empty_block = tokens.get(idx + 1).is_some_and(|n| n.text == "}" && n.kind != Kind::Comment);
         // A pattern starting the first arm (`{tea, ...rest} -> ...`) is a map.
@@ -547,7 +556,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 match t {
                     "(" | "[" => {
                         brackets.push(false);
-                        parens.push(t == "(" && p == "match" && is_keyword(&tokens, idx - 1));
+                        parens.push(false);
                     }
                     "{" => {
                         brackets.push(false);
@@ -555,7 +564,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     }
                     ")" | "]" => {
                         brackets.pop();
-                        last_close_match = parens.pop().unwrap_or(false);
+                        parens.pop();
                     }
                     "}" => {
                         brackets.pop();
@@ -821,6 +830,15 @@ module I {
     fn lambdas_in_pipes() {
         let src = "module P {\nfunction f(x: int, y: int): int {\nlet n = a()\n|> (v) => f(v, v)\n|> g();\nlet m = some() |> (v) => call_fn(x |> another_fn(y, v));\nlet k = a()\n|> (v) => {\nreturn v;\n}\n|> g();\nreturn List.map(xs, (t) => {\nreturn t;\n});\n}\n}\n";
         let want = "module P {\n    function f(x: int, y: int): int {\n        let n = a()\n            |> (v) => f(v, v)\n            |> g();\n        let m = some() |> (v) => call_fn(x |> another_fn(y, v));\n        let k = a()\n            |> (v) => {\n                return v;\n            }\n            |> g();\n        return List.map(xs, (t) => {\n            return t;\n        });\n    }\n}\n";
+        let out = format(src).unwrap();
+        assert_eq!(out, want);
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn alternatives_if_let_and_bare_match() {
+        let src = "module P {\nfunction f(day:atom):string {\nif let [first, ..._]=xs {\nreturn first;\n} else if let (:ok,v)=r {\nreturn v;\n}\nreturn match day {\n:sat|:sun -> \"weekend\",\n(:holiday, name) | (:vacation, name) as w -> name,\n(n: int)|(n: float) -> \"n\",\n_ -> match (day) {\n_ -> \"x\",\n},\n};\n}\n}\n";
+        let want = "module P {\n    function f(day: atom): string {\n        if let [first, ..._] = xs {\n            return first;\n        } else if let (:ok, v) = r {\n            return v;\n        }\n        return match day {\n            :sat | :sun -> \"weekend\",\n            (:holiday, name) | (:vacation, name) as w -> name,\n            (n: int) | (n: float) -> \"n\",\n            _ -> match (day) {\n                _ -> \"x\",\n            },\n        };\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);

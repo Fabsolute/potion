@@ -288,6 +288,27 @@ fn bind_pattern(
             "as" if k > start && tokens.get(k + 1).is_some_and(is_ident) => {}
             // `{tea: p}`: a key
             _ if is_ident(&tokens[k]) && entry_start && txt(k + 1) == ":" => {}
+            // `(:holiday, name) | (:vacation, name)`: one variable in all
+            // alternatives.
+            _ if is_ident(&tokens[k]) && names.iter().any(|(n, _)| n == s) => {
+                let id = names.iter().find(|(n, _)| n == s).unwrap().1;
+                refs.insert(k, id);
+                if txt(k + 1) == ":" {
+                    // `(n: int) | (n: float)`: skip the type.
+                    let mut d = 0i32;
+                    k += 2;
+                    while k < end {
+                        match txt(k) {
+                            "(" | "[" | "<" => d += 1,
+                            ")" | "]" | "}" | ">" if d > 0 => d -= 1,
+                            "," | ")" | "]" | "}" if d == 0 => break,
+                            _ => {}
+                        }
+                        k += 1;
+                    }
+                    continue;
+                }
+            }
             _ if is_ident(&tokens[k]) && !matches!(s, "_" | "true" | "false") => {
                 if entry_start && matches!(txt(k + 1), "," | "}") {
                     shorthand.insert(k);
@@ -513,9 +534,14 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         let mut depth = 0usize;
         // Open braces of the body: true for a map literal.
         let mut braces: Vec<bool> = Vec::new();
-        // Open brackets of the body; "m(" is the `(` right after `match`.
+        // Open brackets of the body.
         let mut open: Vec<&str> = Vec::new();
-        let mut last_close_match = false;
+        // `match` keywords waiting for their body's `{`: open.len() at the
+        // keyword (the value may be `(x)` or a bare expression).
+        let mut match_pending: Vec<usize> = Vec::new();
+        // `if let pattern = value {`: the names, visible in the block at
+        // this `{`.
+        let mut if_let: Vec<(usize, Vec<(String, usize)>)> = Vec::new();
         // Enclosing match bodies: (open.len() inside the body, its scope).
         let mut matches_: Vec<(usize, usize)> = Vec::new();
         // Starts an arm at `k`: binds its pattern in the match body's scope
@@ -550,6 +576,9 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 lambdas.pop();
             }
             let t = &tokens[j];
+            if t.text == "match" && !(j > 0 && matches!(txt(j - 1), "." | "function")) {
+                match_pending.push(open.len());
+            }
             // `(x: int, y) => body`, `(t): Result<int, string> => body`
             if t.text == "(" {
                 let close = scan_to(&tokens, j + 1, &[]);
@@ -571,11 +600,10 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             }
             match t.text.as_str() {
                 "(" | "[" => {
-                    let after_match = t.text == "(" && j > 0 && txt(j - 1) == "match" && !(j > 1 && matches!(txt(j - 2), "." | "function"));
-                    open.push(if after_match { "m(" } else { "(" });
+                    open.push("(");
                 }
                 ")" | "]" => {
-                    last_close_match = open.pop() == Some("m(");
+                    open.pop();
                 }
                 "," if matches_.last().is_some_and(|m| m.0 == open.len()) && txt(j + 1) != "}" => {
                     j = start_arm!(j + 1);
@@ -584,13 +612,20 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 "{" => {
                     // `match (x) {` or `receive {`
                     let receive_body = j > 0 && txt(j - 1) == "receive" && !(j > 1 && matches!(txt(j - 2), "." | "function"));
-                    let match_body = (j > 0 && txt(j - 1) == ")" && last_close_match) || receive_body;
+                    let after_match = match_pending.last() == Some(&open.len());
+                    if after_match {
+                        match_pending.pop();
+                    }
+                    let match_body = after_match || receive_body;
                     braces.push(!match_body && j > 0 && opens_map(txt(j - 1)));
                     depth += 1;
                     scopes.push(HashMap::new());
+                    if if_let.last().is_some_and(|(b, _)| *b == j) {
+                        let (_, names) = if_let.pop().unwrap();
+                        scopes.last_mut().unwrap().extend(names);
+                    }
                     open.push("{");
                     if match_body {
-                        last_close_match = false;
                         matches_.push((open.len(), scopes.len() - 1));
                         if txt(j + 1) != "}" {
                             j = start_arm!(j + 1);
@@ -623,6 +658,16 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                             }
                         }
                     }
+                }
+                // `if let pattern = value { ... }`: the names are visible in
+                // the first block only.
+                "let" if j > 0 && txt(j - 1) == "if" => {
+                    let eq = scan_to(&tokens, j + 1, &["="]);
+                    let names = bind_pattern(&tokens, j + 1, eq, SymKind::Variable, &mut symbols, &mut refs, &mut shorthand, &scopes);
+                    let block = scan_to(&tokens, eq + 1, &["{"]);
+                    if_let.push((block, names));
+                    j = eq;
+                    continue;
                 }
                 // `let (a, _, b) = ...;`, `let {tea, coffee: c} = m;`,
                 // `let [first, ...rest] = xs;`, `let :ok = x else { ... };`
@@ -1022,6 +1067,22 @@ module M {
         assert!(r.remote_types.is_empty(), "{:?}", r.remote_types);
         // a bare function name as a value
         assert_eq!(defn(src, 15, 22), Some((1, 13)));
+    }
+
+    #[test]
+    fn alternatives_if_let_and_bare_match() {
+        let src = "module P {\n    function f(day: atom, xs: list<int>): string {\n        if let [first, ..._] = xs {\n            return first;\n        } else {\n            return first;\n        }\n        return match day {\n            (:holiday, name) | (:vacation, name) -> name,\n            (n: int) | (n: float) -> n,\n            _ -> day,\n        };\n    }\n}\n";
+        let r = resolve(src).unwrap();
+        // `if let`: in the first block, not in `else`
+        assert_eq!(defn(src, 3, 20), Some((2, 16)));
+        assert_eq!(defn(src, 5, 20), None);
+        // alternatives: one variable
+        assert_eq!(defn(src, 8, 43), Some((8, 23)));
+        assert_eq!(defn(src, 8, 52), Some((8, 23)));
+        assert_eq!(defn(src, 9, 25), Some((9, 13)));
+        assert_eq!(r.symbols.iter().filter(|s| s.name == "name").count(), 1);
+        // `match day {`: arms bind; `day` in a body is the parameter
+        assert_eq!(defn(src, 10, 19), Some((1, 15)));
     }
 
     #[test]

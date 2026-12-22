@@ -1067,7 +1067,8 @@ module M {
                       (argument_list
                         (identifier))))))))
           (match_expression
-            (identifier)
+            (parenthesized_expression
+              (identifier))
             (match_arm
               (map_pattern
                 (map_pattern_entry
@@ -1402,7 +1403,8 @@ module M {
                 (integer))))
           (return_statement
             (match_expression
-              (identifier)
+              (parenthesized_expression
+                (identifier))
               (match_arm
                 (tuple_pattern
                   (atom)
@@ -1815,3 +1817,160 @@ module P {
               (binary_expression
                 (integer)
                 (integer)))))))))
+
+==================
+Alternatives and if let
+==================
+
+module P {
+    function f(day: atom, n: int | float, xs: list<int>): string {
+        let a = match day {
+            :sat | :sun -> "weekend",
+            (:holiday, name) | (:vacation, name) as whole -> name,
+            (_, 0 | 1) -> "x",
+            (n: int) | (n: float) -> "n",
+            m: int | float -> "m",
+            _ -> "no",
+        };
+        if let [first, ..._] = xs {
+            return first;
+        } else if let (:ok, v) = r {
+            return v;
+        } else if a {
+            return "";
+        }
+        return match (xs) {
+            [] | [_] -> "short",
+            _ -> "long",
+        };
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (union_type
+                (type
+                  (identifier))
+                (type
+                  (identifier)))))
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (match_expression
+              (identifier)
+              (match_arm
+                (or_pattern
+                  (atom)
+                  (atom))
+                (string
+                  (string_content)))
+              (match_arm
+                (as_pattern
+                  (or_pattern
+                    (tuple_pattern
+                      (atom)
+                      (identifier))
+                    (tuple_pattern
+                      (atom)
+                      (identifier)))
+                  (identifier))
+                (identifier))
+              (match_arm
+                (tuple_pattern
+                  (identifier)
+                  (or_pattern
+                    (integer)
+                    (integer)))
+                (string
+                  (string_content)))
+              (match_arm
+                (or_pattern
+                  (tuple_pattern
+                    (typed_pattern
+                      (identifier)
+                      (type
+                        (identifier))))
+                  (parenthesized_pattern
+                    (typed_pattern
+                      (identifier)
+                      (type
+                        (identifier)))))
+                (string
+                  (string_content)))
+              (match_arm
+                (typed_pattern
+                  (identifier)
+                  (type
+                    (union_type
+                      (type
+                        (identifier))
+                      (type
+                        (identifier)))))
+                (string
+                  (string_content)))
+              (match_arm
+                (identifier)
+                (string
+                  (string_content)))))
+          (if_statement
+            (list_pattern
+              (identifier)
+              (rest_pattern
+                (identifier)))
+            (identifier)
+            (block
+              (return_statement
+                (identifier)))
+            (else_clause
+              (if_statement
+                (tuple_pattern
+                  (atom)
+                  (identifier))
+                (identifier)
+                (block
+                  (return_statement
+                    (identifier)))
+                (else_clause
+                  (if_statement
+                    (identifier)
+                    (block
+                      (return_statement
+                        (string))))))))
+          (return_statement
+            (match_expression
+              (parenthesized_expression
+                (identifier))
+              (match_arm
+                (or_pattern
+                  (list_pattern)
+                  (list_pattern
+                    (identifier)))
+                (string
+                  (string_content)))
+              (match_arm
+                (identifier)
+                (string
+                  (string_content))))))))))
