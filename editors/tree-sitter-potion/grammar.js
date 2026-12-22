@@ -221,7 +221,15 @@ module.exports = grammar({
       $._literal_pattern,
       $.range_pattern,
       $.prefix_pattern,
+      $.equal_pattern,
+      $.as_pattern,
     ),
+
+    // `==id`: a value equal to the variable `id`; binds nothing.
+    equal_pattern: $ => seq('==', field('value', $.identifier)),
+
+    // `(:ok, n) as whole`: `whole` is the whole matched value.
+    as_pattern: $ => prec.left(seq(field('pattern', $._pattern), 'as', field('name', $.identifier))),
 
     _literal_pattern: $ => choice($.integer, $.float, $.negative_number, $.string, $.atom, $.boolean),
 

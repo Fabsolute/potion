@@ -83,6 +83,92 @@
     }
   },
   {
+    "type": "as_pattern",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "pattern": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "as_pattern",
+            "named": true
+          },
+          {
+            "type": "atom",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "equal_pattern",
+            "named": true
+          },
+          {
+            "type": "float",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "integer",
+            "named": true
+          },
+          {
+            "type": "list_pattern",
+            "named": true
+          },
+          {
+            "type": "map_pattern",
+            "named": true
+          },
+          {
+            "type": "negative_number",
+            "named": true
+          },
+          {
+            "type": "parenthesized_pattern",
+            "named": true
+          },
+          {
+            "type": "prefix_pattern",
+            "named": true
+          },
+          {
+            "type": "range_pattern",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "tuple_pattern",
+            "named": true
+          },
+          {
+            "type": "typed_pattern",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "binary_expression",
     "named": true,
     "fields": {
@@ -577,6 +663,22 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "equal_pattern",
+    "named": true,
+    "fields": {
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -1292,11 +1394,19 @@
         "required": true,
         "types": [
           {
+            "type": "as_pattern",
+            "named": true
+          },
+          {
             "type": "atom",
             "named": true
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "equal_pattern",
             "named": true
           },
           {
@@ -1531,11 +1641,19 @@
       "required": false,
       "types": [
         {
+          "type": "as_pattern",
+          "named": true
+        },
+        {
           "type": "atom",
           "named": true
         },
         {
           "type": "boolean",
+          "named": true
+        },
+        {
+          "type": "equal_pattern",
           "named": true
         },
         {
@@ -1802,11 +1920,19 @@
         "required": false,
         "types": [
           {
+            "type": "as_pattern",
+            "named": true
+          },
+          {
             "type": "atom",
             "named": true
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "equal_pattern",
             "named": true
           },
           {
@@ -2040,11 +2166,19 @@
         "required": true,
         "types": [
           {
+            "type": "as_pattern",
+            "named": true
+          },
+          {
             "type": "atom",
             "named": true
           },
           {
             "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "equal_pattern",
             "named": true
           },
           {
@@ -2570,11 +2704,19 @@
       "required": true,
       "types": [
         {
+          "type": "as_pattern",
+          "named": true
+        },
+        {
           "type": "atom",
           "named": true
         },
         {
           "type": "boolean",
+          "named": true
+        },
+        {
+          "type": "equal_pattern",
           "named": true
         },
         {
@@ -3019,11 +3161,19 @@
       "required": true,
       "types": [
         {
+          "type": "as_pattern",
+          "named": true
+        },
+        {
           "type": "atom",
           "named": true
         },
         {
           "type": "boolean",
+          "named": true
+        },
+        {
+          "type": "equal_pattern",
           "named": true
         },
         {

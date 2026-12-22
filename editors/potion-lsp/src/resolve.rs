@@ -274,6 +274,14 @@ fn bind_pattern(
                     refs.insert(k, id);
                 }
             }
+            // `==id`: the variable from before the pattern, not a binding.
+            _ if is_ident(&tokens[k]) && k > 0 && txt(k - 1) == "==" => {
+                if let Some(id) = scopes.iter().rev().find_map(|sc| sc.get(s).copied()) {
+                    refs.insert(k, id);
+                }
+            }
+            // `(:ok, n) as whole`: `as` names the whole value (bound next).
+            "as" if k > start && tokens.get(k + 1).is_some_and(is_ident) => {}
             // `{tea: p}`: a key
             _ if is_ident(&tokens[k]) && entry_start && txt(k + 1) == ":" => {}
             _ if is_ident(&tokens[k]) && !matches!(s, "_" | "true" | "false") => {
@@ -920,6 +928,20 @@ module M {
         // a call and a field read are not types
         assert_eq!(r.remote.get(&tok(3, 34)), Some(&("Shop".to_string(), Some("price".to_string()))));
         assert!(r.remote_types.len() == 3, "{:?}", r.remote_types);
+    }
+
+    #[test]
+    fn equal_and_as_patterns() {
+        let src = "module M {\n    function f(r: int, id: int, xs: list<int>): int {\n        let [_, ...rest] as all = xs;\n        return match (r) {\n            (:user, ==id) -> id,\n            [(a, _) as first, ...more] as whole -> first + whole + all,\n            _ -> 0,\n        };\n    }\n}\n";
+        let r = resolve(src).unwrap();
+        // `==id` is the parameter
+        assert_eq!(defn(src, 4, 23), Some((1, 23)));
+        assert_eq!(defn(src, 4, 30), Some((1, 23)));
+        // `as` names
+        assert_eq!(defn(src, 5, 51), Some((5, 23)));
+        assert_eq!(defn(src, 5, 59), Some((5, 42)));
+        assert_eq!(defn(src, 5, 67), Some((2, 28)));
+        assert!(!r.symbols.iter().any(|s| s.name == "as"));
     }
 
     #[test]

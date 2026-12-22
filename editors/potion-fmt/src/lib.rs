@@ -289,7 +289,7 @@ fn after_cast(tokens: &[Token], idx: usize) -> bool {
     )
 }
 
-/// Is the `-` at `idx` a prefix (unary) operator?
+/// Is the `-` (or pattern `==`) at `idx` a prefix operator?
 fn is_unary_minus(tokens: &[Token], idx: usize) -> bool {
     if after_cast(tokens, idx) {
         return true;
@@ -514,7 +514,8 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 } else {
                     true
                 };
-                if t == "-" && is_unary_minus(&tokens, idx) {
+                // `-x`, and `==id` in patterns: `(:user, ==id)`.
+                if matches!(t, "-" | "==") && is_unary_minus(&tokens, idx) {
                     unary = true;
                 }
                 if t == "!" {
@@ -761,6 +762,15 @@ module I {
         let n = format("module Core {\nexport native type map<K,V>;\nnative type int;\n}\n").unwrap();
         assert_eq!(n, "module Core {\n    export native type map<K, V>;\n    native type int;\n}\n");
         let want = "extern module lists {\n    function reverse<T>(xs: list<T>): list<T>;\n}\nmodule G {\n    type Pair<T> = (T, T);\n    export function get<K, V>(m: map<K, V>, k: K): Option<Pair<V>> {\n        let (a, b) = (1, 2);\n        if a < b && b > a {\n            return first(xs);\n        }\n        return a < B;\n    }\n}\n";
+        assert_eq!(out, want);
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn equal_and_as_patterns() {
+        let src = "module M {\nfunction f(id:int):int {\nlet ==id = 1;\nlet [_, ...r] as all=xs;\nreturn match (r) {\n(:user, == id) -> 1,\n{k: ==id} -> 2,\n[(a,_) as first, ...r] as all -> 3,\n_ -> a==b,\n};\n}\n}\n";
+        let want = "module M {\n    function f(id: int): int {\n        let ==id = 1;\n        let [_, ...r] as all = xs;\n        return match (r) {\n            (:user, ==id) -> 1,\n            {k: ==id} -> 2,\n            [(a, _) as first, ...r] as all -> 3,\n            _ -> a == b,\n        };\n    }\n}\n";
+        let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
     }

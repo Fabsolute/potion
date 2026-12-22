@@ -1325,3 +1325,110 @@ module M {
             (integer))
           (return_statement
             (identifier)))))))
+
+==================
+Equal and as patterns
+==================
+
+module M {
+    function f(r: Result<int, string>, id: int, xs: list<int>): int {
+        let x as y = 1;
+        let [_, ...rest] as all = xs;
+        let (:ok, ==id) = r else {
+            return 0;
+        };
+        return match (r) {
+            (:user, ==id) -> 1,
+            (:ok, n) as whole if n > 0 -> n,
+            [(a, _) as first, ...more] -> a,
+            _ -> 0,
+        };
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))
+                (type
+                  (identifier)))))
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (as_pattern
+              (identifier)
+              (identifier))
+            (integer))
+          (let_statement
+            (as_pattern
+              (list_pattern
+                (identifier)
+                (rest_pattern
+                  (identifier)))
+              (identifier))
+            (identifier))
+          (let_statement
+            (tuple_pattern
+              (atom)
+              (equal_pattern
+                (identifier)))
+            (identifier)
+            (block
+              (return_statement
+                (integer))))
+          (return_statement
+            (match_expression
+              (identifier)
+              (match_arm
+                (tuple_pattern
+                  (atom)
+                  (equal_pattern
+                    (identifier)))
+                (integer))
+              (match_arm
+                (as_pattern
+                  (tuple_pattern
+                    (atom)
+                    (identifier))
+                  (identifier))
+                (binary_expression
+                  (identifier)
+                  (integer))
+                (identifier))
+              (match_arm
+                (list_pattern
+                  (as_pattern
+                    (tuple_pattern
+                      (identifier)
+                      (identifier))
+                    (identifier))
+                  (rest_pattern
+                    (identifier)))
+                (identifier))
+              (match_arm
+                (identifier)
+                (integer)))))))))
