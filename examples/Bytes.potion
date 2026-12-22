@@ -1,0 +1,69 @@
+// Binary data: `bytes[...]` builds bytes and takes them apart, segment by
+// segment. `u8`, `u16`, `i32le`, `f64` and such read and write numbers of that
+// many bits (big-endian unless the name ends in `le`), `bytes(x, n)` takes `n`
+// bytes, `0x89` is one byte, `"PNG"` the text's UTF-8 bytes and `...rest` the
+// bytes left.
+
+module Packet {
+    // A packet is a version byte, a 16-bit body size, the body, and whatever
+    // follows (the next packet).
+    export function encode(version: int, body: bytes): bytes {
+        return bytes[u8(version), u16(Bytes.size(body)), ...body];
+    }
+
+    export function decode(packet: bytes): Result<(int, bytes, bytes), :bad_packet> {
+        return match packet {
+            bytes[u8(version), u16(size), bytes(body, size), ...rest] -> (:ok, (version, body, rest)),
+            _ -> (:error, :bad_packet),
+        };
+    }
+
+    // Every packet in `stream`, in order, until the bytes run out or stop
+    // making sense.
+    export function all(stream: bytes): list<(int, string)> {
+        let found: list<(int, string)> = [];
+        let left = stream;
+        while let (:ok, (version, body, rest)) = decode(left) {
+            let text = match Bytes.to_string(body) {
+                (:ok, t) -> t,
+                :none -> Bytes.to_hex(body),
+            };
+            found = [(version, text), ...found];
+            left = rest;
+        }
+        return List.reverse(found);
+    }
+
+    // What a file is, by its first bytes.
+    export function kind(data: bytes): atom {
+        if let bytes[0x89, "PNG", ..._] = data {
+            return :png;
+        }
+        return match data {
+            bytes["GIF8", ..._] -> :gif,
+            bytes[0xFF, 0xD8, ..._] -> :jpeg,
+            _ -> :unknown,
+        };
+    }
+
+    // Two 4-bit halves, a little-endian 32-bit count and a float.
+    export function header(high: int, low: int, count: int, scale: float): bytes {
+        return bytes[u4(high), u4(low), u32le(count), f32(scale)];
+    }
+
+    export function read_header(h: bytes): (int, int, int, float) | :none {
+        let bytes[u4(high), u4(low), u32le(count), f32(scale)] = h else {
+            return :none;
+        };
+        return (high, low, count, scale);
+    }
+
+    export function demo(): (bytes, list<(int, string)>, list<atom>, (int, int, int, float) | :none, Result<bytes, Failure>) {
+        let hello = encode(1, String.to_bytes("hello"));
+        let stream = Bytes.concat([hello, encode(2, bytes[0xCA, 0xFE]), bytes[9]]);
+        let kinds = [kind(bytes[0x89, "PNG", 13, 10]), kind(String.to_bytes("GIF89a")), kind(bytes[])];
+        // A number that does not fit its segment raises.
+        let too_big = try encode(256, bytes[]);
+        return (hello, all(stream), kinds, read_header(header(1, 15, 1000, 0.5)), too_big);
+    }
+}

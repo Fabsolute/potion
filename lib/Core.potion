@@ -22,6 +22,10 @@ module Core {
     // UTF-8 text, an Erlang binary (an Elixir string): `"hello"`.
     export native type string;
 
+    // Binary data, an Erlang binary: built and matched with `bytes[...]`.
+    // Not text: `String.to_bytes` and `Bytes.to_string` convert.
+    export native type bytes;
+
     // A list of values of one type: `[1, 2, 3]`.
     export native type list<T>;
 

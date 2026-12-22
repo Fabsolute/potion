@@ -13,6 +13,8 @@ extern module lists {
 }
 extern module erlang {
     unchecked function iolist_to_binary(parts: list<string>): string;
+    unchecked function binary_part(s: string, start: int, length: int): bytes;
+    unchecked function byte_size(s: string): int;
 }
 
 module String {
@@ -54,5 +56,10 @@ module String {
             :nomatch -> false,
             _ -> true,
         };
+    }
+
+    // The text's UTF-8 bytes (the same binary: no copy).
+    export inline function to_bytes(s: string): bytes {
+        return erlang.binary_part(s, 0, erlang.byte_size(s));
     }
 }

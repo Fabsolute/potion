@@ -1453,6 +1453,12 @@ impl FnCtx<'_> {
         let ty = match &mut e.kind {
             ExprKind::Match(..) => unreachable!(),
             ExprKind::For(f) => self.for_expr(f, scopes, span)?,
+            ExprKind::Bytes(segs) => {
+                if self.pure {
+                    return Err(CompileError::new(format!("pure function `{}` cannot use `bytes` yet", self.name), span));
+                }
+                self.bytes_expr(segs, span, scopes)?
+            }
             ExprKind::Raise(_) => {
                 return Err(CompileError::new(
                     "`raise` is a statement (`raise \"text\";`) or the value of a `match` arm (`_ -> raise \"text\"`)",
@@ -2688,6 +2694,12 @@ impl FnCtx<'_> {
                 }
                 Ok(())
             }
+            Pattern::Bytes(segs, s) => {
+                if *t != Type::Bytes {
+                    return Err(CompileError::new(format!("a `bytes[...]` pattern needs `bytes`, found `{t}`"), *s));
+                }
+                self.bind_bytes(segs, *s, scopes, out)
+            }
             Pattern::Literal(_) | Pattern::Typed(..) | Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) | Pattern::After(_) => {
                 Err(CompileError::new(format!("this pattern can never match a `{t}`"), pattern.span().unwrap_or(span)))
             }
@@ -2723,6 +2735,133 @@ impl FnCtx<'_> {
                 Ok(())
             }
         }
+    }
+
+    /// The names a `bytes[...]` pattern binds, segment by segment.
+    fn bind_bytes(&self, segs: &mut [Segment<Pattern>], span: Span, scopes: &Scopes, out: &mut Vec<(String, Type)>) -> Result<()> {
+        let mut bits: u64 = 0;
+        let count = segs.len();
+        for (i, seg) in segs.iter_mut().enumerate() {
+            let sspan = seg.span;
+            let (want, what) = match &seg.kind {
+                SegKind::Int { signed, bits: n, .. } => {
+                    if let Pattern::Literal(e) = &seg.value {
+                        let v = lit_int(e).ok_or_else(|| CompileError::new("an integer segment matches an integer", sspan))?;
+                        fits(v, *signed, *n, sspan)?;
+                    }
+                    (Type::Int, "a name, `_` or an integer")
+                }
+                SegKind::Float { .. } => (Type::Float, "a name or `_`"),
+                SegKind::Bytes(n) => {
+                    match n.as_ref().map(|e| &e.kind) {
+                        Some(ExprKind::Var(name)) => {
+                            let t = out.iter().rev().find(|(n, _)| n == name).map(|(_, t)| t.clone()).or_else(|| scopes.lookup(name));
+                            match t {
+                                Some(Type::Int) | Some(Type::Int64) => {}
+                                Some(t) => return Err(CompileError::new(format!("the number of bytes is an `int`; `{name}` is a `{t}`"), sspan)),
+                                None => return Err(CompileError::new(format!("unknown variable `{name}`: the number of bytes comes from an earlier segment or a variable"), sspan)),
+                            }
+                        }
+                        Some(ExprKind::Int(_)) | None => {}
+                        Some(_) => unreachable!("the parser takes a number or a name"),
+                    }
+                    (Type::Bytes, "a name or `_`")
+                }
+                SegKind::Byte => {
+                    let Pattern::Literal(e) = &seg.value else { unreachable!() };
+                    let v = lit_int(e).unwrap_or(-1);
+                    if !(0..=255).contains(&v) {
+                        return Err(CompileError::new("a byte is a number from 0 to 255 (`0x00` to `0xFF`); write `u16(...)` and such for others", sspan));
+                    }
+                    bits += 8;
+                    continue;
+                }
+                SegKind::Text => {
+                    let Pattern::Literal(Expr { kind: ExprKind::Str(text), .. }) = &seg.value else { unreachable!() };
+                    bits += 8 * text.len() as u64;
+                    continue;
+                }
+                SegKind::Rest => {
+                    if i + 1 != count {
+                        return Err(CompileError::new("`...rest` stands at the end of a `bytes[...]` pattern", sspan));
+                    }
+                    if bits % 8 != 0 {
+                        return Err(CompileError::new("`...rest` starts on a whole byte: the segments before it make a number of bits that is no multiple of 8", sspan));
+                    }
+                    (Type::Bytes, "a name or `_`")
+                }
+            };
+            bits += u64::from(seg.kind.bits(0).unwrap_or(0));
+            match &mut seg.value {
+                Pattern::Name(name, _) => out.push((name.clone(), want)),
+                Pattern::Skip => {}
+                Pattern::Literal(_) if matches!(seg.kind, SegKind::Int { .. }) => {}
+                Pattern::Literal(e) if matches!(seg.kind, SegKind::Float { .. }) && matches!(lit_key(e).get(..2), Some("f:") | Some("i:")) => {}
+                _ => return Err(CompileError::new(format!("a segment of a `bytes[...]` pattern holds {what}"), sspan)),
+            }
+        }
+        if bits % 8 != 0 {
+            return Err(CompileError::new(format!("`bytes[...]` holds whole bytes, and these segments make {bits} bits"), span));
+        }
+        Ok(())
+    }
+
+    /// `bytes[...]` built from its segments.
+    fn bytes_expr(&self, segs: &mut [Segment<Expr>], span: Span, scopes: &Scopes) -> Result<Type> {
+        let mut bits: u64 = 0;
+        for seg in segs.iter_mut() {
+            let sspan = seg.span;
+            match &mut seg.kind {
+                SegKind::Int { signed, bits: n, .. } => {
+                    let t = self.expr(&mut seg.value, scopes)?;
+                    if !matches!(t, Type::Int | Type::Int64) {
+                        return Err(CompileError::new(format!("an integer segment takes an `int`, found `{t}`"), seg.value.span));
+                    }
+                    if let Some(v) = lit_int(&seg.value) {
+                        fits(v, *signed, *n, seg.value.span)?;
+                    }
+                    bits += u64::from(*n);
+                }
+                SegKind::Float { bits: n, .. } => {
+                    let t = self.expr(&mut seg.value, scopes)?;
+                    coerce(&Type::Float, &mut seg.value, &t)?;
+                    bits += u64::from(*n);
+                }
+                SegKind::Bytes(n) => {
+                    let t = self.expr(&mut seg.value, scopes)?;
+                    expect_type(&Type::Bytes, &t, seg.value.span)?;
+                    if let Some(n) = n {
+                        let nt = self.expr(n, scopes)?;
+                        if !matches!(nt, Type::Int | Type::Int64) {
+                            return Err(CompileError::new(format!("the number of bytes is an `int`, found `{nt}`"), n.span));
+                        }
+                    }
+                }
+                SegKind::Byte => {
+                    if !(0..=255).contains(&lit_int(&seg.value).unwrap_or(-1)) {
+                        return Err(CompileError::new("a byte is a number from 0 to 255 (`0x00` to `0xFF`); write `u16(...)` and such for others", sspan));
+                    }
+                    seg.value.ty = Some(Type::Int);
+                    bits += 8;
+                }
+                SegKind::Text => {
+                    let ExprKind::Str(text) = &seg.value.kind else { unreachable!() };
+                    bits += 8 * text.len() as u64;
+                    seg.value.ty = Some(Type::String);
+                }
+                SegKind::Rest => {
+                    if bits % 8 != 0 {
+                        return Err(CompileError::new("`...` adds whole bytes: the segments before it make a number of bits that is no multiple of 8", sspan));
+                    }
+                    let t = self.expr(&mut seg.value, scopes)?;
+                    expect_type(&Type::Bytes, &t, seg.value.span)?;
+                }
+            }
+        }
+        if bits % 8 != 0 {
+            return Err(CompileError::new(format!("`bytes[...]` holds whole bytes, and these segments make {bits} bits"), span));
+        }
+        Ok(Type::Bytes)
     }
 
     /// A struct pattern with every field named, in declaration order (left-out
@@ -2956,6 +3095,14 @@ impl FnCtx<'_> {
                     return Ok(None);
                 }
                 self.bind_pat(rest, &Type::String, scopes)
+            }
+            Pattern::Bytes(segs, s) => {
+                if !t.members().contains(&&Type::Bytes) {
+                    return Ok(None);
+                }
+                let mut out = Vec::new();
+                self.bind_bytes(segs, *s, scopes, &mut out)?;
+                Ok(Some(out))
             }
             Pattern::Typed(inner, want, s) => {
                 let matched: Vec<Type> = t.members().into_iter().filter(|m| !Type::disjoint(m, want)).cloned().collect();
@@ -3995,6 +4142,35 @@ fn loop_warnings(stmts: &[Stmt], out: &mut Vec<Warning>) {
     }
 }
 
+/// The value of an integer literal (`5`, `-5`).
+pub fn literal_value(e: &Expr) -> Option<i128> {
+    lit_int(e)
+}
+
+fn lit_int(e: &Expr) -> Option<i128> {
+    match &e.kind {
+        ExprKind::Int(n) => n.parse().ok(),
+        ExprKind::Unary(UnOp::Neg, inner) => lit_int(inner).map(|v| -v),
+        _ => None,
+    }
+}
+
+/// Whether `v` fits an integer segment of `bits` bits.
+fn fits(v: i128, signed: bool, bits: u32, span: Span) -> Result<()> {
+    let (lo, hi) = if bits >= 127 {
+        (i128::MIN, i128::MAX)
+    } else if signed {
+        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+    } else {
+        (0, (1i128 << bits) - 1)
+    };
+    if v < lo || v > hi {
+        let name = format!("{}{bits}", if signed { "i" } else { "u" });
+        return Err(CompileError::new(format!("{v} does not fit in `{name}`, which holds {lo} to {hi}"), span));
+    }
+    Ok(())
+}
+
 /// The atom literal types in `t`.
 fn atom_lits(t: &Type, out: &mut Vec<String>) {
     match t {
@@ -4106,7 +4282,8 @@ fn covers_let(p: &Pattern, t: &Type) -> bool {
         Pattern::Or(alts, _) => alts.iter().any(|p| covers_let(p, t)),
         Pattern::Typed(_, want, _) => t == want || list_widens(want, t),
         Pattern::Literal(e) => matches!((&e.kind, t), (ExprKind::Atom(a), Type::AtomLit(b)) if a == b),
-        Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) | Pattern::After(_) => false,
+        // Binary data may not match: `let bytes[...] = data else { ... };`.
+        Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) | Pattern::After(_) | Pattern::Bytes(..) => false,
         Pattern::Tuple(items, _) => match t {
             Type::Tuple(ts) => items.len() == ts.len() && items.iter().zip(ts).all(|(p, t)| covers_let(p, t)),
             _ => false,
@@ -4189,7 +4366,7 @@ fn to_p(p: &Pattern) -> P {
         }
         Pattern::Map(..) => P::Some(6),
         Pattern::Range(..) => P::Some(0),
-        Pattern::Prefix(..) => P::Some(3),
+        Pattern::Prefix(..) | Pattern::Bytes(..) => P::Some(3),
         Pattern::Equal(_) | Pattern::After(_) => P::Some(9),
         Pattern::Or(alts, _) => P::Or(alts.iter().map(to_p).collect()),
         Pattern::Struct(name, fields, _) => P::Struct(name.clone(), fields.iter().map(|(_, p)| to_p(p)).collect()),
@@ -4533,7 +4710,7 @@ fn pure_type(name: &str, t: &Type, span: Span) -> Result<()> {
             format!("pure function `{name}` cannot use `int`; use `int64` (pure functions run natively on 64-bit integers)"),
             span,
         )),
-        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) | Type::Pid(_) | Type::Server(_) | Type::Fn(..) | Type::Struct(..) => Err(CompileError::new(
+        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::Bytes | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) | Type::Pid(_) | Type::Server(_) | Type::Fn(..) | Type::Struct(..) | Type::Native(..) => Err(CompileError::new(
             format!("pure function `{name}` cannot use `{t}` yet: pure functions run natively and only support int64, float and bool"),
             span,
         )),

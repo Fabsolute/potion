@@ -332,7 +332,7 @@ fn type_spec(l: usize, ty: &Type) -> String {
         Type::Bool => format!("{{type,{l},boolean,[]}}"),
         Type::Void => format!("{{atom,{l},ok}}"),
         Type::Atom => format!("{{type,{l},atom,[]}}"),
-        Type::String => format!("{{type,{l},binary,[]}}"),
+        Type::String | Type::Bytes => format!("{{type,{l},binary,[]}}"),
         Type::List(elem) => format!("{{type,{l},list,[{}]}}", type_spec(l, elem)),
         Type::Tuple(items) => {
             let items: Vec<String> = items.iter().map(|t| type_spec(l, t)).collect();
@@ -413,7 +413,7 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::Float => bif("is_float"),
         Type::Bool => bif("is_boolean"),
         Type::Atom => bif("is_atom"),
-        Type::String => bif("is_binary"),
+        Type::String | Type::Bytes => bif("is_binary"),
         // The messages a process takes cannot be checked from outside, nor
         // what a function takes and gives: only its number of parameters.
         Type::Pid(_) => bif("is_pid"),
@@ -452,7 +452,7 @@ fn guard_test(l: usize, ty: &Type, v: &str) -> String {
         Type::Float => bif("is_float"),
         Type::Bool => bif("is_boolean"),
         Type::Atom => bif("is_atom"),
-        Type::String => bif("is_binary"),
+        Type::String | Type::Bytes => bif("is_binary"),
         Type::List(_) => bif("is_list"),
         Type::Map(..) => bif("is_map"),
         Type::Pid(_) => bif("is_pid"),
@@ -1435,6 +1435,34 @@ fn merge(outer: &Env, inner: &Env) -> Env {
     out
 }
 
+/// A segment of `bytes[...]` as an Erlang `bin_element` (`size` empty for
+/// the default).
+fn bin_element(l: usize, kind: &SegKind, value: String, size: String) -> String {
+    let end = |little: bool| if little { "little" } else { "big" };
+    let (size, types) = match kind {
+        SegKind::Int { signed, bits, little } => (
+            format!("{{integer,{l},{bits}}}"),
+            format!("[integer,{},{}]", if *signed { "signed" } else { "unsigned" }, end(*little)),
+        ),
+        SegKind::Float { bits, little } => (format!("{{integer,{l},{bits}}}"), format!("[float,{}]", end(*little))),
+        SegKind::Bytes(_) | SegKind::Rest => (if size.is_empty() { "default".into() } else { size }, "[binary]".into()),
+        SegKind::Byte | SegKind::Text => ("default".into(), "default".into()),
+    };
+    format!("{{bin_element,{l},{value},{size},{types}}}")
+}
+
+/// A byte (`0x89`) or a string's UTF-8 bytes (`"PNG"`) in `bytes[...]`.
+fn segment_literal(l: usize, kind: &SegKind, e: &Expr) -> String {
+    match (kind, &e.kind) {
+        (SegKind::Text, ExprKind::Str(text)) => {
+            let codes: Vec<String> = text.bytes().map(|b| b.to_string()).collect();
+            format!("{{string,{l},[{}]}}", codes.join(","))
+        }
+        (_, ExprKind::Int(n)) => format!("{{integer,{l},{n}}}"),
+        _ => unreachable!("the parser makes these literals"),
+    }
+}
+
 /// `{done, A...}`.
 fn done_tuple(l: usize, values: &[String]) -> String {
     let mut items = vec![format!("{{atom,{l},done}}")];
@@ -1804,6 +1832,30 @@ impl FnGen {
         format!("{{'fun',{l},{{clauses,[{{clause,{l},[{}],[],[{}]}}]}}}}", params.join(","), body.join(","))
     }
 
+    /// case V of X when X >= Lo, X =< Hi -> X; X -> erlang:error(<<"... does not fit in u8">>) end
+    fn fit_check(&mut self, l: usize, code: String, signed: bool, bits: u32) -> String {
+        let (lo, hi): (i128, i128) = if bits >= 127 {
+            return code;
+        } else if signed {
+            (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+        } else {
+            (0, (1i128 << bits) - 1)
+        };
+        let x = var(l, &self.fresh_tmp());
+        let guard = format!("[[{},{}]]", op2(l, ">=", x.clone(), int_lit(l, lo)), op2(l, "=<", x.clone(), int_lit(l, hi)));
+        let name = format!("{}{bits}", if signed { "i" } else { "u" });
+        let text = remote(
+            l,
+            "erlang",
+            "iolist_to_binary",
+            &[list_of(l, &[remote(l, "erlang", "integer_to_binary", &[x.clone()]), binary_lit(l, &format!(" does not fit in {name}"))])],
+        );
+        format!(
+            "{{'case',{l},{code},[{{clause,{l},[{x}],{guard},[{x}]}},{}]}}",
+            clause(l, &[x.clone()], &[remote(l, "erlang", "error", &[text])])
+        )
+    }
+
     /// What a `return` (or a failed `?`) gives: the value, or in a loop's
     /// body `{ret, Value}` for the code after the loop to return.
     fn ret(&self, l: usize, code: String) -> String {
@@ -2083,6 +2135,10 @@ impl FnGen {
                 format!("{{map,{l},[{}]}}", parts.join(","))
             }
             Pattern::Or(..) => unreachable!("the type checker rejects `|` in `let`"),
+            Pattern::Bytes(..) => {
+                let mut c = Clause::default();
+                self.mpattern(l, p, key_env, env, &mut c)
+            }
         }
     }
 
@@ -2135,6 +2191,28 @@ impl FnGen {
                 c.guards.push(op2(l, ">=", v.clone(), lo));
                 c.guards.push(op2(l, "=<", v.clone(), hi));
                 v
+            }
+            Pattern::Bytes(segs, _) => {
+                let mut parts = Vec::new();
+                for seg in segs {
+                    let value = match (&seg.kind, &seg.value) {
+                        (SegKind::Byte | SegKind::Text, Pattern::Literal(e)) => segment_literal(l, &seg.kind, e),
+                        (_, Pattern::Literal(e)) => match crate::typecheck::literal_value(e) {
+                            Some(v) => int_lit(l, v),
+                            None => self.expr(e, key_env),
+                        },
+                        (_, p) => self.mpattern(l, p, key_env, env, c),
+                    };
+                    let size = match &seg.kind {
+                        SegKind::Bytes(Some(n)) => match &n.kind {
+                            ExprKind::Var(name) => var(l, &env[name]),
+                            _ => self.expr(n, key_env),
+                        },
+                        _ => String::new(),
+                    };
+                    parts.push(bin_element(l, &seg.kind, value, size));
+                }
+                format!("{{bin,{l},[{}]}}", parts.join(","))
             }
             Pattern::Prefix(prefix, rest, _) => {
                 let codes: Vec<String> = prefix.chars().map(|ch| (ch as u32).to_string()).collect();
@@ -2481,6 +2559,27 @@ impl FnGen {
             ExprKind::FnRef(..) => unreachable!("the type checker makes it a lambda"),
             ExprKind::For(f) => self.for_code(l, f, env),
             ExprKind::Raise(text) => remote(l, "erlang", "error", &[self.expr(text, env)]),
+            // <<V:16/integer-unsigned-big, ...>>; a number that does not fit
+            // its segment raises instead of being cut.
+            ExprKind::Bytes(segs) => {
+                let mut parts = Vec::new();
+                for seg in segs {
+                    let value = match &seg.kind {
+                        SegKind::Byte | SegKind::Text => segment_literal(l, &seg.kind, &seg.value),
+                        SegKind::Int { signed, bits, .. } if crate::typecheck::literal_value(&seg.value).is_none() => {
+                            let code = self.expr(&seg.value, env);
+                            self.fit_check(l, code, *signed, *bits)
+                        }
+                        _ => self.expr(&seg.value, env),
+                    };
+                    let size = match &seg.kind {
+                        SegKind::Bytes(Some(n)) => self.expr(n, env),
+                        _ => String::new(),
+                    };
+                    parts.push(bin_element(l, &seg.kind, value, size));
+                }
+                format!("{{bin,{l},[{}]}}", parts.join(","))
+            }
             // try <inner> of V -> {ok, V} catch Class:Reason -> {error, {Class, Text}} end
             ExprKind::TryCatch(inner) => {
                 let code = self.expr(inner, env);

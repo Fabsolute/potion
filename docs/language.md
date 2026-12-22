@@ -29,6 +29,7 @@ Comments start with `//` and run to the end of the line.
 | `void` | no value | the atom `ok` |
 | `atom` | `:ok`, `:"two words"` | atom |
 | `string` | `"text"`, UTF-8 | binary (the same as an Elixir string) |
+| `bytes` | `bytes[0x89, u16(n), ...rest]`, see [`bytes`](#bytes-binary-data) | binary |
 | `list<T>` | `[1, 2, 3]`, `[]` | list |
 | `(T1, T2, ...)` | `(:ok, 5)`, `(x,)` | tuple `{ok, 5}` |
 | `map<K, V>` | `{tea: 3}`, `{"tea": 3}`, `{}` | map `#{tea => 3}` |
@@ -514,6 +515,65 @@ module Bank {
 - `try` works in lambdas and in the head of a `for` or `while`; `try` on
   something that cannot fail is allowed. Neither `try` nor `raise` works
   in pure functions yet.
+
+## `bytes`: binary data
+
+`bytes` is binary data: network packets, file headers, anything that is not
+text. `bytes[...]` builds it and takes it apart, segment by segment, the same
+way in both directions.
+
+```potion
+module Wire {
+    export function encode(version: int, body: bytes): bytes {
+        return bytes[u8(version), u16(Bytes.size(body)), ...body];
+    }
+
+    export function decode(packet: bytes): Result<(int, bytes, bytes), :bad_packet> {
+        return match packet {
+            bytes[u8(version), u16(size), bytes(body, size), ...rest] -> (:ok, (version, body, rest)),
+            _ -> (:error, :bad_packet),
+        };
+    }
+
+    export function is_png(data: bytes): bool {
+        if let bytes[0x89, "PNG", ..._] = data {
+            return true;
+        }
+        return false;
+    }
+}
+```
+
+| Segment | Means |
+|---|---|
+| `u8(x)`, `u16(x)`, `u3(x)`, ... | an unsigned integer of that many bits, big-endian |
+| `i8(x)`, `i32(x)`, ... | a signed integer (two's complement) |
+| `u16le(x)`, `i32le(x)`, ... | little-endian; the size is a whole number of bytes |
+| `f32(x)`, `f64(x)`, `f32le(x)`, `f64le(x)` | a float |
+| `bytes(x, n)` | `n` bytes; when building, `bytes(x)` is all of `x` |
+| `0x89`, `13` | one byte (0 to 255) |
+| `"PNG"` | the string's UTF-8 bytes |
+| `...rest` | the bytes left |
+
+- `bytes` and `string` are both binaries on the BEAM but different types:
+  neither is used where the other is expected, and `string | bytes` is not a
+  union (they cannot be told apart at run time). `String.to_bytes` and
+  `Bytes.to_string` convert.
+- In a pattern, a segment holds a name, `_` or (for integers) a literal:
+  `bytes[u8(1), u16(size), ...]`. `bytes(x, n)` needs `n`: a number, a name
+  bound by an earlier segment, or a variable. `...rest` is the last segment.
+  Data that does not fit simply does not match: too short, too long, a
+  different byte.
+- When building, a number that does not fit its segment raises (`"300 does
+  not fit in u8"`) instead of being cut; a literal that does not fit is a
+  compile error. A float segment takes an `int` too.
+- The whole is a number of full bytes: `bytes[u4(a), u4(b)]` is fine,
+  `bytes[u4(a)]` alone is an error, and `...rest` starts on a whole byte.
+- `bytes[...]` patterns work wherever patterns do: `match`, `let ... else`,
+  `if let`, `while let` and `for`. A `match` on `bytes` needs a `_` arm.
+- `u8`, `u16` and the rest mean something only inside `bytes[...]`. Pure
+  functions cannot use `bytes` yet.
+- `==` compares bytes by value.
 
 ## Generics
 
@@ -1212,6 +1272,8 @@ module Pipes {
 - Number literals may group digits with `_`: `60_000`, `1_000.5`,
   `2_305_843_009_213_693_951`. A `_` goes between two digits (`1_`, `1__0`
   and `1_.5` are errors); the value is the same without it.
+- `0x` starts a hex integer: `0xFF`, `0xCAFE_BABE` (either case, `_`
+  between digits as above). It is an ordinary `int`.
 - Where a `float` is expected, an `int` or `int64` is converted
   automatically: arguments, `return`, `let x: float = 1;`, and mixed
   arithmetic or comparisons (`x / 2.0`, `n < 1.5`). The other way round is
@@ -1835,7 +1897,8 @@ module LibTour {
 |---|---|
 | `List` | `first(xs)`, `last(xs)`, `nth(xs, i)`: `Option<T>`; `length(xs)`, `reverse(xs)`, `contains(xs, x)`; `map(xs, f)`, `filter(xs, keep)`, `reduce(xs, start, f)`, `each(xs, f)`, `any(xs, test)`, `all(xs, test)`, `find(xs, test)`: `Option<T>`; `sort(xs)`, `sort_by(xs, key)`, `zip(xs, ys)`, `flat_map(xs, f)`, `take(xs, n)`, `drop(xs, n)`, `unique(xs)` |
 | `Map` | `get(m, k)`: `Option<V>`; `get_or(m, k, default)`, `keys(m)`, `values(m)`, `remove(m, k)`, `size(m)`, `has_key(m, k)`, `map(m, f)`, `filter(m, keep)` |
-| `String` | `length(s)`, `upper(s)`, `lower(s)`, `trim(s)`, `split(s, sep)`, `join(parts, sep)`, `contains(s, part)` |
+| `String` | `length(s)`, `upper(s)`, `lower(s)`, `trim(s)`, `split(s, sep)`, `join(parts, sep)`, `contains(s, part)`, `to_bytes(s)` |
+| `Bytes` | `size(b)`, `slice(b, start, length)`, `concat(parts)`, `to_hex(b)`, `from_hex(s)`: `Option<bytes>`; `to_string(b)`: `Option<string>` |
 | `Int` | `to_string(n)`, `parse(s)`: `Option<int>`; `abs(n)`, `min(a, b)`, `max(a, b)` |
 | `Float` | `to_string(x)`, `parse(s)`: `Option<float>`; `abs(x)`, `min(a, b)`, `max(a, b)` |
 | `Option` | `unwrap_or(o, default)`, `map(o, f)` |
@@ -1866,6 +1929,11 @@ module LibTour {
   integer such as `"3"` (giving `3.0`), and nothing else.
 - `Float.to_string` writes the shortest text that reads back as the same
   float: `"0.1"`, `"1.0e10"`.
+- `String.to_bytes` gives the text's UTF-8 bytes (no copy);
+  `Bytes.to_string` gives them back as text, or `:none` when they are not
+  valid UTF-8. `Bytes.slice` counts from 0 and leaves out what is past the
+  end. `Bytes.to_hex` writes lowercase; `Bytes.from_hex` reads either case
+  and gives `:none` for an odd number of digits or another character.
 
 `lib/Core.potion` also declares the types the compiler implements itself,
 as `export native type int;`, `export native type list<T>;` and so on, so

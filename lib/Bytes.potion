@@ -1,0 +1,62 @@
+// Binary data: built and taken apart with `bytes[...]`, as in
+// `bytes[u8(1), u16(Bytes.size(body)), ...body]`.
+extern module erlang {
+    unchecked function byte_size(b: bytes): int;
+    unchecked function binary_part(b: bytes, start: int, length: int): bytes;
+    unchecked function iolist_to_binary(parts: list<bytes>): bytes;
+}
+extern module binary {
+    unchecked function encode_hex(b: bytes, case: atom): string;
+    unchecked function decode_hex(s: string): bytes;
+}
+extern module unicode {
+    unchecked function characters_to_binary(b: bytes): string | (:error, string, bytes) | (:incomplete, string, bytes);
+}
+
+module Bytes {
+    // The number of bytes.
+    export inline function size(b: bytes): int {
+        return erlang.byte_size(b);
+    }
+
+    // At most `length` bytes from index `start` (0 is the first byte); the
+    // part past the end is left out: `slice(bytes[1, 2, 3], 1, 5)` is
+    // `bytes[2, 3]`.
+    export function slice(b: bytes, start: int, length: int): bytes {
+        let size = erlang.byte_size(b);
+        if (start < 0 || length <= 0 || start >= size) {
+            return bytes[];
+        }
+        if (start + length > size) {
+            return erlang.binary_part(b, start, size - start);
+        }
+        return erlang.binary_part(b, start, length);
+    }
+
+    // The parts one after the other.
+    export inline function concat(parts: list<bytes>): bytes {
+        return erlang.iolist_to_binary(parts);
+    }
+
+    // Two lowercase hex digits a byte: `to_hex(bytes[0xCA, 0xFE])` is `"cafe"`.
+    export inline function to_hex(b: bytes): string {
+        return binary.encode_hex(b, :lowercase);
+    }
+
+    // The bytes of a hex string (either case), or `:none` when it has an odd
+    // number of digits or something else than 0-9 and a-f.
+    export function from_hex(s: string): Option<bytes> {
+        return match try binary.decode_hex(s) {
+            (:ok, b) -> (:ok, b),
+            (:error, _) -> :none,
+        };
+    }
+
+    // The text, or `:none` when the bytes are not valid UTF-8.
+    export function to_string(b: bytes): Option<string> {
+        return match unicode.characters_to_binary(b) {
+            (_, _, _) -> :none,
+            s: string -> (:ok, s),
+        };
+    }
+}

@@ -3475,3 +3475,56 @@ fn try_and_raise() {
     build_files(&[("V.potion", "module V { export function f(n: int): int { if n > 0 { return n; } raise \"not positive\"; } }")], &potion::Options::default(), &dir2);
     assert_erlang(&dir2, &["'Potion.V':f(2) =:= 2"]);
 }
+
+#[test]
+fn binary_data() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("Bytes.potion");
+    let cases = std::fs::read_to_string("tests/bytes_cases.potion").unwrap();
+    let dir = out_dir("bytes");
+    build_files(&[("Bytes.potion", &example), ("ByteCases.potion", &cases)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Packet':demo() =:= {<<1,0,5,\"hello\">>, [{1, <<\"hello\">>}, {2, <<\"cafe\">>}], [png, gif, unknown], {1, 15, 1000, 0.5}, \
+             {error, {error, <<\"256 does not fit in u8\">>}}}",
+            "'Potion.Packet':decode(<<1,0,9,7>>) =:= {error, bad_packet}",
+            "'Potion.Packet':read_header(<<1,2>>) =:= none",
+            "'Potion.ByteCases':sum(<<1,2,3>>) =:= 6",
+            "'Potion.ByteCases':firsts([<<5,6>>, <<>>, <<7>>]) =:= [7,5]",
+            "[ 'Potion.ByteCases':tag(B1) || B1 <- [<<1,9,9>>, <<2,9>>, <<\"GET /a\">>, <<255>>, <<255,255>>, <<>>, <<3>>] ] =:= [2,1,102,-1,65535,0,999]",
+            "{'Potion.ByteCases':take(<<1,2,3>>, 2), 'Potion.ByteCases':take(<<1>>, 2)} =:= {{ok, <<1,2>>}, none}",
+            "'Potion.ByteCases':numbers(-2, 70000) =:= <<-2:16/signed, 70000:24/little, 1.0:32/float, 2.5:64/float-little, \"ab\">>",
+            "'Potion.ByteCases':read('Potion.ByteCases':numbers(-2, 70000)) =:= {-2, 70000, 1.0, 2.5}",
+            "'Potion.ByteCases':wide(5) =:= <<160,0,80>>",
+            "try 'Potion.ByteCases':wide(8) catch error:<<\"8 does not fit in u3\">> -> caught end =:= caught",
+            "try 'Potion.ByteCases':numbers(40000, 1) catch error:<<\"40000 does not fit in i16\">> -> caught end =:= caught",
+            // The lib.
+            "'Potion.ByteCases':lib() =:= {3, <<2,3>>, <<>>, <<>>, <<\"cafe\">>, {ok, <<202,254>>}, none, none, {ok, <<\"hi\">>}, none, <<1,2,3>>, <<104,195,169>>}",
+        ],
+    );
+    let errors: &[(&str, &str)] = &[
+        ("module U { export function f(b: bytes): int { return match b { bytes[u8(x), ..._] -> x }; } }", "does not cover every `bytes`"),
+        ("module U { export function f(a: int): bytes { return bytes[u4(a)]; } }", "holds whole bytes, and these segments make 4 bits"),
+        ("module U { export function f(b: bytes): int { return match b { bytes[..._, u8(x)] -> x, _ -> 0 }; } }", "`...rest` stands at the end"),
+        ("module U { export function f(b: bytes): int { return match b { bytes[u4(x), ..._] -> x, _ -> 0 }; } }", "`...rest` starts on a whole byte"),
+        ("module U { export function f(): bytes { return bytes[u8(256)]; } }", "256 does not fit in `u8`, which holds 0 to 255"),
+        ("module U { export function f(): bytes { return bytes[0x100]; } }", "a byte is a number from 0 to 255"),
+        ("module U { export function f(x: string | bytes): int { return 1; } }", "`string` and `bytes` cannot be told apart"),
+        ("module U { export function f(s: string): bytes { return s; } }", "expected `bytes`, found `string`"),
+        ("module U { export pure function f(b: bytes): int64 { return 1; } }", "cannot use `bytes` yet"),
+        ("module U { export function f(a: int): bytes { return bytes[u7le(a), u1(0)]; } }", "little-endian takes whole bytes"),
+        ("module U { export function f(a: int): bytes { return bytes[w8(a)]; } }", "`w8` is no segment of `bytes[...]`"),
+        ("module U { export function f(b: bytes): int { return match b { bytes[u8(x), bytes(y, z)] -> x, _ -> 0 }; } }", "unknown variable `z`"),
+        ("module U { export function f(b: bytes): int { return match b { bytes[u8(x), bytes(y)] -> x, _ -> 0 }; } }", "says how many bytes"),
+        ("module U { export function f(b: bytes): int { let bytes[u8(n), ..._] = b; return n; } }", "does not match every `bytes`"),
+        ("module U { export function f(b: bytes): int { return match b { bytes[f32(1.5)] -> 1, bytes[u8((x, y))] -> 2, _ -> 0 }; } }", "holds a name, `_` or an integer"),
+    ];
+    for (src, expected) in errors {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+}

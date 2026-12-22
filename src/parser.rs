@@ -79,7 +79,7 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 13] = [
+pub const NATIVE_TYPES: [(&str, usize); 14] = [
     ("int", 0),
     ("int64", 0),
     ("float", 0),
@@ -87,6 +87,7 @@ pub const NATIVE_TYPES: [(&str, usize); 13] = [
     ("void", 0),
     ("atom", 0),
     ("string", 0),
+    ("bytes", 0),
     ("list", 1),
     ("map", 2),
     ("pid", 1),
@@ -308,7 +309,7 @@ fn upper_first(s: &str) -> String {
     c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
 }
 
-const BUILTIN_TYPES: [&str; 12] = ["int", "int64", "float", "bool", "void", "atom", "string", "list", "map", "pid", "server", "ref"];
+const BUILTIN_TYPES: [&str; 13] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "ref"];
 
 /// Replaces `type` names with their definitions everywhere in the file, and
 /// checks every union.
@@ -993,6 +994,7 @@ impl Parser {
                         "void" => Type::Void,
                         "atom" => Type::Atom,
                         "string" => Type::String,
+                        "bytes" => Type::Bytes,
                         "list" => Type::list(var(0)),
                         "pid" => Type::Pid(Box::new(var(0))),
                         "server" => Type::Server(Box::new(var(0))),
@@ -1483,6 +1485,7 @@ impl Parser {
             "int64" => Ok(Type::Int64),
             "atom" => Ok(Type::Atom),
             "string" => Ok(Type::String),
+            "bytes" => Ok(Type::Bytes),
             "list" => {
                 if !self.eat(&Tok::Lt) {
                     return Err(CompileError::new("`list` needs an element type: `list<int>`", self.span()));
@@ -1581,7 +1584,8 @@ impl Parser {
                 if matches!(
                     self.tok_at(1),
                     Some(Tok::LParen | Tok::LBrace | Tok::LBracket | Tok::Colon | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Minus | Tok::EqEq)
-                ) || self.word_at(2, "as") =>
+                ) || self.word_at(2, "as")
+                    || (matches!(self.tok_at(1), Some(Tok::Ident(n)) if n == "bytes") && self.tok_at(2) == Some(&Tok::LBracket)) =>
             {
                 self.advance();
                 let pattern = self.pattern()?;
@@ -1715,6 +1719,10 @@ impl Parser {
 
     fn pattern_one(&mut self) -> Result<Pattern> {
         let start = self.span();
+        if matches!(self.peek(), Tok::Ident(n) if n == "bytes") && self.tok_at(1) == Some(&Tok::LBracket) {
+            let segs = self.segments(true, |p| p.pattern(), |e| Pattern::Literal(e))?;
+            return Ok(Pattern::Bytes(segs, start));
+        }
         match self.peek().clone() {
             Tok::EqEq => {
                 self.advance();
@@ -1987,6 +1995,70 @@ impl Parser {
             return Err(CompileError::new("an `idle_timeout` is a number of milliseconds above 0", at));
         }
         Ok(Some(ms))
+    }
+
+    /// The segments of `bytes[...]` (after `bytes`), each value read by
+    /// `value` (an expression or a pattern); literals become `lit(e)`.
+    fn segments<T>(&mut self, pattern: bool, value: impl Fn(&mut Self) -> Result<T>, lit: impl Fn(Expr) -> T) -> Result<Vec<Segment<T>>> {
+        self.advance();
+        self.expect(Tok::LBracket)?;
+        let mut segs = Vec::new();
+        while *self.peek() != Tok::RBracket {
+            let span = self.span();
+            let seg = match self.peek().clone() {
+                Tok::Ellipsis => {
+                    self.advance();
+                    Segment { kind: SegKind::Rest, value: value(self)?, span }
+                }
+                Tok::Int(n) => {
+                    self.advance();
+                    Segment { kind: SegKind::Byte, value: lit(Expr::new(ExprKind::Int(n), span)), span }
+                }
+                Tok::Str(text) => {
+                    self.advance();
+                    Segment { kind: SegKind::Text, value: lit(Expr::new(ExprKind::Str(text), span)), span }
+                }
+                Tok::Ident(name) if self.tok_at(1) == Some(&Tok::LParen) => {
+                    if let Some(SegKind::Int { bits, little: true, .. }) = segment_kind(&name) {
+                        if bits % 8 != 0 {
+                            return Err(CompileError::new(format!("`{name}`: little-endian takes whole bytes (8, 16, 24, ... bits)"), span));
+                        }
+                    }
+                    let kind = segment_kind(&name).ok_or_else(|| {
+                        CompileError::new(
+                            format!("`{name}` is no segment of `bytes[...]`: write `u8(x)`, `i16(x)`, `u32le(x)`, `f64(x)`, `bytes(x, n)`, a byte (`0x89`), a string or `...rest`"),
+                            span,
+                        )
+                    })?;
+                    self.advance();
+                    self.advance();
+                    let v = value(self)?;
+                    let kind = match kind {
+                        SegKind::Bytes(_) if self.eat(&Tok::Comma) => {
+                            let n = match self.peek().clone() {
+                                Tok::Int(n) => Expr::new(ExprKind::Int(n), self.advance().span),
+                                Tok::Ident(n) => Expr::new(ExprKind::Var(n), self.advance().span),
+                                _ => return Err(self.unexpected("the number of bytes, a number or a name: `bytes(body, size)`")),
+                            };
+                            SegKind::Bytes(Some(n))
+                        }
+                        SegKind::Bytes(_) if pattern => {
+                            return Err(CompileError::new("in a pattern, `bytes(x, n)` says how many bytes: `bytes(body, 4)`; `...rest` takes the rest", span))
+                        }
+                        k => k,
+                    };
+                    self.expect(Tok::RParen)?;
+                    Segment { kind, value: v, span }
+                }
+                _ => return Err(self.unexpected("a segment: `u8(x)`, `u16(x)`, `bytes(x, n)`, a byte, a string or `...rest`")),
+            };
+            segs.push(seg);
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RBracket)?;
+        Ok(segs)
     }
 
     /// `while cond { ... }` or `while let pattern = value { ... }`.
@@ -2445,6 +2517,10 @@ impl Parser {
 
     fn primary(&mut self) -> Result<Expr> {
         let span = self.span();
+        if matches!(self.peek(), Tok::Ident(n) if n == "bytes") && self.tok_at(1) == Some(&Tok::LBracket) {
+            let segs = self.segments(false, |p| p.expr(), |e| e)?;
+            return Ok(Expr::new(ExprKind::Bytes(segs), span));
+        }
         match self.peek().clone() {
             Tok::Int(s) => {
                 self.advance();
@@ -2642,6 +2718,25 @@ fn map_key(e: Expr) -> Result<Expr> {
     }
 }
 
+/// The kind of a segment of `bytes[...]` by its name: `u8`, `i32le`,
+/// `f64`, `bytes`.
+fn segment_kind(name: &str) -> Option<SegKind> {
+    if name == "bytes" {
+        return Some(SegKind::Bytes(None));
+    }
+    let (base, little) = match name.strip_suffix("le") {
+        Some(b) => (b, true),
+        None => (name, false),
+    };
+    let (first, digits) = base.split_at(1.min(base.len()));
+    let bits: u32 = digits.parse().ok().filter(|b| *b > 0 && digits.chars().all(|c| c.is_ascii_digit()) && !digits.starts_with('0'))?;
+    match first {
+        "u" | "i" => Some(SegKind::Int { signed: first == "i", bits, little }),
+        "f" if bits == 32 || bits == 64 => Some(SegKind::Float { bits, little }),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2650,6 +2745,20 @@ mod tests {
     fn parse_expr(src: &str) -> Expr {
         let mut p = Parser { tokens: lex(src).unwrap(), pos: 0, in_server: false, for_arrow: None };
         p.expr().unwrap()
+    }
+
+    #[test]
+    fn parses_bytes() {
+        assert_eq!(show(&parse_expr("bytes[u8(a), 0x89, ...b]")), "bytes[a, 137, b]");
+        let m = parse(lex("module M { function f(d: bytes): int { return match d { bytes[u16le(n), bytes(x, n), ..._] -> n, _ -> 0 }; } }").unwrap()).unwrap();
+        let Stmt::Return { value: Some(e), .. } = &m.functions[0].body[0] else { panic!() };
+        let ExprKind::Match(_, arms) = &e.kind else { panic!() };
+        let Pattern::Bytes(segs, _) = &arms[0].pattern else { panic!() };
+        assert!(matches!(segs[0].kind, SegKind::Int { signed: false, bits: 16, little: true }));
+        assert!(matches!(&segs[1].kind, SegKind::Bytes(Some(Expr { kind: ExprKind::Var(n), .. })) if n == "n"));
+        assert!(matches!(segs[2].kind, SegKind::Rest));
+        // Outside `bytes[...]`, `bytes` is an ordinary name.
+        assert_eq!(show(&parse_expr("bytes(1)")), "bytes(1)");
     }
 
     fn show(e: &Expr) -> String {
@@ -2688,6 +2797,7 @@ mod tests {
             ExprKind::Try(a) => format!("{}?", show(a)),
             ExprKind::TryCatch(a) => format!("try {}", show(a)),
             ExprKind::Raise(a) => format!("raise {}", show(a)),
+            ExprKind::Bytes(segs) => format!("bytes[{}]", segs.iter().map(|s| show(&s.value)).collect::<Vec<_>>().join(", ")),
             ExprKind::Receive(_) => "receive".to_string(),
             ExprKind::Spawn(a) => format!("spawn {}", show(a)),
             ExprKind::Lambda(l) => format!("lambda/{}", l.params.len()),

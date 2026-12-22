@@ -15,6 +15,7 @@ use crate::ast::{Module, TypeDecl};
 /// The lib files: their names in `lib/` and their text, built into the binary.
 pub const FILES: &[(&str, &str)] = &[
     ("Core.potion", include_str!("../lib/Core.potion")),
+    ("Bytes.potion", include_str!("../lib/Bytes.potion")),
     ("Float.potion", include_str!("../lib/Float.potion")),
     ("Int.potion", include_str!("../lib/Int.potion")),
     ("List.potion", include_str!("../lib/List.potion")),

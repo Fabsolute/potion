@@ -16,6 +16,9 @@ pub enum Type {
     Atom,
     /// UTF-8 text, an Erlang binary (an Elixir string): `"hello"`.
     String,
+    /// Binary data, an Erlang binary: `bytes[u8(1), ...rest]`. It cannot
+    /// form a union with `string` (both are binaries).
+    Bytes,
     /// A list of values of one type: `[1, 2, 3]`.
     List(Box<Type>),
     /// A tuple: `(atom, int)`, value `(:ok, 5)`; `{ok, 5}` on the BEAM.
@@ -59,7 +62,7 @@ fn tag(t: &Type) -> u8 {
         Type::Float => 1,
         // A server may be a registered name, an atom.
         Type::Bool | Type::Atom | Type::AtomLit(_) | Type::Void | Type::Server(_) => 2,
-        Type::String => 3,
+        Type::String | Type::Bytes => 3,
         Type::List(_) => 4,
         Type::Tuple(_) => 5,
         // A struct is a map: only its `__struct__` key tells it apart.
@@ -246,6 +249,7 @@ impl std::fmt::Display for Type {
             Type::Void => "void",
             Type::Atom => "atom",
             Type::String => "string",
+            Type::Bytes => "bytes",
             // The element type of an empty list literal is only known from context.
             Type::List(elem) if **elem == Type::Void => return f.write_str("list<?>"),
             Type::List(elem) => return write!(f, "list<{elem}>"),
@@ -707,6 +711,9 @@ pub enum Pattern {
     /// `"user:" + id`: a string starting with the prefix; the rest is matched
     /// by the inner pattern (a name or `_`).
     Prefix(String, Box<Pattern>, Span),
+    /// `bytes[u8(version), u16(size), bytes(body, size), ...rest]`: binary
+    /// data, segment by segment.
+    Bytes(Vec<Segment<Pattern>>, Span),
     /// `(:ok, n) as result`: the inner pattern, and the whole value bound to
     /// the name (the span is the name's).
     As(Box<Pattern>, String, Span),
@@ -725,6 +732,45 @@ pub enum Pattern {
     Struct(String, Vec<(Option<String>, Pattern)>, Span),
 }
 
+/// A part of `bytes[...]`, as an expression (`T = Expr`) or a pattern.
+#[derive(Debug, Clone)]
+pub struct Segment<T> {
+    pub kind: SegKind,
+    /// The number, the bytes, the literal (`0x89`, `"PNG"`), or `rest`.
+    pub value: T,
+    pub span: Span,
+}
+
+/// What a segment of `bytes[...]` holds.
+#[derive(Debug, Clone)]
+pub enum SegKind {
+    /// `u16(x)`, `i32le(x)`: an integer of `bits` bits.
+    Int { signed: bool, bits: u32, little: bool },
+    /// `f32(x)`, `f64le(x)`.
+    Float { bits: u32, little: bool },
+    /// `bytes(x, n)`: `n` bytes (an integer literal or a name); `bytes(x)`
+    /// when building: all of `x`.
+    Bytes(Option<Expr>),
+    /// `0x89`: one byte.
+    Byte,
+    /// `"PNG"`: the string's UTF-8 bytes.
+    Text,
+    /// `...rest`: the bytes left (the last segment of a pattern).
+    Rest,
+}
+
+impl SegKind {
+    /// The bits it takes when known (`None` for bytes of unknown length).
+    pub fn bits(&self, value_len: usize) -> Option<u32> {
+        match self {
+            SegKind::Int { bits, .. } | SegKind::Float { bits, .. } => Some(*bits),
+            SegKind::Byte => Some(8),
+            SegKind::Text => Some(8 * value_len as u32),
+            SegKind::Bytes(_) | SegKind::Rest => None,
+        }
+    }
+}
+
 impl Pattern {
     /// The bound names, in order.
     pub fn names(&self) -> Vec<(&str, Span)> {
@@ -735,6 +781,7 @@ impl Pattern {
             Pattern::Map(entries, rest, _) => entries.iter().map(|(_, p)| p).chain(rest.as_deref()).flat_map(|p| p.names()).collect(),
             Pattern::List(items, rest, _) => items.iter().chain(rest.as_deref()).flat_map(|p| p.names()).collect(),
             Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) => p.names(),
+            Pattern::Bytes(segs, _) => segs.iter().flat_map(|s| s.value.names()).collect(),
             Pattern::As(p, n, s) => p.names().into_iter().chain(std::iter::once((n.as_str(), *s))).collect(),
             Pattern::Literal(_) | Pattern::Range(..) | Pattern::Equal(_) | Pattern::After(_) => vec![],
             // The alternatives bind the same names (the type checker checks).
@@ -815,6 +862,7 @@ impl Pattern {
             Pattern::List(items, rest, _) => items.iter_mut().chain(rest.as_deref_mut()).collect(),
             Pattern::Map(entries, rest, _) => entries.iter_mut().map(|(_, p)| p).chain(rest.as_deref_mut()).collect(),
             Pattern::Struct(_, fields, _) => fields.iter_mut().map(|(_, p)| p).collect(),
+            Pattern::Bytes(segs, _) => segs.iter_mut().map(|s| &mut s.value).collect(),
             Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => vec![&mut **p],
             _ => vec![],
         }
@@ -827,6 +875,7 @@ impl Pattern {
             Pattern::List(items, rest, _) => items.iter().chain(rest.as_deref()).collect(),
             Pattern::Map(entries, rest, _) => entries.iter().map(|(_, p)| p).chain(rest.as_deref()).collect(),
             Pattern::Struct(_, fields, _) => fields.iter().map(|(_, p)| p).collect(),
+            Pattern::Bytes(segs, _) => segs.iter().map(|s| &s.value).collect(),
             Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => vec![&**p],
             _ => vec![],
         }
@@ -849,7 +898,7 @@ impl Pattern {
     pub fn span(&self) -> Option<Span> {
         match self {
             Pattern::Name(_, s) | Pattern::Tuple(_, s) | Pattern::Map(_, _, s) | Pattern::List(_, _, s) => Some(*s),
-            Pattern::Typed(_, _, s) | Pattern::Range(_, _, s) | Pattern::Prefix(_, _, s) => Some(*s),
+            Pattern::Typed(_, _, s) | Pattern::Range(_, _, s) | Pattern::Prefix(_, _, s) | Pattern::Bytes(_, s) => Some(*s),
             Pattern::As(p, _, s) => p.span().or(Some(*s)),
             Pattern::Literal(e) | Pattern::Equal(e) => Some(e.span),
             Pattern::After(s) | Pattern::Or(_, s) | Pattern::Struct(_, _, s) => Some(*s),
@@ -868,7 +917,7 @@ impl Pattern {
             Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => p.keys(),
             Pattern::Or(alts, _) => alts.iter().flat_map(|p| p.keys()).collect(),
             Pattern::Equal(e) => vec![e],
-            Pattern::Literal(_) | Pattern::Range(..) | Pattern::After(_) => vec![],
+            Pattern::Literal(_) | Pattern::Range(..) | Pattern::After(_) | Pattern::Bytes(..) => vec![],
         }
     }
 
@@ -884,7 +933,7 @@ impl Pattern {
             Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => p.keys_mut(),
             Pattern::Or(alts, _) => alts.iter_mut().flat_map(|p| p.keys_mut()).collect(),
             Pattern::Equal(e) => vec![e],
-            Pattern::Literal(_) | Pattern::Range(..) | Pattern::After(_) => vec![],
+            Pattern::Literal(_) | Pattern::Range(..) | Pattern::After(_) | Pattern::Bytes(..) => vec![],
         }
     }
 }
@@ -998,6 +1047,8 @@ pub enum ExprKind {
     /// `try f(x)`: `(:ok, value)`, or `(:error, Failure)` when it raised
     /// (`:ok` for a `void` call).
     TryCatch(Box<Expr>),
+    /// `bytes[u8(1), u16(n), ...body]`: binary data built segment by segment.
+    Bytes(Vec<Segment<Expr>>),
     /// `raise "text"`: an Erlang error whose reason is the string.
     Raise(Box<Expr>),
     /// The message a `receive` takes: the value of the `match` that
@@ -1171,6 +1222,13 @@ impl Expr {
         match &self.kind {
             ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a) => vec![a],
             ExprKind::Receive(after) => after.iter().map(|a| &**a).collect(),
+            ExprKind::Bytes(segs) => segs
+                .iter()
+                .flat_map(|s| std::iter::once(&s.value).chain(match &s.kind {
+                    SegKind::Bytes(Some(n)) => Some(n),
+                    _ => None,
+                }))
+                .collect(),
             ExprKind::Apply(f, args) => std::iter::once(&**f).chain(args.iter()).collect(),
             ExprKind::Pipe(a, b) => vec![a, b],
             ExprKind::Placeholder => vec![],
@@ -1247,6 +1305,16 @@ impl Expr {
         match &mut self.kind {
             ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a) => vec![a],
             ExprKind::Receive(after) => after.iter_mut().map(|a| &mut **a).collect(),
+            ExprKind::Bytes(segs) => segs
+                .iter_mut()
+                .flat_map(|s| {
+                    let n = match &mut s.kind {
+                        SegKind::Bytes(Some(n)) => Some(n),
+                        _ => None,
+                    };
+                    std::iter::once(&mut s.value).chain(n)
+                })
+                .collect(),
             ExprKind::Apply(f, args) => std::iter::once(&mut **f).chain(args.iter_mut()).collect(),
             ExprKind::Pipe(a, b) => vec![a, b],
             ExprKind::Placeholder => vec![],

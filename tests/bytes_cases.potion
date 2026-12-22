@@ -1,0 +1,63 @@
+module ByteCases {
+    export function sum(b: bytes): int {
+        let total = 0;
+        let left = b;
+        while let bytes[u8(x), ...rest] = left {
+            total = total + x;
+            left = rest;
+        }
+        return total;
+    }
+
+    export function firsts(xs: list<bytes>): list<int> {
+        let out: list<int> = [];
+        for bytes[u8(x), ..._] in xs {
+            out = [x, ...out];
+        }
+        return out;
+    }
+
+    export function tag(b: bytes): int {
+        return match b {
+            bytes[1, ...r] | bytes[2, ...r] -> Bytes.size(r),
+            bytes["GET ", ...path] -> 100 + Bytes.size(path),
+            bytes[i8(-1)] -> -1,
+            bytes[u16(0xFFFF)] -> 65535,
+            bytes[] -> 0,
+            _ -> 999,
+        };
+    }
+
+    // The size comes from a variable outside the pattern.
+    export function take(b: bytes, n: int): Option<bytes> {
+        let bytes[bytes(head, n), ..._] = b else {
+            return :none;
+        };
+        return (:ok, head);
+    }
+
+    export function numbers(n: int, c: int): bytes {
+        return bytes[i16(n), u24le(c), f32(1), f64le(2.5), bytes(String.to_bytes("ab"))];
+    }
+
+    export function read(b: bytes): (int, int, float, float) | :none {
+        return match b {
+            bytes[i16(a), u24le(c), f32(x), f64le(y), ..._] -> (a, c, x, y),
+            _ -> :none,
+        };
+    }
+
+    export function wide(n: int): bytes {
+        return bytes[u3(n), u5(0), i12(n), u4(0)];
+    }
+
+    export function lib(): (int, bytes, bytes, bytes, string, Option<bytes>, Option<bytes>, Option<bytes>, Option<string>, Option<string>, bytes, bytes) {
+        let b = bytes[1, 2, 3];
+        return (
+            Bytes.size(b), Bytes.slice(b, 1, 5), Bytes.slice(b, 3, 1), Bytes.slice(b, -1, 2),
+            Bytes.to_hex(bytes[0xCA, 0xFE]), Bytes.from_hex("CAfe"), Bytes.from_hex("abc"), Bytes.from_hex("zz"),
+            Bytes.to_string(bytes["hi"]), Bytes.to_string(bytes[0xFF]), Bytes.concat([bytes[1], bytes[], bytes[2, 3]]),
+            String.to_bytes("hé"),
+        );
+    }
+}

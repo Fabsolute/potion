@@ -225,6 +225,29 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             out.push(Token { tok, span });
             continue;
         }
+        // `0xFF`, `0x1_0000`: a hex number (the token holds its decimal digits).
+        if c == '0' && i + 2 < chars.len() && (chars[i + 1] == 'x' || chars[i + 1] == 'X') && chars[i + 2].is_ascii_hexdigit() {
+            i += 2;
+            col += 2;
+            let mut hex = String::new();
+            while i < chars.len() && (chars[i].is_ascii_hexdigit() || chars[i] == '_') {
+                if chars[i] == '_' {
+                    if !(chars[i - 1].is_ascii_hexdigit() && i + 1 < chars.len() && chars[i + 1].is_ascii_hexdigit()) {
+                        return Err(CompileError::new("`_` in a number goes between two digits, as in `0xFF_FF`", span));
+                    }
+                } else {
+                    hex.push(chars[i]);
+                }
+                i += 1;
+                col += 1;
+            }
+            let n = u128::from_str_radix(&hex, 16).map_err(|_| CompileError::new("this hex number is too big", span))?;
+            out.push(Token { tok: Tok::Int(n.to_string()), span });
+            if i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                return Err(CompileError::new("a hex number has the digits 0-9 and a-f", span));
+            }
+            continue;
+        }
         if c.is_ascii_digit() {
             // Digits, with single `_`s between them for readability
             // (`60_000`); the token holds the digits only.
@@ -379,6 +402,16 @@ mod tests {
         );
         assert!(lex("\"abc").unwrap_err().message.contains("unterminated"));
         assert!(lex(r#""\q""#).unwrap_err().message.contains("unknown escape"));
+    }
+
+    #[test]
+    fn lexes_hex_numbers() {
+        let toks: Vec<Tok> = lex("0xFF 0xca_fe 0x0 0").unwrap().into_iter().map(|t| t.tok).collect();
+        assert_eq!(toks, [Tok::Int("255".into()), Tok::Int("51966".into()), Tok::Int("0".into()), Tok::Int("0".into()), Tok::Eof]);
+        assert!(lex("0xFG").unwrap_err().message.contains("0-9 and a-f"));
+        assert!(lex("0xF_").unwrap_err().message.contains("between two digits"));
+        let toks = lex("0x10 a").unwrap();
+        assert_eq!(toks[1].span, Span::new(1, 6));
     }
 
     #[test]
