@@ -12,8 +12,8 @@ use std::collections::HashMap;
 
 use potion_fmt::{Kind, Token};
 
-const KEYWORDS: [&str; 12] =
-    ["module", "export", "pure", "function", "return", "let", "if", "else", "true", "false", "for", "while"];
+const KEYWORDS: [&str; 14] =
+    ["module", "export", "pure", "function", "return", "let", "if", "else", "true", "false", "for", "while", "try", "raise"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymKind {
@@ -1150,7 +1150,20 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 let colon = scan_to(&tokens, k, &[":", ","]).min(close);
                 let names = bind_pattern(&tokens, k, colon, SymKind::Parameter, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs, &mut remote);
                 scopes[0].extend(names);
-                k = scan_to(&tokens, colon, &[","]).min(close) + 1;
+                // The next `,` outside the type's `<...>` (`Result<int, E>`).
+                let mut n = colon;
+                let mut angle = 0usize;
+                while n < close {
+                    match txt(n) {
+                        "<" => angle += 1,
+                        ">" => angle = angle.saturating_sub(1),
+                        "(" | "[" | "{" => n = scan_to(&tokens, n + 1, &[]),
+                        "," if angle == 0 => break,
+                        _ => {}
+                    }
+                    n += 1;
+                }
+                k = n.min(close) + 1;
             }
             j = close;
         }

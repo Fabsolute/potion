@@ -2008,9 +2008,9 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
 
 // ---------- completion ----------
 
-const KEYWORDS: [&str; 28] = [
+const KEYWORDS: [&str; 30] = [
     "module", "struct", "extern", "unchecked", "export", "pure", "inline", "function", "return", "let", "if", "else", "true", "false",
-    "namespace", "use", "match", "type", "receive", "receives", "spawn", "after", "for", "in", "while", "const", "break", "continue",
+    "namespace", "use", "match", "type", "receive", "receives", "spawn", "after", "for", "in", "while", "const", "break", "continue", "try", "raise",
 ];
 fn completions(text: &str) -> Vec<CompletionItem> {
     let mut items: Vec<CompletionItem> = KEYWORDS
@@ -2439,6 +2439,16 @@ mod cross_module_tests {
         let label = r.symbol_at(3, 10).unwrap();
         assert_eq!(r.symbols[label].kind, resolve::SymKind::Label);
         assert_eq!(r.symbol_at(6, 24), Some(label));
+    }
+
+    #[test]
+    fn generic_parameter_types() {
+        // `ExitReason` after the `,` of `Result<int, ...>` is a type, not a parameter.
+        let src = "module M {\n    function f(r: Result<int, ExitReason>, n: map<string, (int, int)>, k: int): int {\n        return k;\n    }\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        assert_eq!(r.symbol_at(1, 31), None);
+        assert_eq!(r.symbols.iter().filter(|s| s.kind == resolve::SymKind::Parameter).map(|s| s.name.as_str()).collect::<Vec<_>>(), ["r", "n", "k"]);
+        assert_eq!(r.symbol_at(2, 16), r.symbol_at(1, 72));
     }
 
     #[test]
