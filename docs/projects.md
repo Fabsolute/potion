@@ -117,5 +117,5 @@ with `extern`.
   error. With the settings off, such files cause a warning.
 
 Example: [examples/mixed](../examples/mixed), where Potion calls Erlang
-and Rust (`src/rust/discount.rs`, from a pure function), Erlang calls
+and Rust (`src/rust/discount.rs`), Erlang calls
 Potion, and Elixir calls both.

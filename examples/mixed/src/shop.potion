@@ -7,7 +7,7 @@ extern elixir module Receipt {
     function format(count: int, cents: int): string;
 }
 
-// src/rust/discount.rs, callable from pure functions only.
+// src/rust/discount.rs (`rust = true` in potion.toml).
 extern rust module discount as Discount {
     pure function bulk(count: int64, cents: int64): int64;
 }
@@ -17,14 +17,12 @@ module Shop {
         return 250;
     }
 
-    // Potion → Rust: a pure function runs natively and may call Rust.
-    pure function discounted(count: int64, cents: int64): int64 {
-        return Discount.bulk(count, cents);
-    }
-
-    // Potion → Rust, then Erlang (which calls back into Potion for the price).
+    // Potion → Rust (the bulk discount runs natively), then Erlang (which
+    // calls back into Potion for the price).
     export function total(count: int): int {
-        return tax.with_tax(discounted((int64) count, (int64) (count * unit_price())));
+        return (int64) (count * unit_price())
+            |> Discount.bulk((int64) count, _)
+            |> tax.with_tax(_);
     }
 
     // Potion → Elixir (which calls Potion and Erlang).
