@@ -660,6 +660,11 @@ fn check_declaration(
         if let Some(m) = sibling(name) {
             return Some(m);
         }
+        // The declaration being checked, for another one of its file that
+        // names its types (`Topic<string, Rooms.ChatMsg>` next to `Rooms`).
+        if name == own_name {
+            return Some(me.clone());
+        }
         let file = found.get(name).cloned().or_else(|| {
             if index.by_content {
                 index.module_files(name).first().map(|p| p.to_path_buf())

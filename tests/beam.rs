@@ -3071,3 +3071,31 @@ fn topics() {
            exit(whereis('Potion.Two.Topic'), kill), timer:sleep(50), is_process_alive(P) end"],
     );
 }
+
+#[test]
+fn editor_check_accepts_every_example() {
+    // The editor's single-file check must agree with a whole build.
+    let mut failures = Vec::new();
+    let mut files = Vec::new();
+    let mut dirs = vec![PathBuf::from("examples")];
+    while let Some(d) = dirs.pop() {
+        for entry in std::fs::read_dir(&d).unwrap().flatten() {
+            let path = entry.path();
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            if path.is_dir() && !["_build", "deps", "target"].contains(&name.as_str()) {
+                dirs.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    for path in files {
+        if path.extension().is_some_and(|e| e == "potion") {
+            let source = std::fs::read_to_string(&path).unwrap();
+            if let Err(e) = potion::check_file(&path, &source, &[]) {
+                failures.push(format!("{}: {}", path.display(), e.message));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
