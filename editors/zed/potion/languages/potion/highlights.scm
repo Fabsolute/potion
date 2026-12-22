@@ -68,3 +68,11 @@
 (generic_type ["<" ">"] @punctuation.bracket)
 ["," ";" ":" "."] @punctuation.delimiter
 
+
+; Maps
+(map_key) @property
+(field_name) @property
+(map_entry shorthand: (identifier) @property)
+(map_pattern_entry shorthand: (identifier) @property)
+(spread "..." @operator)
+(rest_pattern "..." @operator)
