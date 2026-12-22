@@ -1440,7 +1440,13 @@ module News {
 - Joining twice with the same process is joining once. A member that ends
   leaves by itself (one already gone when it joins is taken out at once).
 - If the topic's process ends, its members end too, as with `Registry`:
-  servers under a supervisor start again and join again in `init`.
+  servers under a supervisor start again and join again in `init`. Each
+  of them counts as a restart: with `:one_for_one`, a topic with more
+  members than `max_restarts` stops its supervisor when it crashes. List
+  the topic first under `strategy: :rest_for_one`: then a topic crash
+  restarts it and the children after it once.
+- A member that ends, and `leave`, look through the whole table: fine for
+  thousands of members, not yet for millions.
 - A topic is reached by its path like any child (`App.Chat`, or
   `App.Topic` without `as`; `App.Eu.Chat` in a named copy), can be passed
   to a sibling (`Board(chat: Chat)`) or stored as a `Topic<K, M>` value. It

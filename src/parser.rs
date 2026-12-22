@@ -756,6 +756,9 @@ impl Parser {
             // `Topic<string, ChatMsg>()`: a topic (lib/Core.potion).
             if self.word("Topic") && self.tok_at(1) == Some(&Tok::Lt) {
                 let cspan = self.advance().span;
+                if manual {
+                    return Err(CompileError::new("`manual` is for servers opened per key, not topics", cspan));
+                }
                 self.advance();
                 let key = self.ty()?;
                 self.expect(Tok::Comma).map_err(|_| self.unexpected("`,` and the message type: `Topic<string, ChatMsg>()`"))?;

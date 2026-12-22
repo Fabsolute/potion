@@ -3050,4 +3050,24 @@ fn topics() {
     }
     let message = compile_error(&[("S.potion", "supervisor S { Topic<string>(); }")], &potion::Options::default());
     assert!(message.contains("`,` and the message type"), "{message}");
+    let message = compile_error(&[("S.potion", "supervisor S { manual Topic<string, int>(); }")], &potion::Options::default());
+    assert!(message.contains("`manual` is for servers opened per key, not topics"), "{message}");
+    // Checked as the editor does: the supervisor, the message type's module
+    // and the user in separate files; a named copy; a `use`d namespace.
+    let plain = out_dir("topics_plain");
+    std::fs::create_dir_all(plain.join("Shop")).unwrap();
+    std::fs::write(plain.join("Rooms.potion"), "module Rooms { export type Msg = (:said, string); }").unwrap();
+    std::fs::write(plain.join("Two.potion"), "supervisor Site { Topic<string, Rooms.Msg>() as Chat; }\nsupervisor Two { Site() as Eu; }").unwrap();
+    std::fs::write(plain.join("Shop/News.potion"), "namespace Shop;\nsupervisor News { Topic<int, string>(); }").unwrap();
+    let user = "use Shop;\nmodule Use { export function f(): int { Two.Eu.Chat.publish(\"lund\", (:said, \"hi\")); News.Topic.publish(1, \"x\"); \
+                return List.length(Two.Eu.Chat.members(\"lund\")) + List.length(News.Topic.members(1)); } }";
+    std::fs::write(plain.join("Use.potion"), user).unwrap();
+    potion::check_file(&plain.join("Use.potion"), user, &[]).unwrap_or_else(|e| panic!("editor check: {}", e.message));
+    // A process that left survives the topic's crash.
+    assert_erlang(
+        &dir,
+        &["begin ok = 'Potion.Two':start(), Self = self(), P = spawn(fun() -> 'Potion.topic@':join('Potion.Two.Topic', 5, self()), \
+           'Potion.topic@':leave('Potion.Two.Topic', 5, self()), Self ! left, receive stop -> ok end end), receive left -> ok end, \
+           exit(whereis('Potion.Two.Topic'), kill), timer:sleep(50), is_process_alive(P) end"],
+    );
 }
