@@ -1593,8 +1593,8 @@ fn lambdas() {
         &dir,
         &[
             &p("basics()", "{8, 12, 5, 15, <<\"other\">>}"),
-            &p("prices([50, 120, 200])", "{[120, 200], 370, [<<\"50\">>, <<\"120\">>, <<\"200\">>], {ok, 120}}"),
-            &p("prices([])", "{[], 0, [], none}"),
+            &p("prices([50, 120, 200])", "{[120, 200], 370, [<<\"50\">>, <<\"120\">>, <<\"200\">>], {ok, 120}, [{ok, 50}, {ok, 7}]}"),
+            &p("prices([])", "{[], 0, [], none, [none, {ok, 7}]}"),
             &p("parse_all([<<\"1\">>, <<\"x\">>])", "[{ok, 10}, {error, <<\"x\">>}]"),
         ],
     );
@@ -1625,6 +1625,10 @@ module Fns {
         let f = erlang.hd(fs);
         return f(4);
     }
+    export function generic_values(xss: list<list<int>>): (list<int>, list<Option<int>>, int) {
+        let f: (list<int>) => int = List.length;
+        return (List.map(xss, List.length), xss |> List.map(List.first), f([1, 2, 3]));
+    }
     export function nothing() {
         let f = () => {};
         f();
@@ -1643,6 +1647,7 @@ module Fns {
             &f("maybe_fn(fun(X) -> X * 7 end)", "7"),
             &f("from_extern([fun(X) -> X + 1 end])", "5"),
             &f("nothing()", "ok"),
+            &f("generic_values([[1, 2], [], [3]])", "{[2, 0, 1], [{ok, 1}, none, {ok, 3}], 3}"),
             // An extern function's result is checked: a function of the
             // wrong arity raises.
             "begin {'EXIT', {{bad_return_type, _, _, _}, _}} = (catch 'Potion.Fns':from_extern([fun() -> 1 end])), true end",
@@ -1656,7 +1661,7 @@ module Fns {
         ("module Bad { function f() receives int { let g = () => receive { n -> n }; } }", "`receive` cannot be used inside a lambda"),
         ("module Bad { function f() receives int { let g = () => self(); } }", "`self()` cannot be used inside a lambda"),
         ("module Bad { pure function f(): int64 { let g = (x: int64) => x; return 1; } }", "cannot use lambdas"),
-        ("module Bad { function id<T>(x: T): T { return x; } function f(): int { let g = id; return 1; } }", "cannot be used as a value yet"),
+        ("module Bad { function id<T>(x: T): T { return x; } function f(): int { let g = id; return 1; } }", "cannot tell what type parameter `T` of `id`"),
         ("module Bad { function f(): int { let g = (s: string) => Int.parse(s)?; return 1; } }", "needs the lambda's return type"),
         ("module Bad { function f(x: int): int { return x(1); } }", "`x` is a `int`, not a function"),
         ("module Bad { function f(): int { let g = (x: int) => { if x > 0 { return [1]; } return [\"a\"]; }; return 1; } }", "cannot be told apart"),

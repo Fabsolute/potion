@@ -31,12 +31,15 @@ module Lambdas {
 
     // Parameter types come from the expected type: `List.filter` wants a
     // `(int) => bool` here.
-    export function prices(prices: list<int>): (list<int>, int, list<string>, Option<int>) {
+    export function prices(prices: list<int>): (list<int>, int, list<string>, Option<int>, list<Option<int>>) {
         let big = List.filter(prices, (p) => p > 100);
         let total = List.reduce(prices, 0, (sum, p) => sum + p);
         let labels = List.map(prices, Int.to_string);
+        // A generic function as a value: `List.first` is used as a
+        // `(list<int>) => Option<int>` here.
+        let heads = List.map([prices, [7]], List.first);
         let first_big = List.find(prices, (p) => p > 100);
-        return (big, total, labels, first_big);
+        return (big, total, labels, first_big, heads);
     }
 
     // With a written return type a lambda can use `?`, which leaves the lambda.

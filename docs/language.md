@@ -679,8 +679,12 @@ module Lambdas {
 - A lambda can use the variables around it (a closure).
 - A function of the module (`add_one`) or another module's exported
   function (`Int.to_string`, `Shop.price`) can be used as a value without
-  `()`. Generic functions, `receives` functions and the built-in `send` and
-  `self` cannot yet; wrap them in a lambda.
+  `()`. A generic function takes its type parameters from the function
+  type expected there: `List.map(xss, List.length)` uses `List.length` as
+  a `(list<int>) => int` when `xss` is a `list<list<int>>`; where nothing
+  expects a function type (`let f = List.length;`) it is an error.
+  `receives` functions and the built-in `send` and `self` cannot be used as
+  values; wrap them in a lambda.
 - A variable holding a function is called like a function: `f(x)`. A
   variable hides a module function of the same name.
 - `==` and `!=` on functions are compile errors. Two function types cannot

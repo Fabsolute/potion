@@ -229,6 +229,7 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
             in_lambda: false,
             infer: None,
             pipe: Default::default(),
+            want: Default::default(),
         };
         let returns = ctx.block(&mut f.body, &mut scopes)?;
         if !returns && f.ret != Type::Void {
@@ -397,6 +398,9 @@ struct FnCtx<'a> {
     infer: Option<std::cell::RefCell<Vec<Type>>>,
     /// The types of the values piped into the calls being checked (`_`).
     pipe: std::cell::RefCell<Vec<Type>>,
+    /// The function type expected where a named function is used as a value
+    /// (gives a generic function's type parameters).
+    want: std::cell::RefCell<Option<Type>>,
 }
 
 /// Whether `e` holds a `_` other than as a direct argument of a `|>` call
@@ -596,10 +600,8 @@ impl FnCtx<'_> {
 
     /// The value of `let` or `return`: a `match` there may have block arms.
     fn value_expr(&self, e: &mut Expr, scopes: &mut Scopes, mode: Mode) -> Result<Type> {
-        if let (ExprKind::Lambda(_), Mode::Value(expected)) = (&e.kind, &mode) {
-            let t = self.lambda(e, expected.as_ref(), scopes)?;
-            e.ty = Some(t.clone());
-            return Ok(t);
+        if let (ExprKind::Lambda(_) | ExprKind::Var(_) | ExprKind::FnRef(..), Mode::Value(expected)) = (&e.kind, &mode) {
+            return self.expr_expecting(e, expected.as_ref(), scopes);
         }
         if matches!(e.kind, ExprKind::Match(..)) {
             Ok(self.match_expr(e, scopes, mode)?.0)
@@ -1740,12 +1742,32 @@ impl FnCtx<'_> {
     /// `expr`, with the expected type passed to a lambda (its parameter
     /// types may then be left out).
     fn expr_expecting(&self, e: &mut Expr, expected: Option<&Type>, scopes: &Scopes) -> Result<Type> {
-        if matches!(e.kind, ExprKind::Lambda(_)) {
-            let t = self.lambda(e, expected, scopes)?;
-            e.ty = Some(t.clone());
-            Ok(t)
-        } else {
-            self.expr(e, scopes)
+        match e.kind {
+            ExprKind::Lambda(_) => {
+                let t = self.lambda(e, expected, scopes)?;
+                e.ty = Some(t.clone());
+                Ok(t)
+            }
+            // A named function as a value takes its type parameters from
+            // the expected type.
+            ExprKind::Var(_) | ExprKind::FnRef(..) => {
+                *self.want.borrow_mut() = expected.cloned();
+                let t = self.expr(e, scopes);
+                self.want.borrow_mut().take();
+                t
+            }
+            _ => self.expr(e, scopes),
+        }
+    }
+
+    /// Whether an argument's type may depend on the expected type: a lambda
+    /// or a named function as a value (checked after the other arguments of
+    /// a generic call).
+    fn takes_expected(&self, e: &Expr, scopes: &Scopes) -> bool {
+        match &e.kind {
+            ExprKind::Lambda(_) | ExprKind::FnRef(..) => true,
+            ExprKind::Var(name) => scopes.lookup(name).is_none() && self.sigs.contains_key(name.as_str()),
+            _ => false,
         }
     }
 
@@ -1755,12 +1777,40 @@ impl FnCtx<'_> {
     fn function_value(&self, e: &mut Expr, module: Option<&str>, name: &str, sig: &Sig, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
         let shown = module.map(|m| format!("{m}.{name}")).unwrap_or_else(|| name.to_string());
-        if !sig.type_params.is_empty() {
-            return Err(CompileError::new(
-                format!("generic function `{shown}` cannot be used as a value yet: wrap it in a lambda with the types, as in `(xs: list<int>) => {shown}(xs)`"),
-                span,
-            ));
-        }
+        let want = self.want.borrow_mut().take();
+        let (params, ret) = if sig.type_params.is_empty() {
+            (sig.params.clone(), sig.ret.clone())
+        } else {
+            // The type parameters come from the expected function type.
+            let mut found: HashMap<String, Vec<Type>> = HashMap::new();
+            if let Some(Type::Fn(ps, r)) = &want {
+                if ps.len() == sig.params.len() {
+                    for (p, a) in sig.params.iter().zip(ps).chain(std::iter::once((&sig.ret, &**r))) {
+                        if !has_unknown_var(a) {
+                            collect_vars(p, a, &sig.type_params, &mut found);
+                        }
+                    }
+                }
+            }
+            let mut bound = HashMap::new();
+            for v in &sig.type_params {
+                match found.get(v).and_then(|ts| infer_var(ts)) {
+                    Some(t) => {
+                        bound.insert(v.clone(), t);
+                    }
+                    None => {
+                        return Err(CompileError::new(
+                            format!(
+                                "cannot tell what type parameter `{v}` of `{shown}` is here: use it where a function type is expected, as in `List.map(xs, {shown})`, or wrap it in a lambda that writes the parameter types"
+                            ),
+                            span,
+                        ))
+                    }
+                }
+            }
+            let subst = |t: &Type| t.subst(&|n| bound.get(n).cloned()).map_err(|m| CompileError::new(m, span));
+            (sig.params.iter().map(subst).collect::<Result<Vec<_>>>()?, subst(&sig.ret)?)
+        };
         if let Some(t) = &sig.receives {
             return Err(CompileError::new(
                 format!("`{shown}` takes messages (`receives {t}`), so it cannot be used as a value: start it with `spawn`"),
@@ -1774,8 +1824,8 @@ impl FnCtx<'_> {
             None => ExprKind::Call(name.to_string(), args),
         };
         let lambda = Lambda {
-            params: names.into_iter().zip(&sig.params).map(|(n, t)| (n, Some(t.clone()), span)).collect(),
-            ret: Some(sig.ret.clone()),
+            params: names.into_iter().zip(&params).map(|(n, t)| (n, Some(t.clone()), span)).collect(),
+            ret: Some(ret),
             body: vec![Stmt::Return { value: Some(Expr::new(call, span)), span }],
             expr_body: true,
         };
@@ -1834,6 +1884,7 @@ impl FnCtx<'_> {
             in_lambda: true,
             infer: infer.then(|| std::cell::RefCell::new(Vec::new())),
             pipe: Default::default(),
+            want: Default::default(),
         };
         let known = lam.ret.clone().or(exp_ret.filter(|t| !has_unknown_var(t)));
         let ret = match known {
@@ -1886,15 +1937,16 @@ impl FnCtx<'_> {
         let mut found: HashMap<String, Vec<Type>> = HashMap::new();
         let mut arg_types = vec![Type::Void; args.len()];
         // Lambdas last: their parameter types come from the other arguments.
+        let later: Vec<bool> = args.iter().map(|a| self.takes_expected(a, scopes)).collect();
         for (i, (arg, pt)) in args.iter_mut().zip(&sig.params).enumerate() {
-            if !matches!(arg.kind, ExprKind::Lambda(_)) {
+            if !later[i] {
                 let at = self.expr(arg, scopes)?;
                 collect_vars(pt, &at, &sig.type_params, &mut found);
                 arg_types[i] = at;
             }
         }
         for (i, (arg, pt)) in args.iter_mut().zip(&sig.params).enumerate() {
-            if matches!(arg.kind, ExprKind::Lambda(_)) {
+            if later[i] {
                 let known: HashMap<String, Type> =
                     found.iter().filter_map(|(v, ts)| infer_var(ts).map(|t| (v.clone(), t))).collect();
                 let expected = pt

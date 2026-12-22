@@ -21,9 +21,10 @@ Potion is young. Things that do not exist yet:
   Rust).
 - Processes have `spawn`, `send` and `receive` only: no links, monitors,
   registered names, GenServer support or request-and-reply shortcut yet.
-- Generic functions, `receives` functions and the built-in `send` and
-  `self` cannot be used as values without wrapping them in a lambda; a
-  lowercase extern module's function (`lists.reverse`) needs a lambda too.
+- `receives` functions and the built-in `send` and `self` cannot be used
+  as values without wrapping them in a lambda; a lowercase extern module's
+  function (`lists.reverse`) needs a lambda too. A generic function used as
+  a value needs a function type expected where it is used.
 - Functions from Erlang or Elixir are checked only for their number of
   parameters, not what they take or return.
 - Generics have no constraints (`T: number`), no explicit type arguments
