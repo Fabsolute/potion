@@ -1433,8 +1433,71 @@ fn patterns_example() {
             &p("keep_positive({ok, 0})", "{error, <<\"not positive\">>}"),
             &p("keep_positive({error, <<\"x\">>})", "{error, <<\"x\">>}"),
             &p("first_pair([{1, 2}, {3, 4}])", "{1, {1, 2}, [{3, 4}]}"),
+            &p("day_off(sun)", "<<\"weekend\">>"),
+            &p("day_off({vacation, <<\"summer\">>})", "<<\"summer\">>"),
+            &p("day_off(work)", "<<\"no\">>"),
         ],
     );
+
+    let src = r#"
+module Alts {
+    export function nested(p: (atom, int)): int {
+        return match p {
+            (:a | :b, n) if n > 0 -> n,
+            (_, 0 | 1) as whole -> 100,
+            _ -> -1,
+        };
+    }
+    export function mixed(v: (:i, int) | (:f, float)): float {
+        return match v {
+            (:i, x) | (:f, x) -> match x { n: int -> (float) n, f: float -> f },
+        };
+    }
+    export function lists(xs: list<int>): string {
+        return match xs {
+            [] | [_] -> "short",
+            [1, ..._] | [_, 1, ..._] -> "has a 1 early",
+            _ -> "long",
+        };
+    }
+    export function msg(): string receives :ping | :pong | :stop {
+        return receive {
+            :ping | :pong -> "game",
+            :stop -> "stop",
+            after 0 -> "none",
+        };
+    }
+}
+"#;
+    build_files(&[("Alts.potion", src)], &potion::Options::default(), &dir);
+    let a = |call: &str, want: &str| format!("'Potion.Alts':{call} =:= {want}");
+    assert_erlang(
+        &dir,
+        &[
+            &a("nested({b, 5})", "5"),
+            &a("nested({b, 0})", "100"),
+            &a("nested({c, 1})", "100"),
+            &a("nested({c, 7})", "-1"),
+            &a("mixed({i, 2})", "2.0"),
+            &a("mixed({f, 1.5})", "1.5"),
+            &a("lists([])", "<<\"short\">>"),
+            &a("lists([5])", "<<\"short\">>"),
+            &a("lists([5, 1, 2])", "<<\"has a 1 early\">>"),
+            &a("lists([5, 6])", "<<\"long\">>"),
+            "begin self() ! pong, 'Potion.Alts':msg() =:= <<\"game\">> end",
+        ],
+    );
+
+    let err = |src: &str| compile_error(&[("Bad.potion", src)], &potion::Options::default());
+    for (src, want) in [
+        ("module Bad { export function f(d: :a | :b | :c): int { return match d { :a | :b -> 1 }; } }", "does not cover `:c`"),
+        ("module Bad { export function f(p: (atom, int)): int { return match p { (:a, n) | (:b, m) -> 1, _ -> 0 }; } }", "must bind the same names"),
+        ("module Bad { export function f(p: (atom, int)): int { let (:a, n) | (:b, n) = p; return n; } }", "not in `let`"),
+        ("module Bad { export function f(d: :a | :b): int { return match d { :a | :b -> 1, :a -> 2 }; } }", "can never run"),
+    ] {
+        let e = err(src);
+        assert!(e.contains(want), "{src}: {e}");
+    }
 }
 
 #[test]

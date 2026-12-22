@@ -487,6 +487,12 @@ impl FnCtx<'_> {
                 Ok(false)
             }
             Stmt::LetPattern { pattern, value, else_body, span } => {
+                if pattern.has_or() {
+                    return Err(CompileError::new(
+                        "`|` alternatives can be used in `match` and `receive`, not in `let`",
+                        pattern.span().unwrap_or(*span),
+                    ));
+                }
                 let vt = self.value_expr(value, scopes, Mode::Value(None))?;
                 let mut seen: Vec<&str> = Vec::new();
                 for (name, span) in pattern.names() {
@@ -1067,6 +1073,7 @@ impl FnCtx<'_> {
     fn bind(&self, pattern: &mut Pattern, t: &Type, span: Span, scopes: &Scopes, out: &mut Vec<(String, Type)>) -> Result<()> {
         match pattern {
             Pattern::Skip => Ok(()),
+            Pattern::Or(alts, _) => self.bind(&mut alts[0], t, span, scopes, out),
             Pattern::As(inner, name, s) => {
                 self.bind(inner, t, span, scopes, out)?;
                 self.bind(&mut Pattern::Name(name.clone(), *s), t, span, scopes, out)
@@ -1207,6 +1214,49 @@ impl FnCtx<'_> {
     fn bind_pat(&self, pattern: &mut Pattern, t: &Type, scopes: &Scopes) -> Result<Option<Vec<(String, Type)>>> {
         match pattern {
             Pattern::Skip | Pattern::After(_) => Ok(Some(vec![])),
+            Pattern::Or(alts, s) => {
+                let names = |p: &Pattern| {
+                    let mut n: Vec<String> = p.names().into_iter().map(|(n, _)| n.to_string()).collect();
+                    n.sort();
+                    n.dedup();
+                    n
+                };
+                let first = names(&alts[0]);
+                for alt in alts.iter().skip(1) {
+                    let these = names(alt);
+                    if these != first {
+                        let missing = first.iter().find(|n| !these.contains(n)).map(|n| (n, "this alternative"))
+                            .or_else(|| these.iter().find(|n| !first.contains(n)).map(|n| (n, "the first alternative")));
+                        let (name, place) = missing.unwrap();
+                        return Err(CompileError::new(
+                            format!("every alternative of `|` must bind the same names, but `{name}` is not bound in {place}"),
+                            alt.span().unwrap_or(*s),
+                        ));
+                    }
+                }
+                // A name has the union of its types in the alternatives that
+                // can match.
+                let order: Vec<String> = alts[0].names().into_iter().map(|(n, _)| n.to_string()).collect();
+                let mut matched: Vec<Vec<(String, Type)>> = Vec::new();
+                for alt in alts.iter_mut() {
+                    if let Some(b) = self.bind_pat(alt, t, scopes)? {
+                        matched.push(b);
+                    }
+                }
+                if matched.is_empty() {
+                    return Ok(None);
+                }
+                let mut out = Vec::new();
+                for name in order {
+                    let types: Vec<Type> =
+                        matched.iter().filter_map(|b| b.iter().find(|(n, _)| *n == name).map(|(_, t)| t.clone())).collect();
+                    let u = Type::union(types).map_err(|m| {
+                        CompileError::new(format!("`{name}` would have a type that is not allowed: {m}"), *s)
+                    })?;
+                    out.push((name, u));
+                }
+                Ok(Some(out))
+            }
             Pattern::As(inner, name, s) => {
                 // The name has the members of `t` the inner pattern can match.
                 let mut matched = Vec::new();
@@ -2059,6 +2109,7 @@ fn covers_let(p: &Pattern, t: &Type) -> bool {
     match p {
         Pattern::Skip | Pattern::Name(..) => true,
         Pattern::As(p, _, _) => covers_let(p, t),
+        Pattern::Or(alts, _) => alts.iter().any(|p| covers_let(p, t)),
         Pattern::Typed(_, want, _) => t == want || list_widens(want, t),
         Pattern::Literal(e) => matches!((&e.kind, t), (ExprKind::Atom(a), Type::AtomLit(b)) if a == b),
         Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) | Pattern::After(_) => false,
@@ -2120,6 +2171,8 @@ enum P {
     /// A map, range or string prefix pattern: matches some values of the kind
     /// (by `tag`: 0 number, 3 string, 6 map), never all of them.
     Some(u8),
+    /// `p1 | p2`.
+    Or(Vec<P>),
 }
 
 fn to_p(p: &Pattern) -> P {
@@ -2137,6 +2190,7 @@ fn to_p(p: &Pattern) -> P {
         Pattern::Range(..) => P::Some(0),
         Pattern::Prefix(..) => P::Some(3),
         Pattern::Equal(_) | Pattern::After(_) => P::Some(9),
+        Pattern::Or(alts, _) => P::Or(alts.iter().map(to_p).collect()),
     }
 }
 
@@ -2180,6 +2234,7 @@ fn compatible(p: &P, m: &Type) -> bool {
         P::Some(3) => *m == Type::String,
         P::Some(9) => true,
         P::Some(_) => matches!(m, Type::Map(..)),
+        P::Or(alts) => alts.iter().any(|p| compatible(p, m)),
     }
 }
 
@@ -2234,6 +2289,21 @@ impl std::fmt::Display for W {
 fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
     if q.is_empty() {
         return rows.is_empty().then(Vec::new);
+    }
+    // `p1 | p2` in the first column: a row for each alternative; a `q` that
+    // is useful if any alternative is.
+    if rows.iter().any(|r| matches!(r[0], P::Or(_))) {
+        let rows2: Vec<Vec<P>> = rows
+            .iter()
+            .flat_map(|r| match &r[0] {
+                P::Or(alts) => alts.iter().map(|a| [vec![a.clone()], r[1..].to_vec()].concat()).collect(),
+                _ => vec![r.clone()],
+            })
+            .collect();
+        return useful(&rows2, q, tys);
+    }
+    if let P::Or(alts) = &q[0] {
+        return alts.iter().find_map(|a| useful(rows, &[vec![a.clone()], q[1..].to_vec()].concat(), tys));
     }
     let t = &tys[0];
     if let Type::Union(ms) = t {

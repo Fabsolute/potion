@@ -1,5 +1,5 @@
 // `==id` matches a value equal to an existing variable; `pattern as name`
-// also binds the whole matched value.
+// also binds the whole matched value; `p1 | p2` matches either.
 module Patterns {
     export function who(id: int, message: (:user, int)): string {
         return match (message) {
@@ -22,6 +22,15 @@ module Patterns {
             (:ok, n) as whole if n > 0 -> whole,
             (:ok, _) -> (:error, "not positive"),
             (:error, _) as failure -> failure,
+        };
+    }
+
+    // Several patterns in one arm; they bind the same names.
+    export function day_off(day: (:holiday, string) | (:vacation, string) | :sat | :sun | :work): string {
+        return match day {
+            :sat | :sun -> "weekend",
+            (:holiday, name) | (:vacation, name) -> name,
+            :work -> "no",
         };
     }
 

@@ -340,6 +340,7 @@ module Matching {
   | `{tea, coffee: c, "x": 1, [key]: v, ...others}` | a map with those keys (others may exist) |
   | `==id` | a value equal to the variable `id` (as `==`); binds nothing |
   | `pattern as name` | what `pattern` matches; `name` is bound to the whole value |
+  | `:sat \| :sun`, `(:a \| :b, n)` | any of the alternatives |
 
   Patterns nest. A typed name inside a map value needs parentheses:
   `{tea: (t: int)}`, because `{tea: int}` would bind a name; that is an
@@ -348,6 +349,15 @@ module Matching {
   in `let` and `let ... else`. The name has the type of what the pattern
   matched: in `(:ok, n) as whole` on a `Result<int, string>`, `whole` is
   `(:ok, int)`.
+- `p1 | p2 | ...` matches what any alternative matches, at the top of an
+  arm or nested (`(:day, :sat | :sun)`), in `match` and `receive`, not in
+  `let`. Every alternative must bind the same names; a name
+  has the union of its types in the alternatives (`(:i, x) | (:f, x)` on
+  `(:i, int) | (:f, float)` makes `x` an `int | float`). A guard or `as`
+  after the last alternative applies to the whole group:
+  `:sat | :sun as day if open -> ...`. The alternatives count together for
+  the missing-case check. In a typed name `n: int | float` the `|` belongs
+  to the type; write `(n: int) | (n: float)` for alternatives.
 - `==id` takes a variable from before the pattern (never a name bound
   earlier in the same pattern) and compares with Potion's `==`: the types
   must be able to share values, so an `int` variable never matches a

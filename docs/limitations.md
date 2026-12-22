@@ -5,7 +5,7 @@ Potion is young. Things that do not exist yet:
 - No records or structs. Function heads have no clauses: a parameter
   pattern must fit every value of its type, so use `match` in the body to
   choose between cases.
-- One pattern per `match` arm: no `:sat | :sun -> ...`, and no `if let`.
+- No `if let`.
   `==id` takes only a variable (no `==f(x)`, `>10` or `!=id`).
 - Guards can only call the lib functions the BEAM allows in guards
   (`List.length`, `Map.size`, ...), not other functions.

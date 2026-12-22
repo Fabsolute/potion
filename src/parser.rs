@@ -29,6 +29,7 @@
 //!           | "{" pentry ("," pentry)* ","? "}"      pentry := IDENT | key ":" pattern   (map)
 //!           | "==" IDENT                             (equal to an existing variable)
 //!           | pattern "as" IDENT                     (also binds the whole value; `as` is contextual)
+//!           | pattern "|" pattern ("|" pattern)*    (alternatives, same names; in a typed name `n: int | float` the `|` is the type's)
 //! function := ... ("(" params ")") (":" type)? ("receives" type)? block   (`receives` is contextual)
 //! receive  := "receive" "{" arm ("," arm)* ("," "after" expr "->" (expr | block))? "}"   (an expression, like `match`)
 //! spawn    := "spawn" call                      (`spawn`, `send`, `self` and `after` are contextual)
@@ -924,7 +925,16 @@ impl Parser {
     /// `{tea, coffee: c, "x": y, [key]: (a, b), ...others}`.
     /// A pattern, maybe followed by `as name` (which binds the whole value).
     fn pattern(&mut self) -> Result<Pattern> {
+        // `:sat | :sun`: alternatives; `as` after the last one names the whole.
+        let start = self.span();
         let mut p = self.pattern_one()?;
+        if *self.peek() == Tok::Pipe {
+            let mut alts = vec![p];
+            while self.eat(&Tok::Pipe) {
+                alts.push(self.pattern_one()?);
+            }
+            p = Pattern::Or(alts, start);
+        }
         while self.word("as") {
             self.advance();
             let (name, span) = self.ident().map_err(|_| self.unexpected("a name after `as`"))?;
@@ -959,7 +969,7 @@ impl Parser {
                     }
                 }
                 self.expect(Tok::RParen)?;
-                if items.len() == 1 && !comma && matches!(items[0], Pattern::Typed(..) | Pattern::As(..)) {
+                if items.len() == 1 && !comma && matches!(items[0], Pattern::Typed(..) | Pattern::As(..) | Pattern::Or(..)) {
                     // `(t: int)` groups a typed name, as in `{tea: (t: int)}`.
                     return Ok(items.pop().unwrap());
                 }

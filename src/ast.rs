@@ -472,6 +472,9 @@ pub enum Pattern {
     /// The `after <time> -> ...` arm of a `receive`: taken when no message
     /// came in time.
     After(Span),
+    /// `:sat | :sun`: any of the alternatives (two or more), which bind the
+    /// same names.
+    Or(Vec<Pattern>, Span),
 }
 
 impl Pattern {
@@ -486,6 +489,68 @@ impl Pattern {
             Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) => p.names(),
             Pattern::As(p, n, s) => p.names().into_iter().chain(std::iter::once((n.as_str(), *s))).collect(),
             Pattern::Literal(_) | Pattern::Range(..) | Pattern::Equal(_) | Pattern::After(_) => vec![],
+            // The alternatives bind the same names (the type checker checks).
+            Pattern::Or(alts, _) => alts[0].names(),
+        }
+    }
+
+    /// Whether `|` appears anywhere in the pattern.
+    pub fn has_or(&self) -> bool {
+        match self {
+            Pattern::Or(..) => true,
+            Pattern::Tuple(items, _) => items.iter().any(Pattern::has_or),
+            Pattern::List(items, rest, _) => items.iter().chain(rest.as_deref()).any(Pattern::has_or),
+            Pattern::Map(entries, rest, _) => entries.iter().map(|(_, p)| p).chain(rest.as_deref()).any(Pattern::has_or),
+            Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => p.has_or(),
+            _ => false,
+        }
+    }
+
+    /// The patterns without `|` that together match what this one matches:
+    /// `(:a | :b, x)` is `(:a, x)` and `(:b, x)`.
+    pub fn alternatives(&self) -> Vec<Pattern> {
+        fn product(parts: Vec<Vec<Pattern>>) -> Vec<Vec<Pattern>> {
+            parts.into_iter().fold(vec![vec![]], |acc, alts| {
+                acc.iter().flat_map(|prefix| alts.iter().map(move |a| [prefix.clone(), vec![a.clone()]].concat())).collect()
+            })
+        }
+        if !self.has_or() {
+            return vec![self.clone()];
+        }
+        match self {
+            Pattern::Or(alts, _) => alts.iter().flat_map(Pattern::alternatives).collect(),
+            Pattern::Tuple(items, s) => {
+                product(items.iter().map(Pattern::alternatives).collect()).into_iter().map(|items| Pattern::Tuple(items, *s)).collect()
+            }
+            Pattern::List(items, rest, s) => {
+                let mut parts: Vec<Vec<Pattern>> = items.iter().map(Pattern::alternatives).collect();
+                parts.extend(rest.as_deref().map(Pattern::alternatives));
+                let n = items.len();
+                product(parts)
+                    .into_iter()
+                    .map(|mut ps| {
+                        let rest = (ps.len() > n).then(|| Box::new(ps.pop().unwrap()));
+                        Pattern::List(ps, rest, *s)
+                    })
+                    .collect()
+            }
+            Pattern::Map(entries, rest, s) => {
+                let mut parts: Vec<Vec<Pattern>> = entries.iter().map(|(_, p)| p.alternatives()).collect();
+                parts.extend(rest.as_deref().map(Pattern::alternatives));
+                let n = entries.len();
+                product(parts)
+                    .into_iter()
+                    .map(|mut ps| {
+                        let rest = (ps.len() > n).then(|| Box::new(ps.pop().unwrap()));
+                        let entries = entries.iter().map(|(k, _)| k.clone()).zip(ps).collect();
+                        Pattern::Map(entries, rest, *s)
+                    })
+                    .collect()
+            }
+            Pattern::Typed(p, t, s) => p.alternatives().into_iter().map(|p| Pattern::Typed(Box::new(p), t.clone(), *s)).collect(),
+            Pattern::Prefix(x, p, s) => p.alternatives().into_iter().map(|p| Pattern::Prefix(x.clone(), Box::new(p), *s)).collect(),
+            Pattern::As(p, n, s) => p.alternatives().into_iter().map(|p| Pattern::As(Box::new(p), n.clone(), *s)).collect(),
+            _ => vec![self.clone()],
         }
     }
 
@@ -497,6 +562,7 @@ impl Pattern {
             Pattern::List(items, rest, _) => items.iter_mut().chain(rest.as_deref_mut()).flat_map(|p| p.types_mut()).collect(),
             Pattern::Map(entries, _, _) => entries.iter_mut().flat_map(|(_, p)| p.types_mut()).collect(),
             Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => p.types_mut(),
+            Pattern::Or(alts, _) => alts.iter_mut().flat_map(|p| p.types_mut()).collect(),
             _ => vec![],
         }
     }
@@ -507,7 +573,7 @@ impl Pattern {
             Pattern::Typed(_, _, s) | Pattern::Range(_, _, s) | Pattern::Prefix(_, _, s) => Some(*s),
             Pattern::As(p, _, s) => p.span().or(Some(*s)),
             Pattern::Literal(e) | Pattern::Equal(e) => Some(e.span),
-            Pattern::After(s) => Some(*s),
+            Pattern::After(s) | Pattern::Or(_, s) => Some(*s),
             Pattern::Skip => None,
         }
     }
@@ -520,6 +586,7 @@ impl Pattern {
             Pattern::Map(entries, _, _) => entries.iter().flat_map(|(k, p)| std::iter::once(k).chain(p.keys())).collect(),
             Pattern::List(items, rest, _) => items.iter().chain(rest.as_deref()).flat_map(|p| p.keys()).collect(),
             Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => p.keys(),
+            Pattern::Or(alts, _) => alts.iter().flat_map(|p| p.keys()).collect(),
             Pattern::Equal(e) => vec![e],
             Pattern::Literal(_) | Pattern::Range(..) | Pattern::After(_) => vec![],
         }
@@ -534,6 +601,7 @@ impl Pattern {
             }
             Pattern::List(items, rest, _) => items.iter_mut().chain(rest.as_deref_mut()).flat_map(|p| p.keys_mut()).collect(),
             Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => p.keys_mut(),
+            Pattern::Or(alts, _) => alts.iter_mut().flat_map(|p| p.keys_mut()).collect(),
             Pattern::Equal(e) => vec![e],
             Pattern::Literal(_) | Pattern::Range(..) | Pattern::After(_) => vec![],
         }

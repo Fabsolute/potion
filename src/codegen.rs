@@ -954,6 +954,7 @@ impl FnGen {
             Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) | Pattern::After(_) => {
                 unreachable!("the type checker requires `else` for these patterns in `let`")
             }
+            Pattern::Or(..) => unreachable!("the type checker rejects `|` in `let`"),
         }
     }
 
@@ -969,6 +970,7 @@ impl FnGen {
                 var(l, &v)
             }
             Pattern::Literal(e) => self.expr(e, key_env),
+            Pattern::Or(..) => unreachable!("`match_clauses` makes a clause for each alternative"),
             Pattern::As(inner, name, _) => {
                 let p = self.mpattern(l, inner, key_env, env, c);
                 let v = self.fresh_var(name);
@@ -1161,14 +1163,15 @@ impl FnGen {
         before: &mut Vec<String>,
         body: &mut dyn FnMut(&mut Self, usize, Env) -> Vec<String>,
     ) -> Vec<String> {
-        let mut clauses: Vec<String> = arms
-            .iter()
-            .enumerate()
-            .map(|(i, arm)| {
+        // `p1 | p2 -> body` is a clause for each alternative, with the same
+        // guard and body (the BEAM has no alternatives in patterns).
+        let mut clauses: Vec<String> = Vec::new();
+        for (i, arm) in arms.iter().enumerate() {
+            for pattern in arm.pattern.alternatives() {
                 let l = arm.span.line;
                 let mut env2 = env.clone();
                 let mut c = Clause::default();
-                let p = self.mpattern(l, &arm.pattern, env, &mut env2, &mut c);
+                let p = self.mpattern(l, &pattern, env, &mut env2, &mut c);
                 before.append(&mut c.before);
                 if let Some(g) = &arm.guard {
                     self.in_guard = true;
@@ -1177,9 +1180,9 @@ impl FnGen {
                 }
                 let mut code = c.after;
                 code.extend(body(self, i, env2));
-                format!("{{clause,{l},[{p}],{},[{}]}}", guards(&c.guards), code.join(","))
-            })
-            .collect();
+                clauses.push(format!("{{clause,{l},[{p}],{},[{}]}}", guards(&c.guards), code.join(",")));
+            }
+        }
         // The `after` arm of a `receive` comes first: other patterns could
         // match its reference.
         if matches!(arms.last().map(|a| &a.pattern), Some(Pattern::After(_))) {
