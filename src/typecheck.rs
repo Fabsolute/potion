@@ -163,6 +163,9 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
                 pure_type(&f.name, &p.ty, p.span)?;
             }
             scopes.stack[0].insert(p.name.clone(), p.ty.clone());
+            if !p.name.contains('@') {
+                record(&p.name, p.span, &p.ty);
+            }
         }
         if f.pure {
             pure_type(&f.name, &f.ret, f.span)?;
@@ -284,6 +287,39 @@ struct Scopes {
     stack: Vec<HashMap<String, Type>>,
 }
 
+/// The type a name was bound with: a parameter, a `let`, or a name in a
+/// `let` or `match` pattern (with the type narrowed by the pattern). For a
+/// plain `let x = ...;` the span is the statement's (its `let`); otherwise
+/// it is the name's.
+#[derive(Debug, Clone)]
+pub struct BindingType {
+    pub name: String,
+    pub span: Span,
+    pub ty: Type,
+}
+
+thread_local! {
+    static BINDINGS: std::cell::RefCell<Option<Vec<BindingType>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn record(name: &str, span: Span, ty: &Type) {
+    BINDINGS.with(|b| {
+        if let Some(v) = b.borrow_mut().as_mut() {
+            v.push(BindingType { name: name.to_string(), span, ty: ty.clone() });
+        }
+    });
+}
+
+/// Runs `f` (which type-checks) and also returns the types of the names
+/// bound while checking, for editors. A check that fails still returns the
+/// bindings seen before the error.
+pub fn with_binding_types<R>(f: impl FnOnce() -> R) -> (R, Vec<BindingType>) {
+    let outer = BINDINGS.with(|b| b.replace(Some(Vec::new())));
+    let r = f();
+    let got = BINDINGS.with(|b| b.replace(outer)).unwrap_or_default();
+    (r, got)
+}
+
 impl Scopes {
     fn lookup(&self, name: &str) -> Option<Type> {
         self.stack.iter().rev().find_map(|s| s.get(name).cloned())
@@ -332,7 +368,8 @@ impl FnCtx<'_> {
 
     fn stmt(&self, stmt: &mut Stmt, scopes: &mut Scopes) -> Result<bool> {
         match stmt {
-            Stmt::Let { name, ty, value, .. } => {
+            Stmt::Let { name, ty, value, span } => {
+                let let_span = *span;
                 let vt = self.value_expr(value, scopes, Mode::Value(ty.clone()))?;
                 if vt == Type::Void || *ty == Some(Type::Void) {
                     return Err(CompileError::new(
@@ -353,6 +390,7 @@ impl FnCtx<'_> {
                     }
                     None => vt,
                 };
+                record(name, let_span, &vt);
                 scopes.stack.last_mut().unwrap().insert(name.clone(), vt);
                 Ok(false)
             }
@@ -397,8 +435,12 @@ impl FnCtx<'_> {
                         }
                     }
                 }
+                let spans: Vec<(String, Span)> = pattern.names().into_iter().map(|(n, s)| (n.to_string(), s)).collect();
                 let scope = scopes.stack.last_mut().unwrap();
                 for (name, t) in bound {
+                    if let Some((_, s)) = spans.iter().find(|(n, _)| *n == name) {
+                        record(&name, *s, &t);
+                    }
                     scope.insert(name, t);
                 }
                 Ok(false)
@@ -1061,6 +1103,11 @@ impl FnCtx<'_> {
             let bound = self
                 .bind_pat(&mut arm.pattern, &vt, scopes)?
                 .ok_or_else(|| CompileError::new(format!("this pattern can never match a `{vt}`"), arm.span))?;
+            for (name, s) in arm.pattern.names() {
+                if let Some((_, t)) = bound.iter().find(|(n, _)| n == name) {
+                    record(name, s, t);
+                }
+            }
             scopes.stack.push(bound.into_iter().collect());
             let result = (|| -> Result<()> {
                 if let Some(g) = &mut arm.guard {

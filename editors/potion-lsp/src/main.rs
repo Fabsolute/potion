@@ -22,7 +22,7 @@ use lsp_types::notification::{
 };
 use lsp_types::request::{
     Completion, DocumentHighlightRequest, DocumentSymbolRequest, Formatting, GotoDefinition,
-    References, Rename, Request as _,
+    HoverRequest, References, Rename, Request as _,
 };
 use lsp_types::*;
 
@@ -49,6 +49,7 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
         references_provider: Some(OneOf::Left(true)),
         document_highlight_provider: Some(OneOf::Left(true)),
         rename_provider: Some(OneOf::Left(true)),
+        hover_provider: Some(HoverProviderCapability::Simple(true)),
         ..Default::default()
     };
     let init = serde_json::json!({
@@ -203,6 +204,14 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                 serde_json::to_value(CompletionResponse::Array(items)).unwrap()
             })
         }
+        HoverRequest::METHOD => serde_json::from_value::<HoverParams>(req.params).ok().map(|p| {
+            let tdp = p.text_document_position_params;
+            let text = docs.get(&tdp.text_document.uri.to_string()).map(String::as_str).unwrap_or("");
+            let path = uri_to_path(&tdp.text_document.uri);
+            let line0 = tdp.position.line as usize;
+            let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
+            serde_json::to_value(hover(path.as_deref(), text, line0, col)).unwrap()
+        }),
         GotoDefinition::METHOD => {
             serde_json::from_value::<GotoDefinitionParams>(req.params).ok().map(|p| {
                 let tdp = p.text_document_position_params;
@@ -725,6 +734,57 @@ fn type_name(t: &potion::ast::Type) -> String {
     t.to_string()
 }
 
+// ---------- hover ----------
+
+/// The type of the name under the cursor: a variable or parameter (as the
+/// compiler bound it, narrowed by its pattern), a function's signature, or a
+/// type declaration.
+fn hover(path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<Hover> {
+    let r = resolve::resolve(text)?;
+    let tok = r.token_at(line0, col)?;
+    let range = Some(token_range(text, &r.tokens[tok]));
+    let sym = &r.symbols[*r.refs.get(&tok)?];
+    let def = &r.tokens[sym.def];
+    let shown = match sym.kind {
+        resolve::SymKind::Variable | resolve::SymKind::Parameter => {
+            let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, text));
+            let at = |line: usize, col0: usize| (line, col0 + 1);
+            let name_at = at(def.line, def.col);
+            // A plain `let x` is recorded at its `let`.
+            let let_at = (sym.def > 0 && r.tokens[sym.def - 1].text == "let")
+                .then(|| at(r.tokens[sym.def - 1].line, r.tokens[sym.def - 1].col));
+            let b = bindings.iter().rev().find(|b| {
+                b.name == sym.name && (Some((b.span.line, b.span.col)) == let_at || (b.span.line, b.span.col) == name_at)
+            })?;
+            format!("{}: {}", sym.name, b.ty)
+        }
+        resolve::SymKind::Function | resolve::SymKind::Type | resolve::SymKind::Module => {
+            let item = document_symbols(text).into_iter().find_map(|m| {
+                if m.name == sym.name && sym.kind == resolve::SymKind::Module {
+                    return Some(format!("module {}", m.name));
+                }
+                let c = m.children?.into_iter().find(|c| c.name == sym.name && c.selection_range == token_range(text, def))?;
+                let detail = c.detail.unwrap_or_default();
+                Some(if sym.kind == resolve::SymKind::Type {
+                    format!("type {} = {detail}", c.name)
+                } else {
+                    // detail: `export pure (x: int): int`
+                    let (mods, sig) = detail.split_at(detail.find('(').unwrap_or(0));
+                    format!("{mods}function {}{sig}", c.name)
+                })
+            });
+            item?
+        }
+    };
+    Some(Hover {
+        contents: HoverContents::Markup(MarkupContent {
+            kind: MarkupKind::Markdown,
+            value: format!("```potion\n{shown}\n```"),
+        }),
+        range,
+    })
+}
+
 // ---------- diagnostics ----------
 
 /// Type-checks with the modules it calls loaded from disk (next to the file).
@@ -1128,6 +1188,32 @@ mod tests {
         assert_eq!((r.start.line, r.start.character, r.end.character), (0, 0, 11));
         let r = warning_range(text, 3, 5);
         assert_eq!((r.start.line, r.start.character), (2, 20));
+    }
+
+    fn hover_text(src: &str, line0: usize, col: usize) -> Option<String> {
+        match hover(None, src, line0, col)?.contents {
+            HoverContents::Markup(m) => Some(m.value.trim_start_matches("```potion\n").trim_end_matches("\n```").to_string()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn hover_shows_types() {
+        let src = "module M {\n    type R = (:ok, int) | (:error, string);\n    export function f(r: R, (w, h): (int, float)): int {\n        let x = w + 1;\n        let n = match (r) {\n            (:ok, v) -> v,\n            (:error, msg) -> 0,\n        };\n        let [first, ...rest] = [1, 2];\n        return x + n + first + g(h);\n    }\n    function g(y: float): int {\n        return 1;\n    }\n}\n";
+        // a `let`, at its definition and at a use
+        assert_eq!(hover_text(src, 3, 13).as_deref(), Some("x: int"));
+        assert_eq!(hover_text(src, 9, 16).as_deref(), Some("x: int"));
+        // parameters, also from a pattern parameter
+        assert_eq!(hover_text(src, 2, 22).as_deref(), Some("r: (:error, string) | (:ok, int)"));
+        assert_eq!(hover_text(src, 2, 33).as_deref(), Some("h: float"));
+        // match arm bindings are narrowed
+        assert_eq!(hover_text(src, 5, 19).as_deref(), Some("v: int"));
+        assert_eq!(hover_text(src, 6, 22).as_deref(), Some("msg: string"));
+        // list pattern
+        assert_eq!(hover_text(src, 8, 25).as_deref(), Some("rest: list<int>"));
+        // a function and a type
+        assert_eq!(hover_text(src, 9, 31).as_deref(), Some("function g(y: float): int"));
+        assert_eq!(hover_text(src, 1, 9).as_deref(), Some("type R = (:ok, int) | (:error, string)"));
     }
 
     #[test]
