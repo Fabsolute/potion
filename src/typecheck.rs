@@ -2047,6 +2047,9 @@ impl FnCtx<'_> {
     fn keyed_call(&self, e: &mut Expr, sup: &str, path: &str, keys: &[Type], server: &Type, f: &str, mut args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
         let whole = format!("{sup}.{path}");
+        if self.pure {
+            return Err(CompileError::new(format!("pure function `{}` cannot reach a server (`{whole}`)", self.name), span));
+        }
         let typed = |kind: ExprKind, t: Type| {
             let mut x = Expr::new(kind, span);
             x.ty = Some(t);

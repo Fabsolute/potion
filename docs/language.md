@@ -1335,6 +1335,11 @@ module Store {
   that keeps crashing closes alone, and the other keys and the supervisor
   go on (one without `manual` opens again when it is next used). One that
   was stopped stays closed until it is started or, without `manual`, used.
+- Opening happens at `Shop.Cart(42)`: a `server<Cart>` kept from before a
+  stop does not open the server again (a call on it fails); write
+  `Shop.Cart(42)` again. `send` and `send_after` go to the server running
+  at that moment, and if its `init` fails, `Shop.Cart(42)` and `start`
+  raise.
 - Paths work as for other children, also inside copies:
   `App.PaymentsEu.Cart(42)`. A server opened per key cannot be passed to a
   sibling (`Gateway(cart: Cart)`): there is no single one.

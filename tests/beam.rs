@@ -2765,10 +2765,15 @@ fn servers_opened_per_key() {
         return;
     }
     let example = read_example("Carts.potion");
-    let extra = "module KeyedUse {\n\
+    let extra = "server Bad(id: int) { function init(state: Bad): Bad { return {...state, id: state.id / (state.id - state.id)}; } \
+                 export call get(state: Bad): int { return state.id; } }\n\
+                 supervisor Other { Bad(id: _); }\n\
+                 module KeyedUse {\n\
         export function clear(u: int): list<string> { App.Cart(u).add(\"x\"); send(App.Cart(u), :clear); return App.Cart(u).items(); }\n\
         export function by_pid(u: int): list<string> { App.Cart(u).add(\"x\"); let p: pid<:clear> = App.Cart(u); send(p, :clear); return App.Cart(u).items(); }\n\
         export function held(u: int): server<Cart> { return App.Cart(u); }\n\
+        export function later(u: int): list<string> { App.Cart(u).add(\"x\"); send_after(App.Cart(u), :clear, 20); return App.Cart(u).items(); }\n\
+        export function cast_closed(): bool { App.Room(\"Kiev\", 9).leave(); return true; }\n\
         export function is_server(x: server<Cart> | (int, int)): bool { return match x { (a, b) -> false, s -> true }; }\n\
     }\n";
     let dir = out_dir("keyed");
@@ -2805,6 +2810,13 @@ fn servers_opened_per_key() {
             "begin R = 'Potion.keyed@':'get@'('Potion.App.Room', {<<\"Oslo\">>, 1}), {'EXIT', {noproc, _}} = (catch 'Potion.Room':enter(R)), \
              none = 'Potion.keyed@':'find@'('Potion.App.Room', {<<\"Oslo\">>, 1}), ok = 'Potion.keyed@':'stop@'('Potion.App.Room', {<<\"Lund\">>, 3}), \
              [] =:= 'Potion.keyed@':'keys@'('Potion.App.Room') end",
+            // `send_after`; a cast to a closed `manual` key is lost.
+            "begin [<<\"x\">>] = 'Potion.KeyedUse':later(60), timer:sleep(100), [] =:= 'Potion.Cart':items('Potion.KeyedUse':held(60)) end",
+            "'Potion.KeyedUse':cast_closed()",
+            // A server whose `init` fails: `App.Bad(1)` and `start` raise.
+            "begin ok = 'Potion.Other':start(), {'EXIT', {{server_start_failed, 'Potion.Other.Bad', 1, _}, _}} = (catch 'Potion.keyed@':'get@'('Potion.Other.Bad', 1)), \
+             {'EXIT', {{server_start_failed, 'Potion.Other.Bad', 2, _}, _}} = (catch 'Potion.keyed@':'start@'('Potion.Other.Bad', 2)), \
+             [] =:= 'Potion.keyed@':'keys@'('Potion.Other.Bad') end",
             // Copies have their own carts.
             "'Potion.Carts':copies() =:= {2, 1}",
         ],
@@ -2831,6 +2843,14 @@ fn servers_opened_per_key() {
         potion::erlc(&potion::write_forms(o, &plain).unwrap(), &plain).unwrap();
     }
     assert_erlang(&plain, &["42 =:= 'Potion.Use2':f()"]);
+    // The server from a `use`d namespace, the supervisor outside it.
+    let plain = out_dir("keyed_use");
+    std::fs::create_dir_all(plain.join("Shop")).unwrap();
+    std::fs::write(plain.join("Shop/Cart.potion"), format!("namespace Shop;\n{cart}")).unwrap();
+    std::fs::write(plain.join("App.potion"), "use Shop;\nsupervisor Inner { Cart(user_id: _); }\nsupervisor App { Inner(); }").unwrap();
+    let user = "module Use3 { export function f(): int { App.start(); return App.Cart(42).count(); } }";
+    std::fs::write(plain.join("Use3.potion"), user).unwrap();
+    potion::check_file(&plain.join("Use3.potion"), user, &[]).unwrap_or_else(|e| panic!("use: {}", e.message));
     // Mistakes.
     let cases: &[(&str, &str)] = &[
         ("module U { export function f() { App.Cart(\"42\").items(); } }", "the key of `App.Cart` is `int`"),
@@ -2839,6 +2859,7 @@ fn servers_opened_per_key() {
         ("module U { export function f() { App.Cart.get(1); } }", "`App.Cart` itself has `find`, `keys`, `start` and `stop`"),
         ("module U { export function f() { App.Room(\"Lund\").enter(); } }", "`App.Room` takes 2 arguments (the key), as in `App.Room(\"ada\", 42)`, found 1"),
         ("module U { export function f() { App.Room.keys(1); } }", "`App.Room.keys` takes 0 arguments (the key), found 1"),
+        ("module U { export pure function f(): int64 { App.Cart.stop(1); return 1; } }", "pure function `f` cannot reach a server (`App.Cart`)"),
         ("supervisor B { Cart(user_id: _); }\nmodule U { export function f() { B.Cart(1).items(); App.Eu.Cart(1).items(); } }", "supervisor `App` has no server `App.Eu.Cart`"),
     ];
     for (user, expected) in cases {

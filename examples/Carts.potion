@@ -34,6 +34,10 @@ server Room(city: string, number: int, guests: int = 0) {
     export call enter(state: Room): (string, Room) {
         return (String.join([state.city, Int.to_string(state.number)], " "), {...state, guests: state.guests + 1});
     }
+
+    export cast leave(state: Room): Room {
+        return {...state, guests: state.guests - 1};
+    }
 }
 
 // `_` gives a field at run time: those fields are the key. The other

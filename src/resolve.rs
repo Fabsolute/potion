@@ -260,17 +260,25 @@ pub fn qualified_types(module: &mut Module, modules: &dyn Fn(&str) -> Option<Mod
 /// A supervisor's children that are supervisors (`Payments();`): marks them
 /// and drops their `child@` functions, which only servers need.
 fn supervisor_children(module: &mut Module, modules: &dyn Fn(&str) -> Option<Module>) -> Result<(), CompileError> {
+    if module.supervisor.is_none() {
+        return Ok(());
+    }
+    let me = module.clone();
     let Some(sup) = &mut module.supervisor else { return Ok(()) };
     for c in sup.children.iter_mut().filter(|c| c.supervisor.is_none()) {
         let mut found = if c.ty == module.name { None } else { modules(&c.ty) };
         // Not yet resolved (a module loaded alone, by the editor's check):
-        // `Cart` in `namespace Shop` is `Shop.Cart`.
-        if let (None, Some(ns), false) = (&found, &module.namespace, c.ty.contains('.')) {
-            let full = format!("{ns}.{}", c.ty);
-            if full != module.name {
-                found = modules(&full);
-                if found.is_some() {
+        // the names it may mean, as a whole build resolves them (its
+        // namespace, then its `use`s).
+        if found.is_none() && c.ty != module.name {
+            for full in candidates(&me, &c.ty) {
+                if full == module.name {
+                    continue;
+                }
+                if let Some(m) = modules(&full) {
+                    found = Some(m);
                     c.ty = full;
+                    break;
                 }
             }
         }
