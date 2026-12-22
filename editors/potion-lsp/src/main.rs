@@ -1436,6 +1436,11 @@ fn check(path: Option<&Path>, text: &str) -> Result<Vec<potion::Warning>, potion
     Ok(potion::typecheck::warnings(&module))
 }
 
+/// An unused function, `use`, extern function or loop label.
+fn unused_warning(message: &str) -> bool {
+    message.contains(" is never used") || message.contains(" never called")
+}
+
 #[cfg(test)]
 pub fn diagnostics(text: &str) -> Vec<Diagnostic> {
     diagnostics_for(None, text)
@@ -1449,9 +1454,10 @@ pub fn diagnostics_for(path: Option<&Path>, text: &str) -> Vec<Diagnostic> {
                 range: warning_range(text, w.span.line, w.span.col),
                 severity: Some(DiagnosticSeverity::WARNING),
                 source: Some("potion".into()),
+                // Editors grey out unused code: only the "never used" warnings
+                // (not "this loop may never end").
+                tags: unused_warning(&w.message).then(|| vec![DiagnosticTag::UNNECESSARY]),
                 message: w.message,
-                // Editors grey out unused code.
-                tags: Some(vec![DiagnosticTag::UNNECESSARY]),
                 ..Default::default()
             })
             .collect(),
@@ -2463,6 +2469,15 @@ mod cross_module_tests {
         assert!(r.symbol_at(2, 31).is_some() && r.symbol_at(2, 46).is_some());
         // `u8` and `bytes` are segment kinds, not names
         assert_eq!(r.symbol_at(2, 18), None);
+    }
+
+    #[test]
+    fn only_unused_warnings_fade() {
+        let src = "module M {\n    export function f(x: int): int {\n        spin: while x > 0 {\n            let y = 1;\n        }\n        return x;\n    }\n}\n";
+        let d = diagnostics(src);
+        let faded: Vec<bool> = d.iter().map(|d| d.tags.is_some()).collect();
+        assert!(d.iter().any(|d| d.message.starts_with("label `spin` is never used") && d.tags.is_some()), "{d:?}");
+        assert!(d.iter().any(|d| d.message.starts_with("this loop may never end") && d.tags.is_none()), "{faded:?}");
     }
 
     #[test]
