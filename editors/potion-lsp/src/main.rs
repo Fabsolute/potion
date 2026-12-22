@@ -877,9 +877,10 @@ fn process_members(s: DocumentSymbol, dot: bool, ctor: bool) -> Vec<CompletionIt
             .collect();
     }
     let params: Vec<String> = fields().map(|c| format!("{}: {}", c.name, c.detail.clone().unwrap_or_default())).collect();
+    // `init` and `terminate` are called by the server itself.
     let mut items: Vec<_> = children
         .iter()
-        .filter(|c| c.kind == SymbolKind::FUNCTION)
+        .filter(|c| c.kind == SymbolKind::FUNCTION && !matches!(c.name.as_str(), "init" | "terminate"))
         .map(|c| item(&c.name, CompletionItemKind::FUNCTION, c.detail.clone().unwrap_or_default()))
         .collect();
     for (name, what) in [("start", "linked to the caller"), ("start_detached", "not linked")] {
@@ -1733,6 +1734,13 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                     format!("server<{target}>")
                 } else {
                     format!("{}server<{target}> by {}", if manual { "manual " } else { "" }, keys.join(", "))
+                };
+                // `... idle_timeout 60_000;`
+                let after = if named { c + 3 } else { c + 1 };
+                let detail = if next(after) == "idle_timeout" {
+                    format!("{detail}, idle_timeout {}", next(after + 1))
+                } else {
+                    detail
                 };
                 let r = token_range(text, at);
                 add(&mut stack, &mut modules, DocumentSymbol {
