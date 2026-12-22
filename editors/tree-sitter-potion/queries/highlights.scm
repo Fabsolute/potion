@@ -93,3 +93,8 @@
 (prefix_pattern "+" @operator)
 (try_expression "?" @operator)
 (let_statement "else" @keyword)
+
+; Qualified types: `Shop.Price`
+(qualified_type module: (identifier) @type)
+(qualified_type name: (identifier) @type)
+(type_declaration (visibility) @keyword)

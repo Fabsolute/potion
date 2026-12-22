@@ -210,7 +210,7 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
             let path = uri_to_path(&tdp.text_document.uri);
             let line0 = tdp.position.line as usize;
             let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
-            serde_json::to_value(hover(path.as_deref(), text, line0, col)).unwrap()
+            serde_json::to_value(hover(docs, path.as_deref(), text, line0, col)).unwrap()
         }),
         GotoDefinition::METHOD => {
             serde_json::from_value::<GotoDefinitionParams>(req.params).ok().map(|p| {
@@ -456,40 +456,70 @@ fn path_to_uri(path: &Path) -> Option<Uri> {
 /// `Module` / `Module.function` under the cursor -> its definition in Module.potion.
 fn remote_definition(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<Location> {
     let text = docs.get(&tdp.text_document.uri.to_string())?;
-    let here = uri_to_path(&tdp.text_document.uri)?;
-    let r = analyze(Some(&here), text)?;
+    let here = uri_to_path(&tdp.text_document.uri);
     let line0 = tdp.position.line as usize;
     let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
-    let (module, function) = r.remote_at(line0, col)?.clone();
-    // A shared extern declared in another file of the project.
-    let shared = project::shared(&here, text);
-    if let Some(sm) = shared.modules.get(&module) {
-        let path = match &function {
-            Some(f) => sm.functions.iter().find(|(ef, _)| &ef.name == f).map(|(_, p)| p.clone())?,
-            None => sm.path.clone(),
-        };
+    let (path, target_text, tr, sym) = remote_target(docs, here.as_deref(), text, line0, col)?;
+    Some(Location { uri: path_to_uri(&path)?, range: token_range(&target_text, &tr.tokens[tr.symbols[sym].def]) })
+}
+
+/// What the module, function or type of another file under the cursor is
+/// declared as: (file, its text, resolved, symbol). Covers `Module.f`,
+/// `Module` (Potion, shared extern or lib), `Shop.Price` and built-in types
+/// such as `Option`.
+fn remote_target(
+    docs: &Docs,
+    here: Option<&Path>,
+    text: &str,
+    line0: usize,
+    col: usize,
+) -> Option<(PathBuf, String, resolve::Resolved, usize)> {
+    let r = analyze(here, text)?;
+    let tok = r.token_at(line0, col)?;
+    let open = |path: PathBuf| -> Option<(PathBuf, String, resolve::Resolved)> {
         let target_text = file_text(docs, &path)?;
         let tr = resolve::resolve(&target_text)?;
-        let sym = match &function {
-            Some(f) => *tr.extern_fns.get(&(module.clone(), f.clone()))?,
-            None => *tr.extern_modules.get(&module)?,
-        };
-        return Some(Location {
-            uri: path_to_uri(&path)?,
-            range: token_range(&target_text, &tr.tokens[tr.symbols[sym].def]),
-        });
+        Some((path, target_text, tr))
+    };
+    // The file of Potion module `module`: in the project, else in lib.
+    let module_file = |module: &str| here.and_then(|h| project::module_file(h, module)).or_else(|| lib_file(module));
+    if let Some((module, ty)) = r.remote_types.get(&tok).or_else(|| r.lib_types.get(&tok)) {
+        let (path, target_text, tr) = open(module_file(module)?)?;
+        let sym = *tr.types.get(ty)?;
+        return Some((path, target_text, tr, sym));
     }
-    let target = project::module_file(&here, &module)?;
-    let target_text = file_text(docs, &target)?;
-    let tr = resolve::resolve(&target_text)?;
+    let (module, function) = r.remote.get(&tok)?.clone();
+    // A shared extern declared in another file of the project.
+    if let Some(here) = here {
+        let shared = project::shared(here, text);
+        if let Some(sm) = shared.modules.get(&module) {
+            let path = match &function {
+                Some(f) => sm.functions.iter().find(|(ef, _)| &ef.name == f).map(|(_, p)| p.clone())?,
+                None => sm.path.clone(),
+            };
+            let (path, target_text, tr) = open(path)?;
+            let sym = match &function {
+                Some(f) => *tr.extern_fns.get(&(module.clone(), f.clone()))?,
+                None => *tr.extern_modules.get(&module)?,
+            };
+            return Some((path, target_text, tr, sym));
+        }
+    }
+    let (path, target_text, tr) = open(module_file(&module)?)?;
     let sym = match &function {
         Some(f) => *tr.functions.get(f)?,
         None => tr.module.as_ref().filter(|(n, _)| *n == module)?.1,
     };
-    Some(Location {
-        uri: path_to_uri(&target)?,
-        range: token_range(&target_text, &tr.tokens[tr.symbols[sym].def]),
-    })
+    Some((path, target_text, tr, sym))
+}
+
+/// The file of lib module `module` (`Core`), written out once so editors
+/// can open it.
+fn lib_file(module: &str) -> Option<PathBuf> {
+    let (file, _) = potion::builtin::source_of(module)?;
+    let dir = std::env::temp_dir().join(format!("potion-lib-{}", env!("CARGO_PKG_VERSION")));
+    potion::builtin::write_to(&dir).ok()?;
+    Some(dir.join(file))
 }
 
 /// After `Module.`: the exported functions of Module.
@@ -573,7 +603,7 @@ fn potion_module_completions(text: &str, here: &Path, written: &str) -> Option<V
     let exists = |m: &str| modules.iter().any(|(n, _)| n == m);
     let mut items = Vec::new();
     let full = r.qualify_name(written, &exists);
-    if let Some(target) = project::module_file(here, &full) {
+    if let Some(target) = project::module_file(here, &full).or_else(|| lib_file(&full)) {
         items.extend(module_exports(&target).unwrap_or_default());
     }
     let mut seen = std::collections::HashSet::new();
@@ -666,9 +696,23 @@ fn module_completions(text: &str, here: &Path) -> Vec<CompletionItem> {
 /// The exported functions of the Potion module in `target`.
 fn module_exports(target: &Path) -> Option<Vec<CompletionItem>> {
     let src = std::fs::read_to_string(target).ok()?;
-    let m = potion::parser::parse(potion::lexer::lex(&src).ok()?).ok()?;
+    // Unresolved: types as written (`Option<T>`, not expanded).
+    let m = potion::parser::parse_unresolved(potion::lexer::lex(&src).ok()?).ok()?;
+    let types = m.types.iter().filter(|d| d.export).map(|d| CompletionItem {
+        label: d.name.clone(),
+        kind: Some(CompletionItemKind::TYPE_PARAMETER),
+        detail: Some(if d.params.is_empty() {
+            format!("type = {}", type_name(&d.ty))
+        } else {
+            format!("type<{}> = {}", d.params.join(", "), type_name(&d.ty))
+        }),
+        ..Default::default()
+    });
     Some(
-        m.functions
+        types
+            .collect::<Vec<_>>()
+            .into_iter()
+            .chain(m.functions
             .iter()
             .filter(|f| f.visibility == potion::ast::Visibility::Export)
             .map(|f| {
@@ -685,7 +729,7 @@ fn module_exports(target: &Path) -> Option<Vec<CompletionItem>> {
                     )),
                     ..Default::default()
                 }
-            })
+            }))
             .collect(),
     )
 }
@@ -739,11 +783,20 @@ fn type_name(t: &potion::ast::Type) -> String {
 /// The type of the name under the cursor: a variable or parameter (as the
 /// compiler bound it, narrowed by its pattern), a function's signature, or a
 /// type declaration.
-fn hover(path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<Hover> {
+fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<Hover> {
     let r = resolve::resolve(text)?;
     let tok = r.token_at(line0, col)?;
     let range = Some(token_range(text, &r.tokens[tok]));
-    let sym = &r.symbols[*r.refs.get(&tok)?];
+    let markdown = |shown: String| Hover {
+        contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value: format!("```potion\n{shown}\n```") }),
+        range,
+    };
+    let Some(&sym_id) = r.refs.get(&tok) else {
+        // Declared in another file, or in lib.
+        let (_, target_text, tr, sym) = remote_target(docs, path, text, line0, col)?;
+        return item_hover(&target_text, &tr, sym).map(markdown);
+    };
+    let sym = &r.symbols[sym_id];
     let def = &r.tokens[sym.def];
     let shown = match sym.kind {
         resolve::SymKind::Variable | resolve::SymKind::Parameter => {
@@ -758,36 +811,45 @@ fn hover(path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<Ho
             })?;
             format!("{}: {}", sym.name, b.ty)
         }
-        // `<T>`: a type parameter
-        resolve::SymKind::Type if sym.def > 0 && matches!(r.tokens[sym.def - 1].text.as_str(), "<" | ",") => {
-            format!("type parameter {}", sym.name)
-        }
-        resolve::SymKind::Function | resolve::SymKind::Type | resolve::SymKind::Module => {
-            let item = document_symbols(text).into_iter().find_map(|m| {
-                if m.name == sym.name && sym.kind == resolve::SymKind::Module {
-                    return Some(format!("module {}", m.name));
-                }
-                let c = m.children?.into_iter().find(|c| c.name == sym.name && c.selection_range == token_range(text, def))?;
-                let detail = c.detail.unwrap_or_default();
-                Some(if sym.kind == resolve::SymKind::Type && detail.starts_with('<') {
-                    format!("type {}{detail}", c.name)
-                } else if sym.kind == resolve::SymKind::Type {
-                    format!("type {} = {detail}", c.name)
-                } else {
-                    // detail: `export pure (x: int): int`, `export <T>(xs: list<T>): T`
-                    let (mods, sig) = detail.split_at(detail.find(['<', '(']).unwrap_or(0));
-                    format!("{mods}function {}{sig}", c.name)
-                })
-            });
-            item?
-        }
+        _ => item_hover(text, &r, sym_id)?,
     };
-    Some(Hover {
-        contents: HoverContents::Markup(MarkupContent {
-            kind: MarkupKind::Markdown,
-            value: format!("```potion\n{shown}\n```"),
-        }),
-        range,
+    Some(markdown(shown))
+}
+
+/// How a module, function or type declaration reads in a hover:
+/// `export function first<T>(xs: list<T>): Option<T>`, `type Pair<T> = (T, T)`.
+fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String> {
+    let sym = &r.symbols[sym_id];
+    let def = &r.tokens[sym.def];
+    // `<T>`: a type parameter
+    if sym.kind == resolve::SymKind::Type && sym.def > 0 && matches!(r.tokens[sym.def - 1].text.as_str(), "<" | ",") {
+        return Some(format!("type parameter {}", sym.name));
+    }
+    let range = token_range(text, def);
+    document_symbols(text).into_iter().find_map(|m| {
+        if m.selection_range == range {
+            return Some(match m.detail {
+                Some(d) => format!("module {} ({d})", m.name),
+                None => format!("module {}", m.name),
+            });
+        }
+        let c = m.children?.into_iter().find(|c| c.selection_range == range)?;
+        let detail = c.detail.unwrap_or_default();
+        Some(if sym.kind == resolve::SymKind::Type {
+            let (export, rest) = match detail.strip_prefix("export ") {
+                Some(rest) => ("export ", rest),
+                None => ("", detail.as_str()),
+            };
+            if rest.starts_with('<') {
+                format!("{export}type {}{rest}", c.name)
+            } else {
+                format!("{export}type {} = {rest}", c.name)
+            }
+        } else {
+            // detail: `export pure (x: int): int`, `export <T>(xs: list<T>): T`
+            let (mods, sig) = detail.split_at(detail.find(['<', '(']).unwrap_or(0));
+            format!("{mods}function {}{sig}", c.name)
+        })
     })
 }
 
@@ -1001,15 +1063,18 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             && name.kind == potion_fmt::Kind::Word
             && toks.get(i + 2).is_some_and(|e| e.text == "=" || e.text == "<")
             && i > 0
-            && matches!(toks[i - 1].text.as_str(), "{" | "}" | ";")
+            && matches!(toks[i - 1].text.as_str(), "{" | "}" | ";" | "export")
         {
             // `type R = (:ok, int) | :none;`: the type as detail;
-            // `type Pair<T> = (T, T);`: `<T> = (T, T)`.
-            let mut detail = String::new();
+            // `type Pair<T> = (T, T);`: `<T> = (T, T)`; `export ` first
+            // for an exported type.
+            let mut detail = if toks[i - 1].text == "export" { "export ".to_string() } else { String::new() };
             let mut j = if toks[i + 2].text == "<" { i + 2 } else { i + 3 };
             while j < toks.len() && toks[j].text != ";" {
                 let s = toks[j].text.as_str();
-                let glue = matches!(s, ")" | "," | ">" | "<") || detail.ends_with(['(', '<']) || detail.is_empty();
+                let glue = matches!(s, ")" | "," | ">" | "<" | ".")
+                    || detail.ends_with(['(', '<', '.', ' '])
+                    || detail.is_empty();
                 if !glue {
                     detail.push(' ');
                 }
@@ -1198,7 +1263,7 @@ mod tests {
     }
 
     fn hover_text(src: &str, line0: usize, col: usize) -> Option<String> {
-        match hover(None, src, line0, col)?.contents {
+        match hover(&Docs::new(), None, src, line0, col)?.contents {
             HoverContents::Markup(m) => Some(m.value.trim_start_matches("```potion\n").trim_end_matches("\n```").to_string()),
             _ => None,
         }
@@ -1230,6 +1295,15 @@ mod tests {
         assert_eq!(hover_text(src, 6, 17).as_deref(), Some("export function twice<T>(x: T): Pair<T>"));
         assert_eq!(hover_text(src, 2, 29).as_deref(), Some("x: T"));
         assert_eq!(hover_text(src, 2, 33).as_deref(), Some("type parameter T"));
+    }
+
+    #[test]
+    fn hover_exported_and_lib_types() {
+        let src = "module M {\n    export type Price = int;\n    export function f(p: Price, o: Option<int>): Result<int, string> {\n        return (:ok, p);\n    }\n}\n";
+        assert_eq!(hover_text(src, 1, 17).as_deref(), Some("export type Price = int"));
+        assert_eq!(hover_text(src, 2, 26).as_deref(), Some("export type Price = int"));
+        assert_eq!(hover_text(src, 2, 35).as_deref(), Some("export type Option<T> = (:ok, T) | :none"));
+        assert_eq!(hover_text(src, 2, 50).as_deref(), Some("export type Result<T, E> = (:ok, T) | (:error, E)"));
     }
 
     #[test]

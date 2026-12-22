@@ -206,7 +206,7 @@ const KEYWORDS: [&str; 13] = [
 
 /// Indices of the `<` and `>` tokens that bracket type arguments or type
 /// parameters. A `<` right after a word opens them when a matching `>`
-/// follows with only names, atoms, `,`, `|`, `(`, `)` and nested `<...>` in
+/// follows with only names, atoms, `,`, `|`, `.`, `(`, `)` and nested `<...>` in
 /// between; anything else (`a < b;`) makes it a comparison.
 fn generic_brackets(tokens: &[Token]) -> std::collections::HashSet<usize> {
     let code: Vec<usize> = (0..tokens.len()).filter(|&i| tokens[i].kind != Kind::Comment).collect();
@@ -232,7 +232,8 @@ fn generic_brackets(tokens: &[Token]) -> std::collections::HashSet<usize> {
                         break;
                     }
                 }
-                "," | "|" | "(" | ")" => {}
+                // `.`: qualified type names (`Shop.Price`)
+                "," | "|" | "(" | ")" | "." => {}
                 _ if matches!(t.kind, Kind::Word | Kind::Atom) => {}
                 _ => break,
             }
@@ -755,6 +756,8 @@ module I {
     fn generics() {
         let src = "extern module lists {\nfunction reverse<T>(xs:list<T>):list<T>;\n}\nmodule G {\ntype Pair<T> =(T,T);\nexport function get<K,V>(m:map<K,V>,k:K):Option<Pair<V>> {\nlet (a,b)=(1,2);\nif a<b&&b>a {\nreturn first(xs);\n}\nreturn a<B;\n}\n}\n";
         let out = format(src).unwrap();
+        let q = format("module S {\nexport type Tagged<T> =(atom,T);\nexport function f(p:Shop.Price,t:Store.Shop.Tagged<int>):Core.Option<Shop.Price> {\nreturn Core.f(p);\n}\n}\n").unwrap();
+        assert_eq!(q, "module S {\n    export type Tagged<T> = (atom, T);\n    export function f(p: Shop.Price, t: Store.Shop.Tagged<int>): Core.Option<Shop.Price> {\n        return Core.f(p);\n    }\n}\n");
         let want = "extern module lists {\n    function reverse<T>(xs: list<T>): list<T>;\n}\nmodule G {\n    type Pair<T> = (T, T);\n    export function get<K, V>(m: map<K, V>, k: K): Option<Pair<V>> {\n        let (a, b) = (1, 2);\n        if a < b && b > a {\n            return first(xs);\n        }\n        return a < B;\n    }\n}\n";
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);

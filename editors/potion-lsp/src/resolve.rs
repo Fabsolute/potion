@@ -59,6 +59,14 @@ pub struct Resolved {
     /// Map shorthand entries (`{tea}` = `{tea: tea}`, also in `let {tea} =
     /// m;`): renaming the variable must keep the key.
     pub shorthand: std::collections::HashSet<usize>,
+    /// This file's `type` declarations: name -> symbol.
+    pub types: HashMap<String, usize>,
+    /// token index -> (module, type) for qualified types (`Shop.Price`):
+    /// the type name token. The module token is in `remote` as for calls.
+    pub remote_types: HashMap<usize, (String, String)>,
+    /// token index -> (lib module, type) for built-in types used by their
+    /// bare names (`Option`, `Result`), unless this module has its own.
+    pub lib_types: HashMap<usize, (String, String)>,
 }
 
 impl Resolved {
@@ -93,6 +101,11 @@ impl Resolved {
         for (t, (m, f)) in remote {
             let full = memo.entry(m.clone()).or_insert_with(|| self.qualify_name(&m, exists)).clone();
             self.remote.insert(t, (full, f));
+        }
+        let types = std::mem::take(&mut self.remote_types);
+        for (t, (m, n)) in types {
+            let full = memo.entry(m.clone()).or_insert_with(|| self.qualify_name(&m, exists)).clone();
+            self.remote_types.insert(t, (full, n));
         }
     }
 
@@ -165,6 +178,14 @@ impl Resolved {
         v.sort_unstable();
         v
     }
+}
+
+/// The lib module that exports type `name` (`Option` -> `Core`).
+pub fn lib_type_module(name: &str) -> Option<String> {
+    potion::builtin::modules()
+        .iter()
+        .find(|m| m.types.iter().any(|t| t.export && t.name == name))
+        .map(|m| m.name.clone())
 }
 
 /// Defines the type parameters `<T, U>` starting at `lt` (if it is a `<`),
@@ -377,7 +398,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             && tokens.get(i + 1).is_some_and(is_ident)
             && matches!(txt(i + 2), "=" | "<")
             && i > 0
-            && matches!(txt(i - 1), "{" | "}" | ";")
+            && matches!(txt(i - 1), "{" | "}" | ";" | "export")
         {
             let id = symbols.len();
             symbols.push(Symbol { name: tokens[i + 1].text.clone(), kind: SymKind::Type, def: i + 1 });
@@ -641,6 +662,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         }
         i = j.max(i + 1);
     }
+    let mut remote_types: HashMap<usize, (String, String)> = HashMap::new();
+    let mut lib_types: HashMap<usize, (String, String)> = HashMap::new();
     // Uses of type parameters and declared types: in parameter, return and
     // let types, and in type declarations (any such name not resolved yet).
     for k in 0..tokens.len() {
@@ -659,9 +682,26 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             .find_map(|(_, _, ps)| ps.iter().find(|(n, _)| n == name).map(|(_, id)| *id));
         if let Some(id) = param.or_else(|| types.get(name).copied()) {
             refs.insert(k, id);
+        } else if txt(k + 1) == "." && prev != "." && !remote.contains_key(&k) {
+            // `Shop.Price`, `Store.Shop.Tagged<int>`: the last segment is the
+            // type, the rest its module.
+            let mut segs = vec![k];
+            while txt(segs[segs.len() - 1] + 1) == "." && tokens.get(segs[segs.len() - 1] + 2).is_some_and(is_ident) {
+                segs.push(segs[segs.len() - 1] + 2);
+            }
+            let end = segs[segs.len() - 1] + 1;
+            if segs.len() < 2 || matches!(txt(end), "(" | ".") || segs.iter().any(|s| refs.contains_key(s)) {
+                continue;
+            }
+            let ty = segs.pop().unwrap();
+            let module = segs.iter().map(|&s| txt(s)).collect::<Vec<_>>().join(".");
+            remote.insert(segs[segs.len() - 1], (module.clone(), None));
+            remote_types.insert(ty, (module, tokens[ty].text.clone()));
+        } else if let Some(m) = lib_type_module(name) {
+            lib_types.insert(k, (m, name.clone()));
         }
     }
-    Some(Resolved { tokens, symbols, refs, remote, namespace, uses, extern_modules, extern_fns, module, functions, shorthand })
+    Some(Resolved { tokens, symbols, refs, remote, namespace, uses, extern_modules, extern_fns, module, functions, shorthand, types, remote_types, lib_types })
 }
 
 #[cfg(test)]
@@ -862,6 +902,24 @@ module M {
         assert_eq!(defn(src, 4, 20), Some((4, 14)));
         assert_eq!(defn(src, 5, 58), Some((4, 9)));
         assert!(r.symbols.iter().any(|s| s.name == "xs" && s.kind == SymKind::Parameter));
+    }
+
+    #[test]
+    fn qualified_and_lib_types() {
+        let src = "module M {\n    export type Price = Shop.Price;\n    export function f(p: Store.Shop.Tagged<int>, o: Option<Price>): int {\n        let x: Shop.Price = Shop.price(p.tag);\n        return x;\n    }\n}\n";
+        let r = resolve(src).unwrap();
+        let tok = |line0: usize, col: usize| r.token_at(line0, col).unwrap();
+        assert_eq!(r.remote_types.get(&tok(1, 29)), Some(&("Shop".to_string(), "Price".to_string())));
+        assert_eq!(r.remote.get(&tok(1, 24)), Some(&("Shop".to_string(), None)));
+        assert_eq!(r.remote_types.get(&tok(2, 37)), Some(&("Store.Shop".to_string(), "Tagged".to_string())));
+        assert_eq!(r.remote.get(&tok(2, 31)), Some(&("Store.Shop".to_string(), None)));
+        assert_eq!(r.lib_types.get(&tok(2, 52)), Some(&("Core".to_string(), "Option".to_string())));
+        // the own exported type, not a lib type
+        assert_eq!(defn(src, 2, 60), Some((1, 16)));
+        assert_eq!(r.remote_types.get(&tok(3, 21)), Some(&("Shop".to_string(), "Price".to_string())));
+        // a call and a field read are not types
+        assert_eq!(r.remote.get(&tok(3, 34)), Some(&("Shop".to_string(), Some("price".to_string()))));
+        assert!(r.remote_types.len() == 3, "{:?}", r.remote_types);
     }
 
     #[test]

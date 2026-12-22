@@ -97,6 +97,8 @@ module.exports = grammar({
 
     // `type Result = (:ok, int) | (:error, string);` (`type` is contextual).
     type_declaration: $ => seq(
+      // `export type`: usable from other modules as `Module.Name`.
+      optional(field('visibility', $.visibility)),
       'type',
       field('name', $.identifier),
       optional(field('type_parameters', $.type_parameters)),
@@ -138,12 +140,18 @@ module.exports = grammar({
     // Types: int, int64, float, bool, void, atom, string, list<T>,
     // map<K, V>, and tuples (A, B).
     // `:ok` (an atom literal type), and unions `int | :none`.
-    type: $ => choice($.identifier, $.generic_type, $.tuple_type, $.atom, $.union_type),
+    type: $ => choice($.identifier, $.qualified_type, $.generic_type, $.tuple_type, $.atom, $.union_type),
+
+    // `Shop.Price`, `Store.Shop.Tagged`: a type exported by another module.
+    qualified_type: $ => seq(
+      repeat1(seq(field('module', $.identifier), '.')),
+      field('name', $.identifier),
+    ),
 
     union_type: $ => prec.left(seq($.type, '|', $.type)),
 
     generic_type: $ => seq(
-      field('name', $.identifier),
+      field('name', choice($.identifier, $.qualified_type)),
       '<',
       field('argument', $.type),
       repeat(seq(',', field('argument', $.type))),

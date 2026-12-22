@@ -1194,3 +1194,69 @@ module G {
             (binary_expression
               (identifier)
               (identifier))))))))
+
+==================
+Exported and qualified types
+==================
+
+module Shop {
+    export type Tagged<T> = (atom, T);
+    export function f(p: Shop.Price, t: Store.Shop.Tagged<int>): Core.Option<Shop.Price> {
+        return Core.f(p);
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (type_declaration
+        (visibility)
+        (identifier)
+        (type_parameters
+          (identifier))
+        (type
+          (tuple_type
+            (type
+              (identifier))
+            (type
+              (identifier)))))
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (qualified_type
+                (identifier)
+                (identifier))))
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (qualified_type
+                  (identifier)
+                  (identifier)
+                  (identifier))
+                (type
+                  (identifier))))))
+        (type
+          (generic_type
+            (qualified_type
+              (identifier)
+              (identifier))
+            (type
+              (qualified_type
+                (identifier)
+                (identifier)))))
+        (block
+          (return_statement
+            (call_expression
+              (remote_function
+                (identifier)
+                (identifier))
+              (argument_list
+                (identifier)))))))))
