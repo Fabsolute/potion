@@ -20,7 +20,11 @@
   "return"
   "if"
   "else"
+  "for"
 ] @keyword
+
+(for_source "in" @keyword)
+(for_source ".." @operator)
 
 (visibility) @keyword
 (pure) @keyword

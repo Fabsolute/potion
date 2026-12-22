@@ -350,7 +350,50 @@ module.exports = grammar({
       $.let_statement,
       $.return_statement,
       $.if_statement,
+      $.for_statement,
       $.expression_statement,
+    ),
+
+    // `for n in xs { ... }`, `for row in 1..2, seat in seats if ok { ... }`
+    for_statement: $ => seq(
+      'for',
+      $._for_head,
+      field('body', $.block),
+    ),
+
+    _for_head: $ => seq(
+      commaSep1(field('source', $.for_source)),
+      optional(seq('if', field('filter', $._expression))),
+    ),
+
+    // `(k, v) in m`, `n in 1..10`
+    for_source: $ => seq(
+      field('pattern', $._pattern),
+      'in',
+      field('value', $._expression),
+      optional(seq('..', field('end', $._expression))),
+    ),
+
+    // `[for n in xs if n > 1 => n * 2]`
+    list_comprehension: $ => seq(
+      '[',
+      'for',
+      $._for_head,
+      '=>',
+      field('body', $._expression),
+      ']',
+    ),
+
+    // `{for (k, v) in m => [k]: v}`
+    map_comprehension: $ => seq(
+      '{',
+      'for',
+      $._for_head,
+      '=>',
+      field('key', $._map_key),
+      ':',
+      field('value', $._expression),
+      '}',
     ),
 
     let_statement: $ => seq(
@@ -501,6 +544,8 @@ module.exports = grammar({
       $.lambda,
       $.tuple,
       $.map,
+      $.list_comprehension,
+      $.map_comprehension,
       $.identifier,
       $.integer,
       $.float,
