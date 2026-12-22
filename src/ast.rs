@@ -588,10 +588,30 @@ impl Function {
 
 #[derive(Debug, Clone)]
 pub enum Stmt {
+    /// `let x = ...;` (may be assigned later) or `const x = ...;` (`constant`).
     Let {
         name: String,
         ty: Option<Type>,
         value: Expr,
+        constant: bool,
+        span: Span,
+    },
+    /// `total = total + n;`: a new value for a `let` variable (or a
+    /// parameter), also from inside an `if`, `match` or `for` block.
+    Assign {
+        name: String,
+        value: Expr,
+        span: Span,
+    },
+    /// `break;`, `break outer;`: leaves the innermost `for` statement, or
+    /// the one with that label.
+    Break {
+        label: Option<String>,
+        span: Span,
+    },
+    /// `continue;`, `continue outer;`: the next element of that loop.
+    Continue {
+        label: Option<String>,
         span: Span,
     },
     Return {
@@ -606,6 +626,7 @@ pub enum Stmt {
         pattern: Pattern,
         value: Expr,
         else_body: Option<Vec<Stmt>>,
+        constant: bool,
         span: Span,
     },
     If {
@@ -639,6 +660,9 @@ impl Stmt {
             | Stmt::Return { span, .. }
             | Stmt::If { span, .. }
             | Stmt::IfLet { span, .. }
+            | Stmt::Assign { span, .. }
+            | Stmt::Break { span, .. }
+            | Stmt::Continue { span, .. }
             | Stmt::Expr { span, .. } => *span,
         }
     }
@@ -995,12 +1019,17 @@ pub enum ExprKind {
     Apply(Box<Expr>, Vec<Expr>),
     /// `[for n in xs => n * 2]`, `{for ... => [k]: v}`, or a `for` statement.
     For(Box<For>),
+    /// `n as const` in a lambda: the value the variable `n` has when the
+    /// lambda is made (`n` is assigned later). Compiled as `n`.
+    AsConst(String),
 }
 
 /// `for x in xs, y in 1..n if x != y`: the sources (each runs for every
 /// element of the ones before), an optional filter, and what is made.
 #[derive(Debug, Clone)]
 pub struct For {
+    /// `outer: for ...`: the name `break outer;` and `continue outer;` use.
+    pub label: Option<String>,
     pub sources: Vec<ForSource>,
     pub filter: Option<Expr>,
     pub body: ForBody,
@@ -1151,7 +1180,7 @@ impl Expr {
             ExprKind::MapUpdate(base, entries) => {
                 std::iter::once(&**base).chain(entries.iter().flat_map(|(k, v)| [k, v])).collect()
             }
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Var(_) | ExprKind::Atom(_) | ExprKind::Str(_) => {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Var(_) | ExprKind::AsConst(_) | ExprKind::Atom(_) | ExprKind::Str(_) => {
                 vec![]
             }
         }
@@ -1227,7 +1256,7 @@ impl Expr {
             ExprKind::MapUpdate(base, entries) => {
                 std::iter::once(&mut **base).chain(entries.iter_mut().flat_map(|(k, v)| [k, v])).collect()
             }
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Var(_) | ExprKind::Atom(_) | ExprKind::Str(_) => {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Var(_) | ExprKind::AsConst(_) | ExprKind::Atom(_) | ExprKind::Str(_) => {
                 vec![]
             }
         }
@@ -1241,9 +1270,9 @@ impl Stmt {
             Stmt::LetPattern { pattern, value, .. } | Stmt::IfLet { pattern, value, .. } => {
                 std::iter::once(value).chain(pattern.keys()).collect()
             }
-            Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
+            Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
-            Stmt::Return { value: None, .. } => vec![],
+            Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => vec![],
         }
     }
 
@@ -1269,9 +1298,9 @@ impl Stmt {
             Stmt::LetPattern { pattern, value, .. } | Stmt::IfLet { pattern, value, .. } => {
                 std::iter::once(value).chain(pattern.keys_mut()).collect()
             }
-            Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
+            Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
-            Stmt::Return { value: None, .. } => vec![],
+            Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => vec![],
         }
     }
 
@@ -1306,10 +1335,10 @@ impl Stmt {
                     out.push(b);
                 }
             }
-            Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => {
+            Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => {
                 expr_blocks_mut(e, &mut out)
             }
-            Stmt::Return { value: None, .. } => {}
+            Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }
         out
     }
@@ -1333,7 +1362,7 @@ fn expr_blocks_mut<'a>(e: &'a mut Expr, out: &mut Vec<&'a mut Vec<Stmt>>) {
     match &mut e.kind {
         ExprKind::Lambda(l) => out.push(&mut l.body),
         ExprKind::For(f) => {
-            let For { sources, filter, body } = &mut **f;
+            let For { sources, filter, body, .. } = &mut **f;
             for s in sources.iter_mut() {
                 expr_blocks_mut(&mut s.from, out);
                 if let Some(t) = &mut s.to {

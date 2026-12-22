@@ -3204,10 +3204,14 @@ fn for_loops() {
         ],
     );
     let cases: &[(&str, &str)] = &[
-        ("module U { export function f(): int { for x in [1] { return x; } return 0; } }", "`return` cannot be used in the body of a `for`"),
-        ("module U { function g(): Result<int, string> { return (:ok, 1); } export function f(): Result<list<int>, string> { return (:ok, [for x in [1] => g()?]); } }", "`?` cannot be used in a `for`"),
-        ("module U { export function f() { for x in [1] { break; } } }", "Potion has no `break`"),
-        ("module U { export function f() { for x in [1] { continue; } } }", "Potion has no `continue`"),
+        ("module U { function g(): Result<int, string> { return (:ok, 1); } export function f(): Result<list<int>, string> { return (:ok, [for x in [1] => g()?]); } }", "`?` cannot be used in the head of a `for` or in `[for ...]`"),
+        ("module U { function g(): Result<list<int>, string> { return (:ok, [1]); } export function f(): Result<int, string> { for x in g()? {} return (:ok, 1); } }", "`?` cannot be used in the head of a `for`"),
+        ("module U { export function f() { break; } }", "`break` is only for a `for` statement, and there is none around it"),
+        ("module U { export function f() { for x in [1] { let g = () => { continue; }; } } }", "`continue` cannot leave a loop from inside a lambda"),
+        ("module U { export function f() { for x in [1] { break nope; } } }", "no loop around this `break` is labelled `nope`"),
+        ("module U { export function f() { a: for x in [1] { a: for y in [1] {} } } }", "a loop around this one is already labelled `a`"),
+        ("module U { export function f() { for x in [1] { for y in [1] { break 2; } } } }", "`break` takes a loop's label, not a number"),
+        ("module U { export function f(): list<int> { return a: [for x in [1] => x]; } }", "expected"),
         ("module U { export function f(): int { return [for x in 5 => x]; } }", "a `for` goes over a list, a map or a range of numbers (`1..10`), not `int`"),
         ("module U { export function f(): list<int> { return [for x in 1..\"a\" => x]; } }", "a range goes over numbers (`int`), found `string`"),
         ("module U { export function f(): list<int> { return [for x in [1] if x => x]; } }", "expected `bool`"),
@@ -3221,4 +3225,63 @@ fn for_loops() {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
         assert!(message.contains(expected), "{src}: {message}");
     }
+}
+
+#[test]
+fn assignment_and_loop_control() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("Assign.potion");
+    let cases = std::fs::read_to_string("tests/assign_cases.potion").unwrap();
+    let dir = out_dir("assignment");
+    build_files(&[("Assign.potion", &example), ("A.potion", &cases)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Assign':demo() =:= {34, busy, {ok, 3}, {error, <<\"x\">>}, {3, -1}, {1, 10}}",
+            "'Potion.A':sum([1, 2, 3]) =:= 6",
+            // An inner `let b` does not change the outer `b`; `a = 2` does.
+            "'Potion.A':branch(true) =:= {2, 1}",
+            "'Potion.A':branch(false) =:= {1, 3}",
+            "{'Potion.A':arm({ok, 5}), 'Potion.A':arm(none)} =:= {5, 0}",
+            "{'Potion.A':first_big([1, 20, 30]), 'Potion.A':first_big([1])} =:= {20, -1}",
+            "'Potion.A':grid([[1, 2], [0, 9], [3, -1, 5], [8]]) =:= {3, -1}",
+            // `return` from the inner of two loops.
+            "'Potion.A':deep([[1], [2, 7]]) =:= 70",
+            // `break` after an assignment, with two sources.
+            "'Potion.A':brk([1, 2, 3], [1, 2, 3]) =:= 6",
+            "'Potion.A':iflet([{ok, 1}, none, {ok, 2}]) =:= 1003",
+            // Skipped elements keep the carried values.
+            "'Potion.A':skip([{ok, 1}, none, {ok, 2}]) =:= 3",
+            // Constant stack: 100,000 rounds.
+            "'Potion.A':big() =:= 5000050000",
+            "'Potion.A':lam() =:= {1, 10}",
+            // The filter sees the assigned values.
+            "'Potion.A':filt([1, 3, 2, 5, 4]) =:= 3",
+        ],
+    );
+    let errors: &[(&str, &str)] = &[
+        ("module U { export function f(): int { let a = 4; let a = 5; return a; } }", "`a` is already declared here: to give it a new value, write `a = ...;`"),
+        ("module U { export function f(n: int): int { let n = 5; return n; } }", "`n` is already declared here"),
+        ("module U { export function f(): int { const a = 4; a = 5; return a; } }", "`a` is a `const` and cannot be assigned"),
+        ("module U { export function f(): int { const (a, b) = (1, 2); b = 3; return a; } }", "`b` is a `const`"),
+        ("module U { export function f(): int { a = 5; return 1; } }", "unknown variable `a`"),
+        ("module U { export function f(xs: list<int>): int { for x in xs { x = 1; } return 0; } }", "`x` is bound by a pattern and cannot be assigned"),
+        ("module U { export function f(): atom { let s = :idle; s = :busy; return s; } }", "`s` holds `:idle` (the type of its first value), and this is a `:busy`: write the type when declaring it, as in `let s: :idle | :busy = ...;`"),
+        ("module U { export function f(): int { let a = 1; a = \"x\"; return a; } }", "`a` holds `int` values, and this is a `string`"),
+        ("module U { export function f(): int { let n = 1; let g = () => n; n = 2; return g(); } }", "`n` is assigned, so this lambda must say which value it reads: `n as const`"),
+        ("module U { export function f(): int { let n = 1; let g = () => { n = 3; return 1; }; return g(); } }", "a lambda cannot assign `n`, a variable from outside it"),
+        ("module U { export function f(): int { let n = 1; return n as const; } }", "`n as const` is only for a lambda reading a variable from outside it"),
+    ];
+    for (src, expected) in errors {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+    // A `let` never assigned, and a `const`, are read as they are.
+    let ok = "module V { export function f(): int { let n = 1; const m = 2; let g = () => n + m; return g(); } }";
+    let dir2 = out_dir("assignment_ok");
+    build_files(&[("V.potion", ok)], &potion::Options::default(), &dir2);
+    assert_erlang(&dir2, &["'Potion.V':f() =:= 3"]);
 }

@@ -1,0 +1,74 @@
+// Variables: `let` can be assigned, `const` cannot. An assignment inside an
+// `if`, `match` or `for` block changes the variable outside it. A `for`
+// statement takes `break`, `continue` and `return`, and labels for nested
+// loops.
+// Run: potion run examples/Assign.potion demo
+
+module Assign {
+    export function total(prices: list<int>): int {
+        const tax = 2;
+        let sum = 0;
+        for p in prices {
+            sum = sum + p + tax;
+        }
+        return sum;
+    }
+
+    // The first value decides a variable's type: write it to allow others.
+    export function status(busy: bool): :idle | :busy {
+        let state: :idle | :busy = :idle;
+        if busy {
+            state = :busy;
+        }
+        return state;
+    }
+
+    export function parse_all(texts: list<string>): Result<int, string> {
+        let sum = 0;
+        for t in texts {
+            // `?` leaves the function from inside the loop.
+            sum = sum + parse(t)?;
+        }
+        return (:ok, sum);
+    }
+
+    function parse(t: string): Result<int, string> {
+        return match Int.parse(t) {
+            (:ok, n) -> (:ok, n),
+            :none -> (:error, t),
+        };
+    }
+
+    // Labels: `continue outer` goes on with the next row, `break outer`
+    // leaves both loops.
+    export function scan(rows: list<list<int>>): (int, int) {
+        let seen = 0;
+        let found = -1;
+        outer: for row in rows {
+            for cell in row {
+                if cell == 0 {
+                    continue outer;
+                }
+                if cell < 0 {
+                    found = cell;
+                    break outer;
+                }
+                seen = seen + 1;
+            }
+        }
+        return (seen, found);
+    }
+
+    // A lambda reads an assigned variable as `n as const`: its value when
+    // the lambda is made.
+    export function snapshot(): (int, int) {
+        let n = 1;
+        let first = () => n as const;
+        n = 10;
+        return (first(), n);
+    }
+
+    export function demo(): (int, :idle | :busy, Result<int, string>, Result<int, string>, (int, int), (int, int)) {
+        return (total([10, 20]), status(true), parse_all(["1", "2"]), parse_all(["1", "x"]), scan([[1, 2], [0, 9], [3, -1, 5]]), snapshot());
+    }
+}

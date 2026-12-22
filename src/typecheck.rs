@@ -644,11 +644,12 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 spawning: std::cell::Cell::new(false),
                 in_lambda: false,
                 in_for: std::cell::Cell::new(0),
+                loops: Default::default(),
                 infer: None,
                 pipe: Default::default(),
                 want: Default::default(),
             };
-            let t = ctx.expr(d, &Scopes { stack: vec![HashMap::new()] })?;
+            let t = ctx.expr(d, &Scopes::new())?;
             coerce(&field.ty, d, &t)?;
         }
     }
@@ -656,7 +657,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     let module = &mut *module;
     for f in &mut module.functions {
         generic_signature(&f.type_params, &f.params, &f.ret, f.pure, &f.name, f.span)?;
-        let mut scopes = Scopes { stack: vec![HashMap::new()] };
+        let mut scopes = Scopes::new();
         for p in &f.params {
             if scopes.stack[0].contains_key(&p.name) {
                 return Err(CompileError::new(format!("duplicate parameter `{}`", p.name), p.span));
@@ -668,6 +669,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 pure_type(&f.name, &p.ty, p.span)?;
             }
             scopes.stack[0].insert(p.name.clone(), p.ty.clone());
+            scopes.kinds[0].insert(p.name.clone(), Kind::Var(next_binding()));
             if !p.name.contains('@') {
                 record(&p.name, p.span, &p.ty);
             }
@@ -702,11 +704,14 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             spawning: std::cell::Cell::new(false),
             in_lambda: false,
             in_for: std::cell::Cell::new(0),
+            loops: Default::default(),
             infer: None,
             pipe: Default::default(),
             want: Default::default(),
         };
-        let returns = ctx.block(&mut f.body, &mut scopes)?;
+        // The body shares the parameters' scope: `let n` cannot redeclare one.
+        let returns = ctx.stmts(&mut f.body, &mut scopes)?;
+        ctx.lambda_reads_ok()?;
         if !returns && f.ret != Type::Void {
             return Err(CompileError::new(
                 format!("function `{}` must return a value of type `{}` on every path", f.name, f.ret),
@@ -962,6 +967,31 @@ fn local_calls_expr(e: &Expr, module: &str, out: &mut Vec<String>) {
 #[derive(Clone)]
 struct Scopes {
     stack: Vec<HashMap<String, Type>>,
+    /// For each level of `stack`: how its `let`s, `const`s and parameters
+    /// were declared. A name bound by a pattern (`match`, `for`) has none:
+    /// it cannot be assigned.
+    kinds: Vec<HashMap<String, Kind>>,
+    /// Levels below this one are outside the lambda being checked.
+    floor: usize,
+}
+
+/// How a variable was declared.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    /// `let`, or a parameter: may be assigned. The binding's id.
+    Var(u32),
+    Const,
+}
+
+thread_local! {
+    static BINDING_IDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn next_binding() -> u32 {
+    BINDING_IDS.with(|c| {
+        c.set(c.get() + 1);
+        c.get()
+    })
 }
 
 /// The type a name was bound with: a parameter, a `let`, or a name in a
@@ -1018,8 +1048,41 @@ pub fn with_binding_types<R>(f: impl FnOnce() -> R) -> (R, Vec<BindingType>) {
 }
 
 impl Scopes {
+    fn new() -> Scopes {
+        Scopes { stack: vec![HashMap::new()], kinds: vec![HashMap::new()], floor: 0 }
+    }
+
+    fn push(&mut self, level: HashMap<String, Type>) {
+        self.stack.push(level);
+        self.kinds.push(HashMap::new());
+    }
+
+    fn pop(&mut self) {
+        self.stack.pop();
+        self.kinds.pop();
+    }
+
     fn lookup(&self, name: &str) -> Option<Type> {
         self.stack.iter().rev().find_map(|s| s.get(name).cloned())
+    }
+
+    /// The level that declares `name`, and how.
+    fn declared(&self, name: &str) -> Option<(usize, Option<Kind>)> {
+        let level = (0..self.stack.len()).rev().find(|&i| self.stack[i].contains_key(name))?;
+        Some((level, self.kinds[level].get(name).copied()))
+    }
+
+    /// Declares `name` in the innermost level, which must not have it yet.
+    fn declare(&mut self, name: &str, ty: Type, kind: Kind, span: Span) -> Result<()> {
+        if !name.contains('@') && self.stack.last().unwrap().contains_key(name) {
+            return Err(CompileError::new(
+                format!("`{name}` is already declared here: to give it a new value, write `{name} = ...;` (a block inside may declare its own `{name}`)"),
+                span,
+            ));
+        }
+        self.stack.last_mut().unwrap().insert(name.to_string(), ty);
+        self.kinds.last_mut().unwrap().insert(name.to_string(), kind);
+        Ok(())
     }
 }
 
@@ -1042,7 +1105,11 @@ struct FnCtx<'a> {
     spawning: std::cell::Cell<bool>,
     /// In a lambda.
     in_lambda: bool,
-    /// Inside a `for`'s body (how deep), where `return` and `?` cannot be.
+    /// The labels of the `for` statements around (innermost last), for
+    /// `break` and `continue`.
+    loops: std::cell::RefCell<Vec<Option<String>>>,
+    /// Inside a `for` head, or the value of `[for ...]` or `{for ...}`
+    /// (how deep), where `?` cannot be.
     in_for: std::cell::Cell<u32>,
     /// While inferring a lambda's return type: the types its `return`s give.
     infer: Option<std::cell::RefCell<Vec<Type>>>,
@@ -1095,9 +1162,9 @@ enum Mode {
 impl FnCtx<'_> {
     /// Checks a block in a fresh scope. Returns true if it returns on every path.
     fn block(&self, stmts: &mut [Stmt], scopes: &mut Scopes) -> Result<bool> {
-        scopes.stack.push(HashMap::new());
+        scopes.push(HashMap::new());
         let r = self.stmts(stmts, scopes);
-        scopes.stack.pop();
+        scopes.pop();
         r
     }
 
@@ -1114,7 +1181,7 @@ impl FnCtx<'_> {
 
     fn stmt(&self, stmt: &mut Stmt, scopes: &mut Scopes) -> Result<bool> {
         match stmt {
-            Stmt::Let { name, ty, value, span } => {
+            Stmt::Let { name, ty, value, constant, span } => {
                 let let_span = *span;
                 let vt = self.value_expr(value, scopes, Mode::Value(ty.clone()))?;
                 if vt == Type::Void || *ty == Some(Type::Void) {
@@ -1137,7 +1204,8 @@ impl FnCtx<'_> {
                     None => vt,
                 };
                 record(name, let_span, &vt);
-                scopes.stack.last_mut().unwrap().insert(name.clone(), vt);
+                let kind = if *constant { Kind::Const } else { Kind::Var(next_binding()) };
+                scopes.declare(name, vt, kind, let_span)?;
                 Ok(false)
             }
             Stmt::IfLet { .. } => {
@@ -1165,7 +1233,7 @@ impl FnCtx<'_> {
                     }
                 })
             }
-            Stmt::LetPattern { pattern, value, else_body, span } => {
+            Stmt::LetPattern { pattern, value, else_body, constant, span } => {
                 if pattern.has_or() {
                     return Err(CompileError::new(
                         "`|` alternatives can be used in `match`, `receive` and `if let`, not in `let`",
@@ -1213,19 +1281,56 @@ impl FnCtx<'_> {
                     }
                 }
                 let spans: Vec<(String, Span)> = pattern.names().into_iter().map(|(n, s)| (n.to_string(), s)).collect();
-                let scope = scopes.stack.last_mut().unwrap();
                 for (name, t) in bound {
-                    if let Some((_, s)) = spans.iter().find(|(n, _)| *n == name) {
-                        record(&name, *s, &t);
+                    let at = spans.iter().find(|(n, _)| *n == name).map(|(_, s)| *s);
+                    if let Some(s) = at {
+                        record(&name, s, &t);
                     }
-                    scope.insert(name, t);
+                    let kind = if *constant { Kind::Const } else { Kind::Var(next_binding()) };
+                    scopes.declare(&name, t, kind, at.unwrap_or(*span))?;
                 }
                 Ok(false)
             }
-            Stmt::Return { span, .. } if self.in_for.get() > 0 => Err(CompileError::new(
-                "`return` cannot be used in the body of a `for`, which runs for every element; compute the value with `[for ... => ...]` and return after it",
-                *span,
-            )),
+            Stmt::Assign { name, value, span } => {
+                let span = *span;
+                let Some((level, kind)) = scopes.declared(name) else {
+                    return Err(CompileError::new(format!("unknown variable `{name}`: declare it first, as in `let {name} = ...;`"), span));
+                };
+                if level < scopes.floor {
+                    return Err(CompileError::new(format!("a lambda cannot assign `{name}`, a variable from outside it"), span));
+                }
+                let id = match kind {
+                    Some(Kind::Var(id)) => id,
+                    Some(Kind::Const) => {
+                        return Err(CompileError::new(format!("`{name}` is a `const` and cannot be assigned: declare it with `let` to change it"), span))
+                    }
+                    None => {
+                        return Err(CompileError::new(
+                            format!("`{name}` is bound by a pattern and cannot be assigned: copy it into a variable first, as in `let my_{name} = {name};`"),
+                            span,
+                        ))
+                    }
+                };
+                let want = scopes.stack[level][name.as_str()].clone();
+                let vt = self.value_expr(value, scopes, Mode::Value(Some(want.clone())))?;
+                coerce(&want, value, &vt).map_err(|e| {
+                    let mut lits = Vec::new();
+                    atom_lits(&want, &mut lits);
+                    if lits.is_empty() {
+                        CompileError::new(format!("`{name}` holds `{want}` values, and this is a `{vt}`: a variable keeps the type it was declared with"), e.span)
+                    } else {
+                        let both = format!("{want} | {vt}");
+                        CompileError::new(
+                            format!("`{name}` holds `{want}` (the type of its first value), and this is a `{vt}`: write the type when declaring it, as in `let {name}: {both} = ...;`"),
+                            e.span,
+                        )
+                    }
+                })?;
+                ASSIGNED.with(|a| a.borrow_mut().insert(id));
+                Ok(false)
+            }
+            Stmt::Break { label, span } => self.leave_loop("break", label.as_deref(), *span),
+            Stmt::Continue { label, span } => self.leave_loop("continue", label.as_deref(), *span),
             Stmt::Return { value: None, .. } if self.infer.is_some() => {
                 self.infer.as_ref().unwrap().borrow_mut().push(Type::Void);
                 Ok(true)
@@ -1760,8 +1865,24 @@ impl FnCtx<'_> {
                 coerce(kt, key, &t)?;
                 (**vt).clone()
             }
+            ExprKind::AsConst(name) => {
+                if !self.in_lambda {
+                    return Err(CompileError::new(format!("`{name} as const` is only for a lambda reading a variable from outside it"), span));
+                }
+                match scopes.lookup(name) {
+                    Some(t) => t,
+                    None => return Err(CompileError::new(format!("unknown variable `{name}`"), span)),
+                }
+            }
             ExprKind::Var(name) => match scopes.lookup(name) {
-                Some(t) => t,
+                Some(t) => {
+                    if let Some((level, Some(Kind::Var(id)))) = scopes.declared(name) {
+                        if level < scopes.floor {
+                            LAMBDA_READS.with(|r| r.borrow_mut().push((id, name.clone(), span)));
+                        }
+                    }
+                    t
+                }
                 // A function of this module as a value.
                 None if self.sigs.contains_key(name.as_str()) => {
                     let name = name.clone();
@@ -2344,7 +2465,7 @@ impl FnCtx<'_> {
         // The checked value stands in as a variable while the call is checked.
         let tmp = fresh("recv");
         let mut inner = scopes.clone();
-        inner.stack.push(HashMap::from([(tmp.clone(), rt.clone())]));
+        inner.push(HashMap::from([(tmp.clone(), rt.clone())]));
         let mut all = vec![Expr::new(ExprKind::Var(tmp.clone()), recv.span)];
         all.extend(args);
         let ty = self.call(&format!("{s}.{f}"), &sig, &mut all, &inner, span)?;
@@ -2577,7 +2698,10 @@ impl FnCtx<'_> {
             ));
         }
         if self.in_for.get() > 0 {
-            return Err(CompileError::new("`?` cannot be used in a `for`, which runs for every element: handle the error with `match` or `if let`", span));
+            return Err(CompileError::new(
+                "`?` cannot be used in the head of a `for` or in `[for ...]` and `{for ...}`: use a `for` statement, or handle the error with `match`",
+                span,
+            ));
         }
         if !self.try_ok.get() {
             return Err(CompileError::new(
@@ -2854,31 +2978,107 @@ impl FnCtx<'_> {
 
     /// Checks a `match`. Returns its type and whether every arm leaves the
     /// function (only for a statement).
+    /// `break` or `continue`: needs a loop around (with that label).
+    fn leave_loop(&self, word: &str, label: Option<&str>, span: Span) -> Result<bool> {
+        let loops = self.loops.borrow();
+        if loops.is_empty() {
+            let msg = if self.in_lambda {
+                format!("`{word}` cannot leave a loop from inside a lambda")
+            } else {
+                format!("`{word}` is only for a `for` statement, and there is none around it")
+            };
+            return Err(CompileError::new(msg, span));
+        }
+        if let Some(l) = label {
+            if !loops.iter().any(|x| x.as_deref() == Some(l)) {
+                return Err(CompileError::new(format!("no loop around this `{word}` is labelled `{l}`"), span));
+            }
+        }
+        Ok(true)
+    }
+
+    /// After a function's body: a lambda that reads an outer variable which
+    /// is assigned must say `n as const`.
+    fn lambda_reads_ok(&self) -> Result<()> {
+        let reads = LAMBDA_READS.with(|r| std::mem::take(&mut *r.borrow_mut()));
+        let assigned = ASSIGNED.with(|a| std::mem::take(&mut *a.borrow_mut()));
+        let mut bad: Vec<&(u32, String, Span)> = reads.iter().filter(|(id, _, _)| assigned.contains(id)).collect();
+        bad.sort_by_key(|(_, _, s)| (s.line, s.col));
+        if let Some((_, name, span)) = bad.first() {
+            return Err(CompileError::new(
+                format!("`{name}` is assigned, so this lambda must say which value it reads: `{name} as const` takes the value `{name}` has when the lambda is made"),
+                *span,
+            ));
+        }
+        Ok(())
+    }
+
     /// `[for ... => value]` (a list), `{for ... => [k]: v}` (a map), or a
     /// `for` statement (`void`). The body runs in this function: not a lambda.
     fn for_expr(&self, f: &mut For, scopes: &Scopes, span: Span) -> Result<Type> {
         if self.pure {
             return Err(CompileError::new(format!("pure function `{}` cannot use `for` yet", self.name), span));
         }
-        // Everything in a `for` is `?`-free: see `try_expr`.
+        if let ForBody::Each(_) = f.body {
+            if let Some(l) = &f.label {
+                if self.loops.borrow().iter().any(|x| x.as_deref() == Some(l.as_str())) {
+                    return Err(CompileError::new(format!("a loop around this one is already labelled `{l}`: choose another name"), span));
+                }
+            }
+        } else if f.label.is_some() {
+            return Err(CompileError::new("only a `for` statement takes a label", span));
+        }
+        self.for_inner(f, scopes)
+    }
+
+    /// Runs `check` with `?` refused (a `for` head, `[for ...]`).
+    fn no_try<T>(&self, check: impl FnOnce() -> Result<T>) -> Result<T> {
         self.in_for.set(self.in_for.get() + 1);
-        let r = self.for_inner(f, scopes);
+        let r = check();
         self.in_for.set(self.in_for.get() - 1);
         r
     }
 
     fn for_inner(&self, f: &mut For, scopes: &Scopes) -> Result<Type> {
         let mut inner = scopes.clone();
+        self.no_try(|| self.for_head(f, &mut inner))?;
+        Ok(match &mut f.body {
+            ForBody::List(e) => {
+                let t = self.no_try(|| self.expr(e, &inner))?;
+                if t == Type::Void {
+                    return Err(CompileError::new("a list cannot hold `void`: this value is not a value", e.span));
+                }
+                Type::list(t)
+            }
+            ForBody::Map(k, v) => {
+                let kt = self.no_try(|| self.expr(k, &inner))?;
+                let vt = self.no_try(|| self.expr(v, &inner))?;
+                if kt == Type::Void || vt == Type::Void {
+                    return Err(CompileError::new("a map cannot hold `void`", k.span));
+                }
+                Type::map(kt, vt)
+            }
+            ForBody::Each(body) => {
+                self.loops.borrow_mut().push(f.label.clone());
+                let r = self.block(body, &mut inner);
+                self.loops.borrow_mut().pop();
+                r?;
+                Type::Void
+            }
+        })
+    }
+
+    fn for_head(&self, f: &mut For, inner: &mut Scopes) -> Result<()> {
         for src in f.sources.iter_mut() {
             let et = match &mut src.to {
                 Some(to) => {
                     for e in [&mut src.from, to] {
-                        let t = self.expr(e, &inner)?;
+                        let t = self.expr(e, inner)?;
                         coerce(&Type::Int, e, &t).map_err(|_| CompileError::new(format!("a range goes over numbers (`int`), found `{t}`"), e.span))?;
                     }
                     Type::Int
                 }
-                None => match self.expr(&mut src.from, &inner)? {
+                None => match self.expr(&mut src.from, inner)? {
                     Type::List(e) => *e,
                     Type::Map(k, v) => {
                         // Its `(key, value)` elements.
@@ -2908,40 +3108,20 @@ impl FnCtx<'_> {
                 seen.push(name);
             }
             let bound = self
-                .bind_pat(&mut src.pattern, &et, &inner)?
+                .bind_pat(&mut src.pattern, &et, inner)?
                 .ok_or_else(|| CompileError::new(format!("this pattern can never match a `{et}`"), src.span))?;
             for (name, s) in src.pattern.names() {
                 if let Some((_, t)) = bound.iter().find(|(n, _)| n == name) {
                     record(name, s, t);
                 }
             }
-            inner.stack.push(bound.into_iter().collect());
+            inner.push(bound.into_iter().collect());
         }
         if let Some(g) = &mut f.filter {
-            let gt = self.expr(g, &inner)?;
+            let gt = self.expr(g, inner)?;
             expect_type(&Type::Bool, &gt, g.span)?;
         }
-        Ok(match &mut f.body {
-            ForBody::List(e) => {
-                let t = self.expr(e, &inner)?;
-                if t == Type::Void {
-                    return Err(CompileError::new("a list cannot hold `void`: this value is not a value", e.span));
-                }
-                Type::list(t)
-            }
-            ForBody::Map(k, v) => {
-                let kt = self.expr(k, &inner)?;
-                let vt = self.expr(v, &inner)?;
-                if kt == Type::Void || vt == Type::Void {
-                    return Err(CompileError::new("a map cannot hold `void`", k.span));
-                }
-                Type::map(kt, vt)
-            }
-            ForBody::Each(body) => {
-                self.block(body, &mut inner)?;
-                Type::Void
-            }
-        })
+        Ok(())
     }
 
     fn match_expr(&self, e: &mut Expr, scopes: &mut Scopes, mode: Mode) -> Result<(Type, bool)> {
@@ -2970,7 +3150,7 @@ impl FnCtx<'_> {
                     record(name, s, t);
                 }
             }
-            scopes.stack.push(bound.into_iter().collect());
+            scopes.push(bound.into_iter().collect());
             let result = (|| -> Result<()> {
                 if let Some(g) = &mut arm.guard {
                     let before = self.try_ok.replace(false);
@@ -3007,7 +3187,7 @@ impl FnCtx<'_> {
                 }
                 Ok(())
             })();
-            scopes.stack.pop();
+            scopes.pop();
             result?;
         }
         // Arms that can never run, and values no arm matches.
@@ -3389,7 +3569,9 @@ impl FnCtx<'_> {
             params.push(t);
         }
         let mut inner = scopes.clone();
-        inner.stack.push(scope);
+        // What is below is outside the lambda: read-only in it.
+        inner.floor = inner.stack.len();
+        inner.push(scope);
         let ctx = |ret: Type, infer: bool| FnCtx {
             sigs: self.sigs,
             others: self.others,
@@ -3403,6 +3585,7 @@ impl FnCtx<'_> {
             spawning: std::cell::Cell::new(false),
             in_lambda: true,
             in_for: std::cell::Cell::new(0),
+            loops: Default::default(),
             infer: infer.then(|| std::cell::RefCell::new(Vec::new())),
             pipe: Default::default(),
             want: Default::default(),
@@ -3415,7 +3598,7 @@ impl FnCtx<'_> {
                 // check below then converts numbers).
                 let c = ctx(Type::Void, true);
                 let mut body = lam.body.clone();
-                let returns = c.block(&mut body, &mut inner.clone())?;
+                let returns = c.stmts(&mut body, &mut inner.clone())?;
                 let mut types = c.infer.unwrap().into_inner();
                 if !returns {
                     types.push(Type::Void);
@@ -3442,7 +3625,7 @@ impl FnCtx<'_> {
             }
         }
         let c = ctx(ret.clone(), false);
-        let returns = c.block(&mut lam.body, &mut inner)?;
+        let returns = c.stmts(&mut lam.body, &mut inner)?;
         if !returns && ret != Type::Void {
             return Err(CompileError::new(format!("this lambda must return a `{ret}` on every path"), span));
         }
@@ -3604,6 +3787,23 @@ fn untestable_in(t: &Type) -> Option<Type> {
         Type::Map(k, v) => untestable_in(k).or_else(|| untestable_in(v)),
         Type::Fn(ps, r) => ps.iter().find_map(untestable_in).or_else(|| untestable_in(r)),
         _ => None,
+    }
+}
+
+thread_local! {
+    /// The bindings (`Kind::Var` ids) assigned in the function being checked.
+    static ASSIGNED: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
+    /// Reads of an outer `let` in a lambda, without `as const`: an error if
+    /// the variable is assigned anywhere (see `FnCtx::lambda_reads_ok`).
+    static LAMBDA_READS: std::cell::RefCell<Vec<(u32, String, Span)>> = Default::default();
+}
+
+/// The atom literal types in `t`.
+fn atom_lits(t: &Type, out: &mut Vec<String>) {
+    match t {
+        Type::AtomLit(a) => out.push(a.clone()),
+        Type::Union(ms) => ms.iter().for_each(|m| atom_lits(m, out)),
+        _ => {}
     }
 }
 

@@ -832,7 +832,25 @@ module Lambdas {
 - A parameter's type may be left out where the lambda's type is known from
   where it is used: an argument (`List.filter(prices, (p) => p > 100)`), a
   `let` with a type, or a `return`. Elsewhere leaving it out is an error.
-- A lambda can use the variables around it (a closure).
+- A lambda can use the variables around it (a closure), but not assign
+  them. One that reads an outer variable which is assigned anywhere (a
+  `let` or a parameter) must write `n as const`: the value `n` has when the
+  lambda is made, also if it changes later.
+
+  ```potion
+  module Snap {
+      export function demo(): (int, int) {
+          let n = 1;
+          let first = () => n as const;   // 1, the value now
+          n = 10;
+          return (first(), n);            // (1, 10)
+      }
+  }
+  ```
+
+  A `const`, or a `let` that is never assigned, is read as it is. `as
+  const` stands right after a name and binds tighter than operators; it is
+  an error outside a lambda.
 - A function of the module (`add_one`) or another module's exported
   function (`Int.to_string`, `Shop.price`) can be used as a value without
   `()`. A generic function takes its type parameters from the function
@@ -858,10 +876,10 @@ module Lambdas {
 ```potion
 module Statements {
     export function classify(score: int): atom {
-        let limit = 50;                 // the type is inferred
+        const limit = 50;               // the type is inferred
         let bonus: int = 5;             // or written
         let total = score + bonus;
-        let total = total * 2;          // a new `let` may shadow a name
+        total = total * 2;              // a `let` can be assigned
         if total >= limit * 2 {
             return :high;
         } else if total >= limit {
@@ -873,8 +891,21 @@ module Statements {
 }
 ```
 
-- `let name (: type)? = expr;` declares a variable. Variables cannot be
-  reassigned, but a later `let` may reuse the name.
+- `let name (: type)? = expr;` declares a variable that can be assigned:
+  `name = expr;` (a statement). `const name = expr;` declares one that
+  cannot. Both take patterns: `let (a, b) = pair;`, `const (:ok, x) = r
+  else { ... };`. Parameters can be assigned like `let`s; names bound by a
+  `match`, `if let` or `for` pattern cannot.
+- A variable keeps the type it was declared with. Without a written type
+  it is the first value's: after `let state = :idle;`, `state = :busy;` is
+  an error that shows the fix, `let state: :idle | :busy = :idle;`.
+- A name cannot be declared twice in the same block (the function's
+  parameters count as its top block): `let a = 4; let a = 5;` is an error
+  that suggests `a = 5;`. A block inside may declare its own variable with
+  an outer name; it ends with the block.
+- An assignment inside an `if`, `if let`, `match` or `for` block changes
+  the variable outside it: after `if c { total = 0; }`, `total` is 0 when
+  `c` was true.
 - `if cond { ... } else if cond { ... } else { ... }`. Conditions must be
   `bool`. Variables declared in a block are only visible in it.
 - `return expr;` and, in `void` functions, `return;`.
@@ -947,9 +978,43 @@ module Loops {
 - In the map form, a key made twice keeps the last value.
 - The body is not a lambda: it runs in the same process and function, so
   `self()`, `send`, `monitor` and `receive` work in it as outside.
-- There is no `break` or `continue`; `return` and `?` cannot be used in a
-  `for` (each element runs the body). Not in pure functions yet.
-- Compiled to an Erlang list or map comprehension.
+- In a `for` statement, `break;` leaves the loop and `continue;` goes on
+  with its next element (with several sources, `break` ends the whole
+  `for`). `return` leaves the function, also from nested loops, and so
+  does a failed `?`. Assignments made before them are kept.
+- Labels name a loop for `break` and `continue` from an inner one:
+
+  ```potion
+  module Grid {
+      export function scan(rows: list<list<int>>): int {
+          let seen = 0;
+          outer: for row in rows {
+              for cell in row {
+                  if cell == 0 {
+                      continue outer;   // the next row
+                  }
+                  if cell < 0 {
+                      break outer;      // leaves both loops
+                  }
+                  seen = seen + 1;
+              }
+          }
+          return seen;
+      }
+  }
+  ```
+
+  A label is a lowercase name; one that an enclosing loop already has, or
+  a `break`/`continue` naming no loop around it, is an error, and so is
+  `break 2`. They cannot leave a loop from inside a lambda.
+- `break`, `continue`, `return` and `?` are not allowed in `[for ...]`
+  and `{for ...}`, nor `?` in a `for` head. Not in pure functions yet.
+- A `for` statement's elements are taken before its body runs; the `if`
+  filter is tested for each element when its turn comes, so it sees the
+  values the body assigned. Each round runs in constant stack space.
+- `[for]` and `{for}` compile to Erlang list and map comprehensions; a
+  `for` statement to a recursive fun that carries the variables its body
+  assigns.
 
 ## Operators
 

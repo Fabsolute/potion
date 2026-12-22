@@ -528,7 +528,7 @@ fn function(module: &str, f: &Function, recursive: bool) -> String {
     let looped = has_self_tail_call(&f.name, &f.body);
     // In a loop the parameters live in `l_*` loop variables, rebound to `v_*`
     // at the top of each iteration (so `let` shadowing in the body is harmless).
-    let pname = |p: &Param| if looped { format!("mut l_{}", p.name) } else { var(&p.name) };
+    let pname = |p: &Param| format!("mut {}", if looped { format!("l_{}", p.name) } else { var(&p.name) });
     let params: Vec<String> = f.params.iter().map(|p| format!(", {}: {}", pname(p), rust_type(&p.ty))).collect();
     writeln!(s, "fn {}(cx: &mut Cx, depth: u32{}) -> R<{}> {{", fn_name(module, &f.name), params.concat(), rust_type(&f.ret))
         .unwrap();
@@ -537,7 +537,7 @@ fn function(module: &str, f: &Function, recursive: bool) -> String {
         writeln!(s, "    loop {{").unwrap();
         writeln!(s, "        cx.tick(depth)?;").unwrap();
         for p in &f.params {
-            writeln!(s, "        let {} = l_{};", var(&p.name), p.name).unwrap();
+            writeln!(s, "        let mut {} = l_{};", var(&p.name), p.name).unwrap();
         }
         block(&mut s, &ctx, &f.body, 2);
         if f.ret == Type::Void {
@@ -573,8 +573,10 @@ fn block(s: &mut String, cx: &Ctx, stmts: &[Stmt], lvl: usize) {
         match stmt {
             Stmt::Let { name, value, .. } => {
                 let t = rust_type(value.ty.as_ref().expect("typed"));
-                writeln!(s, "{i}let {}: {t} = {};", var(name), expr(m, value)).unwrap();
+                writeln!(s, "{i}let mut {}: {t} = {};", var(name), expr(m, value)).unwrap();
             }
+            Stmt::Assign { name, value, .. } => writeln!(s, "{i}{} = {};", var(name), expr(m, value)).unwrap(),
+            Stmt::Break { .. } | Stmt::Continue { .. } => unreachable!("the type checker keeps `for` out of pure functions"),
             Stmt::Return { value: Some(Expr { kind: ExprKind::Call(f, args), .. }), .. }
                 if cx.looped && *f == cx.func.name =>
             {
@@ -692,7 +694,7 @@ fn expr(m: &str, e: &Expr) -> String {
             }
             s
         }
-        ExprKind::ExternCall(_) | ExprKind::Atom(_) | ExprKind::Str(_) | ExprKind::List(_) | ExprKind::Tuple(_) | ExprKind::Map(_) | ExprKind::MapUpdate(..) | ExprKind::Index(..) | ExprKind::Field(..) | ExprKind::MapMerge(..) | ExprKind::ListCons(..) | ExprKind::ListConcat(..) | ExprKind::Match(..) | ExprKind::Try(..) | ExprKind::Receive(_) | ExprKind::Spawn(_) | ExprKind::Lambda(_) | ExprKind::FnRef(..) | ExprKind::Apply(..) | ExprKind::Pipe(..) | ExprKind::Placeholder | ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::StructLit(..) | ExprKind::ServerCall(..) | ExprKind::For(_) => {
+        ExprKind::ExternCall(_) | ExprKind::Atom(_) | ExprKind::Str(_) | ExprKind::List(_) | ExprKind::Tuple(_) | ExprKind::Map(_) | ExprKind::MapUpdate(..) | ExprKind::Index(..) | ExprKind::Field(..) | ExprKind::MapMerge(..) | ExprKind::ListCons(..) | ExprKind::ListConcat(..) | ExprKind::Match(..) | ExprKind::Try(..) | ExprKind::Receive(_) | ExprKind::Spawn(_) | ExprKind::Lambda(_) | ExprKind::FnRef(..) | ExprKind::Apply(..) | ExprKind::Pipe(..) | ExprKind::Placeholder | ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::StructLit(..) | ExprKind::ServerCall(..) | ExprKind::For(_) | ExprKind::AsConst(_) => {
             unreachable!("the type checker keeps these out of pure functions")
         }
     }
@@ -706,7 +708,7 @@ mod tests {
     fn only_pure_functions_become_rust() {
         let src = "module M { export pure function add(x: int64, y: int64): int64 { return x + y; } export function f(): int { return add(1, 2); } }";
         let rust = compile_to_forms(src).unwrap().rust.unwrap();
-        assert!(rust.contains("fn p_M__add(cx: &mut Cx, depth: u32, v_x: i64, v_y: i64) -> R<i64>"), "{rust}");
+        assert!(rust.contains("fn p_M__add(cx: &mut Cx, depth: u32, mut v_x: i64, mut v_y: i64) -> R<i64>"), "{rust}");
         assert!(rust.contains("(v_x.checked_add(v_y).ok_or(Fb::Overflow)?)"), "{rust}");
         // `add` cannot recurse: no fuel/depth counting, and the function itself is
         // the NIF (no `$nif` / `$nif_dirty` pair).

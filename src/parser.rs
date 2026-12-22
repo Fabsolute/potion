@@ -1322,7 +1322,7 @@ impl Parser {
         for (p, pattern) in with_patterns {
             if let Some(pattern) = pattern {
                 let value = Expr::new(ExprKind::Var(p.name.clone()), p.span);
-                taking_apart.push(Stmt::LetPattern { pattern, value, else_body: None, span: p.span });
+                taking_apart.push(Stmt::LetPattern { pattern, value, else_body: None, constant: false, span: p.span });
             }
             params.push(p);
         }
@@ -1549,6 +1549,19 @@ impl Parser {
     }
 
     fn stmt(&mut self) -> Result<Stmt> {
+        // `const` declares as `let` does.
+        if *self.peek() == Tok::Const {
+            self.tokens[self.pos].tok = Tok::Let;
+            let mut s = self.stmt_inner()?;
+            if let Stmt::Let { constant, .. } | Stmt::LetPattern { constant, .. } = &mut s {
+                *constant = true;
+            }
+            return Ok(s);
+        }
+        self.stmt_inner()
+    }
+
+    fn stmt_inner(&mut self) -> Result<Stmt> {
         let span = self.span();
         match self.peek() {
             Tok::Let
@@ -1563,7 +1576,7 @@ impl Parser {
                 let value = self.expr()?;
                 let else_body = if self.eat(&Tok::Else) { Some(self.block()?) } else { None };
                 self.expect(Tok::Semi)?;
-                Ok(Stmt::LetPattern { pattern, value, else_body, span })
+                Ok(Stmt::LetPattern { pattern, value, else_body, constant: false, span })
             }
             Tok::Let => {
                 self.advance();
@@ -1578,7 +1591,7 @@ impl Parser {
                     ));
                 }
                 self.expect(Tok::Semi)?;
-                Ok(Stmt::Let { name, ty, value, span })
+                Ok(Stmt::Let { name, ty, value, constant: false, span })
             }
             Tok::Return => {
                 self.advance();
@@ -1587,16 +1600,52 @@ impl Parser {
                 Ok(Stmt::Return { value, span })
             }
             Tok::If => self.if_stmt(),
-            // A `for` statement needs no `;` after its `}`.
+            // A `for` statement needs no `;` after its `}`; `outer: for ...`
+            // names it.
             Tok::For => {
-                let expr = self.for_expr(None)?;
+                let expr = self.for_expr(None, None)?;
                 self.eat(&Tok::Semi);
                 Ok(Stmt::Expr { expr, span })
             }
-            Tok::Ident(w) if (w == "break" || w == "continue") && self.tok_at(1) == Some(&Tok::Semi) => Err(CompileError::new(
-                format!("Potion has no `{w}`: a `for` runs its body for every element; skip elements with `if` in its head, as in `for x in xs if x > 0 {{ ... }}`"),
-                span,
-            )),
+            Tok::Ident(label) if self.tok_at(1) == Some(&Tok::Colon) && self.tok_at(2) == Some(&Tok::For) => {
+                let label = label.clone();
+                if !label.starts_with(|c: char| c.is_ascii_lowercase()) {
+                    return Err(CompileError::new(format!("a loop's label starts with a lowercase letter: `{}:`", label.to_lowercase()), span));
+                }
+                self.advance();
+                self.advance();
+                let expr = self.for_expr(None, Some(label))?;
+                self.eat(&Tok::Semi);
+                Ok(Stmt::Expr { expr, span })
+            }
+            Tok::Ident(w) if (w == "break" || w == "continue") && matches!(self.tok_at(1), Some(Tok::Semi | Tok::Ident(_) | Tok::Int(_))) => {
+                let w = w.clone();
+                self.advance();
+                let label = match self.peek().clone() {
+                    Tok::Ident(l) => {
+                        self.advance();
+                        Some(l)
+                    }
+                    Tok::Int(_) => {
+                        return Err(CompileError::new(
+                            format!("`{w}` takes a loop's label, not a number: name the loop, as in `outer: for row in rows {{ ... {w} outer; }}`"),
+                            self.span(),
+                        ))
+                    }
+                    _ => None,
+                };
+                self.expect(Tok::Semi)?;
+                Ok(if w == "break" { Stmt::Break { label, span } } else { Stmt::Continue { label, span } })
+            }
+            // `total = total + n;`
+            Tok::Ident(name) if self.tok_at(1) == Some(&Tok::Assign) => {
+                let name = name.clone();
+                self.advance();
+                self.advance();
+                let value = self.expr()?;
+                self.expect(Tok::Semi)?;
+                Ok(Stmt::Assign { name, value, span })
+            }
             Tok::Match => {
                 // A `match` statement needs no `;` after its `}`.
                 let expr = self.expr()?;
@@ -2172,7 +2221,7 @@ impl Parser {
     /// `for pattern in source (, pattern in source)* (if filter)?` and then
     /// `=> value` (`close` is `]`), `=> key: value` (`}`), or a block (a
     /// statement, `close` is `None`).
-    fn for_expr(&mut self, close: Option<Tok>) -> Result<Expr> {
+    fn for_expr(&mut self, close: Option<Tok>, label: Option<String>) -> Result<Expr> {
         let span = self.expect(Tok::For)?;
         // The `=>` of `[for ... => v]`: the first one outside brackets.
         let arrow = close.as_ref().and_then(|_| {
@@ -2230,13 +2279,13 @@ impl Parser {
                 }
             }
         };
-        Ok(Expr::new(ExprKind::For(Box::new(For { sources, filter, body })), span))
+        Ok(Expr::new(ExprKind::For(Box::new(For { label, sources, filter, body })), span))
     }
 
     fn brace(&mut self) -> Result<Expr> {
         if self.tok_at(1) == Some(&Tok::For) {
             self.advance();
-            let e = self.for_expr(Some(Tok::RBrace))?;
+            let e = self.for_expr(Some(Tok::RBrace), None)?;
             self.expect(Tok::RBrace).map_err(|_| self.unexpected("`}` after what a map `for` makes"))?;
             return Ok(e);
         }
@@ -2368,7 +2417,7 @@ impl Parser {
             }
             Tok::LBracket if self.tok_at(1) == Some(&Tok::For) => {
                 self.advance();
-                let e = self.for_expr(Some(Tok::RBracket))?;
+                let e = self.for_expr(Some(Tok::RBracket), None)?;
                 self.expect(Tok::RBracket).map_err(|_| self.unexpected("`]` after what a list `for` makes"))?;
                 Ok(e)
             }
@@ -2471,6 +2520,10 @@ impl Parser {
                 } else if self.eat(&Tok::LParen) {
                     let args = self.args()?;
                     Ok(Expr::new(ExprKind::Call(name, args), span))
+                } else if self.word("as") && self.tok_at(1) == Some(&Tok::Const) {
+                    self.advance();
+                    self.advance();
+                    Ok(Expr::new(ExprKind::AsConst(name), span))
                 } else {
                     Ok(Expr::new(ExprKind::Var(name), span))
                 }
@@ -2561,6 +2614,7 @@ mod tests {
             ExprKind::Field(m, f) => format!("{}.{f}", show(m)),
             ExprKind::Match(v, arms) => format!("match {} [{} arms]", show(v), arms.len()),
             ExprKind::For(f) => format!("for [{} sources]", f.sources.len()),
+            ExprKind::AsConst(n) => format!("{n} as const"),
             ExprKind::Try(a) => format!("{}?", show(a)),
             ExprKind::Receive(_) => "receive".to_string(),
             ExprKind::Spawn(a) => format!("spawn {}", show(a)),

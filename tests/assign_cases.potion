@@ -1,0 +1,73 @@
+module A {
+    export function sum(xs: list<int>): int {
+        let total = 0;
+        for n in xs { total = total + n; }
+        return total;
+    }
+    export function branch(c: bool): (int, int) {
+        let a = 1;
+        let b = 1;
+        if c { a = 2; let b = 100; b = 101; } else { b = 3; }
+        return (a, b);
+    }
+    export function arm(r: Option<int>): int {
+        let x = 0;
+        match r {
+            (:ok, n) -> { x = n; }
+            :none -> {}
+        }
+        return x;
+    }
+    export function first_big(xs: list<int>): int {
+        for n in xs { if n > 10 { return n; } }
+        return -1;
+    }
+    export function grid(rows: list<list<int>>): (int, int) {
+        let seen = 0;
+        let found = -1;
+        outer: for row in rows {
+            for cell in row {
+                if cell == 0 { continue outer; }
+                if cell < 0 { found = cell; break outer; }
+                seen = seen + 1;
+            }
+        }
+        return (seen, found);
+    }
+    export function deep(rows: list<list<int>>): int {
+        for row in rows { for c in row { if c == 7 { return c * 10; } } }
+        return 0;
+    }
+    export function brk(xs: list<int>, ys: list<int>): int {
+        let n = 0;
+        for x in xs, y in ys { n = n + 1; if x + y > 4 { break; } }
+        return n;
+    }
+    export function iflet(xs: list<Option<int>>): int {
+        let t = 0;
+        for o in xs { if let (:ok, v) = o { t = t + v; continue; } t = t + 1000; }
+        return t;
+    }
+    export function skip(xs: list<Option<int>>): int {
+        let t = 0;
+        for (:ok, v) in xs { t = t + v; }
+        return t;
+    }
+    export function big(): int {
+        let t = 0;
+        for n in 1..100000 { t = t + n; }
+        return t;
+    }
+    export function lam(): (int, int) {
+        let n = 1;
+        let f = () => n as const;
+        n = 10;
+        return (f(), n);
+    }
+    export function filt(xs: list<int>): int {
+        let limit = 0;
+        let c = 0;
+        for x in xs if x > limit { limit = x; c = c + 1; }
+        return c;
+    }
+}

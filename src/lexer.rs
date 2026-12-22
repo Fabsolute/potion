@@ -24,6 +24,7 @@ pub enum Tok {
     Unchecked,
     Match,
     For,
+    Const,
     // punctuation
     LBrace,
     RBrace,
@@ -84,7 +85,7 @@ impl Tok {
     pub fn keyword(&self) -> Option<&'static str> {
         match self {
             Tok::Module | Tok::Export | Tok::Pure | Tok::Function | Tok::Return | Tok::Let | Tok::If | Tok::Else
-            | Tok::True | Tok::False | Tok::Extern | Tok::Unchecked | Tok::Match | Tok::For => Some(self.symbol()),
+            | Tok::True | Tok::False | Tok::Extern | Tok::Unchecked | Tok::Match | Tok::For | Tok::Const => Some(self.symbol()),
             _ => None,
         }
     }
@@ -105,6 +106,7 @@ impl Tok {
             Tok::Unchecked => "unchecked",
             Tok::Match => "match",
             Tok::For => "for",
+            Tok::Const => "const",
             Tok::LBracket => "[",
             Tok::RBracket => "]",
             Tok::LBrace => "{",
@@ -208,6 +210,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                 "unchecked" => Tok::Unchecked,
                 "match" => Tok::Match,
                 "for" => Tok::For,
+                "const" => Tok::Const,
                 _ => Tok::Ident(s),
             };
             out.push(Token { tok, span });
