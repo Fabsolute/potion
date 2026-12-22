@@ -1,0 +1,33 @@
+// Timers: `send_after` gives a `ref<:timer>`, which `cancel_timer` stops.
+// A `ref<T>` is an Erlang reference tagged with what made it; the tag is
+// only known to the compiler (`demonitor` does not take a timer).
+// Run: potion run examples/Timers.potion demo
+
+module Timers {
+    type Tick = :soon | :late | :never;
+
+    // The first message that comes, or `:none` after `ms`.
+    function next(ms: int): Tick | :none receives Tick {
+        return receive {
+            t -> t,
+            after ms -> :none,
+        };
+    }
+
+    export function demo(): (bool, Tick | :none, Tick | :none, bool, Tick | :none) receives Tick {
+        let me = self();
+        // Left unused: it simply fires.
+        send_after(me, :soon, 10);
+        let late = send_after(me, :late, 30);
+        let never = send_after(me, :never, 20);
+
+        // Cancelled in time: its message never comes.
+        let stopped = cancel_timer(never);
+        let first = next(100);
+        let second = next(100);
+
+        // Too late: it already fired, and its message waits in the mailbox.
+        let again = cancel_timer(late);
+        return (stopped, first, second, again, next(50));
+    }
+}

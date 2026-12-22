@@ -603,8 +603,9 @@ module Ping {
   constant stack however many messages it takes.
 - `pid<T>` values can be stored, passed and compared with `==`. On the BEAM
   only "a pid" can be checked, not what it takes: an extern function that
-  returns `pid<T>` is trusted for the `T`, and two `pid` types cannot form a
-  union (`pid<int> | :undefined` can).
+  returns a `pid<T>` (anywhere in its result) must be declared
+  `unchecked function`, and two `pid` types cannot form a union
+  (`pid<int> | :undefined` can).
 - `spawn`, `send`, `self`, `receive`, `receives` and `after` stay usable as
   names: `receive` is special only before `{`, `spawn` only before a
   function name, `after` only at the start of an arm followed by a time, and
@@ -649,11 +650,38 @@ module Watch {
   (`(:crash, "badarith")`, `(:crash, "killed")`).
 - If the process is already gone, the message comes at once with
   `:noproc`.
-- `monitor` gives a `Monitor`; after `demonitor(m)` no message of it
+- `monitor` gives a `ref<:monitor>`; after `demonitor(m)` no message of it
   arrives, not even one already waiting.
 - A server (`App.Cache`, `App.Cart(42)`) is watched as the process running
   at that moment: after a restart, call `monitor` again.
 - It is one-way: neither process ends because of the other.
+
+### Timers and refs
+
+`send_after(process, message, ms)` sends a message later and gives a
+`ref<:timer>`; `cancel_timer(timer)` stops it.
+
+```potion
+module Remind {
+    export function run(): bool receives :ping {
+        let timer = send_after(self(), :ping, 5_000);
+        return cancel_timer(timer);
+    }
+}
+```
+
+- `send_after(...)` and `monitor(...)` may also be written as statements,
+  their result left unused.
+- `cancel_timer` gives `true` if the message will not come, and `false` if
+  the timer already fired or was cancelled before. A message that already
+  arrived stays in the mailbox: `cancel_timer` does not take it out
+  (`demonitor` does, for a monitor's message).
+- `ref<T>` is an Erlang reference tagged with what made it: `ref<:timer>`
+  from `send_after`, `ref<:monitor>` from `monitor`. The tag is only known
+  to the compiler: `demonitor(timer)` does not compile. At run time a ref is
+  just a reference, so `ref<:monitor> | ref<:timer>` is not a valid union,
+  and an extern function that returns a `ref<T>` must be declared
+  `unchecked function`, as for `pid<T>`.
 
 ## Functions
 

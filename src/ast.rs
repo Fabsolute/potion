@@ -43,7 +43,7 @@ pub enum Type {
     /// `(int, string) => bool`: a function value (a lambda or a named function).
     Fn(Vec<Type>, Box<Type>),
     /// A type that lib/Core.potion declares `native` with a capitalised
-    /// name, known by it, with its type arguments: `Monitor` (an Erlang
+    /// name, known by it, with its type arguments: `ref<:monitor>` (an Erlang
     /// reference), `Topic<K, M>` (the atom it is registered under).
     Native(String, Vec<Type>),
     /// A `struct` by its full name, with its type arguments (`Page<int>`).

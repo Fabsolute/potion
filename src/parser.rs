@@ -91,13 +91,13 @@ pub const NATIVE_TYPES: [(&str, usize); 13] = [
     ("map", 2),
     ("pid", 1),
     ("server", 1),
-    ("Monitor", 0),
+    ("ref", 1),
     ("Topic", 2),
 ];
 
 /// The functions the compiler implements itself (checked and compiled by
 /// name): what `native function` may declare.
-pub const NATIVE_FUNCTIONS: [&str; 5] = ["send", "self", "send_after", "monitor", "demonitor"];
+pub const NATIVE_FUNCTIONS: [&str; 6] = ["send", "self", "send_after", "cancel_timer", "monitor", "demonitor"];
 
 fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     let module = parse_tokens(tokens)?;
@@ -283,7 +283,7 @@ pub fn arity_error(name: &str, params: &[String], defaults: &[Option<Type>]) -> 
 pub fn unknown_type(name: &str) -> String {
     format!(
         "unknown type `{name}` (supported: int, int64, float, bool, void, atom, string, list<T>, map<K, V>, \
-         (T1, T2, ...), :atom, A | B, pid<T>, server<T>, Result<T, E>, Option<T>, ExitReason, Down<K>, Monitor, \
+         (T1, T2, ...), :atom, A | B, pid<T>, server<T>, ref<T>, Result<T, E>, Option<T>, ExitReason, Down<K>, \
          Topic<K, M>, names declared with `type Name = ...;` in this module, \
          structs, and `Module.Name` for a type another module exports){}",
         // Outside a `potion.toml` project, another file's struct or server
@@ -308,7 +308,7 @@ fn upper_first(s: &str) -> String {
     c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
 }
 
-const BUILTIN_TYPES: [&str; 11] = ["int", "int64", "float", "bool", "void", "atom", "string", "list", "map", "pid", "server"];
+const BUILTIN_TYPES: [&str; 12] = ["int", "int64", "float", "bool", "void", "atom", "string", "list", "map", "pid", "server", "ref"];
 
 /// Replaces `type` names with their definitions everywhere in the file, and
 /// checks every union.
@@ -352,7 +352,7 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
             return Err(unknown_type(name));
         };
         if d.native {
-            // `Monitor`, unless a struct of that name is found (another file
+            // `Topic`, unless a struct of that name is found (another file
             // may declare one): `resolve::qualified_types` decides.
             return Ok(Type::Named(name.to_string(), args));
         }
@@ -425,7 +425,7 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
     check_params(&module.type_params, module.span)?;
     let mut fix_all = |t: &mut Type, span: Span, tparams: &[String]| fix(t, span, tparams);
     each_type(module, &mut fix_all)?;
-    // The module's own capitalised native types (`Monitor` in Core): no
+    // The module's own capitalised native types (`Topic` in Core): no
     // struct can take their name there, so they are known at once.
     let natives: Vec<(String, usize)> =
         module.types.iter().filter(|d| d.native && d.name.starts_with(|c: char| c.is_ascii_uppercase())).map(|d| (d.name.clone(), d.params.len())).collect();
@@ -1476,6 +1476,16 @@ impl Parser {
                 let state = self.ty()?;
                 self.expect(Tok::Gt)?;
                 Ok(Type::Server(Box::new(state)))
+            }
+            // `ref<:monitor>`: an Erlang reference, tagged by what made it.
+            "ref" if *self.peek() == Tok::Lt => {
+                self.advance();
+                let tag = self.ty()?;
+                if tag == Type::Void {
+                    return Err(CompileError::new("a `ref` is tagged with what made it, as in `ref<:timer>`, not `void`", span));
+                }
+                self.expect(Tok::Gt)?;
+                Ok(Type::Native("ref".into(), vec![tag]))
             }
             "pid" => {
                 if !self.eat(&Tok::Lt) {

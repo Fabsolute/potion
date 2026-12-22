@@ -276,6 +276,20 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
                 }
             }
             generic_signature(&f.type_params, &f.params, &f.ret, false, &f.name, f.span)?;
+            // A run-time check sees a reference, not its tag.
+            if !ext.rust && !f.unchecked {
+                if let Some(r) = untestable_in(&f.ret) {
+                    let why = match &r {
+                        Type::Native(n, _) if n == "ref" => "only \"is a reference\" can be checked, not what made it",
+                        Type::Native(..) => "only \"is an atom\" can be checked, not the topic's types",
+                        _ => "only \"is a process\" can be checked, not the messages it takes",
+                    };
+                    return Err(CompileError::new(
+                        format!("`{}` gives a `{r}`: at run time {why}. Declare it `unchecked function {}(...)` to trust it", f.name, f.name),
+                        f.span,
+                    ));
+                }
+            }
         }
         // In its own file every declared function is callable.
         let mut local = extern_interface(ext);
@@ -1425,16 +1439,31 @@ impl FnCtx<'_> {
                     args[1] = key;
                     let args = std::mem::take(args);
                     e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::MONITOR_MODULE.into(), function: "monitor".into(), args, check: false, rust: None });
-                    Type::Native("Monitor".into(), Vec::new())
+                    tagged_ref("monitor")
                 } else if name == "demonitor" {
                     if args.len() != 1 {
-                        return Err(CompileError::new("`demonitor` takes the `Monitor` that `monitor` gave", span));
+                        return Err(CompileError::new("`demonitor` takes the `ref<:monitor>` that `monitor` gave", span));
                     }
                     let t = self.expr(&mut args[0], scopes)?;
-                    coerce(&Type::Native("Monitor".into(), Vec::new()), &mut args[0], &t)?;
+                    coerce(&tagged_ref("monitor"), &mut args[0], &t)?;
                     let args = std::mem::take(args);
                     e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::MONITOR_MODULE.into(), function: "demonitor".into(), args, check: false, rust: None });
                     Type::Void
+                } else if name == "cancel_timer" {
+                    if args.len() != 1 {
+                        return Err(CompileError::new("`cancel_timer` takes the `ref<:timer>` that `send_after` gave", span));
+                    }
+                    let t = self.expr(&mut args[0], scopes)?;
+                    coerce(&tagged_ref("timer"), &mut args[0], &t)?;
+                    // `erlang:cancel_timer/1` gives the milliseconds left, or
+                    // `false` when the timer already fired (or was cancelled).
+                    let mut inner = Expr::new(
+                        ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "cancel_timer".into(), args: std::mem::take(args), check: false, rust: None }),
+                        span,
+                    );
+                    inner.ty = Some(Type::Var("left@".into()));
+                    e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "is_integer".into(), args: vec![inner], check: false, rust: None });
+                    Type::Bool
                 } else {
                     let after = name == "send_after";
                     if !after && args.len() != 2 {
@@ -1482,10 +1511,11 @@ impl FnCtx<'_> {
                         // `erlang:send_after(Time, Dest, Msg)`.
                         args.rotate_right(1);
                         e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "send_after".into(), args, check: false, rust: None });
+                        tagged_ref("timer")
                     } else {
                         e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "send".into(), args, check: false, rust: None });
+                        Type::Void
                     }
-                    Type::Void
                 }
             }
             ExprKind::Try(inner) => self.try_expr(inner, scopes, span)?,
@@ -3457,6 +3487,27 @@ fn infer_var(ts: &[Type]) -> Option<Type> {
     candidates.extend(Type::union(ts.to_vec()));
     let fits = |c: &Type, t: &Type| c == t || list_widens(c, t) || (*c == Type::Float && matches!(t, Type::Int | Type::Int64));
     candidates.into_iter().find(|c| ts.iter().all(|t| fits(c, t)))
+}
+
+/// The first type in `t` whose type arguments a run-time check cannot see
+/// (`ref<T>`, `pid<T>`, `server<T>`, `Topic<K, M>`), wherever it sits: a
+/// union, tuple, list, map, a struct's type arguments. An extern function
+/// that gives one must be `unchecked`.
+fn untestable_in(t: &Type) -> Option<Type> {
+    match t {
+        Type::Native(..) | Type::Pid(_) | Type::Server(_) => Some(t.clone()),
+        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Named(_, ts) => ts.iter().find_map(untestable_in),
+        Type::List(e) => untestable_in(e),
+        Type::Map(k, v) => untestable_in(k).or_else(|| untestable_in(v)),
+        Type::Fn(ps, r) => ps.iter().find_map(untestable_in).or_else(|| untestable_in(r)),
+        _ => None,
+    }
+}
+
+/// `ref<:tag>`: the reference that `monitor` (`:monitor`) or `send_after`
+/// (`:timer`) gives.
+fn tagged_ref(tag: &str) -> Type {
+    Type::Native("ref".into(), vec![Type::AtomLit(tag.into())])
 }
 
 /// Whether the unknown type `?` (from a type parameter no argument

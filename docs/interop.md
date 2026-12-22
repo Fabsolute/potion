@@ -53,6 +53,11 @@ module Interop {
   `list<string>`. A part whose type is unknown is not checked.
 - `unchecked function` passes the result through without the check. It is
   faster, but a wrong declaration then fails later and somewhere else.
+- A result with a part that a check cannot see into must be declared
+  `unchecked`: `pid<T>` and `server<T>` (only "a process" can be checked,
+  not the messages it takes), `ref<T>` (only "a reference", not what made
+  it) and `Topic<K, M>`, anywhere in the type (a union, tuple, list, map).
+  Otherwise the declaration does not compile.
 - A `void` extern function's result is dropped; the call returns `ok`.
 - Pure functions cannot call extern functions.
 
@@ -219,7 +224,7 @@ Supervisor.start_link(children, strategy: :one_for_one)
 | `(T1, T2)` | tuple `{A, B}` | tuple `{a, b}` |
 | `map<K, V>` | map | map |
 | struct `User` | map with `'__struct__' => 'Elixir.Potion.User'` | `%Potion.User{}` |
-| `Monitor` | reference (from `erlang:monitor/2`) | reference |
+| `ref<T>` | reference (`ref<:monitor>` from `erlang:monitor/2`, `ref<:timer>` from `erlang:send_after/3`) | reference |
 | `Topic<K, M>` | the atom it is registered under (`'Potion.App.Chat'`) | atom |
 | `server<Cache>` | pid, registered name (atom), or `{via, 'Potion.keyed@', {Pool, Key}}` for a server opened per key | pid, atom or `{:via, :"Potion.keyed@", {pool, key}}` |
 | `:ok` | the atom `ok` | `:ok` |

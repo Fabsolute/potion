@@ -2925,7 +2925,7 @@ fn monitors() {
             let p = spawn sleeper(); monitor(p, :s); send(p, :go); return next();\n\
         }\n\
         // A supervisor's child: the process running now.\n\
-        export function cache(): Monitor receives :tick | Down<atom> { return monitor(App.Cache, :cache); }\n\
+        export function cache(): ref<:monitor> receives :tick | Down<atom> { return monitor(App.Cache, :cache); }\n\
         export function cart(): Option<(atom, ExitReason)> receives :tick | Down<atom> {\n\
             App.Cart(42).id(); monitor(App.Cart(42), :cart); App.Cart.stop(42); return next();\n\
         }\n\
@@ -2969,7 +2969,7 @@ fn monitors() {
         ("module U { function w() {} export function f() receives :tick { monitor(spawn w(), :k); } }", "and it takes `:tick`: add `| Down<:k>` to the messages it takes"),
         ("module U { function w() {} export function f() receives Down<string> { monitor(spawn w(), 5); } }", "add `| Down<int>`"),
         ("module U { export function f() receives Down<string> { monitor(5, \"x\"); } }", "`monitor` watches a process, a `pid<T>` or a server; found `int`"),
-        ("module U { export function f() { demonitor(5); } }", "expected `Monitor`"),
+        ("module U { export function f() { demonitor(5); } }", "expected `ref<:monitor>`"),
         ("module U { function w() {} export function f() receives (:down, string, int) { monitor(spawn w(), \"x\"); } }", "add `| Down<string>`"),
         ("module U { function w() {} export function f() receives Down<string> { let g = () => monitor(spawn w(), \"x\"); } }", "`monitor` cannot be used inside a lambda"),
         ("server S(n: int = 0) { export cast c(state: S, p: pid<int>): S { monitor(p, 1); return state; } receive(state: S, message: :x): S { return state; } }", "add `| Down<int>`"),
@@ -3136,4 +3136,38 @@ fn editor_check_accepts_every_example() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn timers_and_refs() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("Timers.potion");
+    let extra = "extern module erlang { unchecked function make_ref(): ref<:mine>; unchecked function whereis(name: atom): pid<int> | :undefined; }\n\
+        module R { export function mine(): ref<:mine> { return erlang.make_ref(); } \
+        export function nobody(): bool { return erlang.whereis(:nobody_here) == :undefined; } }";
+    let dir = out_dir("timers");
+    build_files(&[("Timers.potion", &example), ("R.potion", extra)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &["'Potion.Timers':demo() =:= {true, soon, late, false, none}", "is_reference('Potion.R':mine())", "'Potion.R':nobody()"],
+    );
+    let cases: &[(&str, &str)] = &[
+        ("module U { export function f() receives :t { let t = send_after(self(), :t, 10); demonitor(t); } }", "expected `ref<:monitor>`, found `ref<:timer>`"),
+        ("module U { export function f(r: ref<:monitor>): bool { return cancel_timer(r); } }", "expected `ref<:timer>`, found `ref<:monitor>`"),
+        ("module U { export function f(r: ref<:monitor> | ref<:timer>) {} }", "ref<:monitor>"),
+        ("module U { export function f(r: ref<void>) {} }", "not `void`"),
+        ("module U { export pure function f(): int64 { cancel_timer(5); return 1; } }", "pure function `f` cannot use `cancel_timer`"),
+        // A run-time check cannot see a ref's tag or a process's messages.
+        ("extern module erlang { function make_ref(): ref<:mine>; } module U {}", "`make_ref` gives a `ref<:mine>`: at run time only \"is a reference\" can be checked, not what made it. Declare it `unchecked function make_ref(...)` to trust it"),
+        ("extern module erlang { function f(): (:ok, list<ref<:a>>); } module U {}", "`f` gives a `ref<:a>`"),
+        ("extern module erlang { function whereis(n: atom): pid<int> | :undefined; } module U {}", "`whereis` gives a `pid<int>`: at run time only \"is a process\" can be checked, not the messages it takes"),
+        ("module U { type P = map<string, pid<int>>; } extern module erlang { function f(): map<string, pid<int>>; }", "`f` gives a `pid<int>`"),
+    ];
+    for (src, expected) in cases {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
 }

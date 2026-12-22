@@ -52,9 +52,21 @@ module Core {
     // The process running this function, in a function that `receives T`.
     export native function self<T>(): pid<T> receives T;
 
+    // An Erlang reference, tagged with what made it: `ref<:monitor>` from
+    // `monitor`, `ref<:timer>` from `send_after`. The tag is only known to
+    // the compiler: at run time a ref is just a reference, so two refs of
+    // other tags cannot be members of one union.
+    export native type ref<T>;
+
     // Sends `message` to the process `to` after `ms` milliseconds (as
-    // `erlang:send_after`). Checked like `send`.
-    export native function send_after<T>(to: pid<T>, message: T, ms: int): void;
+    // `erlang:send_after`). Checked like `send`. Gives the timer, for
+    // `cancel_timer`; it may be left unused.
+    export native function send_after<T>(to: pid<T>, message: T, ms: int): ref<:timer>;
+
+    // Cancels a timer of `send_after`: `true` if its message will not come,
+    // `false` if it already fired (its message may be waiting in the
+    // mailbox: it is not taken out) or was cancelled before.
+    export native function cancel_timer(timer: ref<:timer>): bool;
 
     // Why a process that `monitor` watched ended: `:normal` (its function
     // returned), `:shutdown` (stopped, as by its supervisor), `:noproc` (it
@@ -65,18 +77,15 @@ module Core {
     // What `monitor(target, key)` sends when `target` ends.
     export type Down<K> = (:down, K, ExitReason);
 
-    // A watch that `monitor` started (an Erlang reference).
-    export native type Monitor;
-
     // Watches the process `target` (a server: the one running now): when it
     // ends, this process gets `(:down, key, reason)`, a `Down<K>`, which it
     // must take (`receives ... | Down<K>`, or a server's `receive`). If
     // `target` is not running, the message comes at once, with `:noproc`.
     // Neither process ends because of the other.
-    export native function monitor<T, K>(target: pid<T>, key: K): Monitor;
+    export native function monitor<T, K>(target: pid<T>, key: K): ref<:monitor>;
 
     // Stops a watch: no message of it comes after, not even one waiting.
-    export native function demonitor(monitor: Monitor): void;
+    export native function demonitor(monitor: ref<:monitor>): void;
 
     // A topic: messages of type `M` sent to every process that joined a
     // key of type `K`. A supervisor's child, `Topic<string, ChatMsg>() as

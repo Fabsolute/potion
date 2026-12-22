@@ -73,7 +73,7 @@ pub fn prelude() -> &'static [TypeDecl] {
                 .and_then(|t| crate::parser::parse_lib(t, false))
                 .unwrap_or_else(|e| panic!("lib/{file}: {}", e.render(file, text)));
             // Native types are known to the parser by name, but for the
-            // capitalised ones (`Monitor`), which a module may also define.
+            // capitalised ones (`Topic`), which a module may also define.
             for d in m.types.into_iter().filter(|d| d.export && (!d.native || d.name.starts_with(|c: char| c.is_ascii_uppercase()))) {
                 assert!(!out.iter().any(|o| o.name == d.name), "lib/{file}: type `{}` is exported twice in lib", d.name);
                 out.push(d);
@@ -116,7 +116,7 @@ mod tests {
         assert_eq!(on_disk, listed, "add new lib files to builtin::FILES");
         assert_eq!(super::modules().len(), super::FILES.len());
         let names: Vec<&str> = super::prelude().iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["ExitReason", "Down", "Monitor", "Topic", "Result", "Option"]);
+        assert_eq!(names, ["ExitReason", "Down", "Topic", "Result", "Option"]);
         assert_eq!(super::source_of("Core").map(|(f, _)| f), Some("Core.potion"));
         // Core declares every type the compiler implements.
         let core = &super::modules()[0];
@@ -133,7 +133,9 @@ mod tests {
         // What the type checker implements.
         assert_eq!(sig("send"), "send<T>(to: pid<T>, message: T): void");
         assert_eq!(sig("self"), "self<T>(): pid<T> receives T");
-        assert_eq!(sig("send_after"), "send_after<T>(to: pid<T>, message: T, ms: int): void");
+        assert_eq!(sig("send_after"), "send_after<T>(to: pid<T>, message: T, ms: int): ref<:timer>");
+        assert_eq!(sig("cancel_timer"), "cancel_timer<>(timer: ref<:timer>): bool");
+        assert_eq!(sig("monitor"), "monitor<T, K>(target: pid<T>, key: K): ref<:monitor>");
         for (name, arity) in crate::parser::NATIVE_TYPES {
             let d = core.types.iter().find(|d| d.name == name).unwrap_or_else(|| panic!("lib/Core.potion lacks `native type {name}`"));
             assert!(d.native && d.export && d.params.len() == arity, "{name}");
