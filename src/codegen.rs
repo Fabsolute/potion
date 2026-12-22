@@ -1606,9 +1606,9 @@ mod tests {
 
     #[test]
     fn example_module() {
-        let src = "module Ahmet {\nexport function add(x:int, y:int):int{\nreturn x + y;\n}\n}";
+        let src = "module Sample {\nexport function add(x:int, y:int):int{\nreturn x + y;\n}\n}";
         let forms = compile_to_forms(src).unwrap().forms;
-        assert!(forms.starts_with("{attribute,1,file,{\"<input>\",1}}.\n{attribute,1,module,'Potion.Ahmet'}.\n"), "{forms}");
+        assert!(forms.starts_with("{attribute,1,file,{\"<input>\",1}}.\n{attribute,1,module,'Potion.Sample'}.\n"), "{forms}");
         assert!(forms.contains("{attribute,1,export,[{'add',2}]}."), "{forms}");
         // `int` is unbounded: a plain BEAM addition, no overflow check. Lines are kept.
         assert!(

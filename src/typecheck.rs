@@ -2774,7 +2774,7 @@ mod tests {
 
     #[test]
     fn accepts_example() {
-        check_src("module Ahmet { export function add(x:int, y:int):int{ return x + y; } }").unwrap();
+        check_src("module Sample { export function add(x:int, y:int):int{ return x + y; } }").unwrap();
     }
 
     #[test]

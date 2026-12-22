@@ -1908,9 +1908,9 @@ mod tests {
 
     #[test]
     fn parses_example_module() {
-        let src = "module Ahmet {\nexport function add(x:int, y:int):int{\nreturn x + y;\n}\n}";
+        let src = "module Sample {\nexport function add(x:int, y:int):int{\nreturn x + y;\n}\n}";
         let m = parse(lex(src).unwrap()).unwrap();
-        assert_eq!(m.name, "Ahmet");
+        assert_eq!(m.name, "Sample");
         assert_eq!(m.functions.len(), 1);
         let f = &m.functions[0];
         assert_eq!(f.name, "add");
