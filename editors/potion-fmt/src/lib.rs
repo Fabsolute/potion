@@ -287,6 +287,38 @@ fn opens_map(prev: Option<&Token>, in_map: bool) -> bool {
     }
 }
 
+/// After `->` or `=>`, does the `{` at `idx` start a map (`{...s, k: v}`,
+/// `{items: {}}`, `{tea}`, `{:tea: 1}`, `{[k]: v}`) rather than a block?
+/// The compiler's rule (`parser::at_block`).
+fn map_after_arrow(tokens: &[Token], idx: usize) -> bool {
+    let code: Vec<&Token> = tokens[idx + 1..].iter().filter(|t| t.kind != Kind::Comment).take(3).collect();
+    let text = |i: usize| code.get(i).map(|t| t.text.as_str()).unwrap_or("");
+    let Some(t1) = code.first() else { return false };
+    match t1.kind {
+        _ if t1.text == "..." => true,
+        Kind::Word if matches!(t1.text.as_str(), "return" | "let" | "if" | "match") => false,
+        Kind::Word => matches!(text(1), ":" | ",") || (text(1) == "}" && !KEYWORDS.contains(&t1.text.as_str())),
+        Kind::Str | Kind::Number | Kind::Atom => text(1) == ":",
+        _ if t1.text == "[" => {
+            // `{[k]: v}`: the `:` after the matching `]`.
+            let mut d = 0i32;
+            let mut it = tokens[idx + 1..].iter().filter(|t| t.kind != Kind::Comment);
+            for t in it.by_ref() {
+                match t.text.as_str() {
+                    "[" | "(" | "{" => d += 1,
+                    "]" | ")" | "}" => d -= 1,
+                    _ => {}
+                }
+                if d == 0 {
+                    break;
+                }
+            }
+            it.next().is_some_and(|t| t.text == ":")
+        }
+        _ => false,
+    }
+}
+
 /// Does the token right before `idx` close a cast like `(int)`?
 fn after_cast(tokens: &[Token], idx: usize) -> bool {
     let mut it = tokens[..idx].iter().rev().filter(|t| t.kind != Kind::Comment);
@@ -429,9 +461,10 @@ pub fn format(src: &str) -> Result<String, FormatError> {
         // `{}`: an empty block stays on one line.
         let empty_block = tokens.get(idx + 1).is_some_and(|n| n.text == "}" && n.kind != Kind::Comment);
         // A pattern starting the first arm (`{tea, ...rest} -> ...`) is a map.
+        let arrow = prev_code.is_some_and(|p| p.kind == Kind::Punct && matches!(p.text.as_str(), "->" | "=>"));
         let map_open = t == "{"
             && !match_open
-            && opens_map(prev_code, in_map || braces.last() == Some(&Brace::Match));
+            && (opens_map(prev_code, in_map || braces.last() == Some(&Brace::Match)) || (arrow && map_after_arrow(&tokens, idx)));
         let map_close = t == "}" && in_map;
         let block_close = t == "}" && !map_close;
 
@@ -863,6 +896,12 @@ module I {
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn maps_after_arrows() {
+        let src = "module M {\n    function f(s: S, m: atom): S {\n        let g = (x: S) => {...x, b: 2};\n        return match m {\n            :clean -> {...s, items: {}},\n            :reset -> {items: {}},\n            :atom -> {:tea: 1},\n            :key -> {[k]: v},\n            :one -> {tea},\n            :blk -> {\n                return s;\n            },\n            :none -> {},\n        };\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), src);
     }
 
     #[test]
