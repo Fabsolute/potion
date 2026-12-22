@@ -33,6 +33,12 @@ module Core {
     // takes no messages.
     export native type pid<T>;
 
+    // A running `server` whose state is `T` (a `server` declaration): what
+    // `Cache.start()` gives and what `App.cache` is. Its `call`s and `cast`s
+    // are called on it: `cache.get(key)`. A pid, or the name a supervisor
+    // registered it under.
+    export native type server<T>;
+
     // Sends `message` to the process `to`. The message must fit the type
     // the process takes (checked at compile time).
     export native function send<T>(to: pid<T>, message: T): void;

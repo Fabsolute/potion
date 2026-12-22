@@ -79,7 +79,7 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 10] = [
+pub const NATIVE_TYPES: [(&str, usize); 11] = [
     ("int", 0),
     ("int64", 0),
     ("float", 0),
@@ -90,6 +90,7 @@ pub const NATIVE_TYPES: [(&str, usize); 10] = [
     ("list", 1),
     ("map", 2),
     ("pid", 1),
+    ("server", 1),
 ];
 
 /// The functions the compiler implements itself (checked and compiled by
@@ -257,7 +258,7 @@ fn upper_first(s: &str) -> String {
     c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
 }
 
-const BUILTIN_TYPES: [&str; 10] = ["int", "int64", "float", "bool", "void", "atom", "string", "list", "map", "pid"];
+const BUILTIN_TYPES: [&str; 11] = ["int", "int64", "float", "bool", "void", "atom", "string", "list", "map", "pid", "server"];
 
 /// Replaces `type` names with their definitions everywhere in the file, and
 /// checks every union.
@@ -776,6 +777,7 @@ impl Parser {
                         "string" => Type::String,
                         "list" => Type::list(var(0)),
                         "pid" => Type::Pid(Box::new(var(0))),
+                        "server" => Type::Server(Box::new(var(0))),
                         _ => Type::map(var(0), var(1)),
                     };
                     types.push(TypeDecl { name: tname, params, ty, export, native: true, span });

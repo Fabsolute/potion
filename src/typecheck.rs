@@ -418,6 +418,8 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
             match t {
                 Type::Server(inner) => match &**inner {
                     Type::Struct(s, _) if ok(s) => None,
+                    // `native type server<T>;` in lib/Core.potion.
+                    Type::Var(_) => None,
                     other => Some(other.clone()),
                 },
                 Type::List(e) | Type::Pid(e) => find(e, ok),
