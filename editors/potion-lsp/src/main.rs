@@ -1003,7 +1003,7 @@ fn warning_range(text: &str, line: usize, col: usize) -> Range {
             let (a, b) = (token_range(text, &tokens[i]), token_range(text, &tokens[end]));
             Range::new(a.start, b.end)
         }
-        Some((_, "export" | "pure" | "function")) | None => function_name_range(text, line, col)
+        Some((_, "export" | "pure" | "inline" | "function")) | None => function_name_range(text, line, col)
             .unwrap_or_else(|| span_range(text, line, col)),
         Some(_) => span_range(text, line, col),
     }
@@ -1177,10 +1177,10 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 }
                 j += 1;
             }
-            // Modifiers before `function`: `export`? `pure`/`native`?
+            // Modifiers before `function`: `export`? `pure`/`native`/`inline`?
             let mut visibility = String::new();
             for k in i.saturating_sub(2)..i {
-                if matches!(toks[k].text.as_str(), "export" | "pure" | "unchecked" | "native") {
+                if matches!(toks[k].text.as_str(), "export" | "pure" | "unchecked" | "native" | "inline") {
                     visibility.push_str(&toks[k].text);
                     visibility.push(' ');
                 }
@@ -1212,8 +1212,8 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
 
 // ---------- completion ----------
 
-const KEYWORDS: [&str; 20] = [
-    "module", "extern", "unchecked", "export", "pure", "function", "return", "let", "if", "else", "true", "false",
+const KEYWORDS: [&str; 21] = [
+    "module", "extern", "unchecked", "export", "pure", "inline", "function", "return", "let", "if", "else", "true", "false",
     "namespace", "use", "match", "type", "receive", "receives", "spawn", "after",
 ];
 const TYPES: [&str; 10] = ["int", "int64", "float", "bool", "void", "atom", "string", "list", "map", "pid"];

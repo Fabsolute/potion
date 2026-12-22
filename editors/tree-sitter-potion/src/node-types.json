@@ -1342,6 +1342,10 @@
         "required": false,
         "types": [
           {
+            "type": "inline",
+            "named": true
+          },
+          {
             "type": "native",
             "named": true
           },
@@ -4701,6 +4705,10 @@
   {
     "type": "if",
     "named": false
+  },
+  {
+    "type": "inline",
+    "named": true
   },
   {
     "type": "integer",

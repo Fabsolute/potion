@@ -133,7 +133,7 @@ module.exports = grammar({
 
     function_declaration: $ => seq(
       optional(field('visibility', $.visibility)),
-      optional(field('purity', choice($.pure, $.native))),
+      optional(field('purity', choice($.pure, $.native, $.inline))),
       'function',
       field('name', $.identifier),
       optional(field('type_parameters', $.type_parameters)),
@@ -154,6 +154,10 @@ module.exports = grammar({
 
     // Pure functions may only call pure functions (compiled to a Rust NIF).
     pure: _ => 'pure',
+
+    // `inline function`: copied into every call, not compiled. Contextual:
+    // `export function inline()` is a plain name.
+    inline: _ => 'inline',
 
     parameter_list: $ => seq('(', commaSep($.parameter), ')'),
 

@@ -2051,3 +2051,63 @@ module M {
               (argument_list
                 (identifier)
                 (integer)))))))))
+
+==================
+Inline functions
+==================
+
+module M {
+    export inline function reverse<T>(xs: list<T>): list<T> {
+        return lists.reverse(xs);
+    }
+    export function inline(inline: int): int {
+        return inline;
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (visibility)
+        (inline)
+        (identifier)
+        (type_parameters
+          (identifier))
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))))))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier))))
+        (block
+          (return_statement
+            (call_expression
+              (remote_function
+                (identifier)
+                (identifier))
+              (argument_list
+                (identifier))))))
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (return_statement
+            (identifier)))))))

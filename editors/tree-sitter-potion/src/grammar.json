@@ -660,6 +660,10 @@
                   {
                     "type": "SYMBOL",
                     "name": "native"
+                  },
+                  {
+                    "type": "SYMBOL",
+                    "name": "inline"
                   }
                 ]
               }
@@ -831,6 +835,10 @@
     "pure": {
       "type": "STRING",
       "value": "pure"
+    },
+    "inline": {
+      "type": "STRING",
+      "value": "inline"
     },
     "parameter_list": {
       "type": "SEQ",
