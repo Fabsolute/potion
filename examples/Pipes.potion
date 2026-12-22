@@ -37,6 +37,15 @@ module Pipes {
         return (squared, above);
     }
 
+    // The lib functions take the data first, so they chain.
+    export function shortest(words: list<string>): list<(int, string)> {
+        return words
+            |> List.unique()
+            |> List.sort_by(String.length)
+            |> List.take(2)
+            |> (top) => List.zip(List.map(top, String.length), top);
+    }
+
     // `|>` binds looser than `+` and tighter than comparisons.
     export function has_many(xs: list<int>): bool {
         return xs |> List.length() > 1 + 1;

@@ -914,17 +914,29 @@ module LibTour {
 
 | Module | Functions |
 |---|---|
-| `List` | `first(xs)`, `last(xs)`, `nth(xs, i)`: `Option<T>`; `length(xs)`, `reverse(xs)`, `contains(xs, x)`; `map(xs, f)`, `filter(xs, keep)`, `reduce(xs, start, f)`, `each(xs, f)`, `any(xs, test)`, `all(xs, test)`, `find(xs, test)`: `Option<T>` |
-| `Map` | `get(m, k)`: `Option<V>`; `get_or(m, k, default)`, `keys(m)`, `values(m)`, `remove(m, k)`, `size(m)`, `has_key(m, k)` |
+| `List` | `first(xs)`, `last(xs)`, `nth(xs, i)`: `Option<T>`; `length(xs)`, `reverse(xs)`, `contains(xs, x)`; `map(xs, f)`, `filter(xs, keep)`, `reduce(xs, start, f)`, `each(xs, f)`, `any(xs, test)`, `all(xs, test)`, `find(xs, test)`: `Option<T>`; `sort(xs)`, `sort_by(xs, key)`, `zip(xs, ys)`, `flat_map(xs, f)`, `take(xs, n)`, `drop(xs, n)`, `unique(xs)` |
+| `Map` | `get(m, k)`: `Option<V>`; `get_or(m, k, default)`, `keys(m)`, `values(m)`, `remove(m, k)`, `size(m)`, `has_key(m, k)`, `map(m, f)`, `filter(m, keep)` |
 | `String` | `length(s)`, `upper(s)`, `lower(s)`, `trim(s)`, `split(s, sep)`, `join(parts, sep)`, `contains(s, part)` |
 | `Int` | `to_string(n)`, `parse(s)`: `Option<int>`; `abs(n)`, `min(a, b)`, `max(a, b)` |
 | `Float` | `to_string(x)`, `parse(s)`: `Option<float>`; `abs(x)`, `min(a, b)`, `max(a, b)` |
-| `Option` | `unwrap_or(o, default)` |
+| `Option` | `unwrap_or(o, default)`, `map(o, f)` |
+| `Result` | `map(r, f)`, `map_error(r, f)`, `unwrap_or(r, default)` |
 
 - Functions that may find no value return an `Option` instead of raising.
 - `List.nth` counts from 0; a negative or too large index gives `:none`.
 - `List.reduce(xs, start, f)` calls `f(acc, x)` for each element from the
   first: `List.reduce([1, 2, 3], 0, (sum, x) => sum + x)` is `6`.
+- The data comes first in every function, so they chain with `|>`:
+  `words |> List.sort_by(String.length) |> List.take(3)`.
+- `List.sort` and `List.sort_by` use the BEAM's term order and are stable
+  (equal elements, or elements with equal keys, keep their order).
+  `List.zip` stops at the end of the shorter list. `take` and `drop` with
+  `n` past the end give the whole list or `[]`; with `n` of 0 or less,
+  `[]` or the whole list. `List.unique` keeps the first of equal elements.
+- `Map.map(m, f)` calls `f` with each value and keeps the keys;
+  `Map.filter(m, keep)` calls `keep(key, value)`.
+- `Result.map` and `Option.map` change the value and keep an error or
+  `:none`; `Result.map_error` changes the error.
 - `Map.keys` is sorted (Erlang's term order), and `Map.values` follows it.
 - `String.length` counts characters as people see them (grapheme
   clusters), not bytes; `upper`, `lower` and `trim` know Unicode.

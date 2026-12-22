@@ -270,6 +270,11 @@ fn spec(f: &Function, name: &str) -> String {
                 walk(v, count);
             }
             Type::Tuple(ts) | Type::Union(ts) => ts.iter().for_each(|t| walk(t, count)),
+            Type::Pid(m) => walk(m, count),
+            Type::Fn(ps, r) => {
+                ps.iter().for_each(|t| walk(t, count));
+                walk(r, count);
+            }
             _ => {}
         }
     }

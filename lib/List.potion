@@ -7,6 +7,10 @@ extern module lists {
     unchecked function foldl<T, A>(f: (T, A) => A, start: A, xs: list<T>): A;
     function foreach<T>(f: (T) => void, xs: list<T>): void;
     unchecked function any<T>(test: (T) => bool, xs: list<T>): bool;
+    unchecked function sort<T>(xs: list<T>): list<T>;
+    unchecked function keysort<K, T>(n: int, xs: list<(K, T)>): list<(K, T)>;
+    unchecked function flatmap<T, U>(f: (T) => list<U>, xs: list<T>): list<U>;
+    unchecked function uniq<T>(xs: list<T>): list<T>;
     unchecked function all<T>(test: (T) => bool, xs: list<T>): bool;
 }
 extern module erlang {
@@ -99,5 +103,60 @@ module List {
                 return find(rest, test);
             }
         }
+    }
+
+    // The elements in increasing order (the BEAM's term order: numbers,
+    // atoms, tuples, maps, lists, strings). Equal elements keep their order.
+    export function sort<T>(xs: list<T>): list<T> {
+        return lists.sort(xs);
+    }
+
+    // The elements in increasing order of `key(x)`; elements with equal keys
+    // keep their order: `sort_by(words, String.length)`.
+    export function sort_by<T, K>(xs: list<T>, key: (T) => K): list<T> {
+        let keyed = lists.keysort(1, lists.map((x) => (key(x), x), xs));
+        return lists.map((pair: (K, T)) => {
+            let (_, x) = pair;
+            return x;
+        }, keyed);
+    }
+
+    // Pairs of the elements at the same positions, as long as the shorter
+    // list: `zip([1, 2, 3], ["a", "b"])` is `[(1, "a"), (2, "b")]`.
+    export function zip<A, B>(xs: list<A>, ys: list<B>): list<(A, B)> {
+        return match ((xs, ys)) {
+            ([x, ...xs2], [y, ...ys2]) -> [(x, y), ...zip(xs2, ys2)],
+            _ -> [],
+        };
+    }
+
+    // The lists `f` gives for each element, joined: `flat_map([1, 2], (x) => [x, x])`
+    // is `[1, 1, 2, 2]`.
+    export function flat_map<T, U>(xs: list<T>, f: (T) => list<U>): list<U> {
+        return lists.flatmap(f, xs);
+    }
+
+    // The first `n` elements (all of them if there are fewer; none if `n`
+    // is 0 or negative).
+    export function take<T>(xs: list<T>, n: int): list<T> {
+        return match (xs) {
+            [x, ...rest] if n > 0 -> [x, ...take(rest, n - 1)],
+            _ -> [],
+        };
+    }
+
+    // The elements after the first `n` (none if there are fewer; all of
+    // them if `n` is 0 or negative).
+    export function drop<T>(xs: list<T>, n: int): list<T> {
+        return match (xs) {
+            [_, ...rest] if n > 0 -> drop(rest, n - 1),
+            _ -> xs,
+        };
+    }
+
+    // The elements without repeats (compared with `==`), each where it first
+    // appears.
+    export function unique<T>(xs: list<T>): list<T> {
+        return lists.uniq(xs);
     }
 }

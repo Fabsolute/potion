@@ -1,0 +1,26 @@
+// `Result<T, E>` values: `(:ok, value)` or `(:error, reason)`.
+module Result {
+    // `(:ok, f(value))`; an error stays as it is.
+    export function map<T, E, U>(r: Result<T, E>, f: (T) => U): Result<U, E> {
+        return match (r) {
+            (:ok, value) -> (:ok, f(value)),
+            (:error, reason) -> (:error, reason),
+        };
+    }
+
+    // `(:error, f(reason))`; a value stays as it is.
+    export function map_error<T, E, F>(r: Result<T, E>, f: (E) => F): Result<T, F> {
+        return match (r) {
+            (:ok, value) -> (:ok, value),
+            (:error, reason) -> (:error, f(reason)),
+        };
+    }
+
+    // The value, or `default` for an error.
+    export function unwrap_or<T, E>(r: Result<T, E>, default: T): T {
+        return match (r) {
+            (:ok, value) -> value,
+            (:error, _) -> default,
+        };
+    }
+}

@@ -1264,16 +1264,38 @@ module UsesLib {
             Float.abs(-2.5), Float.min(1.5, 0.5), Float.max(1.5, 0.5), Float.to_string(1.0e10));
     }
     export function unwrap(s: string): int { return Option.unwrap_or(Int.parse(s), -1); }
+    export function more_lists(): (list<int>, list<string>, list<(int, string)>, list<int>, list<int>, list<int>, list<int>, list<int>, list<int>) {
+        let words = ["ccc", "a", "bb", "dd"];
+        return (List.sort([3, 1, 2, 1]), List.sort_by(words, String.length), List.zip([1, 2, 3], ["a", "b"]),
+            List.flat_map([1, 2], (x) => [x, x]), List.take([1, 2, 3], 2), List.take([1], 5),
+            List.drop([1, 2, 3], 2), List.drop([1, 2], -1), List.unique([3, 1, 3, 2, 1]));
+    }
+    export function more_maps(): (map<atom, int>, map<atom, int>) {
+        let m = {tea: 3, cake: 1};
+        return (Map.map(m, (n) => n * 2), Map.filter(m, (k, v) => k == :cake || v > 5));
+    }
+    export function options(s: string): (Option<int>, Result<int, string>, Result<int, int>, int) {
+        let r: Result<int, string> = match Int.parse(s) { (:ok, n) -> (:ok, n), :none -> (:error, s) };
+        return (Option.map(Int.parse(s), (n) => n + 1), Result.map(r, (n) => n * 10),
+            Result.map_error(r, String.length), Result.unwrap_or(r, -1));
+    }
 }
 "#;
     let modules = build_files(&[("UsesLib.potion", src)], &potion::Options::default(), &dir);
     let mut sorted = modules.clone();
     sorted.sort();
-    assert_eq!(sorted, ["Float", "Int", "List", "Map", "Option", "String", "UsesLib"]);
+    assert_eq!(sorted, ["Float", "Int", "List", "Map", "Option", "Result", "String", "UsesLib"]);
     let u = |call: &str, want: &str| format!("'Potion.UsesLib':{call} =:= {want}");
     assert_erlang(
         &dir,
         &[
+            &u(
+                "more_lists()",
+                "{[1, 1, 2, 3], [<<\"a\">>, <<\"bb\">>, <<\"dd\">>, <<\"ccc\">>], [{1, <<\"a\">>}, {2, <<\"b\">>}], [1, 1, 2, 2], [1, 2], [1], [3], [1, 2], [3, 1, 2]}",
+            ),
+            &u("more_maps()", "{#{tea => 6, cake => 2}, #{cake => 1}}"),
+            &u("options(<<\"4\">>)", "{{ok, 5}, {ok, 40}, {ok, 4}, 4}"),
+            &u("options(<<\"abc\">>)", "{none, {error, <<\"abc\">>}, {error, 3}, -1}"),
             &u("list_first([])", "none"),
             &u("list_first([4, 5])", "{ok, 4}"),
             &u("list_last([4, 5])", "{ok, 5}"),
@@ -1690,6 +1712,7 @@ fn pipes() {
             &p("parse_plus_one(<<\" 5 \">>)", "{ok, 6}"),
             &p("parse_plus_one(<<\"x\">>)", "none"),
             &p("named(2, [1, 5, 3, 9])", "{9, [9, 3, 5]}"),
+            &p("shortest([<<\"ccc\">>, <<\"a\">>, <<\"a\">>, <<\"bb\">>])", "[{1, <<\"a\">>}, {2, <<\"bb\">>}]"),
             &p("has_many([1, 2, 3])", "true"),
             &p("has_many([1, 2])", "false"),
         ],
