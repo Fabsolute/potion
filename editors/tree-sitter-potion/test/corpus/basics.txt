@@ -2287,6 +2287,8 @@ supervisor App(strategy: :one_for_one, max_restarts: 3) {
     Payments();
     Shop.Payments() as PaymentsEu;
     Gateway(ledger: Ledger);
+    Cart(user_id: _, limit: 3);
+    manual Room(city: _, number: _);
 }
 module M {
     export function f(call: int, cast: int, child: int, timeout: int, server: server<Cache>): int {
@@ -2431,6 +2433,27 @@ module M {
         (call_expression
           (identifier)
           (argument_list
+            (named_argument
+              (field_name)
+              (identifier)))))
+      (supervisor_child
+        (call_expression
+          (identifier)
+          (argument_list
+            (named_argument
+              (field_name)
+              (identifier))
+            (named_argument
+              (field_name)
+              (integer)))))
+      (supervisor_child
+        (manual)
+        (call_expression
+          (identifier)
+          (argument_list
+            (named_argument
+              (field_name)
+              (identifier))
             (named_argument
               (field_name)
               (identifier)))))))

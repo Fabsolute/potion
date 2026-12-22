@@ -181,7 +181,10 @@ module.exports = grammar({
 
     // `Counter(count: 100) as Clicks;`, `Payments();`: a server with its
     // initial state, or a nested supervisor; `as` names a copy.
+    // `manual Room(city: _, number: _);`: a keyed server opened only by
+    // `App.Room.start(...)` (`manual` is contextual).
     supervisor_child: $ => seq(
+      optional(field('manual', alias('manual', $.manual))),
       field('value', $._expression),
       optional(seq('as', field('name', $.identifier))),
       ';',

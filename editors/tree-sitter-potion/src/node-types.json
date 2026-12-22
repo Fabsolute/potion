@@ -4944,6 +4944,16 @@
     "type": "supervisor_child",
     "named": true,
     "fields": {
+      "manual": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "manual",
+            "named": true
+          }
+        ]
+      },
       "name": {
         "multiple": false,
         "required": false,
@@ -5880,6 +5890,10 @@
   {
     "type": "let",
     "named": false
+  },
+  {
+    "type": "manual",
+    "named": true
   },
   {
     "type": "map_key",
