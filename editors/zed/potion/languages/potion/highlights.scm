@@ -116,3 +116,5 @@
 (lambda "=>" @operator)
 (function_type "=>" @operator)
 (lambda_parameter name: (identifier) @variable.parameter)
+(or_pattern "|" @operator)
+(if_statement "let" @keyword)
