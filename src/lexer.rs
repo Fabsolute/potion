@@ -211,16 +211,29 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             continue;
         }
         if c.is_ascii_digit() {
+            // Digits, with single `_`s between them for readability
+            // (`60_000`); the token holds the digits only.
+            let digits = |i: &mut usize, s: &mut String| -> Result<usize> {
+                let start = *i;
+                while *i < chars.len() && (chars[*i].is_ascii_digit() || chars[*i] == '_') {
+                    if chars[*i] == '_' {
+                        let between = *i > 0 && chars[*i - 1].is_ascii_digit() && *i + 1 < chars.len() && chars[*i + 1].is_ascii_digit();
+                        if !between {
+                            return Err(CompileError::new("`_` in a number goes between two digits, as in `60_000`", span));
+                        }
+                    } else {
+                        s.push(chars[*i]);
+                    }
+                    *i += 1;
+                }
+                Ok(*i - start)
+            };
             let mut s = String::new();
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                s.push(bump!());
-            }
+            col += digits(&mut i, &mut s)?;
             let is_float = i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_ascii_digit();
             if is_float {
                 s.push(bump!());
-                while i < chars.len() && chars[i].is_ascii_digit() {
-                    s.push(bump!());
-                }
+                col += digits(&mut i, &mut s)?;
                 if i < chars.len() && (chars[i] == 'e' || chars[i] == 'E') {
                     s.push(bump!());
                     if i < chars.len() && (chars[i] == '+' || chars[i] == '-') {
@@ -229,9 +242,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                     if i >= chars.len() || !chars[i].is_ascii_digit() {
                         return Err(CompileError::new("malformed float exponent", span));
                     }
-                    while i < chars.len() && chars[i].is_ascii_digit() {
-                        s.push(bump!());
-                    }
+                    col += digits(&mut i, &mut s)?;
                 }
                 out.push(Token { tok: Tok::Float(s), span });
             } else {

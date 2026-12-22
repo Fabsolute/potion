@@ -900,6 +900,9 @@ module Pipes {
 
 ## Numbers and conversions
 
+- Number literals may group digits with `_`: `60_000`, `1_000.5`,
+  `2_305_843_009_213_693_951`. A `_` goes between two digits (`1_`, `1__0`
+  and `1_.5` are errors); the value is the same without it.
 - Where a `float` is expected, an `int` or `int64` is converted
   automatically: arguments, `return`, `let x: float = 1;`, and mixed
   arithmetic or comparisons (`x / 2.0`, `n < 1.5`). The other way round is
@@ -1089,7 +1092,7 @@ a running one.
 server Cache(items: map<string, string> = {}) {
     // Optional: runs in the server before `start` returns.
     function init(state: Cache): Cache {
-        send_after(self(), :clean, 60000);
+        send_after(self(), :clean, 60_000);
         return state;
     }
 
@@ -1099,7 +1102,7 @@ server Cache(items: map<string, string> = {}) {
     }
 
     // `(reply, state)`: the reply and the new state.
-    export call reload(state: Cache): (int, Cache) timeout 30000 {
+    export call reload(state: Cache): (int, Cache) timeout 30_000 {
         let items = {"tea": "green"};
         return (Map.size(items), {...state, items: items});
     }

@@ -2511,3 +2511,28 @@ module Arms {
     );
     assert!(err.contains("a map is not a struct: build one with `S(...)`"), "{err}");
 }
+
+#[test]
+fn digit_separators() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = "module Digits { export function f(n: int): (int, float, float, bool) { \
+               let big = match n { 1_000 -> 2_305_843_009_213_693_951, _ -> 0 }; \
+               return (big, 1_000.5, 1.5e1_0, 60_000 == 60000); } }";
+    let dir = out_dir("digits");
+    build_files(&[("Digits.potion", src)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["'Potion.Digits':f(1000) =:= {2305843009213693951, 1000.5, 1.5e10, true}"]);
+    for bad in ["1_", "1__0", "1_.5", "1.5_", "1.5e_1"] {
+        let src = format!("module M {{ export function f(): float {{ return {bad}; }} }}");
+        let err = compile_error(&[("M.potion", &src)], &potion::Options::default());
+        assert!(err.contains("`_` in a number goes between two digits") || err.contains("malformed float exponent"), "{bad}: {err}");
+    }
+    let err = compile_error(&[("M.potion", "module M { export function f(): int { return 1__0; } }")], &potion::Options::default());
+    assert!(err.contains("`_` in a number goes between two digits, as in `60_000`"), "{err}");
+    // A name may still start with `_`.
+    let ok = "module N { export function f(_x: int): int { let _1 = 2; return _1; } }";
+    potion::compile_sources_with(vec![(PathBuf::from("N.potion"), ok.to_string())], &[], &potion::Options::default())
+        .unwrap_or_else(|e| panic!("{}", e.render()));
+}

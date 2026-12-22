@@ -8,7 +8,7 @@ server Cache(items: map<string, string> = {}, reads: int = 0) {
     // Optional: runs in the server before `start` returns. If it fails, the
     // server does not start and `start` raises.
     function init(state: Cache): Cache {
-        send_after(self(), :clean, 60000);
+        send_after(self(), :clean, 60_000);
         return state;
     }
 
@@ -49,7 +49,7 @@ server Cache(items: map<string, string> = {}, reads: int = 0) {
     }
 
     function after_clean(state: Cache): Cache {
-        send_after(self(), :clean, 60000);
+        send_after(self(), :clean, 60_000);
         return {...state, items: {}};
     }
 }
