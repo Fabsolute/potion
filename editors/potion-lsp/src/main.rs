@@ -374,10 +374,7 @@ fn resolve_typed(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
     }
     let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, text));
     let types: Vec<Option<String>> = (0..r.symbols.len())
-        .map(|s| match binding_type(&r, &bindings, s)? {
-            potion::ast::Type::Struct(full, _) => Some(full.clone()),
-            _ => None,
-        })
+        .map(|s| struct_type_name(binding_type(&r, &bindings, s)?))
         .collect();
     // The struct a function of another file's struct returns.
     let ret_cache = std::cell::RefCell::new(HashMap::<(String, String), Option<String>>::new());
@@ -393,6 +390,16 @@ fn resolve_typed(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
     let mut linked = r.clone();
     linked.link_members(&|s| types.get(s).cloned().flatten(), &ret);
     Some(linked)
+}
+
+/// The struct a value of type `ty` has: `User`, or the server of a
+/// `server<Cache>`.
+fn struct_type_name(ty: &potion::ast::Type) -> Option<String> {
+    match ty {
+        potion::ast::Type::Struct(full, _) => Some(full.clone()),
+        potion::ast::Type::Server(inner) => struct_type_name(inner),
+        _ => None,
+    }
 }
 
 /// The compiler's type for variable or parameter symbol `sym`.
@@ -418,12 +425,13 @@ fn binding_type<'a>(
         .map(|b| &b.ty)
 }
 
-/// The struct that function `f` of struct `st` (of another file) returns.
+/// The struct that member `f` of struct `st` (of another file) gives: what
+/// a function returns, a field's type, a supervisor child's server.
 fn other_struct_return(path: Option<&Path>, r: &resolve::Resolved, st: &str, f: &str) -> Option<String> {
     let (_, tr) = struct_file(path, r, st)?;
     let sd = tr.local_struct(st)?;
-    let &(_, id) = sd.functions.iter().find(|(n, _)| n == f)?;
-    tr.return_type_of(tr.symbols[id].def)
+    let &(_, id) = sd.functions.iter().chain(sd.fields.iter()).find(|(n, _)| n == f)?;
+    tr.member_type(id)
 }
 
 /// The text and resolution of the file declaring struct `name` (as written
@@ -638,9 +646,18 @@ fn members_anywhere(text: &str, path: Option<&Path>, r: &resolve::Resolved, name
 
 fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<CompletionItem>> {
     fn find(syms: Vec<DocumentSymbol>, name: &str) -> Option<DocumentSymbol> {
-        syms.into_iter().find_map(|s| if s.kind == SymbolKind::STRUCT && s.name == name { Some(s) } else { find(s.children.unwrap_or_default(), name) })
+        syms.into_iter().find_map(|s| {
+            if matches!(s.kind, SymbolKind::STRUCT | SymbolKind::CLASS | SymbolKind::OBJECT) && s.name == name {
+                Some(s)
+            } else {
+                find(s.children.unwrap_or_default(), name)
+            }
+        })
     }
     let s = find(document_symbols(text), name.rsplit('.').next().unwrap_or(name))?;
+    if s.kind != SymbolKind::STRUCT {
+        return Some(process_members(s, dot, ctor));
+    }
     let items = s
         .children
         .unwrap_or_default()
@@ -671,6 +688,77 @@ fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<C
         })
         .collect();
     Some(items)
+}
+
+/// The members of a server (`s.kind` CLASS) or supervisor (OBJECT): after
+/// `cache.` (`dot`) its call and cast handlers, without the state; after
+/// `Cache.` its functions and `start`; inside `Cache.start(` its fields;
+/// after `App.` a supervisor's children and `start`.
+fn process_members(s: DocumentSymbol, dot: bool, ctor: bool) -> Vec<CompletionItem> {
+    let children = s.children.clone().unwrap_or_default();
+    let item = |label: &str, kind, detail: String| CompletionItem {
+        label: label.to_string(),
+        kind: Some(kind),
+        detail: Some(detail),
+        ..Default::default()
+    };
+    if s.kind == SymbolKind::OBJECT {
+        if dot || ctor {
+            return Vec::new();
+        }
+        let mut items: Vec<_> = children.into_iter().map(|c| item(&c.name, CompletionItemKind::FIELD, c.detail.unwrap_or_default())).collect();
+        items.push(item("start", CompletionItemKind::FUNCTION, "(): void".into()));
+        return items;
+    }
+    let fields = || children.iter().filter(|c| c.kind == SymbolKind::FIELD);
+    if ctor {
+        return fields()
+            .map(|c| CompletionItem { insert_text: Some(format!("{}: ", c.name)), ..item(&c.name, CompletionItemKind::FIELD, c.detail.clone().unwrap_or_default()) })
+            .collect();
+    }
+    if dot {
+        // `export call (state: Cache, key: string): T`: shown as `call (key: string): T`.
+        return children
+            .iter()
+            .filter(|c| c.kind == SymbolKind::METHOD && c.name != "receive")
+            .map(|c| {
+                let d = c.detail.clone().unwrap_or_default();
+                let (head, sig) = d.split_at(d.find('(').unwrap_or(d.len()));
+                // Drop the first parameter (the state).
+                let rest = match sig.find([',', ')']) {
+                    Some(p) if sig[p..].starts_with(',') => format!("({}", sig[p + 1..].trim_start()),
+                    Some(p) => format!("({}", &sig[p..]),
+                    None => sig.to_string(),
+                };
+                // What the caller gets: a cast nothing, a call its reply
+                // (`(reply, state)` gives `reply`).
+                let state = format!(", {})", s.name);
+                let rest = match rest.split_once("): ") {
+                    Some((params, _)) if head.contains("cast") => format!("{params})"),
+                    Some((params, ret)) if ret.starts_with('(') && ret.contains(&state) => {
+                        let reply = &ret[1..ret.find(&state).unwrap()];
+                        let after = &ret[ret.find(&state).unwrap() + state.len()..];
+                        format!("{params}): {reply}{after}")
+                    }
+                    _ => rest,
+                };
+                item(&c.name, CompletionItemKind::METHOD, format!("{}{rest}", head.trim_start_matches("export ")))
+            })
+            .collect();
+    }
+    let params: Vec<String> = fields().map(|c| format!("{}: {}", c.name, c.detail.clone().unwrap_or_default())).collect();
+    let mut items: Vec<_> = children
+        .iter()
+        .filter(|c| c.kind == SymbolKind::FUNCTION)
+        .map(|c| item(&c.name, CompletionItemKind::FUNCTION, c.detail.clone().unwrap_or_default()))
+        .collect();
+    for (name, what) in [("start", "linked to the caller"), ("start_detached", "not linked")] {
+        items.push(CompletionItem {
+            documentation: Some(Documentation::String(format!("Starts the server, {what}."))),
+            ..item(name, CompletionItemKind::FUNCTION, format!("({}): server<{}>", params.join(", "), s.name))
+        });
+    }
+    items
 }
 
 /// After `value.`: the members of the value's struct (a variable or
@@ -732,10 +820,19 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
         }
         return None;
     }
+    // `App.clicks.` (a supervisor's child), `user.address.`: the member's type.
+    if let Some((st, Some(f))) = r.remote.get(&k) {
+        let name = other_struct_return(path, &r, st, f)?;
+        return members_anywhere(text, path, &r, &name, true, false);
+    }
     let sym = *r.refs.get(&k)?;
+    if r.symbols[sym].kind == resolve::SymKind::Field {
+        let name = r.member_type(sym)?;
+        return members_anywhere(text, path, &r, &name, true, false);
+    }
     let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, &fixed));
-    let name = match binding_type(&r, &bindings, sym) {
-        Some(potion::ast::Type::Struct(full, _)) => full.clone(),
+    let name = match binding_type(&r, &bindings, sym).and_then(struct_type_name) {
+        Some(full) => full,
         _ => {
             // Not type-checked (an error elsewhere): the declared type, or
             // the construction it was bound to.
@@ -769,7 +866,11 @@ fn ctor_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionP
             _ => {}
         }
         if d < 0 {
-            let name = &r.tokens[k.checked_sub(1)?].text;
+            let mut name = &r.tokens[k.checked_sub(1)?].text;
+            // `Cache.start(`: the server's fields.
+            if matches!(name.as_str(), "start" | "start_detached") && k >= 3 && r.tokens[k - 2].text == "." {
+                name = &r.tokens[k - 3].text;
+            }
             if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
                 return None;
             }
@@ -974,7 +1075,7 @@ fn module_exports(target: &Path) -> Option<Vec<CompletionItem>> {
             .into_iter()
             .chain(m.functions
             .iter()
-            .filter(|f| f.visibility == potion::ast::Visibility::Export)
+            .filter(|f| f.visibility == potion::ast::Visibility::Export && f.handler.is_none() && !f.name.contains('@'))
             .map(|f| {
                 let params: Vec<String> =
                     f.params.iter().map(|p| format!("{}: {}", p.name, type_name(&p.ty))).collect();
@@ -1121,6 +1222,14 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
             })
         }
         SymbolKind::STRUCT => return Some(format!("struct {}{}", c.name, c.detail.unwrap_or_default())),
+        SymbolKind::CLASS => return Some(format!("server {}{}", c.name, c.detail.unwrap_or_default())),
+        SymbolKind::OBJECT => return Some(format!("supervisor {}{}", c.name, c.detail.unwrap_or_default())),
+        SymbolKind::METHOD => {
+            // `export call (state: Cache): int` → `export call reads(state: Cache): int`
+            let d = c.detail.unwrap_or_default();
+            let (head, sig) = d.split_at(d.find('(').unwrap_or(d.len()));
+            return Some(format!("{head}{}{sig}", c.name));
+        }
         SymbolKind::FIELD => {
             return Some(format!("{}.{}: {}", parent.unwrap_or_default(), c.name, c.detail.unwrap_or_default()))
         }
@@ -1359,9 +1468,113 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             }
             _ => {}
         }
-        if t == "struct"
-            && name.kind == potion_fmt::Kind::Word
-            && (i == 0 || matches!(toks[i - 1].text.as_str(), "{" | "}" | ";"))
+        let decl_head = name.kind == potion_fmt::Kind::Word && (i == 0 || matches!(toks[i - 1].text.as_str(), "{" | "}" | ";"));
+        let next = |k: usize| toks.get(k).map(|t| t.text.as_str()).unwrap_or("");
+        let top_kind = stack.last().map(|(s, _)| s.kind);
+        let in_kind = |k: SymbolKind| top_kind == Some(k);
+        if t == "supervisor" && decl_head && matches!(next(i + 2), "(" | "{") {
+            // `supervisor App(strategy: :one_for_one)`: the options as detail.
+            let mut detail = String::new();
+            let mut j = i + 2;
+            if next(j) == "(" {
+                let mut d = 0i32;
+                while j < toks.len() {
+                    let s = toks[j].text.as_str();
+                    match s {
+                        "(" => d += 1,
+                        ")" => d -= 1,
+                        _ => {}
+                    }
+                    if !detail.is_empty() && !matches!(s, ")" | "," | ":") && !detail.ends_with(['(', ' ']) && !detail.ends_with(':') {
+                        detail.push(' ');
+                    }
+                    if detail.ends_with(':') && s != ":" {
+                        detail.push(' ');
+                    }
+                    detail.push_str(s);
+                    if s == "," {
+                        detail.push(' ');
+                    }
+                    j += 1;
+                    if d == 0 {
+                        break;
+                    }
+                }
+            }
+            let r = token_range(text, name);
+            pending = Some(DocumentSymbol {
+                name: name.text.clone(),
+                detail: Some(detail.replace(": :", ": :")),
+                kind: SymbolKind::OBJECT,
+                tags: None,
+                deprecated: None,
+                range: r,
+                selection_range: r,
+                children: Some(Vec::new()),
+            });
+            i = j;
+            continue;
+        }
+        if t == "child" && in_kind(SymbolKind::OBJECT) && name.kind == potion_fmt::Kind::Word && next(i + 2) == "=" {
+            // `child clicks = Counter(...)`: a server; `child stats = Stats;`: a supervisor.
+            let mut v = i + 3;
+            let mut target = next(v).to_string();
+            while next(v + 1) == "." {
+                target.push('.');
+                target.push_str(next(v + 2));
+                v += 2;
+            }
+            let detail = if next(v + 1) == "(" { format!("server<{target}>") } else { format!("supervisor {target}") };
+            let r = token_range(text, name);
+            add(&mut stack, &mut modules, DocumentSymbol {
+                name: name.text.clone(),
+                detail: Some(detail),
+                kind: SymbolKind::FIELD,
+                tags: None,
+                deprecated: None,
+                range: r,
+                selection_range: r,
+                children: None,
+            });
+        }
+        let handler_head = in_kind(SymbolKind::CLASS)
+            && i > 0
+            && matches!(toks[i - 1].text.as_str(), "{" | "}" | ";" | "export")
+            && ((matches!(t, "call" | "cast") && name.kind == potion_fmt::Kind::Word && next(i + 2) == "(") || (t == "receive" && next(i + 1) == "("));
+        if handler_head {
+            // `export call get(state: Cache, key: string): T timeout 1000`
+            let (name, mut j) = if t == "receive" { (toks[i], i + 1) } else { (*name, i + 2) };
+            let mut sig = String::new();
+            while j < toks.len() && !matches!(toks[j].text.as_str(), "{" | ";") {
+                let s = toks[j].text.as_str();
+                if !sig.is_empty() && !matches!(s, "(" | ")" | "," | ":" | "<" | ">") && !sig.ends_with(['(', '<']) {
+                    sig.push(' ');
+                }
+                sig.push_str(s);
+                if matches!(s, "," | ":") {
+                    sig.push(' ');
+                }
+                j += 1;
+            }
+            let export = toks[i - 1].text == "export";
+            let head = match t {
+                "receive" => String::new(),
+                _ => format!("{}{t} ", if export { "export " } else { "" }),
+            };
+            let r = token_range(text, name);
+            add(&mut stack, &mut modules, DocumentSymbol {
+                name: name.text.clone(),
+                detail: Some(format!("{head}{}", sig.replace("  ", " "))),
+                kind: SymbolKind::METHOD,
+                tags: None,
+                deprecated: None,
+                range: r,
+                selection_range: r,
+                children: None,
+            });
+        }
+        if (t == "struct" || (t == "server" && next(i + 2) == "("))
+            && decl_head
             && toks.get(i + 2).is_some_and(|n| matches!(n.text.as_str(), "(" | "<"))
         {
             // `struct Page<T>(items: list<T>, next: int = 0)`: the type
@@ -1402,7 +1615,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                     #[allow(deprecated)]
                     fields.push(DocumentSymbol {
                         name: toks[j].text.clone(),
-                        detail: Some(ty.replace(" ,", ",")),
+                        detail: Some(ty.replace(" ,", ",").replace("{ }", "{}")),
                         kind: SymbolKind::FIELD,
                         tags: None,
                         deprecated: None,
@@ -1427,8 +1640,8 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             #[allow(deprecated)]
             let sym = DocumentSymbol {
                 name: name.text.clone(),
-                detail: Some(detail.replace("  ", " ").replace(" ,", ",").replace(", )", ")")),
-                kind: SymbolKind::STRUCT,
+                detail: Some(detail.replace("  ", " ").replace(" ,", ",").replace(", )", ")").replace("{ }", "{}")),
+                kind: if t == "server" { SymbolKind::CLASS } else { SymbolKind::STRUCT },
                 tags: None,
                 deprecated: None,
                 range: r,
@@ -1758,6 +1971,28 @@ mod tests {
         assert_eq!(target.file_name().unwrap(), "User.potion");
         assert_eq!(tr.symbols[sym].name, "age");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn servers_and_supervisors() {
+        let src = "server Counter(count: int = 0) {\n    export call get(state: Counter): int {\n        return state.count;\n    }\n    export cast add(state: Counter, n: int): Counter {\n        return {...state, count: state.count + n};\n    }\n}\nsupervisor App(strategy: :one_for_one) {\n    child clicks = Counter(count: 100);\n    child errors = Counter();\n}\nmodule M {\n    export function f(c: server<Counter>): int {\n        App.clicks.add(5);\n        let e = App.errors;\n        return c.get() + e.get();\n    }\n}\n";
+        let r = resolve_typed(None, src).unwrap();
+        let at = |l: usize, c: usize| r.symbol_at(l, c);
+        let counter = &r.structs["Counter"];
+        let (count, get, add) = (counter.fields[0].1, counter.functions[0].1, counter.functions[1].1);
+        let app = &r.structs["App"];
+        // `state.count`, a child's `count: 100`, `App.clicks.add`, `App.errors`, `c.get()`, `e.get()`
+        assert_eq!(at(2, 22), Some(count));
+        assert_eq!(at(9, 27), Some(count));
+        assert_eq!(at(14, 12), Some(app.fields[0].1));
+        assert_eq!(at(14, 19), Some(add));
+        assert_eq!(at(15, 20), Some(app.fields[1].1));
+        assert_eq!(at(16, 17), Some(get));
+        assert_eq!(at(16, 27), Some(get));
+        assert_eq!(hover_text(src, 14, 19).as_deref(), Some("export cast add(state: Counter, n: int): Counter"));
+        assert_eq!(hover_text(src, 14, 12).as_deref(), Some("App.clicks: server<Counter>"));
+        assert_eq!(hover_text(src, 14, 8).as_deref(), Some("supervisor App(strategy: :one_for_one)"));
+        assert_eq!(hover_text(src, 9, 20).as_deref(), Some("server Counter(count: int = 0)"));
     }
 
     #[test]

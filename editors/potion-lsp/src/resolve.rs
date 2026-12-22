@@ -27,9 +27,23 @@ pub enum SymKind {
     Field,
 }
 
-/// `struct User(name: string) { functions }` in this file.
+/// What a `StructDecl` declares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclKind {
+    Struct,
+    /// `server Cache(fields) { functions and handlers }`
+    Server,
+    /// `supervisor App(options) { child name = ...; }`: the children are
+    /// its fields.
+    Supervisor,
+}
+
+/// `struct User(name: string) { functions }` in this file; also a server
+/// (its state's fields, its functions and handlers) or a supervisor (its
+/// children).
 #[derive(Debug, Clone)]
 pub struct StructDecl {
+    pub kind: DeclKind,
     /// The struct's name (a `Type` symbol).
     pub sym: usize,
     pub fields: Vec<(String, usize)>,
@@ -233,14 +247,50 @@ impl Resolved {
         if txt(close + 1) != ":" {
             return None;
         }
-        let mut name = txt(close + 2).to_string();
-        let mut k = close + 3;
+        let mut at = close + 2;
+        if txt(at) == "server" && txt(at + 1) == "<" {
+            at += 2;
+        }
+        let mut name = txt(at).to_string();
+        let mut k = at + 1;
         while txt(k) == "." && self.tokens.get(k + 1).is_some_and(is_ident) {
             name.push('.');
             name.push_str(txt(k + 1));
             k += 2;
         }
         name.starts_with(|c: char| c.is_ascii_uppercase()).then_some(name)
+    }
+
+    /// The struct (or server) a member gives, as written: a field's declared
+    /// type (`server<Cache>` gives `Cache`), a supervisor child's server, or
+    /// what a function returns. Handlers give nothing (their reply is not
+    /// the state).
+    pub fn member_type(&self, sym: usize) -> Option<String> {
+        let txt = |i: usize| self.tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
+        let def = self.symbols[sym].def;
+        match self.symbols[sym].kind {
+            SymKind::Function => {
+                if def > 0 && matches!(txt(def - 1), "call" | "cast") {
+                    return None;
+                }
+                self.return_type_of(def)
+            }
+            SymKind::Field => {
+                // `child clicks = Counter(...)`, `field: Type`
+                let mut k = if def > 0 && txt(def - 1) == "child" { def + 2 } else if txt(def + 1) == ":" { def + 2 } else { return None };
+                if txt(k) == "server" && txt(k + 1) == "<" {
+                    k += 2;
+                }
+                let mut name = txt(k).to_string();
+                while txt(k + 1) == "." && self.tokens.get(k + 2).is_some_and(is_ident) {
+                    name.push('.');
+                    name.push_str(txt(k + 2));
+                    k += 2;
+                }
+                name.starts_with(|c: char| c.is_ascii_uppercase()).then_some(name)
+            }
+            _ => None,
+        }
     }
 
     /// The struct (as written or full) of the value ending at token `k`: a
@@ -265,8 +315,16 @@ impl Resolved {
     ) -> Option<String> {
         let txt = |i: usize| self.tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
         if txt(k) != ")" {
+            if let Some((m, Some(f))) = self.remote.get(&k) {
+                // `App.clicks` of another file: the child's server.
+                return ret(m, f);
+            }
             let s = *self.refs.get(&k)?;
-            return matches!(self.symbols[s].kind, SymKind::Variable | SymKind::Parameter).then(|| struct_of(s)).flatten();
+            return match self.symbols[s].kind {
+                SymKind::Variable | SymKind::Parameter => struct_of(s),
+                SymKind::Field => self.member_type(s),
+                _ => None,
+            };
         }
         let mut d = 0i32;
         let mut o = k;
@@ -287,7 +345,7 @@ impl Resolved {
                 return Some(n.clone());
             }
             if self.symbols[s].kind == SymKind::Function {
-                return self.return_type_of(self.symbols[s].def);
+                return self.member_type(s);
             }
             return None;
         }
@@ -649,14 +707,57 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             "}" => brace_depth = brace_depth.saturating_sub(1),
             _ => {}
         }
-        if !(txt(i) == "struct"
-            && tokens.get(i + 1).is_some_and(is_ident)
-            && matches!(txt(i + 2), "(" | "<")
-            && (i == 0 || matches!(txt(i - 1), "{" | "}" | ";")))
-        {
+        let kind = match txt(i) {
+            "struct" => DeclKind::Struct,
+            "server" => DeclKind::Server,
+            "supervisor" => DeclKind::Supervisor,
+            _ => continue,
+        };
+        let opens = match kind {
+            DeclKind::Struct => matches!(txt(i + 2), "(" | "<"),
+            DeclKind::Server => txt(i + 2) == "(",
+            DeclKind::Supervisor => matches!(txt(i + 2), "(" | "{"),
+        };
+        if !(opens && tokens.get(i + 1).is_some_and(is_ident) && (i == 0 || matches!(txt(i - 1), "{" | "}" | ";"))) {
             continue;
         }
         let paren = if txt(i + 2) == "<" { scan_to(&tokens, i + 3, &[">"]) + 1 } else { i + 2 };
+        if kind == DeclKind::Supervisor {
+            // `supervisor App(strategy: :one_for_one) { child clicks = Counter(); }`
+            let open = if txt(paren) == "(" { scan_to(&tokens, paren + 1, &[]) + 1 } else { paren };
+            if txt(open) != "{" {
+                continue;
+            }
+            // The matching `}` (`scan_to` stops at the children's `;`).
+            let mut end = open + 1;
+            let mut d = 0usize;
+            while end < tokens.len() {
+                match txt(end) {
+                    "(" | "[" | "{" => d += 1,
+                    ")" | "]" | "}" if d == 0 => break,
+                    ")" | "]" | "}" => d -= 1,
+                    _ => {}
+                }
+                end += 1;
+            }
+            let sym = symbols.len();
+            symbols.push(Symbol { name: tokens[i + 1].text.clone(), kind: SymKind::Type, def: i + 1 });
+            refs.insert(i + 1, sym);
+            let mut fields = Vec::new();
+            for k in open + 1..end {
+                if txt(k) == "child" && matches!(txt(k - 1), "{" | ";") && tokens.get(k + 1).is_some_and(is_ident) && txt(k + 2) == "=" {
+                    let id = symbols.len();
+                    symbols.push(Symbol { name: tokens[k + 1].text.clone(), kind: SymKind::Field, def: k + 1 });
+                    refs.insert(k + 1, id);
+                    fields.push((tokens[k + 1].text.clone(), id));
+                }
+            }
+            structs.insert(
+                tokens[i + 1].text.clone(),
+                StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), top: brace_depth == 0 },
+            );
+            continue;
+        }
         if txt(paren) != "(" {
             continue;
         }
@@ -677,7 +778,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             }
             k = scan_to(&tokens, k + 1, &[","]) + 1;
         }
-        structs.insert(tokens[i + 1].text.clone(), StructDecl { sym, fields, functions: Vec::new(), span: (i, end), top: brace_depth == 0 });
+        structs.insert(tokens[i + 1].text.clone(), StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), top: brace_depth == 0 });
     }
     // The innermost struct whose declaration holds token `k`.
     let struct_at = |structs: &HashMap<String, StructDecl>, k: usize| -> Option<String> {
@@ -687,6 +788,58 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             .min_by_key(|(_, sd)| sd.span.1 - sd.span.0)
             .map(|(n, _)| n.clone())
     };
+
+    // `call get(`, `cast put(` and `receive(` in a server's body: handlers,
+    // walked like functions. Gives the token of the handler's name (or of
+    // `receive`).
+    let handler_at = |structs: &HashMap<String, StructDecl>, i: usize| -> Option<usize> {
+        let in_server = struct_at(structs, i).is_some_and(|s| structs[&s].kind == DeclKind::Server);
+        let head = i > 0 && matches!(txt(i - 1), "{" | "}" | ";" | "export");
+        if !(in_server && head) {
+            return None;
+        }
+        match txt(i) {
+            "call" | "cast" if tokens.get(i + 1).is_some_and(is_ident) && txt(i + 2) == "(" => Some(i + 1),
+            "receive" if txt(i + 1) == "(" => Some(i),
+            _ => None,
+        }
+    };
+    // Children: `child clicks = Counter(count: 100);`, `child stats = Stats;`.
+    for sd in structs.values().filter(|sd| sd.kind == DeclKind::Supervisor) {
+        for &(_, f) in &sd.fields {
+            let v = symbols[f].def + 2;
+            if !tokens.get(v).is_some_and(is_ident) || txt(v + 1) == "." {
+                continue;
+            }
+            let name = txt(v).to_string();
+            match structs.get(&name) {
+                Some(c) => {
+                    refs.insert(v, c.sym);
+                }
+                None => {
+                    remote.insert(v, (name.clone(), None));
+                }
+            }
+            if txt(v + 1) == "(" {
+                let close = scan_to(&tokens, v + 2, &[]);
+                let mut k = v + 2;
+                while k < close {
+                    if tokens.get(k).is_some_and(is_ident) && txt(k + 1) == ":" && matches!(txt(k - 1), "(" | ",") {
+                        match structs.get(&name).and_then(|c| c.fields.iter().find(|(n, _)| n == txt(k))) {
+                            Some(&(_, id)) => {
+                                refs.insert(k, id);
+                            }
+                            None if !structs.contains_key(&name) => {
+                                remote.insert(k, (name.clone(), Some(txt(k).to_string())));
+                            }
+                            None => {}
+                        }
+                    }
+                    k = scan_to(&tokens, k + 1, &[","]) + 1;
+                }
+            }
+        }
+    }
 
     // Pass 1: modules and functions. Functions of the Potion module are
     // module-wide; functions of `extern module X` are reached as `X.f`.
@@ -716,9 +869,11 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             let end = scan_to(&tokens, i, &[";"]);
             define_type_params(&tokens, i + 2, end, &mut symbols, &mut refs, &mut type_params);
         }
+        let handler = handler_at(&structs, i).filter(|&n| n != i);
         let kind = match txt(i) {
             "module" => SymKind::Module,
             "function" => SymKind::Function,
+            _ if handler.is_some() => SymKind::Function,
             _ => continue,
         };
         if tokens.get(i + 1).is_some_and(is_ident) {
@@ -776,7 +931,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
     // Pass 2: walk each function with a scope stack.
     let mut i = 0;
     while i < tokens.len() {
-        if txt(i) != "function" {
+        let handler = handler_at(&structs, i);
+        if txt(i) != "function" && handler.is_none() {
             i += 1;
             continue;
         }
@@ -786,7 +942,12 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             struct_at(&structs, i).map(|s| structs[&s].functions.clone()).unwrap_or_default();
         // Open `User(` constructions: (open.len() inside, struct).
         let mut ctor: Vec<(usize, String)> = Vec::new();
-        let mut j = if txt(i + 2) == "as" { i + 4 } else { i + 2 };
+        let mut j = match handler {
+            // `receive(state: Cache, message: T)`
+            Some(n) if n == i => i + 1,
+            _ if txt(i + 2) == "as" => i + 4,
+            _ => i + 2,
+        };
         // `function first<T>(...)`: type parameters, in scope up to the end
         // of the function (its body, or the `;` of an extern).
         if txt(j) == "<" {
@@ -892,8 +1053,17 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                             || (callee.starts_with(|c: char| c.is_ascii_uppercase())
                                 && !functions.contains_key(callee)
                                 && !own_fns.iter().any(|(n, _)| n == callee)));
+                    // `Cache.start(items: ...)`: the server's fields.
+                    let start = t.text == "("
+                        && matches!(callee, "start" | "start_detached")
+                        && j > 2
+                        && txt(j - 2) == "."
+                        && txt(j - 3).starts_with(|c: char| c.is_ascii_uppercase())
+                        && !(j > 3 && txt(j - 4) == ".");
                     if is_ctor {
                         ctor.push((open.len(), callee.to_string()));
+                    } else if start {
+                        ctor.push((open.len(), txt(j - 3).to_string()));
                     }
                 }
                 ")" | "]" => {
@@ -1037,9 +1207,24 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                         }
                         segs.push(next);
                     }
-                    let end = segs[segs.len() - 1] + 1;
-                    // `System.Math.` while typing: all segments are the module.
-                    let func = if txt(end) == "." { None } else { segs.pop() };
+                    let mut end = segs[segs.len() - 1] + 1;
+                    // `App.clicks.add(1)`: a lowercase segment is a member
+                    // (`clicks`, of the supervisor `App`); what follows it is
+                    // linked by its type (`link_members`).
+                    let split = (segs.len() >= 3 && txt(segs[0]).starts_with(|c: char| c.is_ascii_uppercase()))
+                        .then(|| (1..segs.len() - 1).find(|&p| txt(segs[p]).starts_with(|c: char| c.is_ascii_lowercase())))
+                        .flatten();
+                    let func = match split {
+                        Some(p) => {
+                            let f = segs[p];
+                            segs.truncate(p);
+                            end = f + 1;
+                            Some(f)
+                        }
+                        // `System.Math.` while typing: all segments are the module.
+                        None if txt(end) == "." => None,
+                        None => segs.pop(),
+                    };
                     let module = segs.iter().map(|&s| txt(s)).collect::<Vec<_>>().join(".");
                     let mtok = segs[segs.len() - 1];
                     let function = func.map(|f| (f, tokens[f].text.clone()));
@@ -1047,7 +1232,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                         // `User.guest()`, `User.birthday` (a value).
                         refs.insert(mtok, sd.sym);
                         if let Some((ft, f)) = &function {
-                            if let Some(&(_, s)) = sd.functions.iter().find(|(n, _)| n == f) {
+                            if let Some(&(_, s)) = sd.functions.iter().chain(sd.fields.iter()).find(|(n, _)| n == f) {
                                 refs.insert(*ft, s);
                             }
                         }
