@@ -1330,6 +1330,66 @@ impl FnCtx<'_> {
                     };
                     e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "self".into(), args: vec![], check: false, rust: None });
                     Type::Pid(Box::new(t))
+                } else if name == "monitor" {
+                    if args.len() != 2 {
+                        return Err(CompileError::new("`monitor` takes a process and a key: `monitor(client, name)`", span));
+                    }
+                    if self.in_lambda {
+                        return Err(CompileError::new("`monitor` cannot be used inside a lambda: its message comes to the process that calls it", span));
+                    }
+                    // The process running now (a server's: the one there now).
+                    let pt = self.expr(&mut args[0], scopes)?;
+                    let pt = match converted(&pt) {
+                        Some(to) => {
+                            coerce(&to, &mut args[0], &pt)?;
+                            to
+                        }
+                        None => pt,
+                    };
+                    if !matches!(pt, Type::Pid(_)) {
+                        return Err(CompileError::new(format!("`monitor` watches a process, a `pid<T>` or a server; found `{pt}`"), args[0].span));
+                    }
+                    let kt = self.expr(&mut args[1], scopes)?;
+                    // This process gets `Down<K>`: it must take it.
+                    let Some(own) = self.receives.clone().or_else(|| self.server_self.clone()) else {
+                        return Err(CompileError::new(
+                            format!(
+                                "`monitor` sends `Down<{kt}>` to this process when the other one ends, and `{}` takes no messages: write `receives Down<{kt}>` after its return type (or take it in a server's `receive`)",
+                                self.name
+                            ),
+                            span,
+                        ));
+                    };
+                    let members = match &own {
+                        Type::Union(ms) => ms.clone(),
+                        t => vec![t.clone()],
+                    };
+                    let fits = members.iter().find_map(|m| match m {
+                        Type::Tuple(ts) if ts.len() == 3 && ts[0] == Type::AtomLit("down".into()) => {
+                            let mut trial = args[1].clone();
+                            coerce(&ts[1], &mut trial, &kt).ok().map(|_| trial)
+                        }
+                        _ => None,
+                    });
+                    let Some(key) = fits else {
+                        return Err(CompileError::new(
+                            format!("`monitor` sends `Down<{kt}>` to this process when the other one ends, and it takes `{own}`: add `| Down<{kt}>` to the messages it takes"),
+                            args[1].span,
+                        ));
+                    };
+                    args[1] = key;
+                    let args = std::mem::take(args);
+                    e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::MONITOR_MODULE.into(), function: "monitor".into(), args, check: false, rust: None });
+                    Type::Native("Monitor".into())
+                } else if name == "demonitor" {
+                    if args.len() != 1 {
+                        return Err(CompileError::new("`demonitor` takes the `Monitor` that `monitor` gave", span));
+                    }
+                    let t = self.expr(&mut args[0], scopes)?;
+                    coerce(&Type::Native("Monitor".into()), &mut args[0], &t)?;
+                    let args = std::mem::take(args);
+                    e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::MONITOR_MODULE.into(), function: "demonitor".into(), args, check: false, rust: None });
+                    Type::Void
                 } else {
                     let after = name == "send_after";
                     if !after && args.len() != 2 {

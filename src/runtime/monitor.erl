@@ -1,0 +1,43 @@
+%% `monitor(target, key)` and `demonitor(m)` (lib/Core.potion).
+%%
+%% A monitor is an Erlang monitor whose key is kept in the process
+%% dictionary of the process that made it, under {'Potion.monitor@', Ref}.
+%% Where that process takes messages (a server's `receive`, a `receive` in
+%% a function that `receives Down<K>`), 'down@'/1 turns the Erlang
+%% {'DOWN', Ref, process, Pid, Reason} into the Potion message
+%% {down, Key, ExitReason}; a DOWN of no Potion monitor stays as it is.
+%%
+%% The compiler embeds this module as abstract format (monitor.forms, made
+%% from this file; tests/beam.rs checks the two agree).
+-module('Potion.monitor@').
+-export([monitor/2, demonitor/1, 'down@'/1]).
+
+monitor(Pid, Key) ->
+    Ref = erlang:monitor(process, Pid),
+    _ = erlang:put({'Potion.monitor@', Ref}, Key),
+    Ref.
+
+%% No message of this monitor comes after: one already waiting is dropped.
+demonitor(Ref) ->
+    _ = erlang:demonitor(Ref, [flush]),
+    _ = erlang:erase({'Potion.monitor@', Ref}),
+    ok.
+
+'down@'({'DOWN', Ref, process, _, Reason} = Msg) when is_reference(Ref) ->
+    case erlang:erase({'Potion.monitor@', Ref}) of
+        undefined -> Msg;
+        Key -> {down, Key, reason(Reason)}
+    end;
+'down@'(Msg) -> Msg.
+
+%% ExitReason = :normal | :shutdown | :noproc | (:crash, string).
+reason(normal) -> normal;
+reason(shutdown) -> shutdown;
+reason({shutdown, _}) -> shutdown;
+reason(noproc) -> noproc;
+reason(noconnection) -> noproc;
+%% An error with its stack trace: the error alone.
+reason({Error, [Frame | _]}) when is_tuple(Frame) -> crash(Error);
+reason(Other) -> crash(Other).
+
+crash(Term) -> {crash, unicode:characters_to_binary(io_lib:format("~0tp", [Term]))}.

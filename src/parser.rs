@@ -79,7 +79,7 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 11] = [
+pub const NATIVE_TYPES: [(&str, usize); 12] = [
     ("int", 0),
     ("int64", 0),
     ("float", 0),
@@ -91,11 +91,12 @@ pub const NATIVE_TYPES: [(&str, usize); 11] = [
     ("map", 2),
     ("pid", 1),
     ("server", 1),
+    ("Monitor", 0),
 ];
 
 /// The functions the compiler implements itself (checked and compiled by
 /// name): what `native function` may declare.
-pub const NATIVE_FUNCTIONS: [&str; 3] = ["send", "self", "send_after"];
+pub const NATIVE_FUNCTIONS: [&str; 5] = ["send", "self", "send_after", "monitor", "demonitor"];
 
 fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     let module = parse_tokens(tokens)?;
@@ -348,6 +349,12 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
             }
             return Err(unknown_type(name));
         };
+        if d.native {
+            if !args.is_empty() {
+                return Err(format!("`{name}` takes no type arguments"));
+            }
+            return Ok(Type::Native(name.to_string()));
+        }
         let mut args = args;
         if args.len() < d.params.len() && d.defaults.get(args.len()).is_some_and(Option::is_some) {
             // `Response<int>` is `Response<int, string>`: a default may name
@@ -897,7 +904,8 @@ impl Parser {
                         "list" => Type::list(var(0)),
                         "pid" => Type::Pid(Box::new(var(0))),
                         "server" => Type::Server(Box::new(var(0))),
-                        _ => Type::map(var(0), var(1)),
+                        "map" => Type::map(var(0), var(1)),
+                        other => Type::Native(other.to_string()),
                     };
                     types.push(TypeDecl { name: tname, params, defaults: Vec::new(), converts_to, ty, export, native: true, span });
                     continue;

@@ -72,8 +72,9 @@ pub fn prelude() -> &'static [TypeDecl] {
             let m = crate::lexer::lex(text)
                 .and_then(|t| crate::parser::parse_lib(t, false))
                 .unwrap_or_else(|e| panic!("lib/{file}: {}", e.render(file, text)));
-            // Native types are known to the parser by name.
-            for d in m.types.into_iter().filter(|d| d.export && !d.native) {
+            // Native types are known to the parser by name, but for the
+            // capitalised ones (`Monitor`), which a module may also define.
+            for d in m.types.into_iter().filter(|d| d.export && (!d.native || d.name.starts_with(|c: char| c.is_ascii_uppercase()))) {
                 assert!(!out.iter().any(|o| o.name == d.name), "lib/{file}: type `{}` is exported twice in lib", d.name);
                 out.push(d);
             }
@@ -115,7 +116,7 @@ mod tests {
         assert_eq!(on_disk, listed, "add new lib files to builtin::FILES");
         assert_eq!(super::modules().len(), super::FILES.len());
         let names: Vec<&str> = super::prelude().iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["Result", "Option"]);
+        assert_eq!(names, ["ExitReason", "Down", "Monitor", "Result", "Option"]);
         assert_eq!(super::source_of("Core").map(|(f, _)| f), Some("Core.potion"));
         // Core declares every type the compiler implements.
         let core = &super::modules()[0];

@@ -609,8 +609,50 @@ module Ping {
   names: `receive` is special only before `{`, `spawn` only before a
   function name, `after` only at the start of an arm followed by a time, and
   a module's own function named `send` or `self` replaces the built-in one.
-- Not in pure functions. Links, monitors, registered names and GenServers
-  are not part of Potion yet; call Erlang or Elixir for them.
+- Not in pure functions. Links are not part of Potion yet; call Erlang or
+  Elixir for them. For servers and supervisors, see
+  [below](#servers-and-supervisors).
+
+### Monitors
+
+`monitor(process, key)` watches another process: when it ends, the
+watching process gets `(:down, key, reason)`, a `Down<K>` (lib/Core.potion).
+
+```potion
+module Watch {
+    function work(n: int): int {
+        return 10 / n;
+    }
+
+    export function run(n: int): Option<ExitReason> receives :tick | Down<string> {
+        let m = monitor(spawn work(n), "work");
+        let result = receive {
+            (:down, _, reason) -> (:ok, reason),
+            :tick -> :none,
+            after 1000 -> :none,
+        };
+        demonitor(m);
+        return result;
+    }
+}
+```
+
+- The message is an ordinary one: the process that calls `monitor(x, key)`
+  must take `Down<K>` for that key's type, alone or in a union
+  (`receives :tick | Down<string>`, or a server's
+  `receive(state: S, message: Down<string>)`); otherwise it does not
+  compile. Erlang's `DOWN` message and its reference stay hidden.
+- `reason` is an `ExitReason`: `:normal` (the process's function
+  returned), `:shutdown` (stopped, as by its supervisor), `:noproc` (it was
+  not running, or its node is gone), or `(:crash, why)`, the error as text
+  (`(:crash, "badarith")`, `(:crash, "killed")`).
+- If the process is already gone, the message comes at once with
+  `:noproc`.
+- `monitor` gives a `Monitor`; after `demonitor(m)` no message of it
+  arrives, not even one already waiting.
+- A server (`App.Cache`, `App.Cart(42)`) is watched as the process running
+  at that moment: after a restart, call `monitor` again.
+- It is one-way: neither process ends because of the other.
 
 ## Functions
 

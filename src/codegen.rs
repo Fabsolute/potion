@@ -320,6 +320,7 @@ fn spec(f: &Function, name: &str) -> String {
 /// `list<T>` is `[T]`.
 fn type_spec(l: usize, ty: &Type) -> String {
     match ty {
+        Type::Native(_) => format!("{{type,{l},reference,[]}}"),
         Type::Int => format!("{{type,{l},integer,[]}}"),
         Type::Int64 => format!(
             "{{type,{l},range,[{{op,{l},'-',{{integer,{l},{}}}}},{{integer,{l},{}}}]}}",
@@ -415,6 +416,7 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         // The messages a process takes cannot be checked from outside, nor
         // what a function takes and gives: only its number of parameters.
         Type::Pid(_) => bif("is_pid"),
+        Type::Native(_) => bif("is_reference"),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, &var_v)),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, ps.len() as i128)]),
         // Types are erased: a type parameter's values are not checked.
@@ -452,6 +454,7 @@ fn guard_test(l: usize, ty: &Type, v: &str) -> String {
         Type::List(_) => bif("is_list"),
         Type::Map(..) => bif("is_map"),
         Type::Pid(_) => bif("is_pid"),
+        Type::Native(_) => bif("is_reference"),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, v)),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},{}}}", ps.len())]),
         Type::Void => op2(l, "=:=", v.to_string(), void(l)),
@@ -877,6 +880,23 @@ pub const KEYED_MODULE: &str = "Potion.keyed@";
 /// The module, as the `.abstr` contents of a build output.
 pub const KEYED_FORMS: &str = include_str!("runtime/keyed.forms");
 
+/// The run-time module of `monitor` (see src/runtime/monitor.erl), built
+/// along when a module uses it.
+pub const MONITOR_MODULE: &str = "Potion.monitor@";
+
+/// The module, as the `.abstr` contents of a build output.
+pub const MONITOR_FORMS: &str = include_str!("runtime/monitor.forms");
+
+/// Whether messages of type `ty` may be a `monitor`'s `Down<K>`, which a
+/// `receive` then makes from Erlang's `DOWN`.
+pub fn takes_down(ty: &Type) -> bool {
+    let down = |t: &Type| matches!(t, Type::Tuple(ts) if ts.len() == 3 && ts[0] == Type::AtomLit("down".into()));
+    match ty {
+        Type::Union(ms) => ms.iter().any(down),
+        t => down(t),
+    }
+}
+
 /// A server's `gen_server` functions: `start/1` (linked), `start_detached/1`,
 /// `start_link/1,2` (for supervisors), `init/1`, `handle_call/3`,
 /// `handle_cast/2`, `terminate/2`, `code_change/3` (`handle_info/2` is
@@ -1017,6 +1037,13 @@ fn handle_info(module: &Module, checkers: &Checkers) -> String {
         }
         None => format!("{{block,{l},[{warn},{drop}]}}"),
     };
+    let takes = module.functions.iter().find(|f| f.handler == Some(Handler::Receive)).is_some_and(|f| takes_down(&f.params[1].ty));
+    if takes {
+        // A monitor's `DOWN` becomes its `Down<K>` first.
+        let raw = var(l, "Raw");
+        let made = format!("{{match,{l},{m},{}}}", remote(l, MONITOR_MODULE, "down@", &[raw.clone()]));
+        return function(l, "handle_info", 2, &[clause(l, &[raw, s], &[made, body])]);
+    }
     function(l, "handle_info", 2, &[clause(l, &[m, s], &[body])])
 }
 
@@ -1852,7 +1879,14 @@ impl FnGen {
             "{{'case',{l},{test},[{{clause,{l},[{{atom,{l},true}}],[],[{mv}]}},{{clause,{l},[{{atom,{l},false}}],[],[{warn},{again}]}}]}}",
             mv = var(l, &m)
         );
-        let clause = format!("{{clause,{l},[{}],[],[{check}]}}", var(l, &m));
+        let clause = if takes_down(&ty) {
+            // A monitor's `DOWN` becomes its `Down<K>` first.
+            let raw = self.fresh("Raw");
+            let made = format!("{{match,{l},{},{}}}", var(l, &m), remote(l, MONITOR_MODULE, "down@", &[var(l, &raw)]));
+            format!("{{clause,{l},[{}],[],[{made},{check}]}}", var(l, &raw))
+        } else {
+            format!("{{clause,{l},[{}],[],[{check}]}}", var(l, &m))
+        };
         let recv = match timeout {
             Some((left, r)) => format!("{{'receive',{l},[{clause}],{left},[{r}]}}"),
             None => format!("{{'receive',{l},[{clause}]}}"),

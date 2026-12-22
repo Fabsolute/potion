@@ -42,6 +42,9 @@ pub enum Type {
     Server(Box<Type>),
     /// `(int, string) => bool`: a function value (a lambda or a named function).
     Fn(Vec<Type>, Box<Type>),
+    /// A type that lib/Core.potion declares `native` with a capitalised
+    /// name, known by it: `Monitor` (an Erlang reference).
+    Native(String),
     /// A `struct` by its full name, with its type arguments (`Page<int>`).
     /// On the BEAM a map with the field names as atom keys and
     /// `'__struct__' => 'Elixir.Potion.<Name>'`, like an Elixir struct.
@@ -64,6 +67,7 @@ fn tag(t: &Type) -> u8 {
         Type::Var(_) => 8,
         Type::Pid(_) => 9,
         Type::Fn(..) => 10,
+        Type::Native(_) => 11,
     }
 }
 
@@ -253,7 +257,7 @@ impl std::fmt::Display for Type {
                 let args: Vec<String> = args.iter().map(|t| t.to_string()).collect();
                 return write!(f, "{n}<{}>", args.join(", "));
             }
-            Type::Var(n) => return f.write_str(n),
+            Type::Var(n) | Type::Native(n) => return f.write_str(n),
             Type::Union(ms) => {
                 // A function type in a union is grouped: `((int) => int) | :none`.
                 let ms: Vec<String> =

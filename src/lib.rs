@@ -444,19 +444,19 @@ fn compile_units(
     let program: Vec<&ast::Module> = units.iter().map(|u| &u.module).collect();
     // Servers a supervisor opens per key need the run-time module.
     let keyed = units.iter().any(|u| u.module.supervisor.as_ref().is_some_and(|s| s.children.iter().any(|c| !c.keys.is_empty())));
-    let runtime = keyed.then(|| CompileOutput {
-        module: codegen::KEYED_MODULE.trim_start_matches("Potion.").to_string(),
-        forms: codegen::KEYED_FORMS.to_string(),
+    let runtime = |module: &str, forms: &str, file: &str| CompileOutput {
+        module: module.trim_start_matches("Potion.").to_string(),
+        forms: forms.to_string(),
         bridge: String::new(),
         rust: None,
         rust_shims: Vec::new(),
         rust_setup: RustSetup::default(),
-        path: PathBuf::from("keyed.erl"),
+        path: PathBuf::from(file),
         source: String::new(),
         warnings: Vec::new(),
         extern_only: false,
         kind: "runtime",
-    });
+    };
     let outputs: Vec<CompileOutput> = units
         .iter()
         .zip(warnings)
@@ -497,7 +497,16 @@ fn compile_units(
             }
         })
         .collect();
-    Ok(outputs.into_iter().chain(runtime).collect())
+    let mut runtimes = Vec::new();
+    if keyed {
+        runtimes.push(runtime(codegen::KEYED_MODULE, codegen::KEYED_FORMS, "keyed.erl"));
+    }
+    // `monitor`, and the `receive`s that take its messages, call this one.
+    let monitor = format!("'{}'", codegen::MONITOR_MODULE);
+    if outputs.iter().any(|o| o.forms.contains(&monitor)) {
+        runtimes.push(runtime(codegen::MONITOR_MODULE, codegen::MONITOR_FORMS, "monitor.erl"));
+    }
+    Ok(outputs.into_iter().chain(runtimes).collect())
 }
 
 /// Where module `name` lives: `<name>.potion` next to `from_file`, else in the

@@ -2883,14 +2883,84 @@ fn servers_opened_per_key() {
 }
 
 #[test]
-fn keyed_runtime_forms_match_source() {
+fn runtime_forms_match_source() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
         return;
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    let out = Command::new("escript").args(["src/runtime/forms.escript", "src/runtime/keyed.erl"]).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(String::from_utf8_lossy(&out.stdout) == potion::codegen::KEYED_FORMS, "src/runtime/keyed.forms is out of date: remake it from keyed.erl");
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS)] {
+        let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
+    }
+}
+
+#[test]
+fn monitors() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("Monitors.potion");
+    let extra = "server Cache(n: int = 0) { export call get(state: Cache): int { return state.n; } }\n\
+        server Cart(id: int) { export call id(state: Cart): int { return state.id; } }\n\
+        supervisor App { Cache(); Cart(id: _); }\n\
+        module Watch {\n\
+        function wait(): int { return 1; }\n\
+        function sleeper() receives :go { receive { :go -> {} } }\n\
+        function next(): Option<(atom, ExitReason)> receives :tick | Down<atom> {\n\
+            return receive { :tick -> next(), (:down, k, r) -> (:ok, (k, r)), after 1000 -> :none };\n\
+        }\n\
+        // A process already gone: `:noproc` at once.\n\
+        export function gone(): Option<(atom, ExitReason)> receives :tick | Down<atom> {\n\
+            let p = spawn wait(); let w = monitor(p, :warm); next(); monitor(p, :gone); send(self(), :tick); return next();\n\
+        }\n\
+        // `demonitor` drops a message already waiting.\n\
+        export function dropped(): Option<(atom, ExitReason)> receives :tick | Down<atom> {\n\
+            let p = spawn wait(); let w = monitor(p, :first); next(); let m = monitor(p, :again); demonitor(m); return next();\n\
+        }\n\
+        export function normal(): Option<(atom, ExitReason)> receives :tick | Down<atom> {\n\
+            let p = spawn sleeper(); monitor(p, :s); send(p, :go); return next();\n\
+        }\n\
+        // A supervisor's child: the process running now.\n\
+        export function cache(): Monitor receives :tick | Down<atom> { return monitor(App.Cache, :cache); }\n\
+        export function cart(): Option<(atom, ExitReason)> receives :tick | Down<atom> {\n\
+            App.Cart(42).id(); monitor(App.Cart(42), :cart); App.Cart.stop(42); return next();\n\
+        }\n\
+        export function waiting(): Option<(atom, ExitReason)> receives :tick | Down<atom> { return next(); }\n\
+        }\n";
+    let dir = out_dir("monitors");
+    let modules = build_files(&[("Monitors.potion", &example), ("Watch.potion", extra)], &potion::Options::default(), &dir);
+    assert!(modules.contains(&"monitor@".to_string()), "{modules:?}");
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Monitors':demo() =:= {[<<\"ada\">>, <<\"bob\">>], [<<\"bob\">>], {ok, {<<\"divide\">>, {crash, <<\"badarith\">>}}}}",
+            "'Potion.Monitors':quiet() =:= none",
+            "'Potion.Watch':gone() =:= {ok, {gone, noproc}}",
+            "'Potion.Watch':dropped() =:= none",
+            "'Potion.Watch':normal() =:= {ok, {s, normal}}",
+            "begin ok = 'Potion.App':start(), true = is_reference('Potion.Watch':cache()), Old = whereis('Potion.App.Cache'), exit(Old, kill), \
+             {ok, {cache, {crash, <<\"killed\">>}}} = 'Potion.Watch':waiting(), \
+             {ok, {cart, shutdown}} =:= 'Potion.Watch':cart() end",
+            // One-way: the watched process lives on when the watcher ends.
+            "begin Self = self(), W = spawn(fun() -> Self ! {cache, 'Potion.Watch':cache()} end), receive {cache, _} -> ok end, \
+             timer:sleep(20), false = is_process_alive(W), is_pid(whereis('Potion.App.Cache')) end",
+        ],
+    );
+    let cases: &[(&str, &str)] = &[
+        ("module U { function w() {} export function f() { monitor(spawn w(), :k); } }", "`monitor` sends `Down<:k>` to this process when the other one ends, and `f` takes no messages: write `receives Down<:k>`"),
+        ("module U { function w() {} export function f() receives :tick { monitor(spawn w(), :k); } }", "and it takes `:tick`: add `| Down<:k>` to the messages it takes"),
+        ("module U { function w() {} export function f() receives Down<string> { monitor(spawn w(), 5); } }", "add `| Down<int>`"),
+        ("module U { export function f() receives Down<string> { monitor(5, \"x\"); } }", "`monitor` watches a process, a `pid<T>` or a server; found `int`"),
+        ("module U { export function f() { demonitor(5); } }", "expected `Monitor`"),
+        ("module U { function w() {} export function f() receives Down<string> { let g = () => monitor(spawn w(), \"x\"); } }", "`monitor` cannot be used inside a lambda"),
+        ("server S(n: int = 0) { export cast c(state: S, p: pid<int>): S { monitor(p, 1); return state; } receive(state: S, message: :x): S { return state; } }", "add `| Down<int>`"),
+    ];
+    for (src, expected) in cases {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
 }
