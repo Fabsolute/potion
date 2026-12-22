@@ -353,7 +353,9 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
             if !args.is_empty() {
                 return Err(format!("`{name}` takes no type arguments"));
             }
-            return Ok(Type::Native(name.to_string()));
+            // `Monitor`, unless a struct of that name is found (another file
+            // may declare one): `resolve::qualified_types` decides.
+            return Ok(Type::Named(name.to_string(), args));
         }
         let mut args = args;
         if args.len() < d.params.len() && d.defaults.get(args.len()).is_some_and(Option::is_some) {

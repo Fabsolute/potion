@@ -452,6 +452,10 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
         return Ok(Type::Struct(s.name, args));
     }
     let Some((mref, tname)) = name.rsplit_once('.') else {
+        // A native type of lib/Core.potion with a capitalised name: `Monitor`.
+        if args.is_empty() && crate::parser::NATIVE_TYPES.iter().any(|(n, _)| *n == name && n.starts_with(|c: char| c.is_ascii_uppercase())) {
+            return Ok(Type::Native(name.to_string()));
+        }
         return Err(crate::parser::unknown_type(name));
     };
     let mut found: Vec<Module> = Vec::new();

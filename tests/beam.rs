@@ -2930,6 +2930,9 @@ fn monitors() {
             App.Cart(42).id(); monitor(App.Cart(42), :cart); App.Cart.stop(42); return next();\n\
         }\n\
         export function waiting(): Option<(atom, ExitReason)> receives :tick | Down<atom> { return next(); }\n\
+        export function not_running(): Option<(atom, ExitReason)> receives :tick | Down<atom> { monitor(App.Cache, :nr); return next(); }\n\
+        export function stopped(): Option<(atom, ExitReason)> receives :tick | Down<atom> { let h = App.Cart(7); App.Cart.stop(7); monitor(h, :st); return next(); }\n\
+        export function shadowed(): int { let monitor = (x: int) => x; return monitor(1); }\n\
         }\n";
     let dir = out_dir("monitors");
     let modules = build_files(&[("Monitors.potion", &example), ("Watch.potion", extra)], &potion::Options::default(), &dir);
@@ -2942,20 +2945,32 @@ fn monitors() {
             "'Potion.Watch':gone() =:= {ok, {gone, noproc}}",
             "'Potion.Watch':dropped() =:= none",
             "'Potion.Watch':normal() =:= {ok, {s, normal}}",
+            "'Potion.Watch':shadowed() =:= 1",
+            // A server that is not running: `:noproc` at once.
+            "'Potion.Watch':not_running() =:= {ok, {nr, noproc}}",
             "begin ok = 'Potion.App':start(), true = is_reference('Potion.Watch':cache()), Old = whereis('Potion.App.Cache'), exit(Old, kill), \
              {ok, {cache, {crash, <<\"killed\">>}}} = 'Potion.Watch':waiting(), \
-             {ok, {cart, shutdown}} =:= 'Potion.Watch':cart() end",
+             {ok, {cart, shutdown}} = 'Potion.Watch':cart(), {ok, {st, noproc}} =:= 'Potion.Watch':stopped() end",
             // One-way: the watched process lives on when the watcher ends.
             "begin Self = self(), W = spawn(fun() -> Self ! {cache, 'Potion.Watch':cache()} end), receive {cache, _} -> ok end, \
              timer:sleep(20), false = is_process_alive(W), is_pid(whereis('Potion.App.Cache')) end",
         ],
     );
+    // A struct of the project named `Monitor` wins over Core's.
+    let dir = out_dir("monitors_struct");
+    build_files(
+        &[("Monitor.potion", "struct Monitor(name: string);"), ("Own.potion", "module Own { export function f(): string { let m: Monitor = Monitor(\"mine\"); return m.name; } }")],
+        &potion::Options::default(),
+        &dir,
+    );
+    assert_erlang(&dir, &["'Potion.Own':f() =:= <<\"mine\">>"]);
     let cases: &[(&str, &str)] = &[
         ("module U { function w() {} export function f() { monitor(spawn w(), :k); } }", "`monitor` sends `Down<:k>` to this process when the other one ends, and `f` takes no messages: write `receives Down<:k>`"),
         ("module U { function w() {} export function f() receives :tick { monitor(spawn w(), :k); } }", "and it takes `:tick`: add `| Down<:k>` to the messages it takes"),
         ("module U { function w() {} export function f() receives Down<string> { monitor(spawn w(), 5); } }", "add `| Down<int>`"),
         ("module U { export function f() receives Down<string> { monitor(5, \"x\"); } }", "`monitor` watches a process, a `pid<T>` or a server; found `int`"),
         ("module U { export function f() { demonitor(5); } }", "expected `Monitor`"),
+        ("module U { function w() {} export function f() receives (:down, string, int) { monitor(spawn w(), \"x\"); } }", "add `| Down<string>`"),
         ("module U { function w() {} export function f() receives Down<string> { let g = () => monitor(spawn w(), \"x\"); } }", "`monitor` cannot be used inside a lambda"),
         ("server S(n: int = 0) { export cast c(state: S, p: pid<int>): S { monitor(p, 1); return state; } receive(state: S, message: :x): S { return state; } }", "add `| Down<int>`"),
     ];

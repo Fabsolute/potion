@@ -608,7 +608,8 @@ module Ping {
 - `spawn`, `send`, `self`, `receive`, `receives` and `after` stay usable as
   names: `receive` is special only before `{`, `spawn` only before a
   function name, `after` only at the start of an arm followed by a time, and
-  a module's own function named `send` or `self` replaces the built-in one.
+  a module's own function (or a variable) named `send`, `self`, `monitor`
+  or `demonitor` replaces the built-in one.
 - Not in pure functions. Links are not part of Potion yet; call Erlang or
   Elixir for them. For servers and supervisors, see
   [below](#servers-and-supervisors).
@@ -1313,7 +1314,7 @@ module Site {
   `Payments.start()`, `Payments.Ledger`. Each started supervisor runs once
   at a time: its servers' names are fixed.
 - Servers and supervisors are real OTP modules: see [interop](interop.md).
-- Not yet: generic servers, monitors, `link`, and closing a server after
+- Not yet: generic servers, `link`, and closing a server after
   some idle time.
 
 ### Servers opened per key

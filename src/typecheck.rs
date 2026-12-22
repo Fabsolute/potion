@@ -1311,7 +1311,7 @@ impl FnCtx<'_> {
             }
             // The built-in functions (`native function` in lib/Core.potion), unless
             // the module has its own function of that name.
-            ExprKind::Call(name, args) if !self.sigs.contains_key(name.as_str()) && crate::builtin::native_function(name).is_some() => {
+            ExprKind::Call(name, args) if !self.sigs.contains_key(name.as_str()) && scopes.lookup(name).is_none() && crate::builtin::native_function(name).is_some() => {
                 if self.pure {
                     return Err(CompileError::new(format!("pure function `{}` cannot use `{name}`", self.name), span));
                 }
@@ -1337,16 +1337,11 @@ impl FnCtx<'_> {
                     if self.in_lambda {
                         return Err(CompileError::new("`monitor` cannot be used inside a lambda: its message comes to the process that calls it", span));
                     }
-                    // The process running now (a server's: the one there now).
+                    // A server as it is (a pid, a registered name, a key):
+                    // the run time watches the process there now, or sends
+                    // `:noproc` at once.
                     let pt = self.expr(&mut args[0], scopes)?;
-                    let pt = match converted(&pt) {
-                        Some(to) => {
-                            coerce(&to, &mut args[0], &pt)?;
-                            to
-                        }
-                        None => pt,
-                    };
-                    if !matches!(pt, Type::Pid(_)) {
+                    if !matches!(pt, Type::Pid(_) | Type::Server(_)) {
                         return Err(CompileError::new(format!("`monitor` watches a process, a `pid<T>` or a server; found `{pt}`"), args[0].span));
                     }
                     let kt = self.expr(&mut args[1], scopes)?;
@@ -1365,7 +1360,19 @@ impl FnCtx<'_> {
                         t => vec![t.clone()],
                     };
                     let fits = members.iter().find_map(|m| match m {
-                        Type::Tuple(ts) if ts.len() == 3 && ts[0] == Type::AtomLit("down".into()) => {
+                        Type::Tuple(ts) if ts.len() == 3 && ts[0] == Type::AtomLit("down".into()) && {
+                            // Its reason takes every `ExitReason`.
+                            let reason = Type::union(vec![
+                                Type::AtomLit("normal".into()),
+                                Type::AtomLit("shutdown".into()),
+                                Type::AtomLit("noproc".into()),
+                                Type::Tuple(vec![Type::AtomLit("crash".into()), Type::String]),
+                            ])
+                            .unwrap();
+                            let mut probe = Expr::new(ExprKind::Var("reason@".into()), span);
+                            probe.ty = Some(reason.clone());
+                            coerce(&ts[2], &mut probe, &reason).is_ok()
+                        } => {
                             let mut trial = args[1].clone();
                             coerce(&ts[1], &mut trial, &kt).ok().map(|_| trial)
                         }

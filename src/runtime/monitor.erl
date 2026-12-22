@@ -12,8 +12,20 @@
 -module('Potion.monitor@').
 -export([monitor/2, demonitor/1, 'down@'/1]).
 
-monitor(Pid, Key) ->
-    Ref = erlang:monitor(process, Pid),
+%% Target is a pid, a registered name (a supervisor's child: the process
+%% registered now, or DOWN with noproc at once), or a server opened per
+%% key, {via, Module, Name}.
+monitor({via, Module, Name}, Key) ->
+    case Module:whereis_name(Name) of
+        undefined ->
+            Ref = erlang:make_ref(),
+            _ = erlang:put({'Potion.monitor@', Ref}, Key),
+            erlang:send(erlang:self(), {'DOWN', Ref, process, Name, noproc}),
+            Ref;
+        Pid -> monitor(Pid, Key)
+    end;
+monitor(Target, Key) ->
+    Ref = erlang:monitor(process, Target),
     _ = erlang:put({'Potion.monitor@', Ref}, Key),
     Ref.
 
