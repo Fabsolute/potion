@@ -13,7 +13,15 @@ use std::sync::OnceLock;
 use crate::ast::{Module, TypeDecl};
 
 /// The lib files: their names in `lib/` and their text, built into the binary.
-pub const FILES: &[(&str, &str)] = &[("Core.potion", include_str!("../lib/Core.potion"))];
+pub const FILES: &[(&str, &str)] = &[
+    ("Core.potion", include_str!("../lib/Core.potion")),
+    ("Float.potion", include_str!("../lib/Float.potion")),
+    ("Int.potion", include_str!("../lib/Int.potion")),
+    ("List.potion", include_str!("../lib/List.potion")),
+    ("Map.potion", include_str!("../lib/Map.potion")),
+    ("Option.potion", include_str!("../lib/Option.potion")),
+    ("String.potion", include_str!("../lib/String.potion")),
+];
 
 /// The path a lib file is reported under (in errors and in the `-file`
 /// attribute): `<potion lib>/Core.potion`. Editors can show the text from
@@ -40,7 +48,7 @@ pub fn modules() -> &'static [Module] {
             .iter()
             .map(|(file, text)| {
                 crate::lexer::lex(text)
-                    .and_then(crate::parser::parse)
+                    .and_then(|t| crate::parser::parse_lib(t, true))
                     .unwrap_or_else(|e| panic!("lib/{file}: {}", e.render(file, text)))
             })
             .collect()
@@ -55,9 +63,10 @@ pub fn prelude() -> &'static [TypeDecl] {
         let mut out: Vec<TypeDecl> = Vec::new();
         for (file, text) in FILES {
             let m = crate::lexer::lex(text)
-                .and_then(crate::parser::parse_unresolved)
+                .and_then(|t| crate::parser::parse_lib(t, false))
                 .unwrap_or_else(|e| panic!("lib/{file}: {}", e.render(file, text)));
-            for d in m.types.into_iter().filter(|d| d.export) {
+            // Native types are known to the parser by name.
+            for d in m.types.into_iter().filter(|d| d.export && !d.native) {
                 assert!(!out.iter().any(|o| o.name == d.name), "lib/{file}: type `{}` is exported twice in lib", d.name);
                 out.push(d);
             }
@@ -101,5 +110,11 @@ mod tests {
         let names: Vec<&str> = super::prelude().iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, ["Result", "Option"]);
         assert_eq!(super::source_of("Core").map(|(f, _)| f), Some("Core.potion"));
+        // Core declares every type the compiler implements.
+        let core = &super::modules()[0];
+        for (name, arity) in crate::parser::NATIVE_TYPES {
+            let d = core.types.iter().find(|d| d.name == name).unwrap_or_else(|| panic!("lib/Core.potion lacks `native type {name}`"));
+            assert!(d.native && d.export && d.params.len() == arity, "{name}");
+        }
     }
 }

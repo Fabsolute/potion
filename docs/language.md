@@ -655,10 +655,50 @@ compiler and available to every program, with nothing to declare or import:
 - their exported functions are called with the module name, like any other
   module's: `List.first(xs)`.
 
+```potion
+module LibTour {
+    export function tour(): (Option<int>, int, list<atom>, list<string>, Option<int>) {
+        let prices = {tea: 3, coffee: 5};
+        let words = String.split("a,b,c", ",");
+        return (List.first([4, 5]), Map.get_or(prices, :cake, 0), Map.keys(prices),
+            List.reverse(words), Int.parse("42"));
+    }
+}
+```
+
+| Module | Functions |
+|---|---|
+| `List` | `first(xs)`, `last(xs)`, `nth(xs, i)`: `Option<T>`; `length(xs)`, `reverse(xs)`, `contains(xs, x)` |
+| `Map` | `get(m, k)`: `Option<V>`; `get_or(m, k, default)`, `keys(m)`, `values(m)`, `remove(m, k)`, `size(m)`, `has_key(m, k)` |
+| `String` | `length(s)`, `upper(s)`, `lower(s)`, `trim(s)`, `split(s, sep)`, `join(parts, sep)`, `contains(s, part)` |
+| `Int` | `to_string(n)`, `parse(s)`: `Option<int>`; `abs(n)`, `min(a, b)`, `max(a, b)` |
+| `Float` | `to_string(x)`, `parse(s)`: `Option<float>`; `abs(x)`, `min(a, b)`, `max(a, b)` |
+| `Option` | `unwrap_or(o, default)` |
+
+- Functions that may find no value return an `Option` instead of raising.
+- `List.nth` counts from 0; a negative or too large index gives `:none`.
+- `Map.keys` is sorted (Erlang's term order), and `Map.values` follows it.
+- `String.length` counts characters as people see them (grapheme
+  clusters), not bytes; `upper`, `lower` and `trim` know Unicode.
+  `split` keeps empty parts (`split("a,,b", ",")` is `["a", "", "b"]`), and
+  an empty separator gives `[s]`.
+- `Int.parse` takes an optional `+` or `-` and digits, nothing else (no
+  spaces, no `"12abc"`). `Float.parse` takes `"1.5"`, `"-2.0e3"`, or an
+  integer such as `"3"` (giving `3.0`), and nothing else.
+- `Float.to_string` writes the shortest text that reads back as the same
+  float: `"0.1"`, `"1.0e10"`.
+
+`lib/Core.potion` also declares the types the compiler implements itself,
+as `export native type int;`, `export native type list<T>;` and so on, so
+that they have a place in the source (go to definition lands there).
+`native type` is allowed only there.
+
 A lib module is compiled into a program's output only if the program calls
 one of its functions. A module of the program with the same name as a lib
 module replaces it (and a module's own `type Result` replaces the built-in
-`Result` in that module). The lib files are built into the `potion` binary,
+`Result` in that module), and so does an extern module of the same name:
+`extern elixir module String` keeps meaning Elixir's `String` in that file.
+Lib modules only see their own extern declarations, never the program's. The lib files are built into the `potion` binary,
 so it needs no files next to it.
 
 ## Namespaces and `use`

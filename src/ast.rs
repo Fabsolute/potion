@@ -236,6 +236,9 @@ pub struct TypeDecl {
     /// `export type`: other modules may name it (`Shop.Price`); exported
     /// types of `lib` modules are usable everywhere by their bare name.
     pub export: bool,
+    /// `native type int;` in lib/Core.potion: a type the compiler implements
+    /// (`ty` is it, with `Var`s for its parameters).
+    pub native: bool,
     pub ty: Type,
     pub span: Span,
 }

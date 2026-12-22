@@ -1,0 +1,58 @@
+// Strings (UTF-8). Lengths count characters as people see them (grapheme
+// clusters), not bytes.
+extern module string {
+    unchecked function length(s: string): int;
+    unchecked function uppercase(s: string): string;
+    unchecked function lowercase(s: string): string;
+    unchecked function trim(s: string): string;
+    unchecked function split(s: string, separator: string, where: atom): list<string>;
+    unchecked function find(s: string, part: string): string | :nomatch;
+}
+extern module lists {
+    unchecked function join(separator: string, parts: list<string>): list<string>;
+}
+extern module erlang {
+    unchecked function iolist_to_binary(parts: list<string>): string;
+}
+
+module String {
+    // The number of characters.
+    export function length(s: string): int {
+        return string.length(s);
+    }
+
+    export function upper(s: string): string {
+        return string.uppercase(s);
+    }
+
+    export function lower(s: string): string {
+        return string.lowercase(s);
+    }
+
+    // Without whitespace at either end.
+    export function trim(s: string): string {
+        return string.trim(s);
+    }
+
+    // The parts between the separators, empty ones included:
+    // `split("a,,b", ",")` is `["a", "", "b"]`. An empty separator gives `[s]`.
+    export function split(s: string, separator: string): list<string> {
+        if (separator == "") {
+            return [s];
+        }
+        return string.split(s, separator, :all);
+    }
+
+    // The parts with the separator between them.
+    export function join(parts: list<string>, separator: string): string {
+        return erlang.iolist_to_binary(lists.join(separator, parts));
+    }
+
+    // Whether `part` occurs in `s` (always true for `""`).
+    export function contains(s: string, part: string): bool {
+        return match (string.find(s, part)) {
+            :nomatch -> false,
+            _ -> true,
+        };
+    }
+}

@@ -1,6 +1,33 @@
-// Built-in types, usable in every module by their names. The exported types
-// and functions of every module in `lib/` are built in.
+// The built-in types, usable in every module by their names. The exported
+// types and functions of every module in `lib/` are built in.
 module Core {
+    // Integers of any size (Erlang integers).
+    export native type int;
+
+    // 64-bit signed integers; leaving the range raises `int_overflow`.
+    export native type int64;
+
+    // 64-bit floating-point numbers.
+    export native type float;
+
+    // `true` or `false`.
+    export native type bool;
+
+    // No value: what a function without a return type returns (`ok` on the BEAM).
+    export native type void;
+
+    // Atoms: `:ok`, `:"two words"`.
+    export native type atom;
+
+    // UTF-8 text, an Erlang binary (an Elixir string): `"hello"`.
+    export native type string;
+
+    // A list of values of one type: `[1, 2, 3]`.
+    export native type list<T>;
+
+    // A map from keys of one type to values of one type: `{tea: 3}`.
+    export native type map<K, V>;
+
     // The result of something that can fail.
     export type Result<T, E> = (:ok, T) | (:error, E);
 

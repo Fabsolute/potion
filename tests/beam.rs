@@ -1227,3 +1227,84 @@ module Twice {
         assert!(err.contains(want), "{body}: {err}");
     }
 }
+
+#[test]
+fn lib_functions() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("lib_functions");
+    let src = r#"
+// The program's own externs for the same Erlang and Elixir modules keep working.
+extern module lists {
+    function sum(xs: list<int>): int;
+}
+module UsesLib {
+    export function list_first(xs: list<int>): Option<int> { return List.first(xs); }
+    export function list_last(xs: list<int>): Option<int> { return List.last(xs); }
+    export function list_nth(xs: list<atom>, i: int): Option<atom> { return List.nth(xs, i); }
+    export function list_misc(): (int, list<int>, bool, bool, int) {
+        return (List.length([1, 2, 3]), List.reverse([1, 2, 3]), List.contains(["a"], "a"), List.contains([1], 2), lists.sum([1, 2]));
+    }
+    export function map_get(m: map<atom, int>, k: atom): Option<int> { return Map.get(m, k); }
+    export function map_misc(): (int, list<atom>, list<int>, map<atom, int>, int, bool, bool) {
+        let m = {c: 3, a: 1, b: 2};
+        return (Map.get_or(m, :z, 0), Map.keys(m), Map.values(m), Map.remove(m, :a), Map.size(m), Map.has_key(m, :a), Map.has_key(m, :z));
+    }
+    export function strings(): (int, string, string, string, list<string>, list<string>, string, bool, bool, bool) {
+        return (String.length("héllo"), String.upper("abc"), String.lower("ABC"), String.trim(" \t a b \n"),
+            String.split("a,,b", ","), String.split("abc", ""), String.join(["a", "b", "c"], ", "),
+            String.contains("abc", "bc"), String.contains("abc", "x"), String.upper("é") == "É");
+    }
+    export function int_parse(s: string): Option<int> { return Int.parse(s); }
+    export function float_parse(s: string): Option<float> { return Float.parse(s); }
+    export function numbers(): (string, string, int, int, int, float, float, float, string) {
+        return (Int.to_string(-42), Float.to_string(0.1), Int.abs(-3), Int.min(2, 5), Int.max(2, 5),
+            Float.abs(-2.5), Float.min(1.5, 0.5), Float.max(1.5, 0.5), Float.to_string(1.0e10));
+    }
+    export function unwrap(s: string): int { return Option.unwrap_or(Int.parse(s), -1); }
+}
+"#;
+    let modules = build_files(&[("UsesLib.potion", src)], &potion::Options::default(), &dir);
+    let mut sorted = modules.clone();
+    sorted.sort();
+    assert_eq!(sorted, ["Float", "Int", "List", "Map", "Option", "String", "UsesLib"]);
+    let u = |call: &str, want: &str| format!("'Potion.UsesLib':{call} =:= {want}");
+    assert_erlang(
+        &dir,
+        &[
+            &u("list_first([])", "none"),
+            &u("list_first([4, 5])", "{ok, 4}"),
+            &u("list_last([4, 5])", "{ok, 5}"),
+            &u("list_last([])", "none"),
+            &u("list_nth([a, b, c], 0)", "{ok, a}"),
+            &u("list_nth([a, b, c], 2)", "{ok, c}"),
+            &u("list_nth([a, b, c], 3)", "none"),
+            &u("list_nth([a, b, c], -1)", "none"),
+            &u("list_misc()", "{3, [3, 2, 1], true, false, 3}"),
+            &u("map_get(#{a => 1}, a)", "{ok, 1}"),
+            &u("map_get(#{a => 1}, b)", "none"),
+            &u("map_misc()", "{0, [a, b, c], [1, 2, 3], #{b => 2, c => 3}, 3, true, false}"),
+            &u(
+                "strings()",
+                "{5, <<\"ABC\">>, <<\"abc\">>, <<\"a b\">>, [<<\"a\">>, <<>>, <<\"b\">>], [<<\"abc\">>], <<\"a, b, c\">>, true, false, true}",
+            ),
+            &u("int_parse(<<\"42\">>)", "{ok, 42}"),
+            &u("int_parse(<<\"-7\">>)", "{ok, -7}"),
+            &u("int_parse(<<\"+7\">>)", "{ok, 7}"),
+            &u("int_parse(<<\"12abc\">>)", "none"),
+            &u("int_parse(<<\" 12\">>)", "none"),
+            &u("int_parse(<<\"\">>)", "none"),
+            &u("int_parse(<<\"1.5\">>)", "none"),
+            &u("float_parse(<<\"1.5\">>)", "{ok, 1.5}"),
+            &u("float_parse(<<\"-2.0e3\">>)", "{ok, -2.0e3}"),
+            &u("float_parse(<<\"3\">>)", "{ok, 3.0}"),
+            &u("float_parse(<<\"3.\">>)", "none"),
+            &u("float_parse(<<\"x\">>)", "none"),
+            &u("numbers()", "{<<\"-42\">>, <<\"0.1\">>, 3, 2, 5, 2.5, 0.5, 1.5, <<\"1.0e10\">>}"),
+            &u("unwrap(<<\"8\">>)", "8"),
+            &u("unwrap(<<\"x\">>)", "-1"),
+        ],
+    );
+}

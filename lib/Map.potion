@@ -1,0 +1,63 @@
+// Maps.
+extern module maps {
+    unchecked function keys<K, V>(m: map<K, V>): list<K>;
+    unchecked function remove<K, V>(key: K, m: map<K, V>): map<K, V>;
+    unchecked function is_key<K, V>(key: K, m: map<K, V>): bool;
+}
+extern module erlang {
+    unchecked function map_size<K, V>(m: map<K, V>): int;
+}
+extern module lists {
+    unchecked function sort<T>(xs: list<T>): list<T>;
+}
+
+module Map {
+    // The value for `key`, or `:none` if the map has no such key.
+    export function get<K, V>(m: map<K, V>, key: K): Option<V> {
+        let {[key]: value} = m else {
+            return :none;
+        };
+        return (:ok, value);
+    }
+
+    // The value for `key`, or `default` if the map has no such key.
+    export function get_or<K, V>(m: map<K, V>, key: K, default: V): V {
+        let {[key]: value} = m else {
+            return default;
+        };
+        return value;
+    }
+
+    // The keys, sorted (in Erlang's term order: numbers, atoms, tuples,
+    // maps, lists, strings).
+    export function keys<K, V>(m: map<K, V>): list<K> {
+        return lists.sort(maps.keys(m));
+    }
+
+    // The values, in the order of `keys`.
+    export function values<K, V>(m: map<K, V>): list<V> {
+        return values_of(m, keys(m));
+    }
+
+    function values_of<K, V>(m: map<K, V>, ks: list<K>): list<V> {
+        return match (ks) {
+            [] -> [],
+            [k, ...rest] -> [m[k], ...values_of(m, rest)],
+        };
+    }
+
+    // The map without `key` (the same map if it has no such key).
+    export function remove<K, V>(m: map<K, V>, key: K): map<K, V> {
+        return maps.remove(key, m);
+    }
+
+    // The number of keys.
+    export function size<K, V>(m: map<K, V>): int {
+        return erlang.map_size(m);
+    }
+
+    // Whether the map has `key`.
+    export function has_key<K, V>(m: map<K, V>, key: K): bool {
+        return maps.is_key(key, m);
+    }
+}

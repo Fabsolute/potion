@@ -222,11 +222,15 @@ fn compile_units(
     }
     // Calls name modules by their full names from here on.
     let names: Vec<String> = units.iter().filter(|u| !u.module.is_extern_only()).map(|u| u.module.name.clone()).collect();
+    let lib_names: Vec<String> = units.iter().filter(|u| u.lib).map(|u| u.module.name.clone()).collect();
     for u in &mut units {
         let locals: Vec<String> = u.module.externs.iter().map(|e| e.name.clone()).collect();
+        // An extern module of the same name hides a lib module (`extern elixir
+        // module String` keeps meaning Elixir's `String`).
+        let hidden = |c: &str| lib_names.iter().any(|n| n == c) && (shared.modules.contains_key(c) || locals.iter().any(|l| l == c));
         let result = resolve::resolve(
             &mut u.module,
-            &|c| names.iter().any(|n| n == c),
+            &|c| names.iter().any(|n| n == c) && !hidden(c),
             &|n| shared.modules.contains_key(n) || locals.iter().any(|l| l == n),
             project.is_some().then_some(names.as_slice()),
         );
@@ -266,7 +270,8 @@ fn compile_units(
             roots(idx - 1, u) || reached.contains(&u.module.name)
         });
     }
-    for u in &units {
+    // Lib modules see only their own extern declarations, not the program's.
+    for u in units.iter().filter(|u| !u.lib) {
         if let Err(error) = shared.check_local(&u.module) {
             return Err(FileError { path: u.path.clone(), source: u.source.clone(), error });
         }
@@ -287,10 +292,12 @@ fn compile_units(
         }
     }
 
+    let modules: typecheck::Interfaces = units.iter().flat_map(|u| typecheck::interfaces_of(&u.module)).collect();
     let mut interfaces = shared.interfaces();
-    interfaces.extend(units.iter().flat_map(|u| typecheck::interfaces_of(&u.module)));
+    interfaces.extend(modules.clone());
     for u in &mut units {
-        if let Err(error) = typecheck::check_with(&mut u.module, &interfaces) {
+        let interfaces = if u.lib { &modules } else { &interfaces };
+        if let Err(error) = typecheck::check_with(&mut u.module, interfaces) {
             let error = with_skipped_note(error, &index);
             let error = if project.is_some() { by_content_wording(error) } else { error };
             return Err(FileError { path: u.path.clone(), source: u.source.clone(), error });
@@ -427,7 +434,13 @@ pub fn check_file_with(
     // The lib modules that no file replaces.
     let me = module.clone();
     let lib_module = |c: &str| -> Option<&'static ast::Module> {
-        builtin::modules().iter().find(|m| m.name == c && !found.contains_key(c) && c != me.name)
+        builtin::modules().iter().find(|m| {
+            m.name == c
+                && !found.contains_key(c)
+                && c != me.name
+                && !shared.modules.contains_key(c)
+                && !me.externs.iter().any(|e| e.name == c)
+        })
     };
     let all: Vec<String> = index.modules.iter().map(|(n, _)| n.clone()).collect();
     resolve::resolve(

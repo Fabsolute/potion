@@ -13,6 +13,7 @@
 //! function := "export"? "pure"? "function" IDENT tparams? "(" params? ")" (":" type)? block
 //! tparams  := "<" IDENT ("," IDENT)* ">"                   (type parameters, uppercase first letter)
 //! typedecl := "export"? "type" IDENT tparams? "=" type ";"   (inside a module; `type` is contextual)
+//!           | "export"? "native" "type" IDENT tparams? ";"   (only in lib/Core.potion; `native` is contextual)
 //! params   := param ("," param)*
 //! param    := IDENT ":" type
 //! type     := "int" | "int64" | "float" | "bool" | "void" | "atom" | "string" | "list" "<" type ">"
@@ -50,6 +51,38 @@ pub fn parse(tokens: Vec<Token>) -> Result<Module> {
 
 /// [`parse`] without replacing type names by their definitions.
 pub fn parse_unresolved(tokens: Vec<Token>) -> Result<Module> {
+    parse_file(tokens, false)
+}
+
+/// Parses a file of `lib/`: like [`parse`], but the built-in `Core` module may
+/// declare `native type`s. With `resolve` false, type names stay as written.
+pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
+    let mut module = parse_file(tokens, true)?;
+    if resolve {
+        resolve_types(&mut module, crate::builtin::prelude())?;
+    }
+    Ok(module)
+}
+
+/// The types the compiler implements itself, with their type parameters:
+/// what `native type` may declare.
+pub const NATIVE_TYPES: [(&str, usize); 9] =
+    [("int", 0), ("int64", 0), ("float", 0), ("bool", 0), ("void", 0), ("atom", 0), ("string", 0), ("list", 1), ("map", 2)];
+
+fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
+    let module = parse_tokens(tokens)?;
+    for d in module.types.iter().filter(|d| d.native) {
+        if !lib || module.name != "Core" {
+            return Err(CompileError::new(
+                "`native type` is only for the built-in types of the `Core` module (lib/Core.potion)",
+                d.span,
+            ));
+        }
+    }
+    Ok(module)
+}
+
+fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
     let mut p = Parser { tokens, pos: 0 };
     // `namespace` and `use` are only words here, so they stay usable as names.
     let mut namespace = None;
@@ -115,7 +148,7 @@ const BUILTIN_TYPES: [&str; 9] = ["int", "int64", "float", "bool", "void", "atom
 pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
     let mut decls = module.types.clone();
     for (i, d) in decls.iter().enumerate() {
-        if BUILTIN_TYPES.contains(&d.name.as_str()) {
+        if BUILTIN_TYPES.contains(&d.name.as_str()) && !d.native {
             return Err(CompileError::new(format!("`{}` is a built-in type and cannot be redefined", d.name), d.span));
         }
         if decls[..i].iter().any(|e| e.name == d.name) {
@@ -171,7 +204,7 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
         *t = t.resolve(&|n, a| expand(n, a, &decls, &mut Vec::new(), tparams)).map_err(|m| CompileError::new(m, span))?;
         Ok(())
     };
-    for d in module.types.iter_mut() {
+    for d in module.types.iter_mut().filter(|d| !d.native) {
         // Checked with its parameters standing for any type (`T | :none` is
         // an error: `T` may be `:none`).
         let own: Vec<Type> = d.params.iter().map(|p| Type::Var(p.clone())).collect();
@@ -366,16 +399,47 @@ impl Parser {
         let mut types = Vec::new();
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
             // `type` is only a word here, so it stays usable as a name.
-            let at_type = |k: usize| self.word_at(k, "type") && matches!(self.tok_at(k + 1), Some(Tok::Ident(_)));
+            // `native type int;`: only in lib/Core.potion, checked by the caller.
+            let at_type = |k: usize| {
+                (self.word_at(k, "type") && matches!(self.tok_at(k + 1), Some(Tok::Ident(_))))
+                    || (self.word_at(k, "native") && self.word_at(k + 1, "type"))
+            };
             if at_type(0) || (*self.peek() == Tok::Export && at_type(1)) {
                 let export = self.eat(&Tok::Export);
+                if self.word("native") {
+                    let span = self.advance().span;
+                    self.advance();
+                    let (tname, _) = self.ident()?;
+                    let params = self.type_params()?;
+                    self.expect(Tok::Semi)?;
+                    let Some((_, arity)) = NATIVE_TYPES.iter().find(|(n, _)| *n == tname) else {
+                        return Err(CompileError::new(format!("the compiler has no built-in type `{tname}`"), span));
+                    };
+                    if params.len() != *arity {
+                        return Err(CompileError::new(format!("built-in type `{tname}` takes {arity} type parameter(s)"), span));
+                    }
+                    let var = |i: usize| Type::Var(params[i].clone());
+                    let ty = match tname.as_str() {
+                        "int" => Type::Int,
+                        "int64" => Type::Int64,
+                        "float" => Type::Float,
+                        "bool" => Type::Bool,
+                        "void" => Type::Void,
+                        "atom" => Type::Atom,
+                        "string" => Type::String,
+                        "list" => Type::list(var(0)),
+                        _ => Type::map(var(0), var(1)),
+                    };
+                    types.push(TypeDecl { name: tname, params, ty, export, native: true, span });
+                    continue;
+                }
                 let tspan = self.advance().span;
                 let (tname, _) = self.ident()?;
                 let params = self.type_params()?;
                 self.expect(Tok::Assign)?;
                 let ty = self.ty()?;
                 self.expect(Tok::Semi)?;
-                types.push(TypeDecl { name: tname, params, ty, export, span: tspan });
+                types.push(TypeDecl { name: tname, params, ty, export, native: false, span: tspan });
                 continue;
             }
             let mut f = self.function()?;
@@ -1593,5 +1657,21 @@ mod tests {
         assert_eq!(f.ret.to_string(), "(:ok, (V, V)) | :none");
         assert_eq!(m.externs[0].functions[0].type_params, ["T"]);
         assert_eq!(m.externs[0].functions[0].ret, Type::list(Type::Var("T".into())));
+    }
+
+    #[test]
+    fn native_types() {
+        let err = |src: &str| parse(lex(src).unwrap()).unwrap_err().message;
+        assert!(err("module M { export native type int; }").contains("only for the built-in types of the `Core` module"));
+        assert!(err("module Core { native type int; }").contains("only for the built-in types"));
+        let lib = |src: &str| parse_lib(lex(src).unwrap(), true).map(|_| ()).map_err(|e| e.message);
+        assert!(lib("module List { native type int; }").unwrap_err().contains("only for the built-in types"));
+        assert!(lib("module Core { native type text; }").unwrap_err().contains("no built-in type `text`"));
+        assert!(lib("module Core { native type list; }").unwrap_err().contains("takes 1 type parameter(s)"));
+        assert!(lib("module Core { native type map<K, V>; }").is_ok());
+        // `native` stays an ordinary name; a module of the program named
+        // `Core` keeps the built-in types.
+        let m = parse(lex("module Core { function f(native: int): Option<int> { let type = native; return (:ok, type); } }").unwrap()).unwrap();
+        assert_eq!(m.functions[0].ret.to_string(), "(:ok, int) | :none");
     }
 }
