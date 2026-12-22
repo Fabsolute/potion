@@ -80,6 +80,8 @@ module.exports = grammar({
       // `export`: shared with every file of the project.
       optional(field('visibility', $.visibility)),
       optional(field('unchecked', $.unchecked)),
+      // `pure function` (Rust externs only; the compiler checks that).
+      optional(field('purity', $.pure)),
       'function',
       // The real Erlang/Elixir name; `encode!` / `leap_year?` need an alias.
       field('name', choice($.identifier, $.elixir_name)),

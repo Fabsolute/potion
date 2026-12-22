@@ -1980,7 +1980,7 @@ Rust externs
 ==================
 
 extern rust module std::cmp as Cmp {
-    function max(a: int64, b: int64): int64;
+    export pure function max(a: int64, b: int64): int64;
 }
 extern rust module libm as Libm {
     function cbrt(x: float): float;
@@ -2002,6 +2002,8 @@ module M {
     (identifier)
     (extern_body
       (extern_function
+        (visibility)
+        (pure)
         (identifier)
         (parameter_list
           (parameter
