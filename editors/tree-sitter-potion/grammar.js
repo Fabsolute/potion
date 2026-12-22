@@ -353,6 +353,7 @@ module.exports = grammar({
       $.return_statement,
       $.if_statement,
       $.for_statement,
+      $.while_statement,
       $.assignment_statement,
       $.break_statement,
       $.continue_statement,
@@ -379,6 +380,18 @@ module.exports = grammar({
       'for',
       $._for_head,
       field('body', $.block),
+    ),
+
+    // `while n != 1 { ... }`, `outer: while let [x, ...rest] = xs { ... }`
+    while_statement: $ => seq(
+      optional(seq(field('label', $.label), ':')),
+      'while',
+      choice(
+        field('condition', $._expression),
+        seq('let', field('pattern', $._pattern), '=', field('value', $._expression)),
+      ),
+      field('body', $.block),
+      optional(';'),
     ),
 
     _for_head: $ => seq(

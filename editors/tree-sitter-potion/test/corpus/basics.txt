@@ -2858,3 +2858,69 @@ module M {
               (integer)))
           (return_statement
             (identifier)))))))
+
+================
+While loops
+================
+
+module M {
+    function f(): int {
+        let n = 0;
+        while (n < 3) {
+            n = n + 1;
+        }
+        while let [a, ...b] = xs {
+            xs = b;
+        }
+        search: while true {
+            break search;
+        };
+        return n;
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (integer))
+          (while_statement
+            (parenthesized_expression
+              (binary_expression
+                (identifier)
+                (integer)))
+            (block
+              (assignment_statement
+                (identifier)
+                (binary_expression
+                  (identifier)
+                  (integer)))))
+          (while_statement
+            (list_pattern
+              (identifier)
+              (rest_pattern
+                (identifier)))
+            (identifier)
+            (block
+              (assignment_statement
+                (identifier)
+                (identifier))))
+          (while_statement
+            (label
+              (identifier))
+            (boolean)
+            (block
+              (break_statement
+                (identifier))))
+          (return_statement
+            (identifier)))))))
