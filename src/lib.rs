@@ -8,6 +8,7 @@ pub mod deps;
 pub mod error;
 pub mod externs;
 pub mod foreign;
+pub mod inline;
 pub mod lexer;
 pub mod lock;
 pub mod parser;
@@ -360,6 +361,10 @@ fn compile_units(
         let unused: Vec<String> = typecheck::unused_functions(&u.module).iter().map(|f| f.name.clone()).collect();
         u.module.functions.retain(|f| !unused.contains(&f.name));
     }
+    // Calls of inline functions get their bodies; the functions go away.
+    if let Err((i, error)) = inline::expand(units.iter_mut().map(|u| &mut u.module).collect()) {
+        return Err(FileError { path: units[i].path.clone(), source: units[i].source.clone(), error });
+    }
     // `extern rust` calls in the functions that are compiled.
     for u in &units {
         let mut calls = Vec::new();
@@ -581,6 +586,8 @@ pub fn check_file_with(
     typecheck::check_with(&mut module, &interfaces)
         .map_err(|e| with_skipped_note(e, &index))
         .map_err(|e| if index.by_content { by_content_wording(e) } else { e })?;
+    // The file's own inline functions: recursion and what exported ones call.
+    inline::expand(vec![&mut module.clone()]).map_err(|(_, e)| e)?;
     Ok(module)
 }
 

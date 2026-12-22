@@ -277,6 +277,7 @@ impl Shared {
                             )),
                             lib: false,
                             receives: None,
+                            inline: false,
                         };
                         (f.name.clone(), sig)
                     })

@@ -9,7 +9,7 @@ extern module string {
 
 module Float {
     // The shortest text that reads back as the same float: `"0.1"`, `"1.0e10"`.
-    export function to_string(x: float): string {
+    export inline function to_string(x: float): string {
         return erlang.float_to_binary(x, [:short]);
     }
 
@@ -26,7 +26,7 @@ module Float {
         };
     }
 
-    export function abs(x: float): float {
+    export inline function abs(x: float): float {
         return erlang.abs(x);
     }
 

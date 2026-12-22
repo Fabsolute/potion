@@ -17,20 +17,20 @@ extern module erlang {
 
 module String {
     // The number of characters.
-    export function length(s: string): int {
+    export inline function length(s: string): int {
         return string.length(s);
     }
 
-    export function upper(s: string): string {
+    export inline function upper(s: string): string {
         return string.uppercase(s);
     }
 
-    export function lower(s: string): string {
+    export inline function lower(s: string): string {
         return string.lowercase(s);
     }
 
     // Without whitespace at either end.
-    export function trim(s: string): string {
+    export inline function trim(s: string): string {
         return string.trim(s);
     }
 
@@ -44,7 +44,7 @@ module String {
     }
 
     // The parts with the separator between them.
-    export function join(parts: list<string>, separator: string): string {
+    export inline function join(parts: list<string>, separator: string): string {
         return erlang.iolist_to_binary(lists.join(separator, parts));
     }
 

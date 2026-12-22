@@ -144,7 +144,9 @@ Every Potion module's BEAM name has the `Potion.` prefix, like Elixir's
 `Potion.Geometry.beam` and `Potion.Geometry.so`), and
 `namespace System; module Math` is `'Potion.System.Math'`. Potion code still
 writes `Geometry.area(...)`, and the prefix keeps Potion modules from
-clashing with Erlang modules of the same name.
+clashing with Erlang modules of the same name. `inline` functions are not
+compiled, so they cannot be called from Erlang or Elixir; that includes the
+lib's thin wrappers such as `List.reverse`.
 
 From Erlang:
 

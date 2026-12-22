@@ -1,0 +1,53 @@
+// `inline function`: every call gets the function's body, and the function
+// itself is not compiled to the BEAM (Erlang and Elixir cannot call it).
+// A call still behaves like a call: arguments are evaluated once and in
+// order, names inside cannot clash with yours, and `return` or `?` leave
+// only the inlined body.
+// Run: potion run examples/Inline.potion demo
+
+extern module lists {
+    function reverse<T>(xs: list<T>): list<T>;
+}
+
+module Inline {
+    // A thin wrapper costs nothing: each call becomes `lists:reverse(Xs)`.
+    export inline function backwards<T>(xs: list<T>): list<T> {
+        return lists.reverse(xs);
+    }
+
+    // Several statements and early returns are fine.
+    export inline function clamp(x: int, low: int, high: int): int {
+        if x < low {
+            return low;
+        }
+        if x > high {
+            return high;
+        }
+        return x;
+    }
+
+    // `?` leaves the inlined body with the error, not the caller.
+    export inline function next_id(last: Result<int, string>): Result<int, string> {
+        let id = last?;
+        return (:ok, id + 1);
+    }
+
+    // A private inline function, used by exported functions of this module.
+    inline function square(x: int): int {
+        return x * x;
+    }
+
+    export function demo(): (list<int>, int, int, Result<int, string>, Result<int, string>, list<list<int>>) {
+        let x = 4;
+        return (
+            backwards([1, 2, 3]),
+            clamp(square(x), 0, 10),
+            // `x` here is the caller's: the parameter `x` of clamp is its own.
+            clamp(x - 10, 0, 10),
+            next_id((:ok, 41)),
+            next_id((:error, "no id yet")),
+            // As a value it works too: a function is made where it is used.
+            List.map([[1, 2], [3, 4]], backwards)
+        );
+    }
+}

@@ -11,7 +11,7 @@
 //!           | "extern" "rust" "module" IDENT ("::" IDENT)* ("as" IDENT)? "{" extern_fn* "}"   (`rust`, `elixir` contextual; types int64/float/bool)
 //!             (dotted names only for Elixir; without `as` the last segment is the name, like Elixir's `alias`)
 //! extern_fn:= "export"? "unchecked"? "function" IDENT ("as" IDENT)? tparams? "(" params? ")" (":" type)? ";"
-//! function := "export"? "pure"? "function" IDENT tparams? "(" params? ")" (":" type)? block
+//! function := "export"? ("pure" | "inline")? "function" IDENT tparams? "(" params? ")" (":" type)? block
 //! tparams  := "<" IDENT ("," IDENT)* ">"                   (type parameters, uppercase first letter)
 //! typedecl := "export"? "type" IDENT tparams? "=" type ";"   (inside a module; `type` is contextual)
 //!           | "export"? "native" "type" IDENT tparams? ";"   (only in lib/Core.potion; `native` is contextual)
@@ -686,9 +686,20 @@ impl Parser {
         if native {
             self.advance();
         }
+        // `inline function`: `inline` is contextual.
+        let inline = !native && self.word("inline") && matches!(self.tok_at(1), Some(Tok::Function | Tok::Pure));
+        if inline {
+            self.advance();
+        }
         let pure = !native && self.eat(&Tok::Pure);
         if *self.peek() == Tok::Export {
             return Err(CompileError::new("write `export pure function`, not `pure export function`", self.span()));
+        }
+        if (inline && pure) || (pure && self.word("inline")) {
+            return Err(CompileError::new(
+                "a pure function cannot be `inline` yet: pure functions run as Rust, where calls are already cheap",
+                span,
+            ));
         }
         self.expect(Tok::Function)?;
         let (name, _) = self.ident()?;
@@ -726,7 +737,10 @@ impl Parser {
             params.push(p);
         }
         body.splice(0..0, taking_apart);
-        Ok(Function { visibility, pure, native, name, type_params, params, ret, receives, body, span })
+        if inline && receives.is_some() {
+            return Err(CompileError::new("an `inline` function cannot take messages (`receives`): it has no process of its own", span));
+        }
+        Ok(Function { visibility, pure, native, inline, name, type_params, params, ret, receives, body, span })
     }
 
     /// `<T, U>` after the name of a function or a type, if present.

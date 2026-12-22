@@ -9,7 +9,7 @@ extern module string {
 
 module Int {
     // Decimal digits, with `-` for negative numbers.
-    export function to_string(n: int): string {
+    export inline function to_string(n: int): string {
         return erlang.integer_to_binary(n);
     }
 
@@ -22,7 +22,7 @@ module Int {
         };
     }
 
-    export function abs(n: int): int {
+    export inline function abs(n: int): int {
         return erlang.abs(n);
     }
 

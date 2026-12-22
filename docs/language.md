@@ -621,6 +621,70 @@ module Functions {
 - Functions may be recursive and call each other in any order.
 - A call whose result is not used is a statement (`twice(n);`).
 
+### `inline` functions
+
+An `inline function` is copied into every call, and the function itself is
+not compiled to the BEAM. It suits thin wrappers, which then cost nothing:
+
+```potion
+extern module lists {
+    function reverse<T>(xs: list<T>): list<T>;
+}
+
+module Wrappers {
+    // Each call becomes `lists:reverse(Xs)`.
+    export inline function backwards<T>(xs: list<T>): list<T> {
+        return lists.reverse(xs);
+    }
+
+    export inline function clamp(x: int, low: int, high: int): int {
+        if x < low {
+            return low;
+        }
+        if x > high {
+            return high;
+        }
+        return x;
+    }
+
+    export function demo(): (list<int>, int) {
+        return (backwards([1, 2]), clamp(12, 0, 10));
+    }
+}
+```
+
+- A call behaves like an ordinary call: each argument is evaluated once and
+  in order, names in the body cannot clash with names at the call site, and
+  `return` and `?` in the body leave only the inlined body. Bodies may have
+  several statements and early returns.
+- It can be used as a value (`List.map(xss, Wrappers.backwards)`): a
+  function is made where it is used.
+- It does not exist on the BEAM, so Erlang and Elixir cannot call it and the
+  Elixir bridge leaves it out.
+- An exported inline function is copied into other modules, so the
+  functions of its own module that it calls must be exported (or inline
+  themselves). Extern functions can always be called.
+- An inline function cannot call itself, directly or through other inline
+  functions; `spawn` cannot start one; it cannot have `receives`; and a
+  pure function cannot be inline yet. `inline` is only a keyword before
+  `function`.
+- Thin wrappers of the [lib](#the-lib) (`List.reverse`, `List.map`,
+  `String.upper`, `Int.to_string`, ...) are inline.
+
+```potion
+// error: inline function `count` calls itself
+module Loop {
+    export inline function count(n: int): int {
+        if n == 0 {
+            return 0;
+        }
+        return count(n - 1);
+    }
+}
+```
+
+Example: [examples/Inline.potion](../examples/Inline.potion).
+
 ## Lambdas and function types
 
 ```potion

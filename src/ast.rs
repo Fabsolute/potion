@@ -394,6 +394,9 @@ pub struct Function {
     /// `native function send<T>(...): void;` in lib/Core.potion: a function
     /// the compiler implements (no body); see `parser::NATIVE_FUNCTIONS`.
     pub native: bool,
+    /// `inline function`: every call gets the body, and the function itself is
+    /// not compiled (see `inline::expand`).
+    pub inline: bool,
     pub name: String,
     /// `function first<T>(...)`: the type parameters, empty if not generic.
     pub type_params: Vec<String>,

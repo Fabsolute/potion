@@ -46,32 +46,32 @@ module List {
     }
 
     // The number of elements.
-    export function length<T>(xs: list<T>): int {
+    export inline function length<T>(xs: list<T>): int {
         return erlang.length(xs);
     }
 
     // The elements in the opposite order.
-    export function reverse<T>(xs: list<T>): list<T> {
+    export inline function reverse<T>(xs: list<T>): list<T> {
         return lists.reverse(xs);
     }
 
     // Whether `x` is an element (compared with `==`).
-    export function contains<T>(xs: list<T>, x: T): bool {
+    export inline function contains<T>(xs: list<T>, x: T): bool {
         return lists.member(x, xs);
     }
 
     // `f` of each element, in order: `map([1, 2], (x) => x * 10)` is `[10, 20]`.
-    export function map<T, U>(xs: list<T>, f: (T) => U): list<U> {
+    export inline function map<T, U>(xs: list<T>, f: (T) => U): list<U> {
         return lists.map(f, xs);
     }
 
     // The elements for which `keep` is true, in order.
-    export function filter<T>(xs: list<T>, keep: (T) => bool): list<T> {
+    export inline function filter<T>(xs: list<T>, keep: (T) => bool): list<T> {
         return lists.filter(keep, xs);
     }
 
     // Combines the elements from the first: `reduce([1, 2, 3], 0, (sum, x) => sum + x)` is 6.
-    export function reduce<T, A>(xs: list<T>, start: A, f: (A, T) => A): A {
+    export inline function reduce<T, A>(xs: list<T>, start: A, f: (A, T) => A): A {
         return lists.foldl((x, acc) => f(acc, x), start, xs);
     }
 
@@ -81,12 +81,12 @@ module List {
     }
 
     // Whether `test` is true for some element (false for an empty list).
-    export function any<T>(xs: list<T>, test: (T) => bool): bool {
+    export inline function any<T>(xs: list<T>, test: (T) => bool): bool {
         return lists.any(test, xs);
     }
 
     // Whether `test` is true for every element (true for an empty list).
-    export function all<T>(xs: list<T>, test: (T) => bool): bool {
+    export inline function all<T>(xs: list<T>, test: (T) => bool): bool {
         return lists.all(test, xs);
     }
 
@@ -107,7 +107,7 @@ module List {
 
     // The elements in increasing order (the BEAM's term order: numbers,
     // atoms, tuples, maps, lists, strings). Equal elements keep their order.
-    export function sort<T>(xs: list<T>): list<T> {
+    export inline function sort<T>(xs: list<T>): list<T> {
         return lists.sort(xs);
     }
 
@@ -132,7 +132,7 @@ module List {
 
     // The lists `f` gives for each element, joined: `flat_map([1, 2], (x) => [x, x])`
     // is `[1, 1, 2, 2]`.
-    export function flat_map<T, U>(xs: list<T>, f: (T) => list<U>): list<U> {
+    export inline function flat_map<T, U>(xs: list<T>, f: (T) => list<U>): list<U> {
         return lists.flatmap(f, xs);
     }
 
@@ -156,7 +156,7 @@ module List {
 
     // The elements without repeats (compared with `==`), each where it first
     // appears.
-    export function unique<T>(xs: list<T>): list<T> {
+    export inline function unique<T>(xs: list<T>): list<T> {
         return lists.uniq(xs);
     }
 }

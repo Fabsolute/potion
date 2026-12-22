@@ -32,7 +32,7 @@ module Map {
 
     // The keys, sorted (in Erlang's term order: numbers, atoms, tuples,
     // maps, lists, strings).
-    export function keys<K, V>(m: map<K, V>): list<K> {
+    export inline function keys<K, V>(m: map<K, V>): list<K> {
         return lists.sort(maps.keys(m));
     }
 
@@ -49,28 +49,28 @@ module Map {
     }
 
     // The map without `key` (the same map if it has no such key).
-    export function remove<K, V>(m: map<K, V>, key: K): map<K, V> {
+    export inline function remove<K, V>(m: map<K, V>, key: K): map<K, V> {
         return maps.remove(key, m);
     }
 
     // The number of keys.
-    export function size<K, V>(m: map<K, V>): int {
+    export inline function size<K, V>(m: map<K, V>): int {
         return erlang.map_size(m);
     }
 
     // Whether the map has `key`.
-    export function has_key<K, V>(m: map<K, V>, key: K): bool {
+    export inline function has_key<K, V>(m: map<K, V>, key: K): bool {
         return maps.is_key(key, m);
     }
 
     // The same keys, each with `f` of its value: `map({tea: 3}, (n) => n * 2)`
     // is `{tea: 6}`.
-    export function map<K, V, W>(m: map<K, V>, f: (V) => W): map<K, W> {
+    export inline function map<K, V, W>(m: map<K, V>, f: (V) => W): map<K, W> {
         return maps.map((k, v) => f(v), m);
     }
 
     // The keys and values for which `keep(key, value)` is true.
-    export function filter<K, V>(m: map<K, V>, keep: (K, V) => bool): map<K, V> {
+    export inline function filter<K, V>(m: map<K, V>, keep: (K, V) => bool): map<K, V> {
         return maps.filter(keep, m);
     }
 }

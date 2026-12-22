@@ -23,6 +23,8 @@ pub struct Sig {
     /// `receives T`: the function runs `receive` in its caller's process, so
     /// only a function with the same `T` (or `spawn`) may call it.
     pub receives: Option<Type>,
+    /// `inline function`: there is no BEAM function to `spawn`.
+    pub inline: bool,
 }
 
 /// The `lib` functions a guard may call, as the BEAM guard functions that
@@ -83,6 +85,7 @@ pub fn interface(module: &Module) -> Interface {
                 external: None,
                 lib: false,
                 receives: f.receives.clone(),
+                inline: f.inline,
             };
             (f.name.clone(), sig)
         })
@@ -120,6 +123,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
                 external: Some(External::new(&ext.beam_name(), &f.target, f.unchecked, RustDecl { path: None, span: f.span })),
                 lib: false,
                 receives: None,
+                inline: false,
             };
             (f.name.clone(), sig)
         })
@@ -693,6 +697,12 @@ impl FnCtx<'_> {
                 let Some(sig) = sig else {
                     return Err(CompileError::new("`spawn` starts a Potion function, not an extern one", call.span));
                 };
+                if sig.inline {
+                    return Err(CompileError::new(
+                        "`spawn` cannot start an `inline` function, which has no BEAM function of its own: spawn a function that calls it",
+                        call.span,
+                    ));
+                }
                 Type::Pid(Box::new(sig.receives.clone().unwrap_or(Type::Void)))
             }
             // The built-in functions (`native function` in lib/Core.potion), unless

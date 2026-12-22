@@ -1982,3 +1982,92 @@ fn collections_example() {
         ],
     );
 }
+
+#[test]
+fn inline_functions() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("inline");
+    build_files(&[("Inline.potion", &read_example("Inline.potion"))], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Inline':demo() =:= {[3, 2, 1], 10, 0, {ok, 42}, {error, <<\"no id yet\">>}, [[2, 1], [4, 3]]}",
+            // Not compiled: only `demo` is exported.
+            "lists:usort([F || {F, _} <- 'Potion.Inline':module_info(exports)]) =:= [demo, module_info]",
+        ],
+    );
+
+    // From another module: the body calls its module's exported functions by
+    // name; arguments run once, in order.
+    let util = r#"
+module Util {
+    export inline function twice_then(x: int, f: (int) => int): int {
+        let x2 = helper(x);
+        return f(x2);
+    }
+    export function helper(x: int): int {
+        return x * 2;
+    }
+    export inline function shout(): void {
+        let ignored = 1;
+    }
+}
+"#;
+    let main = r#"
+extern module erlang {
+    unchecked function put(key: atom, value: list<int>): list<int>;
+    unchecked function get(key: atom): list<int>;
+}
+module Main {
+    function log(n: int): int {
+        let old = erlang.get(:log);
+        erlang.put(:log, [n, ...old]);
+        return n;
+    }
+    export function run(): (int, list<int>, int) {
+        erlang.put(:log, []);
+        let x = 100;
+        let r = Util.twice_then(log(1), (y) => y + log(2) + x);
+        Util.shout();
+        return (r, erlang.get(:log), x);
+    }
+}
+"#;
+    build_files(&[("Util.potion", util), ("Main.potion", main)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["'Potion.Main':run() =:= {104, [2, 1], 100}"]);
+
+    for (src, want) in [
+        ("module T { export inline function f(n: int): int { return f(n); } }", "inline function `f` calls itself:"),
+        (
+            "module T { export inline function f(n: int): int { return g(n); } inline function g(n: int): int { return f(n); } }",
+            "calls itself (through `g`)",
+        ),
+        (
+            "module T { export inline function f(n: int): int { return h(n); } function h(n: int): int { return n; } }",
+            "exported inline function `f` calls `h`, which is not exported",
+        ),
+        ("module T { inline function w() { } export function k() { spawn w(); } }", "`spawn` cannot start an `inline` function"),
+        ("module T { export inline function w() receives int { } }", "cannot take messages"),
+        ("module T { export pure inline function w(): int64 { return 1; } }", "a pure function cannot be `inline` yet"),
+        ("module T { export inline pure function w(): int64 { return 1; } }", "a pure function cannot be `inline` yet"),
+    ] {
+        let err = compile_error(&[("T.potion", src)], &potion::Options::default());
+        assert!(err.contains(want), "{src}: {err}");
+        // The editor check finds the same.
+        let err = potion::check_file(Path::new("T.potion"), src, &[]).unwrap_err().message;
+        assert!(err.contains(want), "{src}: {err}");
+    }
+    // A private inline function may call private functions; `inline` stays a name.
+    build_files(
+        &[(
+            "P.potion",
+            "module P { inline function f(n: int): int { return h(n); } function h(n: int): int { return n + 1; } export function inline(): int { return f(1); } }",
+        )],
+        &potion::Options::default(),
+        &dir,
+    );
+    assert_erlang(&dir, &["'Potion.P':inline() =:= 2"]);
+}
