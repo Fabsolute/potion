@@ -1,0 +1,52 @@
+// Processes: `spawn` starts a function in a new process, `send` sends it a
+// message, and a function with `receives T` takes messages of type `T`.
+module Processes {
+    type CounterMessage = :increment | (:get, pid<int>) | :stop;
+
+    // A loop: the last call of a void function is a real tail call, so the
+    // counter runs in constant stack however many messages it takes.
+    function counter(count: int) receives CounterMessage {
+        receive {
+            :increment -> { counter(count + 1); }
+            (:get, from) -> {
+                send(from, count);
+                counter(count);
+            }
+            :stop -> {}
+        }
+    }
+
+    // `receive` is an expression, like `match`: here its value is returned.
+    function wait_for_number(timeout: int): Option<int> receives int {
+        return receive {
+            n -> (:ok, n),
+            after timeout -> :none,
+        };
+    }
+
+    function increment(c: pid<CounterMessage>, times: int) {
+        if times > 0 {
+            send(c, :increment);
+            increment(c, times - 1);
+        }
+    }
+
+    export function count_to(n: int): Option<int> receives int {
+        let c = spawn counter(0);      // pid<CounterMessage>
+        increment(c, n);
+        send(c, (:get, self()));
+        let total = wait_for_number(1000);
+        send(c, :stop);
+        return total;
+    }
+
+    // A counter for Erlang or Elixir code to talk to.
+    export function start(): pid<CounterMessage> {
+        return spawn counter(0);
+    }
+
+    // Nothing arrives: `after` gives `:none`.
+    export function nothing(): Option<int> receives int {
+        return wait_for_number(20);
+    }
+}

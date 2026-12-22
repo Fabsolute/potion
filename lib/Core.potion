@@ -28,6 +28,11 @@ module Core {
     // A map from keys of one type to values of one type: `{tea: 3}`.
     export native type map<K, V>;
 
+    // A process that takes messages of type `T`: what `spawn f(...)` and
+    // `self()` give, and what `send(pid, message)` sends to. `pid<void>`
+    // takes no messages.
+    export native type pid<T>;
+
     // The result of something that can fail.
     export type Result<T, E> = (:ok, T) | (:error, E);
 

@@ -19,7 +19,8 @@ Potion is young. Things that do not exist yet:
 - Lists cannot be indexed with `xs[i]`; only maps can.
 - No loops; use recursion (self tail calls in pure functions become loops in
   Rust).
-- No processes, messages or `receive`. Call Erlang or Elixir for those.
+- Processes have `spawn`, `send` and `receive` only: no links, monitors,
+  registered names, GenServer support or request-and-reply shortcut yet.
 - No anonymous functions or function values.
 - Generics have no constraints (`T: number`), no explicit type arguments
   (`first<int>(...)`), and pure functions cannot be generic.

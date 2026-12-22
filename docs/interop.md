@@ -190,9 +190,20 @@ compiled. Defining `defmodule Potion.Geometry` in the project is an error.
 | `:ok` | the atom `ok` | `:ok` |
 | `A \| B` | either (a union in the spec) | either |
 | `T` (type parameter) | any term (a type variable in the spec) | any term |
+| `pid<T>` | pid (`pid()` in the spec) | pid |
 
 Every function gets a `-spec` from its Potion types, so Dialyzer and the
 Elixir bridge see them. Generic functions get type variables:
 `first<T>(xs: list<T>): Option<T>` is `-spec first([T]) -> {ok, T} | none.`
 Arguments from Erlang and Elixir are not checked, so they may pass any
 terms.
+
+### Processes
+
+A Potion process is a BEAM process: Erlang and Elixir code can send it
+messages with `!` / `send/2`, and a Potion function can take a pid from
+them as `pid<T>`. A message that is not of the type the process `receives`
+is logged and dropped. An exported `receives T` function called directly
+from Erlang or Elixir runs its `receive` in the caller's process; to run it
+as its own process, start it there: `spawn('Potion.Shop', worker, [Args])`,
+or call an exported Potion function that uses `spawn` and returns the pid.

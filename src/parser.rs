@@ -27,6 +27,9 @@
 //!           | "{" pentry ("," pentry)* ","? "}"      pentry := IDENT | key ":" pattern   (map)
 //!           | "==" IDENT                             (equal to an existing variable)
 //!           | pattern "as" IDENT                     (also binds the whole value; `as` is contextual)
+//! function := ... ("(" params ")") (":" type)? ("receives" type)? block   (`receives` is contextual)
+//! receive  := "receive" "{" arm ("," arm)* ("," "after" expr "->" (expr | block))? "}"   (an expression, like `match`)
+//! spawn    := "spawn" call                      (`spawn`, `send`, `self` and `after` are contextual)
 //!           | "return" expr? ";"
 //!           | "if" expr block ("else" (block | if-stmt))?
 //!           | expr ";"
@@ -68,8 +71,18 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 9] =
-    [("int", 0), ("int64", 0), ("float", 0), ("bool", 0), ("void", 0), ("atom", 0), ("string", 0), ("list", 1), ("map", 2)];
+pub const NATIVE_TYPES: [(&str, usize); 10] = [
+    ("int", 0),
+    ("int64", 0),
+    ("float", 0),
+    ("bool", 0),
+    ("void", 0),
+    ("atom", 0),
+    ("string", 0),
+    ("list", 1),
+    ("map", 2),
+    ("pid", 1),
+];
 
 fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     let module = parse_tokens(tokens)?;
@@ -139,7 +152,7 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
     Ok(module)
 }
 
-const BUILTIN_TYPES: [&str; 9] = ["int", "int64", "float", "bool", "void", "atom", "string", "list", "map"];
+const BUILTIN_TYPES: [&str; 10] = ["int", "int64", "float", "bool", "void", "atom", "string", "list", "map", "pid"];
 
 /// Replaces `type` names with their definitions everywhere in the file, and
 /// checks every union.
@@ -282,6 +295,9 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
             ffix(&mut p.ty, p.span)?;
         }
         ffix(&mut func.ret, func.span)?;
+        if let Some(t) = &mut func.receives {
+            ffix(t, func.span)?;
+        }
         stmts(&mut func.body, &mut ffix)?;
     }
     for ext in module.externs.iter_mut() {
@@ -430,6 +446,7 @@ impl Parser {
                         "atom" => Type::Atom,
                         "string" => Type::String,
                         "list" => Type::list(var(0)),
+                        "pid" => Type::Pid(Box::new(var(0))),
                         _ => Type::map(var(0), var(1)),
                     };
                     types.push(TypeDecl { name: tname, params, ty, export, native: true, span });
@@ -601,6 +618,17 @@ impl Parser {
         let with_patterns = self.params_with_patterns()?;
         // No return type means `void`.
         let ret = if self.eat(&Tok::Colon) { self.ty()? } else { Type::Void };
+        // `receives T`: `receives` is contextual.
+        let receives = if self.word("receives") && *self.tok_at(1).unwrap_or(&Tok::Eof) != Tok::LBrace {
+            self.advance();
+            let t = self.ty()?;
+            if t == Type::Void {
+                return Err(CompileError::new("a process cannot take `void` messages", span));
+            }
+            Some(t)
+        } else {
+            None
+        };
         let mut body = self.block()?;
         let mut params = Vec::new();
         let mut taking_apart = Vec::new();
@@ -612,7 +640,7 @@ impl Parser {
             params.push(p);
         }
         body.splice(0..0, taking_apart);
-        Ok(Function { visibility, pure, name, type_params, params, ret, body, span })
+        Ok(Function { visibility, pure, name, type_params, params, ret, receives, body, span })
     }
 
     /// `<T, U>` after the name of a function or a type, if present.
@@ -723,6 +751,15 @@ impl Parser {
                 self.expect(Tok::Gt)?;
                 Ok(Type::list(elem))
             }
+            "pid" => {
+                if !self.eat(&Tok::Lt) {
+                    return Err(CompileError::new("`pid` needs the type of its messages: `pid<int>`", self.span()));
+                }
+                // `pid<void>`: a process that takes no messages.
+                let msg = self.ty()?;
+                self.expect(Tok::Gt)?;
+                Ok(Type::Pid(Box::new(msg)))
+            }
             "map" => {
                 if !self.eat(&Tok::Lt) {
                     return Err(CompileError::new("`map` needs key and value types: `map<string, int>`", self.span()));
@@ -815,7 +852,12 @@ impl Parser {
             }
             _ => {
                 let expr = self.expr()?;
-                self.expect(Tok::Semi)?;
+                // A `receive` statement, like `match`, needs no `;`.
+                if matches!(expr.kind, ExprKind::Match(..)) {
+                    self.eat(&Tok::Semi);
+                } else {
+                    self.expect(Tok::Semi)?;
+                }
                 Ok(Stmt::Expr { expr, span })
             }
         }
@@ -995,9 +1037,40 @@ impl Parser {
         let span = self.expect(Tok::Match)?;
         let value = self.expr()?;
         self.expect(Tok::LBrace).map_err(|_| self.unexpected("`{` after the value of `match`"))?;
+        self.arms(value, span, false)
+    }
+
+    /// `receive { pattern -> ..., after 1000 -> ... }`: a `match` on the
+    /// message (`ExprKind::Receive`), with an optional `after` arm last.
+    fn receive_expr(&mut self) -> Result<Expr> {
+        let span = self.advance().span;
+        self.expect(Tok::LBrace)?;
+        self.arms(Expr::new(ExprKind::Receive(None), span), span, true)
+    }
+
+    /// The arms of a `match` or `receive`, after its `{`.
+    fn arms(&mut self, mut value: Expr, span: Span, receive: bool) -> Result<Expr> {
+        let what = if receive { "receive" } else { "match" };
         let mut arms = Vec::new();
         while *self.peek() != Tok::RBrace {
             let aspan = self.span();
+            // `after 1000 -> ...`; `after -> ...` binds a name `after`.
+            let at_after =
+                receive && self.word("after") && !matches!(self.tok_at(1), Some(Tok::Arrow | Tok::If | Tok::Comma) | None) && !self.word_at(1, "as");
+            if at_after {
+                self.advance();
+                let time = self.expr()?;
+                let aspan = time.span;
+                value.kind = ExprKind::Receive(Some(Box::new(time)));
+                self.expect(Tok::Arrow).map_err(|_| self.unexpected("`->` after the time of `after`"))?;
+                let body = if *self.peek() == Tok::LBrace { ArmBody::Block(self.block()?) } else { ArmBody::Expr(self.expr()?) };
+                arms.push(MatchArm { pattern: Pattern::After(aspan), guard: None, body, span: aspan });
+                self.eat(&Tok::Comma);
+                if *self.peek() != Tok::RBrace {
+                    return Err(self.unexpected("`}`: the `after` arm comes last"));
+                }
+                break;
+            }
             let pattern = self.pattern()?;
             let guard = if self.eat(&Tok::If) { Some(self.expr()?) } else { None };
             self.expect(Tok::Arrow).map_err(|_| self.unexpected("`->` after the pattern of a `match` arm"))?;
@@ -1013,9 +1086,9 @@ impl Parser {
                 }
             }
         }
-        self.expect(Tok::RBrace).map_err(|_| self.unexpected("`,` or `}` after a `match` arm"))?;
+        self.expect(Tok::RBrace).map_err(|_| self.unexpected(&format!("`,` or `}}` after a `{what}` arm")))?;
         if arms.is_empty() {
-            return Err(CompileError::new("a `match` needs at least one arm", span));
+            return Err(CompileError::new(format!("a `{what}` needs at least one arm"), span));
         }
         Ok(Expr::new(ExprKind::Match(Box::new(value), arms), span))
     }
@@ -1317,6 +1390,16 @@ impl Parser {
             }
             Tok::LBrace => self.brace(),
             Tok::Match => self.match_expr(),
+            // `receive { ... }` and `spawn f(x)`: contextual words.
+            Tok::Ident(name) if name == "receive" && self.tok_at(1) == Some(&Tok::LBrace) => self.receive_expr(),
+            Tok::Ident(name) if name == "spawn" && matches!(self.tok_at(1), Some(Tok::Ident(_))) => {
+                self.advance();
+                let call = self.primary()?;
+                if !matches!(call.kind, ExprKind::Call(..) | ExprKind::RemoteCall(..)) {
+                    return Err(CompileError::new("`spawn` takes a function call: `spawn counter(0)`", call.span));
+                }
+                Ok(Expr::new(ExprKind::Spawn(Box::new(call)), span))
+            }
             // `user?`: the lexer keeps a `?` right after a name in the name.
             Tok::Ident(name) if name.ends_with('?') && !matches!(self.tok_at(1), Some(Tok::LParen | Tok::Dot)) => {
                 self.advance();
@@ -1446,6 +1529,8 @@ mod tests {
             ExprKind::Field(m, f) => format!("{}.{f}", show(m)),
             ExprKind::Match(v, arms) => format!("match {} [{} arms]", show(v), arms.len()),
             ExprKind::Try(a) => format!("{}?", show(a)),
+            ExprKind::Receive(_) => "receive".to_string(),
+            ExprKind::Spawn(a) => format!("spawn {}", show(a)),
         }
     }
 

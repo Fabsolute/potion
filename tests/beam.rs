@@ -1436,3 +1436,83 @@ fn patterns_example() {
         ],
     );
 }
+
+#[test]
+fn processes() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("processes");
+    build("Processes.potion", &dir);
+    let p = |call: &str, want: &str| format!("'Potion.Processes':{call} =:= {want}");
+    assert_erlang(
+        &dir,
+        &[
+            &p("count_to(5)", "{ok, 5}"),
+            &p("nothing()", "none"),
+            // Many messages: the counter loops in constant stack, and a message
+            // of the wrong type is dropped (logged) without stopping it.
+            "begin C = 'Potion.Processes':start(), [C ! increment || _ <- lists:seq(1, 200000)], C ! wrong, C ! {get, self()}, \
+             200000 = receive N -> N after 5000 -> timeout end, \
+             [{stack_size, S}] = erlang:process_info(C, [stack_size]), true = S < 50, \
+             C ! stop, timer:sleep(20), false = is_process_alive(C), true end",
+        ],
+    );
+
+    // `after` counts from the start of the `receive`: messages of the wrong
+    // type do not restart it.
+    let src = r#"
+module Waits {
+    export function wait(): Option<int> receives int {
+        return receive { n -> (:ok, n), after 200 -> :none };
+    }
+    export function two(): (int, int) receives int {
+        let a = receive { n -> n, after 50 -> 0 };
+        return (a, receive { n -> n + 1, after 50 -> -1 });
+    }
+    export function nested(): int receives int {
+        return match 1 {
+            1 -> receive { n if n > 10 -> n, n -> receive { m -> m + n, after 50 -> n } },
+            _ -> 0,
+        };
+    }
+    function quiet() {}
+    export function names(spawn: int, send: int, receive: int, after: int): (int, pid<void>) {
+        return (spawn + send + receive + after, spawn quiet());
+    }
+}
+"#;
+    let modules = build_files(&[("Waits.potion", src)], &potion::Options::default(), &dir);
+    assert_eq!(modules, ["Waits"]);
+    assert_erlang(
+        &dir,
+        &[
+            "begin Me = self(), spawn(fun() -> [begin timer:sleep(40), Me ! junk end || _ <- lists:seq(1, 10)] end), \
+             T0 = erlang:monotonic_time(millisecond), none = 'Potion.Waits':wait(), \
+             T = erlang:monotonic_time(millisecond) - T0, true = T < 350, true end",
+            "begin self() ! 4, {4, -1} = 'Potion.Waits':two(), true end",
+            "begin self() ! 20, 20 = 'Potion.Waits':nested(), true end",
+            "begin self() ! 2, self() ! 3, 5 = 'Potion.Waits':nested(), true end",
+            "begin {10, P} = 'Potion.Waits':names(1, 2, 3, 4), is_pid(P) end",
+        ],
+    );
+
+    let err = |src: &str| compile_error(&[("Bad.potion", src)], &potion::Options::default());
+    for (src, want) in [
+        ("module Bad { function f() receives int { g(); } function g() receives atom {} }", "start it with `spawn g(...)`"),
+        ("module Bad { function f() { receive { _ -> {} } } }", "`receive` needs the type of the messages"),
+        ("module Bad { function f(): pid<int> { return self(); } }", "write `receives T`"),
+        ("module Bad { function f(p: pid<int>) { send(p, \"x\"); } }", "this process takes `int` messages"),
+        ("module Bad { function f(p: pid<void>) { send(p, 1); } }", "takes no messages"),
+        ("module Bad { type M = :a | :b; function f() receives M { receive { :a -> {} } } }", "this `receive` does not cover `:b`"),
+        ("module Bad { function f<T>(x: T) receives T {} }", "`receives` needs a concrete type"),
+        ("module Bad { function f(a: pid<int> | pid<atom>) {} }", "cannot be told apart"),
+        ("module Bad { function f() receives int { receive { n -> {}, after \"x\" -> {} } } }", "the time of `after` is an `int`"),
+        ("module Bad { pure function f() receives int {} }", "cannot take messages"),
+        ("extern module lists { function reverse(xs: list<int>): list<int>; } module Bad { function f(): pid<void> { return spawn lists.reverse([]); } }", "not an extern one"),
+    ] {
+        let e = err(src);
+        assert!(e.contains(want), "{src}: {e}");
+    }
+}

@@ -320,6 +320,7 @@ fn type_spec(l: usize, ty: &Type) -> String {
             format!("{{type,{l},union,[{}]}}", ms.join(","))
         }
         Type::Var(n) => format!("{{var,{l},'{n}'}}"),
+        Type::Pid(_) => format!("{{type,{l},pid,[]}}"),
         Type::Named(..) => unreachable!("the parser resolves type names"),
     }
 }
@@ -358,6 +359,8 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::Bool => bif("is_boolean"),
         Type::Atom => bif("is_atom"),
         Type::String => bif("is_binary"),
+        // The messages a process takes cannot be checked from outside.
+        Type::Pid(_) => bif("is_pid"),
         // Types are erased: a type parameter's values are not checked.
         Type::Void | Type::Var(_) => format!("{{atom,{l},true}}"),
         Type::List(e) if matches!(**e, Type::Var(_)) => bif("is_list"),
@@ -383,6 +386,7 @@ fn guard_test(l: usize, ty: &Type, v: &str) -> String {
         Type::String => bif("is_binary"),
         Type::List(_) => bif("is_list"),
         Type::Map(..) => bif("is_map"),
+        Type::Pid(_) => bif("is_pid"),
         Type::Void => op2(l, "=:=", v.to_string(), void(l)),
         Type::AtomLit(a) => op2(l, "=:=", v.to_string(), format!("{{atom,{l},{}}}", atom(a))),
         Type::Tuple(items) => {
@@ -854,7 +858,20 @@ impl FnGen {
                 body
             }
             Stmt::Expr { expr, .. } => {
-                let mut body = vec![self.expr(expr, &env)];
+                let code = self.expr(expr, &env);
+                // A void Potion function returns `ok`, so a call of one at the
+                // very end of a void function is its value: a real tail call
+                // (a loop like `counter(n + 1);` runs in constant stack).
+                let at_end = rest.is_empty() && conts.iter().all(|k| k.stmts.is_empty());
+                let potion_call = match &expr.kind {
+                    ExprKind::Call(name, _) => !self.pure_direct.contains(name),
+                    ExprKind::RemoteCall(..) => true,
+                    _ => false,
+                };
+                if at_end && potion_call && expr.ty == Some(Type::Void) {
+                    return vec![code];
+                }
+                let mut body = vec![code];
                 body.extend(self.seq(rest, env, conts, line));
                 body
             }
@@ -927,7 +944,7 @@ impl FnGen {
                 env.insert(name.clone(), v.clone());
                 format!("{{match,{l},{p},{}}}", var(l, &v))
             }
-            Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) => {
+            Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) | Pattern::After(_) => {
                 unreachable!("the type checker requires `else` for these patterns in `let`")
             }
         }
@@ -962,6 +979,12 @@ impl FnGen {
                 };
                 c.guards.push(guard_test(l, ty, &var(l, &v)));
                 var(l, &v)
+            }
+            // What the `receive` loop returns when the time is up: its reference.
+            Pattern::After(time) => {
+                let v = var(l, &self.fresh_tmp());
+                c.guards.push(op2(l, "=:=", v.clone(), var(l, &after_ref(*time))));
+                v
             }
             Pattern::Equal(e) => {
                 let v = var(l, &self.fresh_tmp());
@@ -1131,7 +1154,8 @@ impl FnGen {
         before: &mut Vec<String>,
         body: &mut dyn FnMut(&mut Self, usize, Env) -> Vec<String>,
     ) -> Vec<String> {
-        arms.iter()
+        let mut clauses: Vec<String> = arms
+            .iter()
             .enumerate()
             .map(|(i, arm)| {
                 let l = arm.span.line;
@@ -1148,7 +1172,14 @@ impl FnGen {
                 code.extend(body(self, i, env2));
                 format!("{{clause,{l},[{p}],{},[{}]}}", guards(&c.guards), code.join(","))
             })
-            .collect()
+            .collect();
+        // The `after` arm of a `receive` comes first: other patterns could
+        // match its reference.
+        if matches!(arms.last().map(|a| &a.pattern), Some(Pattern::After(_))) {
+            let after = clauses.pop().unwrap();
+            clauses.insert(0, after);
+        }
+        clauses
     }
 
     /// A `match` statement, or a `match` with block arms as the value of
@@ -1213,6 +1244,61 @@ impl FnGen {
         Some(before)
     }
 
+    /// The message of a `receive`, or its reference when the `after` time is
+    /// up. A message that is not of the type the process takes is logged and
+    /// dropped; the `after` time counts from the start, not from it:
+    ///
+    /// ```erlang
+    /// Ref = make_ref(), Deadline = erlang:monotonic_time(millisecond) + Time,
+    /// (fun Loop(D) -> receive M -> case <M has type T> of true -> M;
+    ///      false -> logger:warning(...), Loop(D) end
+    ///  after max(0, D - erlang:monotonic_time(millisecond)) -> Ref end end)(Deadline)
+    /// ```
+    fn receive(&mut self, e: &Expr, after: Option<&Expr>, env: &Env) -> String {
+        let l = e.span.line;
+        let ty = e.ty.clone().expect("typed");
+        let lp = self.fresh("Loop");
+        let m = self.fresh("Msg");
+        let now = remote(l, "erlang", "monotonic_time", &[format!("{{atom,{l},millisecond}}")]);
+        let mut code = Vec::new();
+        let (params, args, timeout) = match after {
+            Some(time) => {
+                let r = after_ref(time.span);
+                code.push(format!("{{match,{l},{},{}}}", var(l, &r), remote(l, "erlang", "make_ref", &[])));
+                let t = self.expr(time, env);
+                let d0 = self.fresh("Deadline");
+                code.push(format!("{{match,{l},{},{}}}", var(l, &d0), op2(l, "+", now.clone(), t)));
+                let d = self.fresh("D");
+                let left = remote(l, "erlang", "max", &[format!("{{integer,{l},0}}"), op2(l, "-", var(l, &d), now.clone())]);
+                (vec![var(l, &d)], vec![var(l, &d0)], Some((left, var(l, &r))))
+            }
+            None => (vec![], vec![], None),
+        };
+        let test = type_test(l, &ty, &m, &self.checkers);
+        let warn = remote(
+            l,
+            "logger",
+            "warning",
+            &[
+                format!("{{string,{l},\"~p dropped a message that is not a `~ts`: ~p\"}}"),
+                list_of(l, &[remote(l, "erlang", "self", &[]), binary_lit(l, &ty.to_string()), var(l, &m)]),
+            ],
+        );
+        let again = format!("{{call,{l},{},[{}]}}", var(l, &lp), params.join(","));
+        let check = format!(
+            "{{'case',{l},{test},[{{clause,{l},[{{atom,{l},true}}],[],[{mv}]}},{{clause,{l},[{{atom,{l},false}}],[],[{warn},{again}]}}]}}",
+            mv = var(l, &m)
+        );
+        let clause = format!("{{clause,{l},[{}],[],[{check}]}}", var(l, &m));
+        let recv = match timeout {
+            Some((left, r)) => format!("{{'receive',{l},[{clause}],{left},[{r}]}}"),
+            None => format!("{{'receive',{l},[{clause}]}}"),
+        };
+        let fun = format!("{{named_fun,{l},'{lp}',[{{clause,{l},[{}],[],[{recv}]}}]}}", params.join(","));
+        code.push(format!("{{call,{l},{fun},[{}]}}", args.join(",")));
+        if code.len() == 1 { code.pop().unwrap() } else { format!("{{block,{l},[{}]}}", code.join(",")) }
+    }
+
     fn map_fields(&mut self, entries: &[(Expr, Expr)], env: &Env) -> Vec<String> {
         entries
             .iter()
@@ -1226,6 +1312,31 @@ impl FnGen {
     fn expr(&mut self, e: &Expr, env: &Env) -> String {
         let l = e.span.line;
         match &e.kind {
+            ExprKind::Receive(after) => self.receive(e, after.as_deref(), env),
+            ExprKind::Spawn(call) => {
+                // Arg = <value>, ..., erlang:spawn(fun() -> f(Arg, ...) end)
+                let mut call = (**call).clone();
+                let mut env2 = env.clone();
+                let mut code = Vec::new();
+                let args = match &mut call.kind {
+                    ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) => args,
+                    _ => unreachable!("the parser allows only calls after `spawn`"),
+                };
+                for (i, a) in args.iter_mut().enumerate() {
+                    let value = self.expr(a, env);
+                    let v = self.fresh("Arg");
+                    code.push(format!("{{match,{l},{},{value}}}", var(l, &v)));
+                    let name = format!("spawn@{i}");
+                    env2.insert(name.clone(), v);
+                    let ty = a.ty.clone();
+                    *a = Expr::new(ExprKind::Var(name), a.span);
+                    a.ty = ty;
+                }
+                let body = self.expr(&call, &env2);
+                let fun = format!("{{'fun',{l},{{clauses,[{{clause,{l},[],[],[{body}]}}]}}}}");
+                code.push(remote(l, "erlang", "spawn", &[fun]));
+                format!("{{block,{l},[{}]}}", code.join(","))
+            }
             ExprKind::Tuple(items) => {
                 let items: Vec<String> = items.iter().map(|i| self.expr(i, env)).collect();
                 format!("{{tuple,{l},[{}]}}", items.join(","))
@@ -1498,4 +1609,10 @@ mod tests {
         assert!(forms.contains("{function,1,'g',0,[{clause,1,[],[],[{atom,1,ok}]}]}"), "{forms}");
         assert!(forms.contains("{attribute,1,spec,{{'f',1},[{type,1,'fun',[{type,1,product,[{type,1,integer,[]}]},{atom,1,ok}]}]}}"), "{forms}");
     }
+}
+
+/// The variable that holds the reference a `receive` loop returns when its
+/// `after` time (at span `time`) is up.
+fn after_ref(time: crate::error::Span) -> String {
+    format!("After@{}_{}", time.line, time.col)
 }

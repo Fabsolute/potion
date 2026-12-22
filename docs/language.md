@@ -516,6 +516,71 @@ module Boxes {
   function, whatever the types at the call.
 - Pure functions cannot be generic yet.
 
+## Processes
+
+```potion
+module Ping {
+    type Message = (:ping, pid<atom>) | :stop;
+
+    function server(served: int) receives Message {
+        receive {
+            (:ping, from) -> {
+                send(from, :pong);
+                server(served + 1);           // a loop: a real tail call
+            }
+            :stop -> {}
+        }
+    }
+
+    export function ping(): atom receives atom {
+        let s = spawn server(0);              // pid<Message>
+        send(s, (:ping, self()));
+        let answer = receive {
+            :pong -> :pong,
+            _ -> :other,
+            after 1000 -> :timeout,           // milliseconds
+        };
+        send(s, :stop);
+        return answer;
+    }
+}
+```
+
+- `receives T` after the return type says which messages the function's
+  process takes. `receive` and `self()` are allowed only in such functions;
+  `self()` is a `pid<T>`. `T` must be a concrete type (not a type parameter).
+- `spawn f(args)` evaluates the arguments, starts `f` in a new process and
+  gives its `pid<T>`. `f` is a Potion function of this module or an exported
+  one of another (`spawn Shop.worker(3)`), not an extern function. A
+  function without `receives` can be spawned too: it gives a `pid<void>`,
+  which takes no messages. What the function returns is dropped when its
+  process ends; an error ends the process (the BEAM logs it).
+- `send(pid, message)` sends a message; the message must fit the process's
+  `T` (compile-time check; numbers convert like in a call). It gives no value.
+- A `receives T` function runs `receive` in the process that calls it, so it
+  can only be called directly from a function with the same `T`; anything
+  else starts it with `spawn`.
+- `receive` has the arms, patterns, guards, coverage check and value rules
+  of `match` (it covers `T`), plus an optional last arm `after <time> -> ...`
+  that runs when no message came within that many milliseconds (an `int`).
+  Like `match`, it is an expression: its value can be returned.
+- A message that is not a `T` (sent by Erlang or Elixir code) is logged
+  with `logger:warning` and dropped, so it cannot pile up; it does not
+  restart the `after` time, which counts from the start of the `receive`.
+- The last call of a void function (`server(served + 1);` above, also at
+  the end of an arm) is a real tail call, so a loop of this kind runs in
+  constant stack however many messages it takes.
+- `pid<T>` values can be stored, passed and compared with `==`. On the BEAM
+  only "a pid" can be checked, not what it takes: an extern function that
+  returns `pid<T>` is trusted for the `T`, and two `pid` types cannot form a
+  union (`pid<int> | :undefined` can).
+- `spawn`, `send`, `self`, `receive`, `receives` and `after` stay usable as
+  names: `receive` is special only before `{`, `spawn` only before a
+  function name, `after` only at the start of an arm followed by a time, and
+  a module's own function named `send` or `self` replaces the built-in one.
+- Not in pure functions. Links, monitors, registered names and GenServers
+  are not part of Potion yet; call Erlang or Elixir for them.
+
 ## Functions
 
 ```potion

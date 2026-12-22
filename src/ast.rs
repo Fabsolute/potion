@@ -34,6 +34,8 @@ pub enum Type {
     /// A type parameter of a generic function (`T` in `function first<T>`).
     /// Its values can be stored, passed, returned and compared with `==`.
     Var(String),
+    /// `pid<T>`: a process that takes messages of type `T`.
+    Pid(Box<Type>),
 }
 
 /// What a shallow run-time test (`is_integer`, `is_list`, ...) sees of a value.
@@ -48,6 +50,7 @@ fn tag(t: &Type) -> u8 {
         Type::Map(..) => 6,
         Type::Union(_) | Type::Named(..) => 7,
         Type::Var(_) => 8,
+        Type::Pid(_) => 9,
     }
 }
 
@@ -128,6 +131,7 @@ impl Type {
         match self {
             Type::AtomLit(_) => Type::Atom,
             Type::List(e) => Type::list(e.widen()),
+            Type::Pid(m) => Type::Pid(Box::new(m.widen())),
             Type::Map(k, v) => Type::map(k.widen(), v.widen()),
             Type::Tuple(items) => Type::Tuple(items.iter().map(Type::widen).collect()),
             Type::Union(ms) => Type::union(ms.iter().map(Type::widen).collect()).unwrap_or_else(|_| self.clone()),
@@ -141,6 +145,7 @@ impl Type {
         Ok(match self {
             Type::Named(n, args) => lookup(n, args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?)?,
             Type::List(e) => Type::list(e.resolve(lookup)?),
+            Type::Pid(m) => Type::Pid(Box::new(m.resolve(lookup)?)),
             Type::Map(k, v) => Type::map(k.resolve(lookup)?, v.resolve(lookup)?),
             Type::Tuple(items) => Type::Tuple(items.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             Type::Union(ms) => Type::union(ms.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?)?,
@@ -154,6 +159,7 @@ impl Type {
         Ok(match self {
             Type::Var(n) => f(n).unwrap_or_else(|| self.clone()),
             Type::List(e) => Type::list(e.subst(f)?),
+            Type::Pid(m) => Type::Pid(Box::new(m.subst(f)?)),
             Type::Map(k, v) => Type::map(k.subst(f)?, v.subst(f)?),
             Type::Tuple(items) => Type::Tuple(items.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             Type::Union(ms) => Type::union(ms.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?)?,
@@ -165,7 +171,7 @@ impl Type {
     pub fn vars(&self, out: &mut Vec<String>) {
         match self {
             Type::Var(n) if !out.contains(n) => out.push(n.clone()),
-            Type::List(e) => e.vars(out),
+            Type::List(e) | Type::Pid(e) => e.vars(out),
             Type::Map(k, v) => {
                 k.vars(out);
                 v.vars(out);
@@ -197,6 +203,7 @@ impl std::fmt::Display for Type {
             // The element type of an empty list literal is only known from context.
             Type::List(elem) if **elem == Type::Void => return f.write_str("list<?>"),
             Type::List(elem) => return write!(f, "list<{elem}>"),
+            Type::Pid(m) => return write!(f, "pid<{m}>"),
             Type::Map(k, _) if **k == Type::Void => return f.write_str("map<?, ?>"),
             Type::Map(k, v) => return write!(f, "map<{k}, {v}>"),
             Type::AtomLit(a) => return write!(f, ":{}", atom_text(a)),
@@ -353,6 +360,9 @@ pub struct Function {
     pub type_params: Vec<String>,
     pub params: Vec<Param>,
     pub ret: Type,
+    /// `receives T`: the messages the function's process takes; it may use
+    /// `receive` and `self()`.
+    pub receives: Option<Type>,
     pub body: Vec<Stmt>,
     pub span: Span,
 }
@@ -434,6 +444,9 @@ pub enum Pattern {
     /// `==id`: a value equal (as `==`) to the variable, a `Var` expression
     /// that sees the names from before the pattern.
     Equal(Expr),
+    /// The `after <time> -> ...` arm of a `receive`: taken when no message
+    /// came in time.
+    After(Span),
 }
 
 impl Pattern {
@@ -447,7 +460,7 @@ impl Pattern {
             Pattern::List(items, rest, _) => items.iter().chain(rest.as_deref()).flat_map(|p| p.names()).collect(),
             Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) => p.names(),
             Pattern::As(p, n, s) => p.names().into_iter().chain(std::iter::once((n.as_str(), *s))).collect(),
-            Pattern::Literal(_) | Pattern::Range(..) | Pattern::Equal(_) => vec![],
+            Pattern::Literal(_) | Pattern::Range(..) | Pattern::Equal(_) | Pattern::After(_) => vec![],
         }
     }
 
@@ -469,6 +482,7 @@ impl Pattern {
             Pattern::Typed(_, _, s) | Pattern::Range(_, _, s) | Pattern::Prefix(_, _, s) => Some(*s),
             Pattern::As(p, _, s) => p.span().or(Some(*s)),
             Pattern::Literal(e) | Pattern::Equal(e) => Some(e.span),
+            Pattern::After(s) => Some(*s),
             Pattern::Skip => None,
         }
     }
@@ -482,7 +496,7 @@ impl Pattern {
             Pattern::List(items, rest, _) => items.iter().chain(rest.as_deref()).flat_map(|p| p.keys()).collect(),
             Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => p.keys(),
             Pattern::Equal(e) => vec![e],
-            Pattern::Literal(_) | Pattern::Range(..) => vec![],
+            Pattern::Literal(_) | Pattern::Range(..) | Pattern::After(_) => vec![],
         }
     }
 
@@ -496,7 +510,7 @@ impl Pattern {
             Pattern::List(items, rest, _) => items.iter_mut().chain(rest.as_deref_mut()).flat_map(|p| p.keys_mut()).collect(),
             Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => p.keys_mut(),
             Pattern::Equal(e) => vec![e],
-            Pattern::Literal(_) | Pattern::Range(..) => vec![],
+            Pattern::Literal(_) | Pattern::Range(..) | Pattern::After(_) => vec![],
         }
     }
 }
@@ -594,6 +608,12 @@ pub enum ExprKind {
     /// `value?`: the `T` of `(:ok, T)` (or `ok` for `:ok`); any other value is
     /// returned from the function.
     Try(Box<Expr>),
+    /// The message a `receive` takes: the value of the `match` that
+    /// `receive { ... }` is parsed into, with the `after` time if any (the
+    /// `after` arm has the pattern [`Pattern::After`]).
+    Receive(Option<Box<Expr>>),
+    /// `spawn f(args)`: the call (`Call` or `RemoteCall`) runs in a new process.
+    Spawn(Box<Expr>),
 }
 
 #[derive(Debug, Clone)]
@@ -639,7 +659,8 @@ impl Expr {
     /// The direct subexpressions, in evaluation order.
     pub fn children(&self) -> Vec<&Expr> {
         match &self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::Spawn(a) => vec![a],
+            ExprKind::Receive(after) => after.iter().map(|a| &**a).collect(),
             ExprKind::Match(value, arms) => std::iter::once(&**value)
                 .chain(arms.iter().flat_map(|arm| {
                     let body = match &arm.body {
@@ -695,7 +716,8 @@ impl Expr {
     /// The direct subexpressions, mutable.
     pub fn children_mut(&mut self) -> Vec<&mut Expr> {
         match &mut self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::Spawn(a) => vec![a],
+            ExprKind::Receive(after) => after.iter_mut().map(|a| &mut **a).collect(),
             ExprKind::Match(value, arms) => std::iter::once(&mut **value)
                 .chain(arms.iter_mut().flat_map(|arm| {
                     let body = match &mut arm.body {

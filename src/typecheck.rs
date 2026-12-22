@@ -20,6 +20,9 @@ pub struct Sig {
     /// A function of a `lib` module (see [`mark_lib`]): some may be called in
     /// guards.
     pub lib: bool,
+    /// `receives T`: the function runs `receive` in its caller's process, so
+    /// only a function with the same `T` (or `spawn`) may call it.
+    pub receives: Option<Type>,
 }
 
 /// The `lib` functions a guard may call, as the BEAM guard functions that
@@ -67,6 +70,7 @@ pub fn interface(module: &Module) -> Interface {
                 exported: f.visibility == Visibility::Export,
                 external: None,
                 lib: false,
+                receives: f.receives.clone(),
             };
             (f.name.clone(), sig)
         })
@@ -103,6 +107,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
                 exported: f.export,
                 external: Some(External { module: ext.beam_name(), function: f.target.clone(), unchecked: f.unchecked }),
                 lib: false,
+                receives: None,
             };
             (f.name.clone(), sig)
         })
@@ -198,6 +203,19 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
         if f.pure {
             pure_type(&f.name, &f.ret, f.span)?;
         }
+        if let Some(t) = &f.receives {
+            if f.pure {
+                return Err(CompileError::new(format!("pure function `{}` cannot take messages (`receives`)", f.name), f.span));
+            }
+            let mut vars = Vec::new();
+            t.vars(&mut vars);
+            if let Some(v) = vars.first() {
+                return Err(CompileError::new(
+                    format!("`receives` needs a concrete type, not the type parameter `{v}`: a process takes one kind of message"),
+                    f.span,
+                ));
+            }
+        }
         let ctx = FnCtx {
             sigs: &sigs,
             others,
@@ -206,6 +224,8 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
             name: &f.name,
             pure: f.pure,
             try_ok: std::cell::Cell::new(true),
+            receives: f.receives.clone(),
+            spawning: std::cell::Cell::new(false),
         };
         let returns = ctx.block(&mut f.body, &mut scopes)?;
         if !returns && f.ret != Type::Void {
@@ -364,6 +384,10 @@ struct FnCtx<'a> {
     /// False while checking a place where `?` cannot be compiled (the right
     /// side of `&&`/`||`, a guard, a `match` arm's value).
     try_ok: std::cell::Cell<bool>,
+    /// `receives T` of the function being checked.
+    receives: Option<Type>,
+    /// True while checking the call of `spawn f(...)`.
+    spawning: std::cell::Cell<bool>,
 }
 
 /// Where a `match` is: a statement, the whole value of `let`/`return` (with the
@@ -532,6 +556,81 @@ impl FnCtx<'_> {
         }
         let ty = match &mut e.kind {
             ExprKind::Match(..) => unreachable!(),
+            ExprKind::Receive(after) => {
+                if self.pure {
+                    return Err(CompileError::new(format!("pure function `{}` cannot use `receive`", self.name), span));
+                }
+                let Some(t) = self.receives.clone() else {
+                    return Err(CompileError::new(
+                        format!("`receive` needs the type of the messages: write `receives T` after the return type of `{}`", self.name),
+                        span,
+                    ));
+                };
+                if let Some(time) = after {
+                    let tt = self.expr(time, scopes)?;
+                    if !matches!(tt, Type::Int | Type::Int64) {
+                        return Err(CompileError::new(format!("the time of `after` is an `int` (milliseconds), found `{tt}`"), time.span));
+                    }
+                }
+                t
+            }
+            ExprKind::Spawn(call) => {
+                if self.pure {
+                    return Err(CompileError::new(format!("pure function `{}` cannot use `spawn`", self.name), span));
+                }
+                let before = self.spawning.replace(true);
+                let result = self.expr(call, scopes);
+                self.spawning.set(before);
+                result?;
+                let sig = match &call.kind {
+                    ExprKind::Call(name, _) => self.sigs.get(name.as_str()),
+                    ExprKind::RemoteCall(m, f, _) => self.others.get(m.as_str()).and_then(|i| i.get(f.as_str())),
+                    _ => None,
+                };
+                let Some(sig) = sig else {
+                    return Err(CompileError::new("`spawn` starts a Potion function, not an extern one", call.span));
+                };
+                Type::Pid(Box::new(sig.receives.clone().unwrap_or(Type::Void)))
+            }
+            ExprKind::Call(name, args) if !self.sigs.contains_key(name.as_str()) && (name == "self" || name == "send") => {
+                if self.pure {
+                    return Err(CompileError::new(format!("pure function `{}` cannot use `{name}`", self.name), span));
+                }
+                if name == "self" {
+                    if !args.is_empty() {
+                        return Err(CompileError::new("`self()` takes no arguments", span));
+                    }
+                    let Some(t) = self.receives.clone() else {
+                        return Err(CompileError::new(
+                            format!("`self()` is a `pid<T>` of the messages the process takes: write `receives T` after the return type of `{}`", self.name),
+                            span,
+                        ));
+                    };
+                    e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "self".into(), args: vec![], check: false });
+                    Type::Pid(Box::new(t))
+                } else {
+                    if args.len() != 2 {
+                        return Err(CompileError::new("`send` takes a process and a message: `send(pid, message)`", span));
+                    }
+                    let pt = self.expr(&mut args[0], scopes)?;
+                    let Type::Pid(m) = &pt else {
+                        return Err(CompileError::new(format!("`send` needs a `pid<T>`, found `{pt}`"), args[0].span));
+                    };
+                    if **m == Type::Void {
+                        return Err(CompileError::new(
+                            "this process takes no messages (`pid<void>`: its function has no `receives`)",
+                            args[0].span,
+                        ));
+                    }
+                    let m = (**m).clone();
+                    let mt = self.expr(&mut args[1], scopes)?;
+                    coerce(&m, &mut args[1], &mt)
+                        .map_err(|e| CompileError::new(format!("this process takes `{m}` messages: {}", e.message), e.span))?;
+                    let args = std::mem::take(args);
+                    e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "send".into(), args, check: false });
+                    Type::Void
+                }
+            }
             ExprKind::Try(inner) => self.try_expr(inner, scopes, span)?,
             // Integer literals are `int`, except in pure functions, where only
             // `int64` exists.
@@ -865,7 +964,7 @@ impl FnCtx<'_> {
                 }
                 Ok(())
             }
-            Pattern::Literal(_) | Pattern::Typed(..) | Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) => {
+            Pattern::Literal(_) | Pattern::Typed(..) | Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) | Pattern::After(_) => {
                 Err(CompileError::new(format!("this pattern can never match a `{t}`"), pattern.span().unwrap_or(span)))
             }
             Pattern::Map(entries, _, s) => {
@@ -960,7 +1059,7 @@ impl FnCtx<'_> {
     /// and literals narrow a union to the members they match.
     fn bind_pat(&self, pattern: &mut Pattern, t: &Type, scopes: &Scopes) -> Result<Option<Vec<(String, Type)>>> {
         match pattern {
-            Pattern::Skip => Ok(Some(vec![])),
+            Pattern::Skip | Pattern::After(_) => Ok(Some(vec![])),
             Pattern::As(inner, name, s) => {
                 // The name has the members of `t` the inner pattern can match.
                 let mut matched = Vec::new();
@@ -1145,6 +1244,7 @@ impl FnCtx<'_> {
         if self.pure {
             return Err(CompileError::new(format!("pure function `{}` cannot use `match` yet", self.name), span));
         }
+        let kw = if matches!(value.kind, ExprKind::Receive(_)) { "receive" } else { "match" };
         let vt = self.expr(value, scopes)?;
         let mut arm_types: Vec<(usize, Type)> = Vec::new();
         let mut all_return = true;
@@ -1206,7 +1306,8 @@ impl FnCtx<'_> {
         }
         // Arms that can never run, and values no arm matches.
         let mut rows: Vec<Vec<P>> = Vec::new();
-        for arm in arms.iter() {
+        // The `after` arm of a `receive` takes no message.
+        for arm in arms.iter().filter(|a| !matches!(a.pattern, Pattern::After(_))) {
             let p = to_p(&arm.pattern);
             if useful(&rows, std::slice::from_ref(&p), std::slice::from_ref(&vt)).is_none() {
                 return Err(CompileError::new("this arm can never run: the arms before it match every value it matches", arm.span));
@@ -1218,9 +1319,9 @@ impl FnCtx<'_> {
         if let Some(w) = useful(&rows, &[P::Any], std::slice::from_ref(&vt)) {
             let missing = w[0].to_string();
             let msg = if missing == "_" {
-                format!("this `match` does not cover every `{vt}`: add a `_ -> ...` arm")
+                format!("this `{kw}` does not cover every `{vt}`: add a `_ -> ...` arm")
             } else {
-                format!("this `match` does not cover `{missing}`: add an arm for it, or `_ -> ...`")
+                format!("this `{kw}` does not cover `{missing}`: add an arm for it, or `_ -> ...`")
             };
             return Err(CompileError::new(msg, span));
         }
@@ -1297,6 +1398,17 @@ impl FnCtx<'_> {
                 format!("`{name}` takes {} argument(s) but {} were given", sig.params.len(), args.len()),
                 span,
             ));
+        }
+        if let Some(t) = &sig.receives {
+            if !self.spawning.get() && self.receives.as_ref() != Some(t) {
+                return Err(CompileError::new(
+                    format!(
+                        "`{name}` takes messages (`receives {t}`), so it runs as a process: start it with `spawn {name}(...)`, \
+                         or call it from a function that also `receives {t}`"
+                    ),
+                    span,
+                ));
+            }
         }
         if !sig.type_params.is_empty() {
             return self.generic_call(name, sig, args, scopes, span);
@@ -1521,7 +1633,7 @@ fn covers_let(p: &Pattern, t: &Type) -> bool {
         Pattern::As(p, _, _) => covers_let(p, t),
         Pattern::Typed(_, want, _) => t == want || list_widens(want, t),
         Pattern::Literal(e) => matches!((&e.kind, t), (ExprKind::Atom(a), Type::AtomLit(b)) if a == b),
-        Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) => false,
+        Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) | Pattern::After(_) => false,
         Pattern::Tuple(items, _) => match t {
             Type::Tuple(ts) => items.len() == ts.len() && items.iter().zip(ts).all(|(p, t)| covers_let(p, t)),
             _ => false,
@@ -1557,7 +1669,8 @@ fn guard_safe(e: &Expr) -> Result<()> {
         }
         ExprKind::ListConcat(..) => return bad("`[...a, ...b]`"),
         ExprKind::MapUpdate(..) | ExprKind::MapMerge(..) => return bad("`{...m}`"),
-        ExprKind::Match(..) => return bad("`match`"),
+        ExprKind::Match(..) => return bad("`match` or `receive`"),
+        ExprKind::Spawn(_) => return bad("`spawn`"),
         ExprKind::Try(_) => return bad("`?`"),
         ExprKind::Cast(Type::Int64, _) => return bad("a cast to `int64`"),
         _ => {}
@@ -1594,7 +1707,7 @@ fn to_p(p: &Pattern) -> P {
         Pattern::Map(..) => P::Some(6),
         Pattern::Range(..) => P::Some(0),
         Pattern::Prefix(..) => P::Some(3),
-        Pattern::Equal(_) => P::Some(9),
+        Pattern::Equal(_) | Pattern::After(_) => P::Some(9),
     }
 }
 
@@ -1873,7 +1986,7 @@ fn pure_type(name: &str, t: &Type, span: Span) -> Result<()> {
             format!("pure function `{name}` cannot use `int`; use `int64` (pure functions run natively on 64-bit integers)"),
             span,
         )),
-        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) => Err(CompileError::new(
+        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) | Type::Pid(_) => Err(CompileError::new(
             format!("pure function `{name}` cannot use `{t}` yet: pure functions run natively and only support int64, float and bool"),
             span,
         )),
