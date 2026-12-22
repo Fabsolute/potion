@@ -741,7 +741,12 @@ impl Parser {
                     self.span(),
                 ));
             }
-            let value = self.expr()?;
+            // `manual Room(number: _);`: a contextual word before an entry.
+            let manual = self.word("manual") && matches!(self.tok_at(1), Some(Tok::Ident(n)) if n.starts_with(|c: char| c.is_ascii_uppercase()));
+            if manual {
+                self.advance();
+            }
+            let mut value = self.expr()?;
             let cspan = value.span;
             let ty = match &value.kind {
                 ExprKind::Call(n, _) if n.starts_with(|c: char| c.is_ascii_uppercase()) => n.clone(),
@@ -764,6 +769,35 @@ impl Parser {
                 (ty.rsplit('.').next().unwrap_or(&ty).to_string(), false)
             };
             self.expect(Tok::Semi).map_err(|_| self.unexpected("`;` after a child (or `as Name;` to name it)"))?;
+            // `Cart(user_id: _, limit: 100)`: the fields given `_` are the
+            // key, given at run time (`App.Cart(42)`); their types are known
+            // once the server is (`resolve::supervisor_children`).
+            let mut keys: Vec<String> = Vec::new();
+            if let ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) = &mut value.kind {
+                for a in args.iter_mut() {
+                    if let ExprKind::NamedArg(field, v) = &mut a.kind {
+                        if matches!(v.kind, ExprKind::Placeholder) {
+                            v.kind = ExprKind::Var(field.clone());
+                            keys.push(field.clone());
+                        }
+                    }
+                }
+            }
+            fn stray(e: &Expr) -> Option<Span> {
+                if matches!(e.kind, ExprKind::Placeholder) {
+                    return Some(e.span);
+                }
+                e.children().into_iter().find_map(stray)
+            }
+            if let Some(at) = stray(&value) {
+                return Err(CompileError::new("`_` stands for a whole field given at run time, as in `Cart(user_id: _)`", at));
+            }
+            if manual && keys.is_empty() {
+                return Err(CompileError::new(
+                    format!("`manual` is for servers opened per key: give the key fields `_`, as in `manual {}(id: _);`", ty.rsplit('.').next().unwrap_or(&ty)),
+                    cspan,
+                ));
+            }
             if sup.children.iter().any(|c| c.name == cname) {
                 return Err(CompileError::new(
                     format!("`{}.{cname}` is listed twice: name a copy with `as`, as in `{ty}() as Other{cname};`", name),
@@ -779,14 +813,16 @@ impl Parser {
                 inline: false,
                 name: format!("child@{cname}"),
                 type_params: Vec::new(),
-                params: vec![Param { name: "prefix@".into(), ty: Type::String, span: cspan }],
+                params: std::iter::once(Param { name: "prefix@".into(), ty: Type::String, span: cspan })
+                    .chain(keys.iter().map(|k| Param { name: k.clone(), ty: Type::Void, span: cspan }))
+                    .collect(),
                 ret: Type::Named(ty.clone(), Vec::new()),
                 receives: None,
                 handler: None,
                 body: vec![Stmt::Return { value: Some(value), span: cspan }],
                 span: cspan,
             });
-            sup.children.push(Child { name: cname, ty, named, supervisor: None, span: cspan });
+            sup.children.push(Child { name: cname, ty, named, keys, manual, supervisor: None, span: cspan });
         }
         self.expect(Tok::RBrace)?;
         if sup.children.is_empty() {

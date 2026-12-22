@@ -219,7 +219,7 @@ Supervisor.start_link(children, strategy: :one_for_one)
 | `(T1, T2)` | tuple `{A, B}` | tuple `{a, b}` |
 | `map<K, V>` | map | map |
 | struct `User` | map with `'__struct__' => 'Elixir.Potion.User'` | `%Potion.User{}` |
-| `server<Cache>` | pid or registered name (atom) | pid or atom |
+| `server<Cache>` | pid, registered name (atom), or `{via, 'Potion.keyed@', {Pool, Key}}` for a server opened per key | pid, atom or `{:via, :"Potion.keyed@", {pool, key}}` |
 | `:ok` | the atom `ok` | `:ok` |
 | `A \| B` | either (a union in the spec) | either |
 | `T` (type parameter) | any term (a type variable in the spec) | any term |

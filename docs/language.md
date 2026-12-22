@@ -1271,7 +1271,76 @@ module Site {
   `Payments.start()`, `Payments.Ledger`. Each started supervisor runs once
   at a time: its servers' names are fixed.
 - Servers and supervisors are real OTP modules: see [interop](interop.md).
-- Not yet: generic servers, monitors, `link`, and children added at run time.
+- Not yet: generic servers, monitors, `link`, and closing a server after
+  some idle time.
+
+### Servers opened per key
+
+`_` as a field's value in a supervisor's entry means the value is given at
+run time: those fields are the key, and the supervisor opens one server per
+key.
+
+```potion
+server Cart(user_id: int, limit: int = 10, items: list<string> = []) {
+    export call add(state: Cart, item: string): (int, Cart) {
+        let items = [item, ...state.items];
+        return (List.length(items), {...state, items: items});
+    }
+}
+
+server Room(city: string, number: int) {
+    export call city(state: Room): string {
+        return state.city;
+    }
+}
+
+supervisor Shop {
+    Cart(user_id: _, limit: 100);       // one cart per user_id, opened on first use
+    Cart(user_id: _) as Guests;         // other carts: Shop.Guests(42)
+    manual Room(city: _, number: _);    // opened only by Shop.Room.start("Lund", 3)
+}
+
+module Store {
+    export function demo(): (int, list<int>, bool) {
+        Shop.start();
+        Shop.Cart(42).add("tea");
+        let n = Shop.Cart(42).add("milk");
+        let open = match Shop.Room.find("Lund", 3) {
+            (:ok, _) -> true,
+            :none -> false,
+        };
+        return (n, Shop.Cart.keys(), open);
+    }
+}
+```
+
+- `Shop.Cart(42)` is a `server<Cart>`, and its key is type checked:
+  `Shop.Cart("42")` does not compile. If that server is not running it is
+  opened first; when several processes ask at once, one server is opened.
+  Several `_` fields make a key of several values, in the order written:
+  `Shop.Room("Lund", 3)`. The other fields keep the value given in the
+  entry, or their default.
+- On the entry itself: `Shop.Cart.find(42)` gives
+  `Option<server<Cart>>` without opening it, `Shop.Cart.keys()` the open
+  keys (a `list<int>`; with several `_` fields, a list of tuples, as
+  `list<(string, int)>`), `Shop.Cart.stop(42)` closes one, and
+  `Shop.Cart.start(42)` opens one and gives
+  `Result<server<Cart>, :already_started>`.
+- `manual` before an entry: a server is opened only by `start`. Reaching a
+  key that is not open then behaves like any server that is not running: a
+  call fails, a cast is lost. `manual` needs a `_` field.
+- A crashed server opens again with the same key, from its initial state,
+  and a `server<Cart>` taken before still reaches it. Each key has its own
+  restart limit, the supervisor's `max_restarts` in `max_seconds`: a key
+  that keeps crashing closes alone, and the other keys and the supervisor
+  go on (one without `manual` opens again when it is next used). One that
+  was stopped stays closed until it is started or, without `manual`, used.
+- Paths work as for other children, also inside copies:
+  `App.PaymentsEu.Cart(42)`. A server opened per key cannot be passed to a
+  sibling (`Gateway(cart: Cart)`): there is no single one.
+- Keys never become atoms. A `server<Cart>` opened per key is the tuple
+  `{via, 'Potion.keyed@', {Pool, Key}}`, which `gen_server` takes as a name;
+  see [interop](interop.md).
 
 ## Calling other modules
 

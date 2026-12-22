@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use crate::ast::*;
+use crate::resolve::KEYED;
 use crate::error::{CompileError, Result, Span, Warning};
 
 /// A function's type signature as seen by callers.
@@ -165,7 +166,10 @@ pub fn interface(module: &Module) -> Interface {
                 }),
                 None => {
                     let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name))?;
-                    Some(StructField { name: c.name.clone(), ty: Type::Server(Box::new(f.ret.clone())), default: None, span: c.span })
+                    let server = Type::Server(Box::new(f.ret.clone()));
+                    // `Cart(user_id: _)`: a server per key, `fn(key types) -> server<Cart>`.
+                    let ty = if c.keys.is_empty() { server } else { Type::Fn(f.params[1..].iter().map(|p| p.ty.clone()).collect(), Box::new(server)) };
+                    Some(StructField { name: c.name.clone(), ty, default: None, span: c.span })
                 }
             })
             .collect();
@@ -388,6 +392,18 @@ fn converted(t: &Type) -> Option<Type> {
         param(n).ok_or_else(|| format!("unknown type `{n}`"))
     })
     .ok()
+}
+
+/// A value of type `t` for an example in a message.
+fn example_of(t: &Type) -> &'static str {
+    match t {
+        Type::Int | Type::Int64 => "42",
+        Type::Float => "1.5",
+        Type::String => "\"ada\"",
+        Type::Bool => "true",
+        Type::Atom | Type::AtomLit(_) => ":a",
+        _ => "...",
+    }
 }
 
 fn resolve_upper(name: &str) -> bool {
@@ -1229,6 +1245,13 @@ impl FnCtx<'_> {
             }
             ExprKind::StructLit(..) => return Ok(e.ty.clone().expect("made typed by the type checker")),
             ExprKind::MethodCall(..) => return self.method_call(e, scopes),
+            // `App.Cart(42)`: a server supervisor `App` opens per key.
+            ExprKind::RemoteCall(m, f, _) if resolve_upper(f) && scopes.lookup(m).is_none() && self.is_supervisor(m) => {
+                let ExprKind::RemoteCall(m, f, args) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
+                let target = Expr::new(ExprKind::Field(Box::new(Expr::new(ExprKind::Var(m), span)), f), span);
+                e.kind = ExprKind::MethodCall(Box::new(target), KEYED.into(), args);
+                return self.method_call(e, scopes);
+            }
             // `ada.birthday()`, `order.user.birthday()`: the parser's guess was
             // a module; a variable of a struct type wins.
             ExprKind::RemoteCall(m, _, _) if self.struct_receiver(m, scopes).is_some() => {
@@ -1317,7 +1340,20 @@ impl FnCtx<'_> {
                     }
                     let mut pt = self.expr(&mut args[0], scopes)?;
                     // A server takes the messages of its `receive`.
-                    // (A server is sent to by its pid or its registered name, as is.)
+                    // (A server is sent to by its pid or its registered name, as is;
+                    // one opened per key by its pid now: `'Potion.S':'dest@'/1`.)
+                    if let Type::Server(state) = &pt {
+                        if let Type::Struct(s, _) = &**state {
+                            let inner = std::mem::replace(&mut args[0], Expr::new(ExprKind::Bool(false), span));
+                            let at = inner.span;
+                            let mut wrapped = Expr::new(
+                                ExprKind::ExternCall(ExternCall { module: crate::codegen::beam_module(s), function: crate::codegen::DEST_OF_SERVER.into(), args: vec![inner], check: false, rust: None }),
+                                at,
+                            );
+                            wrapped.ty = Some(pt.clone());
+                            args[0] = wrapped;
+                        }
+                    }
                     if let Some(to) = converted(&pt) {
                         pt = to;
                     }
@@ -1448,26 +1484,17 @@ impl FnCtx<'_> {
             ExprKind::Field(target, field) => {
                 if let ExprKind::Var(name) = &target.kind {
                     // `App.cache`: a supervisor's child, by its registered name.
-                    let is_sup = if *name == self.module { self.sigs.contains_key(SUPERVISOR) } else { self.others.get(name.as_str()).is_some_and(|i| i.contains_key(SUPERVISOR)) };
-                    if scopes.lookup(name).is_none() && is_sup {
+                    if scopes.lookup(name).is_none() && self.is_supervisor(name) {
                         // `App.Cache`, `App.PaymentsEu.Ledger`: a server by its path
                         // from supervisor `App`, as the name it is registered under.
-                        let lookup = |n: &str| {
-                            let i = if n == self.module { Some(self.sigs) } else { self.others.get(n) };
-                            i.and_then(|i| i.get(SUPERVISOR)).and_then(|s| s.fields.clone())
-                        };
-                        let root = StructField { name: String::new(), ty: Type::Struct(name.clone(), Vec::new()), default: None, span };
-                        let paths = entry_paths(&root, &lookup, &mut Vec::new()).map_err(|m| CompileError::new(m, span))?;
-                        let ty = match paths.iter().find(|(p, _)| p == field) {
-                            Some((_, Type::Void)) => {
-                                return Err(CompileError::new(format!("`{name}.{field}` is a supervisor: reach its servers through it, as in `{name}.{field}.{}`", paths.iter().find_map(|(p, t)| (*t != Type::Void).then(|| p.strip_prefix(&format!("{field}.")).map(str::to_string)).flatten()).unwrap_or_else(|| "Cache".into())), span))
-                            }
-                            Some((_, t)) => t.clone(),
-                            None => {
-                                let names: Vec<String> = paths.iter().filter(|(_, t)| *t != Type::Void).map(|(p, _)| format!("`{name}.{p}`")).collect();
-                                return Err(CompileError::new(format!("supervisor `{name}` has no server `{name}.{field}` (it has: {})", names.join(", ")), span));
-                            }
-                        };
+                        let ty = self.supervisor_path(name, field, span)?;
+                        if let Type::Fn(keys, _) = &ty {
+                            let example: Vec<&str> = keys.iter().map(|k| example_of(k)).collect();
+                            return Err(CompileError::new(
+                                format!("`{name}.{field}` is opened per key: give the key, as in `{name}.{field}({})`", example.join(", ")),
+                                span,
+                            ));
+                        }
                         e.kind = ExprKind::Atom(child_name(name, field));
                         e.ty = Some(ty.clone());
                         return Ok(ty);
@@ -1608,6 +1635,9 @@ impl FnCtx<'_> {
                     let children = self.sigs[SUPERVISOR].fields.clone().unwrap_or_default();
                     let me = self.name.trim_start_matches("child@");
                     let at = children.iter().position(|c| c.name == me).unwrap_or(children.len());
+                    if children.iter().any(|c| c.name == *name && matches!(c.ty, Type::Fn(..))) {
+                        return Err(CompileError::new(format!("`{name}` is opened per key, so it is no single server to pass: pass the key, and reach it from the root, as in `App.{name}(42)`"), span));
+                    }
                     let Some(pos) = children.iter().position(|c| c.name == *name && matches!(c.ty, Type::Server(_))) else {
                         return Err(CompileError::new(format!("unknown variable `{name}` (a server of this supervisor is named by its child: `Cache()` is `Cache`, `Cache() as Sessions` is `Sessions`)"), span));
                     };
@@ -1977,11 +2007,111 @@ impl FnCtx<'_> {
         Ok(sig.clone())
     }
 
+    /// Whether `name` is a supervisor (this module or another).
+    fn is_supervisor(&self, name: &str) -> bool {
+        if name == self.module {
+            self.sigs.contains_key(SUPERVISOR)
+        } else {
+            self.others.get(name).is_some_and(|i| i.contains_key(SUPERVISOR))
+        }
+    }
+
+    /// The type of path `path` from supervisor `name` (`App.PaymentsEu.Ledger`):
+    /// `server<S>`, or `fn(keys) -> server<S>` for a server opened per key.
+    fn supervisor_path(&self, name: &str, path: &str, span: Span) -> Result<Type> {
+        let lookup = |n: &str| {
+            let i = if n == self.module { Some(self.sigs) } else { self.others.get(n) };
+            i.and_then(|i| i.get(SUPERVISOR)).and_then(|s| s.fields.clone())
+        };
+        let root = StructField { name: String::new(), ty: Type::Struct(name.to_string(), Vec::new()), default: None, span };
+        let paths = entry_paths(&root, &lookup, &mut Vec::new()).map_err(|m| CompileError::new(m, span))?;
+        match paths.iter().find(|(p, _)| p == path) {
+            Some((_, Type::Void)) => Err(CompileError::new(
+                format!(
+                    "`{name}.{path}` is a supervisor: reach its servers through it, as in `{name}.{path}.{}`",
+                    paths.iter().find_map(|(p, t)| (*t != Type::Void).then(|| p.strip_prefix(&format!("{path}.")).map(str::to_string)).flatten()).unwrap_or_else(|| "Cache".into())
+                ),
+                span,
+            )),
+            Some((_, t)) => Ok(t.clone()),
+            None => {
+                let names: Vec<String> = paths.iter().filter(|(_, t)| *t != Type::Void).map(|(p, _)| format!("`{name}.{p}`")).collect();
+                Err(CompileError::new(format!("supervisor `{name}` has no server `{name}.{path}` (it has: {})", names.join(", ")), span))
+            }
+        }
+    }
+
+    /// `App.Cart(42)` (`KEYED`), `App.Cart.find(42)`, `.keys()`, `.start(42)`,
+    /// `.stop(42)`: a server supervisor `App` opens per key, through the
+    /// run-time module (`codegen::KEYED_MODULE`).
+    fn keyed_call(&self, e: &mut Expr, sup: &str, path: &str, keys: &[Type], server: &Type, f: &str, mut args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        let whole = format!("{sup}.{path}");
+        let typed = |kind: ExprKind, t: Type| {
+            let mut x = Expr::new(kind, span);
+            x.ty = Some(t);
+            x
+        };
+        let key_ty = if keys.len() == 1 { keys[0].clone() } else { Type::Tuple(keys.to_vec()) };
+        let takes_key = matches!(f, KEYED | "find" | "start" | "stop");
+        if !takes_key && f != "keys" {
+            return Err(CompileError::new(
+                format!("`{whole}` is opened per key: call a server as `{whole}(...).{f}(...)`; `{whole}` itself has `find`, `keys`, `start` and `stop`"),
+                span,
+            ));
+        }
+        let wanted = if takes_key { keys.len() } else { 0 };
+        let shown = if f == KEYED { whole.clone() } else { format!("{whole}.{f}") };
+        if args.len() != wanted {
+            let example: Vec<&str> = keys.iter().map(|k| example_of(k)).collect();
+            let hint = if takes_key { format!(", as in `{shown}({})`", example.join(", ")) } else { String::new() };
+            return Err(CompileError::new(format!("`{shown}` takes {wanted} argument{} (the key){hint}, found {}", if wanted == 1 { "" } else { "s" }, args.len()), span));
+        }
+        for (a, k) in args.iter_mut().zip(keys) {
+            let t = self.expr(a, scopes)?;
+            coerce(k, a, &t).map_err(|err| CompileError::new(format!("the key of `{whole}` is `{k}`: {}", err.message), err.span))?;
+        }
+        let key = if !takes_key {
+            None
+        } else if args.len() == 1 {
+            args.pop()
+        } else {
+            Some(typed(ExprKind::Tuple(args), key_ty.clone()))
+        };
+        let ok = |t: Type| Type::Tuple(vec![Type::AtomLit("ok".into()), t]);
+        let (function, ret) = match f {
+            KEYED => ("get@", server.clone()),
+            "find" => ("find@", Type::union(vec![ok(server.clone()), Type::AtomLit("none".into())]).unwrap()),
+            "start" => ("start@", Type::union(vec![ok(server.clone()), Type::Tuple(vec![Type::AtomLit("error".into()), Type::AtomLit("already_started".into())])]).unwrap()),
+            "stop" => ("stop@", Type::Void),
+            _ => ("keys@", Type::list(key_ty)),
+        };
+        let pool = typed(ExprKind::Atom(child_name(sup, path)), Type::Atom);
+        let args: Vec<Expr> = std::iter::once(pool).chain(key).collect();
+        e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::KEYED_MODULE.into(), function: function.into(), args, check: false, rust: None });
+        e.ty = Some(ret.clone());
+        Ok(ret)
+    }
+
     /// `value.f(args)`: `S.f(value, args)`, the value evaluated first.
     fn method_call(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
         let ExprKind::MethodCall(recv, f, args) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
         let mut recv = *recv;
+        // A path from a supervisor: `App.Cart(42)`, `App.Cart.keys()`.
+        if let ExprKind::Field(target, path) = &recv.kind {
+            if let ExprKind::Var(sup) = &target.kind {
+                if scopes.lookup(sup).is_none() && self.is_supervisor(sup) {
+                    let ty = self.supervisor_path(sup, path, recv.span)?;
+                    if let Type::Fn(keys, server) = &ty {
+                        return self.keyed_call(e, &sup.clone(), &path.clone(), keys, server, &f, args, scopes);
+                    }
+                    if f == KEYED {
+                        return Err(CompileError::new(format!("`{sup}.{path}` is one server, not one per key: call it as `{sup}.{path}.f(...)`"), span));
+                    }
+                }
+            }
+        }
         let rt = self.expr(&mut recv, scopes)?;
         if let Type::Server(state) = &rt {
             let Type::Struct(s, _) = &**state else { unreachable!() };

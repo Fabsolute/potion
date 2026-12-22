@@ -348,7 +348,7 @@ fn type_spec(l: usize, ty: &Type) -> String {
         }
         Type::Var(n) => format!("{{var,{l},'{n}'}}"),
         Type::Pid(_) => format!("{{type,{l},pid,[]}}"),
-        Type::Server(_) => format!("{{type,{l},union,[{{type,{l},pid,[]}},{{type,{l},atom,[]}}]}}"),
+        Type::Server(_) => format!("{{type,{l},union,[{{type,{l},pid,[]}},{{type,{l},atom,[]}},{{type,{l},tuple,[{{atom,{l},via}},{{type,{l},atom,[]}},{{type,{l},term,[]}}]}}]}}"),
         Type::Fn(ps, ret) => {
             let ps: Vec<String> = ps.iter().map(|t| type_spec(l, t)).collect();
             format!("{{type,{l},'fun',[{{type,{l},product,[{}]}},{}]}}", ps.join(","), type_spec(l, ret))
@@ -415,7 +415,7 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         // The messages a process takes cannot be checked from outside, nor
         // what a function takes and gives: only its number of parameters.
         Type::Pid(_) => bif("is_pid"),
-        Type::Server(_) => op2(l, "orelse", bif("is_pid"), bif("is_atom")),
+        Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, &var_v)),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, ps.len() as i128)]),
         // Types are erased: a type parameter's values are not checked.
         Type::Void | Type::Var(_) => format!("{{atom,{l},true}}"),
@@ -428,6 +428,14 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::Struct(n, _) => struct_test(l, n, &var_v),
         Type::Named(..) => unreachable!("the parser resolves type names"),
     }
+}
+
+/// `{via, _, _}`, a server opened per key, as a guard expression on `v`.
+fn via_test(l: usize, v: &str) -> String {
+    let is_tuple = remote(l, "erlang", "is_tuple", &[v.to_string()]);
+    let size = op2(l, "=:=", remote(l, "erlang", "tuple_size", &[v.to_string()]), format!("{{integer,{l},3}}"));
+    let via = op2(l, "=:=", remote(l, "erlang", "element", &[format!("{{integer,{l},1}}"), v.to_string()]), format!("{{atom,{l},via}}"));
+    op2(l, "andalso", op2(l, "andalso", is_tuple, size), via)
 }
 
 /// A guard expression that is `true` iff the value `v` (an expression) has
@@ -444,7 +452,7 @@ fn guard_test(l: usize, ty: &Type, v: &str) -> String {
         Type::List(_) => bif("is_list"),
         Type::Map(..) => bif("is_map"),
         Type::Pid(_) => bif("is_pid"),
-        Type::Server(_) => op2(l, "orelse", bif("is_pid"), bif("is_atom")),
+        Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, v)),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},{}}}", ps.len())]),
         Type::Void => op2(l, "=:=", v.to_string(), void(l)),
         Type::AtomLit(a) => op2(l, "=:=", v.to_string(), format!("{{atom,{l},{}}}", atom(a))),
@@ -859,6 +867,16 @@ fn started(l: usize, m: &str, start: String) -> String {
 /// (a pid or a registered name) into a pid.
 pub const PID_OF_SERVER: &str = "pid@";
 
+/// A server's `dest@/1`: what `send` sends to (see `server_forms`).
+pub const DEST_OF_SERVER: &str = "dest@";
+
+/// The run-time module of servers a supervisor opens per key (see
+/// src/runtime/keyed.erl), built along when a supervisor has such an entry.
+pub const KEYED_MODULE: &str = "Potion.keyed@";
+
+/// The module, as the `.abstr` contents of a build output.
+pub const KEYED_FORMS: &str = include_str!("runtime/keyed.forms");
+
 /// A server's `gen_server` functions: `start/1` (linked), `start_detached/1`,
 /// `start_link/1,2` (for supervisors), `init/1`, `handle_call/3`,
 /// `handle_cast/2`, `terminate/2`, `code_change/3` (`handle_info/2` is
@@ -947,8 +965,25 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
     );
     let found = clause(l, &[p.clone()], &[p.clone()]);
     let lookup = format!("{{'case',{l},{},[{missing},{found}]}}", remote(l, "erlang", "whereis", &[n.clone()]));
-    forms.push(function(l, PID_OF_SERVER, 1, &[is_pid, clause(l, &[n.clone()], &[lookup])]));
-    let exports = ["start/1", "start_detached/1", "start_link/1", "start_link/2", "init/1", "handle_call/3", "handle_cast/2", "handle_info/2", "terminate/2", "code_change/3", "pid@/1"]
+    // A server opened per key, {via, Module, Name}:
+    //   'pid@'({via, M, N}) -> case M:whereis_name(N) of undefined -> erlang:error({server_not_running, N}); P -> P end;
+    let (vm, vn) = (var(l, "M"), var(l, "N"));
+    let via_pat = format!("{{tuple,{l},[{{atom,{l},via}},{vm},{vn}]}}");
+    let missing_via = clause(
+        l,
+        &[format!("{{atom,{l},undefined}}")],
+        &[remote(l, "erlang", "error", &[format!("{{tuple,{l},[{{atom,{l},server_not_running}},{vn}]}}")])],
+    );
+    let whereis = format!("{{call,{l},{{remote,{l},{vm},{{atom,{l},whereis_name}}}},[{vn}]}}");
+    let via = clause(l, &[via_pat], &[format!("{{'case',{l},{whereis},[{missing_via},{}]}}", clause(l, &[p.clone()], &[p.clone()]))]);
+    forms.push(function(l, PID_OF_SERVER, 1, &[is_pid, via, clause(l, &[n.clone()], &[lookup])]));
+    // Where `send` goes: a pid or registered name as is, a server opened
+    // per key as its pid now.
+    //   'dest@'({via, _, _} = V) -> 'pid@'(V); 'dest@'(D) -> D.
+    let (v, d) = (var(l, "V"), var(l, "D"));
+    let via_v = format!("{{match,{l},{{tuple,{l},[{{atom,{l},via}},{{var,{l},'_'}},{{var,{l},'_'}}]}},{v}}}");
+    forms.push(function(l, DEST_OF_SERVER, 1, &[clause(l, &[via_v], &[local(l, PID_OF_SERVER, &[v.clone()])]), clause(l, &[d.clone()], &[d.clone()])]));
+    let exports = ["start/1", "start_detached/1", "start_link/1", "start_link/2", "init/1", "handle_call/3", "handle_cast/2", "handle_info/2", "terminate/2", "code_change/3", "pid@/1", "dest@/1"]
         .iter()
         .map(|e| {
             let (n, a) = e.split_once('/').unwrap();
@@ -1019,12 +1054,35 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
     let under = |cl: usize, name: &str| remote(cl, "erlang", "iolist_to_binary", &[list_of(cl, &[prefix.clone(), binary_lit(cl, &format!(".{name}"))])]);
     let mut specs = Vec::new();
     let mut starts = Vec::new();
+    let mut keyed = Vec::new();
     for c in &sup.children {
         let cl = c.span.line;
         let (start, kind) = match &c.supervisor {
             Some(child) => {
                 let p = if c.named { under(cl, &c.name) } else { prefix.clone() };
                 (format!("{{tuple,{cl},[{{atom,{cl},{}}},{{atom,{cl},start_link}},{}]}}", atom(&beam_module(child)), list_of(cl, &[p])), "supervisor")
+            }
+            None if !c.keys.is_empty() => {
+                let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name)).unwrap();
+                let Type::Struct(server, _) = &f.ret else { unreachable!() };
+                // A pool, 'Potion.keyed@':'pool@'(binary_to_atom(<<Prefix/binary, ".Cart">>), Entry),
+                // with Entry = {'Potion.App', 'Cart', Prefix, Manual, MaxRestarts, MaxSeconds}.
+                let pool = remote(cl, "erlang", "binary_to_atom", &[under(cl, &c.name)]);
+                let entry = format!(
+                    "{{tuple,{cl},[{me},{{atom,{cl},{}}},{},{{atom,{cl},{}}},{{integer,{cl},{}}},{{integer,{cl},{}}}]}}",
+                    atom(&c.name),
+                    prefix,
+                    c.manual,
+                    sup.max_restarts,
+                    sup.max_seconds
+                );
+                // start_key@('Cart', K, Prefix) -> 'Potion.Cart':start_link('child@Cart'(Prefix, K));
+                // several key fields come as a tuple, {K1, K2}.
+                let ks: Vec<String> = (1..=c.keys.len()).map(|i| var(cl, &format!("K{i}"))).collect();
+                let key = if ks.len() == 1 { ks[0].clone() } else { format!("{{tuple,{cl},[{}]}}", ks.join(",")) };
+                let state = local(cl, &f.name, &std::iter::once(prefix.clone()).chain(ks.iter().cloned()).collect::<Vec<_>>());
+                keyed.push(clause(cl, &[format!("{{atom,{cl},{}}}", atom(&c.name)), key, prefix.clone()], &[remote(cl, &beam_module(server), "start_link", &[state])]));
+                (format!("{{tuple,{cl},[{{atom,{cl},{}}},{{atom,{cl},'pool@'}},{}]}}", atom(KEYED_MODULE), list_of(cl, &[pool, entry])), "supervisor")
             }
             None => {
                 let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name)).unwrap();
@@ -1044,6 +1102,9 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
     if !starts.is_empty() {
         forms.push(function(l, "start_child@", 2, &starts));
     }
+    if !keyed.is_empty() {
+        forms.push(function(l, "start_key@", 3, &keyed));
+    }
     // OTP application callbacks, for `[application] supervisor = "App"`:
     // the application's top supervisor.
     forms.push(function(l, "start", 2, &[clause(l, &[var(l, "_Type"), var(l, "_Args")], &[local(l, "start_link", &[])])]));
@@ -1057,6 +1118,9 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
         .collect();
     if !starts.is_empty() {
         exports.push("{'start_child@',2}".into());
+    }
+    if !keyed.is_empty() {
+        exports.push("{'start_key@',3}".into());
     }
     (exports, forms)
 }

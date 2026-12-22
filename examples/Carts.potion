@@ -1,0 +1,87 @@
+// Servers a supervisor opens at run time, one per key: a cart per user, a
+// room per city and number.
+// Run: potion run examples/Carts.potion demo
+
+server Cart(user_id: int, limit: int = 10, items: list<string> = []) {
+    export call add(state: Cart, item: string): (int, Cart) {
+        if List.length(state.items) >= state.limit {
+            return (List.length(state.items), state);
+        }
+        let items = [item, ...state.items];
+        return (List.length(items), {...state, items: items});
+    }
+
+    export call items(state: Cart): list<string> {
+        return state.items;
+    }
+
+    export call owner(state: Cart): int {
+        return state.user_id;
+    }
+
+    // Fails on purpose: the cart starts again, with the same key and an
+    // empty list.
+    export cast crash(state: Cart): Cart {
+        return {...state, limit: state.limit / (state.limit - state.limit)};
+    }
+
+    receive(state: Cart, message: :clear): Cart {
+        return {...state, items: []};
+    }
+}
+
+server Room(city: string, number: int, guests: int = 0) {
+    export call enter(state: Room): (string, Room) {
+        return (String.join([state.city, Int.to_string(state.number)], " "), {...state, guests: state.guests + 1});
+    }
+}
+
+// `_` gives a field at run time: those fields are the key. The other
+// fields keep the value given here, or their default.
+supervisor App {
+    Cart(user_id: _, limit: 3);        // one cart per user_id, opened on first use
+    Cart(user_id: _) as Guests;        // other carts: App.Guests(42)
+    manual Room(city: _, number: _);   // opened only by App.Room.start("Lund", 3)
+}
+
+// Copies have their own carts: Shops.Eu.Cart(42) is not Shops.Us.Cart(42).
+supervisor Shops {
+    App() as Eu;
+    App() as Us;
+}
+
+module Carts {
+    export function demo(): (int, list<string>, list<int>, string) {
+        App.start();
+        // `App.Cart(42)` is a `server<Cart>`, opened if it isn't running.
+        App.Cart(42).add("tea");
+        App.Cart(42).add("milk");
+        App.Cart(7).add("bread");
+        let guest = App.Guests(42).add("water");
+
+        // A closed key stays closed until it is used again.
+        App.Cart.stop(7);
+        let open = App.Cart.keys();
+
+        // `manual`: nothing is opened on first use.
+        let entered = match App.Room.start("Lund", 3) {
+            (:ok, room) -> room.enter(),
+            (:error, :already_started) -> "taken",
+        };
+        return (guest, App.Cart(42).items(), open, entered);
+    }
+
+    // `find` does not open: `none` for a key that is not open.
+    export function find(user: int): bool {
+        return match App.Cart.find(user) {
+            (:ok, _) -> true,
+            :none -> false,
+        };
+    }
+
+    export function copies(): (int, int) {
+        Shops.start();
+        Shops.Eu.Cart(1).add("tea");
+        return (Shops.Eu.Cart(1).add("cake"), Shops.Us.Cart(1).add("tea"));
+    }
+}

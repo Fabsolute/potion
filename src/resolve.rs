@@ -135,6 +135,10 @@ fn stmt(s: &mut Stmt, locals: &[String], fix: &mut dyn FnMut(&mut String, Span) 
     }
 }
 
+/// `App.Cart(42)`, a server a supervisor opens per key, is
+/// `MethodCall(Field(Var("App"), "Cart"), KEYED, [42])`.
+pub const KEYED: &str = "key@";
+
 /// Whether `name` is written like a struct (or module) name.
 pub fn upper(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_uppercase())
@@ -147,8 +151,15 @@ fn expr(e: &mut Expr, locals: &[String], fix: &mut dyn FnMut(&mut String, Span) 
         // otherwise function `Item` of `Shop`.
         ExprKind::RemoteCall(m, f, args) if upper(f) => {
             let mut name = format!("{m}.{f}");
+            let mut whole = m.clone();
             if fix(&mut name, span) {
                 e.kind = ExprKind::Call(name, std::mem::take(args));
+            } else if upper(m) && m.contains('.') && !fix(&mut whole, span) && path_from(m, span, fix).is_some() {
+                // `App.PaymentsEu.Cart(42)`: a server opened per key, by its
+                // path from supervisor `App` (see `KEYED`).
+                let (sup, path) = path_from(m, span, fix).unwrap();
+                let target = Expr::new(ExprKind::Field(Box::new(Expr::new(ExprKind::Var(sup), span)), format!("{path}.{f}")), span);
+                e.kind = ExprKind::MethodCall(Box::new(target), KEYED.into(), std::mem::take(args));
             } else {
                 fix(m, span);
             }
@@ -251,15 +262,39 @@ pub fn qualified_types(module: &mut Module, modules: &dyn Fn(&str) -> Option<Mod
 fn supervisor_children(module: &mut Module, modules: &dyn Fn(&str) -> Option<Module>) -> Result<(), CompileError> {
     let Some(sup) = &mut module.supervisor else { return Ok(()) };
     for c in sup.children.iter_mut().filter(|c| c.supervisor.is_none()) {
-        let found = if c.ty == module.name { None } else { modules(&c.ty) };
+        let mut found = if c.ty == module.name { None } else { modules(&c.ty) };
+        // Not yet resolved (a module loaded alone, by the editor's check):
+        // `Cart` in `namespace Shop` is `Shop.Cart`.
+        if let (None, Some(ns), false) = (&found, &module.namespace, c.ty.contains('.')) {
+            let full = format!("{ns}.{}", c.ty);
+            if full != module.name {
+                found = modules(&full);
+                if found.is_some() {
+                    c.ty = full;
+                }
+            }
+        }
         if let Some(m) = found.as_ref().filter(|m| m.fields.is_none() && m.supervisor.is_none()) {
             return Err(CompileError::new(
                 format!("`{}` is a {}: a child is a server, `Cache(...)`, or a supervisor, `Payments()`", c.ty, m.kind()),
                 c.span,
             ));
         }
-        let is_sup = c.ty == module.name || found.is_some_and(|m| m.supervisor.is_some());
+        let is_sup = c.ty == module.name || found.as_ref().is_some_and(|m| m.supervisor.is_some());
         if !is_sup {
+            // `Cart(user_id: _)`: the key's types are the fields' types.
+            if let (false, Some(server)) = (c.keys.is_empty(), found.as_ref()) {
+                let fields = server.fields.clone().unwrap_or_default();
+                let f = format!("child@{}", c.name);
+                let g = module.functions.iter_mut().find(|g| g.name == f).unwrap();
+                for (k, p) in c.keys.iter().zip(g.params.iter_mut().skip(1)) {
+                    let Some(field) = fields.iter().find(|x| x.name == *k) else {
+                        let names: Vec<String> = fields.iter().map(|x| format!("`{}`", x.name)).collect();
+                        return Err(CompileError::new(format!("server `{}` has no field `{k}` (it has: {})", c.ty, names.join(", ")), c.span));
+                    };
+                    p.ty = field.ty.clone();
+                }
+            }
             continue;
         }
         let f = format!("child@{}", c.name);

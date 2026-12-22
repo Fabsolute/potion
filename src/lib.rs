@@ -442,7 +442,22 @@ fn compile_units(
     }
 
     let program: Vec<&ast::Module> = units.iter().map(|u| &u.module).collect();
-    Ok(units
+    // Servers a supervisor opens per key need the run-time module.
+    let keyed = units.iter().any(|u| u.module.supervisor.as_ref().is_some_and(|s| s.children.iter().any(|c| !c.keys.is_empty())));
+    let runtime = keyed.then(|| CompileOutput {
+        module: codegen::KEYED_MODULE.trim_start_matches("Potion.").to_string(),
+        forms: codegen::KEYED_FORMS.to_string(),
+        bridge: String::new(),
+        rust: None,
+        rust_shims: Vec::new(),
+        rust_setup: RustSetup::default(),
+        path: PathBuf::from("keyed.erl"),
+        source: String::new(),
+        warnings: Vec::new(),
+        extern_only: false,
+        kind: "runtime",
+    });
+    let outputs: Vec<CompileOutput> = units
         .iter()
         .zip(warnings)
         .map(|(u, warnings)| {
@@ -481,7 +496,8 @@ fn compile_units(
                 kind: u.module.kind(),
             }
         })
-        .collect())
+        .collect();
+    Ok(outputs.into_iter().chain(runtime).collect())
 }
 
 /// Where module `name` lives: `<name>.potion` next to `from_file`, else in the
@@ -799,7 +815,17 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
     }
     fn expr(e: &ast::Expr, out: &mut Vec<(String, error::Span)>) {
         match &e.kind {
-            ExprKind::RemoteCall(m, f, _) if resolve::upper(f) => add(&format!("{m}.{f}"), e.span, out),
+            ExprKind::RemoteCall(m, f, _) if resolve::upper(f) => {
+                add(&format!("{m}.{f}"), e.span, out);
+                // `App.Cart(42)`, `App.PaymentsEu.Cart(42)`: maybe a server a
+                // supervisor opens per key.
+                if resolve::upper(m) {
+                    add(m, e.span, out);
+                    for (i, _) in m.match_indices('.') {
+                        add(&m[..i], e.span, out);
+                    }
+                }
+            }
             ExprKind::RemoteCall(m, _, _) | ExprKind::FnRef(m, _) => {
                 add(m, e.span, out);
                 // `App.PaymentsEu.Ledger.add(1)`: maybe a path from supervisor `App`.

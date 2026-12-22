@@ -1,0 +1,138 @@
+%% Servers a supervisor opens at run time, one per key: the entry
+%% `Cart(user_id: _)` of `supervisor App`.
+%%
+%% Each entry has a pool: a supervisor registered under the entry's path
+%% ('Potion.App.Cart'), which owns an ETS table of the same name. The table
+%% holds the entry ({entry, Entry}) and, per open key, {{key, Key}, Pid}.
+%% Under the pool each key has its own small supervisor (temporary in the
+%% pool), which restarts the key's server within the limit of the entry's
+%% supervisor: a key that keeps crashing closes alone, the others stay.
+%%
+%% A server is reached as {via, 'Potion.keyed@', {Pool, Key}}, the way
+%% gen_server names it; keys never become atoms.
+%%
+%% Entry = {SupervisorModule, Child, Prefix, Manual, Intensity, Period}.
+%% SupervisorModule:'start_key@'(Child, Key, Prefix) starts the server.
+%%
+%% The compiler embeds this module as abstract format (keyed.forms, made
+%% from this file; tests/beam.rs checks the two agree).
+-module('Potion.keyed@').
+-behaviour(supervisor).
+-export([init/1, 'pool@'/2, 'key@'/2, 'server@'/2, whereis_name/1, send/2, register_name/2, unregister_name/1,
+         'get@'/2, 'find@'/2, 'keys@'/1, 'stop@'/2, 'start@'/2]).
+
+'pool@'(Pool, Entry) -> supervisor:start_link({local, Pool}, 'Potion.keyed@', {pool, Pool, Entry}).
+
+init({pool, Pool, Entry}) ->
+    Pool = ets:new(Pool, [named_table, public, set, {read_concurrency, true}]),
+    true = ets:insert(Pool, {entry, Entry}),
+    {ok, {#{strategy => one_for_one, intensity => 1, period => 1}, []}};
+init({key, Pool, Key}) ->
+    {_, _, _, _, Intensity, Period} = entry(Pool),
+    {ok, {#{strategy => one_for_one, intensity => Intensity, period => Period},
+          [#{id => server, start => {'Potion.keyed@', 'server@', [Pool, Key]}}]}}.
+
+'key@'(Pool, Key) -> supervisor:start_link('Potion.keyed@', {key, Pool, Key}).
+
+'server@'(Pool, Key) ->
+    {Sup, Child, Prefix, _, _, _} = entry(Pool),
+    case Sup:'start_key@'(Child, Key, Prefix) of
+        {ok, Pid} ->
+            true = ets:insert(Pool, {{key, Key}, Pid}),
+            {ok, Pid};
+        Other -> Other
+    end.
+
+entry(Pool) ->
+    [{entry, Entry}] = ets:lookup(Pool, entry),
+    Entry.
+
+%% The pool's entry, or none when the pool is not running.
+running(Pool) ->
+    try ets:lookup(Pool, entry) of
+        [{entry, Entry}] -> Entry;
+        [] -> none
+    catch error:badarg -> none
+    end.
+
+whereis_name({Pool, Key}) ->
+    try ets:lookup(Pool, {key, Key}) of
+        [{_, Pid}] ->
+            case erlang:is_process_alive(Pid) of
+                true -> Pid;
+                false -> undefined
+            end;
+        [] -> undefined
+    catch error:badarg -> undefined
+    end.
+
+send(Name, Msg) ->
+    case whereis_name(Name) of
+        undefined -> erlang:exit({badarg, {Name, Msg}});
+        Pid -> erlang:send(Pid, Msg), Pid
+    end.
+
+register_name(_Name, _Pid) -> no.
+
+unregister_name(_Name) -> ok.
+
+via(Pool, Key) -> {via, 'Potion.keyed@', {Pool, Key}}.
+
+%% Starts the key's server: ok, or already_started (one start wins: the
+%% pool starts its children one at a time). Raises if it cannot start.
+open(Pool, Key) ->
+    Spec = #{id => Key, start => {'Potion.keyed@', 'key@', [Pool, Key]}, restart => temporary, type => supervisor},
+    case supervisor:start_child(Pool, Spec) of
+        {ok, _} -> ok;
+        {error, {already_started, _}} -> already_started;
+        {error, Reason} -> erlang:error({server_start_failed, Pool, Key, Reason})
+    end.
+
+%% `App.Cart(42)`: opened first unless running, or `manual`, or the pool is
+%% not running (then a call fails as for any server that is not running).
+'get@'(Pool, Key) ->
+    case whereis_name({Pool, Key}) of
+        undefined ->
+            case running(Pool) of
+                {_, _, _, false, _, _} -> open(Pool, Key);
+                _ -> ok
+            end;
+        _ -> ok
+    end,
+    via(Pool, Key).
+
+'find@'(Pool, Key) ->
+    case whereis_name({Pool, Key}) of
+        undefined -> none;
+        _ -> {ok, via(Pool, Key)}
+    end.
+
+'keys@'(Pool) ->
+    try ets:tab2list(Pool) of
+        Rows -> lists:sort([K || {{key, K}, P} <- Rows, erlang:is_process_alive(P)])
+    catch error:badarg -> []
+    end.
+
+'stop@'(Pool, Key) ->
+    try
+        _ = supervisor:terminate_child(Pool, Key),
+        ets:delete(Pool, {key, Key})
+    catch
+        exit:_ -> ok;
+        error:badarg -> ok
+    end,
+    ok.
+
+'start@'(Pool, Key) ->
+    case whereis_name({Pool, Key}) of
+        undefined ->
+            case running(Pool) of
+                none -> erlang:error({server_not_running, Pool});
+                _ ->
+                    case open(Pool, Key) of
+                        ok -> {ok, via(Pool, Key)};
+                        already_started -> {error, already_started}
+                    end
+            end;
+        _ -> {error, already_started}
+    end.

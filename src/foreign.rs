@@ -112,7 +112,7 @@ pub fn write_bridges(project: &Project, outputs: &[crate::CompileOutput]) -> Res
     let out_dir = &project.output;
     let mut keep = Vec::new();
     if project.elixir {
-        for out in outputs.iter().filter(|o| !o.extern_only) {
+        for out in outputs.iter().filter(|o| !o.extern_only && !o.bridge.is_empty()) {
             let name = crate::codegen::bridge_module(&out.module);
             let abstr = out_dir.join(format!("{name}.abstr"));
             std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;

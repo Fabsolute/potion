@@ -86,6 +86,8 @@ impl Type {
             (Type::Struct(x, _), Type::Struct(y, _)) => x != y,
             // A server may be a pid.
             (Type::Server(_), Type::Pid(_)) | (Type::Pid(_), Type::Server(_)) => false,
+            // A server opened per key is `{via, Module, {Pool, Key}}`.
+            (Type::Server(_), Type::Tuple(ts)) | (Type::Tuple(ts), Type::Server(_)) => ts.len() != 3,
             _ => tag(a) != tag(b),
         }
     }
@@ -366,6 +368,13 @@ pub struct Child {
     /// Named with `as`. An unnamed supervisor child adds nothing to paths:
     /// its children are its parent's (`App.Ledger`).
     pub named: bool,
+    /// `Cart(user_id: _)`: the fields given at run time, in the order
+    /// written. A server per key, reached as `App.Cart(42)`; empty for an
+    /// ordinary child.
+    pub keys: Vec<String>,
+    /// `manual Room(number: _)`: opened only by `App.Room.start(3)`, not on
+    /// first use.
+    pub manual: bool,
     /// For a supervisor child, its full name (set by
     /// `resolve::qualified_types`, which also drops its `child@` function);
     /// `None` for a server, whose type is the return type of `child@<name>`.

@@ -2757,3 +2757,119 @@ fn supervisor_paths_across_files() {
     }
     assert_erlang(&dir, &["begin ok = 'Potion.App':start(), 4 =:= 'Potion.Use':f() end"]);
 }
+
+#[test]
+fn servers_opened_per_key() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("Carts.potion");
+    let extra = "module KeyedUse {\n\
+        export function clear(u: int): list<string> { App.Cart(u).add(\"x\"); send(App.Cart(u), :clear); return App.Cart(u).items(); }\n\
+        export function by_pid(u: int): list<string> { App.Cart(u).add(\"x\"); let p: pid<:clear> = App.Cart(u); send(p, :clear); return App.Cart(u).items(); }\n\
+        export function held(u: int): server<Cart> { return App.Cart(u); }\n\
+        export function is_server(x: server<Cart> | (int, int)): bool { return match x { (a, b) -> false, s -> true }; }\n\
+    }\n";
+    let dir = out_dir("keyed");
+    let modules = build_files(&[("Carts.potion", &example), ("KeyedUse.potion", extra)], &potion::Options::default(), &dir);
+    assert!(modules.contains(&"keyed@".to_string()), "{modules:?}");
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Carts':demo() =:= {1, [<<\"milk\">>, <<\"tea\">>], [42], <<\"Lund 3\">>}",
+            // `find` does not open; `limit: 3` holds; `send`, and the pid.
+            "{true, false} =:= {'Potion.Carts':find(42), 'Potion.Carts':find(8)}",
+            "{3, 3} =:= {'Potion.Cart':add('Potion.KeyedUse':held(42), <<\"a\">>), 'Potion.Cart':add('Potion.KeyedUse':held(42), <<\"b\">>)}",
+            "[] =:= 'Potion.KeyedUse':clear(42)",
+            "[] =:= 'Potion.KeyedUse':by_pid(43)",
+            "{true, false} =:= {'Potion.KeyedUse':is_server('Potion.KeyedUse':held(1)), 'Potion.KeyedUse':is_server({1, 2})}",
+            // Fifty processes asking for one key at once get one server.
+            "begin Self = self(), [spawn(fun() -> Self ! {got, 'Potion.keyed@':whereis_name(element(3, 'Potion.KeyedUse':held(500)))} end) || _ <- lists:seq(1, 50)], \
+             Pids = [receive {got, P} -> P end || _ <- lists:seq(1, 50)], [_] = lists:usort(Pids), is_pid(hd(Pids)) end",
+            // A crashed server opens again with the same key; a handle taken
+            // before still reaches it.
+            "begin H = 'Potion.KeyedUse':held(9), 2 = 'Potion.Cart':add(H, <<\"a\">>) + 1, Old = 'Potion.keyed@':whereis_name(element(3, H)), \
+             ok = 'Potion.Cart':crash(H), \
+             Wait = fun W(0) -> timeout; W(N) -> case 'Potion.keyed@':whereis_name(element(3, H)) of P when is_pid(P), P =/= Old -> P; _ -> timer:sleep(10), W(N - 1) end end, \
+             true = is_pid(Wait(300)), {[], 9} =:= {'Potion.Cart':items(H), 'Potion.Cart':owner(H)} end",
+            // One key crashing again and again closes alone (`App`'s limit,
+            // 3 restarts in 5 seconds); the others and `App` stay.
+            "begin K = 'Potion.KeyedUse':held(11), Crash = fun C(0) -> ok; C(N) -> case 'Potion.keyed@':whereis_name(element(3, K)) of undefined -> ok; P -> \
+             Ref = monitor(process, P), exit(P, kill), receive {'DOWN', Ref, _, _, _} -> ok end, timer:sleep(20), C(N - 1) end end, Crash(6), \
+             undefined = 'Potion.keyed@':whereis_name(element(3, K)), true = is_pid(whereis('Potion.App')), \
+             true = lists:member(42, 'Potion.keyed@':'keys@'('Potion.App.Cart')), false = lists:member(11, 'Potion.keyed@':'keys@'('Potion.App.Cart')), \
+             1 =:= 'Potion.Cart':add('Potion.KeyedUse':held(11), <<\"back\">>) end",
+            // `manual`: not opened on use, so a call fails as for any server
+            // that is not running; `stop` closes it again.
+            "begin R = 'Potion.keyed@':'get@'('Potion.App.Room', {<<\"Oslo\">>, 1}), {'EXIT', {noproc, _}} = (catch 'Potion.Room':enter(R)), \
+             none = 'Potion.keyed@':'find@'('Potion.App.Room', {<<\"Oslo\">>, 1}), ok = 'Potion.keyed@':'stop@'('Potion.App.Room', {<<\"Lund\">>, 3}), \
+             [] =:= 'Potion.keyed@':'keys@'('Potion.App.Room') end",
+            // Copies have their own carts.
+            "'Potion.Carts':copies() =:= {2, 1}",
+        ],
+    );
+    // Checked as the editor does, in a plain folder: a file naming only
+    // `App.Cart(42)` (and `Shop.App` in a namespace, from `use Shop`).
+    let plain = out_dir("keyed_plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let cart = "server Cart(user_id: int, items: list<string> = []) { export call count(state: Cart): int { return state.user_id; } }";
+    std::fs::write(plain.join("Cart.potion"), cart).unwrap();
+    std::fs::write(plain.join("App.potion"), "supervisor Inner { Cart(user_id: _); }\nsupervisor App { Inner() as Eu; }").unwrap();
+    let user = "module Use { export function f(): int { return App.Eu.Cart(42).count() + List.length(App.Eu.Cart.keys()); } }";
+    std::fs::write(plain.join("Use.potion"), user).unwrap();
+    potion::check_file(&plain.join("Use.potion"), user, &[]).unwrap_or_else(|e| panic!("plain: {}", e.message));
+    let plain = out_dir("keyed_namespace");
+    std::fs::create_dir_all(plain.join("Shop")).unwrap();
+    std::fs::write(plain.join("Shop/Cart.potion"), format!("namespace Shop;\n{cart}")).unwrap();
+    std::fs::write(plain.join("Shop/App.potion"), "namespace Shop;\nsupervisor App { Cart(user_id: _); }").unwrap();
+    let user = "use Shop;\nmodule Use2 { export function f(): int { App.start(); return App.Cart(42).count(); } }";
+    std::fs::write(plain.join("Use2.potion"), user).unwrap();
+    potion::check_file(&plain.join("Use2.potion"), user, &[]).unwrap_or_else(|e| panic!("namespace: {}", e.message));
+    let outs = potion::compile_files_with(&[plain.join("Use2.potion")], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    for o in &outs {
+        potion::erlc(&potion::write_forms(o, &plain).unwrap(), &plain).unwrap();
+    }
+    assert_erlang(&plain, &["42 =:= 'Potion.Use2':f()"]);
+    // Mistakes.
+    let cases: &[(&str, &str)] = &[
+        ("module U { export function f() { App.Cart(\"42\").items(); } }", "the key of `App.Cart` is `int`"),
+        ("module U { export function f() { let c = App.Cart; } }", "`App.Cart` is opened per key: give the key, as in `App.Cart(42)`"),
+        ("module U { export function f() { App.Cart(1, 2).items(); } }", "`App.Cart` takes 1 argument (the key), as in `App.Cart(42)`, found 2"),
+        ("module U { export function f() { App.Cart.get(1); } }", "`App.Cart` itself has `find`, `keys`, `start` and `stop`"),
+        ("module U { export function f() { App.Room(\"Lund\").enter(); } }", "`App.Room` takes 2 arguments (the key), as in `App.Room(\"ada\", 42)`, found 1"),
+        ("module U { export function f() { App.Room.keys(1); } }", "`App.Room.keys` takes 0 arguments (the key), found 1"),
+        ("supervisor B { Cart(user_id: _); }\nmodule U { export function f() { B.Cart(1).items(); App.Eu.Cart(1).items(); } }", "supervisor `App` has no server `App.Eu.Cart`"),
+    ];
+    for (user, expected) in cases {
+        let message = compile_error(&[("Carts.potion", &example), ("U.potion", user)], &potion::Options::default());
+        assert!(message.contains(expected), "{user}: {message}");
+    }
+    let server = "server C(id: int, n: int = 0) { export call get(state: C): int { return state.n; } }\n";
+    let cases: &[(&str, &str)] = &[
+        ("supervisor S { manual C(id: 1); }", "`manual` is for servers opened per key: give the key fields `_`, as in `manual C(id: _);`"),
+        ("supervisor S { C(id: [_]); }", "`_` stands for a whole field given at run time"),
+        ("supervisor S { C(_); }", "`_` stands for a whole field given at run time"),
+        ("supervisor S { C(nope: _); }", "server `C` has no field `nope` (it has: `id`, `n`)"),
+        ("server G(c: server<C>) { export call get(state: G): int { return 1; } }\nsupervisor S { C(id: _); G(c: C); }", "`C` is opened per key, so it is no single server to pass"),
+        ("supervisor S { C(id: 1); }\nmodule U { export function f() { S.C(1).get(); } }", "`S.C` is one server, not one per key"),
+        ("supervisor P { C(id: 1); }\nsupervisor S { P(x: _); }", "supervisor `P` takes no values"),
+    ];
+    for (rest, expected) in cases {
+        let message = compile_error(&[("S.potion", &format!("{server}{rest}"))], &potion::Options::default());
+        assert!(message.contains(expected), "{rest}: {message}");
+    }
+}
+
+#[test]
+fn keyed_runtime_forms_match_source() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
+    //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
+    let out = Command::new("escript").args(["src/runtime/forms.escript", "src/runtime/keyed.erl"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout) == potion::codegen::KEYED_FORMS, "src/runtime/keyed.forms is out of date: remake it from keyed.erl");
+}

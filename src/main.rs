@@ -247,7 +247,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     }
 
     if cmd == "check" {
-        for out in &outputs {
+        for out in outputs.iter().filter(|o| o.kind != "runtime") {
             if out.extern_only {
                 println!("ok: extern declarations {}", out.path.display());
             } else {
