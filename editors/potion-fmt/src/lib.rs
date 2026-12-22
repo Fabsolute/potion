@@ -360,7 +360,9 @@ pub fn format(src: &str) -> Result<String, FormatError> {
     // Open `{`s. Blocks and match bodies save the bracket state around them
     // (a block arm inside `f(match (x) { ... })` starts at statement level).
     let mut braces: Vec<Brace> = Vec::new();
-    let mut saved: Vec<(Vec<bool>, bool)> = Vec::new();
+    // Per open block: brackets and statement continuation around it, and how
+    // far its opening line was indented past the statement (`|> (v) => {`).
+    let mut saved: Vec<(Vec<bool>, bool, usize)> = Vec::new();
     // Open `(`/`[`: whether it is the `(` right after `match`.
     let mut parens: Vec<bool> = Vec::new();
     let mut last_close_match = false;
@@ -419,15 +421,17 @@ pub fn format(src: &str) -> Result<String, FormatError> {
         match t {
             "{" if !map_open => {
                 braces.push(if match_open { Brace::Match } else { Brace::Block });
-                saved.push((std::mem::take(&mut brackets), stmt_cont));
                 out.push("{", true);
+                let line_indent = out.line.len() - out.line.trim_start().len();
+                let extra = (line_indent / 4).saturating_sub(out.indent);
+                saved.push((std::mem::take(&mut brackets), stmt_cont, extra));
                 let trailing_comment = tokens
                     .get(idx + 1)
                     .is_some_and(|n| n.kind == Kind::Comment && n.newlines_before == 0);
                 if !trailing_comment && !empty_block {
                     out.newline();
                 }
-                out.indent += 1;
+                out.indent += 1 + extra;
                 out.cont = 0;
                 stmt_cont = false;
             }
@@ -435,11 +439,11 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 braces.pop();
                 // After `}` the enclosing expression may go on (`},` `})`
                 // `};`); otherwise the statement ended with the block.
-                let saved_state = saved.pop().unwrap_or_default();
+                let (saved_brackets, saved_cont, extra) = saved.pop().unwrap_or_default();
                 let goes_on = tokens
                     .get(idx + 1)
-                    .is_some_and(|n| matches!(n.text.as_str(), "," | ")" | "]" | ";" | "."));
-                (brackets, stmt_cont) = if goes_on { saved_state } else { (Vec::new(), false) };
+                    .is_some_and(|n| matches!(n.text.as_str(), "," | ")" | "]" | ";" | "." | "|>"));
+                (brackets, stmt_cont) = if goes_on { (saved_brackets, saved_cont) } else { (Vec::new(), false) };
                 let closes_empty = prev_code.is_some_and(|p| p.text == "{");
                 if !closes_empty {
                     out.newline();
@@ -448,6 +452,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 out.cont = 0;
                 out.indent = out.indent.saturating_sub(1);
                 out.push("}", false);
+                out.indent = out.indent.saturating_sub(extra);
                 out.cont = stmt_cont as usize + brackets.iter().filter(|b| **b).count();
                 let next = tokens.get(idx + 1);
                 let joins = next.is_some_and(|n| {
@@ -807,6 +812,15 @@ module I {
     fn pipes() {
         let src = "module P {\nfunction f(xs:list<int>):string {\nlet n = xs|>List.reverse()|>lists.map(double,_);\nreturn xs\n|> List.filter((p) => p > 100)\n|>List.map(Int.to_string)\n|> String.join(\", \");\n}\n}\n";
         let want = "module P {\n    function f(xs: list<int>): string {\n        let n = xs |> List.reverse() |> lists.map(double, _);\n        return xs\n            |> List.filter((p) => p > 100)\n            |> List.map(Int.to_string)\n            |> String.join(\", \");\n    }\n}\n";
+        let out = format(src).unwrap();
+        assert_eq!(out, want);
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn lambdas_in_pipes() {
+        let src = "module P {\nfunction f(x: int, y: int): int {\nlet n = a()\n|> (v) => f(v, v)\n|> g();\nlet m = some() |> (v) => call_fn(x |> another_fn(y, v));\nlet k = a()\n|> (v) => {\nreturn v;\n}\n|> g();\nreturn List.map(xs, (t) => {\nreturn t;\n});\n}\n}\n";
+        let want = "module P {\n    function f(x: int, y: int): int {\n        let n = a()\n            |> (v) => f(v, v)\n            |> g();\n        let m = some() |> (v) => call_fn(x |> another_fn(y, v));\n        let k = a()\n            |> (v) => {\n                return v;\n            }\n            |> g();\n        return List.map(xs, (t) => {\n            return t;\n        });\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
