@@ -49,6 +49,10 @@ pub enum Tok {
     AndAnd,
     OrOr,
     Bang,
+    /// `|`: only to point `{m | k: v}` at `{...m, k: v}`
+    Pipe,
+    /// `...` in `{...m, key: value}`
+    Ellipsis,
     Eof,
 }
 
@@ -60,6 +64,16 @@ impl Tok {
             Tok::Str(_) => "string literal".to_string(),
             Tok::Eof => "end of file".to_string(),
             other => format!("`{}`", other.symbol()),
+        }
+    }
+
+    /// The text of a keyword token (`module`, `if`, ...), which can still be
+    /// an atom (`:module`), a map key (`{module: 1}`) or a field (`m.module`).
+    pub fn keyword(&self) -> Option<&'static str> {
+        match self {
+            Tok::Module | Tok::Export | Tok::Pure | Tok::Function | Tok::Return | Tok::Let | Tok::If | Tok::Else
+            | Tok::True | Tok::False | Tok::Extern | Tok::Unchecked => Some(self.symbol()),
+            _ => None,
         }
     }
 
@@ -102,6 +116,8 @@ impl Tok {
             Tok::AndAnd => "&&",
             Tok::OrOr => "||",
             Tok::Bang => "!",
+            Tok::Pipe => "|",
+            Tok::Ellipsis => "...",
             Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Eof => "?",
         }
     }
@@ -248,6 +264,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
 
         let next = chars.get(i + 1).copied();
         let (tok, len) = match (c, next) {
+            ('.', Some('.')) if chars.get(i + 2) == Some(&'.') => (Tok::Ellipsis, 3),
             ('=', Some('=')) => (Tok::EqEq, 2),
             ('!', Some('=')) => (Tok::NotEq, 2),
             ('<', Some('=')) => (Tok::Le, 2),
@@ -273,6 +290,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             ('<', _) => (Tok::Lt, 1),
             ('>', _) => (Tok::Gt, 1),
             ('!', _) => (Tok::Bang, 1),
+            ('|', _) => (Tok::Pipe, 1),
             _ => return Err(CompileError::new(format!("unexpected character `{c}`"), span)),
         };
         for _ in 0..len {

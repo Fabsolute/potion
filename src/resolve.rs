@@ -105,6 +105,10 @@ pub fn resolve(
 
 fn stmt(s: &mut Stmt, fix: &mut dyn FnMut(&mut String, Span)) {
     match s {
+        Stmt::LetPattern { pattern, value, .. } => {
+            expr(value, fix);
+            pattern.keys_mut().into_iter().for_each(|k| expr(k, fix));
+        }
         Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => expr(e, fix),
         Stmt::Return { value: None, .. } => {}
         Stmt::If { cond, then_body, else_body, .. } => {
@@ -116,18 +120,8 @@ fn stmt(s: &mut Stmt, fix: &mut dyn FnMut(&mut String, Span)) {
 
 fn expr(e: &mut Expr, fix: &mut dyn FnMut(&mut String, Span)) {
     let span = e.span;
-    match &mut e.kind {
-        ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) => expr(a, fix),
-        ExprKind::Binary(_, a, b) => {
-            expr(a, fix);
-            expr(b, fix);
-        }
-        ExprKind::Call(_, args) | ExprKind::List(args) => args.iter_mut().for_each(|a| expr(a, fix)),
-        ExprKind::ExternCall(c) => c.args.iter_mut().for_each(|a| expr(a, fix)),
-        ExprKind::RemoteCall(m, _, args) => {
-            fix(m, span);
-            args.iter_mut().for_each(|a| expr(a, fix));
-        }
-        _ => {}
+    if let ExprKind::RemoteCall(m, _, _) = &mut e.kind {
+        fix(m, span);
     }
+    e.children_mut().into_iter().for_each(|a| expr(a, fix));
 }

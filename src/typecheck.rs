@@ -243,73 +243,32 @@ pub fn warnings(module: &Module) -> Vec<Warning> {
 /// Every `Module.function` call (Potion name before type checking, BEAM module
 /// name after), for the unused-extern warning.
 fn extern_calls_stmt(s: &Stmt, out: &mut Vec<(String, String)>) {
-    match s {
-        Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => {
-            extern_calls_expr(e, out)
-        }
-        Stmt::Return { value: None, .. } => {}
-        Stmt::If { cond, then_body, else_body, .. } => {
-            extern_calls_expr(cond, out);
-            then_body.iter().chain(else_body.iter().flatten()).for_each(|s| extern_calls_stmt(s, out));
-        }
-    }
+    s.exprs().into_iter().for_each(|e| extern_calls_expr(e, out));
+    s.blocks().into_iter().flatten().for_each(|s| extern_calls_stmt(s, out));
 }
 
 fn extern_calls_expr(e: &Expr, out: &mut Vec<(String, String)>) {
     match &e.kind {
-        ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) => extern_calls_expr(a, out),
-        ExprKind::Binary(_, a, b) => {
-            extern_calls_expr(a, out);
-            extern_calls_expr(b, out);
-        }
-        ExprKind::Call(_, args) | ExprKind::List(args) => args.iter().for_each(|a| extern_calls_expr(a, out)),
-        ExprKind::RemoteCall(m, f, args) => {
-            out.push((m.clone(), f.clone()));
-            args.iter().for_each(|a| extern_calls_expr(a, out));
-        }
-        ExprKind::ExternCall(c) => {
-            out.push((c.module.clone(), c.function.clone()));
-            c.args.iter().for_each(|a| extern_calls_expr(a, out));
-        }
+        ExprKind::RemoteCall(m, f, _) => out.push((m.clone(), f.clone())),
+        ExprKind::ExternCall(c) => out.push((c.module.clone(), c.function.clone())),
         _ => {}
     }
+    e.children().into_iter().for_each(|a| extern_calls_expr(a, out));
 }
 
 fn local_calls_stmt(s: &Stmt, module: &str, out: &mut Vec<String>) {
-    match s {
-        Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => {
-            local_calls_expr(e, module, out)
-        }
-        Stmt::Return { value: None, .. } => {}
-        Stmt::If { cond, then_body, else_body, .. } => {
-            local_calls_expr(cond, module, out);
-            then_body.iter().chain(else_body.iter().flatten()).for_each(|s| local_calls_stmt(s, module, out));
-        }
-    }
+    s.exprs().into_iter().for_each(|e| local_calls_expr(e, module, out));
+    s.blocks().into_iter().flatten().for_each(|s| local_calls_stmt(s, module, out));
 }
 
 fn local_calls_expr(e: &Expr, module: &str, out: &mut Vec<String>) {
     match &e.kind {
-        ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) => local_calls_expr(a, module, out),
-        ExprKind::Binary(_, a, b) => {
-            local_calls_expr(a, module, out);
-            local_calls_expr(b, module, out);
-        }
-        ExprKind::Call(name, args) => {
-            out.push(name.clone());
-            args.iter().for_each(|a| local_calls_expr(a, module, out));
-        }
-        ExprKind::RemoteCall(m, name, args) => {
-            // `Self.f()` before type checking rewrites it to a local call.
-            if m == module {
-                out.push(name.clone());
-            }
-            args.iter().for_each(|a| local_calls_expr(a, module, out));
-        }
-        ExprKind::ExternCall(c) => c.args.iter().for_each(|a| local_calls_expr(a, module, out)),
-        ExprKind::List(items) => items.iter().for_each(|a| local_calls_expr(a, module, out)),
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Var(_) | ExprKind::Atom(_) | ExprKind::Str(_) => {}
+        ExprKind::Call(name, _) => out.push(name.clone()),
+        // `Self.f()` before type checking rewrites it to a local call.
+        ExprKind::RemoteCall(m, name, _) if m == module => out.push(name.clone()),
+        _ => {}
     }
+    e.children().into_iter().for_each(|a| local_calls_expr(a, module, out));
 }
 
 struct Scopes {
@@ -368,13 +327,33 @@ impl FnCtx<'_> {
                     }
                     None if has_unknown(&vt) => {
                         return Err(CompileError::new(
-                            format!("cannot infer the element type of this empty list: write `let {name}: list<int> = [];`"),
+                            format!("cannot infer the type of this empty list or map: write the type, as in `let {name}: list<int> = [];` or `let {name}: map<string, int> = {{}};`"),
                             value.span,
                         ))
                     }
                     None => vt,
                 };
                 scopes.stack.last_mut().unwrap().insert(name.clone(), vt);
+                Ok(false)
+            }
+            Stmt::LetPattern { pattern, value, .. } => {
+                let vt = self.expr(value, scopes)?;
+                let mut seen: Vec<&str> = Vec::new();
+                for (name, span) in pattern.names() {
+                    if seen.contains(&name) {
+                        return Err(CompileError::new(format!("`{name}` appears twice in this pattern"), span));
+                    }
+                    seen.push(name);
+                }
+                let mut bound = Vec::new();
+                self.bind(pattern, &vt, value.span, scopes, &mut bound).map_err(|err| match &value.kind {
+                    ExprKind::Map(entries) => shorthand_hint(err, entries),
+                    _ => err,
+                })?;
+                let scope = scopes.stack.last_mut().unwrap();
+                for (name, t) in bound {
+                    scope.insert(name, t);
+                }
                 Ok(false)
             }
             Stmt::Return { value: None, span } => {
@@ -444,30 +423,148 @@ impl FnCtx<'_> {
             ExprKind::Atom(_) => Type::Atom,
             ExprKind::Str(_) => Type::String,
             ExprKind::List(items) => {
+                let elem = self.unify(items.iter_mut().collect(), scopes, "a list")?;
+                Type::list(elem)
+            }
+            ExprKind::Tuple(items) => {
                 let mut types = Vec::new();
                 for item in items.iter_mut() {
                     let t = self.expr(item, scopes)?;
                     if t == Type::Void {
-                        return Err(CompileError::new("a list cannot hold a `void` value", item.span));
+                        return Err(CompileError::new("a tuple cannot hold a `void` value", item.span));
                     }
                     types.push(t);
                 }
-                // The element type: the first known one, except that mixed numbers
-                // become float (and int64 next to int becomes int).
-                let known: Vec<&Type> = types.iter().filter(|t| !has_unknown(t)).collect();
-                let elem = if known.is_empty() {
-                    types.first().cloned().unwrap_or(Type::Void)
-                } else if known.iter().all(|t| numeric(t)) && known.iter().any(|t| **t == Type::Float) {
-                    Type::Float
-                } else if known.iter().all(|t| matches!(t, Type::Int | Type::Int64)) && known.iter().any(|t| **t == Type::Int) {
-                    Type::Int
-                } else {
-                    known[0].clone()
+                Type::Tuple(types)
+            }
+            ExprKind::Map(entries) => {
+                let (keys, values): (Vec<&mut Expr>, Vec<&mut Expr>) = entries.iter_mut().map(|(k, v)| (k, v)).unzip();
+                let k = self.map_keys(keys, scopes)?;
+                let v = self.unify(values, scopes, "a map").map_err(|err| shorthand_hint(err, entries))?;
+                Type::map(k, v)
+            }
+            ExprKind::MapUpdate(base, entries) => {
+                let bt = self.expr(base, scopes)?;
+                let Type::Map(kt, vt) = &bt else {
+                    return Err(CompileError::new(format!("`{{...m}}` needs a map, found `{bt}`"), base.span));
                 };
-                for (item, t) in items.iter_mut().zip(&types) {
-                    coerce(&elem, item, t)?;
+                if has_unknown(&bt) {
+                    return Err(CompileError::new("cannot update an empty map literal; write the new map instead", base.span));
                 }
+                for (k, v) in entries.iter_mut() {
+                    let t = self.key(k, scopes)?;
+                    coerce(kt, k, &t)?;
+                    let t = self.expr(v, scopes)?;
+                    coerce(vt, v, &t)?;
+                }
+                bt.clone()
+            }
+            ExprKind::Field(target, field) => {
+                if let ExprKind::Var(name) = &target.kind {
+                    if scopes.lookup(name).is_none() {
+                        return Err(CompileError::new(
+                            format!("unknown variable `{name}` (to call a function of module `{name}`, write `{name}.{field}()`)"),
+                            target.span,
+                        ));
+                    }
+                }
+                let tt = self.expr(target, scopes)?;
+                match &tt {
+                    Type::Map(kt, vt) if **kt == Type::Atom => (**vt).clone(),
+                    Type::Map(kt, _) if !has_unknown(&tt) => {
+                        return Err(CompileError::new(
+                            format!("`.{field}` reads the atom key `:{field}`, but this map has `{kt}` keys: write `[\"{field}\"]` for a string key"),
+                            span,
+                        ))
+                    }
+                    _ => {
+                        return Err(CompileError::new(
+                            format!("`.{field}` reads a map with atom keys, found `{tt}`"),
+                            target.span,
+                        ))
+                    }
+                }
+            }
+            ExprKind::ListCons(heads, tail) => {
+                let tt = self.expr(tail, scopes)?;
+                let Type::List(tail_elem) = &tt else {
+                    return Err(CompileError::new(format!("`...` in a list needs a list, found `{tt}`"), tail.span));
+                };
+                let mut types = Vec::new();
+                for h in heads.iter_mut() {
+                    let t = self.expr(h, scopes)?;
+                    if t == Type::Void {
+                        return Err(CompileError::new("a list cannot hold a `void` value", h.span));
+                    }
+                    types.push(t);
+                }
+                if **tail_elem != Type::Void {
+                    types.push((**tail_elem).clone());
+                }
+                let elem = common_type(&types);
+                for h in heads.iter_mut() {
+                    let t = h.ty.clone().expect("typed");
+                    coerce(&elem, h, &t)?;
+                }
+                coerce(&Type::list(elem.clone()), tail, &tt)?;
                 Type::list(elem)
+            }
+            ExprKind::ListConcat(a, b) => {
+                let mut at = self.expr(a, scopes)?;
+                let mut bt = self.expr(b, scopes)?;
+                for (t, e) in [(&at, &**a), (&bt, &**b)] {
+                    if !matches!(t, Type::List(_)) {
+                        return Err(CompileError::new(format!("`...` in a list needs a list, found `{t}`"), e.span));
+                    }
+                }
+                if at != bt {
+                    if coerce(&at, b, &bt).is_ok() {
+                        bt = at.clone();
+                    } else if coerce(&bt, a, &at).is_ok() {
+                        at = bt.clone();
+                    }
+                }
+                if at != bt && !list_widens(&at, &bt) && !list_widens(&bt, &at) {
+                    return Err(CompileError::new(format!("cannot join a `{at}` and a `{bt}`"), span));
+                }
+                if list_widens(&at, &bt) { at } else { bt }
+            }
+            ExprKind::MapMerge(a, b) => {
+                let mut at = self.expr(a, scopes)?;
+                let mut bt = self.expr(b, scopes)?;
+                for (t, e) in [(&at, &**a), (&bt, &**b)] {
+                    if !matches!(t, Type::Map(..)) {
+                        return Err(CompileError::new(format!("`{{...m}}` needs a map, found `{t}`"), e.span));
+                    }
+                }
+                if at != bt {
+                    if coerce(&at, b, &bt).is_ok() {
+                        bt = at.clone();
+                    } else if coerce(&bt, a, &at).is_ok() {
+                        at = bt.clone();
+                    }
+                }
+                if at != bt && !list_widens(&at, &bt) && !list_widens(&bt, &at) {
+                    return Err(CompileError::new(format!("cannot merge a `{at}` and a `{bt}`"), span));
+                }
+                if list_widens(&at, &bt) { at } else { bt }
+            }
+            ExprKind::Index(target, key) => {
+                let tt = self.expr(target, scopes)?;
+                let Type::Map(kt, vt) = &tt else {
+                    let hint = if matches!(tt, Type::List(_)) {
+                        " (take a list apart with `let [first, ...rest] = xs;`, or call `lists:nth/2` through `extern`)"
+                    } else {
+                        ""
+                    };
+                    return Err(CompileError::new(format!("only maps can be indexed with `[...]`, found `{tt}`{hint}"), target.span));
+                };
+                if has_unknown(&tt) {
+                    return Err(CompileError::new("an empty map literal has no keys to read", target.span));
+                }
+                let t = self.expr(key, scopes)?;
+                coerce(kt, key, &t)?;
+                (**vt).clone()
             }
             ExprKind::Var(name) => scopes
                 .lookup(name)
@@ -507,11 +604,13 @@ impl FnCtx<'_> {
                     rt = if literal_to_int64(r)? { Type::Int64 } else { Type::Int };
                     lt = rt.clone();
                 }
-                // `xs == []`: the empty list takes the other side's type.
+                // `xs == []`, `t == (:a, 1)`: a literal list, tuple or map takes
+                // the other side's type (an empty one, or numbers that convert).
+                let literal = |e: &Expr| matches!(e.kind, ExprKind::List(_) | ExprKind::Tuple(_) | ExprKind::Map(_));
                 if matches!(op, BinOp::Eq | BinOp::Ne) && lt != rt {
-                    if has_unknown(&rt) && coerce(&lt, r, &rt).is_ok() {
+                    if literal(r) && coerce(&lt, r, &rt).is_ok() {
                         rt = lt.clone();
-                    } else if has_unknown(&lt) && coerce(&rt, l, &lt).is_ok() {
+                    } else if literal(l) && coerce(&rt, l, &lt).is_ok() {
                         lt = rt.clone();
                     }
                 }
@@ -562,6 +661,110 @@ impl FnCtx<'_> {
         Ok(ty)
     }
 
+    /// The common type of the items of a list or of a map's keys or values:
+    /// the first known one, except that mixed numbers become float (and int64
+    /// next to int becomes int). Converts the items to it. `Void` if there are
+    /// no items (the empty literal takes its type from context).
+    fn unify(&self, items: Vec<&mut Expr>, scopes: &Scopes, what: &str) -> Result<Type> {
+        let mut types = Vec::new();
+        let mut items = items;
+        for item in items.iter_mut() {
+            let t = self.expr(item, scopes)?;
+            if t == Type::Void {
+                return Err(CompileError::new(format!("{what} cannot hold a `void` value"), item.span));
+            }
+            types.push(t);
+        }
+        let elem = common_type(&types);
+        for (item, t) in items.iter_mut().zip(&types) {
+            coerce(&elem, item, t)?;
+        }
+        Ok(elem)
+    }
+
+    /// Binds the names of `pattern` against a value of type `t` (`span` is
+    /// the value's, for errors).
+    fn bind(&self, pattern: &mut Pattern, t: &Type, span: Span, scopes: &Scopes, out: &mut Vec<(String, Type)>) -> Result<()> {
+        match pattern {
+            Pattern::Skip => Ok(()),
+            Pattern::Name(name, s) => {
+                if has_unknown(t) {
+                    return Err(CompileError::new(format!("cannot infer the type of `{name}` (an empty list or map)"), *s));
+                }
+                out.push((name.clone(), t.clone()));
+                Ok(())
+            }
+            Pattern::Tuple(items, s) => {
+                let Type::Tuple(types) = t else {
+                    return Err(CompileError::new(format!("a tuple pattern `(...)` needs a tuple, found `{t}`"), span));
+                };
+                if types.len() != items.len() {
+                    return Err(CompileError::new(
+                        format!("this pattern has {} element(s) but the value is a `{t}` with {}", items.len(), types.len()),
+                        *s,
+                    ));
+                }
+                for (p, t) in items.iter_mut().zip(types) {
+                    self.bind(p, t, span, scopes, out)?;
+                }
+                Ok(())
+            }
+            Pattern::List(items, rest, s) => {
+                let Type::List(elem) = t else {
+                    return Err(CompileError::new(format!("a list pattern `[...]` needs a list, found `{t}`"), *s));
+                };
+                for p in items.iter_mut() {
+                    self.bind(p, elem, span, scopes, out)?;
+                }
+                if let Some(r) = rest {
+                    self.bind(r, t, span, scopes, out)?;
+                }
+                Ok(())
+            }
+            Pattern::Map(entries, s) => {
+                let Type::Map(kt, vt) = t else {
+                    let hint = match t {
+                        Type::Tuple(_) => "; to take a tuple apart write `let (a, b) = ...;`",
+                        _ => "",
+                    };
+                    return Err(CompileError::new(format!("a map pattern `{{...}}` needs a map, found `{t}`{hint}"), *s));
+                };
+                if has_unknown(t) {
+                    return Err(CompileError::new("an empty map literal has no keys to take apart", span));
+                }
+                for (k, p) in entries.iter_mut() {
+                    let found = self.key(k, scopes)?;
+                    coerce(kt, k, &found)?;
+                    self.bind(p, vt, span, scopes, out)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Map literal keys: like `unify`.
+    fn map_keys(&self, keys: Vec<&mut Expr>, scopes: &Scopes) -> Result<Type> {
+        let mut keys = keys;
+        for k in keys.iter_mut() {
+            self.key(k, scopes)?;
+        }
+        let types: Vec<Type> = keys.iter().map(|k| k.ty.clone().expect("typed")).collect();
+        let elem = common_type(&types);
+        for (k, t) in keys.iter_mut().zip(&types) {
+            coerce(&elem, k, t)?;
+        }
+        Ok(elem)
+    }
+
+    /// Types a map key.
+    fn key(&self, k: &mut Expr, scopes: &Scopes) -> Result<Type> {
+        let t = self.expr(k, scopes)?;
+        if t == Type::Void {
+            return Err(CompileError::new("a map key cannot be `void`", k.span));
+        }
+        Ok(t)
+    }
+
     fn call(&self, name: &str, sig: &Sig, args: &mut [Expr], scopes: &Scopes, span: Span) -> Result<Type> {
         if self.pure && sig.external.is_some() {
             return Err(CompileError::new(
@@ -589,6 +792,39 @@ impl FnCtx<'_> {
     }
 }
 
+/// `{a, b}` is the map `{a: a, b: b}`: an error about it may mean a tuple
+/// `(a, b)` was meant. (The parser gives a shorthand key the span of its value.)
+fn shorthand_hint(mut err: CompileError, entries: &[(Expr, Expr)]) -> CompileError {
+    let names: Vec<&str> = entries
+        .iter()
+        .filter_map(|(k, v)| match (&k.kind, &v.kind) {
+            (ExprKind::Atom(_), ExprKind::Var(n)) if k.span == v.span => Some(n.as_str()),
+            _ => None,
+        })
+        .collect();
+    if !names.is_empty() && names.len() == entries.len() {
+        let list = names.join(", ");
+        let tuple = if names.len() == 1 { format!("({list},)") } else { format!("({list})") };
+        err.message = format!("{} (`{{{list}}}` is a map with atom keys; for a tuple write `{tuple}`)", err.message);
+    }
+    err
+}
+
+/// See `FnCtx::unify`.
+fn common_type(types: &[Type]) -> Type {
+    let known: Vec<&Type> = types.iter().filter(|t| !has_unknown(t)).collect();
+    if known.is_empty() {
+        types.first().cloned().unwrap_or(Type::Void)
+    } else if known.iter().all(|t| numeric(t)) && known.iter().any(|t| **t == Type::Float) {
+        Type::Float
+    } else if known.iter().all(|t| matches!(t, Type::Int | Type::Int64)) && known.iter().any(|t| **t == Type::Int) {
+        Type::Int
+    } else {
+        known[0].clone()
+    }
+}
+
+
 fn numeric(t: &Type) -> bool {
     matches!(t, Type::Int | Type::Int64 | Type::Float)
 }
@@ -597,6 +833,8 @@ fn numeric(t: &Type) -> bool {
 fn has_unknown(t: &Type) -> bool {
     match t {
         Type::List(elem) => **elem == Type::Void || has_unknown(elem),
+        Type::Map(k, v) => **k == Type::Void || has_unknown(k) || has_unknown(v),
+        Type::Tuple(items) => items.iter().any(has_unknown),
         _ => false,
     }
 }
@@ -608,7 +846,7 @@ fn pure_type(name: &str, t: &Type, span: Span) -> Result<()> {
             format!("pure function `{name}` cannot use `int`; use `int64` (pure functions run natively on 64-bit integers)"),
             span,
         )),
-        Type::Atom | Type::String | Type::List(_) => Err(CompileError::new(
+        Type::Atom | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) => Err(CompileError::new(
             format!("pure function `{name}` cannot use `{t}` yet: pure functions run natively and only support int64, float and bool"),
             span,
         )),
@@ -659,29 +897,51 @@ fn coerce(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
             "type mismatch: expected `int64`, found `int` (use `(int64)` to convert; it fails if the value does not fit in 64 bits)",
             e.span,
         ))
-    } else if let (Type::List(want), Type::List(_)) = (expected, found) {
-        if let ExprKind::List(items) = &mut e.kind {
-            for item in items.iter_mut() {
-                let t = item.ty.clone().expect("typed");
-                coerce(want, item, &t)?;
-            }
-            e.ty = Some(expected.clone());
-            return Ok(());
+    } else if list_widens(expected, found) {
+        Ok(())
+    } else if let (Type::List(want), Type::List(_), ExprKind::List(items)) = (expected, found, &mut e.kind) {
+        // A literal converts element by element.
+        for item in items.iter_mut() {
+            let t = item.ty.clone().expect("typed");
+            coerce(want, item, &t)?;
         }
-        if list_widens(expected, found) {
-            return Ok(());
+        e.ty = Some(expected.clone());
+        Ok(())
+    } else if let (Type::Tuple(want), Type::Tuple(got), ExprKind::Tuple(items)) = (expected, found, &mut e.kind) {
+        if want.len() != got.len() {
+            return expect_type(expected, found, e.span);
         }
-        expect_type(expected, found, e.span)
+        for (item, w) in items.iter_mut().zip(want) {
+            let t = item.ty.clone().expect("typed");
+            coerce(w, item, &t)?;
+        }
+        e.ty = Some(expected.clone());
+        Ok(())
+    } else if let (Type::Tuple(_), ExprKind::Map(entries)) = (expected, &e.kind) {
+        Err(shorthand_hint(expect_type(expected, found, e.span).unwrap_err(), entries))
+    } else if let (Type::Map(wk, wv), Type::Map(..), ExprKind::Map(entries)) = (expected, found, &mut e.kind) {
+        for (k, v) in entries.iter_mut() {
+            let t = k.ty.clone().expect("typed");
+            coerce(wk, k, &t)?;
+            let t = v.ty.clone().expect("typed");
+            coerce(wv, v, &t)?;
+        }
+        e.ty = Some(expected.clone());
+        Ok(())
     } else {
         expect_type(expected, found, e.span)
     }
 }
 
-/// `list<int64>` is a `list<int>` (same BEAM integers), also nested.
+/// `int64` values are `int` values (same BEAM integers), also inside lists,
+/// tuples and maps: `list<int64>` is a `list<int>`.
 fn list_widens(expected: &Type, found: &Type) -> bool {
+    let fits = |a: &Type, b: &Type| a == b || list_widens(a, b);
     match (expected, found) {
         (Type::Int, Type::Int64) => true,
-        (Type::List(a), Type::List(b)) => a == b || list_widens(a, b),
+        (Type::List(a), Type::List(b)) => fits(a, b),
+        (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| fits(a, b)),
+        (Type::Map(ak, av), Type::Map(bk, bv)) => fits(ak, bk) && fits(av, bv),
         _ => false,
     }
 }
@@ -895,7 +1155,7 @@ mod tests {
         .unwrap();
         let cases = [
             ("module M { function f(): list<int> { return [1, :a]; } }", "expected `int`, found `atom`"),
-            ("module M { function f() { let x = []; } }", "cannot infer the element type"),
+            ("module M { function f() { let x = []; } }", "cannot infer the type of this empty list or map"),
             ("module M { function f(): atom { return \"ok\"; } }", "expected `atom`, found `string`"),
             ("module M { function f(x: list<int>): list<float> { return x; } }", "expected `list<float>`, found `list<int>`"),
             ("module M { function f(): bool { return :a < :b; } }", "cannot be applied"),
@@ -1011,5 +1271,58 @@ mod tests {
         // A private block for a shared name must point at the same module.
         let local = parse(lex("extern module other as Math { function f(); } module M { }").unwrap()).unwrap();
         assert!(ok.check_local(&local).unwrap_err().message.contains("is `other` here, but the shared declaration"));
+    }
+
+    #[test]
+    fn tuples_and_maps() {
+        let ok = |body: &str| {
+            let src = format!("module M {{ {body} }}");
+            check_src(&src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        };
+        let err = |body: &str, want: &str| {
+            let src = format!("module M {{ {body} }}");
+            let e = check_src(&src).expect_err(&src);
+            assert!(e.contains(want), "{src}: {e}");
+        };
+        ok("export function f(): (atom, int) { return (:ok, 5); }");
+        ok("export function f(): (float, list<int>) { return (1, []); }");
+        ok("export function f(): int { let (a, _, (b, c)) = (1, :x, (2, 3)); return a + b + c; }");
+        ok("export function f(): map<string, float> { return {\"a\": 1, \"b\": 2.5}; }");
+        ok("export function f(): map<float, int> { let m: map<float, int> = {1: 1}; return {...m, 2: 2}; }");
+        ok("export function f(): map<atom, float> { let a = {x: 1.5}; let b = {y: 2.5}; return {z: 1, ...a, w: 0, ...b}; }");
+        err("export function f(): map<atom, int> { let a = {x: 1}; return {...a, ...{\"y\": 2}}; }", "cannot merge");
+        err("export function f(): map<atom, int> { return {...5, a: 1}; }", "needs a map");
+        ok("export function f(): float { let m: map<float, float> = {1: 1}; return m[1]; }");
+        ok("export function f(): int { let m = {tea: 1}; return m.tea + m[:tea]; }");
+        ok("export function f(): bool { return {} == {a: 1} && (1, 2) != (2, 1); }");
+        ok("export function f(): bool { let t = (:tea, 2.5); return t == (:tea, 2) && [] == [1.5] && {a: 1.5} != {a: 1}; }");
+        ok("export function f(): int { let m = {module: 1, if: 2}; return m.module + m[:if]; }");
+        ok("export function f(): map<atom, int> { let a = 1; return {a, b: 2}; }");
+        ok("export function f(x: int64): (int,) { return (x,); }");
+        ok("export function f(): map<(int, int), list<int>> { return {[(1, 2)]: [3], [(0, 0)]: []}; }");
+        err("export function f(): int { let m = {\"tea\": 1}; return m.tea; }", "write `[\"tea\"]`");
+        err("export function f(): int { let t = (1, 2); return t[0]; }", "only maps can be indexed");
+        err("export function f(): int { let (a, b) = (1, 2, 3); return a; }", "has 2 element(s)");
+        err("export function f(): int { let m = {}; return 1; }", "cannot infer the type");
+        err("export function f(): int { let m = {a: 1, b: \"x\"}; return 1; }", "expected `int`, found `string`");
+        err("export function f(): (int, int) { let a = 1; let b = 2; return {a, b}; }", "for a tuple write `(a, b)`");
+        err("export function f(): int { let a = 1; let b = 2; let (x, y) = {a, b}; return x; }", "for a tuple write `(a, b)`");
+        ok("export function f(): int { let m = {tea: 1, cake: 2}; let {tea} = m; let {cake: c, tea: t} = m; return tea + c + t; }");
+        ok("export function f(): float { let m: map<float, (int, float)> = {1: (2, 3)}; let {1: (a, b)} = m; return b + a; }");
+        ok("export function f(k: string): int { let m = {\"x\": {y: 1}}; let {[k]: {y}} = m; return y; }");
+        ok("export function f(): int { let ((a, {b}), _) = ((1, {b: 2}), 3); return a + b; }");
+        err("export function f(): int { let {a, b} = (1, 2); return a; }", "write `let (a, b) = ...;`");
+        ok("export function f(xs: list<int>): int { if (xs == []) { return 0; } let [first, ...rest] = xs; return first + f(rest); }");
+        ok("export function f(xs: list<float>): list<float> { return [0, ...xs]; }");
+        err("export function f(xs: list<int>): list<float> { return [0.5, ...xs]; }", "expected `list<float>`, found `list<int>`");
+        ok("export function f(xs: list<int64>): list<int> { return [...xs, 4, ...[5]]; }");
+        ok("export function f(): int { let [(a, {b}), _, ...[(c, _), ..._]] = [(1, {b: 2}), (3, {b: 4}), (5, {b: 6})]; return a + b + c; }");
+        err("export function f(xs: list<int>): int { return xs[0]; }", "let [first, ...rest] = xs;");
+        err("export function f(xs: list<int>): list<int> { return [...xs, \"a\"]; }", "cannot join a `list<int>` and a `list<string>`");
+        err("export function f(): int { let [a] = (1,); return a; }", "needs a list");
+        err("export function f(): int { let m = {\"tea\": 1}; let {tea} = m; return tea; }", "expected `string`, found `atom`");
+        err("export function f(): int { let {a} = 5; return a; }", "needs a map, found `int`");
+        err("export pure function f(): int64 { let t = (1, 2); return 1; }", "cannot use `(int64, int64)`");
+        err("export function f(): int { return Math.pi; }", "write `Math.pi()`");
     }
 }

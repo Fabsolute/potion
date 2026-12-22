@@ -18,11 +18,20 @@ pub enum Type {
     String,
     /// A list of values of one type: `[1, 2, 3]`.
     List(Box<Type>),
+    /// A tuple: `(atom, int)`, value `(:ok, 5)`; `{ok, 5}` on the BEAM.
+    Tuple(Vec<Type>),
+    /// A map from keys of one type to values of one type: `map<string, int>`,
+    /// value `{"tea": 3}`.
+    Map(Box<Type>, Box<Type>),
 }
 
 impl Type {
     pub fn list(elem: Type) -> Type {
         Type::List(Box::new(elem))
+    }
+
+    pub fn map(key: Type, value: Type) -> Type {
+        Type::Map(Box::new(key), Box::new(value))
     }
 }
 
@@ -39,6 +48,13 @@ impl std::fmt::Display for Type {
             // The element type of an empty list literal is only known from context.
             Type::List(elem) if **elem == Type::Void => return f.write_str("list<?>"),
             Type::List(elem) => return write!(f, "list<{elem}>"),
+            Type::Map(k, _) if **k == Type::Void => return f.write_str("map<?, ?>"),
+            Type::Map(k, v) => return write!(f, "map<{k}, {v}>"),
+            Type::Tuple(items) if items.len() == 1 => return write!(f, "({},)", items[0]),
+            Type::Tuple(items) => {
+                let items: Vec<String> = items.iter().map(|t| t.to_string()).collect();
+                return write!(f, "({})", items.join(", "));
+            }
         };
         f.write_str(s)
     }
@@ -165,6 +181,13 @@ pub enum Stmt {
         value: Option<Expr>,
         span: Span,
     },
+    /// `let (status, _, value) = expr;`, `let {tea, coffee: c} = m;`: takes a
+    /// tuple or a map apart. `pattern` is a `Pattern::Tuple` or `Pattern::Map`.
+    LetPattern {
+        pattern: Pattern,
+        value: Expr,
+        span: Span,
+    },
     If {
         cond: Expr,
         then_body: Vec<Stmt>,
@@ -181,9 +204,60 @@ impl Stmt {
     pub fn span(&self) -> Span {
         match self {
             Stmt::Let { span, .. }
+            | Stmt::LetPattern { span, .. }
             | Stmt::Return { span, .. }
             | Stmt::If { span, .. }
             | Stmt::Expr { span, .. } => *span,
+        }
+    }
+}
+
+/// A pattern in `let (a, _, (b, c)) = ...;` or `let {tea, "x": y} = ...;`.
+#[derive(Debug, Clone)]
+pub enum Pattern {
+    Name(String, Span),
+    /// `_`: the element is not bound.
+    Skip,
+    Tuple(Vec<Pattern>, Span),
+    /// `{tea, coffee: c, "x": y, [key]: z}`: each key (an expression, like in a
+    /// map literal) and the pattern its value must match. Other keys may exist;
+    /// a missing key raises `{badkey, Key}`.
+    Map(Vec<(Expr, Pattern)>, Span),
+    /// `[a, b]` (exactly two elements) or `[first, ...rest]`; a list of
+    /// another length raises `{badmatch, List}`.
+    List(Vec<Pattern>, Option<Box<Pattern>>, Span),
+}
+
+impl Pattern {
+    /// The bound names, in order.
+    pub fn names(&self) -> Vec<(&str, Span)> {
+        match self {
+            Pattern::Name(n, s) => vec![(n.as_str(), *s)],
+            Pattern::Skip => vec![],
+            Pattern::Tuple(items, _) => items.iter().flat_map(|p| p.names()).collect(),
+            Pattern::Map(entries, _) => entries.iter().flat_map(|(_, p)| p.names()).collect(),
+            Pattern::List(items, rest, _) => items.iter().chain(rest.as_deref()).flat_map(|p| p.names()).collect(),
+        }
+    }
+
+    /// The key expressions of map patterns, in order.
+    pub fn keys(&self) -> Vec<&Expr> {
+        match self {
+            Pattern::Name(..) | Pattern::Skip => vec![],
+            Pattern::Tuple(items, _) => items.iter().flat_map(|p| p.keys()).collect(),
+            Pattern::Map(entries, _) => entries.iter().flat_map(|(k, p)| std::iter::once(k).chain(p.keys())).collect(),
+            Pattern::List(items, rest, _) => items.iter().chain(rest.as_deref()).flat_map(|p| p.keys()).collect(),
+        }
+    }
+
+    pub fn keys_mut(&mut self) -> Vec<&mut Expr> {
+        match self {
+            Pattern::Name(..) | Pattern::Skip => vec![],
+            Pattern::Tuple(items, _) => items.iter_mut().flat_map(|p| p.keys_mut()).collect(),
+            Pattern::Map(entries, _) => {
+                entries.iter_mut().flat_map(|(k, p)| std::iter::once(k).chain(p.keys_mut())).collect()
+            }
+            Pattern::List(items, rest, _) => items.iter_mut().chain(rest.as_deref_mut()).flat_map(|p| p.keys_mut()).collect(),
         }
     }
 }
@@ -252,6 +326,22 @@ pub enum ExprKind {
     Str(String),
     /// `[a, b, c]`
     List(Vec<Expr>),
+    /// `[a, b, ...tail]`: cons cells in front of `tail`, which is not copied.
+    ListCons(Vec<Expr>, Box<Expr>),
+    /// `[...a, ...b]`: `a ++ b` (copies `a`).
+    ListConcat(Box<Expr>, Box<Expr>),
+    /// `(a, b)`, `(a,)`
+    Tuple(Vec<Expr>),
+    /// `{"tea": 3, "coffee": 5}`, `{}`
+    Map(Vec<(Expr, Expr)>),
+    /// `{...prices, "tea": 4}`: `prices` with keys added or replaced.
+    MapUpdate(Box<Expr>, Vec<(Expr, Expr)>),
+    /// `{...a, ...b}`: the keys of both, `b`'s values win (maps:merge/2).
+    MapMerge(Box<Expr>, Box<Expr>),
+    /// `prices["tea"]`: raises `{badkey, Key}` if the key is missing.
+    Index(Box<Expr>, Box<Expr>),
+    /// `prices.tea`: the same as `prices[:tea]`.
+    Field(Box<Expr>, String),
     /// Implicit `int` -> `float` conversion, inserted by the type checker where a
     /// `float` is expected and an `int` is given (`Geometry.area(3, 4)`).
     /// Integer literals are converted in place instead (`3` becomes `3.0`).
@@ -283,5 +373,65 @@ pub struct Expr {
 impl Expr {
     pub fn new(kind: ExprKind, span: Span) -> Self {
         Expr { kind, span, ty: None }
+    }
+
+    /// The direct subexpressions, in evaluation order.
+    pub fn children(&self) -> Vec<&Expr> {
+        match &self.kind {
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) => vec![a],
+            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::MapMerge(a, b) | ExprKind::ListConcat(a, b) => vec![a, b],
+            ExprKind::ListCons(heads, tail) => heads.iter().chain(std::iter::once(&**tail)).collect(),
+            ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) | ExprKind::List(args) | ExprKind::Tuple(args) => {
+                args.iter().collect()
+            }
+            ExprKind::ExternCall(c) => c.args.iter().collect(),
+            ExprKind::Map(entries) => entries.iter().flat_map(|(k, v)| [k, v]).collect(),
+            ExprKind::MapUpdate(base, entries) => {
+                std::iter::once(&**base).chain(entries.iter().flat_map(|(k, v)| [k, v])).collect()
+            }
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Var(_) | ExprKind::Atom(_) | ExprKind::Str(_) => {
+                vec![]
+            }
+        }
+    }
+
+    /// The direct subexpressions, mutable.
+    pub fn children_mut(&mut self) -> Vec<&mut Expr> {
+        match &mut self.kind {
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) => vec![a],
+            ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) | ExprKind::MapMerge(a, b) | ExprKind::ListConcat(a, b) => vec![a, b],
+            ExprKind::ListCons(heads, tail) => heads.iter_mut().chain(std::iter::once(&mut **tail)).collect(),
+            ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) | ExprKind::List(args) | ExprKind::Tuple(args) => {
+                args.iter_mut().collect()
+            }
+            ExprKind::ExternCall(c) => c.args.iter_mut().collect(),
+            ExprKind::Map(entries) => entries.iter_mut().flat_map(|(k, v)| [k, v]).collect(),
+            ExprKind::MapUpdate(base, entries) => {
+                std::iter::once(&mut **base).chain(entries.iter_mut().flat_map(|(k, v)| [k, v])).collect()
+            }
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Var(_) | ExprKind::Atom(_) | ExprKind::Str(_) => {
+                vec![]
+            }
+        }
+    }
+}
+
+impl Stmt {
+    /// The expressions directly in this statement (not in nested blocks).
+    pub fn exprs(&self) -> Vec<&Expr> {
+        match self {
+            Stmt::LetPattern { pattern, value, .. } => std::iter::once(value).chain(pattern.keys()).collect(),
+            Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
+            Stmt::If { cond, .. } => vec![cond],
+            Stmt::Return { value: None, .. } => vec![],
+        }
+    }
+
+    /// The nested blocks of an `if`.
+    pub fn blocks(&self) -> Vec<&[Stmt]> {
+        match self {
+            Stmt::If { then_body, else_body, .. } => std::iter::once(then_body.as_slice()).chain(else_body.as_deref()).collect(),
+            _ => vec![],
+        }
     }
 }

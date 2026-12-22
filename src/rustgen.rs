@@ -315,7 +315,7 @@ fn rust_type(t: &Type) -> &'static str {
         Type::Float => "f64",
         Type::Bool => "bool",
         Type::Void => "()",
-        Type::Int | Type::Atom | Type::String | Type::List(_) => {
+        Type::Int | Type::Atom | Type::String | Type::List(_) | Type::Tuple(_) | Type::Map(..) => {
             unreachable!("the type checker keeps `{t}` out of pure functions")
         }
     }
@@ -328,38 +328,17 @@ fn fn_name(module: &str, name: &str) -> String {
 
 /// (module, function) of every call in a statement; local calls get `module`.
 fn stmt_calls(s: &Stmt, module: &str, out: &mut Vec<(String, String)>) {
-    match s {
-        Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => {
-            expr_calls(e, module, out)
-        }
-        Stmt::Return { value: None, .. } => {}
-        Stmt::If { cond, then_body, else_body, .. } => {
-            expr_calls(cond, module, out);
-            then_body.iter().chain(else_body.iter().flatten()).for_each(|s| stmt_calls(s, module, out));
-        }
-    }
+    s.exprs().into_iter().for_each(|e| expr_calls(e, module, out));
+    s.blocks().into_iter().flatten().for_each(|s| stmt_calls(s, module, out));
 }
 
 fn expr_calls(e: &Expr, module: &str, out: &mut Vec<(String, String)>) {
     match &e.kind {
-        ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) => expr_calls(a, module, out),
-        ExprKind::Binary(_, a, b) => {
-            expr_calls(a, module, out);
-            expr_calls(b, module, out);
-        }
-        ExprKind::Call(f, args) => {
-            out.push((module.to_string(), f.clone()));
-            args.iter().for_each(|a| expr_calls(a, module, out));
-        }
-        ExprKind::RemoteCall(m, f, args) => {
-            out.push((m.clone(), f.clone()));
-            args.iter().for_each(|a| expr_calls(a, module, out));
-        }
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Var(_) => {}
-        ExprKind::ExternCall(_) | ExprKind::Atom(_) | ExprKind::Str(_) | ExprKind::List(_) => {
-            unreachable!("the type checker keeps these out of pure functions")
-        }
+        ExprKind::Call(f, _) => out.push((module.to_string(), f.clone())),
+        ExprKind::RemoteCall(m, f, _) => out.push((m.clone(), f.clone())),
+        _ => {}
     }
+    e.children().into_iter().for_each(|a| expr_calls(a, module, out));
 }
 
 fn var(name: &str) -> String {
@@ -530,6 +509,7 @@ fn block(s: &mut String, cx: &Ctx, stmts: &[Stmt], lvl: usize) {
             }
             Stmt::Return { value: Some(v), .. } => writeln!(s, "{i}return Ok({});", expr(m, v)).unwrap(),
             Stmt::Return { value: None, .. } => writeln!(s, "{i}return Ok(());").unwrap(),
+            Stmt::LetPattern { .. } => unreachable!("the type checker keeps tuples and maps out of pure functions"),
             Stmt::Expr { expr: e, .. } => writeln!(s, "{i}let _ = {};", expr(m, e)).unwrap(),
             Stmt::If { cond, then_body, else_body, .. } => {
                 writeln!(s, "{i}if {} {{", expr(m, cond)).unwrap();
@@ -613,7 +593,7 @@ fn expr(m: &str, e: &Expr) -> String {
             write!(s, "{}(cx, depth + 1{})? }}", fn_name(callee_mod, name), names.concat()).unwrap();
             s
         }
-        ExprKind::ExternCall(_) | ExprKind::Atom(_) | ExprKind::Str(_) | ExprKind::List(_) => {
+        ExprKind::ExternCall(_) | ExprKind::Atom(_) | ExprKind::Str(_) | ExprKind::List(_) | ExprKind::Tuple(_) | ExprKind::Map(_) | ExprKind::MapUpdate(..) | ExprKind::Index(..) | ExprKind::Field(..) | ExprKind::MapMerge(..) | ExprKind::ListCons(..) | ExprKind::ListConcat(..) => {
             unreachable!("the type checker keeps these out of pure functions")
         }
     }

@@ -58,7 +58,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 
 ## Documentation
 
-- [The language](docs/language.md): types, functions, modules, namespaces, conversions
+- [The language](docs/language.md): types, tuples and maps, functions, modules, namespaces, conversions
 - [Pure functions and native code](docs/pure-functions.md)
 - [Erlang and Elixir interop](docs/interop.md): `extern`, calling Potion from Erlang and Elixir
 - [Projects](docs/projects.md): `potion.toml`, Hex dependencies, `.erl` and `.ex` files
@@ -75,6 +75,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/Shapes.potion](examples/Shapes.potion), [Geometry.potion](examples/Geometry.potion) | calls between modules |
 | [examples/Big.potion](examples/Big.potion) | `int` and `int64` |
 | [examples/Pure.potion](examples/Pure.potion), [Crypto.potion](examples/Crypto.potion) | pure functions compiled to Rust |
+| [examples/Inventory.potion](examples/Inventory.potion) | tuples and maps |
 | [examples/Interop.potion](examples/Interop.potion) | calling Erlang and Elixir with `extern` |
 | [examples/lists.potion](examples/lists.potion) | a file of shared extern declarations |
 | [examples/shop](examples/shop) | a project: modules found by content, shared externs |

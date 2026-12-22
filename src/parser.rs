@@ -14,13 +14,24 @@
 //! params   := param ("," param)*
 //! param    := IDENT ":" type
 //! type     := "int" | "int64" | "float" | "bool" | "void" | "atom" | "string" | "list" "<" type ">"
+//!           | "map" "<" type "," type ">" | "(" type "," (type ("," type)* ","?)? ")"
 //! block    := "{" stmt* "}"
 //! stmt     := "let" IDENT (":" type)? "=" expr ";"
+//!           | "let" pattern "=" expr ";"
+//! pattern  := IDENT | "_" | "(" pattern ("," pattern)* ","? ")"          (tuple: 2+, or 1 with a comma)
+//!           | "[" (pattern ("," pattern)*)? ("," "..." pattern)? "]"   (list; `...rest` last)
+//!           | "{" pentry ("," pentry)* ","? "}"      pentry := IDENT | key ":" pattern   (map)
 //!           | "return" expr? ";"
 //!           | "if" expr block ("else" (block | if-stmt))?
 //!           | expr ";"
 //! call     := IDENT "(" args? ")" | path "." IDENT "(" args? ")"
-//! literal  := INT | FLOAT | "true" | "false" | STRING | ":" IDENT | ":" STRING | "[" args? "]"
+//! literal  := INT | FLOAT | "true" | "false" | STRING | ":" IDENT | ":" STRING
+//!           | "(" expr "," (expr ("," expr)* ","?)? ")"                 tuple; `(e)` is grouping
+//!           | "[" (item ("," item)* ","?)? "]"        item := expr | "..." expr    (list, spreads)
+//!           | "{" (entry ("," entry)* ","?)? "}"                                   (map)
+//! entry    := key ":" expr | IDENT | "..." expr     (`{tea}` is `{tea: tea}`; `...m` copies m, later wins)
+//! key      := IDENT (an atom) | literal | "[" expr "]"
+//! postfix  := primary ("[" expr "]" | "." IDENT)*  (`m.tea` is `m[:tea]`)
 //! expr     := precedence climbing over || && == != < <= > >= + - * / % and unary - !
 //! ```
 
@@ -307,6 +318,33 @@ impl Parser {
 
     fn ty(&mut self) -> Result<Type> {
         let span = self.span();
+        if *self.peek() == Tok::LBrace {
+            return Err(CompileError::new("tuple types use parentheses: `(atom, int)`", span));
+        }
+        if self.eat(&Tok::LParen) {
+            // A tuple type: `(atom, int)`, `(int,)` for one element.
+            let mut items = Vec::new();
+            let mut comma = false;
+            while *self.peek() != Tok::RParen {
+                let t = self.ty()?;
+                if t == Type::Void {
+                    return Err(CompileError::new("a tuple cannot hold `void`", span));
+                }
+                items.push(t);
+                comma = self.eat(&Tok::Comma);
+                if !comma {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen)?;
+            if items.is_empty() {
+                return Err(CompileError::new("there is no empty tuple type", span));
+            }
+            if items.len() == 1 && !comma {
+                return Err(CompileError::new("a one-element tuple type needs a comma: `(int,)`", span));
+            }
+            return Ok(Type::Tuple(items));
+        }
         let (name, _) = self.ident().map_err(|_| self.unexpected("a type"))?;
         match name.as_str() {
             "int" => Ok(Type::Int),
@@ -327,8 +365,21 @@ impl Parser {
                 self.expect(Tok::Gt)?;
                 Ok(Type::list(elem))
             }
+            "map" => {
+                if !self.eat(&Tok::Lt) {
+                    return Err(CompileError::new("`map` needs key and value types: `map<string, int>`", self.span()));
+                }
+                let key = self.ty()?;
+                self.expect(Tok::Comma)?;
+                let value = self.ty()?;
+                if key == Type::Void || value == Type::Void {
+                    return Err(CompileError::new("a map cannot hold `void`", span));
+                }
+                self.expect(Tok::Gt)?;
+                Ok(Type::map(key, value))
+            }
             other => Err(CompileError::new(
-                format!("unknown type `{other}` (supported: int, int64, float, bool, void, atom, string, list<T>)"),
+                format!("unknown type `{other}` (supported: int, int64, float, bool, void, atom, string, list<T>, map<K, V>, (T1, T2, ...))"),
                 span,
             )),
         }
@@ -347,6 +398,14 @@ impl Parser {
     fn stmt(&mut self) -> Result<Stmt> {
         let span = self.span();
         match self.peek() {
+            Tok::Let if matches!(self.tokens.get(self.pos + 1).map(|t| &t.tok), Some(Tok::LParen | Tok::LBrace | Tok::LBracket)) => {
+                self.advance();
+                let pattern = self.pattern()?;
+                self.expect(Tok::Assign)?;
+                let value = self.expr()?;
+                self.expect(Tok::Semi)?;
+                Ok(Stmt::LetPattern { pattern, value, span })
+            }
             Tok::Let => {
                 self.advance();
                 let (name, _) = self.ident()?;
@@ -367,6 +426,82 @@ impl Parser {
                 let expr = self.expr()?;
                 self.expect(Tok::Semi)?;
                 Ok(Stmt::Expr { expr, span })
+            }
+        }
+    }
+
+    /// A pattern: a name, `_`, a tuple `(a, _, (b, c))` / `(a,)`, or a map
+    /// `{tea, coffee: c, "x": y, [key]: (a, b)}`.
+    fn pattern(&mut self) -> Result<Pattern> {
+        let start = self.span();
+        match self.peek() {
+            Tok::LParen => {
+                self.advance();
+                let mut items = Vec::new();
+                let mut comma = false;
+                while *self.peek() != Tok::RParen {
+                    items.push(self.pattern()?);
+                    comma = self.eat(&Tok::Comma);
+                    if !comma {
+                        break;
+                    }
+                }
+                self.expect(Tok::RParen)?;
+                if items.is_empty() || (items.len() == 1 && !comma) {
+                    return Err(CompileError::new(
+                        "a tuple pattern has two or more elements, or one with a comma: `(a,)`",
+                        start,
+                    ));
+                }
+                Ok(Pattern::Tuple(items, start))
+            }
+            Tok::LBrace => {
+                self.advance();
+                let mut entries = Vec::new();
+                while *self.peek() != Tok::RBrace {
+                    let k = self.key_or_expr()?;
+                    if let (ExprKind::Var(name), Tok::Comma | Tok::RBrace) = (&k.kind, self.peek()) {
+                        // `{tea}` binds `tea` to the value of the key `:tea`.
+                        entries.push((Expr::new(ExprKind::Atom(name.clone()), k.span), Pattern::Name(name.clone(), k.span)));
+                    } else {
+                        let k = map_key(k)?;
+                        self.expect(Tok::Colon).map_err(|_| self.unexpected("`:` after a key in a map pattern"))?;
+                        entries.push((k, self.pattern()?));
+                    }
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Tok::RBrace)?;
+                if entries.is_empty() {
+                    return Err(CompileError::new("a map pattern names at least one key: `{tea}`", start));
+                }
+                Ok(Pattern::Map(entries, start))
+            }
+            Tok::LBracket => {
+                self.advance();
+                let mut items = Vec::new();
+                let mut rest = None;
+                while *self.peek() != Tok::RBracket {
+                    if self.eat(&Tok::Ellipsis) {
+                        rest = Some(Box::new(self.pattern()?));
+                        self.eat(&Tok::Comma);
+                        if *self.peek() != Tok::RBracket {
+                            return Err(CompileError::new("`...rest` goes last in a list pattern", self.span()));
+                        }
+                        break;
+                    }
+                    items.push(self.pattern()?);
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Tok::RBracket)?;
+                Ok(Pattern::List(items, rest, start))
+            }
+            _ => {
+                let (name, span) = self.ident().map_err(|_| self.unexpected("a name, `_`, `(`, `[` or `{` in a pattern"))?;
+                Ok(if name == "_" { Pattern::Skip } else { Pattern::Name(name, span) })
             }
         }
     }
@@ -442,7 +577,30 @@ impl Parser {
             let e = self.unary()?;
             return Ok(Expr::new(ExprKind::Cast(ty, Box::new(e)), span));
         }
-        self.primary()
+        let mut e = self.primary()?;
+        // `m["key"]`, `m["a"]["b"]`, `m.key`, `f().a.b`
+        loop {
+            if self.eat(&Tok::LBracket) {
+                let key = self.expr()?;
+                self.expect(Tok::RBracket)?;
+                e = Expr::new(ExprKind::Index(Box::new(e), Box::new(key)), span);
+            } else if *self.peek() == Tok::Dot {
+                self.advance();
+                let field = match self.peek().keyword() {
+                    Some(k) => {
+                        self.advance();
+                        k.to_string()
+                    }
+                    None => self.ident()?.0,
+                };
+                if *self.peek() == Tok::LParen {
+                    return Err(self.unexpected("no `(` here: only a module name can be called as `Module.function(...)`"));
+                }
+                e = Expr::new(ExprKind::Field(Box::new(e), field), span);
+            } else {
+                return Ok(e);
+            }
+        }
     }
 
     /// `(` type-name `)`: the start of a cast.
@@ -466,6 +624,94 @@ impl Parser {
         }
         self.expect(Tok::RParen)?;
         Ok(args)
+    }
+
+    /// A map literal: `{}`, `{tea: 3, "x": 1, [k]: 2, coffee}`, with spreads
+    /// `{...m, tea: 4, ...other}` (later entries win). Spreads become
+    /// `MapUpdate` (entries onto a map) and `MapMerge` (map onto map).
+    fn brace(&mut self) -> Result<Expr> {
+        enum Item {
+            Pair(Expr, Expr),
+            Spread(Expr),
+        }
+        let span = self.expect(Tok::LBrace)?;
+        let mut items = Vec::new();
+        while *self.peek() != Tok::RBrace {
+            if self.eat(&Tok::Ellipsis) {
+                items.push(Item::Spread(self.expr()?));
+            } else {
+                let k = self.key_or_expr()?;
+                match (&k.kind, self.peek()) {
+                    // `{tea}` is `{tea: tea}`. The key gets the value's span, which is
+                    // how error messages recognize the shorthand.
+                    (ExprKind::Var(name), Tok::Comma | Tok::RBrace) => {
+                        items.push(Item::Pair(Expr::new(ExprKind::Atom(name.clone()), k.span), k));
+                    }
+                    (_, Tok::Pipe) => {
+                        return Err(CompileError::new("a map update is written `{...m, key: value}`", span));
+                    }
+                    (_, Tok::Comma | Tok::RBrace) => {
+                        return Err(CompileError::new(
+                            "tuples use parentheses, as in `(:ok, 5)`; braces are for maps: `{key: value}`",
+                            span,
+                        ));
+                    }
+                    _ => {
+                        let k = map_key(k)?;
+                        self.expect(Tok::Colon).map_err(|_| self.unexpected("`:` after a map key"))?;
+                        items.push(Item::Pair(k, self.expr()?));
+                    }
+                }
+            }
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RBrace).map_err(|_| self.unexpected("`,` or `}` in a map"))?;
+        let mut acc: Option<Expr> = None;
+        let mut pairs = Vec::new();
+        let flush = |acc: Option<Expr>, pairs: &mut Vec<(Expr, Expr)>| -> Option<Expr> {
+            if pairs.is_empty() {
+                return acc;
+            }
+            let pairs = std::mem::take(pairs);
+            Some(match acc {
+                None => Expr::new(ExprKind::Map(pairs), span),
+                Some(a) => Expr::new(ExprKind::MapUpdate(Box::new(a), pairs), span),
+            })
+        };
+        for item in items {
+            match item {
+                Item::Pair(k, v) => pairs.push((k, v)),
+                Item::Spread(e) => {
+                    acc = Some(match flush(acc.take(), &mut pairs) {
+                        None => e,
+                        Some(a) => Expr::new(ExprKind::MapMerge(Box::new(a), Box::new(e)), span),
+                    });
+                }
+            }
+        }
+        Ok(flush(acc, &mut pairs).unwrap_or_else(|| Expr::new(ExprKind::Map(Vec::new()), span)))
+    }
+
+    /// A keyword followed by `:` in a map is an atom key (`{module: 1}`);
+    /// anything else is an expression.
+    fn key_or_expr(&mut self) -> Result<Expr> {
+        let next_is_colon = matches!(self.tokens.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Colon));
+        if let (Some(k), true) = (self.peek().keyword(), next_is_colon) {
+            let span = self.advance().span;
+            return Ok(Expr::new(ExprKind::Atom(k.to_string()), span));
+        }
+        self.expr()
+    }
+
+    /// `run` in front of `tail` (`None`: nothing follows).
+    fn cons(run: Vec<Expr>, tail: Option<Expr>, span: Span) -> Option<Expr> {
+        match (run.is_empty(), tail) {
+            (true, tail) => tail,
+            (false, None) => Some(Expr::new(ExprKind::List(run), span)),
+            (false, Some(t)) => Some(Expr::new(ExprKind::ListCons(run, Box::new(t)), span)),
+        }
     }
 
     fn primary(&mut self) -> Result<Expr> {
@@ -503,44 +749,76 @@ impl Parser {
                         Ok(Expr::new(ExprKind::Atom(name), span))
                     }
                     // Keywords make fine atom names too: `:true`, `:module`.
-                    Tok::True => {
+                    t if t.keyword().is_some() => {
                         self.advance();
-                        Ok(Expr::new(ExprKind::Atom("true".into()), span))
-                    }
-                    Tok::False => {
-                        self.advance();
-                        Ok(Expr::new(ExprKind::Atom("false".into()), span))
+                        Ok(Expr::new(ExprKind::Atom(t.keyword().unwrap().into()), span))
                     }
                     _ => Err(self.unexpected("an atom name after `:` (`:ok`, `:\"two words\"`)")),
                 }
             }
             Tok::LBracket => {
+                // `[a, b]`, with spreads: `[0, ...xs]` (cons cells, `xs` is not
+                // copied), `[...xs, 4]`, `[...a, ...b]` (`++`).
                 self.advance();
-                let mut items = Vec::new();
-                if *self.peek() != Tok::RBracket {
-                    loop {
-                        items.push(self.expr()?);
-                        if !self.eat(&Tok::Comma) || *self.peek() == Tok::RBracket {
-                            break;
-                        }
+                let mut items: Vec<(bool, Expr)> = Vec::new();
+                while *self.peek() != Tok::RBracket {
+                    let spread = self.eat(&Tok::Ellipsis);
+                    items.push((spread, self.expr()?));
+                    if !self.eat(&Tok::Comma) {
+                        break;
                     }
                 }
                 self.expect(Tok::RBracket)?;
-                Ok(Expr::new(ExprKind::List(items), span))
+                if !items.iter().any(|(s, _)| *s) {
+                    return Ok(Expr::new(ExprKind::List(items.into_iter().map(|(_, e)| e).collect()), span));
+                }
+                // Built from the right: a run of plain items goes in front of what
+                // follows as cons cells, a spread is appended with `++`.
+                let mut acc: Option<Expr> = None;
+                let mut run: Vec<Expr> = Vec::new();
+                for (spread, e) in items.into_iter().rev() {
+                    if !spread {
+                        run.insert(0, e);
+                        continue;
+                    }
+                    let rest = Self::cons(std::mem::take(&mut run), acc.take(), span);
+                    acc = Some(match rest {
+                        None => e,
+                        Some(r) => Expr::new(ExprKind::ListConcat(Box::new(e), Box::new(r)), span),
+                    });
+                }
+                Ok(Self::cons(run, acc, span).expect("a spread was seen"))
             }
+            Tok::LBrace => self.brace(),
             Tok::Ident(name) => {
                 self.advance();
-                if self.eat(&Tok::Dot) {
-                    // `Math.f(...)` or `System.Math.f(...)`: the last name is the function.
-                    let mut module = name;
-                    let (mut func, _) = self.ident()?;
-                    while self.eat(&Tok::Dot) {
-                        module = format!("{module}.{func}");
-                        func = self.ident()?.0;
+                if *self.peek() == Tok::Dot {
+                    // `Math.f(...)` or `System.Math.f(...)`: the last name is the
+                    // function. Without `(`, `prices.tea` (`.tea` reads a map; the
+                    // postfix loop in `unary` takes these).
+                    let mut names = vec![name];
+                    let mut k = self.pos;
+                    while matches!(self.tokens.get(k).map(|t| &t.tok), Some(Tok::Dot))
+                        && matches!(self.tokens.get(k + 1).map(|t| &t.tok), Some(Tok::Ident(_)))
+                    {
+                        if let Some(Tok::Ident(n)) = self.tokens.get(k + 1).map(|t| &t.tok) {
+                            names.push(n.clone());
+                        }
+                        k += 2;
                     }
-                    self.expect(Tok::LParen)?;
-                    let args = self.args()?;
-                    Ok(Expr::new(ExprKind::RemoteCall(module, func, args), span))
+                    if names.len() > 1 && matches!(self.tokens.get(k).map(|t| &t.tok), Some(Tok::LParen)) {
+                        let mut module = names.swap_remove(0);
+                        self.expect(Tok::Dot)?;
+                        let (mut func, _) = self.ident()?;
+                        while self.eat(&Tok::Dot) {
+                            module = format!("{module}.{func}");
+                            func = self.ident()?.0;
+                        }
+                        self.expect(Tok::LParen)?;
+                        let args = self.args()?;
+                        return Ok(Expr::new(ExprKind::RemoteCall(module, func, args), span));
+                    }
+                    Ok(Expr::new(ExprKind::Var(names.swap_remove(0)), span))
                 } else if self.eat(&Tok::LParen) {
                     let args = self.args()?;
                     Ok(Expr::new(ExprKind::Call(name, args), span))
@@ -549,13 +827,45 @@ impl Parser {
                 }
             }
             Tok::LParen => {
+                // `(e)` groups; a comma makes a tuple: `(a, b)`, `(a,)`.
                 self.advance();
+                if *self.peek() == Tok::RParen {
+                    return Err(CompileError::new("there is no empty tuple", span));
+                }
                 let e = self.expr()?;
+                if !self.eat(&Tok::Comma) {
+                    self.expect(Tok::RParen)?;
+                    return Ok(e);
+                }
+                let mut items = vec![e];
+                while *self.peek() != Tok::RParen {
+                    items.push(self.expr()?);
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
                 self.expect(Tok::RParen)?;
-                Ok(e)
+                Ok(Expr::new(ExprKind::Tuple(items), span))
             }
             _ => Err(self.unexpected("an expression")),
         }
+    }
+}
+
+/// A map key as written before `:`: a bare name is an atom (`{tea: 3}` is
+/// `{:tea: 3}`), `[expr]` is the value of `expr` (`{[tea]: 3}`), literals stay.
+fn map_key(e: Expr) -> Result<Expr> {
+    let span = e.span;
+    match e.kind {
+        ExprKind::Var(name) => Ok(Expr::new(ExprKind::Atom(name), span)),
+        ExprKind::List(mut items) if items.len() == 1 => Ok(items.pop().unwrap()),
+        ExprKind::Atom(_) | ExprKind::Str(_) | ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => Ok(e),
+        ExprKind::Unary(UnOp::Neg, ref inner) if matches!(inner.kind, ExprKind::Int(_) | ExprKind::Float(_)) => Ok(e),
+        _ => Err(CompileError::new(
+            "a map key is a name (an atom: `{tea: 3}`), a literal (`{\"tea\": 3}`, `{1: 3}`) \
+             or an expression in brackets (`{[key]: 3}`, `{[[1, 2]]: 3}` for a list)",
+            span,
+        )),
     }
 }
 
@@ -590,7 +900,83 @@ mod tests {
             ExprKind::Atom(a) => format!(":{a}"),
             ExprKind::Str(s) => format!("{s:?}"),
             ExprKind::List(items) => format!("[{}]", items.iter().map(show).collect::<Vec<_>>().join(", ")),
+            ExprKind::Tuple(items) if items.len() == 1 => format!("({},)", show(&items[0])),
+            ExprKind::Tuple(items) => format!("({})", items.iter().map(show).collect::<Vec<_>>().join(", ")),
+            ExprKind::Map(entries) => format!("%{{{}}}", entries_str(entries)),
+            ExprKind::MapUpdate(base, entries) => format!("%{{{} | {}}}", show(base), entries_str(entries)),
+            ExprKind::MapMerge(a, b) => format!("merge({}, {})", show(a), show(b)),
+            ExprKind::ListCons(h, t) => format!("[{} | {}]", h.iter().map(show).collect::<Vec<_>>().join(", "), show(t)),
+            ExprKind::ListConcat(a, b) => format!("({} ++ {})", show(a), show(b)),
+            ExprKind::Index(m, k) => format!("{}[{}]", show(m), show(k)),
+            ExprKind::Field(m, f) => format!("{}.{f}", show(m)),
         }
+    }
+
+    fn entries_str(entries: &[(Expr, Expr)]) -> String {
+        entries.iter().map(|(k, v)| format!("{} => {}", show(k), show(v))).collect::<Vec<_>>().join(", ")
+    }
+
+    #[test]
+    fn tuples_and_maps() {
+        assert_eq!(show(&parse_expr("(:ok, 5)")), "(:ok, 5)");
+        assert_eq!(show(&parse_expr("(a,)")), "(a,)");
+        assert_eq!(show(&parse_expr("(a)")), "a");
+        assert_eq!(show(&parse_expr("((int) x, (1, 2),)")), "(((int) x), (1, 2))");
+        for bad in ["{:ok, 5}", "{1}", "()", "{status, 5}", "{name, count + 1}"] {
+            let mut p = Parser { tokens: lex(bad).unwrap(), pos: 0 };
+            let err = p.expr().unwrap_err().message;
+            assert!(err.contains("tuple"), "{bad}: {err}");
+        }
+        assert_eq!(show(&parse_expr("{}")), "%{}");
+        assert_eq!(show(&parse_expr("{tea: 3, :cake: 4, \"x\": 1, 2: 2, [k]: 5, [[1, 2]]: 6, -1: 7}")),
+            "%{:tea => 3, :cake => 4, \"x\" => 1, 2 => 2, k => 5, [1, 2] => 6, (-1) => 7}");
+        // No space after `:` is still a key and a value, not an atom.
+        assert_eq!(show(&parse_expr("{tea:ok}")), "%{:tea => ok}");
+        assert_eq!(show(&parse_expr("([tea], 3)")), "([tea], 3)");
+        assert_eq!(show(&parse_expr("{tea}")), "%{:tea => tea}");
+        assert_eq!(show(&parse_expr("{module: 1, if: 2, :let: 3, true: 4}")), "%{:module => 1, :if => 2, :let => 3, :true => 4}");
+        assert_eq!(show(&parse_expr("m.module.if")), "m.module.if");
+        assert_eq!(show(&parse_expr("{tea, coffee: 5, cake,}")), "%{:tea => tea, :coffee => 5, :cake => cake}");
+        assert_eq!(show(&parse_expr("{...m, tea: 4,}")), "%{m | :tea => 4}");
+        assert_eq!(show(&parse_expr("{...m}")), "m");
+        assert_eq!(show(&parse_expr("[0, ...xs]")), "[0 | xs]");
+        assert_eq!(show(&parse_expr("[...xs, 4]")), "(xs ++ [4])");
+        assert_eq!(show(&parse_expr("[1, ...a, 2, 3, ...b, 4]")), "[1 | (a ++ [2, 3 | (b ++ [4])])]");
+        assert_eq!(show(&parse_expr("[...a, ...b]")), "(a ++ b)");
+        assert_eq!(show(&parse_expr("[...xs]")), "xs");
+        let m3 = parse(lex("module M { function f() { let [a, (b, _), ...rest] = g(); let [x] = g(); let [..._] = g(); } }").unwrap()).unwrap();
+        let Stmt::LetPattern { pattern: Pattern::List(items, Some(rest), _), .. } = &m3.functions[0].body[0] else { panic!() };
+        assert_eq!(items.len(), 2);
+        assert!(matches!(&**rest, Pattern::Name(n, _) if n == "rest"));
+        assert!(parse(lex("module M { function f() { let [...a, b] = g(); } }").unwrap()).unwrap_err().message.contains("goes last"));
+        assert_eq!(show(&parse_expr("{a: 1, ...m, b: 2, ...n}")), "merge(%{merge(%{:a => 1}, m) | :b => 2}, n)");
+        let mut p = Parser { tokens: lex("{m | tea: 4}").unwrap(), pos: 0 };
+        assert!(p.expr().unwrap_err().message.contains("{...m, key: value}"));
+        assert_eq!(show(&parse_expr("{a: {b: 1}}")), "%{:a => %{:b => 1}}");
+        assert_eq!(show(&parse_expr("m[\"a\"][k].b.c + 1")), "(m[\"a\"][k].b.c + 1)");
+        assert_eq!(show(&parse_expr("f().x")), "f().x");
+        assert_eq!(show(&parse_expr("System.Math.f(1).y")), "System.Math.f(1).y");
+        assert_eq!(show(&parse_expr("-m.x")), "(-m.x)");
+        let mut p = Parser { tokens: lex("{f(): 1}").unwrap(), pos: 0 };
+        assert!(p.expr().unwrap_err().message.contains("map key"));
+        let mut p = Parser { tokens: lex("m[1].x()").unwrap(), pos: 0 };
+        assert!(p.expr().is_err());
+        let m = parse(lex("module M { function f(t: (atom, map<string, list<int>>, (int, int))): (int,) { let (a, _, (b, c)) = t; return (1,); } }").unwrap()).unwrap();
+        assert_eq!(m.functions[0].params[0].ty.to_string(), "(atom, map<string, list<int>>, (int, int))");
+        assert_eq!(m.functions[0].ret.to_string(), "(int,)");
+        let m2 = parse(lex("module M { function f() { let {tea, coffee: (a, _), \"x\": {y}, [k]: z, module: w} = g(); } }").unwrap()).unwrap();
+        let Stmt::LetPattern { pattern, .. } = &m2.functions[0].body[0] else { panic!() };
+        let names: Vec<&str> = pattern.names().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["tea", "a", "y", "z", "w"]);
+        assert_eq!(pattern.keys().into_iter().map(show).collect::<Vec<_>>(), [":tea", ":coffee", "\"x\"", ":y", "k", ":module"]);
+        for bad in ["module M { function f(t: {atom, int}) { } }", "module M { function f(t: (int)) { } }", "module M { function f() { let {} = g(); } }"] {
+            let err = parse(lex(bad).unwrap()).unwrap_err().message;
+            assert!(err.contains("tuple") || err.contains("parentheses") || err.contains("map pattern"), "{bad}: {err}");
+        }
+        let Stmt::LetPattern { pattern: Pattern::Tuple(items, _), .. } = &m.functions[0].body[0] else { panic!() };
+        assert_eq!(items[0].names()[0].0, "a");
+        assert!(matches!(items[1], Pattern::Skip));
+        assert!(matches!(&items[2], Pattern::Tuple(inner, _) if inner.len() == 2));
     }
 
     #[test]

@@ -1,0 +1,124 @@
+// Tuples and maps.
+// Run: potion run examples/Inventory.potion report
+
+extern module maps {
+    function to_list(m: map<atom, int>): list<(atom, int)>;
+}
+
+module Inventory {
+    // A map with atom keys: `tea: 12` is the same as `:tea: 12`.
+    export function stock(): map<atom, int> {
+        return {tea: 12, coffee: 7, cake: 0};
+    }
+
+    // String keys are written as strings; `int` prices convert to `float`.
+    export function prices(): map<string, float> {
+        return {"tea": 3, "coffee": 4.5, "cake": 5};
+    }
+
+    // `{...m, key: value}` adds a key or replaces its value; later entries win.
+    export function restock(item: atom, amount: int): map<atom, int> {
+        let current = stock();
+        return {...current, [item]: current[item] + amount};
+    }
+
+    // `{...a, ...b}` merges two maps.
+    export function with_specials(): map<atom, int> {
+        return {...stock(), ...{muffin: 4, cake: 1}};
+    }
+
+    // Maps are taken apart like tuples: `{tea}` binds `tea` to the value of
+    // `:tea`, `coffee: c` binds it to `c`. Other keys may exist.
+    export function counts(): (int, int) {
+        let {tea, coffee: c} = stock();
+        return (tea, c);
+    }
+
+    export function minimum_for_tea(): int {
+        let {minimum: {tea}} = shop();
+        return tea;
+    }
+
+    // Three ways to read: `m.tea` and `m[:tea]` for atom keys, `m[key]` for any key.
+    export function tea_and_coffee(): int {
+        let s = stock();
+        return s.tea + s[:coffee];
+    }
+
+    export function price(name: string): float {
+        return prices()[name];
+    }
+
+    // A tuple, taken apart with `let (...) = ...;` (`_` skips an element).
+    // On the BEAM it is an ordinary tuple: `{tea, 2, 6.0}`.
+    export function order(item: atom, count: int): (atom, int, float) {
+        let p = prices();
+        if item == :tea {
+            return (:tea, count, p["tea"] * count);
+        }
+        return (item, count, 0);
+    }
+
+    export function order_total(item: atom, count: int): float {
+        let (_, _, total) = order(item, count);
+        return total;
+    }
+
+    // A nested map, read with a chain.
+    export function shop(): map<atom, map<atom, int>> {
+        return {
+            stock: stock(),
+            minimum: {tea: 5, coffee: 5, cake: 2}
+        };
+    }
+
+    export function tea_minimum(): int {
+        return shop().minimum.tea;
+    }
+
+    // Maps and tuples compare by value.
+    export function same(): bool {
+        return order(:tea, 2) == (:tea, 2, 6.0) && stock() != {};
+    }
+
+    // A missing key raises `{badkey, Key}`, like Erlang's maps:get/2.
+    export function missing(): int {
+        return stock()[:milk];
+    }
+
+    // Erlang's own map functions through `extern`; results are checked.
+    export function items(): list<(atom, int)> {
+        return maps.to_list(stock());
+    }
+
+    // Lists: `[x, ...rest]` takes the first element off (no copying), and
+    // `[0, ...xs]` puts one in front.
+    export function total(counts: list<int>): int {
+        if (counts == []) {
+            return 0;
+        }
+        let [first, ...rest] = counts;
+        return first + total(rest);
+    }
+
+    export function stock_total(): int {
+        let s = stock();
+        return total([s.tea, s.coffee, ...[s.cake]]);
+    }
+
+    // `let [a, b] = xs;` needs exactly two elements; any other length raises
+    // `{badmatch, List}`.
+    export function first_two(xs: list<int>): (int, int) {
+        let [a, b, ..._] = xs;
+        return (a, b);
+    }
+
+    export function exactly_two(xs: list<int>): int {
+        let [a, b] = xs;
+        return a + b;
+    }
+
+    export function report(): list<(atom, int, float)> {
+        return [order(:tea, 2), order(:cake, 1)];
+    }
+}

@@ -485,34 +485,16 @@ pub fn find_declared(from_file: &Path, from: &ast::Module, full: &str, search: &
 pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
     use ast::{ExprKind, Stmt};
     fn expr(e: &ast::Expr, out: &mut Vec<(String, error::Span)>) {
-        match &e.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) => expr(a, out),
-            ExprKind::Binary(_, a, b) => {
-                expr(a, out);
-                expr(b, out);
+        if let ExprKind::RemoteCall(m, _, _) = &e.kind {
+            if !out.iter().any(|(n, _)| n == m) {
+                out.push((m.clone(), e.span));
             }
-            ExprKind::Call(_, args) | ExprKind::List(args) => args.iter().for_each(|a| expr(a, out)),
-            ExprKind::ExternCall(c) => c.args.iter().for_each(|a| expr(a, out)),
-            ExprKind::RemoteCall(m, _, args) => {
-                if !out.iter().any(|(n, _)| n == m) {
-                    out.push((m.clone(), e.span));
-                }
-                args.iter().for_each(|a| expr(a, out));
-            }
-            _ => {}
         }
+        e.children().into_iter().for_each(|a| expr(a, out));
     }
     fn stmt(s: &Stmt, out: &mut Vec<(String, error::Span)>) {
-        match s {
-            Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => {
-                expr(e, out)
-            }
-            Stmt::Return { value: None, .. } => {}
-            Stmt::If { cond, then_body, else_body, .. } => {
-                expr(cond, out);
-                then_body.iter().chain(else_body.iter().flatten()).for_each(|s| stmt(s, out));
-            }
-        }
+        s.exprs().into_iter().for_each(|e| expr(e, out));
+        s.blocks().into_iter().flatten().for_each(|s| stmt(s, out));
     }
     let mut out = Vec::new();
     module.functions.iter().flat_map(|f| &f.body).for_each(|s| stmt(s, &mut out));

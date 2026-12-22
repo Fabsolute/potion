@@ -815,3 +815,71 @@ fn namespaces_without_a_project() {
     let w: Vec<String> = potion::typecheck::warnings(&m).into_iter().map(|w| w.message).collect();
     assert_eq!(w, ["`use System` is never used"]);
 }
+
+#[test]
+fn tuples_and_maps() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("inventory");
+    build("Inventory.potion", &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Inventory':stock() =:= #{tea => 12, coffee => 7, cake => 0}",
+            "'Potion.Inventory':prices() =:= #{<<\"tea\">> => 3.0, <<\"coffee\">> => 4.5, <<\"cake\">> => 5.0}",
+            "'Potion.Inventory':restock(cake, 3) =:= #{tea => 12, coffee => 7, cake => 3}",
+            "'Potion.Inventory':tea_and_coffee() =:= 19",
+            "'Potion.Inventory':price(<<\"coffee\">>) =:= 4.5",
+            "'Potion.Inventory':order(tea, 2) =:= {tea, 2, 6.0}",
+            "'Potion.Inventory':order_total(tea, 3) =:= 9.0",
+            "'Potion.Inventory':tea_minimum() =:= 5",
+            "'Potion.Inventory':same() =:= true",
+            "try 'Potion.Inventory':missing() of _ -> false catch error:{badkey, milk} -> true end",
+            "'Potion.Inventory':items() =:= [{tea, 12}, {coffee, 7}, {cake, 0}]",
+            "'Potion.Inventory':with_specials() =:= #{tea => 12, coffee => 7, cake => 1, muffin => 4}",
+            "'Potion.Inventory':counts() =:= {12, 7}",
+            "'Potion.Inventory':minimum_for_tea() =:= 5",
+            "'Potion.Inventory':total([1, 2, 3, 4]) =:= 10",
+            "'Potion.Inventory':total([]) =:= 0",
+            "'Potion.Inventory':stock_total() =:= 19",
+            "'Potion.Inventory':first_two([5, 6, 7]) =:= {5, 6}",
+            "'Potion.Inventory':exactly_two([1, 2]) =:= 3",
+            "try 'Potion.Inventory':exactly_two([1, 2, 3]) of _ -> false catch error:{badmatch, [1, 2, 3]} -> true end",
+        ],
+    );
+    // Checked extern results: tuples and maps are checked element by element.
+    let src = r#"
+extern module erlang {
+    function make_tuple(n: int, v: atom): (atom, atom);
+    function list_to_tuple(xs: list<int>): (int, int);
+}
+extern module maps {
+    function from_list(xs: list<(atom, int)>): map<atom, float>;
+    function put(k: atom, v: int, m: map<atom, int>): map<atom, int>;
+}
+module Checked {
+    export function pair(): (int, int) { return erlang.list_to_tuple([1, 2]); }
+    export function too_long(): (atom, atom) { return erlang.make_tuple(3, :x); }
+    export function good_map(): map<atom, int> { return maps.put(:b, 2, {a: 1}); }
+    export function bad_values(): map<atom, float> { return maps.from_list([(:a, 1)]); }
+    export function missing_in_pattern(): int { let {nope} = good_map(); return nope; }
+    export function spreads(xs: list<int>): list<int> { return [0, ...xs, 9, ...xs]; }
+    export function computed_key(k: atom): int { let {[k]: v} = good_map(); return v; }
+}
+"#;
+    build_source("Checked", src, &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Checked':pair() =:= {1, 2}",
+            "try 'Potion.Checked':too_long() of _ -> false catch error:{bad_return_type, {erlang, make_tuple, 2}, <<\"(atom, atom)\">>, {x, x, x}} -> true end",
+            "'Potion.Checked':good_map() =:= #{a => 1, b => 2}",
+            "try 'Potion.Checked':missing_in_pattern() of _ -> false catch error:{badkey, nope} -> true end",
+            "'Potion.Checked':spreads([1, 2]) =:= [0, 1, 2, 9, 1, 2]",
+            "'Potion.Checked':computed_key(b) =:= 2",
+            "try 'Potion.Checked':bad_values() of _ -> false catch error:{bad_return_type, {maps, from_list, 1}, <<\"map<atom, float>\">>, #{a := 1}} -> true end",
+        ],
+    );
+}

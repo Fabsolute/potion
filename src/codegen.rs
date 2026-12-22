@@ -168,12 +168,12 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
         ));
     }
 
-    // Run-time checks of `list<T>` results of extern calls (generated last: a
-    // checker can register the checker of its element type).
+    // Run-time checks of list, tuple and map results of extern calls (generated
+    // last: a checker can register the checkers of its element types).
     let mut k = 0;
     while k < checkers.borrow().len() {
         let ty = checkers.borrow()[k].clone();
-        forms.push(list_checker(l, k, &ty, &checkers));
+        forms.extend(checker(l, k, &ty, &checkers));
         k += 1;
     }
 
@@ -244,39 +244,15 @@ pub fn native_entries(module: &Module) -> HashSet<String> {
 }
 
 fn stmt_calls(s: &Stmt, out: &mut Vec<String>) {
-    match s {
-        Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => {
-            expr_calls(e, out)
-        }
-        Stmt::Return { value: None, .. } => {}
-        Stmt::If { cond, then_body, else_body, .. } => {
-            expr_calls(cond, out);
-            then_body.iter().chain(else_body.iter().flatten()).for_each(|s| stmt_calls(s, out));
-        }
-    }
+    s.exprs().into_iter().for_each(|e| expr_calls(e, out));
+    s.blocks().into_iter().flatten().for_each(|s| stmt_calls(s, out));
 }
 
 fn expr_calls(e: &Expr, out: &mut Vec<String>) {
-    match &e.kind {
-        ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) => expr_calls(a, out),
-        ExprKind::Binary(_, a, b) => {
-            expr_calls(a, out);
-            expr_calls(b, out);
-        }
-        ExprKind::RemoteCall(_, _, args) => args.iter().for_each(|a| expr_calls(a, out)),
-        ExprKind::Call(name, args) => {
-            out.push(name.clone());
-            args.iter().for_each(|a| expr_calls(a, out));
-        }
-        ExprKind::ExternCall(c) => c.args.iter().for_each(|a| expr_calls(a, out)),
-        ExprKind::List(items) => items.iter().for_each(|a| expr_calls(a, out)),
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Var(_)
-        | ExprKind::Atom(_)
-        | ExprKind::Str(_) => {}
+    if let ExprKind::Call(name, _) = &e.kind {
+        out.push(name.clone());
     }
+    e.children().into_iter().for_each(|a| expr_calls(a, out));
 }
 
 /// `-spec f(T1, ...) -> R.` from the Potion signature.
@@ -309,6 +285,15 @@ fn type_spec(l: usize, ty: &Type) -> String {
         Type::Atom => format!("{{type,{l},atom,[]}}"),
         Type::String => format!("{{type,{l},binary,[]}}"),
         Type::List(elem) => format!("{{type,{l},list,[{}]}}", type_spec(l, elem)),
+        Type::Tuple(items) => {
+            let items: Vec<String> = items.iter().map(|t| type_spec(l, t)).collect();
+            format!("{{type,{l},tuple,[{}]}}", items.join(","))
+        }
+        Type::Map(k, v) => format!(
+            "{{type,{l},map,[{{type,{l},map_field_assoc,[{},{}]}}]}}",
+            type_spec(l, k),
+            type_spec(l, v)
+        ),
     }
 }
 
@@ -347,7 +332,65 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::Atom => bif("is_atom"),
         Type::String => bif("is_binary"),
         Type::Void => format!("{{atom,{l},true}}"),
-        Type::List(_) => local(l, &checker_name(checker_index(checkers, ty)), &[var_v.clone()]),
+        Type::List(_) | Type::Tuple(_) | Type::Map(..) => {
+            local(l, &checker_name(checker_index(checkers, ty)), &[var_v.clone()])
+        }
+    }
+}
+
+/// The checker function(s) for a list, tuple or map type.
+fn checker(l: usize, k: usize, ty: &Type, checkers: &Checkers) -> Vec<String> {
+    match ty {
+        Type::List(_) => vec![list_checker(l, k, ty, checkers)],
+        Type::Tuple(items) => {
+            // '$potion_is_<k>'({E1, ..., En}) -> <E1 ok> andalso ...; '$potion_is_<k>'(_) -> false.
+            let names: Vec<String> = (1..=items.len()).map(|i| format!("E{i}")).collect();
+            let tests: Vec<String> = items.iter().zip(&names).map(|(t, n)| type_test(l, t, n, checkers)).collect();
+            let body = tests.into_iter().reduce(|a, b| op2(l, "andalso", a, b)).unwrap_or(format!("{{atom,{l},true}}"));
+            let pattern: Vec<String> = names.iter().map(|n| var(l, n)).collect();
+            vec![format!(
+                "{{function,{l},{name},1,[\
+                 {{clause,{l},[{{tuple,{l},[{p}]}}],[],[{body}]}},\
+                 {{clause,{l},[{{var,{l},'_'}}],[],[{{atom,{l},false}}]}}]}}",
+                name = atom(&checker_name(k)),
+                p = pattern.join(","),
+            )]
+        }
+        Type::Map(kt, vt) => {
+            // '$potion_is_<k>'(M) when is_map(M) -> '$potion_is_<k>_next'(maps:next(maps:iterator(M)));
+            // '$potion_is_<k>'(_) -> false.
+            // '$potion_is_<k>_next'(none) -> true;
+            // '$potion_is_<k>_next'({K, V, I}) -> <K ok> andalso <V ok> andalso '$potion_is_<k>_next'(maps:next(I)).
+            let next = format!("{}_next", checker_name(k));
+            let m = var(l, "M");
+            let iter = remote(l, "maps", "next", &[remote(l, "maps", "iterator", &[m.clone()])]);
+            let tests = op2(
+                l,
+                "andalso",
+                type_test(l, kt, "K", checkers),
+                op2(l, "andalso", type_test(l, vt, "V", checkers), local(l, &next, &[remote(l, "maps", "next", &[var(l, "I")])])),
+            );
+            vec![
+                format!(
+                    "{{function,{l},{name},1,[\
+                     {{clause,{l},[{m}],[[{guard}]],[{start}]}},\
+                     {{clause,{l},[{{var,{l},'_'}}],[],[{{atom,{l},false}}]}}]}}",
+                    name = atom(&checker_name(k)),
+                    guard = remote(l, "erlang", "is_map", &[m.clone()]),
+                    start = local(l, &next, &[iter]),
+                ),
+                format!(
+                    "{{function,{l},{name},1,[\
+                     {{clause,{l},[{{atom,{l},none}}],[],[{{atom,{l},true}}]}},\
+                     {{clause,{l},[{{tuple,{l},[{k},{v},{i}]}}],[],[{tests}]}}]}}",
+                    name = atom(&next),
+                    k = var(l, "K"),
+                    v = var(l, "V"),
+                    i = var(l, "I"),
+                ),
+            ]
+        }
+        _ => unreachable!("only lists, tuples and maps have checker functions"),
     }
 }
 
@@ -653,6 +696,19 @@ impl FnGen {
                 body.extend(self.seq(rest, env2, conts, line));
                 body
             }
+            Stmt::LetPattern { pattern, value, .. } => {
+                // `{A, Tmp@1} = Value, B = maps:get(tea, Tmp@1)`: a map pattern
+                // reads its keys with maps:get/2 (so a missing key raises
+                // {badkey, Key}, as reading `m.tea` does).
+                let val = self.expr(value, &env);
+                let mut env2 = env.clone();
+                let mut post = Vec::new();
+                let p = self.pattern(line, pattern, &env, &mut env2, &mut post);
+                let mut body = vec![format!("{{match,{line},{p},{val}}}")];
+                body.extend(post);
+                body.extend(self.seq(rest, env2, conts, line));
+                body
+            }
             Stmt::Expr { expr, .. } => {
                 let mut body = vec![self.expr(expr, &env)];
                 body.extend(self.seq(rest, env, conts, line));
@@ -676,9 +732,93 @@ impl FnGen {
         }
     }
 
+    /// The Erlang pattern for `p`, binding its names in `env`. Map patterns
+    /// become a fresh variable; the matches that read their keys are added to
+    /// `post`, in order. Key expressions see `key_env` (the names before the `let`).
+    fn pattern(&mut self, l: usize, p: &Pattern, key_env: &Env, env: &mut Env, post: &mut Vec<String>) -> String {
+        match p {
+            Pattern::Skip => format!("{{var,{l},'_'}}"),
+            Pattern::Name(name, _) => {
+                let v = self.fresh_var(name);
+                env.insert(name.clone(), v.clone());
+                var(l, &v)
+            }
+            Pattern::Tuple(items, _) => {
+                let parts: Vec<String> = items.iter().map(|p| self.pattern(l, p, key_env, env, post)).collect();
+                format!("{{tuple,{l},[{}]}}", parts.join(","))
+            }
+            Pattern::List(items, rest, _) => {
+                let mut list = match rest {
+                    Some(r) => self.pattern(l, r, key_env, env, post),
+                    None => format!("{{nil,{l}}}"),
+                };
+                let parts: Vec<String> = items.iter().map(|p| self.pattern(l, p, key_env, env, post)).collect();
+                for p in parts.into_iter().rev() {
+                    list = format!("{{cons,{l},{p},{list}}}");
+                }
+                list
+            }
+            Pattern::Map(entries, _) => {
+                let m = self.fresh_tmp();
+                for (k, sub) in entries {
+                    let kc = self.expr(k, key_env);
+                    let mut inner = Vec::new();
+                    let sp = self.pattern(l, sub, key_env, env, &mut inner);
+                    post.push(format!("{{match,{l},{sp},{}}}", remote(l, "maps", "get", &[kc, var(l, &m)])));
+                    post.extend(inner);
+                }
+                var(l, &m)
+            }
+        }
+    }
+
+    fn map_fields(&mut self, entries: &[(Expr, Expr)], env: &Env) -> Vec<String> {
+        entries
+            .iter()
+            .map(|(k, v)| {
+                let (kc, vc) = (self.expr(k, env), self.expr(v, env));
+                format!("{{map_field_assoc,{},{kc},{vc}}}", k.span.line)
+            })
+            .collect()
+    }
+
     fn expr(&mut self, e: &Expr, env: &Env) -> String {
         let l = e.span.line;
         match &e.kind {
+            ExprKind::Tuple(items) => {
+                let items: Vec<String> = items.iter().map(|i| self.expr(i, env)).collect();
+                format!("{{tuple,{l},[{}]}}", items.join(","))
+            }
+            ExprKind::Map(entries) => format!("{{map,{l},[{}]}}", self.map_fields(entries, env).join(",")),
+            ExprKind::MapUpdate(base, entries) => {
+                let b = self.expr(base, env);
+                format!("{{map,{l},{b},[{}]}}", self.map_fields(entries, env).join(","))
+            }
+            ExprKind::ListCons(heads, tail) => {
+                let mut list = self.expr(tail, env);
+                let heads: Vec<String> = heads.iter().map(|h| self.expr(h, env)).collect();
+                for h in heads.into_iter().rev() {
+                    list = format!("{{cons,{l},{h},{list}}}");
+                }
+                list
+            }
+            ExprKind::ListConcat(a, b) => {
+                let (ac, bc) = (self.expr(a, env), self.expr(b, env));
+                op2(l, "++", ac, bc)
+            }
+            ExprKind::MapMerge(a, b) => {
+                let (ac, bc) = (self.expr(a, env), self.expr(b, env));
+                remote(l, "maps", "merge", &[ac, bc])
+            }
+            ExprKind::Field(m, field) => {
+                let mc = self.expr(m, env);
+                remote(l, "maps", "get", &[format!("{{atom,{l},{}}}", atom(field)), mc])
+            }
+            // maps:get/2 raises {badkey, Key} for a missing key.
+            ExprKind::Index(m, k) => {
+                let (mc, kc) = (self.expr(m, env), self.expr(k, env));
+                remote(l, "maps", "get", &[kc, mc])
+            }
             ExprKind::Int(s) => format!("{{integer,{l},{s}}}"),
             ExprKind::Float(s) => format!("{{float,{l},{s}}}"),
             ExprKind::Bool(b) => format!("{{atom,{l},{b}}}"),
