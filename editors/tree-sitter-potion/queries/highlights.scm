@@ -29,7 +29,12 @@
 (cast_expression type: (type) @type.builtin)
 ((type (identifier) @type.builtin)
   (#any-of? @type.builtin "int" "int64" "float" "bool" "void" "atom" "string"))
-(generic_type name: (identifier) @type.builtin)
+(generic_type name: (identifier) @type)
+((generic_type name: (identifier) @type.builtin)
+  (#any-of? @type.builtin "list" "map" "Result" "Option"))
+((type (identifier) @type.builtin)
+  (#any-of? @type.builtin "Result" "Option"))
+(type_parameters (identifier) @type)
 
 (module_declaration name: (identifier) @type)
 (extern_module name: (identifier) @type)

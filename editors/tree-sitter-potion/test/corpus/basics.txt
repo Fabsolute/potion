@@ -1109,3 +1109,88 @@ module M {
                 (integer))))
           (return_statement
             (integer)))))))
+
+==================
+Generics
+==================
+
+extern module lists {
+    function reverse as rev<T>(xs: list<T>): list<T>;
+}
+module G {
+    type Pair<T> = (T, T);
+    export function get<K, V>(m: map<K, V>, k: K): Option<Pair<V>> {
+        return a < b;
+    }
+}
+
+---
+
+(source_file
+  (extern_module
+    (identifier)
+    (extern_body
+      (extern_function
+        (identifier)
+        (identifier)
+        (type_parameters
+          (identifier))
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))))))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier)))))))
+  (module_declaration
+    (identifier)
+    (module_body
+      (type_declaration
+        (identifier)
+        (type_parameters
+          (identifier))
+        (type
+          (tuple_type
+            (type
+              (identifier))
+            (type
+              (identifier)))))
+      (function_declaration
+        (visibility)
+        (identifier)
+        (type_parameters
+          (identifier)
+          (identifier))
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))
+                (type
+                  (identifier)))))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))))))
+        (block
+          (return_statement
+            (binary_expression
+              (identifier)
+              (identifier))))))))

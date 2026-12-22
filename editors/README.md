@@ -80,7 +80,7 @@ On the command line, `potion-fmt` formats stdin to stdout. `potion-fmt --check F
 
 ### Highlighting and editing
 
-- Highlighting for the whole language: modules, `pure` and `export`, `namespace` and `use`, `extern` and `extern elixir` modules with `as` aliases, `unchecked`, Elixir names ending in `?` or `!`, casts such as `(int) x`, atoms, strings with escapes, lists, tuples and maps, spreads, union types and `type` declarations, `match` with guards, `?`, `let ... else`, all patterns, and the built-in types.
+- Highlighting for the whole language: modules, `pure` and `export`, `namespace` and `use`, `extern` and `extern elixir` modules with `as` aliases, `unchecked`, Elixir names ending in `?` or `!`, casts such as `(int) x`, atoms, strings with escapes, lists, tuples and maps, spreads, union types, generics (`function first<T>(...)`, `type Pair<T> = ...`, `Result<int, string>`) and `type` declarations, `match` with guards, `?`, `let ... else`, all patterns, and the built-in types.
 - Indentation, bracket matching, auto-closing brackets and quotes.
 - An outline of modules and functions, with signatures.
 - Text objects for functions and comments, for Vim mode.

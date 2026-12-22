@@ -73,6 +73,7 @@ module.exports = grammar({
       // The real Erlang/Elixir name; `encode!` / `leap_year?` need an alias.
       field('name', choice($.identifier, $.elixir_name)),
       optional(seq('as', field('alias', $.identifier))),
+      optional(field('type_parameters', $.type_parameters)),
       field('parameters', $.parameter_list),
       optional(seq(':', field('return_type', $.type))),
       ';',
@@ -98,6 +99,7 @@ module.exports = grammar({
     type_declaration: $ => seq(
       'type',
       field('name', $.identifier),
+      optional(field('type_parameters', $.type_parameters)),
       '=',
       field('type', $.type),
       ';',
@@ -108,11 +110,15 @@ module.exports = grammar({
       optional(field('purity', $.pure)),
       'function',
       field('name', $.identifier),
+      optional(field('type_parameters', $.type_parameters)),
       field('parameters', $.parameter_list),
       // No return type means `void`.
       optional(seq(':', field('return_type', $.type))),
       field('body', $.block),
     ),
+
+    // `<T, U>` after a function or type name.
+    type_parameters: $ => seq('<', commaSep1($.identifier), optional(','), '>'),
 
     // Only exported functions are visible outside the module.
     visibility: _ => 'export',

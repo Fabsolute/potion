@@ -758,6 +758,10 @@ fn hover(path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<Ho
             })?;
             format!("{}: {}", sym.name, b.ty)
         }
+        // `<T>`: a type parameter
+        resolve::SymKind::Type if sym.def > 0 && matches!(r.tokens[sym.def - 1].text.as_str(), "<" | ",") => {
+            format!("type parameter {}", sym.name)
+        }
         resolve::SymKind::Function | resolve::SymKind::Type | resolve::SymKind::Module => {
             let item = document_symbols(text).into_iter().find_map(|m| {
                 if m.name == sym.name && sym.kind == resolve::SymKind::Module {
@@ -765,11 +769,13 @@ fn hover(path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<Ho
                 }
                 let c = m.children?.into_iter().find(|c| c.name == sym.name && c.selection_range == token_range(text, def))?;
                 let detail = c.detail.unwrap_or_default();
-                Some(if sym.kind == resolve::SymKind::Type {
+                Some(if sym.kind == resolve::SymKind::Type && detail.starts_with('<') {
+                    format!("type {}{detail}", c.name)
+                } else if sym.kind == resolve::SymKind::Type {
                     format!("type {} = {detail}", c.name)
                 } else {
-                    // detail: `export pure (x: int): int`
-                    let (mods, sig) = detail.split_at(detail.find('(').unwrap_or(0));
+                    // detail: `export pure (x: int): int`, `export <T>(xs: list<T>): T`
+                    let (mods, sig) = detail.split_at(detail.find(['<', '(']).unwrap_or(0));
                     format!("{mods}function {}{sig}", c.name)
                 })
             });
@@ -993,13 +999,14 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             });
         } else if t == "type"
             && name.kind == potion_fmt::Kind::Word
-            && toks.get(i + 2).is_some_and(|e| e.text == "=")
+            && toks.get(i + 2).is_some_and(|e| e.text == "=" || e.text == "<")
             && i > 0
             && matches!(toks[i - 1].text.as_str(), "{" | "}" | ";")
         {
-            // `type R = (:ok, int) | :none;`: the type as detail.
+            // `type R = (:ok, int) | :none;`: the type as detail;
+            // `type Pair<T> = (T, T);`: `<T> = (T, T)`.
             let mut detail = String::new();
-            let mut j = i + 3;
+            let mut j = if toks[i + 2].text == "<" { i + 2 } else { i + 3 };
             while j < toks.len() && toks[j].text != ";" {
                 let s = toks[j].text.as_str();
                 let glue = matches!(s, ")" | "," | ">" | "<") || detail.ends_with(['(', '<']) || detail.is_empty();
@@ -1214,6 +1221,15 @@ mod tests {
         // a function and a type
         assert_eq!(hover_text(src, 9, 31).as_deref(), Some("function g(y: float): int"));
         assert_eq!(hover_text(src, 1, 9).as_deref(), Some("type R = (:ok, int) | (:error, string)"));
+    }
+
+    #[test]
+    fn hover_generics() {
+        let src = "module M {\n    type Pair<T> = (T, T);\n    export function twice<T>(x: T): Pair<T> {\n        return (x, x);\n    }\n    export function f(): int {\n        let p = twice(1);\n        return 1;\n    }\n}\n";
+        assert_eq!(hover_text(src, 1, 9).as_deref(), Some("type Pair<T> = (T, T)"));
+        assert_eq!(hover_text(src, 6, 17).as_deref(), Some("export function twice<T>(x: T): Pair<T>"));
+        assert_eq!(hover_text(src, 2, 29).as_deref(), Some("x: T"));
+        assert_eq!(hover_text(src, 2, 33).as_deref(), Some("type parameter T"));
     }
 
     #[test]

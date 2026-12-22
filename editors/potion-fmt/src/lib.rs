@@ -204,6 +204,43 @@ const KEYWORDS: [&str; 13] = [
     "match",
 ];
 
+/// Indices of the `<` and `>` tokens that bracket type arguments or type
+/// parameters. A `<` right after a word opens them when a matching `>`
+/// follows with only names, atoms, `,`, `|`, `(`, `)` and nested `<...>` in
+/// between; anything else (`a < b;`) makes it a comparison.
+fn generic_brackets(tokens: &[Token]) -> std::collections::HashSet<usize> {
+    let code: Vec<usize> = (0..tokens.len()).filter(|&i| tokens[i].kind != Kind::Comment).collect();
+    let mut out = std::collections::HashSet::new();
+    for (ci, &i) in code.iter().enumerate() {
+        if tokens[i].text != "<" || ci == 0 || tokens[code[ci - 1]].kind != Kind::Word {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut found = Vec::new();
+        for &j in &code[ci..] {
+            let t = &tokens[j];
+            match t.text.as_str() {
+                "<" => {
+                    depth += 1;
+                    found.push(j);
+                }
+                ">" => {
+                    depth -= 1;
+                    found.push(j);
+                    if depth == 0 {
+                        out.extend(found.drain(..));
+                        break;
+                    }
+                }
+                "," | "|" | "(" | ")" => {}
+                _ if matches!(t.kind, Kind::Word | Kind::Atom) => {}
+                _ => break,
+            }
+        }
+    }
+    out
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Brace {
     Map,
@@ -327,6 +364,9 @@ pub fn format(src: &str) -> Result<String, FormatError> {
     let mut last_close_match = false;
     let mut prev_block_close = false;
     let mut prev_unary = false;
+    // `<`/`>` pairs of type arguments and parameters (`list<int>`,
+    // `first<T>(`), told apart from comparisons up front.
+    let generics = generic_brackets(&tokens);
     // Open `<` of `list<...>` types.
     let mut generic_depth = 0usize;
     let mut prev_generic_open = false;
@@ -452,8 +492,10 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     }
                     out.cont = levels;
                 }
-                let generic_open = t == "<" && matches!(p, "list" | "map");
-                let generic_close = t == ">" && generic_depth > 0;
+                let generic_open = t == "<" && generics.contains(&idx);
+                let generic_close = t == ">" && generic_depth > 0 && generics.contains(&idx);
+                // `first<T>(xs)`: the parameter list sticks to `>`.
+                let after_generic_close = p == ">" && idx > 0 && generics.contains(&(idx - 1));
                 let space = if out.at_line_start() {
                     false
                 } else if generic_open || generic_close || prev_generic_open {
@@ -461,6 +503,8 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 } else if matches!(t, ")" | "]" | "}" | "," | ";" | ":" | "." | "?" | "..") {
                     false
                 } else if matches!(p, "(" | "[" | "{" | "!" | "." | "..." | "..") || prev_unary {
+                    false
+                } else if t == "(" && after_generic_close {
                     false
                 } else if matches!(t, "(" | "[") {
                     // `f(x)` / `function f(` stick, `return (x)` / `a * (b)` don't.
@@ -704,6 +748,15 @@ module I {
         let out = format(src).unwrap();
         assert!(out.contains("        let a = 1;      // one\n        let bb = 22;    // two\n"), "{out}");
         assert!(out.contains("        let c = 1; // three\n"), "{out}");
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn generics() {
+        let src = "extern module lists {\nfunction reverse<T>(xs:list<T>):list<T>;\n}\nmodule G {\ntype Pair<T> =(T,T);\nexport function get<K,V>(m:map<K,V>,k:K):Option<Pair<V>> {\nlet (a,b)=(1,2);\nif a<b&&b>a {\nreturn first(xs);\n}\nreturn a<B;\n}\n}\n";
+        let out = format(src).unwrap();
+        let want = "extern module lists {\n    function reverse<T>(xs: list<T>): list<T>;\n}\nmodule G {\n    type Pair<T> = (T, T);\n    export function get<K, V>(m: map<K, V>, k: K): Option<Pair<V>> {\n        let (a, b) = (1, 2);\n        if a < b && b > a {\n            return first(xs);\n        }\n        return a < B;\n    }\n}\n";
+        assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
     }
 

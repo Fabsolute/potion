@@ -167,6 +167,34 @@ impl Resolved {
     }
 }
 
+/// Defines the type parameters `<T, U>` starting at `lt` (if it is a `<`),
+/// in scope from `lt` to `end`. Returns the token after the `>`.
+fn define_type_params(
+    tokens: &[Token],
+    lt: usize,
+    end: usize,
+    symbols: &mut Vec<Symbol>,
+    refs: &mut HashMap<usize, usize>,
+    scopes: &mut Vec<(usize, usize, Vec<(String, usize)>)>,
+) -> usize {
+    if tokens.get(lt).is_none_or(|t| t.text != "<") {
+        return lt;
+    }
+    let mut names = Vec::new();
+    let mut k = lt + 1;
+    while k < tokens.len() && tokens[k].text != ">" {
+        if is_ident(&tokens[k]) {
+            let id = symbols.len();
+            symbols.push(Symbol { name: tokens[k].text.clone(), kind: SymKind::Type, def: k });
+            refs.insert(k, id);
+            names.push((tokens[k].text.clone(), id));
+        }
+        k += 1;
+    }
+    scopes.push((lt, end, names));
+    k + 1
+}
+
 /// The first token from `start` on that is one of `stops` outside any
 /// brackets (or the closing bracket of the enclosing ones, or the end).
 fn scan_to(tokens: &[Token], start: usize, stops: &[&str]) -> usize {
@@ -342,10 +370,12 @@ pub fn resolve(text: &str) -> Option<Resolved> {
     let mut module: Option<(String, usize)> = None;
     // `type Name = ...;` at module level.
     let mut types: HashMap<String, usize> = HashMap::new();
+    // Type parameters: (first token, last token, names) of their function or type.
+    let mut type_params: Vec<(usize, usize, Vec<(String, usize)>)> = Vec::new();
     for i in 0..tokens.len() {
         if txt(i) == "type"
             && tokens.get(i + 1).is_some_and(is_ident)
-            && txt(i + 2) == "="
+            && matches!(txt(i + 2), "=" | "<")
             && i > 0
             && matches!(txt(i - 1), "{" | "}" | ";")
         {
@@ -353,6 +383,9 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             symbols.push(Symbol { name: tokens[i + 1].text.clone(), kind: SymKind::Type, def: i + 1 });
             refs.insert(i + 1, id);
             types.entry(tokens[i + 1].text.clone()).or_insert(id);
+            // `type Pair<T> = (T, T);`
+            let end = scan_to(&tokens, i, &[";"]);
+            define_type_params(&tokens, i + 2, end, &mut symbols, &mut refs, &mut type_params);
         }
         let kind = match txt(i) {
             "module" => SymKind::Module,
@@ -417,6 +450,13 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         let mut scopes: Vec<HashMap<String, usize>> = vec![HashMap::new()];
         // Parameters: `pattern : type`, separated by commas.
         let mut j = if txt(i + 2) == "as" { i + 4 } else { i + 2 };
+        // `function first<T>(...)`: type parameters, in scope up to the end
+        // of the function (its body, or the `;` of an extern).
+        if txt(j) == "<" {
+            let head = scan_to(&tokens, j, &["{", ";"]);
+            let end = if txt(head) == "{" { scan_to(&tokens, head + 1, &[]) } else { head };
+            j = define_type_params(&tokens, j, end, &mut symbols, &mut refs, &mut type_params);
+        }
         if txt(j) == "(" {
             let close = scan_to(&tokens, j + 1, &[")"]);
             let mut k = j + 1;
@@ -601,18 +641,24 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         }
         i = j.max(i + 1);
     }
-    // Uses of declared types: in parameter, return and let types, and in
-    // other type declarations (any such name not already resolved).
-    if !types.is_empty() {
-        for k in 0..tokens.len() {
-            if refs.contains_key(&k) || !is_ident(&tokens[k]) {
-                continue;
-            }
-            let Some(&id) = types.get(&tokens[k].text) else { continue };
-            let prev = if k > 0 { txt(k - 1) } else { "" };
-            if matches!(prev, ":" | "|" | "<" | "," | "(" | "=") && txt(k + 1) != ":" && txt(k + 1) != "(" && prev != "." {
-                refs.insert(k, id);
-            }
+    // Uses of type parameters and declared types: in parameter, return and
+    // let types, and in type declarations (any such name not resolved yet).
+    for k in 0..tokens.len() {
+        if refs.contains_key(&k) || !is_ident(&tokens[k]) {
+            continue;
+        }
+        let prev = if k > 0 { txt(k - 1) } else { "" };
+        if !(matches!(prev, ":" | "|" | "<" | "," | "(" | "=") && txt(k + 1) != ":" && txt(k + 1) != "(") {
+            continue;
+        }
+        let name = &tokens[k].text;
+        let param = type_params
+            .iter()
+            .rev()
+            .filter(|(a, b, _)| *a <= k && k <= *b)
+            .find_map(|(_, _, ps)| ps.iter().find(|(n, _)| n == name).map(|(_, id)| *id));
+        if let Some(id) = param.or_else(|| types.get(name).copied()) {
+            refs.insert(k, id);
         }
     }
     Some(Resolved { tokens, symbols, refs, remote, namespace, uses, extern_modules, extern_fns, module, functions, shorthand })
@@ -798,6 +844,24 @@ module M {
         // the type alias: in the parameter and return types
         assert_eq!(defn(src, 2, 38), Some((1, 9)));
         assert_eq!(defn(src, 2, 42), Some((1, 9)));
+    }
+
+    #[test]
+    fn generics() {
+        let src = "extern module lists {\n    function reverse<T>(xs: list<T>): list<T>;\n}\nmodule G {\n    type Pair<T> = (T, T);\n    export function get<K, V>(m: map<K, V>, k: K): Option<Pair<V>> {\n        let x: V = m[k];\n        return (:ok, (x, x));\n    }\n}\n";
+        let r = resolve(src).unwrap();
+        // parameters after type parameters
+        assert_eq!(defn(src, 6, 19), Some((5, 30)));
+        assert_eq!(defn(src, 7, 22), Some((6, 12)));
+        // type parameters: in the parameter, return and let types
+        assert_eq!(defn(src, 5, 37), Some((5, 24)));
+        assert_eq!(defn(src, 5, 63), Some((5, 27)));
+        assert_eq!(defn(src, 6, 15), Some((5, 27)));
+        assert_eq!(defn(src, 1, 33), Some((1, 21)));
+        // the generic type and its parameter
+        assert_eq!(defn(src, 4, 20), Some((4, 14)));
+        assert_eq!(defn(src, 5, 58), Some((4, 9)));
+        assert!(r.symbols.iter().any(|s| s.name == "xs" && s.kind == SymKind::Parameter));
     }
 
     #[test]
