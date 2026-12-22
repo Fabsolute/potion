@@ -468,6 +468,10 @@ impl Resolved {
 
     /// Token `t` names member `name` of struct `st`.
     fn link(&mut self, t: usize, st: &str, name: &str) {
+        // `chat.join(...)` on a `Topic`: built into the compiler.
+        if st == "Topic" {
+            return;
+        }
         match self.local_struct(st) {
             Some(sd) => {
                 if let Some(&(_, id)) = sd.fields.iter().chain(sd.functions.iter()).find(|(n, _)| n == name) {
@@ -837,7 +841,39 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     ty.push('.');
                     p += 2;
                 }
-                if !ty.is_empty() && txt(p + 1) == "(" {
+                // `Topic<string, Rooms.ChatMsg>()`: the arguments up to `(`.
+                let topic_args = if ty == "Topic" && txt(p + 1) == "<" {
+                    let mut d = 0usize;
+                    let mut q = p + 1;
+                    while q < stop {
+                        match txt(q) {
+                            "<" => d += 1,
+                            ">" => {
+                                d -= 1;
+                                if d == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        q += 1;
+                    }
+                    q
+                } else {
+                    p
+                };
+                if !ty.is_empty() && topic_args != p && txt(topic_args + 1) == "(" {
+                    let close = scan_to(&tokens, topic_args + 2, &[]);
+                    let named = txt(close + 1) == "as" && tokens.get(close + 2).is_some_and(is_ident);
+                    let def = if named { close + 2 } else { p };
+                    let id = symbols.len();
+                    symbols.push(Symbol { name: tokens[def].text.clone(), kind: SymKind::Field, def });
+                    if named {
+                        refs.insert(def, id);
+                    }
+                    fields.push((tokens[def].text.clone(), id));
+                    children.push(Child { name: tokens[def].text.clone(), field: id, ty, named, keys: Vec::new() });
+                } else if !ty.is_empty() && txt(p + 1) == "(" {
                     let close = scan_to(&tokens, p + 2, &[]);
                     let named = txt(close + 1) == "as" && tokens.get(close + 2).is_some_and(is_ident);
                     // `user_id: _`
@@ -913,6 +949,10 @@ pub fn resolve(text: &str) -> Option<Resolved> {
     // (`Gateway(ledger: Ledger)`).
     for sd in structs.values().filter(|sd| sd.kind == DeclKind::Supervisor) {
         for (ci, c) in sd.children.iter().enumerate() {
+            // `Topic<K, M>()`: a built-in, its arguments are types.
+            if c.ty == "Topic" {
+                continue;
+            }
             let def = symbols[c.field].def;
             // The type's last token, then its `(`.
             let tt = if c.named {

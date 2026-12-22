@@ -691,6 +691,9 @@ fn lib_file(module: &str) -> Option<PathBuf> {
 /// after `User.`, all its functions; inside `User(`, its fields as `name: `.
 /// `struct_members` for a struct of this file or of another one.
 fn members_anywhere(text: &str, path: Option<&Path>, r: &resolve::Resolved, name: &str, dot: bool, ctor: bool) -> Option<Vec<CompletionItem>> {
+    if name == "Topic" {
+        return dot.then(topic_items);
+    }
     if r.local_struct(name).is_some() {
         return struct_members(text, name, dot, ctor);
     }
@@ -773,6 +776,26 @@ fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<C
         })
         .collect();
     Some(items)
+}
+
+/// After a `Topic<K, M>` value (`App.Chat.`, `state.chat.`): its functions,
+/// known to the compiler rather than declared in lib.
+fn topic_items() -> Vec<CompletionItem> {
+    [
+        ("join", "(key: K, member: pid<M>): void", "Adds a process to a key; it leaves by itself when it ends."),
+        ("leave", "(key: K, member: pid<M>): void", "Removes a process from a key."),
+        ("publish", "(key: K, message: M): void", "Sends the message to every process of the key."),
+        ("members", "(key: K): list<pid<M>>", "The processes of a key."),
+    ]
+    .into_iter()
+    .map(|(name, detail, doc)| CompletionItem {
+        label: name.into(),
+        kind: Some(CompletionItemKind::METHOD),
+        detail: Some(detail.into()),
+        documentation: Some(Documentation::String(doc.into())),
+        ..Default::default()
+    })
+    .collect()
 }
 
 /// After `App.Cart.` for an entry opened per key (`Cart(user_id: _)`).
@@ -941,6 +964,16 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
         }
         return None;
     }
+    // `state.chat.`: a member found through the type of what is before it.
+    if !r.refs.contains_key(&k) && k > 0 && r.tokens[k - 1].text == "." {
+        let typed = resolve_typed(path, &fixed)?;
+        let sym = *typed.refs.get(&k)?;
+        if typed.symbols[sym].kind != resolve::SymKind::Field {
+            return None;
+        }
+        let name = typed.member_type(sym)?;
+        return members_anywhere(text, path, &typed, &name, true, false);
+    }
     let sym = *r.refs.get(&k)?;
     if let Some(c) = r.child_of(sym).filter(|c| !c.keys.is_empty()) {
         return Some(keyed_items(c));
@@ -950,6 +983,11 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
         return members_anywhere(text, path, &r, &name, true, false);
     }
     let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, &fixed));
+    if let Some(potion::ast::Type::Native(n, _)) = binding_type(&r, &bindings, sym) {
+        if n == "Topic" {
+            return Some(topic_items());
+        }
+    }
     let name = match binding_type(&r, &bindings, sym).and_then(struct_type_name) {
         Some(full) => full,
         _ => {
@@ -1656,9 +1694,27 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 target.push_str(next(v + 2));
                 v += 2;
             }
-            if next(v + 1) == "(" {
+            // `Topic<string, Rooms.ChatMsg>()`
+            let mut open = v + 1;
+            if target == "Topic" && next(open) == "<" {
                 let mut d = 0i32;
-                let mut c = v + 1;
+                while open < toks.len() {
+                    match toks[open].text.as_str() {
+                        "<" => d += 1,
+                        ">" => d -= 1,
+                        _ => {}
+                    }
+                    open += 1;
+                    if d == 0 {
+                        break;
+                    }
+                }
+                let args: Vec<&str> = toks[v + 1..open].iter().map(|t| t.text.as_str()).collect();
+                target = format!("Topic{}", args.join("").replace(',', ", "));
+            }
+            if next(open) == "(" {
+                let mut d = 0i32;
+                let mut c = open;
                 while c < toks.len() {
                     match toks[c].text.as_str() {
                         "(" => d += 1,
@@ -1672,12 +1728,14 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 }
                 let named = next(c + 1) == "as" && toks.get(c + 2).is_some_and(|n| n.kind == potion_fmt::Kind::Word);
                 let at = if named { toks[c + 2] } else { toks[v] };
-                let short = target.rsplit('.').next().unwrap_or(&target);
+                let short = if target.starts_with("Topic<") { target.as_str() } else { target.rsplit('.').next().unwrap_or(&target) };
                 let keys: Vec<&str> = (v + 2..c)
                     .filter(|&a| toks[a].text == "_" && toks[a - 1].text == ":")
                     .map(|a| toks[a - 2].text.as_str())
                     .collect();
-                let detail = if supervisors.contains(short) {
+                let detail = if short.starts_with("Topic<") {
+                    target.clone()
+                } else if supervisors.contains(short) {
                     format!("supervisor {target}")
                 } else if keys.is_empty() {
                     format!("server<{target}>")
@@ -2183,6 +2241,16 @@ mod tests {
         assert_eq!(r.symbol_at(10, 20), Some(entry));
         assert_eq!(r.symbol_at(10, 30), Some(r.structs["Cart"].functions[0].1));
         assert_eq!(hover_text(keyed, 10, 20).as_deref(), Some("App.Cart: manual server<Cart> by user_id"));
+        // `Topic<K, M>() as Chat;` and a sibling given it.
+        let topic = "server Board(chat: Topic<string, int>) {\n    export cast post(state: Board): Board {\n        state.chat.publish(\"a\", 1);\n        return state;\n    }\n}\nsupervisor App {\n    Topic<string, int>() as Chat;\n    Board(chat: Chat);\n}\n";
+        let r = resolve_typed(None, topic).unwrap();
+        let chat = r.structs["App"].fields[0].1;
+        assert_eq!(r.child_of(chat).unwrap().ty, "Topic");
+        assert_eq!(r.symbol_at(8, 16), Some(chat));
+        assert_eq!(hover_text(topic, 8, 16).as_deref(), Some("App.Chat: Topic<string, int>"));
+        let outline = document_symbols(topic);
+        let app = outline.iter().find(|s| s.name == "App").unwrap();
+        assert_eq!(app.children.as_ref().unwrap()[0].detail.as_deref(), Some("Topic<string, int>"));
         let defaults = "module M {\n    export type R<T, E = string> = (:ok, T) | (:error, E);\n    export type P<A, B = A> = (A, B);\n    export function f(r: R<int>): P<int> {\n        return (1, 2);\n    }\n}\n";
         let r = resolve::resolve(defaults).unwrap();
         // `B = A` uses the `A` before it; `E` is one parameter, `string` none.
