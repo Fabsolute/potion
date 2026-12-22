@@ -283,7 +283,8 @@ pub fn arity_error(name: &str, params: &[String], defaults: &[Option<Type>]) -> 
 pub fn unknown_type(name: &str) -> String {
     format!(
         "unknown type `{name}` (supported: int, int64, float, bool, void, atom, string, list<T>, map<K, V>, \
-         (T1, T2, ...), :atom, A | B, Result<T, E>, Option<T>, names declared with `type Name = ...;` in this module, \
+         (T1, T2, ...), :atom, A | B, pid<T>, server<T>, Result<T, E>, Option<T>, ExitReason, Down<K>, Monitor, \
+         Topic<K, M>, names declared with `type Name = ...;` in this module, \
          structs, and `Module.Name` for a type another module exports){}",
         // Outside a `potion.toml` project, another file's struct or server
         // is found by its file name.
@@ -424,6 +425,26 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
     check_params(&module.type_params, module.span)?;
     let mut fix_all = |t: &mut Type, span: Span, tparams: &[String]| fix(t, span, tparams);
     each_type(module, &mut fix_all)?;
+    // The module's own capitalised native types (`Monitor` in Core): no
+    // struct can take their name there, so they are known at once.
+    let natives: Vec<(String, usize)> =
+        module.types.iter().filter(|d| d.native && d.name.starts_with(|c: char| c.is_ascii_uppercase())).map(|d| (d.name.clone(), d.params.len())).collect();
+    if !natives.is_empty() {
+        let own = |t: &mut Type, span: Span| -> Result<()> {
+            *t = t
+                .resolve(&|n, a| match natives.iter().find(|(m, _)| m == n) {
+                    Some((_, k)) if *k != a.len() => Err(format!("`{n}` takes {k} type argument(s), found {}", a.len())),
+                    Some(_) => Ok(Type::Native(n.to_string(), a)),
+                    None => Ok(Type::Named(n.to_string(), a)),
+                })
+                .map_err(|m| CompileError::new(m, span))?;
+            Ok(())
+        };
+        each_type(module, &mut |t: &mut Type, span: Span, _: &[String]| own(t, span))?;
+        for d in module.types.iter_mut().filter(|d| !d.native) {
+            own(&mut d.ty, d.span)?;
+        }
+    }
     for s in module.structs.iter_mut() {
         resolve_types(s, prelude)?;
     }

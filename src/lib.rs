@@ -535,6 +535,16 @@ fn exact_file(path: &Path) -> bool {
     std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|e| e.file_name() == name))
 }
 
+/// Checks a file of `lib/` (`Core.potion` may declare `native type`s and
+/// `native function`s) against the other lib modules, as the editor does.
+pub fn check_lib_file(source: &str) -> Result<ast::Module, CompileError> {
+    let mut module = parser::parse_lib(lexer::lex(source)?, true)?;
+    let others: typecheck::Interfaces =
+        builtin::modules().iter().filter(|m| m.name != module.name).map(|m| (m.name.clone(), typecheck::interface(m))).collect();
+    typecheck::check_with(&mut module, &others)?;
+    Ok(module)
+}
+
 /// Type-checks one file, loading the modules it calls from disk. Meant for
 /// editors: errors in the dependencies are reported at the call site.
 ///

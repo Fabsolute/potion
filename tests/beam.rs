@@ -3127,5 +3127,13 @@ fn editor_check_accepts_every_example() {
             }
         }
     }
+    // The lib files, checked as the editor checks them.
+    for entry in std::fs::read_dir("lib").unwrap().flatten() {
+        let path = entry.path();
+        let source = std::fs::read_to_string(&path).unwrap();
+        if let Err(e) = potion::check_lib_file(&source) {
+            failures.push(format!("{}: {}", path.display(), e.message));
+        }
+    }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
