@@ -1954,8 +1954,6 @@ const KEYWORDS: [&str; 22] = [
     "module", "struct", "extern", "unchecked", "export", "pure", "inline", "function", "return", "let", "if", "else", "true", "false",
     "namespace", "use", "match", "type", "receive", "receives", "spawn", "after",
 ];
-const TYPES: [&str; 10] = ["int", "int64", "float", "bool", "void", "atom", "string", "list", "map", "pid"];
-
 fn completions(text: &str) -> Vec<CompletionItem> {
     let mut items: Vec<CompletionItem> = KEYWORDS
         .iter()
@@ -1964,10 +1962,27 @@ fn completions(text: &str) -> Vec<CompletionItem> {
             kind: Some(CompletionItemKind::KEYWORD),
             ..Default::default()
         })
-        .chain(TYPES.iter().map(|t| CompletionItem {
+        .chain(potion::parser::NATIVE_TYPES.iter().map(|(t, _)| CompletionItem {
             label: t.to_string(),
             kind: Some(CompletionItemKind::TYPE_PARAMETER),
             detail: Some("built-in type".into()),
+            ..Default::default()
+        }))
+        // `send`, `self`, `monitor`, ...: Core's built-in functions.
+        .chain(potion::parser::NATIVE_FUNCTIONS.iter().filter_map(|f| potion::builtin::native_function(f)).map(|f| {
+            let params: Vec<String> = f.params.iter().map(|p| format!("{}: {}", p.name, type_name(&p.ty))).collect();
+            CompletionItem {
+                label: f.name.clone(),
+                kind: Some(CompletionItemKind::FUNCTION),
+                detail: Some(format!("({}): {}", params.join(", "), type_name(&f.ret))),
+                ..Default::default()
+            }
+        }))
+        // Core's exported types (`Down<K>`, `ExitReason`, `Option<T>`, ...).
+        .chain(potion::builtin::prelude().iter().filter(|d| d.export && !d.native).map(|d| CompletionItem {
+            label: d.name.clone(),
+            kind: Some(CompletionItemKind::TYPE_PARAMETER),
+            detail: Some(if d.params.is_empty() { format!("type = {}", type_name(&d.ty)) } else { format!("type<{}> = {}", d.params.join(", "), type_name(&d.ty)) }),
             ..Default::default()
         }))
         .collect();
