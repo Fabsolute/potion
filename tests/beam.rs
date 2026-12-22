@@ -99,21 +99,21 @@ fn out_dir(name: &str) -> PathBuf {
 }
 
 #[test]
-fn ahmet_add_runs_on_beam() {
+fn smallest_module_runs_on_beam() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
         return;
     }
-    let dir = out_dir("ahmet");
-    build("Ahmet.potion", &dir);
+    let dir = out_dir("add");
+    build_source("Add.potion", "module Add { export function add(x: int, y: int): int { return x + y; } }", &dir);
     assert_erlang(
         &dir,
         &[
-            "'Potion.Ahmet':add(1, 2) =:= 3",
-            "'Potion.Ahmet':add(-5, 5) =:= 0",
+            "'Potion.Add':add(1, 2) =:= 3",
+            "'Potion.Add':add(-5, 5) =:= 0",
             // int has no size limit
-            "'Potion.Ahmet':add(1 bsl 100, 1) =:= (1 bsl 100) + 1",
-            "lists:member({add, 2}, 'Potion.Ahmet':module_info(exports))",
+            "'Potion.Add':add(1 bsl 100, 1) =:= (1 bsl 100) + 1",
+            "lists:member({add, 2}, 'Potion.Add':module_info(exports))",
         ],
     );
 }
@@ -281,10 +281,10 @@ fn cross_module_calls() {
     }
     let dir = out_dir("shapes");
     let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join("Shapes.potion");
-    // Geometry, Pure and Ahmet are discovered next to Shapes.potion.
+    // Geometry, Pure and Math are discovered next to Shapes.potion.
     let outputs = potion::compile_files(&[entry], &[]).unwrap_or_else(|e| panic!("{}", e.render()));
     let names: Vec<&str> = outputs.iter().map(|o| o.module.as_str()).collect();
-    assert_eq!(names, ["Shapes", "Geometry", "Pure", "Ahmet"]);
+    assert_eq!(names, ["Shapes", "Geometry", "Pure", "Math"]);
     for out in &outputs {
         let forms = potion::write_forms(out, &dir).unwrap();
         potion::erlc(&forms, &dir).unwrap();

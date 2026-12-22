@@ -19,7 +19,7 @@ potion deps  [update]
   source:
 
   ```bash
-  potion run examples/Ahmet.potion add 1 2
+  potion run examples/Math.potion fact 5
   potion run examples/Interop.potion chars '<<"hi">>'
   potion run examples/Interop.potion total 10
   cd examples/namespaces && potion run System.Math square 5

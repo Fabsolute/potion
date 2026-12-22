@@ -35,8 +35,8 @@ The compiler is `target/release/potion`; put it on your `PATH`.
 ## Quick start
 
 ```bash
-potion run examples/Ahmet.potion add 1 2     # compile and call: prints 3
-potion build examples/Ahmet.potion           # writes _build/Potion.Ahmet.beam
+potion run examples/Math.potion fact 5       # compile and call: prints 120
+potion build examples/Math.potion            # writes _build/Potion.Math.beam
 potion check examples/Shapes.potion          # type-check only
 ```
 
@@ -44,8 +44,8 @@ From Erlang:
 
 ```erlang
 1> code:add_path("_build").
-2> 'Potion.Ahmet':add(1, 2).
-3
+2> 'Potion.Math':fact(5).
+120
 ```
 
 A project with a `potion.toml`:
@@ -72,7 +72,6 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 
 | Example | Shows |
 |---|---|
-| [examples/Ahmet.potion](examples/Ahmet.potion) | the smallest module |
 | [examples/Shapes.potion](examples/Shapes.potion), [Geometry.potion](examples/Geometry.potion) | calls between modules |
 | [examples/Big.potion](examples/Big.potion) | `int` and `int64` |
 | [examples/Pure.potion](examples/Pure.potion), [Crypto.potion](examples/Crypto.potion) | pure functions compiled to Rust |

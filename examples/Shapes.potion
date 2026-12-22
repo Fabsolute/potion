@@ -11,6 +11,6 @@ module Shapes {
     }
 
     export function total(a: int64, b: int64): int {
-        return Pure.add(a, b) + Ahmet.add(a, b);
+        return Pure.add(a, b) + Math.fib(a + b);
     }
 }

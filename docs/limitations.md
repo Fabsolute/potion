@@ -40,8 +40,8 @@ Potion is young. Things that do not exist yet:
 Behaviour to be aware of:
 
 - Types are checked at compile time. A call from Erlang or Elixir with wrong
-  argument types is not caught in non-pure functions: `'Potion.Ahmet':add(1.5, 2)`
-  returns `3.5`. Pure functions raise `badarg` in the default mode.
+  argument types is not caught in non-pure functions: an
+  `add(x: int, y: int)` called as `add(1.5, 2)` returns `3.5`. Pure functions raise `badarg` in the default mode.
 - Results of extern functions are checked at run time, which costs time
   proportional to the size of a list result. `unchecked` turns it off.
 - Code after an `if` without `else` is copied into each branch, so many
