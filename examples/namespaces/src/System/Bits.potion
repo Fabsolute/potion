@@ -1,0 +1,8 @@
+namespace System;
+
+pure module Bits {
+    // Same namespace: `Math` without `use`. A pure call across modules stays in Rust.
+    export function square_plus_one(x: int64): int64 {
+        return Math.square(x) + 1;
+    }
+}

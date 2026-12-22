@@ -1,0 +1,67 @@
+//! Source positions and compiler diagnostics.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Span {
+    pub line: usize,
+    pub col: usize,
+}
+
+impl Span {
+    pub fn new(line: usize, col: usize) -> Self {
+        Span { line, col }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompileError {
+    pub message: String,
+    pub span: Span,
+}
+
+impl CompileError {
+    pub fn new(message: impl Into<String>, span: Span) -> Self {
+        CompileError { message: message.into(), span }
+    }
+
+    /// Formats the error with the offending source line and a caret.
+    pub fn render(&self, file: &str, source: &str) -> String {
+        let line_text = source.lines().nth(self.span.line.saturating_sub(1)).unwrap_or("");
+        let gutter = self.span.line.to_string();
+        let pad = " ".repeat(gutter.len());
+        let caret = " ".repeat(self.span.col.saturating_sub(1));
+        format!(
+            "error: {msg}\n{pad}--> {file}:{line}:{col}\n{pad} |\n{gutter} | {line_text}\n{pad} | {caret}^\n",
+            msg = self.message,
+            line = self.span.line,
+            col = self.span.col,
+        )
+    }
+}
+
+impl std::fmt::Display for CompileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}: {}", self.span.line, self.span.col, self.message)
+    }
+}
+
+impl std::error::Error for CompileError {}
+
+/// Something worth fixing that does not stop compilation (an unused function).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Warning {
+    pub message: String,
+    pub span: Span,
+}
+
+impl Warning {
+    pub fn new(message: impl Into<String>, span: Span) -> Self {
+        Warning { message: message.into(), span }
+    }
+
+    /// Formats the warning like [`CompileError::render`].
+    pub fn render(&self, file: &str, source: &str) -> String {
+        CompileError::new(self.message.clone(), self.span).render(file, source).replacen("error:", "warning:", 1)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, CompileError>;

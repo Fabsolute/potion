@@ -1,0 +1,38 @@
+// Recursion, private (non-export) functions, void functions, let bindings, if/else, floats and bools.
+module Math {
+    export function fact(n: int): int {
+        if n <= 1 {
+            return 1;
+        }
+        return n * fact(n - 1);
+    }
+
+    export function fib(n: int): int {
+        return fib_loop(n, 0, 1);
+    }
+
+    function fib_loop(n: int, a: int, b: int): int {
+        if n == 0 {
+            return a;
+        } else {
+            let next: int = a + b;
+            return fib_loop(n - 1, b, next);
+        }
+    }
+
+    export function average(x: float, y: float): float {
+        return (x + y) / 2.0;
+    }
+
+    // No return type means `void`; on the BEAM it returns the atom `ok`.
+    export function check(n: int) {
+        if n < 0 {
+            return;
+        }
+        fact(n);
+    }
+
+    export function between(x: int, lo: int, hi: int): bool {
+        return x >= lo && x <= hi;
+    }
+}

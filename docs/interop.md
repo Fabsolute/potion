@@ -1,0 +1,184 @@
+# Erlang and Elixir interop
+
+## Calling Erlang and Elixir from Potion
+
+An `extern module` block declares functions of an existing BEAM module, with
+Potion types:
+
+```potion
+extern module math {                    // Erlang's math module
+    function sqrt(x: float): float;
+}
+
+extern module erlang {
+    unchecked function binary_to_list(s: string): list<int>;
+}
+
+extern elixir module String {           // Elixir's String module ('Elixir.String')
+    function upcase(s: string): string;
+}
+
+module Interop {
+    export function hypot(a: float, b: float): float {
+        return math.sqrt(a * a + b * b);
+    }
+
+    export function shout(s: string): string {
+        return String.upcase(s);
+    }
+
+    export function chars(s: string): list<int> {
+        return erlang.binary_to_list(s);
+    }
+}
+```
+
+- Extern blocks go before or after the module, in the same file. Calls look
+  like calls to Potion modules; arity and argument types are checked against
+  the declaration.
+- `extern elixir module` adds the `Elixir.` prefix. Dotted Elixir names are
+  allowed: `extern elixir module Date.Range` is `'Elixir.Date.Range'`, called
+  by its last segment (`Range.new(...)`), like Elixir's `alias`.
+- Return values are checked at run time. If an extern function returns a
+  value of the wrong type, the call raises
+  `{bad_return_type, {Module, Function, Arity}, <<"expected type">>, Value}`.
+  For `list<T>` every element is checked, nested lists too, so the cost grows
+  with the length of the list.
+- `unchecked function` passes the result through without the check. It is
+  faster, but a wrong declaration then fails later and somewhere else.
+- A `void` extern function's result is dropped; the call returns `ok`.
+- Pure functions cannot call extern functions.
+
+### Renaming with `as`
+
+```potion
+extern module math as Math {
+    function sqrt(x: float): float;
+}
+
+extern elixir module Calendar.ISO {
+    function leap_year? as is_leap_year(year: int): bool;
+}
+
+module Renamed {
+    export function root(x: float): float {
+        return Math.sqrt(x);
+    }
+
+    export function leap(year: int): bool {
+        return ISO.is_leap_year(year);
+    }
+}
+```
+
+- `extern module math as Math` makes the module known as `Math` in Potion
+  code; only the new name is valid. This avoids clashes with a Potion module
+  of the same name.
+- Functions can be renamed too. Elixir functions whose names end in `?` or
+  `!` (`leap_year?`, `encode!`) must be renamed, because Potion names cannot
+  contain those characters.
+
+### Shared extern declarations
+
+Functions declared with `export function` inside an extern block can be
+called from every file of the project without declaring them again:
+
+```potion
+// file: externs.potion
+extern module lists {
+    export function reverse(xs: list<int>): list<int>;
+    export function sum(xs: list<int>): int;
+}
+```
+
+```potion
+// file: Totals.potion
+module Totals {
+    export function total(xs: list<int>): int {
+        return lists.sum(lists.reverse(xs));
+    }
+}
+```
+
+- Shared declarations are searched in the project's source directories, or,
+  without a `potion.toml`, in the compiled file's directory (with its
+  subdirectories) and the `-I` directories. `_build`, `target` and hidden
+  directories are skipped.
+- Blocks for the same module in different files are merged. Exporting the
+  same function twice, or giving one name to two different BEAM modules, is
+  an error that shows both places.
+- Functions without `export` are only valid in their own file. A file may add
+  functions to a shared module with its own block.
+- A file with only extern declarations (like
+  [examples/lists.potion](../examples/lists.potion)) produces no `.beam`.
+- Extern names are global: `namespace` does not apply to them.
+
+### Hex packages
+
+Package functions are declared the same way; see [projects](projects.md) for
+`[dependencies]`.
+
+```potion
+extern elixir module Jason {
+    export function encode! as encode(names: list<string>): string;
+}
+
+module Json {
+    export function names(): string {
+        return Jason.encode(["potion", "café"]);
+    }
+}
+```
+
+## Calling Potion from Erlang and Elixir
+
+Every Potion module's BEAM name has the `Potion.` prefix, like Elixir's
+`Elixir.`: `module Geometry` is `'Potion.Geometry'` (files
+`Potion.Geometry.beam` and `Potion.Geometry.so`), and
+`namespace System; module Math` is `'Potion.System.Math'`. Potion code still
+writes `Geometry.area(...)`, and the prefix keeps Potion modules from
+clashing with Erlang modules of the same name.
+
+From Erlang:
+
+```erlang
+'Potion.Geometry':area(3.0, 4.0).
+```
+
+From Elixir:
+
+```elixir
+:"Potion.Geometry".area(3.0, 4.0)
+
+alias :"Potion.Geometry", as: Geometry
+Geometry.area(3.0, 4.0)
+```
+
+In a project with `elixir = true`, the compiler also writes an Elixir bridge
+module for every Potion module, so Elixir code can use the usual names:
+
+```elixir
+Potion.Geometry.area(3.0, 4.0)
+
+alias Potion.Geometry
+import Potion.System.Math
+```
+
+The bridge (`'Elixir.Potion.Geometry'`) carries the `-spec`s and delegates to
+`'Potion.Geometry'`. Bridges are written before the project's `.ex` files are
+compiled. Defining `defmodule Potion.Geometry` in the project is an error.
+
+### Types on the BEAM
+
+| Potion | Erlang | Elixir |
+|---|---|---|
+| `int`, `int64` | integer | integer |
+| `float` | float | float |
+| `bool` | `true`, `false` | `true`, `false` |
+| `void` | `ok` | `:ok` |
+| `atom` | atom | atom |
+| `string` | UTF-8 binary | string |
+| `list<T>` | list | list |
+
+Every function gets a `-spec` from its Potion types, so Dialyzer and the
+Elixir bridge see them.

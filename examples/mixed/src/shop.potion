@@ -1,0 +1,24 @@
+// Potion calls Erlang and Elixir code of the same project through `extern`.
+extern module tax {
+    function with_tax(cents: int): int;
+}
+
+extern elixir module Receipt {
+    function format(count: int, cents: int): string;
+}
+
+module Shop {
+    export function unit_price(): int {
+        return 250;
+    }
+
+    // Potion → Erlang (which calls back into Potion for the price).
+    export function total(count: int): int {
+        return tax.with_tax(count * unit_price());
+    }
+
+    // Potion → Elixir (which calls Potion and Erlang).
+    export function receipt(count: int): string {
+        return Receipt.format(count, total(count));
+    }
+}

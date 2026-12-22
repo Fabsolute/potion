@@ -1,0 +1,30 @@
+module Json {
+    export function names(): string {
+        return Jason.encode(["potion", "café"]);
+    }
+
+    export function total(): int {
+        return lists.sum(Jason.decode("[1, 2, 3, 4]"));
+    }
+
+    export function pretty(): string {
+        return JsonFormat.pretty_print("{\"a\":[1,2]}");
+    }
+
+    export function valid(): bool {
+        return jsx.is_json(names()) && !jsx.is_json("[1,");
+    }
+
+    export function leap(): bool {
+        return ISO.is_leap_year(2024) && !ISO.is_leap_year(2023);
+    }
+
+    export function demo(): list<string> {
+        return [names(), pretty()];
+    }
+}
+
+// A file may add its own (private) declarations next to the shared ones.
+extern module lists {
+    function sum(xs: list<int>): int;
+}

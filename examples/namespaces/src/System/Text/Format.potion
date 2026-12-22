@@ -1,0 +1,15 @@
+namespace System.Text;
+
+module Format {
+    export function label(name: string, value: int): list<string> {
+        return [name, int_to_string(value)];
+    }
+
+    function int_to_string(n: int): string {
+        return erlang.integer_to_binary(n);
+    }
+}
+
+extern module erlang {
+    function integer_to_binary(n: int): string;
+}

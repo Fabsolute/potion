@@ -1,0 +1,18 @@
+// Package functions are declared with `extern`. Elixir names ending in `!` or
+// `?` must be renamed with `as`; `export` makes them usable in every file.
+extern elixir module Jason {
+    export function encode! as encode(names: list<string>): string;
+    export unchecked function decode! as decode(json: string): list<int>;
+}
+
+extern elixir module Jason.Formatter as JsonFormat {
+    export function pretty_print(json: string): string;
+}
+
+extern module jsx {
+    export function is_json(json: string): bool;
+}
+
+extern elixir module Calendar.ISO {
+    export function leap_year? as is_leap_year(year: int): bool;
+}

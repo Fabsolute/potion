@@ -1,0 +1,817 @@
+//! End-to-end: compile the examples to .beam with erlc and call them from Erlang.
+//! Skipped (with a message) when Erlang/OTP is not installed.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Tests share one cargo target dir (so rustler is compiled once), and the same module
+/// built in two tests lands on the same library file there: build NIFs one at a time.
+static NIF_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn build_nif(out: &potion::CompileOutput, dir: &Path) {
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("nif-target");
+    let _guard = NIF_BUILD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(lib) = potion::build_nif(out, dir, Some(&target)).unwrap_or_else(|e| panic!("{e}")) {
+        assert!(lib.exists());
+    }
+}
+
+fn have_erlang() -> bool {
+    Command::new("erl").args(["-noshell", "-eval", "halt()."]).output().is_ok()
+}
+
+fn build(example: &str, out_dir: &Path) {
+    let src_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join(example);
+    build_source(example, &std::fs::read_to_string(&src_path).unwrap(), out_dir);
+}
+
+fn build_source(example: &str, source: &str, out_dir: &Path) {
+    build_with(example, source, out_dir, Mode::Native);
+}
+
+/// How pure functions are built.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    /// The default: Rust NIF only, no BEAM copy.
+    Native,
+    /// NIF plus the BEAM copy (`--beam-fallback`).
+    NativeWithFallback,
+    /// No NIF, BEAM copy only (`--no-nif`).
+    BeamOnly,
+}
+
+const ALL_MODES: [Mode; 3] = [Mode::Native, Mode::NativeWithFallback, Mode::BeamOnly];
+
+impl Mode {
+    fn native(self) -> bool {
+        self != Mode::BeamOnly
+    }
+    fn probe(self, module: &str) -> String {
+        let p = format!("'Potion.{module}':'$potion_native'()");
+        if self.native() { p } else { format!("not {p}") }
+    }
+}
+
+/// Compiles to .beam and, unless `BeamOnly`, builds the NIF for pure functions.
+fn build_with(example: &str, source: &str, out_dir: &Path, mode: Mode) {
+    let options = potion::Options { beam_fallback: mode != Mode::Native };
+    let mut outs = potion::compile_sources_with(vec![(PathBuf::from(example), source.to_string())], &[], &options)
+        .unwrap_or_else(|e| panic!("{}", e.render()));
+    let out = outs.remove(0);
+    let forms = potion::write_forms(&out, out_dir).unwrap();
+    let beam = potion::erlc(&forms, out_dir).unwrap();
+    assert!(beam.exists());
+    if mode.native() {
+        build_nif(&out, out_dir);
+    }
+}
+
+fn read_example(example: &str) -> String {
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join(example)).unwrap()
+}
+
+/// Each check is an Erlang expression that must evaluate to `true`.
+fn assert_erlang(out_dir: &Path, checks: &[&str]) {
+    let body = checks
+        .iter()
+        .map(|c| format!("true = ({c})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let script = format!("{body}, halt(0).");
+    let output = Command::new("erl")
+        .args(["-noshell", "-pa"])
+        .arg(out_dir)
+        .args(["-eval", &script])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "erl failed for `{script}`:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn out_dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("potion-test-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+#[test]
+fn ahmet_add_runs_on_beam() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("ahmet");
+    build("Ahmet.potion", &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Ahmet':add(1, 2) =:= 3",
+            "'Potion.Ahmet':add(-5, 5) =:= 0",
+            // int has no size limit
+            "'Potion.Ahmet':add(1 bsl 100, 1) =:= (1 bsl 100) + 1",
+            "lists:member({add, 2}, 'Potion.Ahmet':module_info(exports))",
+        ],
+    );
+}
+
+#[test]
+fn math_example_runs_on_beam() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("math");
+    build("Math.potion", &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Math':fact(10) =:= 3628800",
+            "'Potion.Math':fib(30) =:= 832040",
+            "'Potion.Math':average(1.0, 2.0) =:= 1.5",
+            "'Potion.Math':between(5, 1, 10)",
+            "not 'Potion.Math':between(11, 1, 10)",
+            "'Potion.Math':check(-1) =:= ok",
+            "'Potion.Math':check(5) =:= ok",
+            // private functions are not exported
+            "not erlang:function_exported('Potion.Math', fib_loop, 3)",
+        ],
+    );
+}
+
+#[test]
+fn if_fallthrough_respects_block_scope() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"
+module Scope {
+    export function f(x: int): int {
+        let y = 1;
+        if x > 0 {
+            let y = 10;
+            if y > x { return y; }
+        }
+        f2(x);
+        return y + x;
+    }
+    function f2(x: int): bool { return !(x == 0) || false; }
+}
+"#;
+    let dir = out_dir("scope");
+    build_source("Scope", src, &dir);
+    assert_erlang(&dir, &["'Potion.Scope':f(3) =:= 10", "'Potion.Scope':f(20) =:= 21", "'Potion.Scope':f(-4) =:= -3"]);
+}
+
+/// Results that must be identical in every mode, including the cases the
+/// native code cannot compute itself.
+const PURE_CHECKS: &[&str] = &[
+    "'Potion.Pure':add(1, 2) =:= 3",
+    // int64: results or arguments outside i64 raise int_overflow in every mode
+    "try 'Potion.Pure':add(1 bsl 100, 1) of _ -> false catch error:int_overflow -> true end",
+    "try 'Potion.Pure':add(9223372036854775807, 1) of _ -> false catch error:int_overflow -> true end",
+    "'Potion.Pure':fact(20) =:= 2432902008176640000",
+    "try 'Potion.Pure':fact(21) of _ -> false catch error:int_overflow -> true end",
+    "'Potion.Pure':sum_to(100) =:= 5050",
+    // a million iterations: a tail call, so a loop natively (past the fuel limit)
+    "'Potion.Pure':sum_to(1000000) =:= 500000500000",
+    // non-tail recursion deeper than the normal native limit of 1000
+    "'Potion.Pure':depth(50000) =:= 50000",
+    "'Potion.Pure':hypot2(3.0, 4.0) =:= 25.0",
+    "'Potion.Pure':divide(-7, 2) =:= -3",
+    "try 'Potion.Pure':divide(-9223372036854775808, -1) of _ -> false catch error:int_overflow -> true end",
+    // BEAM errors are preserved
+    "try 'Potion.Pure':divide(7, 0) of _ -> false catch error:badarith -> true end",
+    "try 'Potion.Pure':hypot2(1.0e200, 1.0e200) of _ -> false catch error:badarith -> true end",
+    "'Potion.Pure':is_even(-4)",
+    "'Potion.Pure':nothing(3) =:= ok",
+    "'Potion.Pure':twice_fact(5) =:= 240",
+    "not erlang:function_exported('Potion.Pure', sum_loop, 2)",
+];
+
+#[test]
+fn pure_functions_in_every_mode() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("pure-{mode:?}"));
+        build_with("Pure.potion", &read_example("Pure.potion"), &dir, mode);
+        let probe = mode.probe("Pure");
+        let mut checks = vec![probe.as_str()];
+        checks.extend_from_slice(PURE_CHECKS);
+        if mode == Mode::Native {
+            // No BEAM copy: a wrong argument type is badarg, and there is no `$beam` code.
+            checks.push("try 'Potion.Pure':add(1.5, 2) of _ -> false catch error:badarg -> true end");
+            checks.push("not lists:keymember('add$beam', 1, 'Potion.Pure':module_info(functions))");
+            // non-tail recursion beyond the dirty-scheduler limit of 100000
+            checks.push("try 'Potion.Pure':depth(200000) of _ -> false catch error:recursion_limit -> true end");
+        } else {
+            // The BEAM copy runs whatever the native code cannot.
+            checks.push("'Potion.Pure':add(1.5, 2) =:= 3.5");
+            checks.push("'Potion.Pure':depth(200000) =:= 200000");
+        }
+        assert_erlang(&dir, &checks);
+    }
+}
+
+#[test]
+fn pure_module_runs_as_nif() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("geometry");
+    build("Geometry.potion", &dir);
+    assert_erlang(
+        &dir,
+        &["'Potion.Geometry':'$potion_native'()", "'Potion.Geometry':square_area(3.0) =:= 9.0", "'Potion.Geometry':area(2.0, 0.5) =:= 1.0"],
+    );
+}
+
+#[test]
+fn private_pure_helpers_load_correctly() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `helper` is reached only through a private non-pure function; `unused` is dead
+    // code that erlc removes. The NIF must still load.
+    let src = r#"
+module Helpers {
+    export function run(x: int64): int { return middle(x); }
+    function middle(x: int64): int { return helper(x) + 1; }
+    pure function helper(x: int64): int64 { return inner(x) * 2; }
+    pure function inner(x: int64): int64 { return x; }
+    function dead(): int { return unused(); }
+    pure function unused(): int64 { return 0; }
+}
+"#;
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("helpers-{mode:?}"));
+        build_with("Helpers", src, &dir, mode);
+        assert_erlang(&dir, &[&mode.probe("Helpers"), "'Potion.Helpers':run(5) =:= 11"]);
+    }
+}
+
+#[test]
+fn stale_nif_is_not_loaded_by_new_beam() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("stale");
+    build_with("Stale", "module Stale { export pure function f(x: int64, y: int64): int64 { return x + y; } }", &dir, Mode::Native);
+    assert_erlang(&dir, &["'Potion.Stale':'$potion_native'()", "'Potion.Stale':f(1, 2) =:= 3"]);
+    // Same names and arities, new body, rebuilt without the NIF into the same directory.
+    build_with("Stale", "module Stale { export pure function f(x: int64, y: int64): int64 { return x - y; } }", &dir, Mode::BeamOnly);
+    assert_erlang(&dir, &["not 'Potion.Stale':'$potion_native'()", "'Potion.Stale':f(1, 2) =:= -1"]);
+}
+
+#[test]
+fn cross_module_calls() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("shapes");
+    let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join("Shapes.potion");
+    // Geometry, Pure and Ahmet are discovered next to Shapes.potion.
+    let outputs = potion::compile_files(&[entry], &[]).unwrap_or_else(|e| panic!("{}", e.render()));
+    let names: Vec<&str> = outputs.iter().map(|o| o.module.as_str()).collect();
+    assert_eq!(names, ["Shapes", "Geometry", "Pure", "Ahmet"]);
+    for out in &outputs {
+        let forms = potion::write_forms(out, &dir).unwrap();
+        potion::erlc(&forms, &dir).unwrap();
+        build_nif(out, &dir);
+    }
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Shapes':room_area(3.0, 4.0) =:= 12.0",
+            "'Potion.Shapes':two_rooms(3.0, 4.0) =:= 21.0",
+            "'Potion.Shapes':total(2, 3) =:= 10",
+            "'Potion.Shapes':'$potion_native'()",
+        ],
+    );
+}
+
+const CRYPTO_CHECKS: &[&str] = &[
+    "'Potion.Crypto':rsa_roundtrip(123456789) =:= 123456789",
+    "'Potion.Crypto':is_prime(2305843009213693951)",
+    "not 'Potion.Crypto':is_prime(2305843009213693953)",
+    "'Potion.Crypto':next_prime(1000000000000) =:= 1000000000039",
+    "'Potion.Crypto':dh_agree(3, 123456789012345, 987654321098765)",
+    "'Potion.Crypto':mulmod(2305843009213693950, 2305843009213693950, 2305843009213693951) =:= 1",
+    "'Potion.Crypto':modinv(65537, 1152921489459609384) * 65537 rem 1152921489459609384 =:= 1",
+];
+
+#[test]
+fn crypto_example_native_and_beam_agree() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("crypto-{mode:?}"));
+        build_with("Crypto.potion", &read_example("Crypto.potion"), &dir, mode);
+        let probe = mode.probe("Crypto");
+        let mut checks = vec![probe.as_str()];
+        checks.extend_from_slice(CRYPTO_CHECKS);
+        assert_erlang(&dir, &checks);
+    }
+}
+
+#[test]
+fn int_to_float_conversion_runs() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"
+module Convert {
+    export function area(x: int): float { return Geometry.area(3, x); }
+    export function half(x: int): float { return x / 2.0; }
+    export pure function native_half(x: int64): float { return x / 2.0 + Geometry.area(x, 1); }
+    export function same(x: int): bool { let f: float = x; return f == x; }
+}
+"#;
+    let dir = out_dir("convert");
+    let geometry = read_example("Geometry.potion");
+    let outputs = potion::compile_sources(
+        vec![("Convert.potion".into(), src.into()), ("Geometry.potion".into(), geometry)],
+        &[],
+    )
+    .unwrap_or_else(|e| panic!("{}", e.render()));
+    for out in &outputs {
+        let forms = potion::write_forms(out, &dir).unwrap();
+        potion::erlc(&forms, &dir).unwrap();
+        build_nif(out, &dir);
+    }
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Convert':area(4) =:= 12.0",
+            "'Potion.Convert':half(3) =:= 1.5",
+            "'Potion.Convert':'$potion_native'()",
+            "'Potion.Convert':native_half(3) =:= 4.5",
+            "'Potion.Convert':same(7)",
+        ],
+    );
+}
+
+#[test]
+fn casts_run_natively_and_on_beam() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"
+module Casts {
+    export pure function to_int(x: float): int64 { return (int64) x; }
+    export function to_int_beam(x: float): int64 { return (int64) x; }
+    export function to_bigint(x: float): int { return (int) x; }
+    export pure function avg(a: int64, b: int64): int64 { return (int64) ((float) (a + b) / 2); }
+}
+"#;
+    let checks = [
+        "'Potion.Casts':to_int(2.7) =:= 2",
+        "'Potion.Casts':to_int(-2.7) =:= -2",
+        "'Potion.Casts':to_int_beam(-2.7) =:= -2",
+        // beyond i64: int_overflow on both paths
+        "try 'Potion.Casts':to_int(1.0e30) of _ -> false catch error:int_overflow -> true end",
+        "try 'Potion.Casts':to_int_beam(1.0e30) of _ -> false catch error:int_overflow -> true end",
+        "'Potion.Casts':to_bigint(1.0e30) =:= trunc(1.0e30)",
+        "'Potion.Casts':avg(3, 4) =:= 3",
+    ];
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("casts-{mode:?}"));
+        build_with("Casts", src, &dir, mode);
+        let probe = mode.probe("Casts");
+        let mut all = vec![probe.as_str()];
+        all.extend_from_slice(&checks);
+        assert_erlang(&dir, &all);
+    }
+}
+
+#[test]
+fn int_and_int64_example_runs_on_beam() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("big");
+    build("Big.potion", &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Big':fact(30) =:= 265252859812191058636308480000000",
+            "'Potion.Big':fib(100) =:= 354224848179261915075",
+            "'Potion.Big':pow2(100) =:= 1 bsl 100",
+            "'Potion.Big':small_fact(20) =:= 2432902008176640000",
+            "try 'Potion.Big':small_fact(21) of _ -> false catch error:int_overflow -> true end",
+            "'Potion.Big':int64_double(1 bsl 61) =:= 1 bsl 62",
+            "try 'Potion.Big':int64_double(1 bsl 62) of _ -> false catch error:int_overflow -> true end",
+            "'Potion.Big':googol_digits() =:= 101",
+        ],
+    );
+}
+
+#[test]
+fn missing_nif_raises_clear_error() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // Default mode has no BEAM copy: without the .so the call fails loudly.
+    let src = "module NoSo { export pure function f(x: int64): int64 { return x + 1; } }";
+    let out = potion::compile_to_forms(src).unwrap_or_else(|e| panic!("{}", e.render("NoSo", src)));
+    let dir = out_dir("noso");
+    let forms = potion::write_forms(&out, &dir).unwrap();
+    potion::erlc(&forms, &dir).unwrap();
+    assert_erlang(
+        &dir,
+        &[
+            "not 'Potion.NoSo':'$potion_native'()",
+            "try 'Potion.NoSo':f(1) of _ -> false catch error:{potion_nif_not_loaded, 'Potion.NoSo'} -> true end",
+        ],
+    );
+}
+
+#[test]
+fn erlang_tooling_sees_potion_source() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = "module Tools {\n    export function inc(x: int): int {\n        let y = x + 1;\n        return y / (x - x);\n    }\n}\n";
+    let dir = out_dir("tools");
+    let mut outs = potion::compile_sources(vec![(PathBuf::from("Tools.potion"), src.into())], &[]).unwrap();
+    let out = outs.remove(0);
+    let forms = potion::write_forms(&out, &dir).unwrap();
+    potion::erlc(&forms, &dir).unwrap();
+    let erl = potion::write_erl(&forms, &dir).unwrap();
+    let text = std::fs::read_to_string(&erl).unwrap();
+    assert!(text.contains("-spec inc(integer()) -> integer()."), "{text}");
+    assert!(text.contains("Y = X + 1"), "{text}");
+    assert_erlang(
+        &dir,
+        &[
+            // debug_info holds the abstract code, with the spec
+            "begin {ok, {_, [{debug_info, {debug_info_v1, erl_abstract_code, {Fs, _}}}]}} = \
+             beam_lib:chunks(code:which('Potion.Tools'), [debug_info]), \
+             lists:keymember(spec, 3, Fs) end",
+            // stack traces point at the Potion file and line
+            "try 'Potion.Tools':inc(1) of _ -> false catch error:badarith:St -> \
+             lists:any(fun({'Potion.Tools', inc, 1, Loc}) -> Loc =:= [{file, \"Tools.potion\"}, {line, 4}]; (_) -> false end, St) end",
+        ],
+    );
+    // The readable .erl compiles to a working module too.
+    let erl_dir = dir.join("from-erl");
+    std::fs::create_dir_all(&erl_dir).unwrap();
+    let status = Command::new("erlc").arg("-o").arg(&erl_dir).arg(&erl).status().unwrap();
+    assert!(status.success());
+    assert_erlang(&erl_dir, &["'Potion.Tools':module_info(exports) =/= []"]);
+}
+
+#[test]
+fn readable_erl_compiles_to_the_same_behaviour() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // With the BEAM copy, the .erl alone (no NIF) must pass the pure checks: it has
+    // int64 overflow checks, casts and BIF calls that erl_pp prints unqualified.
+    let options = potion::Options { beam_fallback: true };
+    let mut outs =
+        potion::compile_sources_with(vec![(PathBuf::from("Pure.potion"), read_example("Pure.potion"))], &[], &options)
+            .unwrap_or_else(|e| panic!("{}", e.render()));
+    let out = outs.remove(0);
+    let dir = out_dir("erl-roundtrip");
+    let forms = potion::write_forms(&out, &dir).unwrap();
+    let erl = potion::write_erl(&forms, &dir).unwrap();
+    let beam_dir = dir.join("from-erl");
+    std::fs::create_dir_all(&beam_dir).unwrap();
+    let status = Command::new("erlc").arg("-o").arg(&beam_dir).arg(&erl).status().unwrap();
+    assert!(status.success());
+    let mut checks = vec!["not 'Potion.Pure':'$potion_native'()", "'Potion.Pure':add(1.5, 2) =:= 3.5"];
+    checks.extend_from_slice(PURE_CHECKS);
+    assert_erlang(&beam_dir, &checks);
+}
+
+#[test]
+fn functions_named_like_bifs_call_the_module() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = "module Bifs {
+        function abs(x: int): int { return x + 1000; }
+        function length(x: int): int { return 7; }
+        function min(a: int, b: int): int { return 42; }
+        export function run(x: int): int { return abs(x) + length(x) + min(x, x); }
+    }";
+    let dir = out_dir("bifs");
+    build_source("Bifs", src, &dir);
+    assert_erlang(&dir, &["'Potion.Bifs':run(-5) =:= 1044"]);
+}
+
+#[test]
+fn extern_calls_to_erlang() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("interop");
+    build("Interop.potion", &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Interop':hypot(3.0, 4.0) =:= 5.0",
+            "'Potion.Interop':reversed() =:= [3, 2, 1]",
+            "'Potion.Interop':total(100) =:= 5050",
+            "'Potion.Interop':status(true) =:= ok",
+            "'Potion.Interop':status(false) =:= 'not ok'",
+            "'Potion.Interop':name_size(hello) =:= 5",
+            "'Potion.Interop':greeting() =:= <<\"naïve café\"/utf8>>",
+            // unchecked: the bytes come back as they are
+            "'Potion.Interop':chars(<<\"ab\">>) =:= [97, 98]",
+            // checked: a result of the wrong type raises bad_return_type
+            "try 'Potion.Interop':broken_max() of _ -> false catch error:{bad_return_type, {lists, max, 1}, <<\"atom\">>, 3} -> true end",
+            "'Potion.Interop':words() =:= [[<<\"a\">>, <<\"b\">>], []]",
+        ],
+    );
+}
+
+#[test]
+fn checked_list_results() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // Every element of a checked list<T> result is checked, also nested.
+    let src = r#"
+extern module lists {
+    function seq(a: int, b: int): list<list<int>>;
+    function duplicate(n: int, x: list<int64>): list<list<int64>>;
+}
+module Checks {
+    export function bad(): list<list<int>> { return lists.seq(1, 3); }
+    export function nested(n: int): list<list<int64>> { return lists.duplicate(n, [1, 2]); }
+}
+"#;
+    let dir = out_dir("checks");
+    build_source("Checks", src, &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "try 'Potion.Checks':bad() of _ -> false catch error:{bad_return_type, {lists, seq, 2}, <<\"list<list<int>>\">>, [1, 2, 3]} -> true end",
+            "'Potion.Checks':nested(2) =:= [[1, 2], [1, 2]]",
+        ],
+    );
+}
+
+#[test]
+fn dotted_elixir_names_become_elixir_atoms() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // No Elixir here: check the generated call target. `Calendar.ISO` is called as `ISO`.
+    let src = "extern elixir module Date.Range as DateRange { unchecked function size(r: atom): int; }
+               extern elixir module Calendar.ISO { unchecked function leap_year(y: int): bool; }
+               module Dotted {
+                   export function a(): int { return DateRange.size(:x); }
+                   export function b(): bool { return ISO.leap_year(2024); }
+               }";
+    let dir = out_dir("dotted");
+    build_source("Dotted", src, &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "try 'Potion.Dotted':a() of _ -> false catch error:undef:St1 -> element(1, hd(St1)) =:= 'Elixir.Date.Range' end",
+            "try 'Potion.Dotted':b() of _ -> false catch error:undef:St2 -> element(1, hd(St2)) =:= 'Elixir.Calendar.ISO' end",
+        ],
+    );
+}
+
+#[test]
+fn shared_extern_files() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("shared-externs");
+    let src_dir = dir.join("src");
+    let _ = std::fs::remove_dir_all(&src_dir);
+    std::fs::create_dir_all(src_dir.join("decls")).unwrap();
+    // Declarations anywhere under the project directory, merged by module.
+    std::fs::write(src_dir.join("decls/any_name.potion"), read_example("lists.potion")).unwrap();
+    std::fs::write(
+        src_dir.join("More.potion"),
+        "extern module lists { export function last(xs: list<int>): int; }\n\
+         module More { export function g(): int { return lists.last([1, 2]); } }",
+    )
+    .unwrap();
+    let main = src_dir.join("Main.potion");
+    std::fs::write(&main, "module Main { export function f(): int { return lists.sum(lists.reverse(lists.seq(1, 4))) + lists.max([7, 2]) + lists.last([5]); } }").unwrap();
+    let outs = potion::compile_files(&[main.clone()], &[]).unwrap_or_else(|e| panic!("{}", e.render()));
+    assert_eq!(outs.iter().map(|o| o.module.as_str()).collect::<Vec<_>>(), ["Main"]);
+    let forms = potion::write_forms(&outs[0], &dir).unwrap();
+    potion::erlc(&forms, &dir).unwrap();
+    assert_erlang(&dir, &["'Potion.Main':f() =:= 22"]);
+    // The same function exported twice is a collision, naming both places.
+    std::fs::write(src_dir.join("Dup.potion"), "extern module lists { export function sum(xs: list<int>): int; }").unwrap();
+    let err = match potion::compile_files(&[main.clone()], &[]) { Err(e) => e, Ok(_) => panic!("no collision") };
+    assert!(err.error.message.contains("`lists.sum` is exported twice: here and in"), "{}", err.error.message);
+    let both = format!("{} {}", err.path.display(), err.error.message);
+    assert!(both.contains("any_name.potion") && both.contains("Dup.potion"), "{both}");
+    std::fs::remove_file(src_dir.join("Dup.potion")).unwrap();
+    // A broken file does not block the build, but is named when a declaration is missing.
+    std::fs::write(src_dir.join("Broken.potion"), "extern module x { export function").unwrap();
+    potion::compile_files(&[main.clone()], &[]).unwrap_or_else(|e| panic!("{}", e.render()));
+    std::fs::write(&main, "module Main { export function f(): int { return x.y(); } }").unwrap();
+    let err = match potion::compile_files(&[main], &[]) { Err(e) => e, Ok(_) => panic!("compiled") };
+    assert!(err.error.message.contains("unknown module `x`") && err.error.message.contains("Broken.potion:1"), "{}", err.error.message);
+}
+
+#[test]
+fn potion_toml_projects() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("project");
+    let _ = std::fs::remove_dir_all(dir.join("shop"));
+    let root = dir.join("shop");
+    std::fs::create_dir_all(root.join("lib/deep")).unwrap();
+    std::fs::write(root.join("potion.toml"), "[project]\nname = \"shop\"\n[build]\nsource = [\"lib\"]\noutput = \"out\"\n").unwrap();
+    // Modules by content, not file name; externs shared within `source`.
+    std::fs::write(root.join("lib/cart.potion"), "module ShoppingCart { export function f(): int { return Pricing.p() + lists.sum([1, 2]); } }").unwrap();
+    std::fs::write(root.join("lib/deep/x.potion"), "module Pricing { export function p(): int { return 10; } }").unwrap();
+    std::fs::write(root.join("lib/deep/decls.potion"), "extern module lists { export function sum(xs: list<int>): int; }").unwrap();
+    // Outside `source`: not part of the project.
+    std::fs::write(root.join("Pricing.potion"), "module Pricing { export function p(): int { return 99; } }").unwrap();
+    let project = potion::project::Project::find(&root.join("lib/cart.potion")).unwrap().unwrap();
+    let outs = potion::compile_project(&project, &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    let mut names: Vec<&str> = outs.iter().filter(|o| !o.extern_only).map(|o| o.module.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["Pricing", "ShoppingCart"]);
+    for o in outs.iter().filter(|o| !o.extern_only) {
+        let forms = potion::write_forms(o, &project.output).unwrap();
+        potion::erlc(&forms, &project.output).unwrap();
+    }
+    assert!(project.output.ends_with("out"));
+    assert_erlang(&project.output, &["'Potion.ShoppingCart':f() =:= 13"]);
+    // The editor check finds modules the same way.
+    let cart = root.join("lib/cart.potion");
+    potion::check_file(&cart, &std::fs::read_to_string(&cart).unwrap(), &[]).unwrap_or_else(|e| panic!("{}", e.message));
+    let err = potion::check_file(&cart, "module ShoppingCart { export function f(): int { return Nope.p(); } }", &[]).unwrap_err();
+    assert!(err.message.contains("no file in the project declares `module Nope`"), "{}", err.message);
+    // A module defined twice is an error.
+    std::fs::write(root.join("lib/again.potion"), "module Pricing { export function q(): int { return 1; } }").unwrap();
+    let err = match potion::compile_project(&project, &potion::Options::default()) { Err(e) => e, Ok(_) => panic!("compiled") };
+    assert!(err.error.message.contains("module `Pricing` is also defined in"), "{}", err.error.message);
+    let x = root.join("lib/deep/x.potion");
+    let err = potion::check_file(&x, &std::fs::read_to_string(&x).unwrap(), &[]).unwrap_err();
+    assert!(err.message.contains("module `Pricing` is also defined in"), "{}", err.message);
+}
+
+#[test]
+fn elixir_extern_calls() {
+    let elixir = potion::deps::elixir_paths();
+    if !have_erlang() || elixir.is_empty() {
+        eprintln!("skipping: erl or elixir not found");
+        return;
+    }
+    let src = "extern elixir module String { function upcase(s: string): string; function length(s: string): int; }
+               extern elixir module Calendar.ISO { function days_in_month(y: int, m: int): int; function leap_year? as is_leap(y: int): bool; }
+               extern elixir module Integer { function digits(n: int): list<int>; }
+               module Ex {
+                   export function shout(): string { return String.upcase(\"naïve café\"); }
+                   export function len(): int { return String.length(\"café\"); }
+                   export function feb(): int { return ISO.days_in_month(2024, 2); }
+                   export function leap(): bool { return ISO.is_leap(2024) && !ISO.is_leap(2023); }
+                   export function digits(): list<int> { return Integer.digits(2024); }
+               }";
+    let dir = out_dir("elixir");
+    build_source("Ex", src, &dir);
+    let script = "true = ('Potion.Ex':shout() =:= <<\"NAÏVE CAFÉ\"/utf8>>), true = ('Potion.Ex':len() =:= 4), \
+                  true = ('Potion.Ex':feb() =:= 29), true = 'Potion.Ex':leap(), true = ('Potion.Ex':digits() =:= [2,0,2,4]), halt(0).";
+    let mut cmd = Command::new("erl");
+    cmd.args(["-noshell", "-pa"]).arg(&dir);
+    for p in &elixir {
+        cmd.arg("-pa").arg(p);
+    }
+    let out = cmd.args(["-eval", script]).output().unwrap();
+    assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn erlang_and_elixir_files_in_projects() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let with_elixir = !potion::deps::elixir_paths().is_empty();
+    let dir = out_dir("foreign");
+    let root = dir.join("proj");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src/erl")).unwrap();
+    std::fs::write(
+        root.join("potion.toml"),
+        format!("[project]\nname = \"mixed\"\n[build]\nerlang = true\nelixir = {with_elixir}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/shop.potion"),
+        "extern module util { function double_price(): int; }\n\
+         module Shop { export function price(): int { return 21; } export function twice(): int { return util.double_price(); } }",
+    )
+    .unwrap();
+    std::fs::write(root.join("src/erl/util.hrl"), "-define(FACTOR, 2).\n").unwrap();
+    std::fs::write(
+        root.join("src/erl/util.erl"),
+        "-module(util).\n-include(\"util.hrl\").\n-export([double_price/0]).\ndouble_price() -> 'Potion.Shop':price() * ?FACTOR.\n",
+    )
+    .unwrap();
+    if with_elixir {
+        std::fs::write(
+            root.join("src/greeter.ex"),
+            "defmodule Greeter do\n  alias Potion.Shop\n  import Potion.Shop, only: [twice: 0]\n  def hello, do: Shop.price() + twice() + Potion.Shop.price()\nend\n",
+        )
+        .unwrap();
+    }
+    let project = potion::project::Project::find(&root).unwrap().unwrap();
+    let outs = potion::compile_project(&project, &potion::Options::default()).unwrap();
+    for o in &outs {
+        let forms = potion::write_forms(o, &project.output).unwrap();
+        potion::erlc(&forms, &project.output).unwrap();
+    }
+    let src = potion::foreign::sources(&project);
+    potion::foreign::write_bridges(&project, &outs).unwrap();
+    assert_eq!(project.output.join("Elixir.Potion.Shop.beam").is_file(), with_elixir);
+    let built = potion::foreign::compile(&project, &src, &[]).unwrap();
+    assert_eq!(built.len(), if with_elixir { 2 } else { 1 });
+    // Nothing changed: nothing is compiled again.
+    assert!(potion::foreign::compile(&project, &src, &[]).unwrap().is_empty());
+    let mut checks = vec!["'Potion.Shop':twice() =:= 42"];
+    if with_elixir {
+        checks.push("'Elixir.Greeter':hello() =:= 84");
+        checks.push("'Elixir.Potion.Shop':'__info__'(functions) =:= [{price,0},{twice,0}]");
+    }
+    assert_erlang(&project.output, &checks);
+    // Same BEAM name as a Potion module: an error naming both files.
+    let clash = potion::foreign::Sources { erl: vec![root.join("src/erl/Potion.Shop.erl")], ..Default::default() };
+    let err = potion::foreign::check_names(&clash, &[("Shop".into(), root.join("src/shop.potion"))]).unwrap_err();
+    assert!(err.contains("Potion.Shop.erl") && err.contains("shop.potion"), "{err}");
+    // A compile error points at the Erlang file and line.
+    std::fs::write(root.join("src/erl/util.erl"), "-module(util).\n-export([f/0]).\nf() -> .\n").unwrap();
+    let err = potion::foreign::compile(&project, &potion::foreign::sources(&project), &[]).unwrap_err();
+    assert!(err.contains("util.erl:3:"), "{err}");
+}
+
+#[test]
+fn namespaces_without_a_project() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("namespaces");
+    let src = dir.join("src");
+    let _ = std::fs::remove_dir_all(&src);
+    std::fs::create_dir_all(src.join("System")).unwrap();
+    std::fs::write(src.join("System/Math.potion"), "namespace System;\nmodule Math { export function sq(x: int): int { return x * x; } }").unwrap();
+    // Same namespace, short name, no `use`; found from the namespace's root directory.
+    std::fs::write(src.join("System/Calc.potion"), "namespace System;\nmodule Calc { export function f(x: int): int { return Math.sq(x) + 1; } }").unwrap();
+    std::fs::write(src.join("Math.potion"), "module Math { export function sq(x: int): int { return -1; } }").unwrap();
+    let main = src.join("App.potion");
+    std::fs::write(
+        &main,
+        "use System;\nmodule App { export function f(): int { return System.Calc.f(3) * 100 + Calc.f(1); } }",
+    )
+    .unwrap();
+    let outs = potion::compile_files(&[main.clone()], &[]).unwrap_or_else(|e| panic!("{}", e.render()));
+    let mut names: Vec<String> = outs.iter().map(|o| o.beam()).collect();
+    names.sort();
+    assert_eq!(names, ["Potion.App", "Potion.System.Calc", "Potion.System.Math"]);
+    assert!(outs[0].warnings.is_empty(), "{:?}", outs[0].warnings);
+    for o in &outs {
+        let forms = potion::write_forms(o, &dir).unwrap();
+        potion::erlc(&forms, &dir).unwrap();
+    }
+    assert_erlang(&dir, &["'Potion.App':f() =:= 1002", "'Potion.System.Calc':f(2) =:= 5"]);
+    // `use System` makes `Math` ambiguous with the top-level Math.potion next to App.
+    std::fs::write(&main, "use System;\nmodule App { export function f(): int { return Math.sq(2); } }").unwrap();
+    let err = match potion::compile_files(&[main.clone()], &[]) { Err(e) => e, Ok(_) => panic!("compiled") };
+    assert!(err.error.message.contains("`Math` is ambiguous: it can mean module `System.Math` or module `Math`"), "{}", err.error.message);
+    // The editor check resolves the same way, and reports an unused `use`.
+    let m = potion::check_file(&main, "use System;\nmodule App { export function f(): int { return System.Math.sq(2); } }", &[]).unwrap();
+    let w: Vec<String> = potion::typecheck::warnings(&m).into_iter().map(|w| w.message).collect();
+    assert_eq!(w, ["`use System` is never used"]);
+}

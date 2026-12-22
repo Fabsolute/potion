@@ -1,0 +1,10 @@
+id = "potion-lsp"
+name = "Potion Language Server"
+version = "0.1.0"
+schema_version = 1
+authors = ["Ahmet Türk"]
+description = "Diagnostics, formatting, outline, completion, go-to-definition, references and rename for Potion via potion-lsp. Needs the Potion extension."
+
+[language_servers.potion-lsp]
+name = "Potion LSP"
+languages = ["Potion"]

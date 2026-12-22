@@ -1,0 +1,8 @@
+// Another `Math`, in another namespace: fine, its full name is Legacy.Math.
+namespace Legacy;
+
+module Math {
+    export function square(x: int): int {
+        return x * x + 1000;
+    }
+}

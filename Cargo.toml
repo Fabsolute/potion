@@ -1,0 +1,17 @@
+[package]
+name = "potion"
+version = "0.1.0"
+edition = "2021"
+description = "Potion: a statically typed language that compiles to the BEAM VM"
+
+[[bin]]
+name = "potion"
+path = "src/main.rs"
+
+[lib]
+name = "potion"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "0.8"

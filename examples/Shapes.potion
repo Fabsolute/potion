@@ -1,0 +1,16 @@
+// Calls into another module: Geometry is found as Geometry.potion next to this file.
+module Shapes {
+    export function room_area(w: float, h: float): float {
+        return Geometry.area(w, h);
+    }
+
+    // A pure function may call exported pure functions of other modules; the
+    // callee's code is compiled into this module's NIF too.
+    export pure function two_rooms(w: float, h: float): float {
+        return Geometry.area(w, h) + Geometry.square_area(w);
+    }
+
+    export function total(a: int64, b: int64): int {
+        return Pure.add(a, b) + Ahmet.add(a, b);
+    }
+}

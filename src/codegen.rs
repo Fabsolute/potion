@@ -1,0 +1,896 @@
+//! Lowers a type-checked module to Erlang abstract format.
+//!
+//! The abstract format is the syntax tree the Erlang compiler itself works on
+//! (what `epp` produces from a `.erl` file, and what Elixir and LFE generate).
+//! We write it as a list of terms (`file:consult` syntax, one form per line) to
+//! a `.abstr` file, which `erlc` compiles like any `.erl`. Going through it
+//! instead of Core Erlang gives us what Erlang tools expect:
+//! * `debug_info` (the forms are stored in the `.beam`, so the debugger,
+//!   `cover`, `xref` and Dialyzer work),
+//! * Potion file names and line numbers in stack traces (a `-file` attribute
+//!   plus each node's line),
+//! * `-spec`s derived from Potion types,
+//! * a readable `.erl` for free (`erl_pp`, see `potion build --emit-erl`).
+//!
+//! Naming scheme: a Potion variable `x` becomes `X`; shadowing or a second
+//! block binding the same name gets `X@1`, `X@2`, ... (`@` cannot appear in a
+//! Potion name, so nothing clashes). Compiler temporaries are `Tmp@<n>`.
+//! Only `export` functions are exported. `void` functions return the atom `ok`.
+//!
+//! A pure function `f/N` becomes three Erlang functions:
+//! * `'f$beam'/N`: the real body (its calls go straight to other `$beam` bodies),
+//! * `'f$nif'/N`: a NIF stub (listed in `-nifs`) that `on_load` replaces with
+//!   the Rust version; until then it just runs `'f$beam'`,
+//! * `'f'/N`: the public face; calls `'f$nif'` and, if the NIF answers
+//!   `'$potion_fallback'` (argument or result outside the native fast path), runs
+//!   `'f$beam'` instead. So results are always identical to pure BEAM code.
+//!
+//! That is the layout with the `beam_fallback` compile option. Without it (the
+//! default) there is no `$beam` body: `'f'/N` calls `'f$nif'` and, if that
+//! answers `'$potion_retry'` (recursion or call-count limit of a normal
+//! scheduler), `'f$nif_dirty'`, the same code on a dirty CPU scheduler. Both
+//! stubs raise `{potion_nif_not_loaded, Module}` until the NIF is loaded.
+//!
+//! Modules with pure functions also get `'$potion_native'/0` (exported; `false`
+//! in BEAM, `true` once the NIF is loaded) and an `on_load` hook that loads
+//! `<dir of the .beam>/<Module>.so` and ignores failure.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ast::*;
+
+/// The module as Erlang abstract format: one form per line, each ending in `.`.
+/// `source` is the Potion file name recorded for stack traces.
+///
+/// `limited` names the pure functions whose calls can hit the native limits
+/// (see `rustgen::limited_functions`); without `beam_fallback`, only these get
+/// the `$nif` / `$nif_dirty` pair, the others are a single NIF under their own name.
+pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &HashSet<String>) -> String {
+    let l = module.span.line.max(1);
+    let mut forms: Vec<String> = Vec::new();
+    forms.push(format!("{{attribute,1,file,{{{},1}}}}", string_lit(source)));
+    forms.push(format!("{{attribute,{l},module,{}}}", atom(&beam_module(&module.name))));
+
+    let entries = native_entries(module);
+    let has_pure = module.functions.iter().any(|f| f.pure);
+
+    let mut exports: Vec<String> = module
+        .functions
+        .iter()
+        .filter(|f| f.visibility == Visibility::Export)
+        .map(|f| format!("{{{},{}}}", atom(&f.name), f.params.len()))
+        .collect();
+    if has_pure {
+        exports.push(format!("{{{},0}}", atom(NATIVE_PROBE)));
+    }
+    forms.push(format!("{{attribute,{l},export,[{}]}}", exports.join(",")));
+    // A local call always means the module's own function, even if a Potion
+    // function shares a name with an auto-imported BIF (`abs/1`, `length/1`, ...).
+    // Listing exactly the module's functions (rather than `no_auto_import` for
+    // everything) keeps BIFs such as `error/1` callable unqualified in the
+    // `.erl` that `erl_pp` prints.
+    let own: Vec<String> =
+        module.functions.iter().map(|f| format!("{{{},{}}}", atom(&f.name), f.params.len())).collect();
+    if !own.is_empty() {
+        forms.push(format!("{{attribute,{l},compile,[{{no_auto_import,[{}]}}]}}", own.join(",")));
+    }
+
+    if has_pure {
+        let mut nifs = vec![format!("{{{},0}}", atom(NATIVE_PROBE))];
+        for f in module.functions.iter().filter(|f| f.pure && entries.contains(&f.name)) {
+            let n = f.params.len();
+            if !beam_fallback && !limited.contains(&f.name) {
+                nifs.push(format!("{{{},{n}}}", atom(&f.name)));
+                continue;
+            }
+            nifs.push(format!("{{{},{n}}}", atom(&nif_name(&f.name))));
+            if !beam_fallback {
+                nifs.push(format!("{{{},{n}}}", atom(&dirty_nif_name(&f.name))));
+            }
+        }
+        forms.push(format!("{{attribute,{l},nifs,[{}]}}", nifs.join(",")));
+        forms.push(format!("{{attribute,{l},on_load,{{'$potion_load',0}}}}"));
+        if beam_fallback {
+            // Dialyzer reads the `$nif` stubs as the BEAM code they run until the
+            // NIF replaces them, and would report the wrappers' fallback clause
+            // as unreachable.
+            let wrappers: Vec<String> = module
+                .functions
+                .iter()
+                .filter(|f| f.pure && entries.contains(&f.name))
+                .map(|f| format!("{{{},{}}}", atom(&f.name), f.params.len()))
+                .collect();
+            if !wrappers.is_empty() {
+                forms.push(format!("{{attribute,{l},dialyzer,{{no_match,[{}]}}}}", wrappers.join(",")));
+            }
+        }
+    }
+
+    // Pure functions without a wrapper; only unreachable code can call them from
+    // non-pure functions, but it must still compile.
+    let checkers = Checkers::default();
+    let pure_direct: HashSet<String> =
+        module.functions.iter().filter(|f| f.pure && !entries.contains(&f.name)).map(|f| f.name.clone()).collect();
+    for f in &module.functions {
+        // A spec for every Potion function that exists under its own name on the BEAM.
+        if !f.pure || entries.contains(&f.name) {
+            forms.push(spec(f, &f.name));
+        }
+        if f.pure {
+            if beam_fallback {
+                if entries.contains(&f.name) {
+                    forms.extend(pure_wrappers(f));
+                }
+                forms.push(FnGen { pure: true, checkers: checkers.clone(), ..Default::default() }.function(f, &beam_name(&f.name)));
+            } else if entries.contains(&f.name) && limited.contains(&f.name) {
+                forms.extend(native_only_wrappers(f, &module.name));
+            } else if entries.contains(&f.name) {
+                // Cannot hit the limits: the function itself is the NIF.
+                forms.push(stub(f, &f.name, not_loaded(f.span.line, &module.name)));
+            }
+        } else {
+            let gen = FnGen {
+                pure_direct: pure_direct.clone(),
+                native_only: !beam_fallback,
+                checkers: checkers.clone(),
+                ..Default::default()
+            };
+            forms.push({ gen }.function(f, &f.name));
+        }
+    }
+
+    if has_pure {
+        forms.push(format!(
+            "{{function,{l},{},0,[{{clause,{l},[],[],[{{atom,{l},false}}]}}]}}",
+            atom(NATIVE_PROBE)
+        ));
+        // on_load must return 'ok' or the module fails to load, so a missing or
+        // broken NIF library just leaves the BEAM implementations (or the
+        // `potion_nif_not_loaded` stubs) in place.
+        let m = atom(&beam_module(&module.name));
+        let lib = string_lit(&beam_module(&module.name));
+        let p = var(l, "P");
+        forms.push(format!(
+            "{{function,{l},'$potion_load',0,[{{clause,{l},[],[],[{{'case',{l},{which},[\
+             {{clause,{l},[{p}],[[{is_list}]],[{{match,{l},{{var,{l},'_'}},{load}}},{{atom,{l},ok}}]}},\
+             {{clause,{l},[{{var,{l},'_'}}],[],[{{atom,{l},ok}}]}}]}}]}}]}}",
+            which = remote(l, "code", "which", &[format!("{{atom,{l},{m}}}")]),
+            is_list = remote(l, "erlang", "is_list", &[p.clone()]),
+            load = remote(
+                l,
+                "erlang",
+                "load_nif",
+                &[
+                    remote(l, "filename", "join", &[remote(l, "filename", "dirname", &[p.clone()]), format!("{{string,{l},{lib}}}")]),
+                    format!("{{integer,{l},0}}"),
+                ],
+            ),
+        ));
+    }
+
+    // Run-time checks of `list<T>` results of extern calls (generated last: a
+    // checker can register the checker of its element type).
+    let mut k = 0;
+    while k < checkers.borrow().len() {
+        let ty = checkers.borrow()[k].clone();
+        forms.push(list_checker(l, k, &ty, &checkers));
+        k += 1;
+    }
+
+    let last = module.functions.iter().map(|f| f.span.line).max().unwrap_or(l) + 1;
+    forms.push(format!("{{eof,{last}}}"));
+    let mut out = String::new();
+    for f in forms {
+        out.push_str(&f);
+        out.push_str(".\n");
+    }
+    out
+}
+
+/// Exported by modules with pure functions: `true` iff the native NIF is loaded.
+pub const NATIVE_PROBE: &str = "$potion_native";
+/// What a NIF returns when it declines a call; the wrapper then runs the BEAM body.
+pub const FALLBACK: &str = "$potion_fallback";
+
+pub fn beam_name(f: &str) -> String {
+    format!("{f}$beam")
+}
+
+pub fn nif_name(f: &str) -> String {
+    format!("{f}$nif")
+}
+
+pub fn dirty_nif_name(f: &str) -> String {
+    format!("{f}$nif_dirty")
+}
+
+/// What `f$nif` returns when it hit a normal-scheduler limit (no BEAM copy).
+pub const RETRY: &str = "$potion_retry";
+
+/// Pure functions that get a wrapper and a NIF entry point: the exported ones and
+/// the ones called from (reachable) non-pure code. Pure functions only called by
+/// other pure functions run natively inside the NIF and as `$beam` bodies, and
+/// need no wrapper. This matters: the compiler drops unused local functions, and
+/// `load_nif` fails if any function the library implements is missing.
+pub fn native_entries(module: &Module) -> HashSet<String> {
+    let by_name: HashMap<&str, &Function> = module.functions.iter().map(|f| (f.name.as_str(), f)).collect();
+    let mut entries = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut stack: Vec<&Function> = Vec::new();
+    for f in &module.functions {
+        if f.visibility == Visibility::Export {
+            if f.pure {
+                entries.insert(f.name.clone());
+            } else if seen.insert(f.name.as_str()) {
+                stack.push(f);
+            }
+        }
+    }
+    while let Some(f) = stack.pop() {
+        let mut calls = Vec::new();
+        for s in &f.body {
+            stmt_calls(s, &mut calls);
+        }
+        for name in calls {
+            let callee = by_name[name.as_str()];
+            if callee.pure {
+                entries.insert(name);
+            } else if seen.insert(callee.name.as_str()) {
+                stack.push(callee);
+            }
+        }
+    }
+    entries
+}
+
+fn stmt_calls(s: &Stmt, out: &mut Vec<String>) {
+    match s {
+        Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => {
+            expr_calls(e, out)
+        }
+        Stmt::Return { value: None, .. } => {}
+        Stmt::If { cond, then_body, else_body, .. } => {
+            expr_calls(cond, out);
+            then_body.iter().chain(else_body.iter().flatten()).for_each(|s| stmt_calls(s, out));
+        }
+    }
+}
+
+fn expr_calls(e: &Expr, out: &mut Vec<String>) {
+    match &e.kind {
+        ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) => expr_calls(a, out),
+        ExprKind::Binary(_, a, b) => {
+            expr_calls(a, out);
+            expr_calls(b, out);
+        }
+        ExprKind::RemoteCall(_, _, args) => args.iter().for_each(|a| expr_calls(a, out)),
+        ExprKind::Call(name, args) => {
+            out.push(name.clone());
+            args.iter().for_each(|a| expr_calls(a, out));
+        }
+        ExprKind::ExternCall(c) => c.args.iter().for_each(|a| expr_calls(a, out)),
+        ExprKind::List(items) => items.iter().for_each(|a| expr_calls(a, out)),
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Var(_)
+        | ExprKind::Atom(_)
+        | ExprKind::Str(_) => {}
+    }
+}
+
+/// `-spec f(T1, ...) -> R.` from the Potion signature.
+fn spec(f: &Function, name: &str) -> String {
+    let l = f.span.line;
+    let args: Vec<String> = f.params.iter().map(|p| type_spec(l, &p.ty)).collect();
+    format!(
+        "{{attribute,{l},spec,{{{{{},{}}},[{{type,{l},'fun',[{{type,{l},product,[{}]}},{}]}}]}}}}",
+        atom(name),
+        f.params.len(),
+        args.join(","),
+        type_spec(l, &f.ret)
+    )
+}
+
+/// The Erlang type of a Potion type: `int` is `integer()`, `int64` the i64 range,
+/// `bool` is `boolean()`, `void` the atom `ok`, `string` is `binary()`,
+/// `list<T>` is `[T]`.
+fn type_spec(l: usize, ty: &Type) -> String {
+    match ty {
+        Type::Int => format!("{{type,{l},integer,[]}}"),
+        Type::Int64 => format!(
+            "{{type,{l},range,[{{op,{l},'-',{{integer,{l},{}}}}},{{integer,{l},{}}}]}}",
+            i64::MIN.unsigned_abs(),
+            i64::MAX
+        ),
+        Type::Float => format!("{{type,{l},float,[]}}"),
+        Type::Bool => format!("{{type,{l},boolean,[]}}"),
+        Type::Void => format!("{{atom,{l},ok}}"),
+        Type::Atom => format!("{{type,{l},atom,[]}}"),
+        Type::String => format!("{{type,{l},binary,[]}}"),
+        Type::List(elem) => format!("{{type,{l},list,[{}]}}", type_spec(l, elem)),
+    }
+}
+
+/// The `list<T>` types whose checker functions `'$potion_is_<n>'/1` the module needs.
+type Checkers = std::rc::Rc<std::cell::RefCell<Vec<Type>>>;
+
+/// The index of the checker for `ty` (a list type), registering it if new.
+fn checker_index(checkers: &Checkers, ty: &Type) -> usize {
+    let mut list = checkers.borrow_mut();
+    match list.iter().position(|t| t == ty) {
+        Some(i) => i,
+        None => {
+            list.push(ty.clone());
+            list.len() - 1
+        }
+    }
+}
+
+fn checker_name(k: usize) -> String {
+    format!("$potion_is_{k}")
+}
+
+/// An expression that is `true` iff the value of variable `v` has type `ty`.
+fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
+    let var_v = var(l, v);
+    let bif = |name: &str| remote(l, "erlang", name, &[var_v.clone()]);
+    match ty {
+        Type::Int => bif("is_integer"),
+        Type::Int64 => {
+            let lo = op2(l, ">=", var_v.clone(), int_lit(l, i64::MIN as i128));
+            let hi = op2(l, "=<", var_v.clone(), int_lit(l, i64::MAX as i128));
+            op2(l, "andalso", bif("is_integer"), op2(l, "andalso", lo, hi))
+        }
+        Type::Float => bif("is_float"),
+        Type::Bool => bif("is_boolean"),
+        Type::Atom => bif("is_atom"),
+        Type::String => bif("is_binary"),
+        Type::Void => format!("{{atom,{l},true}}"),
+        Type::List(_) => local(l, &checker_name(checker_index(checkers, ty)), &[var_v.clone()]),
+    }
+}
+
+/// `'$potion_is_<k>'([H | T]) -> <H has the element type> andalso '$potion_is_<k>'(T);`
+/// `'$potion_is_<k>'([]) -> true; '$potion_is_<k>'(_) -> false.` (tail recursive)
+fn list_checker(l: usize, k: usize, ty: &Type, checkers: &Checkers) -> String {
+    let Type::List(elem) = ty else { unreachable!() };
+    let name = atom(&checker_name(k));
+    let head = type_test(l, elem, "H", checkers);
+    let rest = local(l, &checker_name(k), &[var(l, "T")]);
+    format!(
+        "{{function,{l},{name},1,[\
+         {{clause,{l},[{{cons,{l},{h},{t}}}],[],[{body}]}},\
+         {{clause,{l},[{{nil,{l}}}],[],[{{atom,{l},true}}]}},\
+         {{clause,{l},[{{var,{l},'_'}}],[],[{{atom,{l},false}}]}}]}}",
+        h = var(l, "H"),
+        t = var(l, "T"),
+        body = op2(l, "andalso", head, rest),
+    )
+}
+
+/// An Erlang binary literal holding `s` as UTF-8: `<<"s"/utf8>>`.
+fn binary_lit(l: usize, s: &str) -> String {
+    let codes: Vec<String> = s.chars().map(|c| (c as u32).to_string()).collect();
+    let utf8 = if s.is_ascii() { "default" } else { "[utf8]" };
+    format!("{{bin,{l},[{{bin_element,{l},{{string,{l},[{}]}},default,{utf8}}}]}}", codes.join(","))
+}
+
+/// The parameters of a wrapper, named after the Potion parameters.
+fn wrapper_args(f: &Function) -> (usize, Vec<String>) {
+    let l = f.span.line;
+    let mut gen = FnGen::default();
+    gen.fresh("R"); // the wrapper's result variable
+    let args = f.params.iter().map(|p| var(l, &gen.fresh_var(&p.name))).collect();
+    (l, args)
+}
+
+/// `f(Args) -> case 'f$nif'(Args) of Marker -> Other(Args); R -> R end.`
+fn dispatch(f: &Function, marker: &str, other: &str) -> String {
+    let (l, args) = wrapper_args(f);
+    let n = args.len();
+    let a = args.join(",");
+    let r = var(l, "R");
+    format!(
+        "{{function,{l},{name},{n},[{{clause,{l},[{a}],[],[{{'case',{l},{call_nif},[\
+         {{clause,{l},[{{atom,{l},{marker}}}],[],[{call_other}]}},\
+         {{clause,{l},[{r}],[],[{r}]}}]}}]}}]}}",
+        name = atom(&f.name),
+        call_nif = local(l, &nif_name(&f.name), &args),
+        marker = atom(marker),
+        call_other = local(l, other, &args),
+    )
+}
+
+/// A NIF stub: `Name(_, ...) -> Body.` (replaced by the Rust code on load).
+fn stub(f: &Function, name: &str, body: String) -> String {
+    let l = f.span.line;
+    let n = f.params.len();
+    let pats = vec![format!("{{var,{l},'_'}}"); n].join(",");
+    format!("{{function,{l},{},{n},[{{clause,{l},[{pats}],[],[{body}]}}]}}", atom(name))
+}
+
+/// The public wrapper `f/N` and the NIF stub `f$nif/N` of a pure function.
+fn pure_wrappers(f: &Function) -> Vec<String> {
+    let (l, args) = wrapper_args(f);
+    let n = args.len();
+    let beam = beam_name(&f.name);
+    // The stub runs the BEAM body until the NIF replaces it.
+    let stub = format!(
+        "{{function,{l},{},{n},[{{clause,{l},[{}],[],[{}]}}]}}",
+        atom(&nif_name(&f.name)),
+        args.join(","),
+        local(l, &beam, &args)
+    );
+    vec![dispatch(f, FALLBACK, &beam), stub]
+}
+
+/// Without `beam_fallback`: the public `f/N`, which runs `f$nif` and retries
+/// on a dirty scheduler, and the two NIF stubs.
+fn native_only_wrappers(f: &Function, module: &str) -> Vec<String> {
+    let l = f.span.line;
+    vec![
+        dispatch(f, RETRY, &dirty_nif_name(&f.name)),
+        stub(f, &nif_name(&f.name), not_loaded(l, module)),
+        stub(f, &dirty_nif_name(&f.name), not_loaded(l, module)),
+    ]
+}
+
+/// `erlang:nif_error({potion_nif_not_loaded, Module})`
+/// The Elixir bridge module of Potion module `name`: `Potion.Geometry` in
+/// Elixir (`'Elixir.Potion.Geometry'`), delegating to `'Potion.Geometry'`.
+pub fn bridge_module(name: &str) -> String {
+    format!("Elixir.Potion.{name}")
+}
+
+/// Abstract format of the Elixir bridge module: every exported function, with
+/// its `-spec`, calls the Potion module; `__info__/1` answers what Elixir asks
+/// of a module (`import`, `alias`, compile-time checks).
+pub fn bridge(module: &Module, source: &str) -> String {
+    let l = module.span.line.max(1);
+    let target = beam_module(&module.name);
+    let me = bridge_module(&module.name);
+    let exported: Vec<&Function> = module.functions.iter().filter(|f| f.visibility == Visibility::Export).collect();
+    let mut forms = vec![
+        format!("{{attribute,1,file,{{{},1}}}}", string_lit(source)),
+        format!("{{attribute,{l},module,{}}}", atom(&me)),
+    ];
+    let mut exports: Vec<String> = exported.iter().map(|f| format!("{{{},{}}}", atom(&f.name), f.params.len())).collect();
+    exports.push("{'__info__',1}".into());
+    forms.push(format!("{{attribute,{l},export,[{}]}}", exports.join(",")));
+    // A Potion function named like a BIF (`length/1`) must call itself.
+    let own: Vec<String> = exported.iter().map(|f| format!("{{{},{}}}", atom(&f.name), f.params.len())).collect();
+    forms.push(format!("{{attribute,{l},compile,[{{no_auto_import,[{}]}}]}}", own.join(",")));
+    for f in &exported {
+        let fl = f.span.line;
+        forms.push(spec(f, &f.name));
+        let args: Vec<String> = f.params.iter().enumerate().map(|(i, _)| var(fl, &format!("A{i}"))).collect();
+        forms.push(format!(
+            "{{function,{fl},{},{},[{{clause,{fl},[{}],[],[{}]}}]}}",
+            atom(&f.name),
+            args.len(),
+            args.join(","),
+            remote(fl, &target, &f.name, &args)
+        ));
+    }
+    let funs: Vec<String> = exported
+        .iter()
+        .map(|f| format!("{{tuple,{l},[{{atom,{l},{}}},{{integer,{l},{}}}]}}", atom(&f.name), f.params.len()))
+        .collect();
+    let list = |items: &[String]| items.iter().rev().fold(format!("{{nil,{l}}}"), |acc, x| format!("{{cons,{l},{x},{acc}}}"));
+    let clause = |key: &str, body: String| format!("{{clause,{l},[{{atom,{l},{key}}}],[],[{body}]}}");
+    let clauses = [
+        clause("functions", list(&funs)),
+        clause("macros", format!("{{nil,{l}}}")),
+        clause("module", format!("{{atom,{l},{}}}", atom(&me))),
+        clause("struct", format!("{{atom,{l},nil}}")),
+        clause("deprecated", format!("{{nil,{l}}}")),
+        clause("exports_md5", format!("{{bin,{l},[]}}")),
+        format!(
+            "{{clause,{l},[{{var,{l},'Key'}}],[],[{}]}}",
+            remote(l, "erlang", "get_module_info", &[format!("{{atom,{l},{}}}", atom(&me)), format!("{{var,{l},'Key'}}")])
+        ),
+    ];
+    forms.push(format!("{{function,{l},'__info__',1,[{}]}}", clauses.join(",")));
+    forms.push(format!("{{eof,{l}}}"));
+    forms.iter().map(|f| format!("{f}.\n")).collect()
+}
+
+/// The BEAM module name of Potion module `name`: `Potion.Geometry`, the way
+/// Elixir's `Geometry` is `Elixir.Geometry`. Erlang calls it as
+/// `'Potion.Geometry':area(...)`, Elixir as `:"Potion.Geometry".area(...)`.
+pub fn beam_module(name: &str) -> String {
+    format!("Potion.{name}")
+}
+
+fn not_loaded(l: usize, module: &str) -> String {
+    remote(
+        l,
+        "erlang",
+        "nif_error",
+        &[format!("{{tuple,{l},[{{atom,{l},potion_nif_not_loaded}},{{atom,{l},{}}}]}}", atom(&beam_module(module)))],
+    )
+}
+
+/// Quotes an atom (Erlang term syntax).
+pub fn atom(name: &str) -> String {
+    let escaped = name.replace('\\', "\\\\").replace('\'', "\\'");
+    format!("'{escaped}'")
+}
+
+fn string_lit(s: &str) -> String {
+    let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+fn var(l: usize, name: &str) -> String {
+    format!("{{var,{l},{}}}", atom(name))
+}
+
+fn local(l: usize, f: &str, args: &[String]) -> String {
+    format!("{{call,{l},{{atom,{l},{}}},[{}]}}", atom(f), args.join(","))
+}
+
+fn remote(l: usize, m: &str, f: &str, args: &[String]) -> String {
+    format!("{{call,{l},{{remote,{l},{{atom,{l},{}}},{{atom,{l},{}}}}},[{}]}}", atom(m), atom(f), args.join(","))
+}
+
+fn op1(l: usize, op: &str, a: String) -> String {
+    format!("{{op,{l},{},{a}}}", atom(op))
+}
+
+fn op2(l: usize, op: &str, a: String, b: String) -> String {
+    format!("{{op,{l},{},{a},{b}}}", atom(op))
+}
+
+fn int_lit(l: usize, v: i128) -> String {
+    if v < 0 { op1(l, "-", format!("{{integer,{l},{}}}", v.unsigned_abs())) } else { format!("{{integer,{l},{v}}}") }
+}
+
+/// `case E of true -> T; false -> F end`
+fn if_bool(l: usize, cond: String, on_true: &[String], on_false: &[String]) -> String {
+    format!(
+        "{{'case',{l},{cond},[{{clause,{l},[{{atom,{l},true}}],[],[{}]}},{{clause,{l},[{{atom,{l},false}}],[],[{}]}}]}}",
+        on_true.join(","),
+        on_false.join(",")
+    )
+}
+
+fn void(l: usize) -> String {
+    format!("{{atom,{l},ok}}")
+}
+
+type Env = HashMap<String, String>;
+
+/// Statements still to run after a nested block falls through without returning.
+struct Cont<'a> {
+    stmts: &'a [Stmt],
+    env: Env,
+}
+
+#[derive(Default)]
+struct FnGen {
+    /// Shared by all functions of the module.
+    checkers: Checkers,
+    /// How many variables were created from each base name.
+    names: HashMap<String, usize>,
+    /// Generating a pure `$beam` body: calls go to the callees' `$beam` bodies.
+    pure: bool,
+    /// Pure functions that have no wrapper, called via their `$beam` body.
+    pure_direct: HashSet<String>,
+    /// No `$beam` bodies exist (no `beam_fallback`).
+    native_only: bool,
+}
+
+impl FnGen {
+    /// A fresh Erlang variable for a Potion name: `x` -> `X`, then `X@1`, ...
+    fn fresh_var(&mut self, name: &str) -> String {
+        let mut base: String = name.to_string();
+        match base.chars().next() {
+            Some(c) if c.is_ascii_lowercase() => base.replace_range(..1, &c.to_ascii_uppercase().to_string()),
+            Some(c) if c.is_ascii_uppercase() => {}
+            _ => base.insert(0, 'V'),
+        }
+        self.fresh(&base)
+    }
+
+    fn fresh(&mut self, base: &str) -> String {
+        let n = self.names.entry(base.to_string()).or_insert(0);
+        let name = if *n == 0 && base != "Tmp" { base.to_string() } else { format!("{base}@{}", *n + usize::from(base == "Tmp")) };
+        *n += 1;
+        name
+    }
+
+    fn fresh_tmp(&mut self) -> String {
+        self.fresh("Tmp")
+    }
+
+    fn function(&mut self, f: &Function, name: &str) -> String {
+        let l = f.span.line;
+        let mut env = Env::new();
+        let params: Vec<String> = f
+            .params
+            .iter()
+            .map(|p| {
+                let v = self.fresh_var(&p.name);
+                env.insert(p.name.clone(), v.clone());
+                var(p.span.line, &v)
+            })
+            .collect();
+        let body = self.seq(&f.body, env, &[], l);
+        format!(
+            "{{function,{l},{},{},[{{clause,{l},[{}],[],[{}]}}]}}",
+            atom(name),
+            f.params.len(),
+            params.join(","),
+            body.join(",")
+        )
+    }
+
+    /// Compiles a statement list into an Erlang body (a sequence of expressions).
+    /// `l` is the line used for an implicit `ok` at the end.
+    fn seq<'a>(&mut self, stmts: &'a [Stmt], env: Env, conts: &[Cont<'a>], l: usize) -> Vec<String> {
+        let Some((first, rest)) = stmts.split_first() else {
+            // Fell off the end of a nested block: continue with the enclosing statements.
+            // At the very end of the function body only a void function can get
+            // here (the type checker guarantees it); it returns `ok`.
+            let Some((last, outer)) = conts.split_last() else {
+                return vec![void(l)];
+            };
+            return self.seq(last.stmts, last.env.clone(), outer, l);
+        };
+
+        let line = first.span().line;
+        match first {
+            Stmt::Return { value: Some(value), .. } => vec![self.expr(value, &env)],
+            Stmt::Return { value: None, .. } => vec![void(line)],
+            Stmt::Let { name, value, .. } => {
+                let val = self.expr(value, &env);
+                let v = self.fresh_var(name);
+                let mut env2 = env;
+                env2.insert(name.clone(), v.clone());
+                let mut body = vec![format!("{{match,{line},{},{val}}}", var(line, &v))];
+                body.extend(self.seq(rest, env2, conts, line));
+                body
+            }
+            Stmt::Expr { expr, .. } => {
+                let mut body = vec![self.expr(expr, &env)];
+                body.extend(self.seq(rest, env, conts, line));
+                body
+            }
+            Stmt::If { cond, then_body, else_body, .. } => {
+                // Everything after the `if` is copied into each branch that falls
+                // through, so the `case` is always the last expression of a body
+                // and no variable bound in a branch is used after it.
+                let c = self.expr(cond, &env);
+                let mut inner: Vec<Cont<'a>> =
+                    conts.iter().map(|k| Cont { stmts: k.stmts, env: k.env.clone() }).collect();
+                inner.push(Cont { stmts: rest, env: env.clone() });
+                let then_code = self.seq(then_body, env.clone(), &inner, line);
+                let else_code = match else_body {
+                    Some(body) => self.seq(body, env, &inner, line),
+                    None => self.seq(rest, env, conts, line),
+                };
+                vec![if_bool(line, c, &then_code, &else_code)]
+            }
+        }
+    }
+
+    fn expr(&mut self, e: &Expr, env: &Env) -> String {
+        let l = e.span.line;
+        match &e.kind {
+            ExprKind::Int(s) => format!("{{integer,{l},{s}}}"),
+            ExprKind::Float(s) => format!("{{float,{l},{s}}}"),
+            ExprKind::Bool(b) => format!("{{atom,{l},{b}}}"),
+            ExprKind::Atom(a) => format!("{{atom,{l},{}}}", atom(a)),
+            ExprKind::Str(text) => binary_lit(l, text),
+            ExprKind::List(items) => {
+                let mut list = format!("{{nil,{l}}}");
+                for item in items.iter().rev() {
+                    let v = self.expr(item, env);
+                    list = format!("{{cons,{},{v},{list}}}", item.span.line);
+                }
+                list
+            }
+            ExprKind::ExternCall(c) => {
+                let args: Vec<String> = c.args.iter().map(|a| self.expr(a, env)).collect();
+                let call = remote(l, &c.module, &c.function, &args);
+                let ty = e.ty.as_ref().expect("typed");
+                if *ty == Type::Void {
+                    // Whatever the function returns, a `void` call is `ok` in Potion.
+                    return format!("{{block,{l},[{call},{}]}}", void(l));
+                }
+                if !c.check {
+                    return call;
+                }
+                // case M:f(Args) of Tmp -> case <Tmp has the declared type> of
+                //   true -> Tmp; false -> erlang:error({bad_return_type, {M, f, N}, <<"type">>, Tmp}) end end
+                let t = self.fresh_tmp();
+                let test = type_test(l, ty, &t, &self.checkers);
+                let mfa = format!(
+                    "{{tuple,{l},[{{atom,{l},{}}},{{atom,{l},{}}},{{integer,{l},{}}}]}}",
+                    atom(&c.module),
+                    atom(&c.function),
+                    c.args.len()
+                );
+                let reason = format!(
+                    "{{tuple,{l},[{{atom,{l},bad_return_type}},{mfa},{},{}]}}",
+                    binary_lit(l, &ty.to_string()),
+                    var(l, &t)
+                );
+                let err = remote(l, "erlang", "error", &[reason]);
+                format!(
+                    "{{'case',{l},{call},[{{clause,{l},[{tv}],[],[{inner}]}}]}}",
+                    tv = var(l, &t),
+                    inner = if_bool(l, test, &[var(l, &t)], &[err]),
+                )
+            }
+            ExprKind::Var(name) => var(l, env.get(name).expect("type checker resolved variable")),
+            ExprKind::ToFloat(inner) => {
+                let a = self.expr(inner, env);
+                remote(l, "erlang", "float", &[a])
+            }
+            ExprKind::Cast(target, inner) => {
+                let a = self.expr(inner, env);
+                match (&inner.ty, target) {
+                    (Some(Type::Float), Type::Int64) => self.int_check(l, remote(l, "erlang", "trunc", &[a])),
+                    (Some(Type::Float), Type::Int) => remote(l, "erlang", "trunc", &[a]),
+                    (Some(Type::Int | Type::Int64), Type::Float) => remote(l, "erlang", "float", &[a]),
+                    (Some(Type::Int), Type::Int64) => self.int_check(l, a),
+                    _ => a,
+                }
+            }
+            ExprKind::Unary(op, inner) => {
+                let a = self.expr(inner, env);
+                let v = op1(
+                    l,
+                    match op {
+                        UnOp::Neg => "-",
+                        UnOp::Not => "not",
+                    },
+                    a,
+                );
+                if e.ty == Some(Type::Int64) { self.int_check(l, v) } else { v }
+            }
+            ExprKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
+                let (a, b) = (self.expr(a, env), self.expr(b, env));
+                op2(l, if *op == BinOp::And { "andalso" } else { "orelse" }, a, b)
+            }
+            ExprKind::Binary(op, a_expr, b_expr) => {
+                let is_float = a_expr.ty == Some(Type::Float);
+                let (a, b) = (self.expr(a_expr, env), self.expr(b_expr, env));
+                let f = match op {
+                    BinOp::Add => "+",
+                    BinOp::Sub => "-",
+                    BinOp::Mul => "*",
+                    BinOp::Div if is_float => "/",
+                    BinOp::Div => "div",
+                    BinOp::Rem => "rem",
+                    BinOp::Eq => "=:=",
+                    BinOp::Ne => "=/=",
+                    BinOp::Lt => "<",
+                    BinOp::Le => "=<",
+                    BinOp::Gt => ">",
+                    BinOp::Ge => ">=",
+                    BinOp::And | BinOp::Or => unreachable!(),
+                };
+                let v = op2(l, f, a, b);
+                let can_overflow = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div);
+                if can_overflow && e.ty == Some(Type::Int64) { self.int_check(l, v) } else { v }
+            }
+            ExprKind::RemoteCall(m, func, args) => {
+                // Goes through the callee's public function, so a pure callee may run natively.
+                let args: Vec<String> = args.iter().map(|a| self.expr(a, env)).collect();
+                remote(l, &beam_module(m), func, &args)
+            }
+            ExprKind::Call(name, args) => {
+                let args: Vec<String> = args.iter().map(|a| self.expr(a, env)).collect();
+                if self.native_only && self.pure_direct.contains(name) {
+                    // Only unreachable code calls a wrapperless pure function from
+                    // BEAM code (see `native_entries`); there is nothing to call.
+                    return remote(l, "erlang", "error", &[format!("{{atom,{l},potion_unreachable}}")]);
+                }
+                let target = if self.pure || self.pure_direct.contains(name) { beam_name(name) } else { name.clone() };
+                local(l, &target, &args)
+            }
+        }
+    }
+
+    /// `int64` is 64-bit: evaluates `value` and raises `int_overflow` if it left
+    /// the i64 range (the native code raises the same error in the same cases).
+    fn int_check(&mut self, l: usize, value: String) -> String {
+        let t = var(l, &self.fresh_tmp());
+        let within = |lo: i128, hi: i128| {
+            format!("[{},{}]", op2(l, ">=", t.clone(), int_lit(l, lo)), op2(l, "=<", t.clone(), int_lit(l, hi)))
+        };
+        // One clause with two alternative guards (`;`): the first compares against
+        // bounds that are BEAM small integers (fast in the JIT); only values beyond
+        // 2^59 reach the second, which compares against the real (bignum) i64
+        // bounds. A single clause also keeps Dialyzer quiet when it knows the value.
+        format!(
+            "{{'case',{l},{value},[{{clause,{l},[{t}],[{small},{full}],[{t}]}},\
+             {{clause,{l},[{{var,{l},'_'}}],[],[{err}]}}]}}",
+            small = within(-(1 << 59), (1 << 59) - 1),
+            full = within(i64::MIN as i128, i64::MAX as i128),
+            err = remote(l, "erlang", "error", &[format!("{{atom,{l},int_overflow}}")]),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::compile_to_forms;
+
+    #[test]
+    fn remote_call_is_an_erlang_remote_call() {
+        let out = crate::compile_sources(
+            vec![
+                ("Main.potion".into(), "module Main { export function f(): float { return Geometry.area(3.0, 4.0); } }".into()),
+                ("Geometry.potion".into(), "module Geometry { export function area(w: float, h: float): float { return w * h; } }".into()),
+            ],
+            &[],
+        )
+        .unwrap();
+        assert!(
+            out[0].forms.contains("{call,1,{remote,1,{atom,1,'Potion.Geometry'},{atom,1,'area'}},[{float,1,3.0},{float,1,4.0}]}"),
+            "{}",
+            out[0].forms
+        );
+    }
+
+    #[test]
+    fn example_module() {
+        let src = "module Ahmet {\nexport function add(x:int, y:int):int{\nreturn x + y;\n}\n}";
+        let forms = compile_to_forms(src).unwrap().forms;
+        assert!(forms.starts_with("{attribute,1,file,{\"<input>\",1}}.\n{attribute,1,module,'Potion.Ahmet'}.\n"), "{forms}");
+        assert!(forms.contains("{attribute,1,export,[{'add',2}]}."), "{forms}");
+        // `int` is unbounded: a plain BEAM addition, no overflow check. Lines are kept.
+        assert!(
+            forms.contains("{function,2,'add',2,[{clause,2,[{var,2,'X'},{var,2,'Y'}],[],[{op,3,'+',{var,3,'X'},{var,3,'Y'}}]}]}."),
+            "{forms}"
+        );
+        assert!(forms.contains("{attribute,2,spec,{{'add',2},[{type,2,'fun',[{type,2,product,[{type,2,integer,[]},{type,2,integer,[]}]},{type,2,integer,[]}]}]}}."), "{forms}");
+        let forms64 = compile_to_forms("module M { export function add(x: int64, y: int64): int64 { return x + y; } }").unwrap().forms;
+        assert!(forms64.contains("{atom,1,int_overflow}"), "{forms64}");
+        assert!(forms64.contains("{type,1,range,"), "{forms64}");
+    }
+
+    #[test]
+    fn private_functions_are_not_exported() {
+        let src = "module M { function h(): int { return 1; } export function g(): int { return h(); } }";
+        let forms = compile_to_forms(src).unwrap().forms;
+        assert!(forms.contains("{attribute,1,export,[{'g',0}]}"), "{forms}");
+        assert!(forms.contains("{call,1,{atom,1,'h'},[]}"), "{forms}");
+    }
+
+    #[test]
+    fn integer_division_uses_div() {
+        let src = "module M { export function f(a: int, b: int): int { return a / b; } }";
+        assert!(compile_to_forms(src).unwrap().forms.contains("{op,1,'div',"));
+    }
+
+    #[test]
+    fn shadowed_variables_get_distinct_names() {
+        let src = "module M { export function f(x: int): int { let x = x + 1; let x = x * 2; return x; } }";
+        let forms = compile_to_forms(src).unwrap().forms;
+        assert!(forms.contains("{match,1,{var,1,'X@1'},{op,1,'+',{var,1,'X'},{integer,1,1}}}"), "{forms}");
+        assert!(forms.contains("{match,1,{var,1,'X@2'},{op,1,'*',{var,1,'X@1'},{integer,1,2}}}"), "{forms}");
+    }
+
+    #[test]
+    fn unused_functions_are_left_out() {
+        let src = "module M { export function f(): int { return 1; } function dead(): int { return dead2(); } function dead2(): int { return 2; } }";
+        let out = compile_to_forms(src).unwrap();
+        assert!(!out.forms.contains("'dead"), "{}", out.forms);
+        let names: Vec<&str> = out.warnings.iter().map(|w| w.message.as_str()).collect();
+        assert!(names[0].contains("`dead` is never used") && names[1].contains("`dead2` is never used"), "{names:?}");
+    }
+
+    #[test]
+    fn void_function_returns_ok() {
+        let src = "module M { export function f(x: int) { if x > 0 { return; } g(); } function g() { } }";
+        let forms = compile_to_forms(src).unwrap().forms;
+        assert!(forms.contains("{function,1,'g',0,[{clause,1,[],[],[{atom,1,ok}]}]}"), "{forms}");
+        assert!(forms.contains("{attribute,1,spec,{{'f',1},[{type,1,'fun',[{type,1,product,[{type,1,integer,[]}]},{atom,1,ok}]}]}}"), "{forms}");
+    }
+}

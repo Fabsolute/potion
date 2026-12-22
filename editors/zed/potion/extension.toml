@@ -1,0 +1,12 @@
+id = "potion"
+name = "Potion"
+version = "0.1.0"
+schema_version = 1
+authors = ["Ahmet Türk"]
+description = "Potion language support: syntax highlighting, indentation, brackets, outline, comments."
+
+# Zed builds the grammar from a git commit. After changing the grammar, commit it in
+# editors/tree-sitter-potion and run editors/zed/sync.sh to update `rev`.
+[grammars.potion]
+repository = "file:///Users/uvv/dev/personal/potion/editors/tree-sitter-potion"
+rev = "27caf353bb9b6c4a2c624432d672f7a1af0c953b"

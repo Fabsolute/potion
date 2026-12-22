@@ -1,0 +1,692 @@
+//! Potion compiler library: source text -> Erlang abstract format -> `.beam` (via `erlc`),
+//! plus, for pure functions, Rust -> NIF library (via `cargo` + rustler).
+
+pub mod ast;
+pub mod codegen;
+pub mod deps;
+pub mod error;
+pub mod externs;
+pub mod foreign;
+pub mod lexer;
+pub mod parser;
+pub mod project;
+pub mod resolve;
+pub mod rustgen;
+pub mod typecheck;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub use error::{CompileError, Warning};
+
+/// Compiler options.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Also compile every pure function to BEAM code (`f$beam`), used whenever
+    /// the native code cannot produce a result (64-bit overflow, deep recursion,
+    /// long-running calls, NIF not loaded). Off by default: pure functions then
+    /// exist only in Rust and raise the BEAM error themselves.
+    pub beam_fallback: bool,
+}
+
+pub struct CompileOutput {
+    /// The BEAM module name (also the `.beam` file stem).
+    pub module: String,
+    /// The module as Erlang abstract format (see [`codegen`]), the contents of a `.abstr` file.
+    pub forms: String,
+    /// Rust source of the NIF library, if the module has pure functions.
+    pub rust: Option<String>,
+    /// The file the module came from and its text, for rendering `warnings`.
+    pub path: PathBuf,
+    pub source: String,
+    /// Non-fatal findings, such as unused functions (which are left out of `forms` and `rust`).
+    pub warnings: Vec<Warning>,
+    /// The Elixir bridge module (`Potion.<module>` in Elixir) as abstract
+    /// format; written when a project has `elixir = true` (see [`foreign`]).
+    pub bridge: String,
+    /// The file holds only `extern module` declarations: there is nothing to
+    /// compile (`forms` is empty, `module` is the file name).
+    pub extern_only: bool,
+}
+
+impl CompileOutput {
+    /// The warnings formatted for a terminal, each with its source line.
+    /// The BEAM module name (`Potion.<module>`), also the `.beam` / `.so` file name.
+    pub fn beam(&self) -> String {
+        codegen::beam_module(&self.module)
+    }
+
+    pub fn render_warnings(&self) -> Vec<String> {
+        self.warnings.iter().map(|w| w.render(&self.path.display().to_string(), &self.source)).collect()
+    }
+}
+
+/// A compile error together with the file it happened in.
+#[derive(Debug)]
+pub struct FileError {
+    pub path: PathBuf,
+    pub source: String,
+    pub error: CompileError,
+}
+
+impl FileError {
+    pub fn render(&self) -> String {
+        self.error.render(&self.path.display().to_string(), &self.source)
+    }
+}
+
+/// Front end + code generation for a single self-contained module.
+pub fn compile_to_forms(source: &str) -> Result<CompileOutput, CompileError> {
+    let mut out = compile_sources(vec![(PathBuf::from("<input>"), source.to_string())], &[])
+        .map_err(|e| e.error)?;
+    Ok(out.remove(0))
+}
+
+/// Compiles the given files plus every module they call (found with
+/// [`find_module`]), returning one output per module: the given files first, in
+/// order, then the discovered dependencies.
+pub fn compile_files(files: &[PathBuf], search: &[PathBuf]) -> Result<Vec<CompileOutput>, FileError> {
+    compile_files_with(files, search, &Options::default())
+}
+
+/// [`compile_files`] with explicit [`Options`].
+pub fn compile_files_with(files: &[PathBuf], search: &[PathBuf], options: &Options) -> Result<Vec<CompileOutput>, FileError> {
+    let mut sources = Vec::new();
+    for path in files {
+        let source = std::fs::read_to_string(path).map_err(|e| FileError {
+            path: path.clone(),
+            source: String::new(),
+            error: CompileError::new(format!("cannot read file: {e}"), Default::default()),
+        })?;
+        sources.push((path.clone(), source));
+    }
+    compile_sources_with(sources, search, options)
+}
+
+/// Like [`compile_files`], with the given files' contents already in memory.
+pub fn compile_sources(files: Vec<(PathBuf, String)>, search: &[PathBuf]) -> Result<Vec<CompileOutput>, FileError> {
+    compile_sources_with(files, search, &Options::default())
+}
+
+/// [`compile_sources`] with explicit [`Options`].
+pub fn compile_sources_with(
+    files: Vec<(PathBuf, String)>,
+    search: &[PathBuf],
+    options: &Options,
+) -> Result<Vec<CompileOutput>, FileError> {
+    compile_units(files, search, options, None)
+}
+
+/// Compiles every `.potion` file of a `potion.toml` project. Modules are found
+/// by the name they declare, and shared externs are searched in the project's
+/// `source` directories only. One output per file, sorted by path.
+pub fn compile_project(project: &project::Project, options: &Options) -> Result<Vec<CompileOutput>, FileError> {
+    let mut sources = Vec::new();
+    for path in project.files() {
+        let source = std::fs::read_to_string(&path).map_err(|e| FileError {
+            path: path.clone(),
+            source: String::new(),
+            error: CompileError::new(format!("cannot read file: {e}"), Default::default()),
+        })?;
+        sources.push((path, source));
+    }
+    compile_units(sources, &[], options, Some(project))
+}
+
+fn compile_units(
+    files: Vec<(PathBuf, String)>,
+    search: &[PathBuf],
+    options: &Options,
+    project: Option<&project::Project>,
+) -> Result<Vec<CompileOutput>, FileError> {
+    struct Unit {
+        path: PathBuf,
+        source: String,
+        module: ast::Module,
+    }
+    let parse_unit = |path: PathBuf, source: String| -> Result<Unit, FileError> {
+        match lexer::lex(&source).and_then(parser::parse) {
+            Ok(module) => Ok(Unit { path, source, module }),
+            Err(error) => Err(FileError { path, source, error }),
+        }
+    };
+
+    let mut units = Vec::new();
+    for (path, source) in files {
+        units.push(parse_unit(path, source)?);
+    }
+    let given = units.len();
+    // Shared extern declarations of the whole project, with the given files'
+    // own (possibly unsaved) text in place of what is on disk.
+    let mut index = match project {
+        // Every project file is a unit already: their own text is all there is.
+        Some(_) => externs::ExternIndex::empty_project(),
+        None => externs::ExternIndex::scan(&externs::project_roots(
+            &units.iter().map(|u| u.path.as_path()).collect::<Vec<_>>(),
+            search,
+        )),
+    };
+    for u in &units {
+        index = index.with_file(&u.path, &u.module);
+    }
+    let shared = index.shared();
+    if let Some(c) = shared.collisions.first() {
+        let source = units
+            .iter()
+            .find(|u| u.path == c.path)
+            .map(|u| u.source.clone())
+            .unwrap_or_else(|| std::fs::read_to_string(&c.path).unwrap_or_default());
+        return Err(FileError { path: c.path.clone(), source, error: CompileError::new(c.message.clone(), c.span) });
+    }
+    // Discover the Potion modules that are called but not given, transitively
+    // (in a project every module is a unit already: no file lookup).
+    let mut i = 0;
+    while project.is_none() && i < units.len() {
+        for (name, _) in remote_modules(&units[i].module) {
+            for c in resolve::candidates(&units[i].module, &name) {
+                if units.iter().any(|u| u.module.name == c) {
+                    continue;
+                }
+                if let Some(path) = find_declared(&units[i].path, &units[i].module, &c, search) {
+                    let source = std::fs::read_to_string(&path).unwrap_or_default();
+                    units.push(parse_unit(path, source)?);
+                }
+            }
+        }
+        i += 1;
+    }
+    // Calls name modules by their full names from here on.
+    let names: Vec<String> = units.iter().filter(|u| !u.module.is_extern_only()).map(|u| u.module.name.clone()).collect();
+    for u in &mut units {
+        let locals: Vec<String> = u.module.externs.iter().map(|e| e.name.clone()).collect();
+        let result = resolve::resolve(
+            &mut u.module,
+            &|c| names.iter().any(|n| n == c),
+            &|n| shared.modules.contains_key(n) || locals.iter().any(|l| l == n),
+            project.is_some().then_some(names.as_slice()),
+        );
+        if let Err(error) = result {
+            return Err(FileError { path: u.path.clone(), source: u.source.clone(), error });
+        }
+    }
+    // Discovery loads every file a short name might mean; keep only the
+    // modules the given files actually reach.
+    if project.is_none() {
+        let mut reached: Vec<String> = units[..given].iter().map(|u| u.module.name.clone()).collect();
+        let mut k = 0;
+        while k < reached.len() {
+            if let Some(u) = units.iter().find(|u| u.module.name == reached[k]) {
+                for (name, _) in remote_modules(&u.module) {
+                    if !reached.contains(&name) {
+                        reached.push(name);
+                    }
+                }
+            }
+            k += 1;
+        }
+        let mut idx = 0;
+        units.retain(|u| {
+            idx += 1;
+            idx <= given || reached.contains(&u.module.name)
+        });
+    }
+    for u in &units {
+        if let Err(error) = shared.check_local(&u.module) {
+            return Err(FileError { path: u.path.clone(), source: u.source.clone(), error });
+        }
+    }
+    for (k, u) in units.iter().enumerate() {
+        if u.module.is_extern_only() {
+            continue;
+        }
+        if let Some(prev) = units[..k].iter().find(|p| p.module.name == u.module.name) {
+            return Err(FileError {
+                path: u.path.clone(),
+                source: u.source.clone(),
+                error: CompileError::new(
+                    format!("module `{}` is also defined in {}", u.module.name, prev.path.display()),
+                    u.module.span,
+                ),
+            });
+        }
+    }
+
+    let mut interfaces = shared.interfaces();
+    interfaces.extend(units.iter().flat_map(|u| typecheck::interfaces_of(&u.module)));
+    for u in &mut units {
+        if let Err(error) = typecheck::check_with(&mut u.module, &interfaces) {
+            let error = with_skipped_note(error, &index);
+            let error = if project.is_some() { by_content_wording(error) } else { error };
+            return Err(FileError { path: u.path.clone(), source: u.source.clone(), error });
+        }
+    }
+
+    // Unused functions are type-checked (above) but not compiled.
+    let mut warnings = Vec::new();
+    for u in &mut units {
+        warnings.push(typecheck::warnings(&u.module));
+        let unused: Vec<String> = typecheck::unused_functions(&u.module).iter().map(|f| f.name.clone()).collect();
+        u.module.functions.retain(|f| !unused.contains(&f.name));
+    }
+
+    let program: Vec<&ast::Module> = units.iter().map(|u| &u.module).collect();
+    Ok(units
+        .iter()
+        .zip(warnings)
+        .map(|(u, warnings)| {
+            if u.module.is_extern_only() {
+                return CompileOutput {
+                    module: u.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+                    forms: String::new(),
+                    bridge: String::new(),
+                    rust: None,
+                    path: u.path.clone(),
+                    source: u.source.clone(),
+                    warnings,
+                    extern_only: true,
+                };
+            }
+            let limited = rustgen::limited_functions(&u.module, &program);
+            CompileOutput {
+                module: u.module.name.clone(),
+                forms: codegen::generate(&u.module, &u.path.display().to_string(), options.beam_fallback, &limited),
+                bridge: codegen::bridge(&u.module, &u.path.display().to_string()),
+                rust: rustgen::generate(&u.module, &program, options.beam_fallback),
+                path: u.path.clone(),
+                source: u.source.clone(),
+                warnings,
+                extern_only: false,
+            }
+        })
+        .collect())
+}
+
+/// Where module `name` lives: `<name>.potion` next to `from_file`, else in the
+/// first `search` directory that has it.
+///
+/// The file name must match exactly, also on a case-insensitive disk (macOS):
+/// `Math.potion` is not found for `math`, so `math` and `Math` stay different
+/// modules everywhere.
+pub fn find_module(from_file: &Path, name: &str, search: &[PathBuf]) -> Option<PathBuf> {
+    let file = format!("{name}.potion");
+    let here = from_file.parent().map(|d| d.to_path_buf());
+    here.into_iter().chain(search.iter().cloned()).map(|d| d.join(&file)).find(|p| exact_file(p))
+}
+
+/// `path` is a file whose name has exactly this spelling.
+fn exact_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { return false };
+    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+    std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|e| e.file_name() == name))
+}
+
+/// Type-checks one file, loading the modules it calls from disk. Meant for
+/// editors: errors in the dependencies are reported at the call site.
+///
+/// Scans the project for shared extern declarations on every call; an editor
+/// can keep an [`externs::ExternIndex`] and call [`check_file_with`] instead.
+pub fn check_file(path: &Path, source: &str, search: &[PathBuf]) -> Result<ast::Module, CompileError> {
+    check_file_with(path, source, search, &index_for(path, search)?)
+}
+
+/// The index [`check_file_with`] needs for `path`: a project scan if a
+/// `potion.toml` is at or above it (and lists its directory as a source),
+/// otherwise a scan of its directory and `search`.
+pub fn index_for(path: &Path, search: &[PathBuf]) -> Result<externs::ExternIndex, CompileError> {
+    match project::Project::find(path) {
+        Some(Err(e)) => Err(CompileError::new(e, Default::default())),
+        Some(Ok(p)) if p.contains(path) || !path.exists() => Ok(externs::ExternIndex::scan_project(&p)),
+        _ => Ok(externs::ExternIndex::scan(&externs::project_roots(&[path], search))),
+    }
+}
+
+/// [`check_file`] with a ready [`externs::ExternIndex`] (from
+/// [`externs::ExternIndex::scan`]); `source` replaces `path`'s text in it.
+pub fn check_file_with(
+    path: &Path,
+    source: &str,
+    search: &[PathBuf],
+    index: &externs::ExternIndex,
+) -> Result<ast::Module, CompileError> {
+    let mut module = parser::parse(lexer::lex(source)?)?;
+    let index = index.with_file(path, &module);
+    let shared = index.shared();
+    let calls = remote_modules(&module);
+    let used: Vec<String> = calls.iter().map(|(n, _)| n.clone()).collect();
+    if let Some(error) = shared.collision_for(path, &module, &used) {
+        return Err(error);
+    }
+    shared.check_local(&module)?;
+    if index.by_content {
+        let files = index.module_files(&module.name);
+        if let Some(other) = files.iter().find(|p| !externs_same_path(p, path)) {
+            return Err(CompileError::new(
+                format!("module `{}` is also defined in {}", module.name, other.display()),
+                module.span,
+            ));
+        }
+    }
+    // Which full names the calls may mean, and where those modules are.
+    let mut found: std::collections::HashMap<String, PathBuf> = std::collections::HashMap::new();
+    for (name, _) in &calls {
+        for c in resolve::candidates(&module, name) {
+            if c == module.name || found.contains_key(&c) {
+                continue;
+            }
+            let file = if index.by_content {
+                index.module_files(&c).first().map(|p| p.to_path_buf())
+            } else {
+                find_declared(path, &module, &c, search)
+            };
+            if let Some(file) = file {
+                found.insert(c, file);
+            }
+        }
+    }
+    let all: Vec<String> = index.modules.iter().map(|(n, _)| n.clone()).collect();
+    resolve::resolve(
+        &mut module,
+        &|c| found.contains_key(c),
+        &|n| shared.modules.contains_key(n) || module_has_extern(source, n),
+        index.by_content.then_some(all.as_slice()),
+    )?;
+    let mut interfaces = shared.interfaces();
+    for (name, span) in remote_modules(&module) {
+        if name == module.name {
+            continue;
+        }
+        let Some(dep_path) = found.get(&name).cloned() else { continue };
+        let dep_source = std::fs::read_to_string(&dep_path).unwrap_or_default();
+        let dep = lexer::lex(&dep_source).and_then(parser::parse).map_err(|e| {
+            CompileError::new(format!("cannot load module `{name}` from {}: {e}", dep_path.display()), span)
+        })?;
+        interfaces.extend(typecheck::interfaces_of(&dep));
+    }
+    typecheck::check_with(&mut module, &interfaces)
+        .map_err(|e| with_skipped_note(e, &index))
+        .map_err(|e| if index.by_content { by_content_wording(e) } else { e })?;
+    Ok(module)
+}
+
+/// In a project modules are not found by file name: say so in "unknown module".
+fn by_content_wording(mut error: CompileError) -> CompileError {
+    if let (Some(start), Some(end)) = (error.message.find(" (no `"), error.message.find(".potion` found)")) {
+        let name = error.message[start + 6..end].to_string();
+        error.message.replace_range(start..end + 15, &format!(" (no file in the project declares `module {name}`)"));
+    }
+    error
+}
+
+/// Adds the list of unreadable files to an "unknown module/function" error.
+fn with_skipped_note(mut error: CompileError, index: &externs::ExternIndex) -> CompileError {
+    let missing = ["unknown module", "has no function"].iter().any(|m| error.message.contains(m));
+    if let (true, Some(note)) = (missing, index.skipped_note()) {
+        error.message = format!("{}\n{note}", error.message);
+    }
+    error
+}
+
+fn externs_same_path(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
+/// The file declares `extern module name` (checked on the parsed text again,
+/// since `resolve` borrows the module mutably).
+fn module_has_extern(source: &str, name: &str) -> bool {
+    lexer::lex(source).and_then(parser::parse).is_ok_and(|m| m.externs.iter().any(|e| e.name == name))
+}
+
+/// Where Potion module `full` (such as `System.Math`) lives, outside a
+/// project: `System/Math.potion` or `Math.potion` in the calling file's
+/// directory, in the root of its namespace's directories (for a file
+/// `src/System/Text/Fmt.potion` in `namespace System.Text`, `src/`), or in a
+/// `search` directory. The file must declare that full name; the name must
+/// match exactly, also on a case-insensitive disk.
+pub fn find_declared(from_file: &Path, from: &ast::Module, full: &str, search: &[PathBuf]) -> Option<PathBuf> {
+    let here = from_file.parent().map(|d| if d.as_os_str().is_empty() { Path::new(".").to_path_buf() } else { d.to_path_buf() });
+    let mut dirs: Vec<PathBuf> = here.iter().cloned().collect();
+    if let (Some(here), Some(ns)) = (&here, &from.namespace) {
+        let segments: Vec<&str> = ns.split('.').collect();
+        let abs = here.canonicalize().unwrap_or_else(|_| here.clone());
+        let tail: Vec<String> = abs.iter().rev().take(segments.len()).map(|s| s.to_string_lossy().to_string()).collect();
+        if tail.iter().rev().map(String::as_str).eq(segments.iter().copied()) {
+            let mut root = abs.clone();
+            for _ in 0..segments.len() {
+                root.pop();
+            }
+            dirs.push(root);
+        }
+    }
+    dirs.extend(search.iter().cloned());
+    let parts: Vec<&str> = full.split('.').collect();
+    let nested = format!("{}.potion", parts.join("/"));
+    let flat = format!("{}.potion", parts[parts.len() - 1]);
+    for dir in dirs {
+        for file in [&nested, &flat] {
+            let p = dir.join(file);
+            if !exact_file(&p) {
+                continue;
+            }
+            let declared = std::fs::read_to_string(&p).ok().and_then(|s| lexer::lex(&s).and_then(parser::parse).ok());
+            if declared.is_some_and(|m| m.name == full) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+
+/// Names of the Potion modules a module calls (not its `extern module`s), with
+/// the position of the first call to each.
+pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
+    use ast::{ExprKind, Stmt};
+    fn expr(e: &ast::Expr, out: &mut Vec<(String, error::Span)>) {
+        match &e.kind {
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) => expr(a, out),
+            ExprKind::Binary(_, a, b) => {
+                expr(a, out);
+                expr(b, out);
+            }
+            ExprKind::Call(_, args) | ExprKind::List(args) => args.iter().for_each(|a| expr(a, out)),
+            ExprKind::ExternCall(c) => c.args.iter().for_each(|a| expr(a, out)),
+            ExprKind::RemoteCall(m, _, args) => {
+                if !out.iter().any(|(n, _)| n == m) {
+                    out.push((m.clone(), e.span));
+                }
+                args.iter().for_each(|a| expr(a, out));
+            }
+            _ => {}
+        }
+    }
+    fn stmt(s: &Stmt, out: &mut Vec<(String, error::Span)>) {
+        match s {
+            Stmt::Let { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => {
+                expr(e, out)
+            }
+            Stmt::Return { value: None, .. } => {}
+            Stmt::If { cond, then_body, else_body, .. } => {
+                expr(cond, out);
+                then_body.iter().chain(else_body.iter().flatten()).for_each(|s| stmt(s, out));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    module.functions.iter().flat_map(|f| &f.body).for_each(|s| stmt(s, &mut out));
+    out.retain(|(name, _)| !module.externs.iter().any(|e| &e.name == name));
+    out
+}
+
+/// Writes `<out_dir>/<Module>.abstr`, the input of [`erlc`] and [`write_erl`].
+pub fn write_forms(out: &CompileOutput, out_dir: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(out_dir)?;
+    let path = out_dir.join(format!("{}.abstr", out.beam()));
+    std::fs::write(&path, &out.forms)?;
+    Ok(path)
+}
+
+/// Runs `erlc` on a `.abstr` file, producing `<out_dir>/<Module>.beam` with
+/// `debug_info` (so the debugger, `cover`, `xref` and Dialyzer can use it).
+///
+/// Also deletes `<out_dir>/<Module>.so` left by an earlier build: otherwise a
+/// stale NIF built from older source could be loaded by the new `.beam`. Call
+/// `build_nif` afterwards to build a fresh one.
+pub fn erlc(forms_path: &Path, out_dir: &Path) -> Result<PathBuf, String> {
+    let stem = forms_path.file_stem().unwrap().to_string_lossy().to_string();
+    let nif_ext = if cfg!(windows) { "dll" } else { "so" };
+    let _ = std::fs::remove_file(out_dir.join(format!("{stem}.{nif_ext}")));
+    let erlc = std::env::var("ERLC").unwrap_or_else(|_| "erlc".to_string());
+    let output = Command::new(&erlc)
+        // Warnings (such as an unused private function) are not the user's to fix
+        // in generated code; Potion's own checks already ran.
+        .args(["+debug_info", "-W0", "-o"])
+        .arg(out_dir)
+        .arg(forms_path)
+        .output()
+        .map_err(|e| format!("could not run `{erlc}` (is Erlang/OTP installed?): {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "erlc failed on the generated Erlang code (this is a Potion compiler bug):\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    // Before BEAM names had the `Potion.` prefix, module `X` was `X.beam`:
+    // remove such a leftover (recognised by the `X.abstr` it was compiled
+    // from) so nothing can load the old code by mistake.
+    if let Some(old) = stem.strip_prefix("Potion.") {
+        let old_beam = out_dir.join(format!("{old}.beam"));
+        let marker = format!("{old}.abstr");
+        if std::fs::read(&old_beam).is_ok_and(|b| b.windows(marker.len()).any(|w| w == marker.as_bytes())) {
+            let _ = std::fs::remove_file(&old_beam);
+            let _ = std::fs::remove_file(out_dir.join(format!("{old}.{nif_ext}")));
+        }
+    }
+    Ok(out_dir.join(format!("{stem}.beam")))
+}
+
+/// Pretty-prints a `.abstr` file as readable Erlang source, `<out_dir>/<Module>.erl`
+/// (with Erlang's own `erl_pp`). The result compiles with `erlc` to a module that behaves the same, unless a Potion
+/// function shares its name with a BIF the generated code calls (`error/1`, `trunc/1`, ...).
+pub fn write_erl(forms_path: &Path, out_dir: &Path) -> Result<PathBuf, String> {
+    let stem = forms_path.file_stem().unwrap().to_string_lossy().to_string();
+    let erl_path = out_dir.join(format!("{stem}.erl"));
+    let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
+    let script = "[In, Out] = init:get_plain_arguments(), \
+                  {ok, Forms} = file:consult(In), \
+                  Header = \"%% Generated by the Potion compiler. Do not edit.\\n\", \
+                  Body = [[erl_pp:form(F, [{encoding, utf8}]) | [\"\\n\" || element(1, F) =:= function]] \
+                          || F <- Forms, element(1, F) =/= eof], \
+                  ok = file:write_file(Out, unicode:characters_to_binary([Header | Body])), \
+                  halt(0).";
+    let output = Command::new(&erl)
+        .args(["-noshell", "-eval", script, "-extra"])
+        .arg(forms_path)
+        .arg(&erl_path)
+        .output()
+        .map_err(|e| format!("could not run `{erl}` (is Erlang/OTP installed?): {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "could not write {}:\n{}{}",
+            erl_path.display(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(erl_path)
+}
+
+/// Builds the NIF library for the module's pure functions and installs it as
+/// `<out_dir>/<Module>.so`, next to the `.beam`, where its `on_load` hook looks.
+///
+/// The crate is generated in `<out_dir>/native/<Module>/`. `target_dir` is the
+/// cargo target directory (share one between builds to compile rustler once);
+/// it defaults to `<out_dir>/native/target`. Returns `Ok(None)` if the module
+/// has no pure functions.
+pub fn build_nif(out: &CompileOutput, out_dir: &Path, target_dir: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    let Some(rust) = &out.rust else { return Ok(None) };
+    let io = |e: std::io::Error| format!("error writing NIF crate: {e}");
+    let crate_dir = out_dir.join("native").join(&out.module);
+    std::fs::create_dir_all(crate_dir.join(".cargo")).map_err(io)?;
+    std::fs::write(crate_dir.join("Cargo.toml"), rustgen::cargo_toml(&out.module)).map_err(io)?;
+    std::fs::write(crate_dir.join(".cargo").join("config.toml"), rustgen::CARGO_CONFIG).map_err(io)?;
+    std::fs::write(crate_dir.join("lib.rs"), rust).map_err(io)?;
+
+    let target_dir = match target_dir {
+        Some(t) => t.to_path_buf(),
+        None => out_dir.join("native").join("target"),
+    };
+    let target_dir = std::path::absolute(&target_dir).map_err(io)?;
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let output = Command::new(&cargo)
+        .args(["build", "--release", "--quiet"])
+        .current_dir(&crate_dir)
+        .env("CARGO_TARGET_DIR", &target_dir)
+        .output()
+        .map_err(|e| format!("could not run `{cargo}` to build the NIF (is Rust installed?): {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo failed to build the NIF for pure functions of `{}`:\n{}",
+            out.module,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+
+    let krate = rustgen::crate_name(&out.module);
+    let lib_file = if cfg!(target_os = "macos") {
+        format!("lib{krate}.dylib")
+    } else if cfg!(windows) {
+        format!("{krate}.dll")
+    } else {
+        format!("lib{krate}.so")
+    };
+    let built = target_dir.join("release").join(lib_file);
+    let ext = if cfg!(windows) { "dll" } else { "so" };
+    let dest = out_dir.join(format!("{}.{ext}", out.beam()));
+    // Copy to a temp name and rename, so a running VM never maps a half-written file.
+    let tmp = dest.with_extension("tmp");
+    std::fs::copy(&built, &tmp).map_err(|e| format!("could not copy {}: {e}", built.display()))?;
+    std::fs::rename(&tmp, &dest).map_err(io)?;
+    Ok(Some(dest))
+}
+
+/// Loads the module in a fresh VM and asks its `'$potion_native'/0` probe
+/// whether the NIF loaded. `Ok(false)` means the module works but runs only BEAM code.
+pub fn nif_loaded(module: &str, out_dir: &Path) -> Result<bool, String> {
+    let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
+    let script = format!(
+        "io:format(\"~p\", [catch {}:{}()]), halt().",
+        codegen::atom(&codegen::beam_module(module)),
+        codegen::atom(codegen::NATIVE_PROBE)
+    );
+    let output = Command::new(&erl)
+        .args(["-noshell", "-pa"])
+        .arg(out_dir)
+        .args(["-eval", &script])
+        .output()
+        .map_err(|e| format!("could not run `{erl}`: {e}"))?;
+    Ok(String::from_utf8_lossy(&output.stdout).trim() == "true")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn check_file_resolves_sibling_modules() {
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        let path = examples.join("Shapes.potion");
+        let source = std::fs::read_to_string(&path).unwrap();
+        super::check_file(&path, &source, &[]).unwrap();
+
+        // Outside the examples directory the modules are only found via the search path.
+        let elsewhere = PathBuf::from("/nonexistent/Shapes.potion");
+        let err = super::check_file(&elsewhere, &source, &[]).unwrap_err();
+        assert!(err.message.contains("unknown module `Geometry`"), "{}", err.message);
+        super::check_file(&elsewhere, &source, &[examples.clone()]).unwrap();
+        assert_eq!(super::find_module(&elsewhere, "Geometry", &[examples.clone()]), Some(examples.join("Geometry.potion")));
+    }
+}

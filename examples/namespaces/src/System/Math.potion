@@ -1,0 +1,12 @@
+// BEAM name 'Potion.System.Math'; Elixir: Potion.System.Math.
+namespace System;
+
+pure module Math {
+    export function square(x: int64): int64 {
+        return x * x;
+    }
+
+    export function cube(x: int64): int64 {
+        return x * square(x);
+    }
+}

@@ -1,0 +1,18 @@
+// `pure module`: every function in it is pure.
+module Geometry {
+    export pure function area(w: float, h: float): float {
+        return w * h;
+    }
+
+    export pure function square_area(s: float): float {
+        return area(s, s);
+    }
+
+    export function test(w: int): int {
+        return w + 1;
+    }
+
+    function test_internal(w: int): int {
+        return w + 2;
+    }
+}

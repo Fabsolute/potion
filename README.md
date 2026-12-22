@@ -1,0 +1,96 @@
+# Potion
+
+Potion is a small statically typed language that compiles to the BEAM, the
+Erlang and Elixir virtual machine. The compiler is written in Rust. Pure
+functions can also be compiled to native code (Rust NIFs), and Potion code
+calls, and is called by, Erlang and Elixir.
+
+```potion
+module Greeter {
+    export function add(x: int, y: int): int {
+        return x + y;
+    }
+
+    export function describe(n: int): string {
+        if n < 0 {
+            return "negative";
+        }
+        return "not negative";
+    }
+}
+```
+
+## Install
+
+You need Rust (cargo) and Erlang/OTP (`erlc`, `erl`). Elixir is optional: it
+is needed for Hex dependencies and for `.ex` files in a project. On macOS:
+
+```bash
+brew install rust erlang elixir
+cargo build --release
+```
+
+The compiler is `target/release/potion`; put it on your `PATH`.
+
+## Quick start
+
+```bash
+potion run examples/Ahmet.potion add 1 2     # compile and call: prints 3
+potion build examples/Ahmet.potion           # writes _build/Potion.Ahmet.beam
+potion check examples/Shapes.potion          # type-check only
+```
+
+From Erlang:
+
+```erlang
+1> code:add_path("_build").
+2> 'Potion.Ahmet':add(1, 2).
+3
+```
+
+A project with a `potion.toml`:
+
+```bash
+cd examples/shop
+potion build
+potion run ShoppingCart total 3 9.99         # prints 35.96
+```
+
+## Documentation
+
+- [The language](docs/language.md): types, functions, modules, namespaces, conversions
+- [Pure functions and native code](docs/pure-functions.md)
+- [Erlang and Elixir interop](docs/interop.md): `extern`, calling Potion from Erlang and Elixir
+- [Projects](docs/projects.md): `potion.toml`, Hex dependencies, `.erl` and `.ex` files
+- [Command line](docs/cli.md)
+- [How the compiler works](docs/internals.md)
+- [Known limitations](docs/limitations.md)
+- [Editor support (Zed)](editors/README.md)
+
+## Examples
+
+| Example | Shows |
+|---|---|
+| [examples/Ahmet.potion](examples/Ahmet.potion) | the smallest module |
+| [examples/Shapes.potion](examples/Shapes.potion), [Geometry.potion](examples/Geometry.potion) | calls between modules |
+| [examples/Big.potion](examples/Big.potion) | `int` and `int64` |
+| [examples/Pure.potion](examples/Pure.potion), [Crypto.potion](examples/Crypto.potion) | pure functions compiled to Rust |
+| [examples/Interop.potion](examples/Interop.potion) | calling Erlang and Elixir with `extern` |
+| [examples/lists.potion](examples/lists.potion) | a file of shared extern declarations |
+| [examples/shop](examples/shop) | a project: modules found by content, shared externs |
+| [examples/hex_json](examples/hex_json) | Hex packages (`jason`, `jsx`) |
+| [examples/mixed](examples/mixed) | Potion, Erlang and Elixir files in one project |
+| [examples/namespaces](examples/namespaces) | `namespace` and `use` |
+| [examples/native_off](examples/native_off) | `no_nif = true` |
+
+Each project's `potion.toml` names the command that runs it.
+
+## Tests
+
+```bash
+cargo test
+```
+
+This runs unit tests, end-to-end tests that build `.beam` files and run them
+with `erl`, and a test that compiles every code sample in this README and in
+`docs/`. The Elixir parts are skipped when Elixir is not installed.

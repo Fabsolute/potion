@@ -1,0 +1,18 @@
+[package]
+name = "potion-fmt"
+version = "0.1.0"
+edition = "2021"
+description = "Code formatter for the Potion language"
+
+# Standalone: not part of the compiler's (root) package.
+[workspace]
+
+[lib]
+name = "potion_fmt"
+path = "src/lib.rs"
+
+[[bin]]
+name = "potion-fmt"
+path = "src/main.rs"
+
+[dependencies]

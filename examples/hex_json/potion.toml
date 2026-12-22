@@ -1,0 +1,8 @@
+# Hex packages: one Elixir (jason) and one Erlang (jsx) package.
+# Run: potion run Json demo
+[project]
+name = "hex_json"
+
+[dependencies]
+jason = "~> 1.4"
+jsx = "~> 3.1"

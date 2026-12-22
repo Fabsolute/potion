@@ -1,0 +1,9 @@
+[project]
+name = "shop"
+version = "0.1.0"
+
+[build]
+source = ["src"]         # .potion files are searched here, subdirectories included
+output = "_build"        # .beam and .so files go here
+beam_fallback = false    # true: pure functions also get a BEAM copy
+no_nif = false           # true: no Rust NIF; pure functions run as BEAM code

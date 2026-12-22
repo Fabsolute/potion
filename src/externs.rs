@@ -1,0 +1,320 @@
+//! Shared extern declarations.
+//!
+//! An `export function` inside an `extern module` block can be called from
+//! every file of the project without declaring it again. The project is every
+//! `.potion` file under the directory of each file being compiled, plus the
+//! `-I` directories (skipping `_build`, `target`, hidden directories and
+//! directories with their own `potion.toml`); in a `potion.toml` project, its
+//! `source` directories.
+//! Blocks for the same module (by its Potion-side name) in different files are
+//! merged; exporting the same function twice, or sharing one name for two
+//! different Erlang/Elixir modules, is a collision error.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use crate::ast::{ExternFunction, ExternModule, Module};
+use crate::error::{CompileError, Span};
+use crate::typecheck::{External, Interfaces, Sig};
+use crate::{lexer, parser};
+
+/// The exported extern declarations of a set of files, unmerged. Cheap to
+/// clone; build it once with [`ExternIndex::scan`] and replace single files
+/// with [`ExternIndex::with_file`] (an editor's unsaved text, for example).
+#[derive(Debug, Clone, Default)]
+pub struct ExternIndex {
+    /// Per file: its extern modules, keeping only `export` functions.
+    files: Vec<(PathBuf, Vec<ExternModule>)>,
+    /// Files that mention `extern` but do not parse, with their error. Their
+    /// declarations are missing; [`ExternIndex::skipped_note`] says so.
+    pub skipped: Vec<(PathBuf, CompileError)>,
+    /// Built from a `potion.toml` project ([`ExternIndex::scan_project`]):
+    /// Potion modules are then found by content, through `modules`.
+    pub by_content: bool,
+    /// Every Potion module of a project scan, with its file.
+    pub modules: Vec<(String, PathBuf)>,
+}
+
+/// One shared module: every exported function declared for it, merged.
+#[derive(Debug, Clone)]
+pub struct SharedModule {
+    pub name: String,
+    /// BEAM module atom (`math`, `Elixir.Date.Range`).
+    pub beam: String,
+    /// Where it was first declared.
+    pub path: PathBuf,
+    pub span: Span,
+    pub functions: Vec<(ExternFunction, PathBuf)>,
+}
+
+/// A declaration that clashes with an earlier one.
+#[derive(Debug, Clone)]
+pub struct Collision {
+    /// The shared module's Potion-side name.
+    pub module: String,
+    pub message: String,
+    pub path: PathBuf,
+    pub span: Span,
+    /// The other declaration of the pair.
+    pub other: PathBuf,
+}
+
+/// The merged view of an [`ExternIndex`].
+#[derive(Debug, Clone, Default)]
+pub struct Shared {
+    pub modules: HashMap<String, SharedModule>,
+    pub collisions: Vec<Collision>,
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
+fn exported_only(module: &Module) -> Vec<ExternModule> {
+    module
+        .externs
+        .iter()
+        .filter_map(|e| {
+            let functions: Vec<ExternFunction> = e.functions.iter().filter(|f| f.export).cloned().collect();
+            (!functions.is_empty()).then(|| ExternModule { functions, ..e.clone() })
+        })
+        .collect()
+}
+
+/// The directories whose `.potion` files make up the project of `files`.
+pub fn project_roots(files: &[&Path], search: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    // Files that are not on disk (`<input>`, editor buffers of new files) have
+    // no project of their own.
+    let dirs = files
+        .iter()
+        .filter(|f| f.is_file())
+        .map(|f| f.parent().map(|d| if d.as_os_str().is_empty() { Path::new(".") } else { d }).unwrap_or(Path::new(".")).to_path_buf());
+    for dir in dirs.chain(search.iter().cloned()) {
+        if !roots.iter().any(|r| same_path(r, &dir)) {
+            roots.push(dir);
+        }
+    }
+    roots
+}
+
+pub(crate) fn walk(dir: &Path, seen: &mut HashSet<PathBuf>, out: &mut Vec<PathBuf>) {
+    walk_ext(dir, ".potion", seen, out)
+}
+
+/// Files ending in `ext` under `dir`, skipping `_build`, `target`, hidden
+/// directories and directories of other projects.
+pub(crate) fn walk_ext(dir: &Path, ext: &str, seen: &mut HashSet<PathBuf>, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            // Another project's directory belongs to that project.
+            let other_project = path.join(crate::project::FILE).is_file();
+            if !(name.starts_with('.') || name == "_build" || name == "target" || other_project) {
+                walk_ext(&path, ext, seen, out);
+            }
+        } else if name.ends_with(ext) {
+            if seen.insert(path.canonicalize().unwrap_or_else(|_| path.clone())) {
+                out.push(path);
+            }
+        }
+    }
+}
+
+impl ExternIndex {
+    /// Reads every `.potion` file under `roots`. Only files that contain the
+    /// word `extern` are parsed, so a scan costs little more than reading the files.
+    pub fn scan(roots: &[PathBuf]) -> ExternIndex {
+        let mut paths = Vec::new();
+        let mut seen = HashSet::new();
+        for root in roots {
+            walk(root, &mut seen, &mut paths);
+        }
+        paths.sort();
+        Self::read(paths, false)
+    }
+
+    /// Reads every file of a `potion.toml` project: all of them are parsed,
+    /// so Potion modules can be found by the name they declare.
+    pub fn scan_project(project: &crate::project::Project) -> ExternIndex {
+        Self::read(project.files(), true)
+    }
+
+    /// An empty project index, to be filled with [`ExternIndex::with_file`].
+    pub fn empty_project() -> ExternIndex {
+        ExternIndex { by_content: true, ..Default::default() }
+    }
+
+    fn read(paths: Vec<PathBuf>, by_content: bool) -> ExternIndex {
+        let mut index = ExternIndex { by_content, ..Default::default() };
+        for path in paths {
+            let Ok(source) = std::fs::read_to_string(&path) else { continue };
+            if !by_content && !source.contains("extern") {
+                continue;
+            }
+            match lexer::lex(&source).and_then(parser::parse) {
+                Ok(module) => {
+                    if !module.is_extern_only() {
+                        index.modules.push((module.name.clone(), path.clone()));
+                    }
+                    index.files.push((path, exported_only(&module)));
+                }
+                Err(e) => index.skipped.push((path, e)),
+            }
+        }
+        index
+    }
+
+    /// The files that declare Potion module `name` (more than one is an error).
+    pub fn module_files(&self, name: &str) -> Vec<&Path> {
+        self.modules.iter().filter(|(n, _)| n == name).map(|(_, p)| p.as_path()).collect()
+    }
+
+    /// This index with `path`'s declarations taken from `module` instead of disk.
+    pub fn with_file(&self, path: &Path, module: &Module) -> ExternIndex {
+        let mut out = self.clone();
+        out.files.retain(|(p, _)| !same_path(p, path));
+        out.skipped.retain(|(p, _)| !same_path(p, path));
+        out.files.push((path.to_path_buf(), exported_only(module)));
+        if out.by_content {
+            out.modules.retain(|(_, p)| !same_path(p, path));
+            if !module.is_extern_only() {
+                out.modules.push((module.name.clone(), path.to_path_buf()));
+            }
+        }
+        out
+    }
+
+    /// Merges the declarations by module name, collecting collisions.
+    pub fn shared(&self) -> Shared {
+        let mut shared = Shared::default();
+        for (path, externs) in &self.files {
+            for ext in externs {
+                let beam = ext.beam_name();
+                let module = shared.modules.entry(ext.name.clone()).or_insert_with(|| SharedModule {
+                    name: ext.name.clone(),
+                    beam: beam.clone(),
+                    path: path.clone(),
+                    span: ext.span,
+                    functions: Vec::new(),
+                });
+                if module.beam != beam {
+                    shared.collisions.push(Collision {
+                        module: ext.name.clone(),
+                        message: format!(
+                            "extern module `{}` is shared as `{}` here, but as `{}` in {}:{}",
+                            ext.name, beam, module.beam, module.path.display(), module.span.line
+                        ),
+                        path: path.clone(),
+                        span: ext.span,
+                        other: module.path.clone(),
+                    });
+                    continue;
+                }
+                for f in &ext.functions {
+                    if let Some((g, gpath)) = module.functions.iter().find(|(g, _)| g.name == f.name) {
+                        shared.collisions.push(Collision {
+                            module: ext.name.clone(),
+                            message: format!(
+                                "`{}.{}` is exported twice: here and in {}:{}:{}",
+                                ext.name, f.name, gpath.display(), g.span.line, g.span.col
+                            ),
+                            path: path.clone(),
+                            span: f.span,
+                            other: gpath.clone(),
+                        });
+                        continue;
+                    }
+                    module.functions.push((f.clone(), path.clone()));
+                }
+            }
+        }
+        shared
+    }
+
+    /// A note for "unknown module/function" errors when some files could not
+    /// be read, so a missing shared declaration is not a silent mystery.
+    pub fn skipped_note(&self) -> Option<String> {
+        if self.skipped.is_empty() {
+            return None;
+        }
+        let list: Vec<String> = self
+            .skipped
+            .iter()
+            .map(|(p, e)| format!("{}:{}: {}", p.display(), e.span.line, e.message))
+            .collect();
+        Some(format!(
+            "note: these files mention `extern` but do not parse, so any shared declarations in them were not seen: {}",
+            list.join("; ")
+        ))
+    }
+}
+
+impl Shared {
+    /// The shared modules as callable interfaces.
+    pub fn interfaces(&self) -> Interfaces {
+        self.modules
+            .values()
+            .map(|m| {
+                let iface = m
+                    .functions
+                    .iter()
+                    .map(|(f, _)| {
+                        let sig = Sig {
+                            params: f.params.iter().map(|p| p.ty.clone()).collect(),
+                            ret: f.ret.clone(),
+                            pure: false,
+                            exported: true,
+                            external: Some(External { module: m.beam.clone(), function: f.target.clone(), unchecked: f.unchecked }),
+                        };
+                        (f.name.clone(), sig)
+                    })
+                    .collect();
+                (m.name.clone(), iface)
+            })
+            .collect()
+    }
+
+    /// The first collision that concerns the file `path` (which declares
+    /// `module`): one of its own declarations, or a shared module it uses.
+    pub fn collision_for(&self, path: &Path, module: &Module, used: &[String]) -> Option<CompileError> {
+        self.collisions.iter().find_map(|c| {
+            if same_path(&c.path, path) {
+                return Some(CompileError::new(c.message.clone(), c.span));
+            }
+            let name = c.module.as_str();
+            if same_path(&c.other, path) || used.iter().any(|u| u == name) {
+                let span = module.externs.iter().find(|e| e.name == name).map(|e| e.span).unwrap_or(module.span);
+                return Some(CompileError::new(format!("{} ({})", c.message, c.path.display()), span));
+            }
+            None
+        })
+    }
+
+    /// A file's own block for a shared module must name the same Erlang/Elixir
+    /// module; its functions are then added to (and replace, in that file) the
+    /// shared ones.
+    pub fn check_local(&self, module: &Module) -> Result<(), CompileError> {
+        for ext in &module.externs {
+            if let Some(m) = self.modules.get(&ext.name) {
+                if m.beam != ext.beam_name() {
+                    return Err(CompileError::new(
+                        format!(
+                            "extern module `{}` is `{}` here, but the shared declaration in {}:{} is `{}`",
+                            ext.name,
+                            ext.beam_name(),
+                            m.path.display(),
+                            m.span.line,
+                            m.beam
+                        ),
+                        ext.span,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}

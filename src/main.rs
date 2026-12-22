@@ -1,0 +1,304 @@
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+const USAGE: &str = "\
+Potion compiler v0.1 — compiles .potion files to BEAM modules
+
+USAGE:
+    potion build [<file.potion>...] [-o <dir>] [-I <dir>] [--emit-erl] [--keep-abstr] [--no-nif] [--beam-fallback]
+    potion check [<file.potion>...] [-I <dir>]
+    potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] [-I <dir>]
+    potion deps  [update]     fetch and compile the project's Hex dependencies
+                              (`update`: move to the newest allowed versions)
+
+In a project (a potion.toml in the current directory or above it), `build` and
+`check` without files take every .potion file of the project's source
+directories, modules are found by the name they declare, and `run` takes a
+module name. The output directory, beam_fallback and no_nif come from potion.toml
+unless given here. Its [dependencies] are Hex packages (`jason = \"~> 1.4\"`),
+fetched and compiled with Elixir's Mix; exact versions and checksums are kept
+in potion.lock. `build` and `run` fetch missing ones first.
+
+Without a potion.toml, modules called as `Other.f()` are found as Other.potion
+(System.Math as System/Math.potion or Math.potion) next to the calling file,
+in the root of its namespace's directories or in a -I directory, and are
+compiled too.
+
+OPTIONS:
+    -o <dir>      Output directory (default: _build, or the project's build.output)
+    -I <dir>      Extra directory to search for modules (repeatable)
+    --emit-erl    Also write the generated code as readable Erlang (Potion.<Module>.erl)
+    --keep-abstr  Keep the Erlang abstract format file (Potion.<Module>.abstr) erlc compiled
+    --no-nif      Do not build the Rust NIF for pure functions (BEAM code only;
+                  implies --beam-fallback)
+    --beam-fallback
+                  Also compile pure functions to BEAM code, used when the native
+                  code cannot produce a result (default: Rust only)
+
+ENVIRONMENT:
+    ERLC          Path to erlc (default: erlc on PATH)
+    ERL           Path to erl, used by `run` (default: erl on PATH)
+    CARGO         Path to cargo, used for pure functions (default: cargo on PATH)
+    MIX           Path to mix, used for Hex dependencies (default: mix on PATH)
+    ELIXIRC       Path to elixirc, used for a project's .ex files (default: elixirc on PATH)
+    ELIXIR        Path to elixir, used to find Elixir's libraries (default: elixir on PATH)
+";
+
+#[derive(Clone)]
+struct Opts {
+    files: Vec<PathBuf>,
+    search: Vec<PathBuf>,
+    out_dir: Option<PathBuf>,
+    emit_erl: bool,
+    keep_abstr: bool,
+    no_nif: bool,
+    beam_fallback: bool,
+    rest: Vec<String>,
+}
+
+fn parse_opts(args: &[String]) -> Result<Opts, String> {
+    let mut files = Vec::new();
+    let mut search = Vec::new();
+    let mut out_dir = None;
+    let mut emit_erl = false;
+    let mut keep_abstr = false;
+    let mut no_nif = false;
+    let mut beam_fallback = false;
+    let mut rest = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-o" => out_dir = Some(PathBuf::from(it.next().ok_or("-o needs a directory")?)),
+            "-I" => search.push(PathBuf::from(it.next().ok_or("-I needs a directory")?)),
+            "--emit-erl" => emit_erl = true,
+            "--keep-abstr" => keep_abstr = true,
+            "--emit-core" | "--keep-core" => {
+                return Err(format!(
+                    "`{a}` was removed: Potion now generates Erlang abstract format, not Core Erlang \
+                     (use `--emit-erl` for a readable .erl, `--keep-abstr` to keep the .abstr file)"
+                ))
+            }
+            "--no-nif" => no_nif = true,
+            "--beam-fallback" => beam_fallback = true,
+            _ if a.ends_with(".potion") => files.push(PathBuf::from(a)),
+            _ => rest.push(a.clone()),
+        }
+    }
+    Ok(Opts { files, search, out_dir, emit_erl, keep_abstr, no_nif, beam_fallback, rest })
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(cmd) = args.first() else {
+        eprint!("{USAGE}");
+        return ExitCode::FAILURE;
+    };
+    if matches!(cmd.as_str(), "-h" | "--help" | "help") {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let opts = match parse_opts(&args[1..]) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("error: {e}\n\n{USAGE}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match run(cmd, &opts) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprint!("{e}");
+            if !e.ends_with('\n') {
+                eprintln!();
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
+    if cmd == "deps" {
+        let project = match potion::project::Project::find(Path::new(".")) {
+            Some(p) => p.map_err(|e| format!("error: {e}"))?,
+            None => return Err(format!("error: `deps` needs a {} in this directory or above", potion::project::FILE)),
+        };
+        let fetch = match opts.rest.first().map(String::as_str) {
+            None => potion::deps::Fetch::Locked,
+            Some("update") => potion::deps::Fetch::UpdateAll,
+            Some(other) => return Err(format!("error: unknown `deps` command `{other}`")),
+        };
+        if project.dependencies.is_empty() {
+            println!("no dependencies in {}", potion::project::FILE);
+            return Ok(());
+        }
+        let paths = potion::deps::ensure(&project, fetch).map_err(|e| format!("error: {e}"))?;
+        let names: Vec<String> = paths
+            .iter()
+            .filter(|p| p.starts_with(potion::deps::dir(&project)))
+            .filter_map(|p| p.parent()?.file_name().map(|n| n.to_string_lossy().to_string()))
+            .collect();
+        println!("dependencies ready: {} (versions in {})", names.join(", "), potion::deps::LOCK_FILE);
+        return Ok(());
+    }
+    if !matches!(cmd, "build" | "run" | "check") {
+        return Err(format!("error: unknown command `{cmd}`\n\n{USAGE}"));
+    }
+    // A project: the one the first file belongs to, or the current directory's.
+    let start = opts.files.first().cloned().unwrap_or_else(|| PathBuf::from("."));
+    let project = match potion::project::Project::find(&start) {
+        Some(Ok(p)) if opts.files.iter().all(|f| p.contains(f)) => Some(p),
+        Some(Err(e)) => return Err(format!("error: {e}")),
+        _ => None,
+    };
+    if project.is_none() && opts.files.is_empty() {
+        return Err(format!("error: missing input file (or a {} in this directory or above)\n\n{USAGE}", potion::project::FILE));
+    }
+    let out_dir = opts
+        .out_dir
+        .clone()
+        .or_else(|| project.as_ref().map(|p| p.output.clone()))
+        .unwrap_or_else(|| PathBuf::from("_build"));
+    let no_nif = opts.no_nif || project.as_ref().is_some_and(|p| p.no_nif);
+    let opts = &Opts { out_dir: Some(out_dir), no_nif, ..opts.clone() };
+    let out_dir = opts.out_dir.as_ref().unwrap();
+
+    // Without the NIF, pure functions only exist as BEAM code.
+    let fallback = opts.beam_fallback || project.as_ref().is_some_and(|p| p.beam_fallback);
+    let options = potion::Options { beam_fallback: fallback || opts.no_nif };
+    let mut outputs = match &project {
+        Some(p) => potion::compile_project(p, &options).map_err(|e| e.render())?,
+        None => potion::compile_files_with(&opts.files, &opts.search, &options).map_err(|e| e.render())?,
+    };
+    // Hex packages: fetched (if needed) and compiled before building.
+    let dep_paths = match (&project, cmd) {
+        (Some(p), "build" | "run") => potion::deps::ensure(p, potion::deps::Fetch::Locked).map_err(|e| format!("error: {e}"))?,
+        _ => Vec::new(),
+    };
+    let mut run_module = None;
+    if let Some(p) = &project {
+        // In a project `run` names a module (or a file); listed files narrow the outputs.
+        if cmd == "run" && opts.files.is_empty() {
+            let (module, rest) = opts.rest.split_first().ok_or("error: `run` needs a module name and a function name")?;
+            if !outputs.iter().any(|o| !o.extern_only && &o.module == module) {
+                return Err(format!("error: no module `{module}` in project `{}`", p.name));
+            }
+            run_module = Some((module.clone(), rest.to_vec()));
+        } else if !opts.files.is_empty() {
+            let wanted: Vec<_> = opts.files.iter().filter_map(|f| f.canonicalize().ok()).collect();
+            if cmd == "check" {
+                outputs.retain(|o| o.path.canonicalize().is_ok_and(|p| wanted.contains(&p)));
+            } else {
+                // `run file.potion` runs that file's module; everything is still built.
+                let first = outputs.iter().find(|o| o.path.canonicalize().is_ok_and(|p| p == wanted[0]));
+                run_module = first.map(|o| (o.module.clone(), opts.rest.clone()));
+            }
+        }
+    }
+
+    for out in &outputs {
+        for w in out.render_warnings() {
+            eprint!("{w}");
+        }
+    }
+    // .erl / .ex files of the project.
+    let foreign = project.as_ref().map(potion::foreign::sources).unwrap_or_default();
+    if let Some(p) = &project {
+        for w in potion::foreign::ignored_warnings(p, &foreign) {
+            eprintln!("{w}");
+        }
+        let modules: Vec<(String, PathBuf)> =
+            outputs.iter().filter(|o| !o.extern_only).map(|o| (o.module.clone(), o.path.clone())).collect();
+        let enabled = potion::foreign::Sources { erl: if p.erlang { foreign.erl.clone() } else { Vec::new() }, ..Default::default() };
+        potion::foreign::check_names(&enabled, &modules).map_err(|e| format!("error: {e}"))?;
+        if p.elixir {
+            potion::foreign::check_bridges(&foreign, &modules).map_err(|e| format!("error: {e}"))?;
+        }
+    }
+
+    if cmd == "check" {
+        for out in &outputs {
+            if out.extern_only {
+                println!("ok: extern declarations {}", out.path.display());
+            } else {
+                println!("ok: module {}", out.module);
+            }
+        }
+        return Ok(());
+    }
+
+    for out in outputs.iter().filter(|o| !o.extern_only) {
+        let forms_path = potion::write_forms(out, out_dir).map_err(|e| format!("error: {e}"))?;
+        let beam = potion::erlc(&forms_path, out_dir)?;
+        let erl = if opts.emit_erl { Some(potion::write_erl(&forms_path, out_dir)?) } else { None };
+        if !opts.keep_abstr {
+            let _ = std::fs::remove_file(&forms_path);
+        }
+        let nif = if opts.no_nif { None } else { potion::build_nif(out, out_dir, None)? };
+        if cmd == "build" {
+            println!("wrote {}", beam.display());
+            if let Some(erl) = erl {
+                println!("wrote {} (readable Erlang version)", erl.display());
+            }
+            if let Some(nif) = nif {
+                println!("wrote {} (native code for pure functions)", nif.display());
+                if !potion::nif_loaded(&out.module, out_dir)? {
+                    if options.beam_fallback {
+                        eprintln!("warning: the NIF library did not load; pure functions will run as BEAM code");
+                    } else {
+                        eprintln!("warning: the NIF library did not load; calls to pure functions will fail");
+                    }
+                }
+            }
+        }
+    }
+    // Erlang and Elixir files, after the Potion modules they may use.
+    if let Some(p) = &project {
+        potion::foreign::write_bridges(p, &outputs).map_err(|e| format!("error: {e}"))?;
+        let built = potion::foreign::compile(p, &foreign, &dep_paths).map_err(|e| format!("error: {e}"))?;
+        if cmd == "build" {
+            for f in built {
+                println!("compiled {}", f.display());
+            }
+        }
+    }
+    if cmd == "build" {
+        return Ok(());
+    }
+    let mut dep_paths = dep_paths;
+    if project.as_ref().is_some_and(|p| p.elixir) && dep_paths.is_empty() {
+        dep_paths = potion::deps::elixir_paths();
+    }
+    let (module, rest) = match run_module {
+        Some(m) => m,
+        None => {
+            let out = outputs
+                .iter()
+                .find(|o| !o.extern_only)
+                .ok_or("error: this file only declares extern modules; there is nothing to run")?;
+            (out.module.clone(), opts.rest.clone())
+        }
+    };
+
+    // run: call Module:Function(Args...) in a fresh VM and print the result.
+    let (func, fargs) = rest.split_first().ok_or("error: `run` needs a function name")?;
+    let call = format!(
+        "io:format(\"~tp~n\", [{}:{}({})]), halt().",
+        potion::codegen::atom(&potion::codegen::beam_module(&module)),
+        potion::codegen::atom(func),
+        fargs.join(", ")
+    );
+    let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
+    let status = Command::new(&erl)
+        // `+pc unicode`: print UTF-8 binaries (strings) as text.
+        .args(["-noshell", "+pc", "unicode", "-pa"])
+        .arg(out_dir)
+        .args(dep_paths.iter().flat_map(|p| [std::ffi::OsStr::new("-pa"), p.as_os_str()]))
+        .args(["-eval", &call])
+        .status()
+        .map_err(|e| format!("error: could not run `{erl}`: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("error: the Erlang VM exited with an error".into())
+    }
+}

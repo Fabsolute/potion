@@ -1,0 +1,18 @@
+use System;
+use System.Text;
+
+module App {
+    export function report(x: int64): list<list<string>> {
+        return [
+            Format.label("square", Math.square(x)),               // System.Math through `use System`
+            Format.label("cube", System.Math.cube(x)),            // the full name always works
+            Format.label("bits", Bits.square_plus_one(x)),
+            Format.label("legacy", Legacy.Math.square(2)),        // not used: full name
+            Format.label("elixir", Stats.sum_of_squares([1, 2, 3]))
+        ];
+    }
+}
+
+extern elixir module Stats {
+    function sum_of_squares(xs: list<int>): int;
+}

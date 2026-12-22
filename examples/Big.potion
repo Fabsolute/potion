@@ -1,0 +1,50 @@
+// `int` has no size limit (a BEAM integer); `int64` is a 64-bit integer.
+// int64 widens to int automatically; int -> int64 needs `(int64)`, which raises
+// int_overflow if the value does not fit. Pure functions use int64, not int.
+module Big {
+    export function fact(n: int): int {
+        if n <= 1 {
+            return 1;
+        }
+        return n * fact(n - 1);
+    }
+
+    export function fib(n: int): int {
+        return fib_loop(n, 0, 1);
+    }
+
+    function fib_loop(n: int, a: int, b: int): int {
+        if n == 0 {
+            return a;
+        }
+        return fib_loop(n - 1, b, a + b);
+    }
+
+    export function pow2(n: int): int {
+        if n == 0 {
+            return 1;
+        }
+        return 2 * pow2(n - 1);
+    }
+
+    // Down to int64: fine up to 20!, int_overflow from 21! on.
+    export function small_fact(n: int): int64 {
+        return (int64) fact(n);
+    }
+
+    // int64 arithmetic is checked: 2^62 + 2^62 does not fit.
+    export function int64_double(x: int64): int64 {
+        return x + x;
+    }
+
+    export function googol_digits(): int {
+        return digits(10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000);
+    }
+
+    function digits(x: int): int {
+        if x < 10 {
+            return 1;
+        }
+        return 1 + digits(x / 10);
+    }
+}

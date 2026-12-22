@@ -1,0 +1,137 @@
+//! Compiles every code sample in README.md and docs/*.md, so the
+//! documentation cannot drift from the compiler.
+//!
+//! - A ```potion block is compiled on its own. If its first line is
+//!   `// file: path/Name.potion`, it is written to that path instead, and all
+//!   such blocks of one document are compiled together (for samples that call
+//!   each other).
+//! - A first line `// error: text` means the block must fail to compile with a
+//!   message containing `text`.
+//! - A line `// warning: text ...` means compiling must warn with a message
+//!   containing `text` (up to the `...`).
+//! - A ```toml block must be a valid `potion.toml`.
+//!
+//! Only type checking and code generation run here; nothing calls erlc, cargo
+//! or mix.
+
+use std::path::{Path, PathBuf};
+
+struct Block {
+    lang: String,
+    line: usize,
+    text: String,
+}
+
+fn blocks(markdown: &str) -> Vec<Block> {
+    let mut out = Vec::new();
+    let mut current: Option<Block> = None;
+    for (i, line) in markdown.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("```") {
+            match current.take() {
+                Some(b) => out.push(b),
+                None => current = Some(Block { lang: rest.trim().to_string(), line: i + 1, text: String::new() }),
+            }
+        } else if let Some(b) = &mut current {
+            b.text.push_str(line);
+            b.text.push('\n');
+        }
+    }
+    out
+}
+
+fn documents() -> Vec<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut docs = vec![root.join("README.md")];
+    let mut more: Vec<PathBuf> = std::fs::read_dir(root.join("docs"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "md"))
+        .collect();
+    more.sort();
+    docs.extend(more);
+    docs
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("potion-docs-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn first_comment<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().next()?.trim().strip_prefix("//")?.trim().strip_prefix(key).map(str::trim)
+}
+
+fn expected_warnings(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.split_once("// warning: ").map(|(_, w)| w.split(" ...").next().unwrap().trim().to_string()))
+        .collect()
+}
+
+fn check(doc: &Path, line: usize, files: &[PathBuf], texts: &[&str], failures: &mut Vec<String>) {
+    let at = format!("{}:{line}", doc.file_name().unwrap().to_string_lossy());
+    let error = texts.iter().find_map(|t| first_comment(t, "error:"));
+    match (potion::compile_files(files, &[]), error) {
+        (Ok(outs), None) => {
+            let got: Vec<String> = outs.iter().flat_map(|o| o.warnings.iter().map(|w| w.message.clone())).collect();
+            for want in texts.iter().flat_map(|t| expected_warnings(t)) {
+                if !got.iter().any(|g| g.contains(&want)) {
+                    failures.push(format!("{at}: expected a warning containing {want:?}, got {got:?}"));
+                }
+            }
+        }
+        (Ok(_), Some(want)) => failures.push(format!("{at}: expected an error containing {want:?}, but it compiled")),
+        (Err(e), None) => failures.push(format!("{at}: {}", e.render())),
+        (Err(e), Some(want)) => {
+            if !e.error.message.contains(want) {
+                failures.push(format!("{at}: expected an error containing {want:?}, got: {}", e.error.message));
+            }
+        }
+    }
+}
+
+#[test]
+fn documentation_samples_compile() {
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for doc in documents() {
+        let markdown = std::fs::read_to_string(&doc).unwrap();
+        let stem = doc.file_stem().unwrap().to_string_lossy().to_string();
+        let mut set: Vec<(usize, PathBuf, String)> = Vec::new();
+        let set_dir = scratch(&format!("{stem}-files"));
+        for (k, b) in blocks(&markdown).into_iter().enumerate() {
+            match b.lang.as_str() {
+                "potion" => {
+                    count += 1;
+                    if let Some(path) = first_comment(&b.text, "file:") {
+                        let p = set_dir.join(path);
+                        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                        std::fs::write(&p, &b.text).unwrap();
+                        set.push((b.line, p, b.text));
+                    } else {
+                        let dir = scratch(&format!("{stem}-{k}"));
+                        let p = dir.join("Sample.potion");
+                        std::fs::write(&p, &b.text).unwrap();
+                        check(&doc, b.line, &[p], &[&b.text], &mut failures);
+                    }
+                }
+                "toml" => {
+                    count += 1;
+                    if let Err(e) = potion::project::Project::load_str(&b.text, &set_dir) {
+                        failures.push(format!("{}:{}: {e}", doc.display(), b.line));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !set.is_empty() {
+            let files: Vec<PathBuf> = set.iter().map(|(_, p, _)| p.clone()).collect();
+            let texts: Vec<&str> = set.iter().map(|(_, _, t)| t.as_str()).collect();
+            check(&doc, set[0].0, &files, &texts, &mut failures);
+        }
+    }
+    assert!(count >= 15, "only {count} samples found");
+    assert!(failures.is_empty(), "documentation samples that do not compile:\n\n{}", failures.join("\n\n"));
+}

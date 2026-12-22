@@ -1,0 +1,7 @@
+# no_nif = true: pure functions are compiled to BEAM code only (no Rust, no cargo).
+# Run: potion run Stats mean3 2.0 4.0 9.0
+[project]
+name = "native_off"
+
+[build]
+no_nif = true

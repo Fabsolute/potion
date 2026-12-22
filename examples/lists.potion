@@ -1,0 +1,8 @@
+// Shared declarations of Erlang's `lists` module: any file next to this one
+// (or in a -I directory) can call `lists.sum(...)` without declaring it.
+extern module lists {
+    export function sum(xs: list<int>): int;
+    export function reverse(xs: list<int>): list<int>;
+    export function seq(from: int, to: int): list<int>;
+    export unchecked function max(xs: list<int>): int;
+}

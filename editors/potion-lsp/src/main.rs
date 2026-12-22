@@ -1,0 +1,1170 @@
+//! potion-lsp: a small language server for Potion over stdio.
+//!
+//! Features: diagnostics (compiler errors and warnings, including shared
+//! extern collisions), formatting (potion-fmt), outline, completion,
+//! go-to-definition, references, highlights and rename. Exported externs are
+//! shared by every file of the project, so those features look at the whole
+//! project for them.
+
+mod project;
+mod resolve;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::error::Error;
+
+use lsp_server::{Connection, Message, Notification, Request, Response};
+use lsp_types::notification::{
+    DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, DidSaveTextDocument,
+    Notification as _,
+    PublishDiagnostics,
+};
+use lsp_types::request::{
+    Completion, DocumentHighlightRequest, DocumentSymbolRequest, Formatting, GotoDefinition,
+    References, Rename, Request as _,
+};
+use lsp_types::*;
+
+type Docs = HashMap<String, String>;
+
+fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
+    if std::env::args().any(|a| a == "--version") {
+        println!("potion-lsp {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    let (connection, io_threads) = Connection::stdio();
+    let capabilities = ServerCapabilities {
+        text_document_sync: Some(TextDocumentSyncCapability::Options(TextDocumentSyncOptions {
+            open_close: Some(true),
+            change: Some(TextDocumentSyncKind::FULL),
+            // A save may change shared externs other files depend on.
+            save: Some(TextDocumentSyncSaveOptions::Supported(true)),
+            ..Default::default()
+        })),
+        document_formatting_provider: Some(OneOf::Left(true)),
+        document_symbol_provider: Some(OneOf::Left(true)),
+        completion_provider: Some(CompletionOptions::default()),
+        definition_provider: Some(OneOf::Left(true)),
+        references_provider: Some(OneOf::Left(true)),
+        document_highlight_provider: Some(OneOf::Left(true)),
+        rename_provider: Some(OneOf::Left(true)),
+        ..Default::default()
+    };
+    let init = serde_json::json!({
+        "capabilities": capabilities,
+        "serverInfo": { "name": "potion-lsp", "version": env!("CARGO_PKG_VERSION") },
+    });
+    let id = {
+        let (id, _params) = connection.initialize_start()?;
+        id
+    };
+    connection.initialize_finish(id, init)?;
+    // Hear about potion.toml edits and .potion files changed outside the editor.
+    let watch = RegistrationParams {
+        registrations: vec![Registration {
+            id: "potion-watch".into(),
+            method: "workspace/didChangeWatchedFiles".into(),
+            register_options: serde_json::to_value(DidChangeWatchedFilesRegistrationOptions {
+                watchers: ["**/potion.toml", "**/*.potion"]
+                    .iter()
+                    .map(|g| FileSystemWatcher { glob_pattern: GlobPattern::String(g.to_string()), kind: None })
+                    .collect(),
+            })
+            .ok(),
+        }],
+    };
+    connection.sender.send(Message::Request(Request::new(
+        lsp_server::RequestId::from("potion-watch".to_string()),
+        "client/registerCapability".into(),
+        watch,
+    )))?;
+
+    let mut docs: Docs = HashMap::new();
+    for msg in &connection.receiver {
+        match msg {
+            Message::Request(req) => {
+                if connection.handle_shutdown(&req)? {
+                    break;
+                }
+                let resp = handle_request(&docs, req);
+                connection.sender.send(Message::Response(resp))?;
+            }
+            Message::Notification(note)
+                if note.method == DidSaveTextDocument::METHOD
+                    || note.method == "workspace/didChangeWatchedFiles" =>
+            {
+                project::invalidate();
+                for (uri, text) in &docs {
+                    if let Ok(uri) = Uri::from_str(uri) {
+                        publish(&connection, uri, Some(text))?;
+                    }
+                }
+            }
+            Message::Notification(note) => {
+                if let Some((uri, text)) = handle_notification(&mut docs, note) {
+                    publish(&connection, uri, text.as_deref())?;
+                }
+            }
+            Message::Response(_) => {}
+        }
+    }
+    // Close our channel ends so the writer thread can finish.
+    drop(connection);
+    io_threads.join()?;
+    Ok(())
+}
+
+/// Returns the document to re-check (text `None` = closed, clear diagnostics).
+fn handle_notification(docs: &mut Docs, note: Notification) -> Option<(Uri, Option<String>)> {
+    match note.method.as_str() {
+        DidOpenTextDocument::METHOD => {
+            let p: DidOpenTextDocumentParams = serde_json::from_value(note.params).ok()?;
+            docs.insert(p.text_document.uri.to_string(), p.text_document.text.clone());
+            Some((p.text_document.uri, Some(p.text_document.text)))
+        }
+        DidChangeTextDocument::METHOD => {
+            let p: DidChangeTextDocumentParams = serde_json::from_value(note.params).ok()?;
+            let text = p.content_changes.into_iter().last()?.text;
+            docs.insert(p.text_document.uri.to_string(), text.clone());
+            Some((p.text_document.uri, Some(text)))
+        }
+        DidCloseTextDocument::METHOD => {
+            let p: DidCloseTextDocumentParams = serde_json::from_value(note.params).ok()?;
+            docs.remove(&p.text_document.uri.to_string());
+            Some((p.text_document.uri, None))
+        }
+        _ => None,
+    }
+}
+
+fn publish(
+    conn: &Connection,
+    uri: Uri,
+    text: Option<&str>,
+) -> Result<(), Box<dyn Error + Sync + Send>> {
+    let path = uri_to_path(&uri);
+    let diagnostics = text.map(|t| diagnostics_for(path.as_deref(), t)).unwrap_or_default();
+    let params = PublishDiagnosticsParams { uri, diagnostics, version: None };
+    conn.sender.send(Message::Notification(Notification::new(
+        PublishDiagnostics::METHOD.to_string(),
+        params,
+    )))?;
+    Ok(())
+}
+
+fn handle_request(docs: &Docs, req: Request) -> Response {
+    let id = req.id.clone();
+    let result = match req.method.as_str() {
+        Formatting::METHOD => {
+            serde_json::from_value::<DocumentFormattingParams>(req.params).ok().map(|p| {
+                let edits = docs
+                    .get(&p.text_document.uri.to_string())
+                    .and_then(|text| format_edits(text));
+                serde_json::to_value(edits).unwrap()
+            })
+        }
+        DocumentSymbolRequest::METHOD => {
+            serde_json::from_value::<DocumentSymbolParams>(req.params).ok().map(|p| {
+                let syms = docs
+                    .get(&p.text_document.uri.to_string())
+                    .map(|t| document_symbols(t))
+                    .unwrap_or_default();
+                serde_json::to_value(DocumentSymbolResponse::Nested(syms)).unwrap()
+            })
+        }
+        Completion::METHOD => {
+            serde_json::from_value::<CompletionParams>(req.params).ok().map(|p| {
+                let tdp = &p.text_document_position;
+                let text = docs.get(&tdp.text_document.uri.to_string()).map(String::as_str).unwrap_or("");
+                let here = uri_to_path(&tdp.text_document.uri);
+                let items = namespace_completions(text, tdp, here.as_deref())
+                    .or_else(|| remote_completions(text, tdp))
+                    .unwrap_or_else(|| {
+                    let mut items = completions(text);
+                    if let Some(here) = &here {
+                        items.extend(module_completions(text, here));
+                    }
+                    // Shared extern modules of the project, callable as `name.f(...)`.
+                    if let Some(here) = uri_to_path(&tdp.text_document.uri) {
+                        for (name, sm) in project::shared(&here, text).modules {
+                            if !items.iter().any(|i| i.label == name) {
+                                items.push(CompletionItem {
+                                    label: name,
+                                    kind: Some(CompletionItemKind::MODULE),
+                                    detail: Some(format!("extern {}", sm.beam)),
+                                    ..Default::default()
+                                });
+                            }
+                        }
+                    }
+                    items
+                });
+                serde_json::to_value(CompletionResponse::Array(items)).unwrap()
+            })
+        }
+        GotoDefinition::METHOD => {
+            serde_json::from_value::<GotoDefinitionParams>(req.params).ok().map(|p| {
+                let tdp = p.text_document_position_params;
+                if let Some(loc) = remote_definition(docs, &tdp) {
+                    return serde_json::to_value(GotoDefinitionResponse::Scalar(loc)).unwrap();
+                }
+                let loc = with_symbol(docs, &tdp, |r, text, sym| {
+                    let uri = tdp.text_document.uri.clone();
+                    Some(Location { uri, range: token_range(text, &r.tokens[r.symbols[sym].def]) })
+                });
+                serde_json::to_value(loc.map(GotoDefinitionResponse::Scalar)).unwrap()
+            })
+        }
+        References::METHOD => serde_json::from_value::<ReferenceParams>(req.params).ok().map(|p| {
+            let tdp = p.text_document_position;
+            let include_decl = p.context.include_declaration;
+            if let (Some(key), Some(here)) = (project_key(docs, &tdp), uri_to_path(&tdp.text_document.uri)) {
+                let mut locs = Vec::new();
+                for (path, text, r, toks) in project_occurrences(docs, &here, &key) {
+                    let Some(uri) = path_to_uri(&path) else { continue };
+                    for t in toks {
+                        let is_decl = r.refs.get(&t).is_some_and(|&s| r.symbols[s].def == t);
+                        if include_decl || !is_decl {
+                            locs.push(Location { uri: uri.clone(), range: token_range(&text, &r.tokens[t]) });
+                        }
+                    }
+                }
+                return serde_json::to_value(locs).unwrap();
+            }
+            let locs = with_symbol(docs, &tdp, |r, text, sym| {
+                let def = r.symbols[sym].def;
+                Some(
+                    r.occurrences(sym)
+                        .into_iter()
+                        .filter(|&t| include_decl || t != def)
+                        .map(|t| Location {
+                            uri: tdp.text_document.uri.clone(),
+                            range: token_range(text, &r.tokens[t]),
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            });
+            serde_json::to_value(locs).unwrap()
+        }),
+        DocumentHighlightRequest::METHOD => {
+            serde_json::from_value::<DocumentHighlightParams>(req.params).ok().map(|p| {
+                let tdp = p.text_document_position_params;
+                let hl = with_symbol(docs, &tdp, |r, text, sym| {
+                    let def = r.symbols[sym].def;
+                    Some(
+                        r.occurrences(sym)
+                            .into_iter()
+                            .map(|t| DocumentHighlight {
+                                range: token_range(text, &r.tokens[t]),
+                                kind: Some(if t == def {
+                                    DocumentHighlightKind::WRITE
+                                } else {
+                                    DocumentHighlightKind::READ
+                                }),
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                });
+                serde_json::to_value(hl).unwrap()
+            })
+        }
+        Rename::METHOD => serde_json::from_value::<RenameParams>(req.params).ok().map(|p| {
+            let tdp = p.text_document_position;
+            let new_name = p.new_name;
+            let valid = new_name.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+                && new_name.chars().all(|c| c.is_alphanumeric() || c == '_');
+            if !valid {
+                return serde_json::Value::Null;
+            }
+            if let (Some(key), Some(here)) = (project_key(docs, &tdp), uri_to_path(&tdp.text_document.uri)) {
+                let is_extern = docs.get(&tdp.text_document.uri.to_string()).is_some_and(|text| {
+                    resolve::resolve(text).is_some_and(|r| r.is_local_extern(&key))
+                        || project::shared(&here, text).modules.contains_key(&key.0)
+                });
+                // Outside a potion.toml project a module is found by its file
+                // name, so renaming it would break the lookup. Extern names
+                // are the real Erlang names: they get an `as` alias instead.
+                if !is_extern && key.1.is_none() && !project::by_content(&here) {
+                    return serde_json::Value::Null;
+                }
+                #[allow(clippy::mutable_key_type)]
+                let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
+                for (path, text, r, toks) in project_occurrences(docs, &here, &key) {
+                    let Some(uri) = path_to_uri(&path) else { continue };
+                    let edits = toks
+                        .into_iter()
+                        .map(|t| {
+                            let range = token_range(&text, &r.tokens[t]);
+                            if is_unaliased_extern_header(&r, t) {
+                                TextEdit { range: Range::new(range.end, range.end), new_text: format!(" as {new_name}") }
+                            } else {
+                                TextEdit { range, new_text: new_name.clone() }
+                            }
+                        })
+                        .collect();
+                    changes.insert(uri, edits);
+                }
+                return serde_json::to_value(WorkspaceEdit { changes: Some(changes), ..Default::default() }).unwrap();
+            }
+            let edit = with_symbol(docs, &tdp, |r, text, sym| {
+                let def = r.symbols[sym].def;
+                let unaliased_extern = is_unaliased_extern_header(r, def);
+                let edits: Vec<TextEdit> = r
+                    .occurrences(sym)
+                    .into_iter()
+                    .map(|t| {
+                        let range = token_range(text, &r.tokens[t]);
+                        if t == def && unaliased_extern {
+                            TextEdit { range: Range::new(range.end, range.end), new_text: format!(" as {new_name}") }
+                        } else {
+                            TextEdit { range, new_text: new_name.clone() }
+                        }
+                    })
+                    .collect();
+                #[allow(clippy::mutable_key_type)]
+                let changes = HashMap::from([(tdp.text_document.uri.clone(), edits)]);
+                Some(WorkspaceEdit { changes: Some(changes), ..Default::default() })
+            });
+            serde_json::to_value(edit).unwrap()
+        }),
+        _ => {
+            return Response::new_err(
+                id,
+                lsp_server::ErrorCode::MethodNotFound as i32,
+                format!("unsupported request: {}", req.method),
+            )
+        }
+    };
+    match result {
+        Some(v) => Response::new_ok(id, v),
+        None => Response::new_err(id, lsp_server::ErrorCode::InvalidParams as i32, "bad params".into()),
+    }
+}
+
+// ---------- navigation ----------
+
+/// Resolves `text` (the file at `path`) with module references turned into
+/// full names, using the modules of its project.
+fn analyze(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
+    let mut r = resolve::resolve(text)?;
+    let known: Vec<String> = path.map(|p| project::modules(p).into_iter().map(|(n, _)| n).collect()).unwrap_or_default();
+    let own = r.module.as_ref().map(|(n, _)| n.clone());
+    r.qualify(&|m| known.iter().any(|k| k == m) || own.as_deref() == Some(m));
+    Some(r)
+}
+
+/// Resolves the file and runs `f` with the symbol under the cursor.
+fn with_symbol<T>(
+    docs: &Docs,
+    tdp: &TextDocumentPositionParams,
+    f: impl FnOnce(&resolve::Resolved, &str, usize) -> Option<T>,
+) -> Option<T> {
+    let text = docs.get(&tdp.text_document.uri.to_string())?;
+    let r = resolve::resolve(text)?;
+    let line0 = tdp.position.line as usize;
+    let line_text = text.lines().nth(line0).unwrap_or("");
+    let col = utf16_to_char_col(line_text, tdp.position.character as usize);
+    let sym = r.symbol_at(line0, col)?;
+    f(&r, text, sym)
+}
+
+fn utf16_to_char_col(line: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    for (i, c) in line.chars().enumerate() {
+        if units >= utf16 {
+            return i;
+        }
+        units += c.len_utf16();
+    }
+    line.chars().count()
+}
+
+fn token_range(text: &str, t: &potion_fmt::Token) -> Range {
+    let line0 = t.line - 1;
+    let chars: Vec<char> = text.lines().nth(line0).unwrap_or("").chars().collect();
+    let u = |n: usize| chars[..n.min(chars.len())].iter().map(|c| c.len_utf16()).sum::<usize>() as u32;
+    let end = t.col + t.text.chars().count();
+    Range::new(Position::new(line0 as u32, u(t.col)), Position::new(line0 as u32, u(end)))
+}
+
+/// Renaming `extern module math` must not change the Erlang module it
+/// points to: such a header gets an alias instead (`math as New`).
+fn is_unaliased_extern_header(r: &resolve::Resolved, t: usize) -> bool {
+    // `function sqrt(` in an extern block: the name is the Erlang function.
+    if t >= 1
+        && r.tokens[t - 1].text == "function"
+        && r.refs.get(&t).is_some_and(|s| r.extern_fns.values().any(|v| v == s))
+    {
+        return true;
+    }
+    // Walk back over a dotted path (`Date.Range`) to `module`.
+    let mut first = t;
+    while first >= 2 && r.tokens[first - 1].text == "." {
+        first -= 2;
+    }
+    first >= 2
+        && r.tokens[first - 1].text == "module"
+        && matches!(r.tokens[first - 2].text.as_str(), "extern" | "elixir")
+}
+
+// ---------- other modules ----------
+
+fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
+    let rest = uri.as_str().strip_prefix("file://")?;
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(b) = u8::from_str_radix(&rest[i + 1..i + 3], 16) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    Some(PathBuf::from(String::from_utf8(out).ok()?))
+}
+
+fn path_to_uri(path: &Path) -> Option<Uri> {
+    let mut s = String::from("file://");
+    for b in path.to_str()?.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("%{b:02X}"));
+        }
+    }
+    Uri::from_str(&s).ok()
+}
+
+/// `Module` / `Module.function` under the cursor -> its definition in Module.potion.
+fn remote_definition(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<Location> {
+    let text = docs.get(&tdp.text_document.uri.to_string())?;
+    let here = uri_to_path(&tdp.text_document.uri)?;
+    let r = analyze(Some(&here), text)?;
+    let line0 = tdp.position.line as usize;
+    let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
+    let (module, function) = r.remote_at(line0, col)?.clone();
+    // A shared extern declared in another file of the project.
+    let shared = project::shared(&here, text);
+    if let Some(sm) = shared.modules.get(&module) {
+        let path = match &function {
+            Some(f) => sm.functions.iter().find(|(ef, _)| &ef.name == f).map(|(_, p)| p.clone())?,
+            None => sm.path.clone(),
+        };
+        let target_text = file_text(docs, &path)?;
+        let tr = resolve::resolve(&target_text)?;
+        let sym = match &function {
+            Some(f) => *tr.extern_fns.get(&(module.clone(), f.clone()))?,
+            None => *tr.extern_modules.get(&module)?,
+        };
+        return Some(Location {
+            uri: path_to_uri(&path)?,
+            range: token_range(&target_text, &tr.tokens[tr.symbols[sym].def]),
+        });
+    }
+    let target = project::module_file(&here, &module)?;
+    let target_text = file_text(docs, &target)?;
+    let tr = resolve::resolve(&target_text)?;
+    let sym = match &function {
+        Some(f) => *tr.functions.get(f)?,
+        None => tr.module.as_ref().filter(|(n, _)| *n == module)?.1,
+    };
+    Some(Location {
+        uri: path_to_uri(&target)?,
+        range: token_range(&target_text, &tr.tokens[tr.symbols[sym].def]),
+    })
+}
+
+/// After `Module.`: the exported functions of Module.
+fn remote_completions(text: &str, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
+    let line = text.lines().nth(tdp.position.line as usize).unwrap_or("");
+    let col = utf16_to_char_col(line, tdp.position.character as usize);
+    let before: String = line.chars().take(col).collect();
+    // Drop the partially typed function name, then expect `Ident.`.
+    let before = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_');
+    let before = before.strip_suffix('.')?;
+    // `Math.` or `System.Math.`
+    let module: String = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '.')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let module = module.trim_start_matches('.').to_string();
+    if module.is_empty() || module.starts_with(|c: char| c.is_ascii_digit()) || module.contains("..") {
+        return None;
+    }
+    if module.contains('.') {
+        let here = uri_to_path(&tdp.text_document.uri)?;
+        return potion_module_completions(text, &here, &module);
+    }
+    // An extern module declared in this file: its declared functions.
+    if let Some(m) = document_symbols(text)
+        .into_iter()
+        .find(|m| m.name == module && m.detail.as_deref().is_some_and(|d| d.starts_with("extern")))
+    {
+        return Some(
+            m.children
+                .unwrap_or_default()
+                .into_iter()
+                .map(|f| CompletionItem {
+                    label: f.name,
+                    kind: Some(CompletionItemKind::FUNCTION),
+                    detail: f.detail,
+                    ..Default::default()
+                })
+                .collect(),
+        );
+    }
+    let here = uri_to_path(&tdp.text_document.uri)?;
+    if let Some(sm) = project::shared(&here, text).modules.get(&module) {
+        return Some(
+            sm.functions
+                .iter()
+                .map(|(f, path)| {
+                    let params: Vec<String> =
+                        f.params.iter().map(|p| format!("{}: {}", p.name, type_name(&p.ty))).collect();
+                    CompletionItem {
+                        label: f.name.clone(),
+                        kind: Some(CompletionItemKind::FUNCTION),
+                        detail: Some(format!(
+                            "{}({}): {}",
+                            if f.unchecked { "unchecked " } else { "" },
+                            params.join(", "),
+                            type_name(&f.ret)
+                        )),
+                        documentation: path
+                            .file_name()
+                            .map(|n| Documentation::String(format!("extern {} ({})", sm.beam, n.to_string_lossy()))),
+                        ..Default::default()
+                    }
+                })
+                .collect(),
+        );
+    }
+    potion_module_completions(text, &here, &module)
+}
+
+/// After `Math.` / `System.Math.` / `System.`: the exported functions of the
+/// Potion module it means, and the modules and namespaces inside the
+/// namespace it means.
+fn potion_module_completions(text: &str, here: &Path, written: &str) -> Option<Vec<CompletionItem>> {
+    let r = resolve::resolve(text)?;
+    let modules = project::modules(here);
+    let exists = |m: &str| modules.iter().any(|(n, _)| n == m);
+    let mut items = Vec::new();
+    let full = r.qualify_name(written, &exists);
+    if let Some(target) = project::module_file(here, &full) {
+        items.extend(module_exports(&target).unwrap_or_default());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for ns in r.candidates(written) {
+        let prefix = format!("{ns}.");
+        for (name, _) in &modules {
+            let Some(rest) = name.strip_prefix(&prefix) else { continue };
+            let (seg, is_ns) = match rest.split_once('.') {
+                Some((seg, _)) => (seg, true),
+                None => (rest, false),
+            };
+            if seen.insert(seg.to_string()) {
+                items.push(CompletionItem {
+                    label: seg.to_string(),
+                    kind: Some(if is_ns { CompletionItemKind::FOLDER } else { CompletionItemKind::MODULE }),
+                    detail: Some(if is_ns { format!("namespace {ns}.{seg}") } else { name.clone() }),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    (!items.is_empty()).then_some(items)
+}
+
+/// After `use ` / `namespace `: the next segment of known namespaces.
+fn namespace_completions(text: &str, tdp: &TextDocumentPositionParams, here: Option<&Path>) -> Option<Vec<CompletionItem>> {
+    let line = text.lines().nth(tdp.position.line as usize).unwrap_or("");
+    let col = utf16_to_char_col(line, tdp.position.character as usize);
+    let before: String = line.chars().take(col).collect();
+    let typed = before.trim_start().strip_prefix("use ").or_else(|| before.trim_start().strip_prefix("namespace "))?;
+    let typed = typed.trim_start();
+    if !typed.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+        return None;
+    }
+    let prefix = match typed.rfind('.') {
+        Some(i) => &typed[..=i],
+        None => "",
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut items = Vec::new();
+    for (name, _) in here.map(project::modules).unwrap_or_default() {
+        let Some((ns, _)) = name.rsplit_once('.') else { continue };
+        let Some(rest) = format!("{ns}.").strip_prefix(prefix).map(str::to_string) else { continue };
+        let seg = rest.split('.').next().unwrap_or("").to_string();
+        if !seg.is_empty() && seen.insert(seg.clone()) {
+            items.push(CompletionItem {
+                label: seg.clone(),
+                kind: Some(CompletionItemKind::FOLDER),
+                detail: Some(format!("namespace {prefix}{seg}")),
+                ..Default::default()
+            });
+        }
+    }
+    Some(items)
+}
+
+/// Module names usable here: short names of modules in this file's
+/// namespace and its `use`d ones, and the first segment of every module's
+/// full name (a namespace or a module without one).
+fn module_completions(text: &str, here: &Path) -> Vec<CompletionItem> {
+    let Some(r) = resolve::resolve(text) else { return Vec::new() };
+    let own = r.module.as_ref().map(|(n, _)| n.clone());
+    let mut seen = std::collections::HashSet::new();
+    let mut items = Vec::new();
+    let mut push = |label: &str, detail: String, kind: CompletionItemKind| {
+        if seen.insert(label.to_string()) {
+            items.push(CompletionItem { label: label.to_string(), kind: Some(kind), detail: Some(detail), ..Default::default() });
+        }
+    };
+    let modules = project::modules(here);
+    for (name, _) in &modules {
+        if Some(name) == own.as_ref() {
+            continue;
+        }
+        if let Some((ns, short)) = name.rsplit_once('.') {
+            if r.namespace.as_deref() == Some(ns) || r.uses.iter().any(|(u, _)| u == ns) {
+                push(short, name.clone(), CompletionItemKind::MODULE);
+            }
+        }
+    }
+    for (name, _) in modules.iter().filter(|(n, _)| Some(n) != own.as_ref()) {
+        match name.split_once('.') {
+            Some((first, _)) => push(first, format!("namespace {first}"), CompletionItemKind::FOLDER),
+            None => push(name, name.clone(), CompletionItemKind::MODULE),
+        }
+    }
+    items
+}
+
+/// The exported functions of the Potion module in `target`.
+fn module_exports(target: &Path) -> Option<Vec<CompletionItem>> {
+    let src = std::fs::read_to_string(target).ok()?;
+    let m = potion::parser::parse(potion::lexer::lex(&src).ok()?).ok()?;
+    Some(
+        m.functions
+            .iter()
+            .filter(|f| f.visibility == potion::ast::Visibility::Export)
+            .map(|f| {
+                let params: Vec<String> =
+                    f.params.iter().map(|p| format!("{}: {}", p.name, type_name(&p.ty))).collect();
+                CompletionItem {
+                    label: f.name.clone(),
+                    kind: Some(CompletionItemKind::FUNCTION),
+                    detail: Some(format!(
+                        "{}({}): {}",
+                        if f.pure { "pure " } else { "" },
+                        params.join(", "),
+                        type_name(&f.ret)
+                    )),
+                    ..Default::default()
+                }
+            })
+            .collect(),
+    )
+}
+
+/// An open document's text, else the file on disk.
+fn file_text(docs: &Docs, path: &Path) -> Option<String> {
+    let uri = path_to_uri(path)?;
+    docs.get(&uri.to_string()).cloned().or_else(|| std::fs::read_to_string(path).ok())
+}
+
+type ProjKey = (String, Option<String>);
+
+/// The module or module function (extern or Potion) under the cursor.
+fn project_key(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<ProjKey> {
+    let text = docs.get(&tdp.text_document.uri.to_string())?;
+    let here = uri_to_path(&tdp.text_document.uri);
+    let r = analyze(here.as_deref(), text)?;
+    let line0 = tdp.position.line as usize;
+    let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
+    r.project_key_at(line0, col)
+}
+
+/// Every file of the project mentioning `key`, with its text, resolution
+/// and the tokens that name it.
+fn project_occurrences(
+    docs: &Docs,
+    here: &Path,
+    key: &ProjKey,
+) -> Vec<(PathBuf, String, resolve::Resolved, Vec<usize>)> {
+    let mut files = project::files(here);
+    if !files.iter().any(|f| f == here) {
+        files.push(here.to_path_buf());
+    }
+    files
+        .into_iter()
+        .filter_map(|path| {
+            let text = file_text(docs, &path)?;
+            let r = analyze(Some(&path), &text)?;
+            let toks = r.project_occurrences(key);
+            (!toks.is_empty()).then_some((path, text, r, toks))
+        })
+        .collect()
+}
+
+fn type_name(t: &potion::ast::Type) -> String {
+    t.to_string()
+}
+
+// ---------- diagnostics ----------
+
+/// Type-checks with the modules it calls loaded from disk (next to the file).
+/// Without a file path (unsaved buffer) other modules are unknown.
+/// On success returns the compiler's warnings (unused functions).
+fn check(path: Option<&Path>, text: &str) -> Result<Vec<potion::Warning>, potion::CompileError> {
+    let module = match path {
+        Some(path) => {
+            let index = project::index(path).map_err(|e| potion::CompileError::new(e, Default::default()))?;
+            potion::check_file_with(path, text, &[], &index)?
+        }
+        None => {
+            let mut module = potion::parser::parse(potion::lexer::lex(text)?)?;
+            potion::typecheck::check(&mut module)?;
+            module
+        }
+    };
+    Ok(potion::typecheck::warnings(&module))
+}
+
+#[cfg(test)]
+pub fn diagnostics(text: &str) -> Vec<Diagnostic> {
+    diagnostics_for(None, text)
+}
+
+pub fn diagnostics_for(path: Option<&Path>, text: &str) -> Vec<Diagnostic> {
+    match check(path, text) {
+        Ok(warnings) => warnings
+            .into_iter()
+            .map(|w| Diagnostic {
+                range: warning_range(text, w.span.line, w.span.col),
+                severity: Some(DiagnosticSeverity::WARNING),
+                source: Some("potion".into()),
+                message: w.message,
+                // Editors grey out unused code.
+                tags: Some(vec![DiagnosticTag::UNNECESSARY]),
+                ..Default::default()
+            })
+            .collect(),
+        Err(e) => {
+            let mut d = Diagnostic {
+                range: span_range(text, e.span.line, e.span.col),
+                severity: Some(DiagnosticSeverity::ERROR),
+                source: Some("potion".into()),
+                message: e.message,
+                ..Default::default()
+            };
+            if let Some(path) = path {
+                place_collision(path, text, &mut d);
+            }
+            vec![d]
+        }
+    }
+}
+
+/// A shared-extern collision's span may belong to another file. Put it on
+/// this file's first use of the module instead, and link both declarations.
+fn place_collision(path: &Path, text: &str, d: &mut Diagnostic) {
+    let shared = project::shared(path, text);
+    let Some(c) = shared.collisions.iter().find(|c| d.message.starts_with(&c.message)) else { return };
+    let related = |p: &Path, line: usize, col: usize, msg: &str| -> Option<DiagnosticRelatedInformation> {
+        let t = std::fs::read_to_string(p).ok()?;
+        Some(DiagnosticRelatedInformation {
+            location: Location {
+                uri: path_to_uri(p)?,
+                range: function_name_range(&t, line, col).unwrap_or_else(|| span_range(&t, line, col)),
+            },
+            message: msg.to_string(),
+        })
+    };
+    let here = c.path == path || c.path.canonicalize().ok() == path.canonicalize().ok();
+    if here {
+        d.range = function_name_range(text, c.span.line, c.span.col).unwrap_or(d.range);
+    } else if let Some(r) = analyze(Some(path), text) {
+        let key = (c.module.clone(), None);
+        if let Some(&t) = r.project_occurrences(&key).first() {
+            d.range = token_range(text, &r.tokens[t]);
+        } else if let Some((&t, _)) = r.remote.iter().filter(|(_, k)| k.0 == c.module).min_by_key(|(t, _)| **t) {
+            d.range = token_range(text, &r.tokens[t]);
+        } else {
+            d.range = Range::new(Position::new(0, 0), Position::new(0, 0));
+        }
+        d.related_information = related(&c.path, c.span.line, c.span.col, "declared here").map(|r| vec![r]);
+    }
+}
+
+/// An unused function: its name. A `use` line: the whole line up to `;`.
+fn warning_range(text: &str, line: usize, col: usize) -> Range {
+    let tokens = potion_fmt::tokenize(text).unwrap_or_default();
+    let at = tokens.iter().position(|t| (t.line, t.col + 1) == (line, col));
+    match at.map(|i| (i, tokens[i].text.as_str())) {
+        Some((i, "use")) => {
+            let end = tokens[i..].iter().position(|t| t.text == ";").map(|e| e + i).unwrap_or(i);
+            let (a, b) = (token_range(text, &tokens[i]), token_range(text, &tokens[end]));
+            Range::new(a.start, b.end)
+        }
+        Some((_, "export" | "pure" | "function")) | None => function_name_range(text, line, col)
+            .unwrap_or_else(|| span_range(text, line, col)),
+        Some(_) => span_range(text, line, col),
+    }
+}
+
+/// A function's span points at its first modifier; underline its name.
+fn function_name_range(text: &str, line: usize, col: usize) -> Option<Range> {
+    let tokens = potion_fmt::tokenize(text).ok()?;
+    let start = tokens
+        .iter()
+        .position(|t| (t.line, t.col + 1) >= (line, col))?;
+    let f = tokens[start..].iter().position(|t| t.text == "function")? + start;
+    let name = tokens.get(f + 1).filter(|t| t.kind == potion_fmt::Kind::Word)?;
+    Some(token_range(text, name))
+}
+
+/// Compiler spans are 1-based (line, char column) points. LSP wants 0-based
+/// UTF-16 ranges; we underline the word (or single char) at that point.
+fn span_range(text: &str, line: usize, col: usize) -> Range {
+    let line0 = line.saturating_sub(1);
+    let Some(line_text) = text.lines().nth(line0) else {
+        // e.g. "end of file": point at the end of the document.
+        let last = text.lines().count().saturating_sub(1);
+        let len = text.lines().last().map(utf16_len).unwrap_or(0);
+        let p = Position::new(last as u32, len as u32);
+        return Range::new(p, p);
+    };
+    let chars: Vec<char> = line_text.chars().collect();
+    let start = col.saturating_sub(1).min(chars.len());
+    let is_word = |c: &char| c.is_alphanumeric() || *c == '_' || *c == '.';
+    let mut end = start;
+    if chars.get(start).is_some_and(is_word) {
+        while chars.get(end).is_some_and(is_word) {
+            end += 1;
+        }
+    } else if start < chars.len() {
+        end = start + 1;
+    }
+    let u16_at = |n: usize| chars[..n].iter().map(|c| c.len_utf16()).sum::<usize>() as u32;
+    Range::new(Position::new(line0 as u32, u16_at(start)), Position::new(line0 as u32, u16_at(end)))
+}
+
+fn utf16_len(s: &str) -> usize {
+    s.chars().map(char::len_utf16).sum()
+}
+
+// ---------- formatting ----------
+
+fn format_edits(text: &str) -> Option<Vec<TextEdit>> {
+    let formatted = potion_fmt::format(text).ok()?;
+    if formatted == text {
+        return Some(Vec::new());
+    }
+    Some(vec![TextEdit { range: full_range(text), new_text: formatted }])
+}
+
+fn full_range(text: &str) -> Range {
+    let lines = text.split('\n').count();
+    let last = text.split('\n').last().unwrap_or("");
+    Range::new(Position::new(0, 0), Position::new((lines - 1) as u32, utf16_len(last) as u32))
+}
+
+// ---------- outline ----------
+
+#[allow(deprecated)] // DocumentSymbol::deprecated is a required field.
+fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
+    let Ok(tokens) = potion_fmt::tokenize(text) else { return Vec::new() };
+    let toks: Vec<_> = tokens.iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
+    let mut modules: Vec<DocumentSymbol> = Vec::new();
+    let mut i = 0;
+    while i + 1 < toks.len() {
+        let t = toks[i].text.as_str();
+        let name = &toks[i + 1];
+        if t == "module" && name.kind == potion_fmt::Kind::Word {
+            // `extern module math as Math` is known in code as `Math`.
+            let is_extern = i >= 1 && matches!(toks[i - 1].text.as_str(), "extern" | "elixir");
+            // `Date.Range`: the target is the whole path, the name its last segment.
+            let mut last = i + 1;
+            while is_extern
+                && toks.get(last + 1).is_some_and(|d| d.text == ".")
+                && toks.get(last + 2).is_some_and(|s| s.kind == potion_fmt::Kind::Word)
+            {
+                last += 2;
+            }
+            let target: String = toks[i + 1..=last].iter().map(|t| t.text.as_str()).collect();
+            let aliased = is_extern
+                && toks.get(last + 1).is_some_and(|a| a.text == "as")
+                && toks.get(last + 2).is_some_and(|a| a.kind == potion_fmt::Kind::Word);
+            let name = if aliased { toks[last + 2] } else { toks[last] };
+            let show_target = aliased || last > i + 1;
+            let r = token_range(text, name);
+            let before = |k: usize| if i >= k { toks[i - k].text.as_str() } else { "" };
+            let detail = match (before(2), before(1)) {
+                ("extern", "elixir") => Some("extern elixir"),
+                (_, "extern") => Some("extern"),
+                (_, "pure") => Some("pure"),
+                _ => None,
+            };
+            let detail = detail.map(|d| if show_target { format!("{d} {target}") } else { d.to_string() });
+            modules.push(DocumentSymbol {
+                name: name.text.clone(),
+                detail,
+                kind: SymbolKind::MODULE,
+                tags: None,
+                deprecated: None,
+                range: r,
+                selection_range: r,
+                children: Some(Vec::new()),
+            });
+        } else if t == "function" && name.kind == potion_fmt::Kind::Word {
+            // `function encode! as encode(...)`: code uses the alias.
+            let aliased = toks.get(i + 2).is_some_and(|a| a.text == "as")
+                && toks.get(i + 3).is_some_and(|a| a.kind == potion_fmt::Kind::Word);
+            let target = name.text.clone();
+            let name = if aliased { toks[i + 3] } else { name };
+            // Signature detail: everything up to the body's `{`.
+            let mut sig = String::new();
+            let mut j = if aliased { i + 4 } else { i + 2 };
+            while j < toks.len() && !matches!(toks[j].text.as_str(), "{" | ";") {
+                let s = toks[j].text.as_str();
+                if !sig.is_empty()
+                    && !matches!(s, "(" | ")" | "," | ":" | "<" | ">")
+                    && !sig.ends_with(['(', '<'])
+                {
+                    sig.push(' ');
+                }
+                sig.push_str(s);
+                if matches!(s, "," | ":") {
+                    sig.push(' ');
+                }
+                j += 1;
+            }
+            // Modifiers before `function`: `export`? `pure`?
+            let mut visibility = String::new();
+            for k in i.saturating_sub(2)..i {
+                if matches!(toks[k].text.as_str(), "export" | "pure" | "unchecked") {
+                    visibility.push_str(&toks[k].text);
+                    visibility.push(' ');
+                }
+            }
+            if aliased {
+                visibility.push_str(&target);
+                visibility.push(' ');
+            }
+            let r = token_range(text, name);
+            let sym = DocumentSymbol {
+                name: name.text.clone(),
+                detail: Some(format!("{visibility}{}", sig.replace("  ", " "))),
+                kind: SymbolKind::FUNCTION,
+                tags: None,
+                deprecated: None,
+                range: r,
+                selection_range: r,
+                children: None,
+            };
+            match modules.last_mut() {
+                Some(m) => m.children.get_or_insert_with(Vec::new).push(sym),
+                None => modules.push(sym),
+            }
+        }
+        i += 1;
+    }
+    modules
+}
+
+// ---------- completion ----------
+
+const KEYWORDS: [&str; 14] = [
+    "module", "extern", "unchecked", "export", "pure", "function", "return", "let", "if", "else", "true", "false",
+    "namespace", "use",
+];
+const TYPES: [&str; 8] = ["int", "int64", "float", "bool", "void", "atom", "string", "list"];
+
+fn completions(text: &str) -> Vec<CompletionItem> {
+    let mut items: Vec<CompletionItem> = KEYWORDS
+        .iter()
+        .map(|k| CompletionItem {
+            label: k.to_string(),
+            kind: Some(CompletionItemKind::KEYWORD),
+            ..Default::default()
+        })
+        .chain(TYPES.iter().map(|t| CompletionItem {
+            label: t.to_string(),
+            kind: Some(CompletionItemKind::TYPE_PARAMETER),
+            detail: Some("built-in type".into()),
+            ..Default::default()
+        }))
+        .collect();
+    for m in document_symbols(text) {
+        if m.detail.as_deref().is_some_and(|d| d.starts_with("extern")) {
+            // Called as `name.function(...)`.
+            items.push(CompletionItem {
+                label: m.name,
+                kind: Some(CompletionItemKind::MODULE),
+                detail: m.detail,
+                ..Default::default()
+            });
+            continue;
+        }
+        for f in m.children.unwrap_or_default() {
+            items.push(CompletionItem {
+                label: f.name,
+                kind: Some(CompletionItemKind::FUNCTION),
+                detail: f.detail,
+                ..Default::default()
+            });
+        }
+    }
+    items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_parse_error_with_range() {
+        let src = "module M {\n    function f(): int { return 1 }\n}\n";
+        let d = diagnostics(src);
+        assert_eq!(d.len(), 1);
+        assert!(d[0].message.contains("expected `;`"), "{}", d[0].message);
+        assert_eq!(d[0].range.start.line, 1);
+    }
+
+    #[test]
+    fn clean_file_has_no_diagnostics() {
+        let src = std::fs::read_to_string("../../examples/Math.potion").unwrap();
+        assert!(diagnostics(&src).is_empty());
+    }
+
+    #[test]
+    fn outline_lists_functions_under_module() {
+        let src = std::fs::read_to_string("../../examples/Math.potion").unwrap();
+        let syms = document_symbols(&src);
+        assert_eq!(syms.len(), 1);
+        assert_eq!(syms[0].name, "Math");
+        let names: Vec<_> = syms[0].children.as_ref().unwrap().iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["fact", "fib", "fib_loop", "average", "check", "between"]);
+        let fib = &syms[0].children.as_ref().unwrap()[1];
+        assert_eq!(fib.detail.as_deref(), Some("export (n: int): int"));
+    }
+
+    #[test]
+    fn outline_shows_pure_modifier() {
+        let src = "pure module P {\n    export pure function sq(x: int): int { return x * x; }\n}\n";
+        let syms = document_symbols(src);
+        let sq = &syms[0].children.as_ref().unwrap()[0];
+        assert_eq!(sq.detail.as_deref(), Some("export pure (x: int): int"));
+    }
+
+    #[test]
+    fn outline_extern_alias() {
+        let src = "extern elixir module String as Str {\n    function upcase(s: string): string;\n}\n";
+        let syms = document_symbols(src);
+        assert_eq!(syms[0].name, "Str");
+        assert_eq!(syms[0].detail.as_deref(), Some("extern elixir String"));
+        assert_eq!(syms[0].children.as_ref().unwrap()[0].name, "upcase");
+    }
+
+    #[test]
+    fn outline_dotted_extern() {
+        let syms = document_symbols("extern elixir module Date.Range {\n    function new(a: int): int;\n}\n");
+        assert_eq!(syms[0].name, "Range");
+        assert_eq!(syms[0].detail.as_deref(), Some("extern elixir Date.Range"));
+    }
+
+    #[test]
+    fn unused_use_underlines_the_line() {
+        let text = "use System;\nmodule M {\n    export function f(): int {\n        return 1;\n    }\n}\n";
+        let r = warning_range(text, 1, 1);
+        assert_eq!((r.start.line, r.start.character, r.end.character), (0, 0, 11));
+        let r = warning_range(text, 3, 5);
+        assert_eq!((r.start.line, r.start.character), (2, 20));
+    }
+
+    #[test]
+    fn outline_extern_function_alias() {
+        let syms = document_symbols("extern elixir module Jason {\n    export function encode! as encode(x: atom): string;\n}\n");
+        let f = &syms[0].children.as_ref().unwrap()[0];
+        assert_eq!(f.name, "encode");
+        assert_eq!(f.detail.as_deref(), Some("export encode! (x: atom): string"));
+    }
+
+    #[test]
+    fn outline_extern_signatures() {
+        let src = "extern module lists {\n    unchecked function f(xs: list<list<int>>): list<int>;\n}\n";
+        let syms = document_symbols(src);
+        assert_eq!(syms[0].detail.as_deref(), Some("extern"));
+        let f = &syms[0].children.as_ref().unwrap()[0];
+        assert_eq!(f.detail.as_deref(), Some("unchecked (xs: list<list<int>>): list<int>"));
+    }
+
+    /// The formatter must not change what the compiler's lexer sees.
+    #[test]
+    fn formatting_preserves_compiler_tokens() {
+        let mut inputs: Vec<String> = ["../../examples/Ahmet.potion", "../../examples/Math.potion", "../../examples/Interop.potion"]
+            .iter()
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        inputs.push("module M{function f(a:int):int{let x=-a*(2+3)-g(a,-1);if !b&&x>=1{return x;}\nelse if x<0{return -x;}else{return 0;}}}".into());
+        inputs.push("// c\nmodule M { // x\n\n\n function f(): float { return 1.5e-3*2.0; } // y\n}".into());
+        for src in inputs {
+            let toks = |s: &str| potion::lexer::lex(s).unwrap().into_iter().map(|t| t.tok).collect::<Vec<_>>();
+            let out = potion_fmt::format(&src).unwrap();
+            assert_eq!(toks(&src), toks(&out), "{out}");
+        }
+    }
+
+    #[test]
+    fn utf16_ranges() {
+        let r = span_range("// éñ\nlet éx = 1;", 2, 5);
+        assert_eq!(r.start, Position::new(1, 4));
+        assert_eq!(r.end, Position::new(1, 6));
+    }
+}
+
+#[cfg(test)]
+mod cross_module_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_module_and_cross_file_check() {
+        let shapes = Path::new("../../examples/Shapes.potion");
+        let text = std::fs::read_to_string(shapes).unwrap();
+        assert!(diagnostics_for(Some(shapes), &text).is_empty());
+        let bad = "module Shapes {\n    export function f(): int {\n        return Nope.x(1);\n    }\n}\n";
+        let d = diagnostics_for(Some(shapes), bad);
+        assert!(d[0].message.contains("unknown module `Nope`"), "{}", d[0].message);
+        assert_eq!(d[0].range.start.line, 2);
+    }
+
+    #[test]
+    fn unused_function_warning_on_its_name() {
+        let src = "module M {\n    export function f(): int { return 1; }\n    pure function helper(): int64 { return 2; }\n}\n";
+        let d = diagnostics(src);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].severity, Some(DiagnosticSeverity::WARNING));
+        assert!(d[0].message.contains("never used"), "{}", d[0].message);
+        assert_eq!(d[0].range.start, Position::new(2, 18));
+        assert_eq!(d[0].range.end, Position::new(2, 24));
+    }
+
+    #[test]
+    fn uri_roundtrip() {
+        let p = Path::new("/tmp/a b/Éo.potion");
+        let u = path_to_uri(p).unwrap();
+        assert_eq!(uri_to_path(&u).unwrap(), p);
+    }
+}

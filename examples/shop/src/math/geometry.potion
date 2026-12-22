@@ -1,0 +1,5 @@
+module Geometry {
+    export function round2(x: float): float {
+        return erlang.round(x * 100.0) / 100.0;
+    }
+}

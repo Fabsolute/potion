@@ -1,0 +1,72 @@
+// Calling Erlang (and Elixir) code from Potion.
+// `as` renames a module for this file: `math` is called as `Math`.
+extern module math as Math {
+    function sqrt(x: float): float;
+    function pow(x: float, y: float): float;
+}
+
+extern module lists {
+    function reverse(xs: list<int>): list<int>;
+    function sum(xs: list<int>): int;
+    function seq(from: int, to: int): list<int>;
+    // Wrong on purpose: lists:max returns an int, so the checked call fails...
+    function max(xs: list<int>): atom;
+}
+
+extern module erlang {
+    function atom_to_binary(a: atom): string;
+    function byte_size(s: string): int;
+    // ...while an `unchecked` call passes whatever comes back straight through.
+    unchecked function binary_to_list(s: string): list<int>;
+}
+
+module Interop {
+    export function hypot(a: float, b: float): float {
+        return Math.sqrt(Math.pow(a, 2) + Math.pow(b, 2));
+    }
+
+    export function reversed(): list<int> {
+        return lists.reverse([1, 2, 3]);
+    }
+
+    export function total(n: int): int {
+        return lists.sum(lists.seq(1, n));
+    }
+
+    export function status(ok: bool): atom {
+        if ok {
+            return :ok;
+        }
+        return :"not ok";
+    }
+
+    export function name_size(a: atom): int {
+        return erlang.byte_size(erlang.atom_to_binary(a));
+    }
+
+    export function greeting(): string {
+        return "naïve café";
+    }
+
+    export function chars(s: string): list<int> {
+        return erlang.binary_to_list(s);
+    }
+
+    export function broken_max(): atom {
+        return lists.max([3, 1, 2]);
+    }
+
+    // Needs Elixir on the code path.
+    export function shout(s: string): string {
+        return String.upcase(s);
+    }
+
+    export function words(): list<list<string>> {
+        return [["a", "b"], []];
+    }
+}
+
+// An Elixir module is named with `extern elixir module` (the BEAM module 'Elixir.String').
+extern elixir module String {
+    function upcase(s: string): string;
+}

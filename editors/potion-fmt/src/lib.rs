@@ -1,0 +1,592 @@
+//! Formatter for Potion source code.
+//!
+//! Works on a comment-preserving token stream (the compiler's lexer drops
+//! comments), so it never needs a full parse and keeps working when the
+//! language grows. Safety net: the formatted output must lex to exactly the
+//! same tokens (comments included) as the input, otherwise an error is
+//! returned and the input is left alone.
+//!
+//! Style: 4-space indent, one statement per line, `{` on the same line,
+//! `} else {` on one line, spaces around binary operators, `x: int`,
+//! at most one blank line in a row, file ends with a single newline.
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    Word,
+    Number,
+    Punct,
+    Comment,
+    /// `"text"`, escapes kept verbatim.
+    Str,
+    /// `:ok`, `:"two words"`.
+    Atom,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    pub kind: Kind,
+    pub text: String,
+    /// Number of line breaks between the previous token and this one.
+    pub newlines_before: usize,
+    /// 1-based line of the token's first character.
+    pub line: usize,
+    /// 0-based column (in chars) of the token's first character.
+    pub col: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormatError {
+    pub message: String,
+    pub line: usize,
+}
+
+impl std::fmt::Display for FormatError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "line {}: {}", self.line, self.message)
+    }
+}
+
+impl std::error::Error for FormatError {}
+
+const TWO_CHAR_OPS: [&str; 6] = ["==", "!=", "<=", ">=", "&&", "||"];
+const ONE_CHAR_PUNCT: &str = "+-*/%=<>!(){}:;,.[]|&";
+
+pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
+    let chars: Vec<char> = src.chars().collect();
+    let mut out: Vec<Token> = Vec::new();
+    let mut i = 0;
+    let mut line = 1;
+    let mut line_start = 0;
+    let mut newlines = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\n' {
+            line += 1;
+            newlines += 1;
+            i += 1;
+            line_start = i;
+            continue;
+        }
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        // A `:` starts an atom where a value is expected (`return :ok`), and is
+        // a type annotation after a name or `)` (`x: int`, `f(): int`).
+        let atom_context = match out.last() {
+            None => true,
+            Some(p) => match p.kind {
+                Kind::Punct => !matches!(p.text.as_str(), ")" | "]" | ">"),
+                Kind::Word => KEYWORDS.contains(&p.text.as_str()) && !matches!(p.text.as_str(), "true" | "false"),
+                _ => false,
+            },
+        };
+        let starts_atom = c == ':'
+            && atom_context
+            && chars.get(i + 1).is_some_and(|n| n.is_alphabetic() || *n == '_' || *n == '"');
+        let kind = if c == '"' || (starts_atom && chars[i + 1] == '"') {
+            if c == ':' {
+                i += 1;
+            }
+            i += 1;
+            loop {
+                match chars.get(i) {
+                    None | Some('\n') => {
+                        return Err(FormatError { message: "unterminated string".into(), line });
+                    }
+                    Some('\\') => i += 2,
+                    Some('"') => {
+                        i += 1;
+                        break;
+                    }
+                    Some(_) => i += 1,
+                }
+            }
+            if c == ':' { Kind::Atom } else { Kind::Str }
+        } else if starts_atom {
+            i += 1;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            Kind::Atom
+        } else if c == '/' && chars.get(i + 1) == Some(&'/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            Kind::Comment
+        } else if c.is_alphabetic() || c == '_' {
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            // Elixir names: `leap_year?`, `encode!` (but `a!=1` is not-equal).
+            if chars.get(i) == Some(&'?') || (chars.get(i) == Some(&'!') && chars.get(i + 1) != Some(&'=')) {
+                i += 1;
+            }
+            Kind::Word
+        } else if c.is_ascii_digit() {
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            if chars.get(i) == Some(&'.') && chars.get(i + 1).is_some_and(|d| d.is_ascii_digit()) {
+                i += 1;
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if matches!(chars.get(i), Some('e' | 'E')) {
+                    let mut j = i + 1;
+                    if matches!(chars.get(j), Some('+' | '-')) {
+                        j += 1;
+                    }
+                    if chars.get(j).is_some_and(|d| d.is_ascii_digit()) {
+                        i = j;
+                        while i < chars.len() && chars[i].is_ascii_digit() {
+                            i += 1;
+                        }
+                    }
+                }
+            }
+            Kind::Number
+        } else {
+            let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
+            if TWO_CHAR_OPS.contains(&two.as_str()) {
+                i += 2;
+            } else if ONE_CHAR_PUNCT.contains(c) {
+                i += 1;
+            } else {
+                return Err(FormatError { message: format!("unexpected character `{c}`"), line });
+            }
+            Kind::Punct
+        };
+        let text: String = chars[start..i].iter().collect();
+        let text = if kind == Kind::Comment { text.trim_end().to_string() } else { text };
+        out.push(Token { kind, text, newlines_before: newlines, line, col: start - line_start });
+        newlines = 0;
+    }
+    Ok(out)
+}
+
+fn check_balanced(tokens: &[Token]) -> Result<(), FormatError> {
+    let mut stack: Vec<(&str, usize)> = Vec::new();
+    for t in tokens.iter().filter(|t| t.kind == Kind::Punct) {
+        match t.text.as_str() {
+            "(" | "{" | "[" => stack.push((&t.text, t.line)),
+            ")" | "}" | "]" => {
+                let want = match t.text.as_str() {
+                    ")" => "(",
+                    "}" => "{",
+                    _ => "[",
+                };
+                match stack.pop() {
+                    Some((open, _)) if open == want => {}
+                    _ => {
+                        return Err(FormatError {
+                            message: format!("unmatched `{}`", t.text),
+                            line: t.line,
+                        })
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some((open, line)) = stack.pop() {
+        return Err(FormatError { message: format!("unclosed `{open}`"), line });
+    }
+    Ok(())
+}
+
+const KEYWORDS: [&str; 12] =
+    ["module", "extern", "unchecked", "export", "pure", "function", "return", "let", "if", "else", "true", "false"];
+
+/// Does the token right before `idx` close a cast like `(int)`?
+fn after_cast(tokens: &[Token], idx: usize) -> bool {
+    let mut it = tokens[..idx].iter().rev().filter(|t| t.kind != Kind::Comment);
+    matches!(
+        (it.next(), it.next(), it.next()),
+        (Some(c), Some(ty), Some(o))
+            if c.text == ")" && o.text == "("
+                && matches!(ty.text.as_str(), "int" | "int64" | "float" | "bool" | "void")
+    )
+}
+
+/// Is the `-` at `idx` a prefix (unary) operator?
+fn is_unary_minus(tokens: &[Token], idx: usize) -> bool {
+    if after_cast(tokens, idx) {
+        return true;
+    }
+    let prev = tokens[..idx].iter().rev().find(|t| t.kind != Kind::Comment);
+    match prev {
+        None => true,
+        Some(p) => match p.kind {
+            Kind::Number | Kind::Str | Kind::Atom => false,
+            Kind::Word => KEYWORDS.contains(&p.text.as_str()) && !matches!(p.text.as_str(), "true" | "false"),
+            Kind::Punct => !matches!(p.text.as_str(), ")" | "]"),
+            Kind::Comment => unreachable!(),
+        },
+    }
+}
+
+struct Out {
+    buf: String,
+    line: String,
+    indent: usize,
+    /// A blank line is requested before the next content line.
+    pending_blank: bool,
+    /// Extra indent levels of continuation lines (statement broken by the
+    /// author, or inside brackets whose contents start on a new line).
+    cont: usize,
+}
+
+impl Out {
+    fn at_line_start(&self) -> bool {
+        self.line.is_empty()
+    }
+
+    fn newline(&mut self) {
+        if !self.line.is_empty() {
+            self.buf.push_str(self.line.trim_end());
+            self.buf.push('\n');
+            self.line.clear();
+        }
+    }
+
+    fn push(&mut self, s: &str, space_before: bool) {
+        if self.line.is_empty() {
+            if self.pending_blank && !self.buf.is_empty() && !self.buf.ends_with("{\n") {
+                self.buf.push('\n');
+            }
+            self.pending_blank = false;
+            self.line.push_str(&"    ".repeat(self.indent + self.cont));
+        } else if space_before {
+            self.line.push(' ');
+        }
+        self.line.push_str(s);
+    }
+}
+
+pub fn format(src: &str) -> Result<String, FormatError> {
+    let tokens = tokenize(src)?;
+    check_balanced(&tokens)?;
+    let mut out = Out { buf: String::new(), line: String::new(), indent: 0, pending_blank: false, cont: 0 };
+    // Open `(`/`[`, each with whether its contents were broken onto new
+    // lines. Inside them `;`-style line breaking does not apply.
+    let mut brackets: Vec<bool> = Vec::new();
+    // The statement itself was broken outside any bracket.
+    let mut stmt_cont = false;
+    let mut prev: Option<&Token> = None;
+    let mut prev_unary = false;
+    // Open `<` of `list<...>` types.
+    let mut generic_depth = 0usize;
+    let mut prev_generic_open = false;
+
+    for (idx, tok) in tokens.iter().enumerate() {
+        if tok.newlines_before >= 2 && prev.is_some() {
+            out.newline();
+            out.pending_blank = true;
+        }
+        let t = tok.text.as_str();
+        let mut unary = false;
+
+        if tok.kind == Kind::Comment {
+            if tok.newlines_before == 0 && !out.at_line_start() {
+                out.push(t, true);
+            } else {
+                out.newline();
+                out.push(t, false);
+            }
+            out.newline();
+            prev = Some(tok);
+            prev_unary = false;
+            continue;
+        }
+
+        match t {
+            "{" => {
+                out.push("{", true);
+                let trailing_comment = tokens
+                    .get(idx + 1)
+                    .is_some_and(|n| n.kind == Kind::Comment && n.newlines_before == 0);
+                if !trailing_comment {
+                    out.newline();
+                }
+                out.indent += 1;
+                out.cont = 0;
+                stmt_cont = false;
+            }
+            "}" => {
+                out.newline();
+                out.pending_blank = false;
+                out.cont = 0;
+                stmt_cont = false;
+                out.indent = out.indent.saturating_sub(1);
+                out.push("}", false);
+                let next = tokens.get(idx + 1);
+                let joins = next.is_some_and(|n| {
+                    n.kind != Kind::Comment && matches!(n.text.as_str(), "else" | ")" | "," | ";")
+                }) || next.is_some_and(|n| n.kind == Kind::Comment && n.newlines_before == 0);
+                if !joins {
+                    out.newline();
+                }
+            }
+            ";" if brackets.is_empty() => {
+                out.push(";", false);
+                out.cont = 0;
+                stmt_cont = false;
+                let trailing_comment = tokens
+                    .get(idx + 1)
+                    .is_some_and(|n| n.kind == Kind::Comment && n.newlines_before == 0);
+                if !trailing_comment {
+                    out.newline();
+                }
+            }
+            _ => {
+                let p = prev.map(|p| p.text.as_str()).unwrap_or("");
+                let prev_kind = prev.map(|p| p.kind.clone());
+                // Keep the author's line breaks inside a statement, as
+                // continuation lines indented one level deeper.
+                if tok.newlines_before >= 1
+                    && !out.at_line_start()
+                    && prev.is_some_and(|p| p.text != "}")
+                {
+                    out.newline();
+                    let closing = matches!(t, ")" | "]");
+                    if !closing {
+                        match brackets.last_mut() {
+                            Some(top) => *top = true,
+                            None => stmt_cont = true,
+                        }
+                    }
+                    let mut levels = stmt_cont as usize + brackets.iter().filter(|b| **b).count();
+                    if closing && brackets.last() == Some(&true) {
+                        // `]` goes back to the indent of the line with its `[`.
+                        levels -= 1;
+                    }
+                    out.cont = levels;
+                }
+                let generic_open = t == "<" && p == "list";
+                let generic_close = t == ">" && generic_depth > 0;
+                let space = if out.at_line_start() {
+                    false
+                } else if generic_open || generic_close || prev_generic_open {
+                    false
+                } else if matches!(t, ")" | "]" | "," | ";" | ":" | ".") {
+                    false
+                } else if matches!(p, "(" | "[" | "!" | ".") || prev_unary {
+                    false
+                } else if matches!(t, "(" | "[") {
+                    // `f(x)` / `function f(` stick, `return (x)` / `a * (b)` don't.
+                    !(matches!(prev_kind, Some(Kind::Word)) && !KEYWORDS.contains(&p))
+                        && (p != ")" || after_cast(&tokens, idx))
+                } else {
+                    true
+                };
+                if t == "-" && is_unary_minus(&tokens, idx) {
+                    unary = true;
+                }
+                if t == "!" {
+                    unary = true;
+                }
+                out.push(t, space);
+                if generic_open {
+                    generic_depth += 1;
+                } else if generic_close {
+                    generic_depth -= 1;
+                }
+                prev_generic_open = generic_open;
+                match t {
+                    "(" | "[" => brackets.push(false),
+                    ")" | "]" => {
+                        brackets.pop();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        prev = Some(tok);
+        prev_unary = unary;
+    }
+    out.newline();
+    let formatted = out.buf.trim_start_matches('\n').to_string();
+
+    // Safety net: same tokens (text + order) before and after.
+    let before: Vec<_> = tokens.iter().map(|t| (&t.kind, &t.text)).collect();
+    let after_tokens = tokenize(&formatted)?;
+    let after: Vec<_> = after_tokens.iter().map(|t| (&t.kind, &t.text)).collect();
+    if before != after {
+        return Err(FormatError {
+            message: "formatter would change the program; leaving the file untouched (please report this)"
+                .into(),
+            line: 1,
+        });
+    }
+    Ok(formatted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UGLY: &str = "module Ahmet {\nexport function add(x:int, y:int):int{\nreturn x + y;\n}\n}";
+
+    #[test]
+    fn formats_example() {
+        let want = "module Ahmet {\n    export function add(x: int, y: int): int {\n        return x + y;\n    }\n}\n";
+        assert_eq!(format(UGLY).unwrap(), want);
+    }
+
+    #[test]
+    fn is_idempotent() {
+        let once = format(UGLY).unwrap();
+        assert_eq!(format(&once).unwrap(), once);
+    }
+
+    #[test]
+    fn operators_unary_calls_else() {
+        let src = "module M{function f(a:int):int{let x=-a*(2+3)-g(a,-1);if !b&&x>=1{return x;}\nelse if x<0{return -x;}else{return 0;}}}";
+        let want = "\
+module M {
+    function f(a: int): int {
+        let x = -a * (2 + 3) - g(a, -1);
+        if !b && x >= 1 {
+            return x;
+        } else if x < 0 {
+            return -x;
+        } else {
+            return 0;
+        }
+    }
+}
+";
+        assert_eq!(format(src).unwrap(), want);
+    }
+
+    #[test]
+    fn keeps_comments_and_one_blank_line() {
+        let src = "// head\nmodule M {\n\n\n  function f(): int { // why\n    return 1;   // one\n  }\n\n\n\n  // next\n  function g(): int {\n    return 2;\n  }\n}\n";
+        let want = "\
+// head
+module M {
+    function f(): int { // why
+        return 1; // one
+    }
+
+    // next
+    function g(): int {
+        return 2;
+    }
+}
+";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn void_functions_and_bare_return() {
+        let src = "module M{export function log(x:int){if x<0{return;}show(x);}function n():void{}}";
+        let want = "\
+module M {
+    export function log(x: int) {
+        if x < 0 {
+            return;
+        }
+        show(x);
+    }
+    function n(): void {
+    }
+}
+";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn pure_modifiers() {
+        let src = "pure  module P{export   pure function sq(x:int):int{return x*x;}}";
+        let want = "pure module P {\n    export pure function sq(x: int): int {\n        return x * x;\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+    }
+
+    #[test]
+    fn remote_calls() {
+        let src = "module M{function f():float{return Geometry . area(3,4)*2.0+Geometry.pi();}}";
+        let out = format(src).unwrap();
+        assert!(out.contains("return Geometry.area(3, 4) * 2.0 + Geometry.pi();"), "{out}");
+    }
+
+    #[test]
+    fn keeps_line_breaks_inside_statements() {
+        let src = "module M {\nfunction f(): bool {\nreturn a(1)\n&& b(2)\n    && c(3);\n}\n}\n";
+        let want = "module M {\n    function f(): bool {\n        return a(1)\n            && b(2)\n            && c(3);\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn casts() {
+        let src = "module M{function f(x:float):int{let a=(int)x*2;let b=(int)-x;let c=(float)(a+1);return (a)-b;}}";
+        let out = format(src).unwrap();
+        assert!(out.contains("let a = (int) x * 2;"), "{out}");
+        assert!(out.contains("let b = (int) -x;"), "{out}");
+        assert!(out.contains("let c = (float) (a + 1);"), "{out}");
+        assert!(out.contains("return (a) - b;"), "{out}");
+        let big = format("module M{function g(n:int):int64{return (int64)-n;}}").unwrap();
+        assert!(big.contains("return (int64) -n;"), "{big}");
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn externs_atoms_strings_lists() {
+        let src = "extern module lists{function reverse(xs:list< int >):list<list<string>>;unchecked function go(s:string);}\nmodule I{export function f(a:atom):bool{let s=\"a \\\"b\\\" : c\";return a==:ok||a!=:\"two words\"&&lists.reverse([1,2,])==[];}}";
+        let want = "\
+extern module lists {
+    function reverse(xs: list<int>): list<list<string>>;
+    unchecked function go(s: string);
+}
+module I {
+    export function f(a: atom): bool {
+        let s = \"a \\\"b\\\" : c\";
+        return a == :ok || a != :\"two words\" && lists.reverse([1, 2,]) == [];
+    }
+}
+";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn rejects_unterminated_string() {
+        assert!(format("module M { function f(): string { return \"abc; } }").is_err());
+    }
+
+    #[test]
+    fn elixir_names() {
+        let src = "extern elixir module Jason{export function encode!  as encode(x:atom):string;function valid? as ok(s:string):bool;}\nmodule M{function f(a:int):bool{return a!=1&&!b;}}";
+        let out = format(src).unwrap();
+        assert!(out.contains("    export function encode! as encode(x: atom): string;"), "{out}");
+        assert!(out.contains("    function valid? as ok(s: string): bool;"), "{out}");
+        assert!(out.contains("return a != 1 && !b;"), "{out}");
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn multiline_lists_and_namespaces() {
+        let src = "namespace System.Text;\nuse System;\nmodule M {\nfunction f(): list<int> {\nreturn [\nMath.square(1),\nSystem.Math.cube(f(1,\n2))\n];\n}\n}\n";
+        let out = format(src).unwrap();
+        let want = "namespace System.Text;\nuse System;\nmodule M {\n    function f(): list<int> {\n        return [\n            Math.square(1),\n            System.Math.cube(f(1,\n                2))\n        ];\n    }\n}\n";
+        assert_eq!(out, want);
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn rejects_unbalanced() {
+        assert!(format("module M { function f(): int { return 1; }").is_err());
+        assert!(format("module M { return (1; }").is_err());
+    }
+
+    #[test]
+    fn floats_stay_intact() {
+        let out = format("module M{function f():float{return 1.5e-3*2.0;}}").unwrap();
+        assert!(out.contains("return 1.5e-3 * 2.0;"), "{out}");
+    }
+}

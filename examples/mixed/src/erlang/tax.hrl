@@ -1,0 +1,1 @@
+-define(TAX_PERCENT, 20).

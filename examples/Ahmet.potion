@@ -1,0 +1,5 @@
+module Ahmet {
+    export function add(x: int, y: int): int {
+        return x + y;
+    }
+}

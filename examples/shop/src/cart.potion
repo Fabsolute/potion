@@ -1,0 +1,14 @@
+// The file name does not matter in a project: this is module ShoppingCart.
+module ShoppingCart {
+    export function total(count: int, price: float): float {
+        return Geometry.round2(count * price * tax_rate());
+    }
+
+    export function largest(prices: list<int>): int {
+        return lists.max(prices);
+    }
+
+    function tax_rate(): float {
+        return 1.2;
+    }
+}

@@ -1,0 +1,8 @@
+// Shared with every file of the project.
+extern module erlang {
+    export function round(x: float): int;
+}
+
+extern module lists {
+    export unchecked function max(xs: list<int>): int;
+}

@@ -1,0 +1,7 @@
+# namespace and use.
+# Run: potion run App report 4
+[project]
+name = "namespaces"
+
+[build]
+elixir = true            # for src/elixir/stats.ex (calls Potion.System.Math)
