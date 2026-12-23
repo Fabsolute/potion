@@ -1246,7 +1246,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     current_extern = is_extern.then(|| name.clone());
                     if is_extern {
                         let open = scan_to(&tokens, i, &["{", ";"]);
-                        extern_end = if txt(open) == "{" { scan_to(&tokens, open + 1, &[]) } else { open };
+                        // (`scan_to` would stop at the first function's `;`)
+                        extern_end = if txt(open) == "{" { matching_close(&tokens, open) } else { open };
                     }
                     if is_extern {
                         extern_modules.entry(name).or_insert(id);

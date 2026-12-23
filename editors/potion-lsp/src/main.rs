@@ -2761,6 +2761,17 @@ mod tests {
     }
 
     #[test]
+    fn every_function_of_an_extern_block() {
+        let src = "extern module erlang {\n    function round(x: float): int;\n    function atom_to_binary(a: atom): string;\n}\n\nserver Cart(owner: atom = :guest) {\n    export call name(cart: Cart): string {\n        return erlang.atom_to_binary(cart.owner);\n    }\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        let line = src.lines().nth(7).unwrap();
+        let call = r.symbol_at(7, line.find("atom_to_binary").unwrap()).unwrap();
+        assert_eq!(r.symbols[call].def, r.token_at(2, 13).unwrap());
+        // and `name` is the server's, not the extern block's
+        assert!(r.member("Cart", "name").is_some());
+    }
+
+    #[test]
     fn recursive_types() {
         let src = "module M {\n    export type Tree<T> = (:node, Tree<T>, T, Tree<T>) | :leaf;\n    export function size(t: Tree<int>): int {\n        return match t {\n            :le\n        };\n    }\n}\n";
         let tdp = TextDocumentPositionParams {
