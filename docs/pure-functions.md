@@ -72,8 +72,13 @@ module Impure {
 
 `potion build` writes a Rust crate to `_build/native/<Module>/`, builds it
 with `cargo`, and puts the library next to the `.beam` as
-`_build/Potion.<Module>.so`. The module's `on_load` loads it. The first build
-downloads rustler from crates.io.
+`_build/Potion.<Module>@nif<hash>.so`, with a module of the same name that
+loads it (`on_load`) and that the module's pure functions call. The hash
+comes from the native code (the generated Rust, the crates and the
+project's `.rs` files), so each build of it has its own name: a running
+system (`potion start --watch`, `bin/<name> update`) loads the new library
+next to the old one, which a NIF library under one module name cannot do.
+The first build downloads rustler from crates.io.
 
 - Only functions that the BEAM can reach become NIFs: exported pure functions
   and pure functions called by non-pure code. A pure function that is only

@@ -57,12 +57,14 @@ fn build_with(example: &str, source: &str, out_dir: &Path, mode: Mode) {
     let options = potion::Options { beam_fallback: mode != Mode::Native, ..Default::default() };
     let mut outs = potion::compile_sources_with(vec![(PathBuf::from(example), source.to_string())], &[], &options)
         .unwrap_or_else(|e| panic!("{}", e.render()));
-    let out = outs.remove(0);
-    let forms = potion::write_forms(&out, out_dir).unwrap();
-    let beam = potion::erlc(&forms, out_dir).unwrap();
-    assert!(beam.exists());
+    // The module, and the module of its native functions.
+    for out in &outs {
+        let forms = potion::write_forms(out, out_dir).unwrap();
+        let beam = potion::erlc(&forms, out_dir).unwrap();
+        assert!(beam.exists());
+    }
     if mode.native() {
-        build_nif(&out, out_dir);
+        build_nif(&outs[0], out_dir);
     }
 }
 
@@ -283,7 +285,7 @@ fn cross_module_calls() {
     let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join("Shapes.potion");
     // Geometry, Pure and Math are discovered next to Shapes.potion.
     let outputs = potion::compile_files(&[entry], &[]).unwrap_or_else(|e| panic!("{}", e.render()));
-    let names: Vec<&str> = outputs.iter().map(|o| o.module.as_str()).collect();
+    let names: Vec<&str> = outputs.iter().filter(|o| o.kind != "native").map(|o| o.module.as_str()).collect();
     assert_eq!(names, ["Shapes", "Geometry", "Pure", "Math"]);
     for out in &outputs {
         let forms = potion::write_forms(out, &dir).unwrap();
@@ -430,10 +432,12 @@ fn missing_nif_raises_clear_error() {
     }
     // Default mode has no BEAM copy: without the .so the call fails loudly.
     let src = "module NoSo { export pure function f(x: int64): int64 { return x + 1; } }";
-    let out = potion::compile_to_forms(src).unwrap_or_else(|e| panic!("{}", e.render("NoSo", src)));
+    let outs = potion::compile_sources(vec![(PathBuf::from("NoSo.potion"), src.into())], &[]).unwrap_or_else(|e| panic!("{}", e.render()));
     let dir = out_dir("noso");
-    let forms = potion::write_forms(&out, &dir).unwrap();
-    potion::erlc(&forms, &dir).unwrap();
+    for out in &outs {
+        let forms = potion::write_forms(out, &dir).unwrap();
+        potion::erlc(&forms, &dir).unwrap();
+    }
     assert_erlang(
         &dir,
         &[
@@ -499,6 +503,8 @@ fn readable_erl_compiles_to_the_same_behaviour() {
     std::fs::create_dir_all(&beam_dir).unwrap();
     let status = Command::new("erlc").arg("-o").arg(&beam_dir).arg(&erl).status().unwrap();
     assert!(status.success());
+    // The module of its native functions, as it is.
+    potion::erlc(&potion::write_forms(&outs[0], &beam_dir).unwrap(), &beam_dir).unwrap();
     let mut checks = vec!["not 'Potion.Pure':'$potion_native'()", "'Potion.Pure':add(1.5, 2) =:= 3.5"];
     checks.extend_from_slice(PURE_CHECKS);
     assert_erlang(&beam_dir, &checks);
@@ -3902,9 +3908,13 @@ fn release_package() {
     std::fs::create_dir_all(&pkg).unwrap();
     assert!(Command::new("tar").arg("-xzf").arg(&tar).arg("-C").arg(&pkg).status().unwrap().success());
     // OTP's layout, Erlang included; no `.env` file; potion.toml cut down.
-    for p in ["bin/settings", "releases/0.1.0/start.boot", "lib/settings-0.1.0/ebin/Potion.Math.so", "lib/potion_env-1.0.0/ebin/potion_env.beam"] {
+    for p in ["bin/settings", "releases/0.1.0/start.boot", "lib/potion_env-1.0.0/ebin/potion_env.beam"] {
         assert!(pkg.join(p).exists(), "{p}");
     }
+    // The native functions' module and library, named after their build.
+    let ebin: Vec<String> = std::fs::read_dir(pkg.join("lib/settings-0.1.0/ebin")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    assert!(ebin.iter().any(|n| n.starts_with("Potion.Math@nif") && n.ends_with(".so")), "{ebin:?}");
+    assert!(ebin.iter().any(|n| n.starts_with("Potion.Math@nif") && n.ends_with(".beam")), "{ebin:?}");
     assert!(std::fs::read_dir(&pkg).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("erts-")));
     assert!(!pkg.join(".env").exists());
     let toml = std::fs::read_to_string(pkg.join("potion.toml")).unwrap();
@@ -4199,4 +4209,27 @@ fn child_specs_name_their_modules() {
     let out = String::from_utf8_lossy(&o.stdout).replace(['\n', ' '], "");
     assert!(out.contains("{'Counter',['Potion.Counter']}") && out.contains("{'Sub',['Potion.Inner']}") && out.contains("{'Cart',['Potion.keyed@']}"), "{out}{}", String::from_utf8_lossy(&o.stderr));
     assert!(out.contains("[{server,['Potion.Cart']}]"), "{out}");
+}
+
+#[test]
+fn native_code_reloads_in_a_running_system() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // Each build of the native code has its own module, so a running system
+    // loads the new one next to the old (a NIF library cannot be loaded twice
+    // under one module name).
+    let (a, b) = (out_dir("native_reload_a"), out_dir("native_reload_b"));
+    build_with("Calc", "module Calc { export pure function f(x: int64): int64 { return x + 1; } }", &a, Mode::Native);
+    build_with("Calc", "module Calc { export pure function f(x: int64): int64 { return x * 10; } }", &b, Mode::Native);
+    let script = format!(
+        "code:add_patha(\"{}\"), true = 'Potion.Calc':'$potion_native'(), 2 = 'Potion.Calc':f(1), \
+         code:add_patha(\"{}\"), code:purge('Potion.Calc'), {{module, _}} = code:load_file('Potion.Calc'), \
+         true = 'Potion.Calc':'$potion_native'(), 10 = 'Potion.Calc':f(1), io:format(\"ok\"), halt()",
+        a.display(),
+        b.display()
+    );
+    let o = Command::new("erl").args(["-noshell", "-eval", &script]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "ok", "{}", String::from_utf8_lossy(&o.stderr));
 }

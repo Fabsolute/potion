@@ -145,8 +145,9 @@ module Json {
 ## Calling Potion from Erlang and Elixir
 
 Every Potion module's BEAM name has the `Potion.` prefix, like Elixir's
-`Elixir.`: `module Geometry` is `'Potion.Geometry'` (files
-`Potion.Geometry.beam` and `Potion.Geometry.so`), and
+`Elixir.`: `module Geometry` is `'Potion.Geometry'` (file
+`Potion.Geometry.beam`; its native functions are in
+`Potion.Geometry@nif<hash>.beam` and `.so`), and
 `namespace System; module Math` is `'Potion.System.Math'`. Potion code still
 writes `Geometry.area(...)`, and the prefix keeps Potion modules from
 clashing with Erlang modules of the same name. `inline` functions are not

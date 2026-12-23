@@ -715,7 +715,7 @@ mod tests {
         assert!(!rust.contains("cx.tick"), "{rust}");
         assert!(rust.contains("#[rustler::nif(name = \"add\")]"), "{rust}");
         assert!(!rust.contains("add$nif"), "{rust}");
-        assert!(rust.contains("rustler::init!(\"Potion.M\");"), "{rust}");
+        assert!(rust.contains("rustler::init!(\"Potion.M@nif"), "{rust}");
         assert!(!rust.contains("p_M__f("), "{rust}");
     }
 
@@ -736,7 +736,9 @@ mod tests {
         // `f` reaches the recursive `g`, so it keeps the dirty retry; `k` does not.
         assert!(rust.contains("name = \"f$nif_dirty\""), "{rust}");
         assert!(rust.contains("name = \"k\")"), "{rust}");
-        assert!(out.forms.contains("{attribute,1,nifs,[{'$potion_native',0},{'f$nif',1},{'f$nif_dirty',1},{'k',1}]}"), "{}", out.forms);
+        let native = crate::compile_sources(vec![(std::path::PathBuf::from("<input>"), src.to_string())], &[]).unwrap().remove(1);
+        assert_eq!(native.kind, "native");
+        assert!(native.forms.contains("{attribute,1,nifs,[{'$potion_native',0},{'f$nif',1},{'f$nif_dirty',1},{'k',1}]}"), "{}", native.forms);
     }
 
     #[test]

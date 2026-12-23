@@ -45,7 +45,10 @@ use crate::ast::*;
 /// `limited` names the pure functions whose calls can hit the native limits
 /// (see `rustgen::limited_functions`); without `beam_fallback`, only these get
 /// the `$nif` / `$nif_dirty` pair, the others are a single NIF under their own name.
-pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &HashSet<String>, version: Option<&str>) -> String {
+/// `nif` names the module that holds the module's native functions (see
+/// [`nif_forms`]), without `Potion.`; it is used when the module has pure
+/// functions.
+pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &HashSet<String>, version: Option<&str>, nif: Option<&str>) -> String {
     let owned;
     let module = if module.server || module.supervisor.is_some() {
         owned = server_module(module);
@@ -97,36 +100,7 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
         forms.push(format!("{{attribute,{l},compile,[{{no_auto_import,[{}]}}]}}", own.join(",")));
     }
 
-    if has_pure {
-        let mut nifs = vec![format!("{{{},0}}", atom(NATIVE_PROBE))];
-        for f in module.functions.iter().filter(|f| f.pure && entries.contains(&f.name)) {
-            let n = f.params.len();
-            if !beam_fallback && !limited.contains(&f.name) {
-                nifs.push(format!("{{{},{n}}}", atom(&f.name)));
-                continue;
-            }
-            nifs.push(format!("{{{},{n}}}", atom(&nif_name(&f.name))));
-            if !beam_fallback {
-                nifs.push(format!("{{{},{n}}}", atom(&dirty_nif_name(&f.name))));
-            }
-        }
-        forms.push(format!("{{attribute,{l},nifs,[{}]}}", nifs.join(",")));
-        forms.push(format!("{{attribute,{l},on_load,{{'$potion_load',0}}}}"));
-        if beam_fallback {
-            // Dialyzer reads the `$nif` stubs as the BEAM code they run until the
-            // NIF replaces them, and would report the wrappers' fallback clause
-            // as unreachable.
-            let wrappers: Vec<String> = module
-                .functions
-                .iter()
-                .filter(|f| f.pure && entries.contains(&f.name))
-                .map(|f| format!("{{{},{}}}", atom(&f.name), f.params.len()))
-                .collect();
-            if !wrappers.is_empty() {
-                forms.push(format!("{{attribute,{l},dialyzer,{{no_match,[{}]}}}}", wrappers.join(",")));
-            }
-        }
-    }
+    let nif_module = beam_module(&nif.map(str::to_string).unwrap_or_else(|| format!("{}@nif", module.name)));
 
     // Pure functions without a wrapper; only unreachable code can call them from
     // non-pure functions, but it must still compile.
@@ -151,14 +125,15 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
         if f.pure {
             if beam_fallback {
                 if entries.contains(&f.name) {
-                    forms.extend(pure_wrappers(f));
+                    forms.push(dispatch(f, FALLBACK, &nif_module, None));
                 }
                 forms.push(FnGen { pure: true, checkers: checkers.clone(), ..Default::default() }.function(f, &beam_name(&f.name)));
             } else if entries.contains(&f.name) && limited.contains(&f.name) {
-                forms.extend(native_only_wrappers(f, &module.name));
+                forms.push(dispatch(f, RETRY, &nif_module, Some(&nif_module)));
             } else if entries.contains(&f.name) {
-                // Cannot hit the limits: the function itself is the NIF.
-                forms.push(stub(f, &f.name, not_loaded(f.span.line, &module.name)));
+                // Cannot hit the limits: the native function itself.
+                let (l, args) = wrapper_args(f);
+                forms.push(function(l, &f.name, args.len(), &[clause(l, &args, &[remote(l, &nif_module, &f.name, &args)])]));
             }
         } else {
             let gen = FnGen {
@@ -176,32 +151,8 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
     }
     forms.extend(state_forms);
     if has_pure {
-        forms.push(format!(
-            "{{function,{l},{},0,[{{clause,{l},[],[],[{{atom,{l},false}}]}}]}}",
-            atom(NATIVE_PROBE)
-        ));
-        // on_load must return 'ok' or the module fails to load, so a missing or
-        // broken NIF library just leaves the BEAM implementations (or the
-        // `potion_nif_not_loaded` stubs) in place.
-        let m = atom(&beam_module(&module.name));
-        let lib = string_lit(&beam_module(&module.name));
-        let p = var(l, "P");
-        forms.push(format!(
-            "{{function,{l},'$potion_load',0,[{{clause,{l},[],[],[{{'case',{l},{which},[\
-             {{clause,{l},[{p}],[[{is_list}]],[{{match,{l},{{var,{l},'_'}},{load}}},{{atom,{l},ok}}]}},\
-             {{clause,{l},[{{var,{l},'_'}}],[],[{{atom,{l},ok}}]}}]}}]}}]}}",
-            which = remote(l, "code", "which", &[format!("{{atom,{l},{m}}}")]),
-            is_list = remote(l, "erlang", "is_list", &[p.clone()]),
-            load = remote(
-                l,
-                "erlang",
-                "load_nif",
-                &[
-                    remote(l, "filename", "join", &[remote(l, "filename", "dirname", &[p.clone()]), format!("{{string,{l},{lib}}}")]),
-                    format!("{{integer,{l},0}}"),
-                ],
-            ),
-        ));
+        // '$potion_native'() -> NifModule:'$potion_native'().
+        forms.push(function(l, NATIVE_PROBE, 0, &[clause(l, &[], &[remote(l, &nif_module, NATIVE_PROBE, &[])])]));
     }
 
     forms.extend(extra_forms);
@@ -616,8 +567,9 @@ fn wrapper_args(f: &Function) -> (usize, Vec<String>) {
     (l, args)
 }
 
-/// `f(Args) -> case 'f$nif'(Args) of Marker -> Other(Args); R -> R end.`
-fn dispatch(f: &Function, marker: &str, other: &str) -> String {
+/// `f(Args) -> case Nif:'f$nif'(Args) of Marker -> Other(Args); R -> R end.`,
+/// where Other is the module's own `'f$beam'`, or `Nif:'f$nif_dirty'`.
+fn dispatch(f: &Function, marker: &str, nif: &str, dirty_in: Option<&str>) -> String {
     let (l, args) = wrapper_args(f);
     let n = args.len();
     let a = args.join(",");
@@ -627,44 +579,77 @@ fn dispatch(f: &Function, marker: &str, other: &str) -> String {
          {{clause,{l},[{{atom,{l},{marker}}}],[],[{call_other}]}},\
          {{clause,{l},[{r}],[],[{r}]}}]}}]}}]}}",
         name = atom(&f.name),
-        call_nif = local(l, &nif_name(&f.name), &args),
+        call_nif = remote(l, nif, &nif_name(&f.name), &args),
         marker = atom(marker),
-        call_other = local(l, other, &args),
+        call_other = match dirty_in {
+            Some(m) => remote(l, m, &dirty_nif_name(&f.name), &args),
+            None => local(l, &beam_name(&f.name), &args),
+        },
     )
 }
 
-/// A NIF stub: `Name(_, ...) -> Body.` (replaced by the Rust code on load).
-fn stub(f: &Function, name: &str, body: String) -> String {
-    let l = f.span.line;
-    let n = f.params.len();
-    let pats = vec![format!("{{var,{l},'_'}}"); n].join(",");
-    format!("{{function,{l},{},{n},[{{clause,{l},[{pats}],[],[{body}]}}]}}", atom(name))
-}
-
-/// The public wrapper `f/N` and the NIF stub `f$nif/N` of a pure function.
-fn pure_wrappers(f: &Function) -> Vec<String> {
-    let (l, args) = wrapper_args(f);
-    let n = args.len();
-    let beam = beam_name(&f.name);
-    // The stub runs the BEAM body until the NIF replaces it.
-    let stub = format!(
-        "{{function,{l},{},{n},[{{clause,{l},[{}],[],[{}]}}]}}",
-        atom(&nif_name(&f.name)),
-        args.join(","),
-        local(l, &beam, &args)
-    );
-    vec![dispatch(f, FALLBACK, &beam), stub]
-}
-
-/// Without `beam_fallback`: the public `f/N`, which runs `f$nif` and retries
-/// on a dirty scheduler, and the two NIF stubs.
-fn native_only_wrappers(f: &Function, module: &str) -> Vec<String> {
-    let l = f.span.line;
-    vec![
-        dispatch(f, RETRY, &dirty_nif_name(&f.name)),
-        stub(f, &nif_name(&f.name), not_loaded(l, module)),
-        stub(f, &dirty_nif_name(&f.name), not_loaded(l, module)),
-    ]
+/// The module that holds a module's native functions, `Potion.Geometry@nif<hash>`
+/// (`nif`, without `Potion.`), loaded with the NIF library of the same name.
+/// Each build of the native code has its own name, so a running system can
+/// load a new one next to the old (a library cannot be loaded again under
+/// the same module). Its functions are stubs the library replaces:
+///   f/N (a native function that cannot hit the limits): raises
+///     `{potion_nif_not_loaded, Module}`;
+///   'f$nif'/N: returns '$potion_fallback' with `beam_fallback` (the
+///     module then runs its BEAM copy), raises otherwise;
+///   'f$nif_dirty'/N (the retry on a dirty scheduler): raises;
+///   '$potion_native'/0: false (true from the library).
+pub fn nif_forms(module: &Module, nif: &str, beam_fallback: bool, limited: &HashSet<String>) -> String {
+    let l = module.span.line.max(1);
+    let entries = native_entries(module);
+    let me = beam_module(nif);
+    let mut names: Vec<(String, usize, String)> = vec![(NATIVE_PROBE.to_string(), 0, format!("{{atom,{l},false}}"))];
+    for f in module.functions.iter().filter(|f| f.pure && entries.contains(&f.name)) {
+        let n = f.params.len();
+        let fl = f.span.line;
+        if beam_fallback {
+            names.push((nif_name(&f.name), n, format!("{{atom,{fl},{}}}", atom(FALLBACK))));
+        } else if limited.contains(&f.name) {
+            names.push((nif_name(&f.name), n, not_loaded(fl, &module.name)));
+            names.push((dirty_nif_name(&f.name), n, not_loaded(fl, &module.name)));
+        } else {
+            names.push((f.name.clone(), n, not_loaded(fl, &module.name)));
+        }
+    }
+    let list: Vec<String> = names.iter().map(|(name, n, _)| format!("{{{},{n}}}", atom(name))).collect();
+    let mut forms = vec![
+        format!("{{attribute,1,module,{}}}", atom(&me)),
+        format!("{{attribute,{l},export,[{}]}}", list.join(",")),
+        format!("{{attribute,{l},nifs,[{}]}}", list.join(",")),
+        format!("{{attribute,{l},on_load,{{'$potion_load',0}}}}"),
+    ];
+    for (name, n, body) in &names {
+        let pats = vec![format!("{{var,{l},'_'}}"); *n].join(",");
+        forms.push(format!("{{function,{l},{},{n},[{{clause,{l},[{pats}],[],[{body}]}}]}}", atom(name)));
+    }
+    // on_load must return 'ok' or the module fails to load, so a missing or
+    // broken NIF library just leaves the stubs in place.
+    let m = atom(&me);
+    let lib = string_lit(&me);
+    let p = var(l, "P");
+    forms.push(format!(
+        "{{function,{l},'$potion_load',0,[{{clause,{l},[],[],[{{'case',{l},{which},[\
+         {{clause,{l},[{p}],[[{is_list}]],[{{match,{l},{{var,{l},'_'}},{load}}},{{atom,{l},ok}}]}},\
+         {{clause,{l},[{{var,{l},'_'}}],[],[{{atom,{l},ok}}]}}]}}]}}]}}",
+        which = remote(l, "code", "which", &[format!("{{atom,{l},{m}}}")]),
+        is_list = remote(l, "erlang", "is_list", &[p.clone()]),
+        load = remote(
+            l,
+            "erlang",
+            "load_nif",
+            &[
+                remote(l, "filename", "join", &[remote(l, "filename", "dirname", &[p.clone()]), format!("{{string,{l},{lib}}}")]),
+                format!("{{integer,{l},0}}"),
+            ],
+        ),
+    ));
+    forms.push(format!("{{eof,{}}}", l + 1));
+    forms.iter().map(|f| format!("{f}.\n")).collect()
 }
 
 /// `erlang:nif_error({potion_nif_not_loaded, Module})`

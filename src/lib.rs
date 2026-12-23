@@ -106,6 +106,10 @@ pub struct CompileOutput {
     /// The files of a `partial` declaration (see `partial`), with their
     /// text: a warning's `Span::file` picks one. Empty for one file.
     pub parts: Vec<(PathBuf, String)>,
+    /// The module of the native functions (`Geometry@nif<hash>`, without
+    /// `Potion.`), when the module has pure functions: another output of
+    /// kind "native", and the name of the NIF library [`build_nif`] writes.
+    pub nif: Option<String>,
 }
 
 impl CompileOutput {
@@ -593,13 +597,14 @@ fn compile_units(
         extern_only: false,
         kind: "runtime",
         parts: Vec::new(),
+        nif: None,
     };
     let outputs: Vec<CompileOutput> = units
         .iter()
         .zip(warnings)
-        .map(|(u, warnings)| {
+        .flat_map(|(u, warnings)| {
             if u.module.is_extern_only() {
-                return CompileOutput {
+                return vec![CompileOutput {
                     module: u.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
                     forms: String::new(),
                     bridge: String::new(),
@@ -612,7 +617,8 @@ fn compile_units(
                     extern_only: true,
                     kind: "module",
                     parts: Vec::new(),
-                };
+                    nif: None,
+                }];
             }
             let limited = rustgen::limited_functions(&u.module, &program);
             let native = rustgen::generate(&u.module, &program, options.beam_fallback, &options.rust);
@@ -620,9 +626,34 @@ fn compile_units(
                 Some(n) => (Some(n.code), n.shims),
                 None => (None, Vec::new()),
             };
-            CompileOutput {
+            // The native functions' module, named after this build of them.
+            let has_pure = u.module.functions.iter().any(|f| f.pure);
+            let nif = has_pure.then(|| nif_module_name(&u.module.name, rust.as_deref().unwrap_or(""), &options.rust));
+            let rust = match (&rust, &nif) {
+                (Some(code), Some(n)) => {
+                    let init = |m: &str| format!("rustler::init!(\"{}\")", m.replace('\\', "\\\\").replace('"', "\\\""));
+                    Some(code.replace(&init(&codegen::beam_module(&u.module.name)), &init(&codegen::beam_module(n))))
+                }
+                _ => rust,
+            };
+            let native_output = nif.as_ref().map(|n| CompileOutput {
+                module: n.clone(),
+                forms: codegen::nif_forms(&u.module, n, options.beam_fallback, &limited),
+                bridge: String::new(),
+                rust: None,
+                rust_shims: Vec::new(),
+                rust_setup: RustSetup::default(),
+                path: u.path.clone(),
+                source: String::new(),
+                warnings: Vec::new(),
+                extern_only: false,
+                kind: "native",
+                parts: Vec::new(),
+                nif: None,
+            });
+            let main = CompileOutput {
                 module: u.module.name.clone(),
-                forms: codegen::generate(&u.module, &u.path.display().to_string(), options.beam_fallback, &limited, options.version.as_deref()),
+                forms: codegen::generate(&u.module, &u.path.display().to_string(), options.beam_fallback, &limited, options.version.as_deref(), nif.as_deref()),
                 bridge: codegen::bridge(&u.module, &u.path.display().to_string()),
                 rust,
                 rust_shims,
@@ -633,7 +664,9 @@ fn compile_units(
                 extern_only: false,
                 kind: u.module.kind(),
                 parts: u.parts.clone(),
-            }
+                nif,
+            };
+            std::iter::once(main).chain(native_output).collect()
         })
         .collect();
     let mut runtimes = Vec::new();
@@ -1120,13 +1153,15 @@ pub fn write_forms(out: &CompileOutput, out_dir: &Path) -> std::io::Result<PathB
 /// Runs `erlc` on a `.abstr` file, producing `<out_dir>/<Module>.beam` with
 /// `debug_info` (so the debugger, `cover`, `xref` and Dialyzer can use it).
 ///
-/// Also deletes `<out_dir>/<Module>.so` left by an earlier build: otherwise a
-/// stale NIF built from older source could be loaded by the new `.beam`. Call
-/// `build_nif` afterwards to build a fresh one.
+/// Also deletes `<out_dir>/<Module>.so` left by a build from before native
+/// functions had a module of their own per build (`Module@nif<hash>`, whose
+/// library [`build_nif`] writes next to it).
 pub fn erlc(forms_path: &Path, out_dir: &Path) -> Result<PathBuf, String> {
     let stem = forms_path.file_stem().unwrap().to_string_lossy().to_string();
     let nif_ext = if cfg!(windows) { "dll" } else { "so" };
-    let _ = std::fs::remove_file(out_dir.join(format!("{stem}.{nif_ext}")));
+    if !stem.contains("@nif") {
+        let _ = std::fs::remove_file(out_dir.join(format!("{stem}.{nif_ext}")));
+    }
     let erlc = std::env::var("ERLC").unwrap_or_else(|_| "erlc".to_string());
     let output = Command::new(&erlc)
         // Warnings (such as an unused private function) are not the user's to fix
@@ -1250,9 +1285,24 @@ pub fn build_nif_linux(out: &CompileOutput, out_dir: &Path, platform: &str, dest
         ));
     }
     let built = target_dir.join("release").join(format!("lib{}.so", rustgen::crate_name(&out.module)));
-    let dest = dest_dir.join(format!("{}.so", out.beam()));
+    let dest = dest_dir.join(format!("{}.so", codegen::beam_module(out.nif.as_deref().unwrap_or(&out.module))));
     std::fs::copy(&built, &dest).map_err(|e| format!("could not copy {}: {e}", built.display()))?;
     Ok(Some(dest))
+}
+
+/// `Geometry@nif<hash>`: the name of a module's native functions for this
+/// build of them, from the generated Rust code and what it may use (the
+/// crates and the project's `.rs` files).
+pub fn nif_module_name(module: &str, rust: &str, setup: &RustSetup) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    rust.hash(&mut h);
+    setup.dependencies.hash(&mut h);
+    for (name, path) in &setup.modules {
+        name.hash(&mut h);
+        std::fs::read(path).unwrap_or_default().hash(&mut h);
+    }
+    format!("{module}@nif{:08x}", h.finish() as u32)
 }
 
 /// The image `potion release --target` builds NIFs in.
@@ -1298,12 +1348,28 @@ pub fn build_nif(out: &CompileOutput, out_dir: &Path, target_dir: Option<&Path>)
     };
     let built = target_dir.join("release").join(lib_file);
     let ext = if cfg!(windows) { "dll" } else { "so" };
-    let dest = out_dir.join(format!("{}.{ext}", out.beam()));
+    let lib = codegen::beam_module(out.nif.as_deref().unwrap_or(&out.module));
+    let dest = out_dir.join(format!("{lib}.{ext}"));
+    // Libraries of earlier builds: a running system keeps the one it
+    // loaded (an open file stays when its name goes).
+    remove_stale_natives(out_dir, &out.beam(), &lib);
     // Copy to a temp name and rename, so a running VM never maps a half-written file.
     let tmp = dest.with_extension("tmp");
     std::fs::copy(&built, &tmp).map_err(|e| format!("could not copy {}: {e}", built.display()))?;
     std::fs::rename(&tmp, &dest).map_err(io)?;
     Ok(Some(dest))
+}
+
+/// Removes `<beam>@nif*` files (`.beam` and libraries) other than `keep`'s.
+fn remove_stale_natives(out_dir: &Path, beam: &str, keep: &str) {
+    let prefix = format!("{beam}@nif");
+    for entry in std::fs::read_dir(out_dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&name);
+        if name.starts_with(&prefix) && stem != keep {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Loads the module in a fresh VM and asks its `'$potion_native'/0` probe
