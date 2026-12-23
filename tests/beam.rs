@@ -3711,7 +3711,7 @@ fn recursive_types() {
         export function demo(): (int, L2, int, int, int, int) {
             let e: Expr = (:add, (:neg, (:num, 2)), (:num, 5));
             let leaf: Deep = [];
-            let d: Deep = [leaf, [leaf, [leaf]]];
+            let d: Deep = [leaf, [leaf, [[]]]];
             let t = Recursive.insert(:leaf, 4);
             return (eval(e), same((1, (2, :end))), depth(d), first((:ok, t)), first((:ok, :leaf)), Recursive.to_list(t) |> List.length());
         }
@@ -3773,5 +3773,29 @@ fn recursive_types() {
     for (src, expected) in errors {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
         assert!(message.contains(expected), "{src}: {message}");
+    }
+    // Generic types of two modules that refer to each other, and literals
+    // checked against the recursive type they are given as.
+    let a = "module A {\n\
+        export type L<T> = (T, B.M<T>) | :none;\n\
+        export type Json = int | string | list<Json> | map<string, Json>;\n\
+        type Deep = list<Deep>;\n\
+        function count(j: Json): int { return match j { xs: list<Json> -> List.reduce(xs, 1, (n, x) => n + count(x)), m: map<string, Json> -> List.reduce(Map.values(m), 1, (n, x) => n + count(x)), _ -> 1 }; }\n\
+        function make(): Deep { return [[], [[]]]; }\n\
+        export function f(l: L<int>): int { return match l { (n, (m, _)) -> n + m, :none -> 0 }; }\n\
+        export function g(): (int, int, int) { let n = 0; for x in make() { n = n + 1; } return (f((1, (2, :none))), count([[1], [\"a\", {[\"k\"]: [2]}]]), n); }\n\
+    }\n";
+    let b = "module B { export type M<U> = (U, A.L<U>); }\n";
+    let dir2 = out_dir("recursive_types_generic");
+    build_files(&[("A.potion", a), ("B.potion", b)], &potion::Options::default(), &dir2);
+    assert_erlang(&dir2, &["'Potion.A':g() =:= {3, 8, 2}"]);
+    let pairs: &[(&str, &str, &str)] = &[
+        ("module A { export type L<T> = (T, B.M<T>) | :none; export function f(l: L<int>): int { return 1; } }", "module B { export type M<U> = (U, A.L<int>); }", "`A.L` must refer to itself as `A.L<T>`"),
+        ("module A { export type L = (int, B.M); export function f(l: L): int { return 1; } }", "module B { export type M = (int, A.L); }", "type `L` has no values"),
+        ("module A { export type E = (:num, int) | (:add, B.E2, B.E2); export function f(): E { let e: E = (:mul, 1); return e; } }", "module B { export type E2 = (:neg, A.E) | A.E; }", "expected `A.E`, found `(:mul, int)`"),
+    ];
+    for (a, b, expected) in pairs {
+        let message = compile_error(&[("A.potion", a), ("B.potion", b)], &potion::Options::default());
+        assert!(message.contains(expected), "{a} {b}: {message}");
     }
 }

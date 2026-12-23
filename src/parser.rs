@@ -411,9 +411,18 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
         finish_recursive(&full, d.params.clone(), def)?;
         Ok(Type::Rec(full, args))
     }
+    // The module's types that name other modules' types may come back to
+    // themselves through them: `resolve::qualified_types` expands those,
+    // by their full name.
+    let deferred: Vec<String> = module.types.iter().filter(|d| !d.native && has_qualified_name(&d.ty)).map(|d| d.name.clone()).collect();
     let fix = |t: &mut Type, span: Span, tparams: &[String]| -> Result<()> {
         *t = t
-            .resolve(&|n, a| expand(n, a, &decls, &mut Vec::new(), tparams, &me))
+            .resolve(&|n, a| {
+                if deferred.iter().any(|d| d == n) && !tparams.iter().any(|p| p == n) {
+                    return Ok(Type::Named(format!("{me}.{n}"), a));
+                }
+                expand(n, a, &decls, &mut Vec::new(), tparams, &me)
+            })
             .and_then(|t| recheck(&t))
             .map_err(|m| CompileError::new(m, span))?;
         Ok(())
@@ -477,6 +486,18 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
         resolve_types(s, prelude)?;
     }
     Ok(())
+}
+
+/// Whether `t` names another module's type (`Shop.Price`).
+fn has_qualified_name(t: &Type) -> bool {
+    let found = std::cell::Cell::new(false);
+    let _ = lenient(|| {
+        t.resolve(&|n, a| {
+            found.set(found.get() || n.contains('.'));
+            Ok(Type::Named(n.to_string(), a))
+        })
+    });
+    found.get()
 }
 
 /// Calls `f` on every type written in the module's functions and extern

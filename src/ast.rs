@@ -359,6 +359,7 @@ impl Type {
             Type::Struct(n, args) => Type::Struct(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             Type::Native(n, args) => Type::Native(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             Type::Rec(n, args) => Type::Rec(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
+            Type::Named(n, args) => Type::Named(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             t => t.clone(),
         })
     }

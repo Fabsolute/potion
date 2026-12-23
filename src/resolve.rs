@@ -269,11 +269,11 @@ pub fn qualified_types(module: &mut Module, modules: &dyn Fn(&str) -> Option<Mod
     crate::parser::each_type(module, &mut fix)?;
     for d in module.types.iter_mut() {
         if has_qualified(&d.ty) {
-            d.ty = d
-                .ty
-                .resolve(&|n, a| expand(&me, n, a, modules, &mut Vec::new()))
-                .and_then(|t| recheck(&t))
-                .map_err(|m| CompileError::new(m, d.span))?;
+            // Through `expand`, so a type that comes back to itself through
+            // another module is kept by name here too.
+            let own: Vec<Type> = d.params.iter().map(|p| Type::Var(p.clone())).collect();
+            let full = format!("{}.{}", me.name, d.name);
+            d.ty = expand(&me, &full, own, modules, &mut Vec::new()).and_then(|t| recheck(&t)).map_err(|m| CompileError::new(m, d.span))?;
         }
     }
     // A topic's type, resolved with the functions' (`child@Chat` held it).
@@ -559,9 +559,11 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
     // The definition may name types of further modules, written from its own module.
     let body = |args: &[Type], stack: &mut Vec<(String, Vec<Type>)>| -> Result<Type, String> {
         stack.push((full.clone(), args.to_vec()));
+        // Its parameters first: the types it names are then reached with
+        // the arguments they are given here.
         let t = lenient(|| {
-            d.ty.resolve(&|n, a| expand(&target, n, a, modules, &mut stack.clone()))
-                .and_then(|b| b.subst(&|v| d.params.iter().position(|p| p == v).map(|i| args[i].clone())))
+            d.ty.subst(&|v| d.params.iter().position(|p| p == v).map(|i| args[i].clone()))
+                .and_then(|b| b.resolve(&|n, a| expand(&target, n, a, modules, &mut stack.clone())))
         });
         stack.pop();
         t

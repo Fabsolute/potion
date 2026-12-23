@@ -1089,6 +1089,18 @@ fn buildable(module: &Module) -> Result<()> {
     Ok(())
 }
 
+/// Whether a recursive type appears in `t`.
+fn holds_recursive(t: &Type) -> bool {
+    match t {
+        Type::Rec(..) => true,
+        Type::List(e) | Type::Pid(e) | Type::Server(e) => holds_recursive(e),
+        Type::Map(k, v) => holds_recursive(k) || holds_recursive(v),
+        Type::Fn(ps, r) => ps.iter().any(holds_recursive) || holds_recursive(r),
+        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Native(_, ts) | Type::Named(_, ts) => ts.iter().any(holds_recursive),
+        _ => false,
+    }
+}
+
 /// The field types of a value of type `S<args>`.
 fn struct_fields(s: &str, args: &[Type]) -> Vec<Type> {
     STRUCTS.with(|m| {
@@ -1497,7 +1509,7 @@ impl FnCtx<'_> {
 
     /// The value of `let` or `return`: a `match` there may have block arms.
     fn value_expr(&self, e: &mut Expr, scopes: &mut Scopes, mode: Mode) -> Result<Type> {
-        if let (ExprKind::Lambda(_) | ExprKind::Var(_) | ExprKind::FnRef(..), Mode::Value(expected)) = (&e.kind, &mode) {
+        if let (ExprKind::Lambda(_) | ExprKind::Var(_) | ExprKind::FnRef(..) | ExprKind::List(_) | ExprKind::Map(_), Mode::Value(expected)) = (&e.kind, &mode) {
             return self.expr_expecting(e, expected.as_ref(), scopes);
         }
         if matches!(e.kind, ExprKind::Match(..)) {
@@ -2048,12 +2060,7 @@ impl FnCtx<'_> {
                             LAMBDA_READS.with(|r| r.borrow_mut().push((id, name.clone(), span)));
                         }
                     }
-                    // A recursive type that is a list, tuple, ... is used as
-                    // one (a union stays: `match` opens it).
-                    match t.unfold() {
-                        Type::Union(_) => t,
-                        u => u,
-                    }
+                    t
                 }
                 // A function of this module as a value.
                 None if self.sigs.contains_key(name.as_str()) => {
@@ -2277,6 +2284,12 @@ impl FnCtx<'_> {
         if self.pure {
             pure_type(self.name, &ty, span)?;
         }
+        // A recursive type that is a list, tuple, ... is used as one (a
+        // union stays: `match` opens it).
+        let ty = match ty.unfold() {
+            u @ (Type::List(_) | Type::Tuple(_) | Type::Map(..)) if matches!(ty, Type::Rec(..)) => u,
+            _ => ty,
+        };
         e.ty = Some(ty.clone());
         Ok(ty)
     }
@@ -3820,6 +3833,36 @@ impl FnCtx<'_> {
                 let t = self.expr(e, scopes);
                 self.want.borrow_mut().take();
                 t
+            }
+            // A list or map literal where a recursive type is expected: its
+            // values are checked against what it holds (`[[1], ["a"]]` is a
+            // `Json`, not a list of two kinds of lists).
+            ExprKind::List(_) | ExprKind::Map(_) if expected.is_some_and(holds_recursive) => {
+                let want = expected.unwrap().unfold();
+                let members = want.members();
+                let lists: Vec<&Type> = members.iter().filter(|m| matches!(m, Type::List(_))).collect();
+                let maps: Vec<&Type> = members.iter().filter(|m| matches!(m, Type::Map(..))).collect();
+                let t = match (&mut e.kind, lists.as_slice(), maps.as_slice()) {
+                    (ExprKind::List(items), [Type::List(elem)], _) => {
+                        for item in items.iter_mut() {
+                            let t = self.expr_expecting(item, Some(elem), scopes)?;
+                            coerce(elem, item, &t)?;
+                        }
+                        Type::List(elem.clone())
+                    }
+                    (ExprKind::Map(entries), _, [Type::Map(kt, vt)]) => {
+                        for (k, v) in entries.iter_mut() {
+                            let t = self.expr_expecting(k, Some(kt), scopes)?;
+                            coerce(kt, k, &t)?;
+                            let t = self.expr_expecting(v, Some(vt), scopes)?;
+                            coerce(vt, v, &t)?;
+                        }
+                        Type::Map(kt.clone(), vt.clone())
+                    }
+                    _ => return self.expr(e, scopes),
+                };
+                e.ty = Some(t.clone());
+                Ok(t)
             }
             _ => self.expr(e, scopes),
         }
