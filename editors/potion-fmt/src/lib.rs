@@ -478,6 +478,8 @@ pub fn format(src: &str) -> Result<String, FormatError> {
     let generics = generic_brackets(&tokens);
     // Open `<` of `list<...>` types.
     let mut generic_depth = 0usize;
+    // In `migrate 1.0.0-rc.1 to 0.2 {`: versions keep their `-` joined.
+    let mut version_header = false;
     let mut prev_generic_open = false;
 
     for (idx, tok) in tokens.iter().enumerate() {
@@ -486,6 +488,9 @@ pub fn format(src: &str) -> Result<String, FormatError> {
             out.pending_blank = true;
         }
         let t = tok.text.as_str();
+        if matches!(t, "{" | ";") {
+            version_header = false;
+        }
         let mut unary = false;
 
         if tok.kind == Kind::Comment {
@@ -663,6 +668,10 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 if t == "!" {
                     unary = true;
                 }
+                if p == "migrate" && tok.kind == Kind::Number {
+                    version_header = true;
+                }
+                let space = space && !(version_header && (t == "-" || p == "-"));
                 out.push(t, space);
                 if generic_open {
                     generic_depth += 1;
@@ -1157,6 +1166,12 @@ return n;
     #[test]
     fn typed_pattern_with_two_type_arguments() {
         let src = "module M {\n    function f(j: Json): int {\n        return match j {\n            fields: map<string, Json> -> 1,\n            _ -> 0,\n        };\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), src);
+    }
+
+    #[test]
+    fn migrate_versions() {
+        let src = "server C(n: int) {\n    migrate 1.0.0-rc.1 to 1.0.10 {\n        upgrade n(m: int): int {\n            return m - 1;\n        }\n    }\n\n    migrate 0.1 to 0.2 {}\n}\n";
         assert_eq!(format(src).unwrap(), src);
     }
 }
