@@ -1,0 +1,11 @@
+// The main part of `User`: the fields, in the main file `user.potion`.
+partial struct User(name: string, age: int) {
+    export function birthday(user: User): User {
+        return {...user, age: user.age + 1};
+    }
+
+    // Private, and still visible in the other parts.
+    function years(user: User): string {
+        return Int.to_string(user.age);
+    }
+}

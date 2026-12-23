@@ -512,6 +512,16 @@ pub struct Module {
     pub server: bool,
     /// `supervisor App(strategy: :one_for_one) { child ...; }`.
     pub supervisor: Option<Supervisor>,
+    /// `partial module Shop`: one part of a declaration split over files
+    /// (see `crate::partial`). After merging, the merged declaration.
+    pub partial: bool,
+    /// A struct or server written with its parentheses (its fields); a
+    /// part of a `partial` one without them has `fields: Some(vec![])`.
+    pub parens: bool,
+    /// The files of the declaration's group (`User.potion`, then the
+    /// `User.<part>.potion` files): `Span::file` indexes this. Empty when
+    /// there is only one file.
+    pub parts: Vec<std::path::PathBuf>,
 }
 
 /// A `supervisor` declaration's options and children.

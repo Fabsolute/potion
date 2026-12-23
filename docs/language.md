@@ -1918,6 +1918,69 @@ module News {
   `[]`, `publish` and `leave` do nothing, and `join` raises.
 - Keys never become atoms, and no Elixir is needed.
 
+## Partial declarations
+
+A `module`, `struct` or `server` can be split over several files with
+`partial`. The compiler merges the parts into one declaration (one BEAM
+module, one native library): callers see no difference.
+
+```potion
+// file: partial/User.potion
+// The main part, in the main file: the fields.
+partial struct User(name: string, age: int) {
+    export function birthday(user: User): User {
+        return {...user, age: user.age + 1};
+    }
+
+    function years(user: User): string {
+        return Int.to_string(user.age);
+    }
+}
+```
+
+```potion
+// file: partial/User.text.potion
+// Another part: no parentheses, only functions.
+partial struct User {
+    export function label(user: User): string {
+        return "${user.name} (${years(user)})";
+    }
+}
+```
+
+- The parts are in one folder: one in the main file `User.potion`, every
+  other one in `User.<part>.potion` next to it (one word after the dot).
+  `User` is the main file's name, not the declaration's: `shop.potion` may
+  hold `partial struct User`, continued in `shop.text.potion`. A part in
+  any other file is an error that names the file it belongs in.
+- Every part says `partial` (first: `partial pure module`), with the same
+  kind and the same `namespace`. A file has at most one part of a
+  declaration, and may hold other declarations too.
+- For a `struct` or `server`, only the part in the main file has the
+  parentheses with the fields (`()` for a server without state) and the
+  type parameters (`Page<T>`). The parts of a `module` are all alike;
+  `partial pure module` makes only that part's functions pure.
+- A server's `call`s and `cast`s can be in any part; `init`, `receive` and
+  `terminate` are in one part each.
+- The declaration's private functions, `type`s and structs are visible in
+  every part. A name is defined once in all parts: the error shows both
+  places.
+- `use` lines and `extern` blocks count only for their own file.
+- A `partial` declaration with only its main part is a warning (a part
+  under a misspelled name would otherwise go unnoticed). A part in
+  `User.text.potion` with no matching part in `User.potion` is an error.
+- Errors, warnings and crash reports name the file of the part.
+- A `supervisor` cannot be partial; an unnamed child supervisor
+  (`Payments();`) holds some of its children without adding to paths. A
+  struct declared inside a module cannot be partial either (its module can
+  be). A lib module cannot be extended: `partial module List` replaces the
+  lib's `List`, as `module List` does.
+
+Outside a project, a module found as `User.potion` brings its
+`User.*.potion` files along, and a part file given on the command line
+starts from its main file. The [partial example](../examples/partial) has
+a partial struct and a partial server.
+
 ## Calling other modules
 
 ```potion

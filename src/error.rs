@@ -1,14 +1,17 @@
 //! Source positions and compiler diagnostics.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Span {
     pub line: usize,
     pub col: usize,
+    /// Which file of a `partial` declaration's parts (see `Module::parts`):
+    /// 0 for the main file `User.potion`, and for every other declaration.
+    pub file: u32,
 }
 
 impl Span {
     pub fn new(line: usize, col: usize) -> Self {
-        Span { line, col }
+        Span { line, col, file: 0 }
     }
 }
 

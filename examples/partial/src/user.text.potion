@@ -1,0 +1,7 @@
+// Another part of `User`, in `user.<part>.potion` next to `user.potion`:
+// no parentheses, only functions.
+partial struct User {
+    export function label(user: User): string {
+        return "${user.name} (${years(user)})";
+    }
+}

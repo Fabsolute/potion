@@ -122,7 +122,7 @@ fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
 }
 
 fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
-    let mut p = Parser { tokens, pos: 0, in_server: false, for_arrow: None };
+    let mut p = Parser { tokens, pos: 0, in_server: false, for_arrow: None, partial_struct: false };
     // `namespace` and `use` are only words here, so they stay usable as names.
     let mut namespace = None;
     if p.word("namespace") {
@@ -174,6 +174,9 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
             private_structs: Vec::new(),
             server: false,
             supervisor: None,
+            partial: false,
+            parens: false,
+            parts: Vec::new(),
         };
         return Ok(module);
     }
@@ -183,18 +186,37 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
     // Any number of `struct`s and at most one `module`, in any order.
     let mut decls: Vec<Module> = Vec::new();
     loop {
+        // `partial` is only a word before a declaration's keyword.
+        let partial_span = p.span();
+        let partial = p.word("partial")
+            && (matches!(p.tok_at(1), Some(Tok::Module | Tok::Pure))
+                || (["struct", "server", "supervisor"].iter().any(|w| p.word_at(1, w)) && matches!(p.tok_at(2), Some(Tok::Ident(_)))));
+        if partial {
+            p.advance();
+            if p.word("supervisor") {
+                return Err(CompileError::new(
+                    "a supervisor cannot be partial: put some of its children in an unnamed child supervisor of their own \
+                     (`supervisor Payments { ... }`, listed as `Payments();`), which adds nothing to paths",
+                    partial_span,
+                ));
+            }
+        }
         let at = |w: &str| p.word(w) && matches!(p.tok_at(1), Some(Tok::Ident(_)));
         let (at_struct, at_server, at_supervisor) = (at("struct"), at("server"), at("supervisor"));
         if !at_struct && !at_server && !at_supervisor && !matches!(p.peek(), Tok::Module | Tok::Pure) {
             break;
         }
         let mut d = if at_struct || at_server {
-            p.structure(at_server)?
+            p.partial_struct = partial;
+            let d = p.structure(at_server);
+            p.partial_struct = false;
+            d?
         } else if at_supervisor {
             p.supervisor()?
         } else {
             p.module()?
         };
+        d.partial = partial;
         if let Some(ns) = &namespace {
             d.name = format!("{ns}.{}", d.name);
         }
@@ -606,6 +628,9 @@ struct Parser {
     /// In the head of `[for ... => v]`: the position of its `=>`, which
     /// does not make the `(...)` before it a lambda.
     for_arrow: Option<usize>,
+    /// Parsing a `partial struct` or `partial server`: another part may
+    /// leave out the parentheses.
+    partial_struct: bool,
 }
 
 impl Parser {
@@ -724,6 +749,18 @@ impl Parser {
         }
         let (type_params, type_defaults) = self.type_params_with_defaults()?;
         let form = format!("the fields go in parentheses: `{kind} {name}(name: string, age: int) {{ functions }}`");
+        if *self.peek() == Tok::LBrace && self.partial_struct {
+            // Another part of a `partial` struct or server: only functions.
+            self.advance();
+            let outer = std::mem::replace(&mut self.in_server, server);
+            let body = self.module_body(name, span, false, Some(Vec::new()), type_params);
+            self.in_server = outer;
+            let mut m = body?;
+            m.span = span;
+            m.server = server;
+            m.type_defaults = type_defaults;
+            return Ok(m);
+        }
         if *self.peek() == Tok::LBrace {
             return Err(CompileError::new(form, self.span()));
         }
@@ -766,6 +803,7 @@ impl Parser {
         m.span = span;
         m.server = server;
         m.type_defaults = type_defaults;
+        m.parens = true;
         Ok(m)
     }
 
@@ -1002,6 +1040,9 @@ impl Parser {
             private_structs: Vec::new(),
             server: false,
             supervisor: None,
+            partial: false,
+            parens: false,
+            parts: Vec::new(),
         })
     }
 
@@ -1061,6 +1102,12 @@ impl Parser {
                 types.push(TypeDecl { name: tname, params, defaults, converts_to: None, ty, export, native: false, span: tspan });
                 continue;
             }
+            if self.word("partial") && (self.word_at(1, "struct") || self.word_at(1, "server")) {
+                return Err(CompileError::new(
+                    "a struct inside a module cannot be partial: its module can be (`partial module Shop`)",
+                    self.span(),
+                ));
+            }
             // `struct Item { ... }` inside a module: private to it.
             if self.word("struct") && matches!(self.tok_at(1), Some(Tok::Ident(_))) {
                 let span = self.span();
@@ -1108,6 +1155,9 @@ impl Parser {
             private_structs: Vec::new(),
             server: false,
             supervisor: None,
+            partial: false,
+            parens: false,
+            parts: Vec::new(),
         })
     }
 
@@ -2602,7 +2652,7 @@ impl Parser {
                     match part {
                         TemplatePart::Text(t) => pieces.push(TemplatePiece::Text(t)),
                         TemplatePart::Code(tokens) => {
-                            let mut inner = Parser { tokens, pos: 0, in_server: self.in_server, for_arrow: None };
+                            let mut inner = Parser { tokens, pos: 0, in_server: self.in_server, for_arrow: None, partial_struct: false };
                             let e = inner.expr()?;
                             if *inner.peek() != Tok::Eof {
                                 return Err(inner.unexpected("`}` to end the value in `${...}`"));
@@ -2815,7 +2865,7 @@ mod tests {
     use crate::lexer::lex;
 
     fn parse_expr(src: &str) -> Expr {
-        let mut p = Parser { tokens: lex(src).unwrap(), pos: 0, in_server: false, for_arrow: None };
+        let mut p = Parser { tokens: lex(src).unwrap(), pos: 0, in_server: false, for_arrow: None, partial_struct: false };
         p.expr().unwrap()
     }
 
@@ -2912,7 +2962,7 @@ mod tests {
         assert_eq!(show(&parse_expr("(a)")), "a");
         assert_eq!(show(&parse_expr("((int) x, (1, 2),)")), "(((int) x), (1, 2))");
         for bad in ["{:ok, 5}", "{1}", "()", "{status, 5}", "{name, count + 1}"] {
-            let mut p = Parser { tokens: lex(bad).unwrap(), pos: 0, in_server: false, for_arrow: None };
+            let mut p = Parser { tokens: lex(bad).unwrap(), pos: 0, in_server: false, for_arrow: None, partial_struct: false };
             let err = p.expr().unwrap_err().message;
             assert!(err.contains("tuple"), "{bad}: {err}");
         }
@@ -2939,14 +2989,14 @@ mod tests {
         assert!(matches!(&**rest, Pattern::Name(n, _) if n == "rest"));
         assert!(parse(lex("module M { function f() { let [...a, b] = g(); } }").unwrap()).unwrap_err().message.contains("goes last"));
         assert_eq!(show(&parse_expr("{a: 1, ...m, b: 2, ...n}")), "merge(%{merge(%{:a => 1}, m) | :b => 2}, n)");
-        let mut p = Parser { tokens: lex("{m | tea: 4}").unwrap(), pos: 0, in_server: false, for_arrow: None };
+        let mut p = Parser { tokens: lex("{m | tea: 4}").unwrap(), pos: 0, in_server: false, for_arrow: None, partial_struct: false };
         assert!(p.expr().unwrap_err().message.contains("{...m, key: value}"));
         assert_eq!(show(&parse_expr("{a: {b: 1}}")), "%{:a => %{:b => 1}}");
         assert_eq!(show(&parse_expr("m[\"a\"][k].b.c + 1")), "(m[\"a\"][k].b.c + 1)");
         assert_eq!(show(&parse_expr("f().x")), "f().x");
         assert_eq!(show(&parse_expr("System.Math.f(1).y")), "System.Math.f(1).y");
         assert_eq!(show(&parse_expr("-m.x")), "(-m.x)");
-        let mut p = Parser { tokens: lex("{f(): 1}").unwrap(), pos: 0, in_server: false, for_arrow: None };
+        let mut p = Parser { tokens: lex("{f(): 1}").unwrap(), pos: 0, in_server: false, for_arrow: None, partial_struct: false };
         assert!(p.expr().unwrap_err().message.contains("map key"));
         // A dot call: a function of the value's struct (checked by the type checker).
         assert_eq!(show(&parse_expr("m[1].x(2)")), "m[1].x(2)");

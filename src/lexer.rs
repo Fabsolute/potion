@@ -198,6 +198,36 @@ fn template_end(chars: &[char], mut i: usize) -> std::result::Result<usize, Stri
     Err(unended())
 }
 
+/// [`lex`] for the file `file` of a group of parts (see `Span::file`).
+pub fn lex_in(src: &str, file: u32) -> Result<Vec<Token>> {
+    let stamp = |mut s: Span| {
+        s.file = file;
+        s
+    };
+    fn all(tokens: &mut [Token], stamp: &dyn Fn(Span) -> Span) {
+        for t in tokens {
+            t.span = stamp(t.span);
+            if let Tok::Template(parts) = &mut t.tok {
+                for p in parts {
+                    if let TemplatePart::Code(code) = p {
+                        all(code, stamp);
+                    }
+                }
+            }
+        }
+    }
+    match lex(src) {
+        Ok(mut tokens) => {
+            all(&mut tokens, &stamp);
+            Ok(tokens)
+        }
+        Err(mut e) => {
+            e.span = stamp(e.span);
+            Err(e)
+        }
+    }
+}
+
 pub fn lex(src: &str) -> Result<Vec<Token>> {
     let chars: Vec<char> = src.chars().collect();
     let mut i = 0;

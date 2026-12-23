@@ -128,7 +128,17 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
     let checkers = Checkers::default();
     let pure_direct: HashSet<String> =
         module.functions.iter().filter(|f| f.pure && !entries.contains(&f.name)).map(|f| f.name.clone()).collect();
+    // A `partial` declaration: each function's lines are in its own file.
+    let mut file = 0;
+    let file_attr = |k: u32, line: usize| {
+        let path = module.parts.get(k as usize).map(|p| p.display().to_string()).unwrap_or_else(|| source.to_string());
+        format!("{{attribute,{line},file,{{{},{line}}}}}", string_lit(&path))
+    };
     for f in &module.functions {
+        if f.span.file != file && !module.parts.is_empty() {
+            file = f.span.file;
+            forms.push(file_attr(file, f.span.line));
+        }
         // A spec for every Potion function that exists under its own name on the BEAM.
         if !f.pure || entries.contains(&f.name) {
             forms.push(spec(f, &f.name));
@@ -156,6 +166,9 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
         }
     }
 
+    if file != 0 {
+        forms.push(file_attr(0, l));
+    }
     if has_pure {
         forms.push(format!(
             "{{function,{l},{},0,[{{clause,{l},[],[],[{{atom,{l},false}}]}}]}}",

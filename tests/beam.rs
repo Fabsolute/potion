@@ -3969,3 +3969,84 @@ fn release_package() {
     let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(["release", "--target", "windows"]).current_dir(&root).output().unwrap();
     assert!(String::from_utf8_lossy(&o.stderr).contains("unknown target `windows`"));
 }
+
+#[test]
+fn partial_declarations() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let root = out_dir("partial");
+    copy_dir(Path::new("examples/partial"), &root);
+    let potion = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(&root).output().unwrap();
+        (String::from_utf8_lossy(&o.stdout).trim().to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let (out, err) = potion(&["run", "Shop", "demo"]);
+    assert_eq!(out, "{<<\"Ada (37)\">>,2}", "{err}");
+    assert!(!err.contains("warning"), "{err}");
+    // One BEAM module for the declaration.
+    assert!(root.join("_build/Potion.User.beam").exists() && !root.join("_build/Potion.User.text.beam").exists());
+
+    let src = root.join("src");
+    let check = |file: &str, text: &str| {
+        std::fs::write(src.join(file), text).unwrap();
+        let (_, err) = potion(&["check"]);
+        std::fs::remove_file(src.join(file)).unwrap();
+        err
+    };
+    // The same name in two parts: both places.
+    let err = check("user.more.potion", "partial struct User {\n    export function birthday(u: User): User { return u; }\n}\n");
+    assert!(err.contains("function `birthday` is also defined in user.potion:3") && err.contains("user.more.potion:2:5"), "{err}");
+    // Only the main part has the parentheses; every part has the same kind.
+    let err = check("user.more.potion", "partial struct User(x: int) {\n}\n");
+    assert!(err.contains("only the part in `user.potion` has the parentheses"), "{err}");
+    let err = check("user.more.potion", "partial module User {\n}\n");
+    assert!(err.contains("this part of `User` is a module, but the part in user.potion:2 is a struct"), "{err}");
+    // A part needs its main part, in the main file; names have one more word.
+    let err = check("user.more.potion", "partial module Other {\n}\n");
+    assert!(err.contains("`partial module Other` in `user.more.potion` has no matching part in `user.potion`"), "{err}");
+    let err = check("user.a.b.potion", "partial struct User {\n}\n");
+    assert!(err.contains("goes in `user.potion` or in `user.<part>.potion`"), "{err}");
+    let err = check("app.potion", "partial supervisor App { }\n");
+    assert!(err.contains("a supervisor cannot be partial") && err.contains("`Payments();`"), "{err}");
+    let err = check("solo.potion", "partial module Solo {\n    export function f(): int { return 1; }\n}\n");
+    assert!(err.contains("warning: `partial module Solo` has no other part"), "{err}");
+    let err = check("shop2.potion", "module Shop2 {\n    partial struct Item(n: int);\n}\n");
+    assert!(err.contains("a struct inside a module cannot be partial"), "{err}");
+    // Extern blocks and `use` lines count only for their own file.
+    let err = check("counter.more.potion", "partial server Counter {\n    export call top(state: Counter): int { return erlang.max(state.count, 1); }\n}\n");
+    assert!(err.contains("`erlang.max` is declared in the extern block of counter.ops.potion:2, which counts only for that file"), "{err}");
+    std::fs::create_dir_all(src.join("geo")).unwrap();
+    std::fs::write(src.join("geo/point.potion"), "namespace Geo;\nstruct Point(x: int) { export function get(p: Point): int { return p.x; } }\n").unwrap();
+    std::fs::write(src.join("user.geo.potion"), "use Geo;\npartial struct User {\n    export function px(): int { return Point.get(Point(x: 1)); }\n}\n").unwrap();
+    let err = check("user.more.potion", "partial struct User {\n    export function py(): int { return Point.get(Point(x: 2)); }\n}\n");
+    assert!(err.contains("unknown module `Point`") && err.contains("user.more.potion:2"), "{err}");
+    // Errors name the part's file; so do crash reports.
+    let err = check("user.more.potion", "partial struct User {\n    export function n(u: User): int { return u.name; }\n}\n");
+    assert!(err.contains("user.more.potion:2:"), "{err}");
+    std::fs::write(src.join("user.more.potion"), "partial struct User {\n    export function boom(u: User): int {\n        return 1 / (u.age - u.age);\n    }\n}\n").unwrap();
+    std::fs::write(src.join("crash.potion"), "module Crash { export function go(): int { return User.boom(User(name: \"a\", age: 1)); } }\n").unwrap();
+    let (_, err) = potion(&["run", "Crash", "go"]);
+    assert!(err.contains("user.more.potion\"},{line,3}"), "{err}");
+
+    // Outside a project: the parts are found next to the main file.
+    let loose = out_dir("partial_loose");
+    std::fs::create_dir_all(&loose).unwrap();
+    for f in ["user.potion", "user.text.potion"] {
+        std::fs::copy(Path::new("examples/partial/src").join(f), loose.join(f.replacen("user", "User", 1))).unwrap();
+    }
+    std::fs::write(loose.join("Main.potion"), "module Main { export function go(): string { return User.label(User(name: \"Bo\", age: 9)); } }\n").unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(["run", "Main.potion", "go"]).current_dir(&loose).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "<<\"Bo (9)\">>", "{}", String::from_utf8_lossy(&o.stderr));
+    // The editor's check of one part sees the whole declaration.
+    let part = loose.join("User.text.potion");
+    let text = std::fs::read_to_string(&part).unwrap();
+    let m = potion::check_file(&part, &text, &[]).unwrap();
+    assert!(m.partial && m.functions.iter().any(|f| f.name == "birthday") && m.parts.len() == 2);
+    let bad = text.replace("years(user)", "years(user, 1)");
+    let e = potion::check_file(&part, &bad, &[]).unwrap_err();
+    assert_eq!(e.span.file, 1, "{e}");
+    let e = potion::check_file(&loose.join("User.potion"), &std::fs::read_to_string(loose.join("User.potion")).unwrap().replace("age: int", "age: string"), &[]).unwrap_err();
+    assert!(e.message.contains("(in User.potion:") || e.span.file == 0, "{e}");
+}

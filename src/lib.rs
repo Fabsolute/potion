@@ -13,6 +13,7 @@ pub mod inline;
 pub mod lexer;
 pub mod lock;
 pub mod parser;
+pub mod partial;
 pub mod project;
 pub mod release;
 pub mod resolve;
@@ -97,6 +98,9 @@ pub struct CompileOutput {
     pub extern_only: bool,
     /// `module` or `struct`.
     pub kind: &'static str,
+    /// The files of a `partial` declaration (see `partial`), with their
+    /// text: a warning's `Span::file` picks one. Empty for one file.
+    pub parts: Vec<(PathBuf, String)>,
 }
 
 impl CompileOutput {
@@ -107,7 +111,13 @@ impl CompileOutput {
     }
 
     pub fn render_warnings(&self) -> Vec<String> {
-        self.warnings.iter().map(|w| w.render(&self.path.display().to_string(), &self.source)).collect()
+        self.warnings
+            .iter()
+            .map(|w| match self.parts.get(w.span.file as usize) {
+                Some((path, source)) => w.render(&path.display().to_string(), source),
+                None => w.render(&self.path.display().to_string(), &self.source),
+            })
+            .collect()
     }
 }
 
@@ -190,27 +200,93 @@ fn compile_units(
     project: Option<&project::Project>,
 ) -> Result<Vec<CompileOutput>, FileError> {
     struct Unit {
+        /// The declaration's own file (its main file, for a `partial` one).
         path: PathBuf,
         source: String,
         module: ast::Module,
         /// A `lib` module: compiled only if called.
         lib: bool,
+        /// The files of its group (see `partial`), when there are several.
+        parts: Vec<(PathBuf, String)>,
+        /// Which group it came from: declarations of one group share `use`
+        /// lines and extern blocks.
+        group: usize,
+        /// Warnings found while merging `partial` declarations.
+        notes: Vec<Warning>,
     }
-    // One unit for each declaration of the file (its module and structs).
-    let parse_unit = |path: PathBuf, source: String| -> Result<Vec<Unit>, FileError> {
-        match lexer::lex(&source).and_then(parser::parse) {
-            Ok(module) => Ok(module
-                .split()
-                .into_iter()
-                .map(|module| Unit { path: path.clone(), source: source.clone(), module, lib: false })
-                .collect()),
-            Err(error) => Err(FileError { path, source, error }),
+    impl Unit {
+        /// The error, in the file of the part it is in.
+        fn err(&self, error: CompileError) -> FileError {
+            match self.parts.get(error.span.file as usize) {
+                Some((path, source)) => FileError { path: path.clone(), source: source.clone(), error },
+                None => FileError { path: self.path.clone(), source: self.source.clone(), error },
+            }
+        }
+    }
+    let mut groups = 0usize;
+    // One unit for each declaration of a group of files (see `partial`).
+    let mut parse_group = |mut files: Vec<(PathBuf, String)>| -> Result<Vec<Unit>, FileError> {
+        partial::order_group(&mut files);
+        groups += 1;
+        match partial::parse_group(&files, builtin::prelude()) {
+            Ok((decls, warnings)) => {
+                let parts = if files.len() > 1 { files.clone() } else { Vec::new() };
+                let mut out: Vec<Unit> = decls
+                    .into_iter()
+                    .map(|module| {
+                        let (path, source) = files[module.span.file as usize].clone();
+                        Unit { path, source, module, lib: false, parts: parts.clone(), group: groups, notes: Vec::new() }
+                    })
+                    .collect();
+                for w in warnings {
+                    if let Some(u) = out.iter_mut().find(|u| u.module.partial && u.module.span == w.span) {
+                        u.notes.push(w);
+                    }
+                }
+                Ok(out)
+            }
+            Err(error) => {
+                let (path, source) = files.get(error.span.file as usize).cloned().unwrap_or_default();
+                Err(FileError { path, source, error })
+            }
         }
     };
 
     let mut units = Vec::new();
-    for (path, source) in files {
-        units.extend(parse_unit(path, source)?);
+    match project {
+        // A project's files, by group.
+        Some(_) => {
+            let mut rest = files;
+            while !rest.is_empty() {
+                let first = rest[0].0.clone();
+                let (group, others): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(p, _)| partial::same_group(p, &first));
+                rest = others;
+                units.extend(parse_group(group)?);
+            }
+        }
+        // Given files: each with the other files of its group on disk.
+        None => {
+            let mut done: Vec<PathBuf> = Vec::new();
+            for (path, _) in &files {
+                if done.iter().any(|d| partial::same_group(d, path)) {
+                    continue;
+                }
+                done.push(path.clone());
+                let group: Vec<(PathBuf, String)> = partial::group_on_disk(path)
+                    .into_iter()
+                    .map(|p| match files.iter().find(|(f, _)| externs_same_path(f, &p)) {
+                        Some((f, s)) => (f.clone(), s.clone()),
+                        None => {
+                            let s = std::fs::read_to_string(&p).unwrap_or_default();
+                            (p, s)
+                        }
+                    })
+                    .collect();
+                // A given file that is not on disk (yet): itself.
+                let group = if group.iter().any(|(p, _)| externs_same_path(p, path)) { group } else { vec![(path.clone(), files.iter().find(|(f, _)| f == path).map(|(_, s)| s.clone()).unwrap_or_default())] };
+                units.extend(parse_group(group)?);
+            }
+        }
     }
     let given = units.len();
     // Shared extern declarations of the whole project, with the given files'
@@ -227,9 +303,29 @@ fn compile_units(
         if units[..k].iter().any(|p| p.path == u.path) {
             continue;
         }
-        let mut whole = u.module.clone();
-        whole.structs = units[k + 1..].iter().filter(|v| v.path == u.path).map(|v| v.module.clone()).collect();
+        let file = u.module.span.file;
+        let own = |m: &ast::Module| {
+            let mut m = m.clone();
+            m.externs.retain(|e| e.span.file == file);
+            m
+        };
+        let mut whole = own(&u.module);
+        whole.structs = units[k + 1..].iter().filter(|v| v.path == u.path).map(|v| own(&v.module)).collect();
         index = index.with_file(&u.path, &whole);
+    }
+    // A part file whose only declaration went into its main part: its extern blocks.
+    for u in units.iter().filter(|u| u.module.partial) {
+        for (k, (path, _)) in u.parts.iter().enumerate() {
+            if units.iter().any(|v| v.path == *path) {
+                continue;
+            }
+            let mut whole = u.module.clone();
+            whole.name = String::new();
+            whole.functions.clear();
+            whole.structs.clear();
+            whole.externs.retain(|e| e.span.file == k as u32);
+            index = index.with_file(path, &whole);
+        }
     }
     let shared = index.shared();
     if let Some(c) = shared.collisions.first() {
@@ -252,11 +348,18 @@ fn compile_units(
                     continue;
                 }
                 if let Some(path) = find_declared(&units[i].path, &units[i].module, &c, search) {
-                    if units.iter().any(|u| externs_same_path(&u.path, &path)) {
+                    let known = |u: &Unit| externs_same_path(&u.path, &path) || u.parts.iter().any(|(p, _)| externs_same_path(p, &path));
+                    if units.iter().any(known) {
                         continue;
                     }
-                    let source = std::fs::read_to_string(&path).unwrap_or_default();
-                    units.extend(parse_unit(path, source)?);
+                    let group = partial::group_on_disk(&path)
+                        .into_iter()
+                        .map(|p| {
+                            let s = std::fs::read_to_string(&p).unwrap_or_default();
+                            (p, s)
+                        })
+                        .collect();
+                    units.extend(parse_group(group)?);
                 }
             }
         }
@@ -266,10 +369,19 @@ fn compile_units(
     let mut lib: Vec<Unit> = builtin::FILES
         .iter()
         .zip(builtin::modules())
-        .map(|((file, text), m)| Unit { path: builtin::path_of(file), source: text.to_string(), module: m.clone(), lib: true })
+        .enumerate()
+        .map(|(i, ((file, text), m))| Unit {
+            path: builtin::path_of(file),
+            source: text.to_string(),
+            module: m.clone(),
+            lib: true,
+            parts: Vec::new(),
+            group: usize::MAX - i,
+            notes: Vec::new(),
+        })
         .collect();
     for (file, text) in &options.extra_lib {
-        for mut u in parse_unit(builtin::path_of(file), text.clone())? {
+        for mut u in parse_group(vec![(builtin::path_of(file), text.clone())])? {
             u.lib = true;
             lib.push(u);
         }
@@ -294,24 +406,31 @@ fn compile_units(
             project.is_some().then_some(names.as_slice()),
         );
         if let Err(error) = result {
-            return Err(FileError { path: u.path.clone(), source: u.source.clone(), error });
+            return Err(u.err(error));
         }
     }
-    // A file's `use` lines count for all its declarations; the first one reports them.
-    for k in 0..units.len() {
-        if units[..k].iter().any(|p| p.path == units[k].path) {
-            continue;
-        }
-        let others: Vec<usize> = (k + 1..units.len()).filter(|&j| units[j].path == units[k].path).collect();
-        for j in others {
-            for i in 0..units[k].module.uses.len() {
-                let used = units[j].module.uses.get(i).is_some_and(|u| u.used);
-                units[k].module.uses[i].used |= used;
-                if let Some(u) = units[j].module.uses.get_mut(i) {
-                    u.used = true;
-                    u.known = true;
-                }
+    // A `use` line counts for every declaration that has it (the
+    // declarations of its file, and a `partial` declaration with that part):
+    // used by one, used by all; each warning is then given once.
+    {
+        let mut used: std::collections::HashMap<(usize, error::Span), bool> = Default::default();
+        for u in &units {
+            for x in &u.module.uses {
+                *used.entry((u.group, x.span)).or_default() |= x.used;
             }
+        }
+        for u in &mut units {
+            let group = u.group;
+            for x in &mut u.module.uses {
+                x.used = used[&(group, x.span)];
+            }
+        }
+    }
+    // Extern blocks count only for their own file (in a `partial` declaration).
+    for u in units.iter().filter(|u| !u.lib) {
+        let has = |m: &str, f: &str| shared.modules.get(m).is_some_and(|s| s.functions.iter().any(|(g, _)| g.name == f));
+        if let Err(error) = partial::check_extern_calls(&u.module, &has) {
+            return Err(u.err(error));
         }
     }
     // Other modules' types by their definitions.
@@ -319,7 +438,7 @@ fn compile_units(
     for u in &mut units {
         let result = resolve::qualified_types(&mut u.module, &|n| snapshot.iter().find(|m| m.name == n && !m.is_extern_only()).cloned());
         if let Err(error) = result {
-            return Err(FileError { path: u.path.clone(), source: u.source.clone(), error });
+            return Err(u.err(error));
         }
     }
     // Discovery loads every file a short name might mean, and every lib
@@ -351,7 +470,7 @@ fn compile_units(
     // Lib modules see only their own extern declarations, not the program's.
     for u in units.iter().filter(|u| !u.lib) {
         if let Err(error) = shared.check_local(&u.module) {
-            return Err(FileError { path: u.path.clone(), source: u.source.clone(), error });
+            return Err(u.err(error));
         }
     }
     for (k, u) in units.iter().enumerate() {
@@ -391,20 +510,26 @@ fn compile_units(
         if let Err(error) = typecheck::check_with(&mut u.module, interfaces) {
             let error = with_skipped_note(error, &index);
             let error = if project.is_some() { by_content_wording(error) } else { error };
-            return Err(FileError { path: u.path.clone(), source: u.source.clone(), error });
+            return Err(u.err(error));
         }
     }
 
     // Unused functions are type-checked (above) but not compiled.
-    // A file's `use` and extern warnings come once, with its first declaration.
+    // A group's `use` and extern warnings come once, with the first
+    // declaration that has them.
     let mut warnings = Vec::new();
+    let mut given_once: Vec<(usize, error::Span, String)> = Vec::new();
     for (k, u) in units.iter().enumerate() {
-        if units[..k].iter().any(|p| p.path == u.path) {
-            warnings.push(typecheck::declaration_warnings(&u.module));
-        } else {
-            let siblings: Vec<&ast::Module> = units[k + 1..].iter().filter(|v| v.path == u.path).map(|v| &v.module).collect();
-            warnings.push(typecheck::file_warnings(&u.module, &siblings));
+        let siblings: Vec<&ast::Module> = units.iter().enumerate().filter(|(j, v)| *j != k && v.group == u.group).map(|(_, v)| &v.module).collect();
+        let mut ws = u.notes.clone();
+        for w in typecheck::file_warnings(&u.module, &siblings) {
+            let key = (u.group, w.span, w.message.clone());
+            if !given_once.contains(&key) {
+                given_once.push(key);
+                ws.push(w);
+            }
         }
+        warnings.push(ws);
     }
     for u in &mut units {
         let unused: Vec<String> = typecheck::unused_functions(&u.module).iter().map(|f| f.name.clone()).collect();
@@ -412,7 +537,7 @@ fn compile_units(
     }
     // Calls of inline functions get their bodies; the functions go away.
     if let Err((i, error)) = inline::expand(units.iter_mut().map(|u| &mut u.module).collect()) {
-        return Err(FileError { path: units[i].path.clone(), source: units[i].source.clone(), error });
+        return Err(units[i].err(error));
     }
     // Rust calls from code on the BEAM go through generated pure functions.
     for u in &mut units {
@@ -427,7 +552,7 @@ fn compile_units(
             }
         }
         let Some((span, path)) = calls.first() else { continue };
-        let fail = |message: String| Err(FileError { path: u.path.clone(), source: u.source.clone(), error: CompileError::new(message, *span) });
+        let fail = |message: String| Err(u.err(CompileError::new(message, *span)));
         if options.beam_fallback {
             let setting = if options.no_nif { "`no_nif` (`--no-nif`)" } else { "`beam_fallback` (`--beam-fallback`)" };
             return fail(format!(
@@ -458,6 +583,7 @@ fn compile_units(
         warnings: Vec::new(),
         extern_only: false,
         kind: "runtime",
+        parts: Vec::new(),
     };
     let outputs: Vec<CompileOutput> = units
         .iter()
@@ -476,6 +602,7 @@ fn compile_units(
                     warnings,
                     extern_only: true,
                     kind: "module",
+                    parts: Vec::new(),
                 };
             }
             let limited = rustgen::limited_functions(&u.module, &program);
@@ -496,6 +623,7 @@ fn compile_units(
                 warnings,
                 extern_only: false,
                 kind: u.module.kind(),
+                parts: u.parts.clone(),
             }
         })
         .collect();
@@ -575,12 +703,50 @@ pub fn check_file_with(
     search: &[PathBuf],
     index: &externs::ExternIndex,
 ) -> Result<ast::Module, CompileError> {
-    let whole = parser::parse(lexer::lex(source)?)?;
+    // The other files of its group, for `partial` declarations.
+    let group: Vec<(PathBuf, String)> = {
+        let mut g: Vec<(PathBuf, String)> = partial::group_on_disk(path)
+            .into_iter()
+            .filter(|p| !externs_same_path(p, path))
+            .map(|p| {
+                let s = std::fs::read_to_string(&p).unwrap_or_default();
+                (p, s)
+            })
+            .collect();
+        g.push((path.to_path_buf(), source.to_string()));
+        partial::order_group(&mut g);
+        g
+    };
+    let me = group.iter().position(|(p, _)| p == path).unwrap_or(0) as u32;
+    // An error in another file of the group: said here, at the top.
+    let here = |mut e: CompileError| {
+        if e.span.file != me {
+            let file = group.get(e.span.file as usize).and_then(|(p, _)| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            e.message = format!("{} (in {file}:{}:{})", e.message, e.span.line, e.span.col);
+            e.span = error::Span { line: 1, col: 1, file: me };
+        }
+        e
+    };
+    let (decls, _) = if group.len() > 1 {
+        partial::parse_group(&group, builtin::prelude()).map_err(here)?
+    } else {
+        (parser::parse(lexer::lex(source)?)?.split(), Vec::new())
+    };
+    // This file's declarations, and the `partial` ones it has a part of.
+    let mine = |d: &ast::Module| {
+        d.span.file == me || (d.partial && (d.functions.iter().any(|f| f.span.file == me) || d.types.iter().any(|t| t.span.file == me)))
+    };
+    let decls: Vec<ast::Module> = decls.into_iter().filter(mine).collect();
+    if decls.is_empty() {
+        return Err(CompileError::new("nothing to check", error::Span { line: 1, col: 1, file: me }));
+    }
+    let mut whole = decls[0].clone();
+    whole.structs = decls[1..].to_vec();
+    whole.externs.retain(|e| e.span.file == me);
     let index = index.with_file(path, &whole);
-    let decls = whole.split();
     let mut checked = Vec::new();
     for d in &decls {
-        checked.push(check_declaration(path, source, search, &index, d.clone(), &decls)?);
+        checked.push(check_declaration(path, source, search, &index, d.clone(), &decls).map_err(here)?);
     }
     let mut main = checked.remove(0);
     for s in &mut checked {
@@ -619,7 +785,7 @@ fn check_declaration(
     shared.check_local(&module)?;
     if index.by_content {
         let files = index.module_files(&module.name);
-        if let Some(other) = files.iter().find(|p| !externs_same_path(p, path)) {
+        if let Some(other) = files.iter().find(|p| !externs_same_path(p, path) && !(module.partial && partial::same_group(p, path))) {
             return Err(CompileError::new(
                 format!("{} `{}` is also defined in {}", module.kind(), module.name, other.display()),
                 module.span,
@@ -658,9 +824,10 @@ fn check_declaration(
     resolve::resolve(
         &mut module,
         &|c| found.contains_key(c) || lib_module(c).is_some() || sibling(c).is_some(),
-        &|n| shared.modules.contains_key(n) || module_has_extern(source, n),
+        &|n| shared.modules.contains_key(n) || module_has_extern(source, n) || me.externs.iter().any(|e| e.name == n),
         index.by_content.then_some(all.as_slice()),
     )?;
+    partial::check_extern_calls(&module, &|m, f| shared.modules.get(m).is_some_and(|s| s.functions.iter().any(|(g, _)| g.name == f)))?;
     // Other modules by full name, for their types and signatures: the files
     // found above, a lib module, or (for a type of a module those name) a file
     // found the same way.
@@ -686,7 +853,7 @@ fn check_declaration(
         });
         let m = match file {
             Some(f) => {
-                let decls = std::fs::read_to_string(&f).ok().and_then(|t| lexer::lex(&t).and_then(parser::parse).ok()).map(|m| m.split()).unwrap_or_default();
+                let decls = partial::read_group(&f, builtin::prelude()).unwrap_or_default();
                 // The file's other declarations are found from here on too
                 // (`supervisor Payments` next to `supervisor App`), as a
                 // whole-folder build finds them.
@@ -732,10 +899,11 @@ fn check_declaration(
             continue;
         }
         if let Some(dep_path) = found.get(&name).cloned() {
-            let dep_source = std::fs::read_to_string(&dep_path).unwrap_or_default();
-            lexer::lex(&dep_source).and_then(parser::parse).map_err(|e| {
-                CompileError::new(format!("cannot load module `{name}` from {}: {e}", dep_path.display()), span)
-            })?;
+            if partial::read_group(&dep_path, builtin::prelude()).is_none() {
+                let dep_source = std::fs::read_to_string(&dep_path).unwrap_or_default();
+                let e = lexer::lex(&dep_source).and_then(parser::parse).err().map(|e| e.to_string()).unwrap_or_else(|| "it does not compile with the other files of its group".into());
+                return Err(CompileError::new(format!("cannot load module `{name}` from {}: {e}", dep_path.display()), span));
+            }
         }
         if let Some(dep) = modules(&name) {
             let mut ifaces = typecheck::interfaces_of(&dep);

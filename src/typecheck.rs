@@ -257,7 +257,8 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
                 ext.span,
             ));
         }
-        if module.externs.iter().filter(|e| e.name == ext.name).count() > 1 {
+        // Parts of a `partial` declaration may each declare it (in their own file).
+        if module.externs.iter().filter(|e| e.name == ext.name && e.span.file == ext.span.file).count() > 1 {
             return Err(CompileError::new(format!("extern module `{}` is declared twice", ext.name), ext.span));
         }
         let mut seen = std::collections::HashSet::new();

@@ -18,6 +18,12 @@ use crate::error::{CompileError, Span};
 /// The full names `reference` may mean in `module`, most specific first,
 /// without duplicates.
 pub fn candidates(module: &Module, reference: &str) -> Vec<String> {
+    candidates_in(module, reference, None)
+}
+
+/// [`candidates`] for a name written in file `file` of a `partial`
+/// declaration's parts: only that file's `use` lines count.
+pub fn candidates_in(module: &Module, reference: &str, file: Option<u32>) -> Vec<String> {
     let mut out = Vec::new();
     let mut push = |c: String| {
         if !out.contains(&c) {
@@ -31,7 +37,7 @@ pub fn candidates(module: &Module, reference: &str) -> Vec<String> {
     if let Some(ns) = &module.namespace {
         push(format!("{ns}.{reference}"));
     }
-    for u in &module.uses {
+    for u in module.uses.iter().filter(|u| file.is_none_or(|f| u.span.file == f)) {
         push(format!("{}.{reference}", u.path));
     }
     push(reference.to_string());
@@ -60,7 +66,7 @@ pub fn resolve(
         if err.is_some() {
             return false;
         }
-        let mut found: Vec<String> = candidates(&me, m).into_iter().filter(|c| known(c)).collect();
+        let mut found: Vec<String> = candidates_in(&me, m, Some(span.file)).into_iter().filter(|c| known(c)).collect();
         // The module's own structs, then the file's own namespace, come
         // first: they are never ambiguous with a `use` or with a module
         // without a namespace.
@@ -86,7 +92,7 @@ pub fn resolve(
         }
         if let Some(c) = found.into_iter().next() {
             for (i, u) in me.uses.iter().enumerate() {
-                if c == format!("{}.{m}", u.path) {
+                if c == format!("{}.{m}", u.path) && u.span.file == span.file {
                     used[i] = true;
                 }
             }
@@ -257,10 +263,22 @@ pub fn qualified_types(module: &mut Module, modules: &dyn Fn(&str) -> Option<Mod
             }
         }
     }
+    // A `partial` declaration: a type written in one of its files sees
+    // that file's `use` lines only.
+    let views: Vec<Module> = (0..me.parts.len().max(1))
+        .map(|k| {
+            let mut v = me.clone();
+            if !me.parts.is_empty() {
+                v.uses.retain(|u| u.span.file == k as u32);
+            }
+            v
+        })
+        .collect();
     let mut fix = |t: &mut Type, span: Span, _: &[String]| -> Result<(), CompileError> {
         if has_qualified(t) {
+            let me = views.get(span.file as usize).unwrap_or(&me);
             *t = t
-                .resolve(&|n, a| expand(&me, n, a, modules, &mut Vec::new()))
+                .resolve(&|n, a| expand(me, n, a, modules, &mut Vec::new()))
                 .and_then(|t| recheck(&t))
                 .map_err(|m| CompileError::new(m, span))?;
         }

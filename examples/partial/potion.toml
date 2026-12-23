@@ -1,0 +1,5 @@
+# One declaration split over files with `partial`.
+# Run: cd examples/partial && potion run Shop demo
+
+[project]
+name = "partial"

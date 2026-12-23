@@ -1,0 +1,5 @@
+partial server Counter(count: int = 0) {
+    export call get(state: Counter): int {
+        return state.count;
+    }
+}

@@ -98,6 +98,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/Defaults.potion](examples/Defaults.potion) | default type arguments: `type Response<T, E = string>`, `struct Page<T, Meta = string>` |
 | [examples/Supervisors.potion](examples/Supervisors.potion) | supervisors: children, copies with `as`, paths (`App.PaymentsEu.Ledger`), siblings, strategies, restarts |
 | [examples/Carts.potion](examples/Carts.potion) | servers a supervisor opens per key: `Cart(user_id: _)`, `App.Cart(42)`, `find`, `keys`, `start`, `stop`, `manual` |
+| [examples/partial](examples/partial) | one declaration over several files: `partial struct User` in `user.potion` and `user.text.potion`, a `partial server` |
 | [examples/application](examples/application) | an OTP application: `[application] supervisor = "App"` in potion.toml, `potion start` |
 | [examples/settings](examples/settings) | settings from environment variables (`Env.get`, `Env.require` in a supervisor entry) and `.env` files (`[env]` in potion.toml); `potion release` packages it with `bin/settings start` |
 | [examples/Structs.potion](examples/Structs.potion) | structs: named arguments, `value.f()`, `ada.with_title` as a function value, struct patterns and unions |

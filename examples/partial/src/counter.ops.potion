@@ -1,0 +1,10 @@
+// `use` lines and extern blocks count only for their own file.
+extern module erlang {
+    function max(a: int, b: int): int;
+}
+
+partial server Counter {
+    export cast add(state: Counter, n: int): Counter {
+        return {...state, count: erlang.max(0, state.count + n)};
+    }
+}

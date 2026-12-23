@@ -155,7 +155,16 @@ impl ExternIndex {
             if !by_content && !source.contains("extern") {
                 continue;
             }
-            match lexer::lex(&source).and_then(parser::parse) {
+            // A part of a `partial` declaration may use the types of its
+            // other parts: its names and extern blocks are still read.
+            let parsed = lexer::lex(&source).and_then(parser::parse_unresolved).and_then(|mut m| {
+                let partial = m.partial || m.structs.iter().any(|s| s.partial);
+                match parser::resolve_types(&mut m, crate::builtin::prelude()) {
+                    Err(_) if partial => Ok(m),
+                    r => r.map(|_| m),
+                }
+            });
+            match parsed {
                 Ok(module) => {
                     if !module.is_extern_only() {
                         index.modules.push((module.name.clone(), path.clone()));
