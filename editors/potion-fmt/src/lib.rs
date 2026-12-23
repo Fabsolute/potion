@@ -581,7 +581,8 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 }
             }
             // Between match arms: one arm per line.
-            "," if brackets.is_empty() && braces.last() == Some(&Brace::Match) => {
+            // (not inside `map<string, Json>` in a typed pattern)
+            "," if brackets.is_empty() && generic_depth == 0 && braces.last() == Some(&Brace::Match) => {
                 out.push(",", false);
                 out.cont = 0;
                 stmt_cont = false;
@@ -1151,5 +1152,11 @@ return n;
         let src = "module M {\nfunction f(n:int):string {\nreturn \"a ${n+1} \\${x} $5 \\\"q\\\" ${g(\"}\", \"${n}\")}\";\n}\n}\n";
         let want = "module M {\n    function f(n: int): string {\n        return \"a ${n+1} \\${x} $5 \\\"q\\\" ${g(\"}\", \"${n}\")}\";\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
+    }
+
+    #[test]
+    fn typed_pattern_with_two_type_arguments() {
+        let src = "module M {\n    function f(j: Json): int {\n        return match j {\n            fields: map<string, Json> -> 1,\n            _ -> 0,\n        };\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), src);
     }
 }
