@@ -1,0 +1,29 @@
+// The lib's Atom helpers: an atom's text, and the atom of a text.
+// Run: potion run examples/Atoms.potion demo
+
+module Atoms {
+    // "guest"
+    export function name(): string {
+        return Atom.to_string(:guest);
+    }
+
+    // A status read from text from outside: only atoms the program knows
+    // (`:active`, `:closed`) come back, other text makes no new atom.
+    export function status(text: string): atom {
+        return match Atom.to_existing_atom(text) {
+            (:ok, :active) -> :active,
+            (:ok, :closed) -> :closed,
+            _ -> :unknown,
+        };
+    }
+
+    // `to_atom` makes the atom: for names the program itself builds, not
+    // for text from users.
+    export function key(n: int): atom {
+        return Atom.to_atom("slot_${Int.to_string(n)}");
+    }
+
+    export function demo(): (string, atom, atom, atom) {
+        return (name(), status("active"), status("no such status 7f3a"), key(3));
+    }
+}

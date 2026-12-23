@@ -2144,6 +2144,7 @@ module LibTour {
 | `Map` | `get(m, k)`: `Option<V>`; `get_or(m, k, default)`, `keys(m)`, `values(m)`, `remove(m, k)`, `size(m)`, `has_key(m, k)`, `map(m, f)`, `filter(m, keep)` |
 | `String` | `length(s)`, `upper(s)`, `lower(s)`, `trim(s)`, `split(s, sep)`, `join(parts, sep)`, `contains(s, part)`, `to_bytes(s)` |
 | `Bytes` | `size(b)`, `slice(b, start, length)`, `concat(parts)`, `to_hex(b)`, `from_hex(s)`: `Option<bytes>`; `to_string(b)`: `Option<string>` |
+| `Atom` | `to_string(a)`, `to_atom(text)`, `to_existing_atom(text)`: `Option<atom>` |
 | `Int` | `to_string(n)`, `parse(s)`: `Option<int>`; `abs(n)`, `min(a, b)`, `max(a, b)` |
 | `Float` | `to_string(x)`, `parse(s)`: `Option<float>`; `abs(x)`, `min(a, b)`, `max(a, b)` |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
@@ -2173,6 +2174,13 @@ module LibTour {
 - `Int.parse` takes an optional `+` or `-` and digits, nothing else (no
   spaces, no `"12abc"`). `Float.parse` takes `"1.5"`, `"-2.0e3"`, or an
   integer such as `"3"` (giving `3.0`), and nothing else.
+- `Atom.to_atom` makes the atom when there is none yet. Atoms are never
+  freed, and the BEAM stops when there are too many (about a million by
+  default), so text from outside (users, requests, files) goes through
+  `Atom.to_existing_atom`, which makes no atom and gives `:none` when the
+  program has no such atom. Text of more than 255 characters raises in
+  `to_atom` and gives `:none` in `to_existing_atom`. Pure functions cannot
+  call them.
 - `Float.to_string` writes the shortest text that reads back as the same
   float: `"0.1"`, `"1.0e10"`.
 - `String.to_bytes` gives the text's UTF-8 bytes (no copy);

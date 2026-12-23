@@ -66,7 +66,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 - [How the compiler works](docs/internals.md)
 - [Known limitations](docs/limitations.md)
 - [Editor support (Zed)](editors/README.md)
-- [lib/](lib): the built-in modules (`Core` types, `List`, `Map`, `String`, `Int`, `Float`, `Option`), Potion source compiled into `potion`
+- [lib/](lib): the built-in modules (`Core` types, `List`, `Map`, `String`, `Int`, `Float`, `Atom`, `Option`), Potion source compiled into `potion`
 
 ## Examples
 
@@ -103,6 +103,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/application](examples/application) | an OTP application: `[application] supervisor = "App"` in potion.toml, `potion start` |
 | [examples/settings](examples/settings) | settings from environment variables (`Env.get`, `Env.require` in a supervisor entry) and `.env` files (`[env]` in potion.toml); `potion release` packages it with `bin/settings start` |
 | [examples/Structs.potion](examples/Structs.potion) | structs: named arguments, `value.f()`, `ada.with_title` as a function value, struct patterns and unions |
+| [examples/Atoms.potion](examples/Atoms.potion) | lib `Atom` helpers: `Atom.to_string`, `Atom.to_atom`, and `Atom.to_existing_atom` for text from outside |
 | [examples/Collections.potion](examples/Collections.potion) | lib helpers: `List.sort` / `flat_map` / `drop`, `Map.map` / `filter`, `Option` and `Result` |
 | [examples/Interop.potion](examples/Interop.potion) | calling Erlang and Elixir with `extern` |
 | [examples/lists.potion](examples/lists.potion) | a file of shared extern declarations |

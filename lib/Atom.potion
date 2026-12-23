@@ -1,0 +1,30 @@
+// Atoms and their text.
+extern module erlang {
+    unchecked function atom_to_binary(a: atom): string;
+    unchecked function binary_to_atom(s: string): atom;
+    unchecked function binary_to_existing_atom(s: string): atom;
+}
+
+module Atom {
+    // The atom's name: `to_string(:guest)` is `"guest"`.
+    export inline function to_string(value: atom): string {
+        return erlang.atom_to_binary(value);
+    }
+
+    // The atom named `text`, made if there is none yet. Atoms are never
+    // freed, and a system has a limit on how many there are: do not use it on
+    // text from outside (users, requests, files), use `to_existing_atom`.
+    // Raises for text of more than 255 characters.
+    export inline function to_atom(text: string): atom {
+        return erlang.binary_to_atom(text);
+    }
+
+    // The atom named `text` if it exists already (a program that uses
+    // `:guest` has it), or `:none`. It makes no atom.
+    export function to_existing_atom(text: string): Option<atom> {
+        return match try erlang.binary_to_existing_atom(text) {
+            (:ok, a) -> (:ok, a),
+            (:error, _) -> :none,
+        };
+    }
+}

@@ -4379,3 +4379,30 @@ fn migrate_block_params_come_from_the_older_state() {
     assert_eq!(lines.first().copied(), Some("ok"), "{out}");
     assert!(lines[1].starts_with("{ok,") && lines[1].contains("owner => <<\"guest\">>"), "{out}");
 }
+
+#[test]
+fn atoms_example() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("atoms");
+    let extra = "module Long {\n\
+                     export function made(text: string): Result<atom, Failure> { return try Atom.to_atom(text); }\n\
+                     export function existing(text: string): Option<atom> { return Atom.to_existing_atom(text); }\n\
+                 }\n";
+    build_files(&[("Atoms.potion", &read_example("Atoms.potion")), ("Long.potion", extra)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Atoms':demo() =:= {<<\"guest\">>, active, unknown, slot_3}",
+            // `to_existing_atom` makes no atom.
+            "'Potion.Atoms':status(<<\"potion_never_made_this\">>) =:= unknown andalso \
+             (try binary_to_existing_atom(<<\"potion_never_made_this\">>) of _ -> false catch error:badarg -> true end)",
+            // More than 255 characters.
+            "element(1, 'Potion.Long':made(binary:copy(<<\"a\">>, 256))) =:= error",
+            "'Potion.Long':existing(binary:copy(<<\"a\">>, 256)) =:= none",
+            "'Potion.Long':existing(<<\"ok\">>) =:= {ok, ok}",
+        ],
+    );
+}
