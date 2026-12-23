@@ -334,7 +334,9 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
             decls.push(d.clone());
         }
     }
-    fn expand(name: &str, args: Vec<Type>, decls: &[TypeDecl], stack: &mut Vec<String>, tparams: &[String]) -> std::result::Result<Type, String> {
+    let me = module.name.clone();
+    // `stack`: the types being expanded, with their type arguments.
+    fn expand(name: &str, args: Vec<Type>, decls: &[TypeDecl], stack: &mut Vec<(String, Vec<Type>)>, tparams: &[String], me: &str) -> std::result::Result<Type, String> {
         if tparams.iter().any(|p| p == name) {
             if !args.is_empty() {
                 return Err(format!("type parameter `{name}` takes no type arguments"));
@@ -366,7 +368,7 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
                 let t = d.defaults[i].as_ref().expect("defaults come last").resolve(&|n, a| match d.params[..i].iter().position(|p| p == n) {
                     Some(_) if !a.is_empty() => Err(format!("type parameter `{n}` takes no type arguments")),
                     Some(j) => Ok(given[j].clone()),
-                    None => expand(n, a, decls, &mut stack.clone(), &[]),
+                    None => expand(n, a, decls, &mut stack.clone(), &[], me),
                 })?;
                 args.push(t);
             }
@@ -374,28 +376,53 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
         if d.params.len() != args.len() {
             return Err(arity_error(name, &d.params, &d.defaults));
         }
-        if stack.iter().any(|s| s == name) {
-            return Err(format!("type `{name}` refers to itself; recursive types are not supported yet"));
+        let full = format!("{me}.{name}");
+        if let Some((_, first)) = stack.iter().find(|(s, _)| *s == full) {
+            // It refers to itself: kept by name. Only with the arguments it
+            // was reached with (its own parameters, in its definition).
+            if *first != args {
+                let first: Vec<String> = first.iter().map(|t| t.to_string()).collect();
+                return Err(format!("`{name}` must refer to itself as `{name}<{}>`", first.join(", ")));
+            }
+            mark_recursive(&full);
+            return Ok(Type::Rec(full, args));
         }
-        stack.push(name.to_string());
         // In the definition, its own parameters stand for the arguments.
-        let t = d.ty.resolve(&|n, a| match d.params.iter().position(|p| p == n) {
-            Some(_) if !a.is_empty() => Err(format!("type parameter `{n}` takes no type arguments")),
-            Some(i) => Ok(args[i].clone()),
-            None => expand(n, a, decls, stack.clone().as_mut(), &[]),
-        });
-        stack.pop();
-        t
+        let body = |args: &[Type], stack: &mut Vec<(String, Vec<Type>)>| {
+            stack.push((full.clone(), args.to_vec()));
+            let t = lenient(|| {
+                d.ty.resolve(&|n, a| match d.params.iter().position(|p| p == n) {
+                    Some(_) if !a.is_empty() => Err(format!("type parameter `{n}` takes no type arguments")),
+                    Some(i) => Ok(args[i].clone()),
+                    None => expand(n, a, decls, stack.clone().as_mut(), &[], me),
+                })
+            });
+            stack.pop();
+            t
+        };
+        let t = body(&args, stack)?;
+        if !take_mark(&full) {
+            return Ok(t);
+        }
+        // A recursive type: its definition, with its own parameters.
+        let own: Vec<Type> = d.params.iter().map(|p| Type::Var(p.clone())).collect();
+        let def = if own == args { t } else { body(&own, stack)? };
+        take_mark(&full);
+        finish_recursive(&full, d.params.clone(), def)?;
+        Ok(Type::Rec(full, args))
     }
     let fix = |t: &mut Type, span: Span, tparams: &[String]| -> Result<()> {
-        *t = t.resolve(&|n, a| expand(n, a, &decls, &mut Vec::new(), tparams)).map_err(|m| CompileError::new(m, span))?;
+        *t = t
+            .resolve(&|n, a| expand(n, a, &decls, &mut Vec::new(), tparams, &me))
+            .and_then(|t| recheck(&t))
+            .map_err(|m| CompileError::new(m, span))?;
         Ok(())
     };
     for d in module.types.iter_mut().filter(|d| !d.native) {
         // Checked with its parameters standing for any type (`T | :none` is
         // an error: `T` may be `:none`).
         let own: Vec<Type> = d.params.iter().map(|p| Type::Var(p.clone())).collect();
-        d.ty = expand(&d.name, own, &decls, &mut Vec::new(), &[]).map_err(|m| CompileError::new(m, d.span))?;
+        d.ty = expand(&d.name, own, &decls, &mut Vec::new(), &[], &me).and_then(|t| recheck(&t)).map_err(|m| CompileError::new(m, d.span))?;
         for i in 0..d.defaults.len() {
             if let Some(t) = &mut d.defaults[i] {
                 later_param(t, &d.params[i..], d.span)?;

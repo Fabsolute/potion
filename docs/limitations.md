@@ -9,7 +9,6 @@ Potion is young. Things that do not exist yet:
   `==id` takes only a variable (no `==f(x)`, `>10` or `!=id`).
 - Guards can only call the lib functions the BEAM allows in guards
   (`List.length`, `Map.size`, ...), not other functions.
-- Types cannot refer to themselves (no recursive types).
 - No generic union operations: a union value is taken apart with `match`,
   `?` or `let ... else`.
 - `atom`, `string`, `bytes` and lists only support `==` and `!=` as

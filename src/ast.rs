@@ -53,7 +53,103 @@ pub enum Type {
     /// On the BEAM a map with the field names as atom keys and
     /// `'__struct__' => 'Elixir.Potion.<Name>'`, like an Elixir struct.
     Struct(String, Vec<Type>),
+    /// A `type` that refers to itself (through any number of other types),
+    /// by its full name (`Json.Value`) and type arguments. Kept by name, like
+    /// a struct; [`Type::unfold`] gives its definition one level deep.
+    Rec(String, Vec<Type>),
 }
+
+thread_local! {
+    /// The definitions of the recursive `type`s seen so far: type parameters
+    /// and the body, by full name.
+    static RECURSIVE: std::cell::RefCell<std::collections::HashMap<String, (Vec<String>, Type)>> = Default::default();
+}
+
+/// Records the definition of a recursive `type` (its body refers to itself
+/// as `Type::Rec`).
+pub fn define_recursive(name: &str, params: Vec<String>, body: Type) {
+    RECURSIVE.with(|r| r.borrow_mut().insert(name.to_string(), (params, body)));
+}
+
+thread_local! {
+    /// While above zero, [`Type::union`] does not check that its members can
+    /// be told apart: a recursive type's definition is being built and may
+    /// name types not defined yet. The result is checked again afterwards.
+    static LENIENT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The `type`s found to refer back to themselves while being expanded.
+    static MARKED: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+}
+
+/// Runs `f` with union checks put off (see `LENIENT`).
+pub fn lenient<R>(f: impl FnOnce() -> R) -> R {
+    LENIENT.with(|c| c.set(c.get() + 1));
+    let r = f();
+    LENIENT.with(|c| c.set(c.get() - 1));
+    r
+}
+
+/// Notes that `type` `name` was reached again while being expanded.
+pub fn mark_recursive(name: &str) {
+    MARKED.with(|m| m.borrow_mut().insert(name.to_string()));
+}
+
+/// Whether `name` was marked by [`mark_recursive`] (clears the mark).
+pub fn take_mark(name: &str) -> bool {
+    MARKED.with(|m| m.borrow_mut().remove(name))
+}
+
+/// A type with every union rebuilt and checked again.
+pub fn recheck(t: &Type) -> std::result::Result<Type, String> {
+    t.subst(&|_| None)
+}
+
+/// Rule checks on the definition `body` of recursive `type` `name` (types
+/// that refer to themselves, rules 6), then records it.
+pub fn finish_recursive(name: &str, params: Vec<String>, body: Type) -> std::result::Result<(), String> {
+    // Only unions and other names between it and itself: no value can
+    // ever be built by taking one apart.
+    fn bare(t: &Type, name: &str, seen: &mut Vec<String>) -> bool {
+        match t {
+            Type::Rec(n, _) if n == name => true,
+            Type::Rec(n, args) if !seen.contains(n) => {
+                seen.push(n.clone());
+                match recursive_definition(n) {
+                    Some((ps, b)) => b
+                        .subst(&|v| ps.iter().position(|p| p == v).map(|i| args[i].clone()))
+                        .is_ok_and(|b| bare(&b, name, seen)),
+                    None => false,
+                }
+            }
+            Type::Union(ms) => ms.iter().any(|m| bare(m, name, seen)),
+            _ => false,
+        }
+    }
+    if bare(&body, name, &mut Vec::new()) {
+        let short = name.rsplit('.').next().unwrap_or(name);
+        return Err(format!(
+            "type `{short}` refers to itself with nothing in between: \
+             put it inside a tuple, list, map or similar (`list<{short}>`, `({short}, int)`)"
+        ));
+    }
+    define_recursive(name, params.clone(), body.clone());
+    let body = recheck(&body)?;
+    define_recursive(name, params, body);
+    Ok(())
+}
+
+/// The full names of the recursive `type`s defined so far.
+pub fn recursive_names() -> Vec<String> {
+    RECURSIVE.with(|r| r.borrow().keys().cloned().collect())
+}
+
+/// The definition of a recursive `type`, if known.
+pub fn recursive_definition(name: &str) -> Option<(Vec<String>, Type)> {
+    RECURSIVE.with(|r| r.borrow().get(name).cloned())
+}
+
+/// How many times shallow run-time tests look into a recursive type (both
+/// [`Type::disjoint`] and the code generator's guards use it).
+pub const RECURSION_DEPTH: u32 = 2;
 
 /// What a shallow run-time test (`is_integer`, `is_list`, ...) sees of a value.
 fn tag(t: &Type) -> u8 {
@@ -74,6 +170,7 @@ fn tag(t: &Type) -> u8 {
         // A topic is reached by its registered name.
         Type::Native(n, _) if n == "Topic" => 2,
         Type::Native(..) => 11,
+        Type::Rec(..) => 7,
     }
 }
 
@@ -82,15 +179,31 @@ impl Type {
     /// the kind of term, a tuple's size, and atom names. Two lists (or maps) are
     /// never disjoint: the empty one belongs to both.
     pub fn disjoint(a: &Type, b: &Type) -> bool {
+        Type::disjoint_at(a, b, 0)
+    }
+
+    fn disjoint_at(a: &Type, b: &Type, depth: u32) -> bool {
+        let disjoint = |x: &Type, y: &Type| Type::disjoint_at(x, y, depth);
         match (a, b) {
             // A type parameter may stand for any type.
             (Type::Var(_), _) | (_, Type::Var(_)) => false,
-            (Type::Union(xs), _) => xs.iter().all(|x| Type::disjoint(x, b)),
-            (_, Type::Union(ys)) => ys.iter().all(|y| Type::disjoint(a, y)),
+            // A recursive type is looked into a few levels deep; past that
+            // (or before its definition is known) it may overlap anything.
+            (Type::Rec(..), _) | (_, Type::Rec(..)) => {
+                if a == b || depth >= RECURSION_DEPTH {
+                    return false;
+                }
+                match (a.unfold_known(), b.unfold_known()) {
+                    (Some(x), Some(y)) => Type::disjoint_at(&x, &y, depth + 1),
+                    _ => false,
+                }
+            }
+            (Type::Union(xs), _) => xs.iter().all(|x| disjoint(x, b)),
+            (_, Type::Union(ys)) => ys.iter().all(|y| disjoint(a, y)),
             (Type::AtomLit(x), Type::AtomLit(y)) => x != y,
             (Type::AtomLit(x), Type::Bool) | (Type::Bool, Type::AtomLit(x)) => x != "true" && x != "false",
             (Type::AtomLit(x), Type::Void) | (Type::Void, Type::AtomLit(x)) => x != "ok",
-            (Type::Tuple(xs), Type::Tuple(ys)) => xs.len() != ys.len() || xs.iter().zip(ys).any(|(x, y)| Type::disjoint(x, y)),
+            (Type::Tuple(xs), Type::Tuple(ys)) => xs.len() != ys.len() || xs.iter().zip(ys).any(|(x, y)| disjoint(x, y)),
             // Two structs differ in `__struct__`; the same struct with other
             // type arguments does not.
             (Type::Struct(x, _), Type::Struct(y, _)) => x != y,
@@ -116,6 +229,16 @@ impl Type {
         }
         if flat.contains(&Type::Atom) {
             flat.retain(|t| !matches!(t, Type::AtomLit(_)));
+        }
+        if LENIENT.with(|c| c.get()) > 0 {
+            let mut out: Vec<Type> = Vec::new();
+            for m in flat {
+                if !out.contains(&m) {
+                    out.push(m);
+                }
+            }
+            out.sort_by_key(|t| t.to_string());
+            return Ok(if out.len() == 1 { out.pop().unwrap() } else { Type::Union(out) });
         }
         let mut out: Vec<Type> = Vec::new();
         for m in flat {
@@ -147,12 +270,37 @@ impl Type {
         Ok(if out.len() == 1 { out.pop().unwrap() } else { Type::Union(out) })
     }
 
-    /// The members of a union, or the type itself.
-    pub fn members(&self) -> Vec<&Type> {
+    /// The members of a union, or the type itself (a recursive type is
+    /// looked into first).
+    pub fn members(&self) -> Vec<Type> {
         match self {
-            Type::Union(ms) => ms.iter().collect(),
-            t => vec![t],
+            Type::Union(ms) => ms.iter().flat_map(|m| m.members()).collect(),
+            Type::Rec(..) => match self.unfold_known() {
+                Some(t) => t.members(),
+                None => vec![self.clone()],
+            },
+            t => vec![t.clone()],
         }
+    }
+
+    /// A recursive type's definition, one level deep, with its arguments in
+    /// place; any other type as it is.
+    pub fn unfold(&self) -> Type {
+        self.unfold_known().unwrap_or_else(|| self.clone())
+    }
+
+    /// [`Type::unfold`], or `None` for a recursive type not defined yet.
+    pub fn unfold_known(&self) -> Option<Type> {
+        let mut t = self.clone();
+        // A recursive type unfolds to something else than itself (a union
+        // of recursive types counts as one level).
+        for _ in 0..64 {
+            let Type::Rec(name, args) = &t else { return Some(t) };
+            let (params, body) = recursive_definition(name)?;
+            // The definition was checked when it was made.
+            t = lenient(|| body.subst(&|v| params.iter().position(|p| p == v).map(|i| args[i].clone()))).ok()?;
+        }
+        None
     }
 
     /// The type with atom literal types widened to `atom` (`(:ok, int)` is
@@ -169,6 +317,7 @@ impl Type {
             Type::Union(ms) => Type::union(ms.iter().map(Type::widen).collect()).unwrap_or_else(|_| self.clone()),
             Type::Struct(n, args) => Type::Struct(n.clone(), args.iter().map(Type::widen).collect()),
             Type::Native(n, args) => Type::Native(n.clone(), args.iter().map(Type::widen).collect()),
+            Type::Rec(n, args) => Type::Rec(n.clone(), args.iter().map(Type::widen).collect()),
             t => t.clone(),
         }
     }
@@ -190,6 +339,7 @@ impl Type {
             Type::Union(ms) => Type::union(ms.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?)?,
             Type::Struct(n, args) => Type::Struct(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             Type::Native(n, args) => Type::Native(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
+            Type::Rec(n, args) => Type::Rec(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             t => t.clone(),
         })
     }
@@ -208,6 +358,7 @@ impl Type {
             Type::Union(ms) => Type::union(ms.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?)?,
             Type::Struct(n, args) => Type::Struct(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             Type::Native(n, args) => Type::Native(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
+            Type::Rec(n, args) => Type::Rec(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             t => t.clone(),
         })
     }
@@ -225,7 +376,7 @@ impl Type {
                 k.vars(out);
                 v.vars(out);
             }
-            Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) | Type::Struct(_, ts) | Type::Native(_, ts) => ts.iter().for_each(|t| t.vars(out)),
+            Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) | Type::Struct(_, ts) | Type::Native(_, ts) | Type::Rec(_, ts) => ts.iter().for_each(|t| t.vars(out)),
             _ => {}
         }
     }
@@ -262,8 +413,8 @@ impl std::fmt::Display for Type {
             Type::Map(k, _) if **k == Type::Void => return f.write_str("map<?, ?>"),
             Type::Map(k, v) => return write!(f, "map<{k}, {v}>"),
             Type::AtomLit(a) => return write!(f, ":{}", atom_text(a)),
-            Type::Named(n, args) | Type::Struct(n, args) if args.is_empty() => return f.write_str(n),
-            Type::Named(n, args) | Type::Struct(n, args) => {
+            Type::Named(n, args) | Type::Struct(n, args) | Type::Rec(n, args) if args.is_empty() => return f.write_str(n),
+            Type::Named(n, args) | Type::Struct(n, args) | Type::Rec(n, args) => {
                 let args: Vec<String> = args.iter().map(|t| t.to_string()).collect();
                 return write!(f, "{n}<{}>", args.join(", "));
             }

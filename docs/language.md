@@ -276,8 +276,8 @@ module Division {
   `export type` (see [types of other modules](#types-of-other-modules));
   either way other modules see the full type in the function's signature. `DivideResult` above is spelled out to show a union; it is the same
   as the built-in `Result<int, string>` (see [generics](#generics)), which
-  is what code normally writes. Recursive types are not
-  supported yet. Names may take type parameters (see [generics](#generics)),
+  is what code normally writes. A `type` may refer to itself (see
+  [recursive types](#recursive-types)). Names may take type parameters (see [generics](#generics)),
   and `Result<T, E>` and `Option<T>` are built in.
 - The members must be told apart at run time by the kind of value, a
   tuple's size and atoms: `int | int64`, `list<int> | list<string>` (the
@@ -292,6 +292,63 @@ module Division {
   (`[1, :none]` is a `list<atom | int>`).
 - On the BEAM nothing changes: `(:ok, 5)` is `{ok, 5}`, and specs say
   `{error, binary()} | {ok, integer()}`.
+
+## Recursive types
+
+A `type` or a struct may refer to itself by name, directly or through
+other types, in other modules too:
+
+```potion
+module Shapes {
+    export type Json = int | string | bool | :null | list<Json> | map<string, Json>;
+    export type Tree<T> = (:node, Tree<T>, T, Tree<T>) | :leaf;
+    type Msg = (:hello, pid<Msg>) | :bye;
+
+    export function count(j: Json): int {
+        return match j {
+            items: list<Json> -> List.reduce(items, 1, (n, item) => n + count(item)),
+            _ -> 1,
+        };
+    }
+
+    export function size<T>(t: Tree<T>): int {
+        return match t {
+            :leaf -> 0,
+            (:node, l, _, r) -> size(l) + 1 + size(r),
+        };
+    }
+
+    export function demo(): int {
+        let doc: Json = [1, ["a", true], {["k"]: :null}];
+        return count(doc) + size((:node, :leaf, "x", :leaf));
+    }
+}
+```
+
+- It may appear anywhere in its own definition: in a tuple, `list<...>`,
+  `map<...>`, `pid<...>`, a function type or a generic type such as
+  `Option<...>`. Export and private rules are as for any `type`.
+- A generic `type` refers to itself only with its own parameters, in the
+  same order: `type Rose<T> = (T, list<Rose<int>>);` is an error ("`Rose`
+  must refer to itself as `Rose<T>`"), also when it comes back through
+  another `type`. A struct's fields have no such rule:
+  `struct Nest<T>(value: T, next: Nest<(T, T)> | :none = :none);` is fine.
+- Something must stand between a type and itself: `type A = A | int;` is
+  an error. So is a type no value can have, as every value would need
+  another one inside: `type Bad = (int, Bad);`, `struct Bad(next: Bad);`.
+  Add a case without it (`| :none`) or use a list.
+- Two recursive `type`s of the same shape are the same type, as with other
+  `type` names; two structs are different types.
+- `match` opens a recursive value one level at a time, and checks for
+  missing cases as usual. Error messages show the name (`Shapes.Tree<int>`),
+  not what it stands for.
+- A list or map literal is a recursive type only where one is expected:
+  `let doc: Json = [...]`. A recursive type that is a list (or tuple, ...)
+  is used as one: `for` goes over a `type Deep = list<Deep>;`.
+- What an `extern` function returns is checked all the way down (no check
+  with `unchecked`); a struct inside is checked only for being that struct.
+- Values on the BEAM are the same as without the name. Pure functions do not
+  take recursive types yet.
 
 ## match
 

@@ -3681,3 +3681,97 @@ fn values_in_strings() {
     build_files(&[("V.potion", "module V { export function f(text: string): Result<int, string> { return match Int.parse(text) { (:ok, n) -> (:ok, n), :none -> (:error, \"not a number: ${text}\") }; } }")], &potion::Options::default(), &dir2);
     assert_erlang(&dir2, &["'Potion.V':f(<<\"x\">>) =:= {error, <<\"not a number: x\">>}"]);
 }
+
+#[test]
+fn recursive_types() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("Recursive.potion");
+    // Types of two modules that refer to each other.
+    let x = r#"module X {
+        export type Expr = (:num, int) | (:add, Y.Expr2, Y.Expr2);
+        type L1 = (int, L1) | :end;
+        type L2 = (int, L2) | :end;
+        type Deep = list<Deep>;
+        export function eval(e: Expr): int {
+            return match e { (:num, n) -> n, (:add, a, b) -> Y.eval2(a) + Y.eval2(b) };
+        }
+        // Two recursive types of the same shape are the same type.
+        export function same(a: L1): L2 { return a; }
+        export function depth(d: Deep): int {
+            let best = 0;
+            for x in d { best = Int.max(best, depth(x)); }
+            return best + 1;
+        }
+        export function first(t: Option<Recursive.Tree<int>>): int {
+            return match t { (:ok, (:node, _, v, _)) -> v, (:ok, :leaf) -> -1, :none -> 0 };
+        }
+        export function demo(): (int, L2, int, int, int, int) {
+            let e: Expr = (:add, (:neg, (:num, 2)), (:num, 5));
+            let leaf: Deep = [];
+            let d: Deep = [leaf, [leaf, [leaf]]];
+            let t = Recursive.insert(:leaf, 4);
+            return (eval(e), same((1, (2, :end))), depth(d), first((:ok, t)), first((:ok, :leaf)), Recursive.to_list(t) |> List.length());
+        }
+    }"#;
+    let y = r#"module Y {
+        export type Expr2 = (:neg, X.Expr) | X.Expr;
+        export function eval2(e: Expr2): int {
+            return match e { (:neg, x) -> 0 - X.eval(x), (:num, n) -> n, (:add, _, _) as whole -> X.eval(whole) };
+        }
+    }"#;
+    // Struct fields may refer to the struct with other type arguments.
+    let nest = "struct Nest<T>(value: T, next: Nest<(T, T)> | :none = :none);\n\
+        module N { export function n(): Nest<int> { return Nest(1, next: Nest((2, 3))); } }\n";
+    // What an extern function returns is checked all the way down.
+    let ext = r#"extern module erlang {
+        function binary_to_term(b: string): Z.Tree;
+        function term_to_binary(t: Z.Tree): string;
+    }
+    module Z {
+        export type Tree = (:node, Tree, int, Tree) | :leaf;
+        export function sum(t: Tree): int {
+            return match t { :leaf -> 0, (:node, l, v, r) -> sum(l) + v + sum(r) };
+        }
+        export function read(b: string): int { return sum(erlang.binary_to_term(b)); }
+        export function round(): int { return read(erlang.term_to_binary((:node, :leaf, 4, (:node, :leaf, 5, :leaf)))); }
+    }"#;
+    let dir = out_dir("recursive_types");
+    build_files(
+        &[("Recursive.potion", &example), ("X.potion", x), ("Y.potion", y), ("N.potion", nest), ("Z.potion", ext)],
+        &potion::Options::default(),
+        &dir,
+    );
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Recursive':demo() =:= {7, [1, 2, 5, 8, 9], pong, 35}",
+            "'Potion.X':demo() =:= {3, {1, {2, 'end'}}, 4, 4, -1, 1}",
+            "maps:get(next, 'Potion.N':n()) =:= #{value => {2, 3}, next => none, '__struct__' => 'Elixir.Potion.Nest'}",
+            "'Potion.Z':round() =:= 9",
+            "begin {'EXIT', {{bad_return_type, {erlang, binary_to_term, 1}, <<\"Z.Tree\">>, _}, _}} = \
+             (catch 'Potion.Z':read(term_to_binary({node, leaf, 4, {node, {x}, 5, leaf}}))), true end",
+        ],
+    );
+    let errors: &[(&str, &str)] = &[
+        ("module U { type Rose<T> = (T, list<Rose<int>>); export function f(r: Rose<int>): int { return 1; } }", "`Rose` must refer to itself as `Rose<T>`"),
+        ("module U { type Nest<T> = (T, Nest<(T, T)>) | :none; export function f(n: Nest<int>): int { return 1; } }", "`Nest` must refer to itself as `Nest<T>`"),
+        ("module U { type P<A, B> = (A, P<B, A>) | :none; export function f(p: P<int, string>): int { return 1; } }", "`P` must refer to itself as `P<A, B>`"),
+        ("module U { type X<T> = (T, Y<T>) | :none; type Y<U> = (U, X<int>); export function f(x: X<int>): int { return 1; } }", "`X` must refer to itself as `X<T>`"),
+        ("module U { type A = A | int; export function f(a: A): int { return 1; } }", "type `A` refers to itself with nothing in between"),
+        ("module U { type A = B | int; type B = A | :x; export function f(a: A): int { return 1; } }", "refers to itself with nothing in between"),
+        ("module U { type Bad = (int, Bad); export function f(b: Bad): int { return 1; } }", "type `Bad` has no values"),
+        ("struct Bad(next: Bad);\nmodule U { export function f(b: Bad): int { return 1; } }", "struct `Bad` can never be built"),
+        ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export function f(t: Tree): int { return match t { (:node, _, v, _) -> v }; } }", "does not cover `:leaf`"),
+        ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export function f(): Tree { let t: Tree = (:node, :leaf, \"x\", :leaf); return t; } }", "expected `U.Tree`, found `(:node, :leaf, string, :leaf)`"),
+        ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export pure function f(t: Tree): int64 { return 1; } }", "pure function `f` cannot use `U.Tree` yet"),
+        // The message names the types the call gives (not `void`).
+        ("struct Round<T>(rest: U.Bracket<(T, T)>);\nmodule U { export type Bracket<T> = (:final, T, T) | Round<T>; export function f(): Round<string> { return Round((:final, (\"a\", \"b\"), 3)); } }", "expected `(:final, (string, string), (string, string)) | Round<(string, string)>`"),
+    ];
+    for (src, expected) in errors {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+}

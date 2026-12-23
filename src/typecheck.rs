@@ -632,6 +632,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             s.insert(name, (sig.type_params.clone(), sig.params.clone()));
         }
     });
+    buildable(module)?;
     // Field defaults: constants of the field's type.
     if let Some(fields) = &mut module.fields {
         for field in fields.iter_mut() {
@@ -1025,6 +1026,67 @@ thread_local! {
     /// The structs the module being checked can see: type parameters and
     /// field types, for the coverage check.
     static STRUCTS: std::cell::RefCell<HashMap<String, (Vec<String>, Vec<Type>)>> = Default::default();
+}
+
+/// Recursive types and structs need a value that can be built without
+/// another one of them inside (`| :none`, a list): an error for `module` (a
+/// struct) or one of its `type`s that has none.
+fn buildable(module: &Module) -> Result<()> {
+    use std::collections::HashSet;
+    let structs: Vec<(String, Vec<Type>)> = STRUCTS.with(|s| s.borrow().iter().map(|(n, (_, ts))| (n.clone(), ts.clone())).collect());
+    let recs: Vec<(String, Type)> = crate::ast::recursive_names().into_iter().filter_map(|n| crate::ast::recursive_definition(&n).map(|(_, b)| (n, b))).collect();
+    let known: HashSet<&str> = structs.iter().map(|(n, _)| n.as_str()).collect();
+    let mut ok: HashSet<String> = HashSet::new();
+    fn can(t: &Type, ok: &HashSet<String>, known: &HashSet<&str>) -> bool {
+        match t {
+            Type::Tuple(ts) => ts.iter().all(|t| can(t, ok, known)),
+            Type::Union(ms) => ms.iter().any(|m| can(m, ok, known)),
+            Type::Struct(n, _) => ok.contains(n) || !known.contains(n.as_str()),
+            Type::Rec(n, _) => ok.contains(n),
+            // An empty list or map, a function, a process.
+            _ => true,
+        }
+    }
+    loop {
+        let before = ok.len();
+        for (n, ts) in &structs {
+            if !ok.contains(n) && ts.iter().all(|t| can(t, &ok, &known)) {
+                ok.insert(n.clone());
+            }
+        }
+        for (n, b) in &recs {
+            if !ok.contains(n) && can(b, &ok, &known) {
+                ok.insert(n.clone());
+            }
+        }
+        if ok.len() == before {
+            break;
+        }
+    }
+    if module.fields.is_some() && known.contains(module.name.as_str()) && !ok.contains(&module.name) {
+        let short = module.name.rsplit('.').next().unwrap_or(&module.name);
+        return Err(CompileError::new(
+            format!(
+                "struct `{short}` can never be built: every value would need another `{short}` inside; \
+                 let a field also be something else (`next: {short} | :none = :none`) or hold a list (`list<{short}>`)"
+            ),
+            module.span,
+        ));
+    }
+    for d in &module.types {
+        let full = format!("{}.{}", module.name, d.name);
+        if matches!(&d.ty, Type::Rec(n, _) if *n == full) && !ok.contains(&full) {
+            return Err(CompileError::new(
+                format!(
+                    "type `{}` has no values: every value would need another one inside; \
+                     add a case without it (`| :none`) or hold a list (`list<{}>`)",
+                    d.name, d.name
+                ),
+                d.span,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The field types of a value of type `S<args>`.
@@ -1986,7 +2048,12 @@ impl FnCtx<'_> {
                             LAMBDA_READS.with(|r| r.borrow_mut().push((id, name.clone(), span)));
                         }
                     }
-                    t
+                    // A recursive type that is a list, tuple, ... is used as
+                    // one (a union stays: `match` opens it).
+                    match t.unfold() {
+                        Type::Union(_) => t,
+                        u => u,
+                    }
                 }
                 // A function of this module as a value.
                 None if self.sigs.contains_key(name.as_str()) => {
@@ -3055,7 +3122,7 @@ impl FnCtx<'_> {
             Pattern::As(inner, name, s) => {
                 // The name has the members of `t` the inner pattern can match.
                 let mut matched = Vec::new();
-                for m in t.members() {
+                for m in &t.members() {
                     if self.bind_pat(&mut (**inner).clone(), m, scopes)?.is_some() {
                         matched.push(m.clone());
                     }
@@ -3077,15 +3144,15 @@ impl FnCtx<'_> {
             Pattern::Literal(e) => {
                 let lt = self.expr(e, scopes)?;
                 let members = t.members();
-                let integer = |m: &&Type| matches!(m, Type::Int | Type::Int64);
+                let integer = |m: &Type| matches!(m, Type::Int | Type::Int64);
                 let fits = match &lt {
                     Type::Int if members.iter().any(integer) => {
-                        if !members.contains(&&Type::Int) {
+                        if !members.contains(&Type::Int) {
                             literal_to_int64(e)?;
                         }
                         true
                     }
-                    Type::Int if members.contains(&&Type::Float) => {
+                    Type::Int if members.contains(&Type::Float) => {
                         to_float(e);
                         true
                     }
@@ -3094,13 +3161,13 @@ impl FnCtx<'_> {
                         Type::AtomLit(b) => a == b,
                         _ => false,
                     }),
-                    lt => members.iter().any(|m| *m == lt),
+                    lt => members.iter().any(|m| m == lt),
                 };
                 Ok(fits.then(Vec::new))
             }
             Pattern::Equal(e) => {
                 let vt = self.expr(e, scopes)?;
-                let fits = t.members().into_iter().any(|m| comparable(m, &vt));
+                let fits = t.members().iter().any(|m| comparable(m, &vt));
                 if !fits && t.members().len() == 1 {
                     return Err(CompileError::new(format!("`{}` is a `{vt}`: it can never equal a value of type `{t}`", var_name(e)), e.span));
                 }
@@ -3124,17 +3191,17 @@ impl FnCtx<'_> {
                 for e in [lo, hi] {
                     let _ = self.expr(e, scopes)?;
                 }
-                let numeric_members = t.members().into_iter().any(numeric);
+                let numeric_members = t.members().iter().any(numeric);
                 Ok(numeric_members.then(Vec::new))
             }
             Pattern::Prefix(_, rest, _) => {
-                if !t.members().contains(&&Type::String) {
+                if !t.members().contains(&Type::String) {
                     return Ok(None);
                 }
                 self.bind_pat(rest, &Type::String, scopes)
             }
             Pattern::Bytes(segs, s) => {
-                if !t.members().contains(&&Type::Bytes) {
+                if !t.members().contains(&Type::Bytes) {
                     return Ok(None);
                 }
                 let mut out = Vec::new();
@@ -3142,7 +3209,7 @@ impl FnCtx<'_> {
                 Ok(Some(out))
             }
             Pattern::Typed(inner, want, s) => {
-                let matched: Vec<Type> = t.members().into_iter().filter(|m| !Type::disjoint(m, want)).cloned().collect();
+                let matched: Vec<Type> = t.members().into_iter().filter(|m| !Type::disjoint(m, want)).collect();
                 if matched.is_empty() {
                     return Ok(None);
                 }
@@ -3162,7 +3229,7 @@ impl FnCtx<'_> {
                     self.normalize_struct(name, fields, *s)?;
                 }
                 let mut per_member: Vec<Vec<(String, Type)>> = Vec::new();
-                for m in t.members() {
+                for m in &t.members() {
                     if let Some(b) = self.bind_member(pattern, m, scopes)? {
                         per_member.push(b);
                     }
@@ -4041,6 +4108,13 @@ fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut HashMap<String, V
                 out.entry(n.clone()).or_default().push(a.clone());
             }
         }
+        (Type::Rec(pn, ps), Type::Rec(an, az)) if pn == an => {
+            ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
+        }
+        // Two different recursive types: nothing (opening both may never end).
+        (Type::Rec(..), Type::Rec(..)) => {}
+        (Type::Rec(..), a) => collect_vars(&p.unfold(), a, vars, out),
+        (p, Type::Rec(..)) if !matches!(p, Type::Var(_)) => collect_vars(p, &a.unfold(), vars, out),
         (Type::List(pe), Type::List(ae)) => collect_vars(pe, ae, vars, out),
         (Type::Map(pk, pv), Type::Map(ak, av)) => {
             collect_vars(pk, ak, vars, out);
@@ -4059,8 +4133,23 @@ fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut HashMap<String, V
         // `Option<T>` against `(:ok, int)`: each member of the argument lines
         // up with the parameter member it can belong to.
         (Type::Union(pm), a) => {
-            for am in a.members() {
-                if let Some(m) = pm.iter().find(|m| !Type::disjoint(m, am)) {
+            // An argument that fits no member (an error, reported later)
+            // still gives the types it can, from the member of its shape, so
+            // the message names them.
+            let near = |m: &Type, a: &Type| match (m, a) {
+                (Type::Tuple(xs), Type::Tuple(ys)) => {
+                    xs.len() == ys.len()
+                        && xs.iter().zip(ys).all(|(x, y)| match (x, y) {
+                            (Type::AtomLit(x), Type::AtomLit(y)) => x == y,
+                            _ => true,
+                        })
+                }
+                (Type::Struct(x, _), Type::Struct(y, _)) => x == y,
+                (Type::List(_), Type::List(_)) | (Type::Map(..), Type::Map(..)) => true,
+                _ => false,
+            };
+            for am in &a.members() {
+                if let Some(m) = pm.iter().find(|m| !Type::disjoint(m, am)).or_else(|| pm.iter().find(|m| near(m, am))) {
                     collect_vars(m, am, vars, out);
                 }
             }
@@ -4360,6 +4449,9 @@ fn try_split(t: &Type) -> (Vec<Type>, Vec<Type>) {
 /// Whether a `let` pattern takes apart every value of type `t`. A list of the
 /// wrong length and a missing map key are run-time errors, not checked here.
 fn covers_let(p: &Pattern, t: &Type) -> bool {
+    if let Type::Rec(..) = t {
+        return covers_let(p, &t.unfold());
+    }
     if let Type::Union(ms) = t {
         if !matches!(p, Pattern::Skip | Pattern::Name(..) | Pattern::Typed(..) | Pattern::As(..)) {
             return ms.iter().all(|m| covers_let(p, m));
@@ -4485,6 +4577,9 @@ fn lit_key(e: &Expr) -> String {
 
 /// Whether pattern `p` can match a value of the (non-union) type `m`.
 fn compatible(p: &P, m: &Type) -> bool {
+    if let Type::Rec(..) = m {
+        return compatible(p, &m.unfold());
+    }
     match p {
         P::Any => true,
         P::Typed(t) => !Type::disjoint(t, m),
@@ -4586,9 +4681,21 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
     if let P::Or(alts) = &q[0] {
         return alts.iter().find_map(|a| useful(rows, &[vec![a.clone()], q[1..].to_vec()].concat(), tys));
     }
+    if let Type::Rec(..) = &tys[0] {
+        // Nothing looks inside: no need to open it (which never ends).
+        if q[0] == P::Any && rows.iter().all(|r| r[0] == P::Any) {
+            let rows2: Vec<Vec<P>> = rows.iter().map(|r| r[1..].to_vec()).collect();
+            let w = useful(&rows2, &q[1..], &tys[1..])?;
+            return Some(std::iter::once(W::Any).chain(w).collect());
+        }
+        let mut tys2 = tys.to_vec();
+        tys2[0] = tys[0].unfold();
+        return useful(rows, q, &tys2);
+    }
     let t = &tys[0];
-    if let Type::Union(ms) = t {
-        for m in ms {
+    if let Type::Union(_) = t {
+        // A recursive member opens into its own members.
+        for m in &t.members() {
             if !compatible(&q[0], m) {
                 continue;
             }
@@ -4615,6 +4722,10 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
     match t {
         Type::Tuple(ts) => {
             let n = ts.len();
+            if head == P::Any && rows.iter().all(|r| norm(&r[0]) == P::Any) {
+                let w = useful(&defaults(rows), &q[1..], &tys[1..])?;
+                return Some(std::iter::once(W::Tuple(vec![W::Any; n])).chain(w).collect());
+            }
             let spec = |p: &P| match norm(p) {
                 P::Any => Some(vec![P::Any; n]),
                 P::Tuple(items) => Some(items),
@@ -4812,7 +4923,7 @@ fn pure_type(name: &str, t: &Type, span: Span) -> Result<()> {
             format!("pure function `{name}` cannot use `int`; use `int64` (pure functions run natively on 64-bit integers)"),
             span,
         )),
-        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::Bytes | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) | Type::Pid(_) | Type::Server(_) | Type::Fn(..) | Type::Struct(..) | Type::Native(..) => Err(CompileError::new(
+        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::Bytes | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) | Type::Pid(_) | Type::Server(_) | Type::Fn(..) | Type::Struct(..) | Type::Native(..) | Type::Rec(..) => Err(CompileError::new(
             format!("pure function `{name}` cannot use `{t}` yet: pure functions run natively and only support int64, float and bool"),
             span,
         )),
@@ -4864,6 +4975,11 @@ fn coerce(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
             e.span,
         ))
     } else if list_widens(expected, found) {
+        Ok(())
+    } else if let Type::Rec(..) = expected {
+        // A literal for a recursive type: checked against its definition.
+        coerce(&expected.unfold(), e, found).map_err(|_| expect_type(expected, found, e.span).unwrap_err())?;
+        e.ty = Some(expected.clone());
         Ok(())
     } else if let (Type::List(want), Type::List(_), ExprKind::List(items)) = (expected, found, &mut e.kind) {
         // A literal converts element by element.
@@ -4935,12 +5051,39 @@ fn coerce(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
 /// `int64` values are `int` values (same BEAM integers), also inside lists,
 /// tuples and maps: `list<int64>` is a `list<int>`.
 fn list_widens(expected: &Type, found: &Type) -> bool {
-    let fits = |a: &Type, b: &Type| a == b || list_widens(a, b);
+    widens(expected, found, &mut Vec::new())
+}
+
+/// [`list_widens`]. Two recursive types are compared by what they are made
+/// of: a pair already being compared counts as fitting (`seen`), so two
+/// recursive types of the same shape fit each other.
+fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
+    if matches!(expected, Type::Rec(..)) || matches!(found, Type::Rec(..)) {
+        if expected == found {
+            return true;
+        }
+        let pair = (expected.clone(), found.clone());
+        if seen.contains(&pair) {
+            return true;
+        }
+        seen.push(pair);
+        let (e, f) = (expected.unfold(), found.unfold());
+        let fits = e == f || widens(&e, &f, seen);
+        seen.pop();
+        return fits;
+    }
+    let mut fits = |a: &Type, b: &Type| a == b || widens(a, b, seen);
     match (expected, found) {
         (Type::Int, Type::Int64) => true,
         (Type::Atom, Type::AtomLit(_)) => true,
         (_, Type::Union(fs)) => fs.iter().all(|f| fits(expected, f)),
         (Type::Union(ms), f) => ms.iter().any(|m| fits(m, f)),
+        // Message, parameter and result types must be the same (up to
+        // recursive types of the same shape).
+        (Type::Pid(a), Type::Pid(b)) | (Type::Server(a), Type::Server(b)) => fits(a, b) && fits(b, a),
+        (Type::Fn(ps, r), Type::Fn(qs, s)) => {
+            ps.len() == qs.len() && ps.iter().zip(qs).all(|(p, q)| fits(q, p) && fits(p, q)) && fits(r, s) && fits(s, r)
+        }
         // An empty list (or one from a generic call that fixes no element type).
         (Type::List(_), Type::List(b)) if **b == Type::Void => true,
         (Type::Map(..), Type::Map(bk, _)) if **bk == Type::Void => true,
@@ -5421,7 +5564,8 @@ mod tests {
         err("function f(x: list<int> | list<string>) { }", "cannot be told apart");
         err("function f(x: bool | atom) { }", "cannot be told apart");
         err("function f(x: int | string): int { return x + 1; }", "cannot be applied to `int | string`");
-        err("type T = list<T>; function f(x: T) { }", "refers to itself");
+        ok("type T = list<T>; function f(x: T) { }");
+        err("type T = T | int; function f(x: T) { }", "refers to itself with nothing in between");
         err("function f(x: Unknown) { }", "unknown type `Unknown`");
         err("pure function f(x: int64 | :none): int64 { return 1; }", "cannot use");
         ok("function f(s: atom): bool { return s == :error; }");

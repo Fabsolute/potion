@@ -360,6 +360,8 @@ fn type_spec(l: usize, ty: &Type) -> String {
             "{{type,{l},map,[{{type,{l},map_field_exact,[{{atom,{l},'__struct__'}},{{atom,{l},{}}}]}},{{type,{l},map_field_assoc,[{{type,{l},atom,[]}},{{type,{l},term,[]}}]}}]}}",
             atom(&struct_atom(n))
         ),
+        // A recursive type would need a named `-type`: any term.
+        Type::Rec(..) => format!("{{type,{l},term,[]}}"),
         Type::Named(..) => unreachable!("the parser resolves type names"),
     }
 }
@@ -424,7 +426,9 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         // Types are erased: a type parameter's values are not checked.
         Type::Void | Type::Var(_) => format!("{{atom,{l},true}}"),
         Type::List(e) if matches!(**e, Type::Var(_)) => bif("is_list"),
-        Type::List(_) | Type::Tuple(_) | Type::Map(..) => {
+        // A recursive type gets a checker function of its own, which
+        // calls itself where the type refers to itself.
+        Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Rec(..) => {
             local(l, &checker_name(checker_index(checkers, ty)), &[var_v.clone()])
         }
         Type::AtomLit(a) => op2(l, "=:=", var_v.clone(), format!("{{atom,{l},{}}}", atom(a))),
@@ -446,8 +450,20 @@ fn via_test(l: usize, v: &str) -> String {
 /// type `ty`, told apart from the other members of a union: shallow (a list's
 /// elements are not checked), so it can run in a guard.
 fn guard_test(l: usize, ty: &Type, v: &str) -> String {
+    guard_test_at(l, ty, v, 0)
+}
+
+/// [`guard_test`], `depth` recursive types deep (it looks only as deep as
+/// [`Type::disjoint`] does).
+fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
+    let guard_test = |l: usize, ty: &Type, v: &str| guard_test_at(l, ty, v, depth);
     let bif = |name: &str| remote(l, "erlang", name, &[v.to_string()]);
     match ty {
+        Type::Rec(..) if depth >= crate::ast::RECURSION_DEPTH => format!("{{atom,{l},true}}"),
+        Type::Rec(..) => match ty.unfold_known() {
+            Some(t) => guard_test_at(l, &t, v, depth + 1),
+            None => format!("{{atom,{l},true}}"),
+        },
         Type::Int | Type::Int64 => bif("is_integer"),
         Type::Float => bif("is_float"),
         Type::Bool => bif("is_boolean"),
@@ -534,7 +550,16 @@ fn checker(l: usize, k: usize, ty: &Type, checkers: &Checkers) -> Vec<String> {
                 ),
             ]
         }
-        _ => unreachable!("only lists, tuples and maps have checker functions"),
+        Type::Rec(..) => {
+            // '$potion_is_<k>'(V) -> <V has the type's definition>.
+            let body = type_test(l, &ty.unfold(), "V", checkers);
+            vec![format!(
+                "{{function,{l},{name},1,[{{clause,{l},[{v}],[],[{body}]}}]}}",
+                name = atom(&checker_name(k)),
+                v = var(l, "V"),
+            )]
+        }
+        _ => unreachable!("only lists, tuples, maps and recursive types have checker functions"),
     }
 }
 

@@ -1,0 +1,80 @@
+// Recursive types: a `type` (or a struct) that refers to itself by name.
+//
+//     potion run examples/Recursive.potion demo
+
+// A struct field may hold its own struct, here through a list.
+struct Folder(name: string, items: list<Recursive.Item>);
+
+module Recursive {
+    // A JSON value: a list or map of JSON values inside.
+    export type Json = int | float | string | bool | :null | list<Json> | map<string, Json>;
+
+    // A binary search tree, generic: it refers to itself as `Tree<T>`.
+    export type Tree<T> = (:node, Tree<T>, T, Tree<T>) | :leaf;
+
+    // A process that is sent its own kind of messages: `pid<Msg>` inside `Msg`.
+    type Msg = (:ping, pid<Msg>) | :pong;
+
+    // Types that refer to each other: a folder holds items, an item may be a folder.
+    export type Item = (:file, string, int) | Folder;
+
+    export function size(j: Json): int {
+        return match j {
+            items: list<Json> -> List.reduce(items, 1, (n, item) => n + size(item)),
+            fields: map<string, Json> -> List.reduce(Map.values(fields), 1, (n, v) => n + size(v)),
+            _ -> 1,
+        };
+    }
+
+    export function insert(t: Tree<int>, x: int): Tree<int> {
+        return match t {
+            :leaf -> (:node, :leaf, x, :leaf),
+            (:node, l, v, r) if x < v -> (:node, insert(l, x), v, r),
+            (:node, l, v, r) -> (:node, l, v, insert(r, x)),
+        };
+    }
+
+    export function to_list<T>(t: Tree<T>): list<T> {
+        return match t {
+            :leaf -> [],
+            (:node, l, v, r) -> [...to_list(l), v, ...to_list(r)],
+        };
+    }
+
+    export function from_list(xs: list<int>): Tree<int> {
+        let t: Tree<int> = :leaf;
+        for x in xs {
+            t = insert(t, x);
+        }
+        return t;
+    }
+
+    function answer() receives Msg {
+        receive {
+            (:ping, from) -> send(from, :pong),
+            :pong -> {},
+        }
+    }
+
+    export function ping(): Msg receives Msg {
+        send(spawn answer(), (:ping, self()));
+        return receive {
+            m: Msg -> m,
+        };
+    }
+
+    export function total(item: Item): int {
+        return match item {
+            (:file, _, size) -> size,
+            f: Folder -> List.reduce(f.items, 0, (n, i) => n + total(i)),
+        };
+    }
+
+    export function demo(): (int, list<int>, Msg, int) receives Msg {
+        // The expected type decides: this list is a `Json`.
+        let doc: Json = [1, 2.5, "three", {["ok"]: true, ["none"]: :null}];
+        let docs = Folder("docs", items: [(:file, "a.txt", 10), (:file, "b.txt", 20)]);
+        let root = Folder("root", items: [docs, (:file, "c.txt", 5)]);
+        return (size(doc), to_list(from_list([5, 2, 8, 1, 9])), ping(), total(root));
+    }
+}
