@@ -3180,3 +3180,70 @@ module M {
                 (field_expression
                   (identifier)
                   (field_name))))))))))
+
+================
+Partial declarations
+================
+
+partial struct User(name: string) {
+    export function a(user: User): string {
+        return user.name;
+    }
+}
+
+partial struct User {
+}
+
+partial server Counter {
+}
+
+partial pure module Shop {
+}
+
+partial module Shop {
+}
+
+---
+
+(source_file
+  (struct_declaration
+    (partial)
+    (identifier)
+    (struct_fields
+      (struct_field
+        (field_name)
+        (type
+          (identifier))))
+    (struct_body
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (return_statement
+            (field_expression
+              (identifier)
+              (field_name)))))))
+  (struct_declaration
+    (partial)
+    (identifier)
+    (struct_body))
+  (server_declaration
+    (partial)
+    (identifier)
+    (server_body))
+  (module_declaration
+    (partial)
+    (pure)
+    (identifier)
+    (module_body))
+  (module_declaration
+    (partial)
+    (identifier)
+    (module_body)))

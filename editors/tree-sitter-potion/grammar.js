@@ -115,6 +115,9 @@ module.exports = grammar({
     unchecked: _ => 'unchecked',
 
     module_declaration: $ => seq(
+      // `partial module Shop`: one module over `shop.potion` and
+      // `shop.<part>.potion` (`partial` is contextual).
+      optional(field('partial', alias('partial', $.partial))),
       // A pure module makes all of its functions pure.
       optional(field('purity', $.pure)),
       'module',
@@ -127,11 +130,15 @@ module.exports = grammar({
     // `struct User(name: string, active: bool = true) { function* }`,
     // `struct Point(x: int, y: int);` (`struct` is contextual).
     struct_declaration: $ => seq(
+      optional(field('partial', alias('partial', $.partial))),
       'struct',
       field('name', $.identifier),
       optional(field('type_parameters', alias($.declared_type_parameters, $.type_parameters))),
-      field('fields', $.struct_fields),
-      choice(field('body', $.struct_body), ';'),
+      choice(
+        seq(field('fields', $.struct_fields), choice(field('body', $.struct_body), ';')),
+        // `partial struct User { ... }`: another part, only functions.
+        field('body', $.struct_body),
+      ),
     ),
 
     struct_fields: $ => seq('(', commaSep1($.struct_field), optional(','), ')'),
@@ -139,9 +146,11 @@ module.exports = grammar({
     // `server Cache(items: map<string, string> = {}) { handlers }`: an OTP
     // gen_server whose state is the fields (`server` is contextual).
     server_declaration: $ => seq(
+      optional(field('partial', alias('partial', $.partial))),
       'server',
       field('name', $.identifier),
-      field('fields', $.server_fields),
+      // (not in another part of a `partial server`)
+      optional(field('fields', $.server_fields)),
       field('body', $.server_body),
     ),
 

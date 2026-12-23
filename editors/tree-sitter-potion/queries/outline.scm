@@ -1,9 +1,11 @@
 (module_declaration
+  (partial)? @context
   (pure)? @context
   "module" @context
   name: (identifier) @name) @item
 
 (struct_declaration
+  (partial)? @context
   "struct" @context
   name: (identifier) @name) @item
 
@@ -44,6 +46,7 @@
    return_type: (type) @context.extra)?) @item
 
 (server_declaration
+  (partial)? @context
   "server" @context
   name: (identifier) @name) @item
 
