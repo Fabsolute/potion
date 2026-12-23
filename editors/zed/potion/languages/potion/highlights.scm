@@ -196,3 +196,6 @@
 (bytes_open) @type.builtin
 (bytes_literal (call_expression function: (identifier) @function.builtin))
 (bytes_segment kind: (identifier) @function.builtin)
+
+; `partial struct User { ... }`
+(partial) @keyword
