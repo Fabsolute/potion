@@ -5,6 +5,7 @@ pub mod ast;
 pub mod builtin;
 pub mod codegen;
 pub mod deps;
+pub mod dotenv;
 pub mod error;
 pub mod externs;
 pub mod foreign;

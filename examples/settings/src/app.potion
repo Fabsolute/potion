@@ -1,0 +1,30 @@
+// Settings read from the environment when they are needed, never at compile time.
+server Database(password: string) {
+    export call connected(state: Database): bool {
+        return String.length(state.password) > 0;
+    }
+}
+
+supervisor App {
+    // A missing DB_PASSWORD stops the application from starting.
+    Database(password: Env.require("DB_PASSWORD"));
+}
+
+module Settings {
+    // Values are strings: `Int.parse` turns one into a number.
+    export function port(): int {
+        return match Env.get("PORT") {
+            (:ok, text) -> Option.unwrap_or(Int.parse(text), 8080),
+            :none -> 8080,
+        };
+    }
+
+    export function greeting(): string {
+        let suffix = Option.unwrap_or(Env.get("SUFFIX"), "!");
+        return "${Option.unwrap_or(Env.get("GREETING"), "Welcome")}${suffix}";
+    }
+
+    export function show(): (string, int, bool) {
+        return (greeting(), port(), App.Database.connected());
+    }
+}

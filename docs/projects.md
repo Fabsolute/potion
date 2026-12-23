@@ -25,6 +25,9 @@ libm = "0.2"
 
 [application]            # optional: the project is an OTP application
 supervisor = "App"       # the supervisor it starts
+
+[env]                    # optional: .env files for `potion run` and `potion start`
+files = [".env", ".env.local"]
 ```
 
 Unknown keys are errors. `no_nif = true` turns `beam_fallback` on unless it is
@@ -74,6 +77,73 @@ named after `project.name` (which must then be lowercase letters, digits and
 
 `App` must be a [supervisor](language.md#servers-and-supervisors) of the
 project.
+
+## Environment variables
+
+Code reads environment variables with the lib's `Env` module, on the
+machine it runs on, at the moment of the call (never at compile time):
+
+```potion
+server Database(password: string) {
+    export call connected(state: Database): bool {
+        return String.length(state.password) > 0;
+    }
+}
+
+supervisor Store {
+    // A missing DB_PASSWORD stops the supervisor (and the application) from starting.
+    Database(password: Env.require("DB_PASSWORD"));
+}
+
+module Config {
+    export function port(): int {
+        return match Env.get("PORT") {
+            (:ok, text) -> Option.unwrap_or(Int.parse(text), 8080),
+            :none -> 8080,
+        };
+    }
+}
+```
+
+- `Env.get(name)` is `:none` when the variable is not set. A variable set to
+  nothing (`PORT=`) is set: `(:ok, "")`.
+- `Env.require(name)` gives the value, or stops with the error
+  `{missing_env, <<"DB_PASSWORD">>}`. In a supervisor's entry, that stops
+  the supervisor from starting, so an application does not start without
+  its settings.
+- Values are always `string`s: `Int.parse` and `Float.parse` turn them into
+  numbers. Pure functions cannot read them.
+
+For development, `[env] files` lists `.env` files that `potion run` and
+`potion start` read before starting the program. Without `[env]` no file is
+read; there is no other configuration file.
+
+```toml
+[project]
+name = "settings"
+
+[env]
+files = [".env", ".env.local"]
+```
+
+- Each variable becomes a real environment variable of the Erlang VM, so
+  Erlang and Elixir libraries see it too.
+- A variable already set on the machine wins over the files; between files,
+  the later one wins (`.env.local` over `.env` above).
+- Relative paths start at the folder of `potion.toml`; absolute paths work
+  too. A missing file is skipped; when none of them exists, there is one
+  warning.
+- Each line is `NAME=value`, a comment starting with `#`, or empty
+  (`export NAME=value` works too). A value may be in double quotes (with
+  `\n`, `\t`, `\"` and `\\`) or in single quotes (taken as written), and a
+  `#` comment may follow the closing quote. Unquoted, the value is the rest
+  of the line without the spaces around it, `#` included. `${OTHER}` is
+  not expanded.
+- A line that is none of these is an error naming the file and the line:
+  ``.env:2: expected `NAME=value`, found `not a setting` ``.
+
+The [settings example](../examples/settings) reads a password, a port and a
+greeting this way.
 
 ## Hex dependencies
 

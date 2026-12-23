@@ -1,0 +1,16 @@
+# Settings from environment variables, with `.env` files for development.
+# Run: cd examples/settings && potion run Settings show
+#  or: cd examples/settings && GREETING=Hi potion run Settings show
+#      (a variable set on the machine wins over the files)
+
+[project]
+name = "settings"
+version = "0.1.0"
+
+[application]
+supervisor = "App"
+
+# Read by `potion run` and `potion start`, in order: the later file wins.
+# Only `.env` exists here; `.env.local` is for your own machine.
+[env]
+files = [".env", ".env.local"]

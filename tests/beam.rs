@@ -3799,3 +3799,77 @@ fn recursive_types() {
         assert!(message.contains(expected), "{a} {b}: {message}");
     }
 }
+
+#[test]
+fn env_and_dotenv_files() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // The example project: `.env` read by `run`, a machine variable wins.
+    let root = out_dir("env_example");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    for f in ["potion.toml", ".env", "src/app.potion"] {
+        std::fs::copy(Path::new("examples/settings").join(f), root.join(f)).unwrap();
+    }
+    let potion = |args: &[&str], env: &[(&str, &str)], unset: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_potion"));
+        c.args(args).current_dir(&root);
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        for k in ["DB_PASSWORD", "PORT", "GREETING", "SUFFIX"].iter().chain(unset) {
+            if !env.iter().any(|(e, _)| e == k) {
+                c.env_remove(k);
+            }
+        }
+        c.output().unwrap()
+    };
+    let text = |o: &std::process::Output| (String::from_utf8_lossy(&o.stdout).trim().to_string(), String::from_utf8_lossy(&o.stderr).to_string());
+    let (out, _) = text(&potion(&["run", "Settings", "show"], &[], &[]));
+    assert_eq!(out, "{<<\"Hello\">>,4000,true}");
+    let (out, _) = text(&potion(&["run", "Settings", "show"], &[("GREETING", "Hi"), ("PORT", "x")], &[]));
+    assert_eq!(out, "{<<\"Hi\">>,8080,true}");
+    // A later file wins over an earlier one.
+    std::fs::write(root.join(".env.local"), "PORT=5000\nSUFFIX='?'\n").unwrap();
+    let (out, _) = text(&potion(&["run", "Settings", "show"], &[], &[]));
+    assert_eq!(out, "{<<\"Hello?\">>,5000,true}");
+    // A missing value of a supervisor entry stops the application.
+    std::fs::write(root.join(".env"), "PORT=1\n").unwrap();
+    let (_, err) = text(&potion(&["run", "Settings", "show"], &[], &[]));
+    assert!(err.contains("application `settings` did not start") && err.contains("missing_env"), "{err}");
+    // A malformed line names the file and line.
+    std::fs::write(root.join(".env"), "# ok\nnot a setting\n").unwrap();
+    let (_, err) = text(&potion(&["run", "Settings", "show"], &[], &[]));
+    assert!(err.contains(".env:2: expected `NAME=value`, found `not a setting`"), "{err}");
+    // None of the files: one warning (here the application then fails).
+    std::fs::remove_file(root.join(".env")).unwrap();
+    std::fs::remove_file(root.join(".env.local")).unwrap();
+    let (_, err) = text(&potion(&["run", "Settings", "show"], &[("DB_PASSWORD", "p")], &[]));
+    assert!(err.contains("warning: none of the [env] files of potion.toml exists"), "{err}");
+    // Without `[env]`, no file is read.
+    std::fs::write(root.join(".env"), "DB_PASSWORD=from-file\n").unwrap();
+    std::fs::write(root.join("potion.toml"), "[project]\nname = \"settings\"\n[application]\nsupervisor = \"App\"\n").unwrap();
+    let (_, err) = text(&potion(&["run", "Settings", "show"], &[], &[]));
+    assert!(err.contains("missing_env") && !err.contains("warning"), "{err}");
+
+    // `Env` itself: read at every call, `""` for a variable set to nothing.
+    let dir = out_dir("env_lib");
+    build_files(
+        &[("E.potion", "module E { export function f(n: string): Option<string> { return Env.get(n); } \
+            export function r(n: string): string { return Env.require(n); } }")],
+        &potion::Options::default(),
+        &dir,
+    );
+    assert_erlang(
+        &dir,
+        &[
+            "begin os:unsetenv(\"POTION_T\"), none = 'Potion.E':f(<<\"POTION_T\">>), os:putenv(\"POTION_T\", \"\"), \
+             {ok, <<>>} = 'Potion.E':f(<<\"POTION_T\">>), os:putenv(\"POTION_T\", \"é\"), {ok, <<\"é\"/utf8>>} =:= 'Potion.E':f(<<\"POTION_T\">>) end",
+            "begin os:unsetenv(\"POTION_T\"), {'EXIT', {{missing_env, <<\"POTION_T\">>}, _}} = (catch 'Potion.E':r(<<\"POTION_T\">>)), true end",
+        ],
+    );
+    let message = compile_error(&[("U.potion", "module U { export pure function f(): int64 { let x = Env.get(\"A\"); return 1; } }")], &potion::Options::default());
+    assert!(message.contains("cannot call non-pure function `Env.get`"), "{message}");
+}

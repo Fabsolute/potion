@@ -18,6 +18,9 @@
 //!
 //! [application]            # optional: the project is an OTP application
 //! supervisor = "App"       # started with it, after its dependencies
+//!
+//! [env]                    # optional: `.env` files for `run` and `start`
+//! files = [".env", ".env.local"]
 //! ```
 //!
 //! In a project every `.potion` file under the `source` directories is part of
@@ -61,6 +64,9 @@ pub struct Project {
     /// `[application] supervisor = "App"`: the project is an OTP application
     /// that starts this supervisor. `None`: a library.
     pub application: Option<String>,
+    /// `[env] files = [...]`: `.env` files read by `run` and `start`,
+    /// absolute (relative ones joined to `root`), in order.
+    pub env_files: Vec<PathBuf>,
 }
 
 
@@ -75,6 +81,13 @@ struct File {
     #[serde(default, rename = "rust-dependencies")]
     rust_dependencies: BTreeMap<String, toml::Value>,
     application: Option<ApplicationSection>,
+    env: Option<EnvSection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EnvSection {
+    files: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -216,7 +229,9 @@ impl Project {
                 parsed.project.name
             ));
         }
+        let env_files = parsed.env.map(|e| e.files).unwrap_or_default().iter().map(|f| root.join(f)).collect();
         Ok(Project {
+            env_files,
             application,
             rust: parsed.build.rust,
             rust_dependencies,
@@ -308,6 +323,9 @@ mod tests {
         std::fs::write(dir.join(FILE), "[project]\nname = \"shop\"\n[build]\nsorce = [\"x\"]\n").unwrap();
         let err = Project::find(&dir).unwrap().unwrap_err();
         assert!(err.contains("unknown field `sorce`"), "{err}");
+        std::fs::write(dir.join(FILE), "[project]\nname = \"shop\"\n[env]\nfiles = [\".env\", \"/etc/app.env\"]\n").unwrap();
+        let p = Project::find(&dir).unwrap().unwrap();
+        assert!(p.env_files[0].ends_with(".env") && p.env_files[0].starts_with(&p.root) && p.env_files[1] == Path::new("/etc/app.env"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

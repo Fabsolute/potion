@@ -330,6 +330,18 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
             potion::codegen::atom(&p.name)
         )
     });
+    // `[env]`: the `.env` files, as the VM's own environment variables (the
+    // machine's own values win).
+    let env_vars = match project.as_ref() {
+        Some(p) if !p.env_files.is_empty() => {
+            let (vars, warning) = potion::dotenv::load(&p.env_files, &|n| std::env::var_os(n).is_some()).map_err(|e| format!("error: {e}"))?;
+            if let Some(w) = warning {
+                eprintln!("warning: {w}");
+            }
+            vars
+        }
+        _ => Vec::new(),
+    };
     let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
     if cmd == "start" {
         let p = project.as_ref().unwrap();
@@ -339,6 +351,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
             .arg(out_dir)
             .args(dep_paths.iter().flat_map(|p| [std::ffi::OsStr::new("-pa"), p.as_os_str()]))
             .args(["-eval", &call])
+            .envs(env_vars.iter().map(|(k, v)| (k, v)))
             .status()
             .map_err(|e| format!("error: could not run `{erl}`: {e}"))?;
         return if status.success() { Ok(()) } else { Err("error: the Erlang VM exited with an error".into()) };
@@ -369,6 +382,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         .arg(out_dir)
         .args(dep_paths.iter().flat_map(|p| [std::ffi::OsStr::new("-pa"), p.as_os_str()]))
         .args(["-eval", &call])
+        .envs(env_vars.iter().map(|(k, v)| (k, v)))
         .status()
         .map_err(|e| format!("error: could not run `{erl}`: {e}"))?;
     if status.success() {
