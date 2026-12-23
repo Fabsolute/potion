@@ -52,6 +52,8 @@ pub struct StructDecl {
     pub functions: Vec<(String, usize)>,
     /// Tokens from `struct` to the end of its declaration.
     pub span: (usize, usize),
+    /// Other parts of a `partial` declaration: their spans.
+    pub more: Vec<(usize, usize)>,
     /// At the top of the file (not private to the module).
     pub top: bool,
     /// A supervisor's entries, in order.
@@ -863,6 +865,14 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             tokens.push(t);
         }
     }
+    // `partial struct User`: one declaration over several files; read here
+    // like the others (the other parts come from `main.rs`).
+    let partial_at: Vec<usize> = (0..tokens.len())
+        .filter(|&i| tokens[i].text == "partial" && tokens.get(i + 1).is_some_and(|n| matches!(n.text.as_str(), "module" | "pure" | "struct" | "server")))
+        .collect();
+    for i in partial_at.into_iter().rev() {
+        tokens.remove(i);
+    }
     let mut symbols: Vec<Symbol> = Vec::new();
     let mut refs: HashMap<usize, usize> = HashMap::new();
     let mut remote: HashMap<usize, (String, Option<String>)> = HashMap::new();
@@ -916,8 +926,9 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             _ => continue,
         };
         let opens = match kind {
-            DeclKind::Struct => matches!(txt(i + 2), "(" | "<"),
-            DeclKind::Server => txt(i + 2) == "(",
+            // `partial struct User { ... }`: another part, no fields
+            DeclKind::Struct => matches!(txt(i + 2), "(" | "<" | "{"),
+            DeclKind::Server => matches!(txt(i + 2), "(" | "{"),
             DeclKind::Supervisor => matches!(txt(i + 2), "(" | "{"),
         };
         if !(opens && tokens.get(i + 1).is_some_and(is_ident) && (i == 0 || matches!(txt(i - 1), "{" | "}" | ";"))) {
@@ -1034,15 +1045,19 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             }
             structs.insert(
                 tokens[i + 1].text.clone(),
-                StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), top: brace_depth == 0, children },
+                StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), more: Vec::new(), top: brace_depth == 0, children },
             );
             continue;
         }
-        if txt(paren) != "(" {
-            continue;
-        }
-        let close = scan_to(&tokens, paren + 1, &[]);
-        let end = if txt(close + 1) == "{" { scan_to(&tokens, close + 2, &[]) } else { close + 1 };
+        let (close, end) = match txt(paren) {
+            "(" => {
+                let close = scan_to(&tokens, paren + 1, &[]);
+                (close, if txt(close + 1) == "{" { scan_to(&tokens, close + 2, &[]) } else { close + 1 })
+            }
+            // another part: no fields
+            "{" => (paren, scan_to(&tokens, paren + 1, &[])),
+            _ => continue,
+        };
         let sym = symbols.len();
         symbols.push(Symbol { name: tokens[i + 1].text.clone(), kind: SymKind::Type, def: i + 1 });
         refs.insert(i + 1, sym);
@@ -1058,14 +1073,26 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             }
             k = scan_to(&tokens, k + 1, &[","]) + 1;
         }
-        structs.insert(tokens[i + 1].text.clone(), StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), top: brace_depth == 0, children: Vec::new() });
+        match structs.get_mut(&tokens[i + 1].text) {
+            // Another part of a `partial` declaration.
+            Some(sd) if sd.kind == kind => {
+                sd.more.push((i, end));
+                sd.fields.extend(fields);
+            }
+            _ => {
+                structs.insert(tokens[i + 1].text.clone(), StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), more: Vec::new(), top: brace_depth == 0, children: Vec::new() });
+            }
+        }
     }
     // The innermost struct whose declaration holds token `k`.
     let struct_at = |structs: &HashMap<String, StructDecl>, k: usize| -> Option<String> {
         structs
             .iter()
-            .filter(|(_, sd)| sd.span.0 <= k && k <= sd.span.1)
-            .min_by_key(|(_, sd)| sd.span.1 - sd.span.0)
+            .filter_map(|(n, sd)| {
+                let span = std::iter::once(sd.span).chain(sd.more.iter().copied()).find(|s| s.0 <= k && k <= s.1)?;
+                Some((n, span))
+            })
+            .min_by_key(|(_, s)| s.1 - s.0)
             .map(|(n, _)| n.clone())
     };
 
@@ -1155,6 +1182,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
     let mut extern_modules: HashMap<String, usize> = HashMap::new();
     let mut extern_fns: HashMap<(String, String), usize> = HashMap::new();
     let mut current_extern: Option<String> = None;
+    // The last token of the current extern block's body.
+    let mut extern_end = 0usize;
     let mut shorthand = std::collections::HashSet::new();
     let mut module: Option<(String, usize)> = None;
     let mut lib_calls: HashMap<usize, (String, String)> = HashMap::new();
@@ -1163,6 +1192,10 @@ pub fn resolve(text: &str) -> Option<Resolved> {
     // Type parameters: (first token, last token, names) of their function,
     // type or struct (`type_params`, above).
     for i in 0..tokens.len() {
+        // Past an extern block: `server Counter { ... }` after one is not in it.
+        if i > extern_end {
+            current_extern = None;
+        }
         if txt(i) == "type"
             && tokens.get(i + 1).is_some_and(is_ident)
             && matches!(txt(i + 2), "=" | "<" | ";")
@@ -1211,6 +1244,10 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 SymKind::Module => {
                     let is_extern = is_extern_header;
                     current_extern = is_extern.then(|| name.clone());
+                    if is_extern {
+                        let open = scan_to(&tokens, i, &["{", ";"]);
+                        extern_end = if txt(open) == "{" { scan_to(&tokens, open + 1, &[]) } else { open };
+                    }
                     if is_extern {
                         extern_modules.entry(name).or_insert(id);
                     } else if module.is_none() {

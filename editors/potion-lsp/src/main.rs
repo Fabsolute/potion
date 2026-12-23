@@ -90,7 +90,7 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
                 if connection.handle_shutdown(&req)? {
                     break;
                 }
-                let resp = handle_request(&docs, req);
+                let resp = handle_with_parts(&docs, req);
                 connection.sender.send(Message::Response(resp))?;
             }
             Message::Notification(note)
@@ -154,6 +154,138 @@ fn publish(
         params,
     )))?;
     Ok(())
+}
+
+/// Ends this file's text in a merged view (see [`with_parts`]).
+const PARTS_MARK: &str = "// potion-lsp: the other parts of this file's partial declarations";
+
+/// For a file with a `partial` declaration: its text, then the other files
+/// of its group (open buffers as they are, else from disk), so that names
+/// from the other parts resolve like this file's own. With the line where
+/// each file starts, by URI (this file first, at 0).
+fn with_parts(docs: &Docs, path: &Path, text: &str) -> Option<(String, Vec<(usize, String)>)> {
+    if !text.contains("partial") {
+        return None;
+    }
+    let tokens = potion_fmt::tokenize(text).ok()?;
+    let partial = tokens.windows(2).any(|w| {
+        w[0].text == "partial" && matches!(w[1].text.as_str(), "module" | "pure" | "struct" | "server")
+    });
+    if !partial {
+        return None;
+    }
+    let name = path.file_name()?;
+    let others: Vec<PathBuf> = potion::partial::group_on_disk(path).into_iter().filter(|p| p.file_name() != Some(name)).collect();
+    if others.is_empty() {
+        return None;
+    }
+    let mut merged = text.to_string();
+    if !merged.ends_with('\n') {
+        merged.push('\n');
+    }
+    merged.push_str(PARTS_MARK);
+    merged.push('\n');
+    let mut segs = vec![(0, path_to_uri(path)?.to_string())];
+    for other in others {
+        let Some(t) = file_text(docs, &other) else { continue };
+        segs.push((merged.matches('\n').count(), path_to_uri(&other)?.to_string()));
+        merged.push_str(&t);
+        if !merged.ends_with('\n') {
+            merged.push('\n');
+        }
+    }
+    Some((merged, segs))
+}
+
+/// The file (index into `segs`) and line of `line` of a merged view.
+fn part_line(segs: &[(usize, String)], line: u64) -> (usize, u64) {
+    let i = segs.iter().rposition(|(start, _)| *start as u64 <= line).unwrap_or(0);
+    (i, line - segs[i].0 as u64)
+}
+
+/// Moves the ranges of a response over a merged view to their own files.
+/// Ranges without a file (highlights) in other parts are left out.
+fn remap_parts(v: &mut serde_json::Value, segs: &[(usize, String)], main: &str) {
+    use serde_json::Value;
+    let line_of = |r: &Value| r.pointer("/start/line").and_then(Value::as_u64);
+    let shift = |r: &mut Value, by: u64| {
+        for end in ["start", "end"] {
+            if let Some(l) = r.pointer_mut(&format!("/{end}/line")) {
+                *l = Value::from(l.as_u64().unwrap_or(0).saturating_sub(by));
+            }
+        }
+    };
+    match v {
+        Value::Object(o) => {
+            if let (Some(uri), Some(range)) = (o.get("uri").and_then(Value::as_str).map(str::to_string), o.get("range")) {
+                if uri == segs[0].1 {
+                    let (i, _) = part_line(segs, line_of(range).unwrap_or(0));
+                    if i > 0 {
+                        shift(o.get_mut("range").unwrap(), segs[i].0 as u64);
+                        o.insert("uri".into(), Value::from(segs[i].1.clone()));
+                    }
+                }
+            }
+            // A workspace edit: the edits of other parts go to their files.
+            if let Some(Value::Object(changes)) = o.get_mut("changes") {
+                if let Some(Value::Array(edits)) = changes.remove(&segs[0].1) {
+                    for mut e in edits {
+                        let (i, _) = part_line(segs, e.get("range").and_then(line_of).unwrap_or(0));
+                        if let Some(r) = e.get_mut("range") {
+                            shift(r, segs[i].0 as u64);
+                        }
+                        let list = changes.entry(segs[i].1.clone()).or_insert_with(|| Value::Array(Vec::new()));
+                        if let Value::Array(l) = list {
+                            l.push(e);
+                        }
+                    }
+                }
+            }
+            for (k, x) in o.iter_mut() {
+                if k != "changes" {
+                    remap_parts(x, segs, main);
+                }
+            }
+        }
+        Value::Array(a) => {
+            let first_other = segs.get(1).map(|s| s.0 as u64).unwrap_or(u64::MAX);
+            a.retain(|x| {
+                !(x.get("uri").is_none() && x.get("range").and_then(line_of).is_some_and(|l| l >= first_other))
+            });
+            for x in a.iter_mut() {
+                remap_parts(x, segs, main);
+            }
+            // Locations: the main file's first.
+            a.sort_by_key(|x| x.get("uri").and_then(Value::as_str) != Some(main));
+        }
+        _ => {}
+    }
+}
+
+/// [`handle_request`], over a merged view of a `partial` declaration's
+/// files for the requests that resolve names.
+fn handle_with_parts(docs: &Docs, req: Request) -> Response {
+    let merges = matches!(
+        req.method.as_str(),
+        Completion::METHOD | HoverRequest::METHOD | GotoDefinition::METHOD | References::METHOD | DocumentHighlightRequest::METHOD | Rename::METHOD
+    );
+    let uri = req.params.pointer("/textDocument/uri").and_then(|u| u.as_str()).map(str::to_string);
+    if let (true, Some(uri)) = (merges, uri) {
+        let path = Uri::from_str(&uri).ok().and_then(|u| uri_to_path(&u));
+        if let (Some(path), Some(text)) = (path, docs.get(&uri)) {
+            if let Some((merged, segs)) = with_parts(docs, &path, text) {
+                let main = path_to_uri(&potion::partial::main_file(&path)).map(|u| u.to_string()).unwrap_or_default();
+                let mut view = docs.clone();
+                view.insert(uri, merged);
+                let mut resp = handle_request(&view, req);
+                if let Some(v) = resp.result.as_mut() {
+                    remap_parts(v, &segs, &main);
+                }
+                return resp;
+            }
+        }
+    }
+    handle_request(docs, req)
 }
 
 fn handle_request(docs: &Docs, req: Request) -> Response {
@@ -224,14 +356,29 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
         GotoDefinition::METHOD => {
             serde_json::from_value::<GotoDefinitionParams>(req.params).ok().map(|p| {
                 let tdp = p.text_document_position_params;
-                if let Some(loc) = remote_definition(docs, &tdp) {
-                    return serde_json::to_value(GotoDefinitionResponse::Scalar(loc)).unwrap();
+                if let Some(mut locs) = remote_definition(docs, &tdp) {
+                    // A partial declaration: all its parts, the main file's first.
+                    let main = uri_to_path(&locs[0].uri).map(|p| potion::partial::main_file(&p)).and_then(|p| path_to_uri(&p));
+                    locs.sort_by_key(|l| Some(&l.uri) != main.as_ref());
+                    return serde_json::to_value(if locs.len() == 1 {
+                        GotoDefinitionResponse::Scalar(locs.remove(0))
+                    } else {
+                        GotoDefinitionResponse::Array(locs)
+                    })
+                    .unwrap();
                 }
                 let loc = with_symbol(docs, &tdp, |r, text, sym| {
                     let uri = tdp.text_document.uri.clone();
-                    Some(Location { uri, range: token_range(text, &r.tokens[r.symbols[sym].def]) })
+                    // A partial declaration (a merged view): all its parts,
+                    // moved to their files by `remap_parts`.
+                    let all = partial_decls(r, r.symbols[sym].def);
+                    if !all.is_empty() {
+                        let locs = all.into_iter().map(|t| Location { uri: uri.clone(), range: token_range(text, &r.tokens[t]) }).collect();
+                        return Some(GotoDefinitionResponse::Array(locs));
+                    }
+                    Some(GotoDefinitionResponse::Scalar(Location { uri, range: token_range(text, &r.tokens[r.symbols[sym].def]) }))
                 });
-                serde_json::to_value(loc.map(GotoDefinitionResponse::Scalar)).unwrap()
+                serde_json::to_value(loc).unwrap()
             })
         }
         References::METHOD => serde_json::from_value::<ReferenceParams>(req.params).ok().map(|p| {
@@ -503,6 +650,8 @@ fn struct_file(path: Option<&Path>, r: &resolve::Resolved, name: &str) -> Option
     let full = r.qualify_name(name, &|m| modules.iter().any(|(n, _)| n == m));
     let file = project::module_file(here, &full)?;
     let text = std::fs::read_to_string(&file).ok()?;
+    // A partial struct or server: all its parts.
+    let text = with_parts(&Docs::new(), &file, &text).map(|(merged, _)| merged).unwrap_or(text);
     let tr = resolve::resolve(&text)?;
     tr.local_struct(&full)?;
     Some((text, tr))
@@ -604,13 +753,48 @@ fn path_to_uri(path: &Path) -> Option<Uri> {
 }
 
 /// `Module` / `Module.function` under the cursor -> its definition in Module.potion.
-fn remote_definition(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<Location> {
+fn remote_definition(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<Vec<Location>> {
     let text = docs.get(&tdp.text_document.uri.to_string())?;
     let here = uri_to_path(&tdp.text_document.uri);
     let line0 = tdp.position.line as usize;
     let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
     let (path, target_text, tr, sym) = remote_target(docs, here.as_deref(), text, line0, col)?;
-    Some(Location { uri: path_to_uri(&path)?, range: token_range(&target_text, &tr.tokens[tr.symbols[sym].def]) })
+    let mut locs: Vec<Location> = partial_decls(&tr, tr.symbols[sym].def)
+        .into_iter()
+        .filter_map(|t| locate(docs, &path, &target_text, &tr, t))
+        .collect();
+    if locs.is_empty() {
+        locs.push(locate(docs, &path, &target_text, &tr, tr.symbols[sym].def)?);
+    }
+    Some(locs)
+}
+
+/// The declarations of a `partial` declaration whose name is token `def`,
+/// in a merged view: every part's name. Empty for anything else.
+fn partial_decls(r: &resolve::Resolved, def: usize) -> Vec<usize> {
+    let txt = |i: usize| r.tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
+    let decl = |k: usize| k > 0 && matches!(txt(k - 1), "struct" | "server" | "module") && !(k > 1 && txt(k - 2) == "extern");
+    if !decl(def) {
+        return Vec::new();
+    }
+    let all: Vec<usize> = (0..r.tokens.len()).filter(|&k| decl(k) && r.tokens[k].text == r.tokens[def].text).collect();
+    if all.len() > 1 { all } else { Vec::new() }
+}
+
+/// Where token `t` of `text` is: in `path`, or (`text` a merged view of
+/// `path`'s partial declarations) in the part it comes from.
+fn locate(docs: &Docs, path: &Path, text: &str, r: &resolve::Resolved, t: usize) -> Option<Location> {
+    let range = token_range(text, &r.tokens[t]);
+    if text.contains(PARTS_MARK) {
+        let own = file_text(docs, path)?;
+        let (_, segs) = with_parts(docs, path, &own)?;
+        let (i, line) = part_line(&segs, range.start.line as u64);
+        let shift = range.start.line - line as u32;
+        let uri = Uri::from_str(&segs[i].1).ok()?;
+        let range = Range::new(Position::new(line as u32, range.start.character), Position::new(range.end.line - shift, range.end.character));
+        return Some(Location { uri, range });
+    }
+    Some(Location { uri: path_to_uri(path)?, range })
 }
 
 /// What the module, function or type of another file under the cursor is
@@ -627,12 +811,22 @@ fn remote_target(
     let r = analyze(here, text)?;
     let tok = r.token_at(line0, col)?;
     let open = |path: PathBuf| -> Option<(PathBuf, String, resolve::Resolved)> {
-        let target_text = file_text(docs, &path)?;
+        let own = file_text(docs, &path)?;
+        // A partial declaration: all its parts (see `locate`).
+        let target_text = with_parts(docs, &path, &own).map(|(merged, _)| merged).unwrap_or(own);
         let tr = resolve::resolve(&target_text)?;
         Some((path, target_text, tr))
     };
-    // The file of Potion module `module`: in the project, else in lib.
-    let module_file = |module: &str| here.and_then(|h| project::module_file(h, module)).or_else(|| lib_file(module));
+    // The file of Potion module `module`: in the project, else in lib. Of a
+    // partial declaration, its main file.
+    let module_file = |module: &str| {
+        here.and_then(|h| project::module_file(h, module))
+            .map(|p| {
+                let main = potion::partial::main_file(&p);
+                if main != p && main.is_file() && potion::partial::group_on_disk(&p).len() > 1 { main } else { p }
+            })
+            .or_else(|| lib_file(module))
+    };
     if let Some((module, ty)) = r.remote_types.get(&tok).or_else(|| r.lib_types.get(&tok)) {
         let (path, target_text, tr) = open(module_file(module)?)?;
         let sym = *tr.types.get(ty)?;
@@ -718,8 +912,31 @@ fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<C
             }
         })
     }
+    // Every part of a partial struct or server (a merged view): one, the
+    // main part's fields first.
+    fn find_all(syms: &[DocumentSymbol], name: &str, out: &mut Vec<DocumentSymbol>) {
+        for s in syms {
+            if matches!(s.kind, SymbolKind::STRUCT | SymbolKind::CLASS) && s.name == name {
+                out.push(s.clone());
+            } else if let Some(c) = &s.children {
+                find_all(c, name, out);
+            }
+        }
+    }
     let all = document_symbols(text);
-    let s = find(all.clone(), name.rsplit('.').next().unwrap_or(name))?;
+    let short = name.rsplit('.').next().unwrap_or(name);
+    let mut s = find(all.clone(), short)?;
+    let mut parts = Vec::new();
+    find_all(&all, short, &mut parts);
+    if parts.len() > 1 {
+        let main = parts.iter().position(|p| p.detail.is_some()).unwrap_or(0);
+        s = parts.remove(main);
+        let mut children = s.children.take().unwrap_or_default();
+        for p in parts {
+            children.extend(p.children.unwrap_or_default());
+        }
+        s.children = Some(children);
+    }
     if s.kind == SymbolKind::OBJECT {
         // The paths from it: an unnamed nested supervisor's entries are its
         // own (`App.Ledger`).
@@ -1489,8 +1706,23 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
                 None => format!("module {}", c.name),
             })
         }
-        SymbolKind::STRUCT => return Some(format!("struct {}{}", c.name, c.detail.unwrap_or_default())),
-        SymbolKind::CLASS => return Some(format!("server {}{}", c.name, c.detail.unwrap_or_default())),
+        SymbolKind::STRUCT | SymbolKind::CLASS => {
+            // Another part of a partial declaration: the main part's fields.
+            let detail = c.detail.clone().or_else(|| {
+                fn main_detail(syms: &[DocumentSymbol], s: &DocumentSymbol) -> Option<String> {
+                    syms.iter().find_map(|o| {
+                        if o.kind == s.kind && o.name == s.name && o.detail.is_some() {
+                            o.detail.clone()
+                        } else {
+                            main_detail(o.children.as_deref().unwrap_or_default(), s)
+                        }
+                    })
+                }
+                main_detail(&document_symbols(text), &c)
+            });
+            let kind = if c.kind == SymbolKind::STRUCT { "struct" } else { "server" };
+            return Some(format!("{kind} {}{}", c.name, detail.unwrap_or_default()));
+        }
         SymbolKind::OBJECT => return Some(format!("supervisor {}{}", c.name, c.detail.unwrap_or_default())),
         SymbolKind::METHOD => {
             // `export call (state: Cache): int` → `export call reads(state: Cache): int`
@@ -1531,6 +1763,11 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
 /// Without a file path (unsaved buffer) other modules are unknown.
 /// On success returns the compiler's warnings (unused functions).
 fn check(path: Option<&Path>, text: &str) -> Result<Vec<potion::Warning>, potion::CompileError> {
+    // A merged view (`with_parts`): the compiler reads the other parts itself.
+    let text = match text.find(PARTS_MARK) {
+        Some(at) => &text[..at],
+        None => text,
+    };
     let module = match path {
         // `lib/Core.potion` may declare `native type`s.
         // Against the other lib modules, as the compiler sees them.
@@ -1542,7 +1779,12 @@ fn check(path: Option<&Path>, text: &str) -> Result<Vec<potion::Warning>, potion
         // An unsaved buffer: checked as a file of its own (structs too).
         None => potion::check_file(Path::new("untitled.potion"), text, &[])?,
     };
-    Ok(potion::typecheck::warnings(&module))
+    // A partial declaration's warnings in other parts belong to their files.
+    let name = path.and_then(Path::file_name);
+    let own = |w: &potion::Warning| {
+        module.parts.is_empty() || module.parts.get(w.span.file as usize).map(|p| p.file_name()) == Some(name)
+    };
+    Ok(potion::typecheck::warnings(&module).into_iter().filter(own).collect())
 }
 
 /// An unused function, `use`, extern function or loop label.
@@ -1695,7 +1937,14 @@ fn full_range(text: &str) -> Range {
 #[allow(deprecated)] // DocumentSymbol::deprecated is a required field.
 fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
     let Ok(tokens) = potion_fmt::tokenize(text) else { return Vec::new() };
-    let toks: Vec<_> = tokens.iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
+    let code: Vec<_> = tokens.iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
+    // `partial struct User`: read as `struct User`.
+    let toks: Vec<_> = code
+        .iter()
+        .enumerate()
+        .filter(|(i, t)| !(t.text == "partial" && code.get(i + 1).is_some_and(|n| matches!(n.text.as_str(), "module" | "pure" | "struct" | "server"))))
+        .map(|(_, t)| *t)
+        .collect();
     let mut modules: Vec<DocumentSymbol> = Vec::new();
     // Open modules and structs: (symbol, brace depth inside its body).
     let mut stack: Vec<(DocumentSymbol, usize)> = Vec::new();
@@ -1905,6 +2154,24 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 selection_range: r,
                 children: None,
             });
+        }
+        // `partial struct User { ... }`: another part of a struct or server.
+        if matches!(t, "struct" | "server") && decl_head && next(i + 2) == "{" && name.kind == potion_fmt::Kind::Word {
+            let r = token_range(text, name);
+            #[allow(deprecated)]
+            let sym = DocumentSymbol {
+                name: name.text.clone(),
+                detail: None,
+                kind: if t == "server" { SymbolKind::CLASS } else { SymbolKind::STRUCT },
+                tags: None,
+                deprecated: None,
+                range: r,
+                selection_range: r,
+                children: Some(Vec::new()),
+            };
+            pending = Some(sym);
+            i += 2;
+            continue;
         }
         if (t == "struct" || (t == "server" && next(i + 2) == "("))
             && decl_head
@@ -2296,6 +2563,35 @@ mod tests {
         assert!(labels.iter().any(|l| l == "Env") && labels.iter().any(|l| l == "String"));
         assert!(!labels.iter().any(|l| l == "Core"));
         assert_eq!(labels.iter().filter(|l| *l == "Option").count(), 1);
+    }
+
+    #[test]
+    fn partial_parts() {
+        let dir = std::env::temp_dir().join(format!("potion-lsp-partial-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = "partial server Counter(count: int = 0) {\n    export call get(state: Counter): int {\n        return state.count;\n    }\n}\n";
+        let part = "extern module erlang {\n    function max(a: int, b: int): int;\n}\n\npartial server Counter {\n    export cast add(state: Counter, n: int): Counter {\n        return {...state, count: erlang.max(0, state.count + n)};\n    }\n}\n";
+        std::fs::write(dir.join("counter.potion"), main).unwrap();
+        std::fs::write(dir.join("counter.ops.potion"), part).unwrap();
+        let (merged, segs) = with_parts(&Docs::new(), &dir.join("counter.ops.potion"), part).unwrap();
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[1].0, part.lines().count() + 1);
+        let r = resolve_typed(Some(&dir.join("counter.ops.potion")), &merged).unwrap();
+        // both parts' handlers, and `add` is not in the extern block above it
+        let sd = r.local_struct("Counter").unwrap();
+        let names: Vec<&str> = sd.fields.iter().chain(sd.functions.iter()).map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["count", "add", "get"]);
+        // `state.count` in this part: the main part's field, in its file
+        let line = part.lines().nth(6).unwrap();
+        let t = r.token_at(6, line.rfind("count").unwrap()).unwrap();
+        let def = r.symbols[r.refs[&t]].def;
+        assert_eq!(part_line(&segs, r.tokens[def].line as u64 - 1), (1, 0));
+        // the declaration's name: both parts
+        let decls = partial_decls(&r, r.symbols[sd.sym].def);
+        assert_eq!(decls.len(), 2);
+        let labels: Vec<String> = struct_members(&merged, "Counter", true, false).unwrap().into_iter().map(|i| i.label).collect();
+        assert!(labels.contains(&"get".to_string()) && labels.contains(&"add".to_string()), "{labels:?}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
