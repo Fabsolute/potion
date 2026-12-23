@@ -3247,3 +3247,90 @@ partial module Shop {
     (partial)
     (identifier)
     (module_body)))
+
+================
+Migrate blocks
+================
+
+server Cart(total: float = 0.0) {
+    migrate 0.1 to 1.0.0-rc.1 {
+        upgrade total(total_cents: int): float {
+            return total_cents / 100.0;
+        }
+        downgrade total_cents(total: float): int {
+            return 0;
+        }
+    }
+
+    migrate 0.10 to 0.2.1 {}
+
+    export call total(cart: Cart): float {
+        let migrate = 0.5;
+        return cart.total * migrate;
+    }
+}
+
+---
+
+(source_file
+  (server_declaration
+    (identifier)
+    (server_fields
+      (struct_field
+        (field_name)
+        (type
+          (identifier))
+        (float)))
+    (server_body
+      (migrate_block
+        (version)
+        (version)
+        (migration
+          (identifier)
+          (parameter_list
+            (parameter
+              (identifier)
+              (type
+                (identifier))))
+          (type
+            (identifier))
+          (block
+            (return_statement
+              (binary_expression
+                (identifier)
+                (float)))))
+        (migration
+          (identifier)
+          (parameter_list
+            (parameter
+              (identifier)
+              (type
+                (identifier))))
+          (type
+            (identifier))
+          (block
+            (return_statement
+              (integer)))))
+      (migrate_block
+        (version)
+        (version))
+      (handler_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (float))
+          (return_statement
+            (binary_expression
+              (field_expression
+                (identifier)
+                (field_name))
+              (identifier))))))))

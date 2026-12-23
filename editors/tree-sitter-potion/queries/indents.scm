@@ -11,3 +11,4 @@
 (list "]" @end) @indent
 (list_comprehension "]" @end) @indent
 (map_comprehension "}" @end) @indent
+(migrate_block "}" @end) @indent

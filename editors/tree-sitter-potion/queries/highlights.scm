@@ -199,3 +199,9 @@
 
 ; `partial struct User { ... }`
 (partial) @keyword
+
+; `migrate 0.1 to 0.2 { upgrade total(...) ... }`
+(migrate_block ["migrate" "to"] @keyword)
+(version) @number
+(migration ["upgrade" "downgrade"] @keyword)
+(migration name: (identifier) @property)

@@ -158,7 +158,7 @@ module.exports = grammar({
 
     server_body: $ => seq(
       '{',
-      repeat(choice($.function_declaration, $.type_declaration, $.handler_declaration)),
+      repeat(choice($.function_declaration, $.type_declaration, $.handler_declaration, $.migrate_block)),
       '}',
     ),
 
@@ -220,8 +220,33 @@ module.exports = grammar({
 
     struct_body: $ => seq(
       '{',
-      repeat(choice($.function_declaration, $.type_declaration, $.struct_declaration)),
+      repeat(choice($.function_declaration, $.type_declaration, $.struct_declaration, $.migrate_block)),
       '}',
+    ),
+
+    // `migrate 0.1 to 0.2 { upgrade total(total_cents: int): float { ... } }`:
+    // converting the state between versions (`migrate` is contextual).
+    migrate_block: $ => seq(
+      'migrate',
+      field('from', $.version),
+      'to',
+      field('to', $.version),
+      '{',
+      repeat($.migration),
+      '}',
+    ),
+
+    // `0.10`, `0.2.1`, `1.0.0-rc.1`
+    version: _ => token(seq(/[0-9]+(\.[0-9]+)*/, optional(seq('-', /[A-Za-z0-9]+(\.[A-Za-z0-9]+)*/)))),
+
+    // `upgrade total(total_cents: int): float { ... }`: a field of the newer
+    // version from the older one's fields (`downgrade`: the other way).
+    migration: $ => seq(
+      field('direction', choice('upgrade', 'downgrade')),
+      field('name', $.identifier),
+      field('parameters', $.parameter_list),
+      optional(seq(':', field('return_type', $.type))),
+      field('body', $.block),
     ),
 
     struct_field: $ => seq(

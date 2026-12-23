@@ -5872,6 +5872,102 @@
     }
   },
   {
+    "type": "migrate_block",
+    "named": true,
+    "fields": {
+      "from": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "version",
+            "named": true
+          }
+        ]
+      },
+      "to": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "version",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "migration",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "migration",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "block",
+            "named": true
+          }
+        ]
+      },
+      "direction": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "downgrade",
+            "named": false
+          },
+          {
+            "type": "upgrade",
+            "named": false
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "parameters": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "parameter_list",
+            "named": true
+          }
+        ]
+      },
+      "return_type": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "type",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "module_body",
     "named": true,
     "fields": {},
@@ -6915,6 +7011,10 @@
           "named": true
         },
         {
+          "type": "migrate_block",
+          "named": true
+        },
+        {
           "type": "type_declaration",
           "named": true
         }
@@ -7199,6 +7299,10 @@
       "types": [
         {
           "type": "function_declaration",
+          "named": true
+        },
+        {
+          "type": "migrate_block",
           "named": true
         },
         {
@@ -9056,6 +9160,10 @@
     "named": false
   },
   {
+    "type": "downgrade",
+    "named": false
+  },
+  {
     "type": "elixir",
     "named": true
   },
@@ -9136,6 +9244,10 @@
     "named": false
   },
   {
+    "type": "migrate",
+    "named": false
+  },
+  {
     "type": "module",
     "named": false
   },
@@ -9196,6 +9308,10 @@
     "named": false
   },
   {
+    "type": "to",
+    "named": false
+  },
+  {
     "type": "true",
     "named": false
   },
@@ -9212,8 +9328,16 @@
     "named": true
   },
   {
+    "type": "upgrade",
+    "named": false
+  },
+  {
     "type": "use",
     "named": false
+  },
+  {
+    "type": "version",
+    "named": true
   },
   {
     "type": "visibility",
