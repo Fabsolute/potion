@@ -183,7 +183,8 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                 let here = uri_to_path(&tdp.text_document.uri);
                 // Typed `.` with nothing known after it (`3.`): no keyword list.
                 let after_dot = p.context.as_ref().and_then(|c| c.trigger_character.as_deref()) == Some(".");
-                let items = namespace_completions(text, tdp, here.as_deref())
+                let items = in_string_text(text, tdp).then(Vec::new)
+                    .or_else(|| namespace_completions(text, tdp, here.as_deref()))
                     .or_else(|| dot_completions(text, here.as_deref(), tdp))
                     .or_else(|| remote_completions(text, tdp))
                     .or_else(|| after_dot.then(Vec::new))
@@ -895,6 +896,16 @@ fn process_members(s: DocumentSymbol, dot: bool, ctor: bool) -> Vec<CompletionIt
 /// After `value.`: the members of the value's struct (a variable or
 /// parameter the compiler typed, or a construction `User(...)`). After
 /// `User.`: the struct's functions.
+/// In a string's text (not in its `${...}`): nothing to complete.
+fn in_string_text(text: &str, tdp: &TextDocumentPositionParams) -> bool {
+    let line0 = tdp.position.line as usize;
+    let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
+    let Ok(tokens) = potion_fmt::tokenize(text) else { return false };
+    resolve::expand_strings(tokens).iter().any(|t| {
+        t.kind == potion_fmt::Kind::Str && t.line == line0 + 1 && t.col < col && col < t.col + t.text.chars().count()
+    })
+}
+
 fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
     let line0 = tdp.position.line as usize;
     let line = text.lines().nth(line0).unwrap_or("");
@@ -2490,6 +2501,19 @@ mod cross_module_tests {
         let faded: Vec<bool> = d.iter().map(|d| d.tags.is_some()).collect();
         assert!(d.iter().any(|d| d.message.starts_with("label `spin` is never used") && d.tags.is_some()), "{d:?}");
         assert!(d.iter().any(|d| d.message.starts_with("this loop may never end") && d.tags.is_none()), "{faded:?}");
+    }
+
+    #[test]
+    fn values_in_strings() {
+        let src = "module M {\n    function f(user: string, n: int): string {\n        let who = user;\n        return \"a \\${x} $5 ${who} ${g(\"}\", \"${n + 1}\")}!\";\n    }\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        let line = src.lines().nth(3).unwrap();
+        let at = |needle: &str| r.symbol_at(3, line.find(needle).unwrap());
+        assert!(at("who}").is_some());
+        assert_eq!(at("who}"), r.symbol_at(2, 12));
+        assert_eq!(at("n + 1"), r.symbol_at(1, 29));
+        // `x` after `\${` is text
+        assert_eq!(at("x}"), None);
     }
 
     #[test]

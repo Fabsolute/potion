@@ -781,9 +781,76 @@ fn is_ident(t: &Token) -> bool {
     t.kind == Kind::Word && !KEYWORDS.contains(&t.text.as_str())
 }
 
+/// `"Hello ${user.name}!"` as `"Hello ${`, `user`, `.`, `name`, `}!"`: the
+/// code inside a string's `${...}` as tokens at their own columns, so that
+/// its names resolve like any other.
+pub fn expand_strings(tokens: Vec<Token>) -> Vec<Token> {
+    let mut out = Vec::with_capacity(tokens.len());
+    for t in tokens {
+        if t.kind != Kind::Str || !t.text.contains("${") {
+            out.push(t);
+            continue;
+        }
+        let chars: Vec<char> = t.text.chars().collect();
+        let piece = |from: usize, to: usize, first: bool| Token {
+            kind: Kind::Str,
+            text: chars[from..to].iter().collect(),
+            newlines_before: if first { t.newlines_before } else { 0 },
+            line: t.line,
+            col: t.col + from,
+        };
+        let mut text_start = 0;
+        let mut i = 1;
+        let mut first = true;
+        while i < chars.len() {
+            match chars[i] {
+                '\\' => i += 2,
+                '$' if chars.get(i + 1) == Some(&'{') => {
+                    // The code: up to the matching `}`, past strings inside.
+                    let code_start = i + 2;
+                    let mut k = code_start;
+                    let mut depth = 1;
+                    let mut in_str = false;
+                    while k < chars.len() {
+                        match chars[k] {
+                            '\\' if in_str => k += 1,
+                            '"' => in_str = !in_str,
+                            '{' if !in_str => depth += 1,
+                            '}' if !in_str => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        k += 1;
+                    }
+                    out.push(piece(text_start, code_start, first));
+                    first = false;
+                    let code: String = chars[code_start..k.min(chars.len())].iter().collect();
+                    if let Ok(inner) = potion_fmt::tokenize(&code) {
+                        for mut c in expand_strings(inner) {
+                            c.line = t.line;
+                            c.col += t.col + code_start;
+                            c.newlines_before = 0;
+                            out.push(c);
+                        }
+                    }
+                    text_start = k;
+                    i = k + 1;
+                }
+                _ => i += 1,
+            }
+        }
+        out.push(piece(text_start, chars.len(), first));
+    }
+    out
+}
+
 pub fn resolve(text: &str) -> Option<Resolved> {
     let mut tokens: Vec<Token> = Vec::new();
-    for t in potion_fmt::tokenize(text).ok()?.into_iter().filter(|t| t.kind != Kind::Comment) {
+    for t in expand_strings(potion_fmt::tokenize(text).ok()?).into_iter().filter(|t| t.kind != Kind::Comment) {
         // `user?.name`, `x?`: the name and a `?` (only an extern function's
         // Elixir name, after `function`, keeps its `?`).
         let after_function = tokens.last().is_some_and(|p: &Token| p.text == "function");
