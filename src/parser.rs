@@ -54,7 +54,7 @@
 
 use crate::ast::*;
 use crate::error::{CompileError, Result, Span};
-use crate::lexer::{Tok, Token};
+use crate::lexer::{TemplatePart, Tok, Token};
 
 pub fn parse(tokens: Vec<Token>) -> Result<Module> {
     let mut module = parse_unresolved(tokens)?;
@@ -1724,6 +1724,9 @@ impl Parser {
 
     fn pattern_one(&mut self) -> Result<Pattern> {
         let start = self.span();
+        if matches!(self.peek(), Tok::Template(_)) {
+            return Err(CompileError::new("a pattern cannot hold `${...}`: match a prefix with `\"user:\" + id`, or compare in the arm", start));
+        }
         if matches!(self.peek(), Tok::Ident(n) if n == "bytes") && self.tok_at(1) == Some(&Tok::LBracket) {
             let segs = self.segments(true, |p| p.pattern(), |e| Pattern::Literal(e))?;
             return Ok(Pattern::Bytes(segs, start));
@@ -2048,6 +2051,7 @@ impl Parser {
                     self.expect(Tok::RParen)?;
                     Segment { kind, value: v, span }
                 }
+                Tok::Template(_) => return Err(CompileError::new("a string in `bytes[...]` cannot hold `${...}`: build the text first and add it with `...String.to_bytes(text)`", span)),
                 _ => return Err(self.unexpected("a segment: `u8(x)`, `u16(x)`, `bytes(x, n)`, a byte, a string or `...rest`")),
             };
             segs.push(seg);
@@ -2497,6 +2501,9 @@ impl Parser {
     /// anything else is an expression.
     fn key_or_expr(&mut self) -> Result<Expr> {
         let next_is_colon = matches!(self.tokens.get(self.pos + 1).map(|t| &t.tok), Some(Tok::Colon));
+        if matches!(self.peek(), Tok::Template(_)) && next_is_colon {
+            return Err(CompileError::new("a quoted map key cannot hold `${...}`: put the string in brackets, `{[\"a ${b}\"]: 1}`", self.span()));
+        }
         if let (Some(k), true) = (self.peek().keyword(), next_is_colon) {
             let span = self.advance().span;
             return Ok(Expr::new(ExprKind::Atom(k.to_string()), span));
@@ -2540,6 +2547,24 @@ impl Parser {
                 self.advance();
                 Ok(Expr::new(ExprKind::Str(s), span))
             }
+            Tok::Template(parts) => {
+                self.advance();
+                let mut pieces = Vec::new();
+                for part in parts {
+                    match part {
+                        TemplatePart::Text(t) => pieces.push(TemplatePiece::Text(t)),
+                        TemplatePart::Code(tokens) => {
+                            let mut inner = Parser { tokens, pos: 0, in_server: self.in_server, for_arrow: None };
+                            let e = inner.expr()?;
+                            if *inner.peek() != Tok::Eof {
+                                return Err(inner.unexpected("`}` to end the value in `${...}`"));
+                            }
+                            pieces.push(TemplatePiece::Value(e));
+                        }
+                    }
+                }
+                Ok(Expr::new(ExprKind::Template(pieces), span))
+            }
             Tok::Colon => {
                 self.advance();
                 match self.peek().clone() {
@@ -2551,6 +2576,7 @@ impl Parser {
                         self.advance();
                         Ok(Expr::new(ExprKind::Atom(name), span))
                     }
+                    Tok::Template(_) => Err(CompileError::new("an atom's name is fixed: `:\"...\"` cannot hold `${...}`", span)),
                     // Keywords make fine atom names too: `:true`, `:module`.
                     t if t.keyword().is_some() => {
                         self.advance();
@@ -2746,6 +2772,14 @@ mod tests {
     }
 
     #[test]
+    fn parses_templates() {
+        assert_eq!(show(&parse_expr(r#""a ${n + 1} b ${f(x)?}""#)), "a ${(n + 1)} b ${f(x)?}");
+        let e = parse_expr(r#""${"in${x}"}""#);
+        let ExprKind::Template(pieces) = &e.kind else { panic!() };
+        assert!(matches!(&pieces[0], TemplatePiece::Value(Expr { kind: ExprKind::Template(_), .. })));
+    }
+
+    #[test]
     fn parses_bytes() {
         assert_eq!(show(&parse_expr("bytes[u8(a), 0x89, ...b]")), "bytes[a, 137, b]");
         let m = parse(lex("module M { function f(d: bytes): int { return match d { bytes[u16le(n), bytes(x, n), ..._] -> n, _ -> 0 }; } }").unwrap()).unwrap();
@@ -2796,6 +2830,13 @@ mod tests {
             ExprKind::TryCatch(a) => format!("try {}", show(a)),
             ExprKind::Raise(a) => format!("raise {}", show(a)),
             ExprKind::Bytes(segs) => format!("bytes[{}]", segs.iter().map(|s| show(&s.value)).collect::<Vec<_>>().join(", ")),
+            ExprKind::Template(pieces) => pieces
+                .iter()
+                .map(|p| match p {
+                    TemplatePiece::Text(t) => t.clone(),
+                    TemplatePiece::Value(e) => format!("${{{}}}", show(e)),
+                })
+                .collect(),
             ExprKind::Receive(_) => "receive".to_string(),
             ExprKind::Spawn(a) => format!("spawn {}", show(a)),
             ExprKind::Lambda(l) => format!("lambda/{}", l.params.len()),

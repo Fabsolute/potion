@@ -9,6 +9,9 @@ pub enum Tok {
     Float(String),
     /// A string literal, escapes resolved.
     Str(String),
+    /// A string with values in it, `"Hello ${name}"`: its text parts
+    /// (escapes resolved) and the tokens of each `${...}` (ending in `Eof`).
+    Template(Vec<TemplatePart>),
     // keywords
     Module,
     Export,
@@ -77,7 +80,7 @@ impl Tok {
         match self {
             Tok::Ident(s) => format!("identifier `{s}`"),
             Tok::Int(s) | Tok::Float(s) => format!("number `{s}`"),
-            Tok::Str(_) => "string literal".to_string(),
+            Tok::Str(_) | Tok::Template(_) => "string literal".to_string(),
             Tok::Eof => "end of file".to_string(),
             other => format!("`{}`", other.symbol()),
         }
@@ -145,15 +148,54 @@ impl Tok {
             Tok::FatArrow => "=>",
             Tok::PipeGt => "|>",
             Tok::Question => "?",
-            Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Eof => "?",
+            Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Eof => "?",
         }
     }
+}
+
+/// A part of a [`Tok::Template`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum TemplatePart {
+    Text(String),
+    /// The tokens between `${` and `}`, with their own spans, then `Eof`.
+    Code(Vec<Token>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token {
     pub tok: Tok,
     pub span: Span,
+}
+
+/// The index of the `}` that ends a `${` whose code starts at `i`: braces
+/// nest, and strings inside (with their own `${...}`) are skipped. The code
+/// stays on its line.
+fn template_end(chars: &[char], mut i: usize) -> std::result::Result<usize, String> {
+    let unended = || "`${` is not closed with `}` on this line".to_string();
+    let mut depth = 0;
+    while i < chars.len() && chars[i] != '\n' {
+        match chars[i] {
+            '{' => depth += 1,
+            '}' if depth == 0 => return Ok(i),
+            '}' => depth -= 1,
+            '"' => {
+                i += 1;
+                loop {
+                    match chars.get(i) {
+                        None | Some('\n') => return Err(unended()),
+                        Some('"') => break,
+                        Some('\\') => i += 1,
+                        Some('$') if chars.get(i + 1) == Some(&'{') => i = template_end(chars, i + 2)?,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Err(unended())
 }
 
 pub fn lex(src: &str) -> Result<Vec<Token>> {
@@ -295,9 +337,31 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
         if c == '"' {
             bump!();
             let mut s = String::new();
+            let mut parts: Vec<TemplatePart> = Vec::new();
             loop {
                 if i >= chars.len() || chars[i] == '\n' {
                     return Err(CompileError::new("unterminated string literal", span));
+                }
+                // `${expr}`: the value of `expr`, lexed on its own.
+                if chars[i] == '$' && chars.get(i + 1) == Some(&'{') {
+                    let open = Span::new(line, col);
+                    let start = i + 2;
+                    let end = template_end(&chars, start).map_err(|m| CompileError::new(m, open))?;
+                    let code: String = chars[start..end].iter().collect();
+                    if code.trim().is_empty() {
+                        return Err(CompileError::new("`${}` needs an expression inside: `${name}`", open));
+                    }
+                    let mut tokens = lex(&code)?;
+                    for t in tokens.iter_mut() {
+                        // The code is on this line, from column `col + 2`.
+                        t.span = Span::new(line, t.span.col + col + 1);
+                    }
+                    parts.push(TemplatePart::Text(std::mem::take(&mut s)));
+                    parts.push(TemplatePart::Code(tokens));
+                    while i <= end {
+                        bump!();
+                    }
+                    continue;
                 }
                 let ch = bump!();
                 match ch {
@@ -314,9 +378,11 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                             '0' => s.push('\0'),
                             '\\' => s.push('\\'),
                             '"' => s.push('"'),
+                            // `\${` writes `${`.
+                            '$' => s.push('$'),
                             other => {
                                 return Err(CompileError::new(
-                                    format!("unknown escape `\\{other}` (supported: \\n \\t \\r \\0 \\\\ \\\")"),
+                                    format!("unknown escape `\\{other}` (supported: \\n \\t \\r \\0 \\\\ \\\" \\$)"),
                                     esc_span,
                                 ))
                             }
@@ -325,7 +391,13 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                     other => s.push(other),
                 }
             }
-            out.push(Token { tok: Tok::Str(s), span });
+            if parts.is_empty() {
+                out.push(Token { tok: Tok::Str(s), span });
+            } else {
+                parts.push(TemplatePart::Text(s));
+                parts.retain(|p| !matches!(p, TemplatePart::Text(t) if t.is_empty()));
+                out.push(Token { tok: Tok::Template(parts), span });
+            }
             continue;
         }
 
@@ -402,6 +474,23 @@ mod tests {
         );
         assert!(lex("\"abc").unwrap_err().message.contains("unterminated"));
         assert!(lex(r#""\q""#).unwrap_err().message.contains("unknown escape"));
+    }
+
+    #[test]
+    fn lexes_templates() {
+        let toks = lex(r#""a ${n + 1} b${"x${y}"}" "$5 \${c}""#).unwrap();
+        let Tok::Template(parts) = &toks[0].tok else { panic!("{:?}", toks[0]) };
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts[0], TemplatePart::Text("a ".into()));
+        let TemplatePart::Code(code) = &parts[1] else { panic!() };
+        assert_eq!(code.iter().map(|t| t.tok.clone()).collect::<Vec<_>>(), [Tok::Ident("n".into()), Tok::Plus, Tok::Int("1".into()), Tok::Eof]);
+        // Spans are the code's place in the line.
+        assert_eq!(code[0].span, Span::new(1, 6));
+        let TemplatePart::Code(nested) = &parts[3] else { panic!() };
+        assert!(matches!(&nested[0].tok, Tok::Template(_)));
+        assert_eq!(toks[1].tok, Tok::Str("$5 ${c}".into()));
+        assert!(lex(r#""${}""#).unwrap_err().message.contains("needs an expression"));
+        assert!(lex("\"${a\n}\"").unwrap_err().message.contains("not closed"));
     }
 
     #[test]

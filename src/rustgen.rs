@@ -694,7 +694,7 @@ fn expr(m: &str, e: &Expr) -> String {
             }
             s
         }
-        ExprKind::ExternCall(_) | ExprKind::Atom(_) | ExprKind::Str(_) | ExprKind::List(_) | ExprKind::Tuple(_) | ExprKind::Map(_) | ExprKind::MapUpdate(..) | ExprKind::Index(..) | ExprKind::Field(..) | ExprKind::MapMerge(..) | ExprKind::ListCons(..) | ExprKind::ListConcat(..) | ExprKind::Match(..) | ExprKind::Try(..) | ExprKind::Receive(_) | ExprKind::Spawn(_) | ExprKind::Lambda(_) | ExprKind::FnRef(..) | ExprKind::Apply(..) | ExprKind::Pipe(..) | ExprKind::Placeholder | ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::StructLit(..) | ExprKind::ServerCall(..) | ExprKind::For(_) | ExprKind::AsConst(_) | ExprKind::TryCatch(_) | ExprKind::Raise(_) | ExprKind::Bytes(_) => {
+        ExprKind::ExternCall(_) | ExprKind::Atom(_) | ExprKind::Str(_) | ExprKind::List(_) | ExprKind::Tuple(_) | ExprKind::Map(_) | ExprKind::MapUpdate(..) | ExprKind::Index(..) | ExprKind::Field(..) | ExprKind::MapMerge(..) | ExprKind::ListCons(..) | ExprKind::ListConcat(..) | ExprKind::Match(..) | ExprKind::Try(..) | ExprKind::Receive(_) | ExprKind::Spawn(_) | ExprKind::Lambda(_) | ExprKind::FnRef(..) | ExprKind::Apply(..) | ExprKind::Pipe(..) | ExprKind::Placeholder | ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::StructLit(..) | ExprKind::ServerCall(..) | ExprKind::For(_) | ExprKind::AsConst(_) | ExprKind::TryCatch(_) | ExprKind::Raise(_) | ExprKind::Bytes(_) | ExprKind::Template(_) => {
             unreachable!("the type checker keeps these out of pure functions")
         }
     }

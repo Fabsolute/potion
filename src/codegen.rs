@@ -2651,6 +2651,35 @@ impl FnGen {
         let l = e.span.line;
         match &e.kind {
             ExprKind::Receive(after) => self.receive(e, after.as_deref(), env),
+            // begin V1 = <first value>, ..., <<"Hello ", (as text V1)/binary, ...>> end:
+            // the values run once each, left to right.
+            ExprKind::Template(pieces) => {
+                let mut body = Vec::new();
+                let mut elements = Vec::new();
+                for piece in pieces {
+                    match piece {
+                        TemplatePiece::Text(text) => {
+                            let codes: Vec<String> = text.chars().map(|c| (c as u32).to_string()).collect();
+                            let utf8 = if text.is_ascii() { "default" } else { "[utf8]" };
+                            elements.push(format!("{{bin_element,{l},{{string,{l},[{}]}},default,{utf8}}}", codes.join(",")));
+                        }
+                        TemplatePiece::Value(v) => {
+                            let x = var(l, &self.fresh_tmp());
+                            let code = self.expr(v, env);
+                            body.push(format!("{{match,{l},{x},{code}}}"));
+                            let text = match v.ty.as_ref().expect("typed") {
+                                Type::String => x,
+                                Type::Int | Type::Int64 => remote(l, "erlang", "integer_to_binary", &[x]),
+                                Type::Float => remote(l, "erlang", "float_to_binary", &[x, list_of(l, &[format!("{{atom,{l},short}}")])]),
+                                _ => remote(l, "erlang", "atom_to_binary", &[x, format!("{{atom,{l},utf8}}")]),
+                            };
+                            elements.push(format!("{{bin_element,{l},{text},default,[binary]}}"));
+                        }
+                    }
+                }
+                body.push(format!("{{bin,{l},[{}]}}", elements.join(",")));
+                format!("{{block,{l},[{}]}}", body.join(","))
+            }
             // fun(P1, ...) -> <body> end; the body may use the names around it.
             ExprKind::Lambda(lam) => {
                 // A lambda's body is not part of the loops around it.

@@ -1,0 +1,41 @@
+// Values inside strings: `"Hello ${name}"`. Any expression goes between
+// `${` and `}`; strings go in as they are, numbers, `bool` and atoms as
+// their text. `\${` writes `${` itself, and a lone `$` is just a `$`.
+
+struct Order(id: int, items: list<string>, total: float) {
+    export function to_string(order: Order): string {
+        return "order #${order.id} (${List.length(order.items)} items, ${order.total} EUR)";
+    }
+}
+
+module Interpolation {
+    function day(n: int): :weekday | :weekend {
+        return match n % 7 {
+            5 | 6 -> :weekend,
+            _ -> :weekday,
+        };
+    }
+
+    function discount(code: string): Result<int, string> {
+        return match code {
+            "WINTER" -> (:ok, 10),
+            _ -> (:error, "unknown code: ${code}"),
+        };
+    }
+
+    // `?` works inside `${...}` too.
+    export function receipt(order: Order, code: string): Result<string, string> {
+        return (:ok, "${order.to_string()}, ${discount(code)?}% off");
+    }
+
+    // An `Option` is taken apart first: it could be `:none`.
+    export function greeting(name: Option<string>, visits: int): string {
+        let who = Option.unwrap_or(name, "guest");
+        return "Hello ${String.upper(who)}! Visit ${visits + 1}, a ${day(visits)}, costs $5 (\${not a value})";
+    }
+
+    export function demo(): (string, Result<string, string>, Result<string, string>, string) {
+        let order = Order(7, ["tea", "cake"], 12.5);
+        return (greeting((:ok, "ada"), 5), receipt(order, "WINTER"), receipt(order, "SUMMER"), greeting(:none, 0));
+    }
+}

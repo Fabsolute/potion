@@ -732,6 +732,13 @@ pub enum Pattern {
     Struct(String, Vec<(Option<String>, Pattern)>, Span),
 }
 
+/// A part of a `"...${...}..."` string.
+#[derive(Debug, Clone)]
+pub enum TemplatePiece {
+    Text(String),
+    Value(Expr),
+}
+
 /// A part of `bytes[...]`, as an expression (`T = Expr`) or a pattern.
 #[derive(Debug, Clone)]
 pub struct Segment<T> {
@@ -1063,6 +1070,8 @@ pub enum ExprKind {
     /// `try f(x)`: `(:ok, value)`, or `(:error, Failure)` when it raised
     /// (`:ok` for a `void` call).
     TryCatch(Box<Expr>),
+    /// `"Hello ${name}"`: text with values in it, in order.
+    Template(Vec<TemplatePiece>),
     /// `bytes[u8(1), u16(n), ...body]`: binary data built segment by segment.
     Bytes(Vec<Segment<Expr>>),
     /// `raise "text"`: an Erlang error whose reason is the string.
@@ -1238,6 +1247,13 @@ impl Expr {
         match &self.kind {
             ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a) => vec![a],
             ExprKind::Receive(after) => after.iter().map(|a| &**a).collect(),
+            ExprKind::Template(pieces) => pieces
+                .iter()
+                .filter_map(|p| match p {
+                    TemplatePiece::Value(e) => Some(e),
+                    TemplatePiece::Text(_) => None,
+                })
+                .collect(),
             ExprKind::Bytes(segs) => segs
                 .iter()
                 .flat_map(|s| std::iter::once(&s.value).chain(match &s.kind {
@@ -1321,6 +1337,13 @@ impl Expr {
         match &mut self.kind {
             ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a) => vec![a],
             ExprKind::Receive(after) => after.iter_mut().map(|a| &mut **a).collect(),
+            ExprKind::Template(pieces) => pieces
+                .iter_mut()
+                .filter_map(|p| match p {
+                    TemplatePiece::Value(e) => Some(e),
+                    TemplatePiece::Text(_) => None,
+                })
+                .collect(),
             ExprKind::Bytes(segs) => segs
                 .iter_mut()
                 .flat_map(|s| {

@@ -39,13 +39,53 @@ Comments start with `//` and run to the end of the line.
 - `int` is unbounded, like Erlang integers. `int64` is checked: `+ - * /`
   and unary `-` on `int64` raise `int_overflow` when the result does not fit
   in 64 bits (`erlang:error(int_overflow)`).
-- String escapes: `\n \t \r \0 \\ \"`. A string may not span lines.
+- String escapes: `\n \t \r \0 \\ \" \$`. A string may not span lines.
+  `${...}` puts a value into a string, see [values in strings](#values-in-strings).
 - An empty list takes its element type from the context:
   `let xs: list<int> = [];`. Mixed numbers make a `list<float>` (`[1, 2.5]`),
   and a `list<int64>` can be used where a `list<int>` is expected.
 - `atom`, `string`, lists, tuples and maps support `==` and `!=`, which
   compare by value. Everything else on strings and lists is done with Erlang
   or Elixir functions (see [interop](interop.md)).
+
+## Values in strings
+
+`"Hello ${name}"` puts the value of an expression into the text; the
+result is a `string`.
+
+```potion
+module Greet {
+    function day(n: int): :weekday | :weekend {
+        return match n % 7 {
+            5 | 6 -> :weekend,
+            _ -> :weekday,
+        };
+    }
+
+    export function greet(name: string, visits: int, rate: float, nick: Option<string>): string {
+        let shown = Option.unwrap_or(nick, name);
+        return "Hello ${shown}! Visit ${visits + 1} on a ${day(visits)}, ${rate * 100.0}% done, ${visits > 3}";
+    }
+}
+```
+
+- Any expression goes between `${` and `}`: calls, `|>`, `?`, `try`,
+  strings with their own `${...}`. They run left to right, once each.
+  `${` and its `}` stay on one line, like the string, and `"${}"` is an
+  error.
+- A `string` goes in as it is; `int` and `int64` as `Int.to_string` writes
+  them, `float` as `Float.to_string`, `bool` as `true`/`false`, an atom as
+  its name (`:ok` as `ok`), and so does a union of atoms
+  (`:weekday | :weekend`).
+- Any other type is an error: a union such as `int | :none` or
+  `Option<T>` (take it apart with `match` or `Option.unwrap_or` first),
+  a struct (nothing is called by itself: write `${order.to_string()}`),
+  lists, tuples, maps, `bytes`, `pid`, `server`, `ref`, functions, `void`
+  and type parameters.
+- A lone `$` is an ordinary character (`"$5"`), and `\${` writes `${`.
+- Not in patterns (`"user:" + id` matches a prefix), guards and pure
+  functions, nor in atom names (`:"a ${x}"`), quoted map keys (write
+  `{["a ${x}"]: 1}`) or strings in `bytes[...]`.
 
 ## Tuples
 

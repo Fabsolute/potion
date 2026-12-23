@@ -1460,6 +1460,18 @@ impl FnCtx<'_> {
                 }
                 self.bytes_expr(segs, span, scopes)?
             }
+            ExprKind::Template(pieces) => {
+                if self.pure {
+                    return Err(CompileError::new(format!("pure function `{}` cannot use `${{...}}` in strings yet", self.name), span));
+                }
+                for piece in pieces.iter_mut() {
+                    if let TemplatePiece::Value(v) = piece {
+                        let t = self.expr(v, scopes)?;
+                        printable(&t, v.span)?;
+                    }
+                }
+                Type::String
+            }
             ExprKind::Raise(_) => {
                 return Err(CompileError::new(
                     "`raise` is a statement (`raise \"text\";`) or the value of a `match` arm (`_ -> raise \"text\"`)",
@@ -4191,6 +4203,33 @@ fn loop_warnings(stmts: &[Stmt], out: &mut Vec<Warning>) {
     }
 }
 
+/// Whether a value of type `t` can go into a string with `${...}`.
+fn printable(t: &Type, span: Span) -> Result<()> {
+    let atomic = |m: &Type| matches!(m, Type::Atom | Type::AtomLit(_) | Type::Bool);
+    match t {
+        Type::String | Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Atom | Type::AtomLit(_) => Ok(()),
+        Type::Union(ms) if ms.iter().all(atomic) => Ok(()),
+        Type::Union(ms) => {
+            let option = ms.contains(&Type::AtomLit("none".into()))
+                && ms.iter().any(|m| matches!(m, Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into())));
+            let hint = if option {
+                "take the value out first, as in `${Option.unwrap_or(x, 0)}`, or use `match`"
+            } else {
+                "use `match` to pick a text for each case"
+            };
+            Err(CompileError::new(format!("`${{...}}` cannot put a `{t}` into a string: {hint}"), span))
+        }
+        Type::Struct(..) => Err(CompileError::new(
+            format!("`${{...}}` cannot put a `{t}` into a string: it calls no function by itself; write `${{value.to_string()}}` (with a `to_string` of your own)"),
+            span,
+        )),
+        _ => Err(CompileError::new(
+            format!("`${{...}}` cannot put a `{t}` into a string: it takes `string`, `int`, `int64`, `float`, `bool` and atoms"),
+            span,
+        )),
+    }
+}
+
 /// The value of an integer literal (`5`, `-5`).
 pub fn literal_value(e: &Expr) -> Option<i128> {
     lit_int(e)
@@ -4378,6 +4417,7 @@ fn guard_safe(e: &Expr) -> Result<()> {
         ExprKind::Apply(..) | ExprKind::Lambda(_) => return bad("function values"),
         ExprKind::Try(_) => return bad("`?`"),
         ExprKind::TryCatch(_) | ExprKind::Raise(_) => return bad("`try` or `raise`"),
+        ExprKind::Template(_) => return bad("`${...}` in a string"),
         ExprKind::Cast(Type::Int64, _) => return bad("a cast to `int64`"),
         // A number is checked against its segment's size, which a guard cannot do.
         ExprKind::Bytes(segs) if segs.iter().any(|s| matches!(s.kind, SegKind::Int { .. }) && lit_int(&s.value).is_none()) => {

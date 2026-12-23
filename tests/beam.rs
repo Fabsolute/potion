@@ -3619,3 +3619,65 @@ fn recursive_struct_coverage() {
     let message = compile_error(&[("U.potion", missing)], &potion::Options::default());
     assert!(message.contains("does not cover `Node(_, Node(_, Node(_, _)))`"), "{message}");
 }
+
+#[test]
+fn values_in_strings() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("Interpolation.potion");
+    let cases = "module Strs {\n\
+        function day(): :sat | :sun { return :sun; }\n\
+        function half(n: int): Result<int, string> { if n % 2 == 1 { return (:error, \"odd\"); } return (:ok, n / 2); }\n\
+        export function kinds(name: string, n: int, big: int64, x: float): string {\n\
+            return \"${name}|${n + 1}|${big}|${x}|${n > 2}|${:ok}|${day()}|${\"in${\"ner\"}\"}|$5|\\${no}|${String.upper(name) |> String.lower()}|é${n}\";\n\
+        }\n\
+        export function q(n: int): Result<string, string> { return (:ok, \"half: ${half(n)?}\"); }\n\
+        export function t(n: int): Result<string, Failure> { return try \"x${n / 0}\"; }\n\
+        export function order(log: pid<int>): string { return \"${send_and(log, 1)}${send_and(log, 2)}\"; }\n\
+        function send_and(log: pid<int>, n: int): int { send(log, n); return n; }\n\
+    }\n";
+    let dir = out_dir("interpolation");
+    build_files(&[("Interpolation.potion", &example), ("Strs.potion", cases)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Interpolation':demo() =:= {<<\"Hello ADA! Visit 6, a weekend, costs $5 (${not a value})\">>, \
+             {ok, <<\"order #7 (2 items, 12.5 EUR), 10% off\">>}, {error, <<\"unknown code: SUMMER\">>}, \
+             <<\"Hello GUEST! Visit 1, a weekday, costs $5 (${not a value})\">>}",
+            "'Potion.Strs':kinds(<<\"Ada\">>, 3, -9223372036854775808, 1.5) =:= <<\"Ada|4|-9223372036854775808|1.5|true|ok|sun|inner|$5|${no}|ada|\", 195, 169, \"3\">>",
+            "{'Potion.Strs':q(4), 'Potion.Strs':q(3)} =:= {{ok, <<\"half: 2\">>}, {error, <<\"odd\">>}}",
+            "'Potion.Strs':t(1) =:= {error, {error, <<\"badarith\">>}}",
+            // Left to right, once each.
+            "begin <<\"12\">> = 'Potion.Strs':order(self()), [1, 2] =:= [receive N1 -> N1 end, receive N2 -> N2 end] end",
+        ],
+    );
+    let errors: &[(&str, &str)] = &[
+        ("module U { export function f(): string { return \"${}\"; } }", "`${}` needs an expression inside"),
+        ("module U { export function f(): string { return \"a ${1 + \"; } }", "`${` is not closed with `}` on this line"),
+        ("module U { export function f(s: string): string { return \"${s 1}\"; } }", "`}` to end the value in `${...}`"),
+        ("module U { export function f(o: Option<int>): string { return \"${o}\"; } }", "`${Option.unwrap_or(x, 0)}`"),
+        ("module U { export function f(o: int | :none): string { return \"${o}\"; } }", "use `match` to pick a text for each case"),
+        ("struct P(x: int);\nmodule U { export function f(p: P): string { return \"${p}\"; } }", "write `${value.to_string()}`"),
+        ("module U { export function f(xs: list<int>): string { return \"${xs}\"; } }", "cannot put a `list<int>` into a string"),
+        ("module U { export function f<T>(x: T): string { return \"${x}\"; } }", "cannot put a `T` into a string"),
+        ("module U { export function f(b: bytes): string { return \"${b}\"; } }", "cannot put a `bytes` into a string"),
+        ("module U { function g() { } export function f(): string { return \"${g()}\"; } }", "cannot put a `void` into a string"),
+        ("module U { export function f(t: (int, int)): string { return \"${t}\"; } }", "cannot put a `(int, int)` into a string"),
+        ("module U { export function f(s: string): int { return match s { \"a${s}\" -> 1, _ -> 0 }; } }", "a pattern cannot hold `${...}`"),
+        ("module U { export function f(s: string): int { return match s { x if x == \"a${s}\" -> 1, _ -> 0 }; } }", "a guard cannot use `${...}`"),
+        ("module U { export pure function f(n: int64): int64 { let s = \"${n}\"; return n; } }", "cannot use `${...}` in strings yet"),
+        ("module U { export function f(s: string): atom { return :\"a ${s}\"; } }", "an atom's name is fixed"),
+        ("module U { export function f(s: string): map<string, int> { return {\"a ${s}\": 1}; } }", "a quoted map key cannot hold `${...}`"),
+        ("module U { export function f(s: string): bytes { return bytes[\"a ${s}\"]; } }", "a string in `bytes[...]` cannot hold `${...}`"),
+    ];
+    for (src, expected) in errors {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+    // `examples/Defaults.potion` meant it: "not a number: ${text}".
+    let dir2 = out_dir("interpolation_defaults");
+    build_files(&[("V.potion", "module V { export function f(text: string): Result<int, string> { return match Int.parse(text) { (:ok, n) -> (:ok, n), :none -> (:error, \"not a number: ${text}\") }; } }")], &potion::Options::default(), &dir2);
+    assert_erlang(&dir2, &["'Potion.V':f(<<\"x\">>) =:= {error, <<\"not a number: x\">>}"]);
+}
