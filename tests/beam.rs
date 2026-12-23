@@ -4160,3 +4160,39 @@ fn migrate_blocks() {
         assert!(!o.status.success() && err.contains(want), "{block}: {err}");
     }
 }
+
+#[test]
+fn child_specs_name_their_modules() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // release_handler finds the processes of a module it updates by the
+    // `modules` of the child specs, keyed servers included.
+    let d = out_dir("child_modules");
+    std::fs::create_dir_all(d.join("src")).unwrap();
+    std::fs::write(d.join("potion.toml"), "[project]\nname = \"shop\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(
+        d.join("src/shop.potion"),
+        "server Counter(n: int = 0) { export call get(c: Counter): int { return c.n; } }\n\
+         server Cart(user_id: int) { export call user(c: Cart): int { return c.user_id; } }\n\
+         supervisor Inner { Counter(); }\n\
+         supervisor App { Counter(); Inner() as Sub; Cart(user_id: _); }\n\
+         module Shop { export function go(): int { App.start(); return App.Cart(7).user(); } }\n",
+    )
+    .unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_potion")).arg("build").current_dir(&d).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let script = format!(
+        "code:add_patha(\"{}\"), 7 = 'Potion.Shop':go(), \
+         Mods = fun(Sup) -> [{{Id, maps:get(modules, element(2, supervisor:get_childspec(Sup, Id)))}} || {{Id, _, _, _}} <- supervisor:which_children(Sup)] end, \
+         io:format(\"~p~n\", [Mods('Potion.App')]), \
+         [{{_, KeySup, _, _}}] = supervisor:which_children('Potion.App.Cart'), \
+         io:format(\"~p~n\", [Mods(KeySup)]), halt()",
+        d.join("_build").display()
+    );
+    let o = Command::new("erl").args(["-noshell", "-eval", &script]).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).replace(['\n', ' '], "");
+    assert!(out.contains("{'Counter',['Potion.Counter']}") && out.contains("{'Sub',['Potion.Inner']}") && out.contains("{'Cart',['Potion.keyed@']}"), "{out}{}", String::from_utf8_lossy(&o.stderr));
+    assert!(out.contains("[{server,['Potion.Cart']}]"), "{out}");
+}

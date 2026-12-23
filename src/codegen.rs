@@ -1316,9 +1316,13 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
     let mut keyed = Vec::new();
     for c in &sup.children {
         let cl = c.span.line;
+        // `modules`: the module running the child, which release_handler
+        // reads to find the processes of a module it updates.
+        let mut module_of = None;
         let (start, kind) = match &c.supervisor {
             Some(child) => {
                 let p = if c.named { under(cl, &c.name) } else { prefix.clone() };
+                module_of = Some(beam_module(child));
                 (format!("{{tuple,{cl},[{{atom,{cl},{}}},{{atom,{cl},start_link}},{}]}}", atom(&beam_module(child)), list_of(cl, &[p])), "supervisor")
             }
             // A topic: 'Potion.topic@':start_link(binary_to_atom(<<Prefix/binary, ".Chat">>)).
@@ -1330,19 +1334,20 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
                 let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name)).unwrap();
                 let Type::Struct(server, _) = &f.ret else { unreachable!() };
                 // A pool, 'Potion.keyed@':'pool@'(binary_to_atom(<<Prefix/binary, ".Cart">>), Entry),
-                // with Entry = {'Potion.App', 'Cart', Prefix, Manual, MaxRestarts, MaxSeconds, Idle}.
+                // with Entry = {'Potion.App', 'Cart', Prefix, Manual, MaxRestarts, MaxSeconds, Idle, 'Potion.Cart'}.
                 let pool = remote(cl, "erlang", "binary_to_atom", &[under(cl, &c.name)]);
                 let idle = match c.idle_timeout {
                     Some(ms) => format!("{{integer,{cl},{ms}}}"),
                     None => format!("{{atom,{cl},infinity}}"),
                 };
                 let entry = format!(
-                    "{{tuple,{cl},[{me},{{atom,{cl},{}}},{},{{atom,{cl},{}}},{{integer,{cl},{}}},{{integer,{cl},{}}},{idle}]}}",
+                    "{{tuple,{cl},[{me},{{atom,{cl},{}}},{},{{atom,{cl},{}}},{{integer,{cl},{}}},{{integer,{cl},{}}},{idle},{{atom,{cl},{}}}]}}",
                     atom(&c.name),
                     prefix,
                     c.manual,
                     sup.max_restarts,
-                    sup.max_seconds
+                    sup.max_seconds,
+                    atom(&beam_module(server))
                 );
                 // start_key@('Cart', K, Prefix) -> 'Potion.Cart':start_link('child@Cart'(Prefix, K));
                 // several key fields come as a tuple, {K1, K2}.
@@ -1364,11 +1369,16 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
                 let name = remote(cl, "erlang", "binary_to_atom", &[under(cl, &c.name)]);
                 let run = remote(cl, &beam_module(server), "start_link", &[name, local(cl, &f.name, &[prefix.clone()])]);
                 starts.push(clause(cl, &[format!("{{atom,{cl},{}}}", atom(&c.name)), prefix.clone()], &[run]));
+                module_of = Some(beam_module(server));
                 let args = list_of(cl, &[format!("{{atom,{cl},{}}}", atom(&c.name)), prefix.clone()]);
                 (format!("{{tuple,{cl},[{me},{{atom,{cl},'start_child@'}},{args}]}}"), "worker")
             }
         };
-        specs.push(map(vec![(key("id"), key(&c.name)), (key("start"), start), (key("type"), key(kind))]));
+        let mut spec = vec![(key("id"), key(&c.name)), (key("start"), start), (key("type"), key(kind))];
+        if let Some(m) = module_of {
+            spec.push((key("modules"), list_of(cl, &[format!("{{atom,{cl},{}}}", atom(&m))])));
+        }
+        specs.push(map(spec));
     }
     let init = format!("{{tuple,{l},[{{atom,{l},ok}},{{tuple,{l},[{flags},{}]}}]}}", list_of(l, &specs));
     forms.push(function(l, "init", 1, &[clause(l, &[prefix.clone()], &[init])]));

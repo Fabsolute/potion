@@ -11,8 +11,10 @@
 %% A server is reached as {via, 'Potion.keyed@', {Pool, Key}}, the way
 %% gen_server names it; keys never become atoms.
 %%
-%% Entry = {SupervisorModule, Child, Prefix, Manual, Intensity, Period, Idle}.
-%% SupervisorModule:'start_key@'(Child, Key, Prefix) starts the server.
+%% Entry = {SupervisorModule, Child, Prefix, Manual, Intensity, Period, Idle,
+%% ServerModule}. SupervisorModule:'start_key@'(Child, Key, Prefix) starts
+%% the server. ServerModule is the child spec's `modules`, which
+%% release_handler reads to find the processes running a module.
 %%
 %% Idle is the entry's `idle_timeout` (or infinity): the server closes
 %% itself after that long without a message, with reason normal. It is then
@@ -37,8 +39,8 @@ init({pool, Pool, Entry}) ->
     true = ets:insert(Pool, {entry, Entry}),
     {ok, {#{strategy => one_for_one, intensity => 1, period => 1}, []}};
 init({key, Pool, Key}) ->
-    {_, _, _, _, Intensity, Period, Idle} = entry(Pool),
-    Server = #{id => server, start => {'Potion.keyed@', 'server@', [Pool, Key]}},
+    {_, _, _, _, Intensity, Period, Idle, Module} = entry(Pool),
+    Server = #{id => server, start => {'Potion.keyed@', 'server@', [Pool, Key]}, modules => [Module]},
     case Idle of
         infinity ->
             {ok, {#{strategy => one_for_one, intensity => Intensity, period => Period}, [Server]}};
@@ -50,7 +52,7 @@ init({key, Pool, Key}) ->
 'key@'(Pool, Key) -> supervisor:start_link('Potion.keyed@', {key, Pool, Key}).
 
 'server@'(Pool, Key) ->
-    {Sup, Child, Prefix, _, _, _, _} = entry(Pool),
+    {Sup, Child, Prefix, _, _, _, _, _} = entry(Pool),
     case Sup:'start_key@'(Child, Key, Prefix) of
         {ok, Pid} ->
             true = ets:insert(Pool, {{key, Key}, Pid}),
@@ -94,7 +96,7 @@ whereis_name({Pool, Key} = Name) ->
     case 'lookup@'(Name) of
         undefined ->
             case running(Pool) of
-                {_, _, _, false, _, _, _} ->
+                {_, _, _, false, _, _, _, _} ->
                     reopen(Pool, Key),
                     'lookup@'(Name);
                 _ -> undefined
@@ -150,7 +152,7 @@ open(Pool, Key) ->
     case 'lookup@'({Pool, Key}) of
         undefined ->
             case running(Pool) of
-                {_, _, _, false, _, _, _} -> open(Pool, Key);
+                {_, _, _, false, _, _, _, _} -> open(Pool, Key);
                 _ -> ok
             end;
         _ -> ok
