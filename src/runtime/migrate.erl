@@ -145,14 +145,27 @@ plan_one(Mod, Dir, From, To, Others) ->
                                                up -> {OtherFields, MyFields};
                                                down -> {MyFields, OtherFields}
                                            end,
-                            Bad = [{F, Why} || {F, D, T} <- Want, not lists:member(F, Made),
-                                               Why <- [field_problem(lists:keyfind(F, 1, Have), D, T)], Why =/= ok],
-                            case Bad of
-                                [] -> ok;
-                                [{F, Why} | _] -> {restart, {Mod, field, F, Why}}
+                            case missing_param(Path, [F || {F, _, _} <- Have]) of
+                                {missing, P} -> {restart, {Mod, {missing_field, P}}};
+                                ok ->
+                                    Bad = [{F, Why} || {F, D, T} <- Want, not lists:member(F, Made),
+                                                       Why <- [field_problem(lists:keyfind(F, 1, Have), D, T)], Why =/= ok],
+                                    case Bad of
+                                        [] -> ok;
+                                        [{F, Why} | _] -> {restart, {Mod, field, F, Why}}
+                                    end
                             end
                     end
             end
+    end.
+
+%% A block's parameter that the state before it has no field for (one
+%% from a version before the field existed, with no block that made it).
+missing_param([], _) -> ok;
+missing_param([{_, Convs} | Rest], Have) ->
+    case [P || {_, _, Params} <- Convs, P <- Params, not lists:member(P, Have)] of
+        [P | _] -> {missing, P};
+        [] -> missing_param(Rest, Have ++ [F || {F, _, _} <- Convs])
     end.
 
 %% The struct names of the values in a term.

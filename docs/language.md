@@ -1961,6 +1961,13 @@ server Wallet(euros: float = 0.0, owner: string = "guest", note: string = "") {
   (`cents`). A field whose type changed without an `upgrade`, a new field
   without a default, or a function value in the state needs a restart of
   the server, which starts from its initial state.
+- An `upgrade` with no parameters gives a new field's value. A later
+  block's parameters are the fields of the state before it, those made by
+  earlier blocks included: when 0.2 added `owner: atom` and 0.3 made it a
+  string, `upgrade owner(): atom { return :guest; }` in `0.1 to 0.2` gives
+  a 0.1 state the `owner` that `0.2 to 0.3`'s `upgrade owner(owner: atom)`
+  takes. A parameter that the running state has no field for (none of the
+  blocks before made it) needs a restart.
 - Blocks chain: `0.1 to 0.2` and `0.2 to 0.3` take a 0.1 state to 0.3. A
   direct block (`0.1 to 0.3`, even an empty one) wins over a chain. A
   version without a block did not change the state: blocks `0.1 to 0.2`

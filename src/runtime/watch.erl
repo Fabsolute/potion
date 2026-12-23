@@ -240,6 +240,7 @@ why({field, F, Why}) -> io_lib:format("field `~s`: ~ts", [F, why(Why)]);
 why({_Mod, field, F, Why}) -> io_lib:format("field `~s`: ~ts", [F, why(Why)]);
 why({type_changed, Old, New}) -> io_lib:format("its type changed from `~s` to `~s` with no `upgrade`", [Old, New]);
 why(no_default) -> "a new field without a default";
+why({missing_field, F}) -> io_lib:format("a `migrate` block needs the field `~s`, which the running state does not have", [F]);
 why(function_value) -> "the state holds a function value";
 why({unsupported_version, V}) -> io_lib:format("no `migrate` block starts at or before ~s", [V]);
 why({no_way_back, A, B}) -> io_lib:format("the block from ~s to ~s has no `downgrade`", [B, A]);

@@ -4137,7 +4137,7 @@ fn migrate_blocks() {
          io:format(\"~w~n\", [[{{maps:get(euros, I), maps:get(tag, I)}} || I <- maps:get(items, S)]]), \
          io:format(\"~p~n\", [maps:get(note, S)]), \
          io:format(\"~p~n\", ['Potion.migrate@':plan('Potion.Wallet', up, <<\"0.1.0\">>, <<\"0.2.0\">>, #{{'Potion.Wallet' => {{x, [{{cents, {{default, 0}}, <<\"int\">>}}]}}}}, S1)]), \
-         io:format(\"~p~n\", ['Potion.migrate@':plan('Potion.Wallet', up, <<\"0.1.0\">>, <<\"0.2.0\">>, #{{'Potion.Wallet' => {{x, []}}, 'Potion.Item' => {{x, [{{name, none, <<\"int\">>}}]}}}}, S1)]), \
+         io:format(\"~p~n\", ['Potion.migrate@':plan('Potion.Wallet', up, <<\"0.1.0\">>, <<\"0.2.0\">>, #{{'Potion.Wallet' => {{x, [{{cents, {{default, 0}}, <<\"int\">>}}]}}, 'Potion.Item' => {{x, [{{name, none, <<\"int\">>}}, {{cents, none, <<\"int\">>}}]}}}}, S1)]), \
          io:format(\"~p~n\", ['Potion.migrate@':convert('Potion.Wallet', down, <<\"0.2.0\">>, <<\"0.1.0\">>, S, [{{cents, {{default, 0}}}}])]), \
          io:format(\"~p~n\", ['Potion.migrate@':convert('Potion.Wallet', up, <<\"0.0.9\">>, <<\"0.2.0\">>, S, own)]), \
          io:format(\"~p~n\", ['Potion.migrate@':convert('Potion.Item', down, <<\"0.2.0\">>, <<\"0.1.0\">>, hd(maps:get(items, S)), keep)]), \
@@ -4323,4 +4323,59 @@ fn start_watch_loads_changes() {
     let _ = child.wait();
     std::thread::sleep(std::time::Duration::from_millis(1500));
     assert_eq!(probe("net_adm:ping(N)"), "pang");
+}
+
+#[test]
+fn migrate_block_params_come_from_the_older_state() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let root = out_dir("migrate_params");
+    // 0.1: Cart(cents); 0.2: owner: atom is new; 0.3: owner became a string.
+    let build = |dir: &str, owner_block: &str| -> PathBuf {
+        let d = root.join(dir);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::write(d.join("potion.toml"), "[project]\nname = \"shop\"\nversion = \"0.3.0\"\n").unwrap();
+        std::fs::write(
+            d.join("src/cart.potion"),
+            format!(
+                "extern module erlang {{ function atom_to_binary(a: atom): string; }}\n\
+                 server Cart(cents: int = 0, owner: string = \"guest\") {{\n\
+                     migrate 0.1 to 0.2 {{ {owner_block} }}\n\
+                     migrate 0.2 to 0.3 {{ upgrade owner(owner: atom): string {{ return erlang.atom_to_binary(owner); }} }}\n\
+                     export call owner(c: Cart): string {{ return c.owner; }}\n\
+                 }}\n"
+            ),
+        )
+        .unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).arg("build").current_dir(&d).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        d.join("_build")
+    };
+    let script = |ebin: &Path| {
+        let script = format!(
+            "code:add_patha(\"{}\"), \
+             S1 = #{{'__struct__' => 'Elixir.Potion.Cart', cents => 5}}, \
+             Old = #{{'Potion.Cart' => {{<<\"0.1.0\">>, [{{cents, {{default, 0}}, <<\"int\">>}}]}}}}, \
+             io:format(\"~p~n\", ['Potion.migrate@':plan('Potion.Cart', up, <<\"0.1.0\">>, <<\"0.3.0\">>, Old, S1)]), \
+             io:format(\"~p~n\", ['Potion.migrate@':convert('Potion.Cart', up, <<\"0.1.0\">>, <<\"0.3.0\">>, S1, own)]), \
+             halt()",
+            ebin.display()
+        );
+        let o = Command::new("erl").args(["-noshell", "-eval", &script]).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    // No block makes `owner` from a 0.1 state: the 0.2 to 0.3 block has
+    // nothing to take, and the plan says so.
+    let out = script(&build("without", ""));
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.first().copied(), Some("{restart,{'Potion.Cart',{missing_field,owner}}}"), "{out}");
+    assert!(lines[1].contains("{missing_field,owner}"), "{out}");
+    // The block of the version that added the field gives its value with no
+    // parameters: the later block takes it.
+    let out = script(&build("with", "upgrade owner(): atom { return :guest; }"));
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.first().copied(), Some("ok"), "{out}");
+    assert!(lines[1].starts_with("{ok,") && lines[1].contains("owner => <<\"guest\">>"), "{out}");
 }
