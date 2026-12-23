@@ -205,6 +205,10 @@ agent(Node, NewEbin, F, Args) ->
 %% back), on copies of the states.
 plan(Dir, From, To, Mods, Servers, OldEbin, NewEbin) ->
     {OlderEbin, NewerEbin} = case Dir of up -> {OldEbin, NewEbin}; down -> {NewEbin, OldEbin} end,
+    %% What the blocks call, from the newer version: the project's other
+    %% modules, the Hex packages.
+    Root = filename:dirname(filename:dirname(filename:dirname(OldEbin))),
+    ok = code:add_pathsz([NewerEbin | filelib:wildcard(filename:join([Root, "lib", "*", "ebin"])) -- [OldEbin]]),
     load(Mods, OlderEbin),
     Older = maps:from_list([{M, M:'$potion_state'()} || M <- Mods, erlang:function_exported(M, '$potion_state', 0)]),
     load(Mods, NewerEbin),

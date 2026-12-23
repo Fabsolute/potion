@@ -4424,24 +4424,28 @@ fn release_update() {
         )
         .unwrap();
         std::fs::write(d.join("src/app.potion"), src).unwrap();
+        // The same in both versions: a block calls it.
+        std::fs::write(d.join("src/helper.potion"), "module Helper { export function times(x: int, k: int): int { return x * k; } }\n").unwrap();
         let o = Command::new(env!("CARGO_BIN_EXE_potion")).arg("release").current_dir(&d).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         d.join(format!("_build/release/{name}-{version}.tar.gz"))
     };
-    // 0.2: Cart gets `count` from a block; Cache's `n` became a string with
-    // no block (its server starts again); the tags tell the code apart.
+    // 0.2: Cart gets `count` from a block (no `downgrade`); Counter's
+    // `count` became `total` both ways (with a function of an unchanged
+    // module); Meter's block raises on its state; Cache's `n` became a
+    // string with no block. The tags tell the code apart.
     let common = |tag: &str| {
         format!(
             "module Trial {{\n\
                  export function fill(): int {{ App.Cart(1).add(\"tea\"); return App.Cart(1).add(\"milk\"); }}\n\
                  export function tag(): (string, string) {{ return (App.Counter.tag(), App.Cart(1).tag()); }}\n\
                  export function cache(): int {{ let c = Cache.start(); return 1; }}\n\
-                 export function hold(): int {{ let p = spawn wait(); return 1; }}\n\
+                 export function bump(): int {{ App.Counter.add(5); return App.Counter.value(); }}\n\
+                 export function value(): int {{ return App.Counter.value(); }}\n\
                  export function version(): string {{ return \"{tag}\"; }}\n\
-                 function wait() receives int {{ receive {{ _ -> {{ wait(); }} }} }}\n\
+                 export function wait() receives int {{ receive {{ _ -> {{ wait(); }} }} }}\n\
              }}\n\
-             server Counter(count: int = 0) {{ export call tag(c: Counter): string {{ return \"{tag}\"; }} }}\n\
-             supervisor App {{ Counter(); Cart(user_id: _); }}\n"
+             supervisor App {{ Counter(); Meter(); Cart(user_id: _); }}\n"
         )
     };
     let v1 = project(
@@ -4452,7 +4456,13 @@ fn release_update() {
                    export call add(c: Cart, item: string): (int, Cart) { let items = [item, ...c.items]; return (List.length(items), {...c, items: items}); }\n\
                    export call tag(c: Cart): string { return \"v1\"; }\n\
                }\n\
-               server Cache(n: int = 7) { export call n(c: Cache): int { return c.n; } }\n"),
+               server Cache(n: int = 7) { export call n(c: Cache): int { return c.n; } }\n\
+               server Counter(count: int = 0) {\n\
+                   export call tag(c: Counter): string { return \"v1\"; }\n\
+                   export cast add(c: Counter, k: int): Counter { return {...c, count: c.count + k}; }\n\
+                   export call value(c: Counter): int { return c.count; }\n\
+               }\n\
+               server Meter(n: int = 1) { export call n(m: Meter): int { return m.n; } }\n"),
     );
     let v2 = project(
         "v2",
@@ -4464,15 +4474,42 @@ fn release_update() {
                    export call tag(c: Cart): string { return \"v2\"; }\n\
                    export call count(c: Cart): int { return c.count; }\n\
                }\n\
-               server Cache(n: string = \"seven\") { export call n(c: Cache): string { return c.n; } }\n"),
+               server Cache(n: string = \"seven\") { export call n(c: Cache): string { return c.n; } }\n\
+               server Counter(total: int = 0) {\n\
+                   migrate 0.1 to 0.2 {\n\
+                       upgrade total(count: int): int { return Helper.times(count, 10); }\n\
+                       downgrade count(total: int): int { return total / 10; }\n\
+                   }\n\
+                   export call tag(c: Counter): string { return \"v2\"; }\n\
+                   export cast add(c: Counter, k: int): Counter { return {...c, total: c.total + k}; }\n\
+                   export call value(c: Counter): int { return c.total; }\n\
+               }\n\
+               server Meter(n: int = 1) {\n\
+                   migrate 0.1 to 0.2 { upgrade n(n: int): int { return 10 / (n - 1); } }\n\
+                   export call n(m: Meter): int { return m.n; }\n\
+               }\n"),
     );
     let pkg = root.join("installed");
     std::fs::create_dir_all(&pkg).unwrap();
     assert!(Command::new("tar").arg("-xzf").arg(&v1).arg("-C").arg(&pkg).status().unwrap().success());
     let bin = pkg.join("bin").join(&name);
     let update = |args: &[&str]| {
-        let o = Command::new(&bin).arg("update").args(args).output().unwrap();
-        (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr))
+        let log = root.join("update.log");
+        let mut child = Command::new(&bin)
+            .arg("update")
+            .args(args)
+            .stdout(std::fs::File::create(&log).unwrap())
+            .stderr(std::process::Stdio::from(std::fs::OpenOptions::new().append(true).open(&log).unwrap()))
+            .spawn()
+            .unwrap();
+        for _ in 0..1200 {
+            if let Some(status) = child.try_wait().unwrap() {
+                return (status.success(), std::fs::read_to_string(&log).unwrap());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = child.kill();
+        panic!("`update {args:?}` did not finish: {}", std::fs::read_to_string(&log).unwrap());
     };
     let (ok, out) = update(&[v2.to_str().unwrap()]);
     assert!(!ok && out.contains("has not been started here"), "{out}");
@@ -4529,6 +4566,8 @@ fn release_update() {
     assert!(!ok && out.contains(&format!("error: {name} is already running on this machine")), "{out}");
 
     assert_eq!(call("rpc:call(N, 'Potion.Trial', fill, [])"), "2");
+    assert_eq!(call("rpc:call(N, 'Potion.Trial', bump, [])"), "5");
+    let os_pid = call("rpc:call(N, os, getpid, [])");
     // Cache, started by a process of its own (an rpc's process exits abnormally).
     assert!(call("is_pid(rpc:call(N, erlang, spawn, [fun() -> 'Potion.Trial':cache(), receive stop -> ok end end]))") == "true");
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -4561,6 +4600,7 @@ fn release_update() {
     assert!(out.contains(&format!("{name} 0.1.0 -> 0.2.0")), "{out}");
     assert!(out.contains("Cart: state kept (1 server(s))") && out.contains("Counter: state kept (1 server(s))"), "{out}");
     assert!(out.contains("Cache: 1 server(s) would start again from the initial state (field `n`: its type changed from `int` to `string`"), "{out}");
+    assert!(out.contains("Meter: 1 server(s) would start again from the initial state (its conversion failed when tried on a copy"), "{out}");
     assert_eq!(tree(), before);
     // A server that would lose its state stops the update.
     let (ok, out) = update(&[v2.to_str().unwrap()]);
@@ -4572,6 +4612,9 @@ fn release_update() {
     assert!(ok, "{out}");
     assert!(out.contains(&format!("{name} is now 0.2.0")) && out.contains("Cache") && out.contains("stopped"), "{out}");
     assert_eq!(call("rpc:call(N, 'Potion.Trial', tag, [])"), "{<<118,50>>,<<118,50>>}");
+    assert!(out.contains("Meter: restarted 1 server(s)"), "{out}");
+    assert_eq!(call("rpc:call(N, 'Potion.Trial', value, [])"), "50");
+    assert_eq!(call("rpc:call(N, os, getpid, [])"), os_pid);
     assert_eq!(call("maps:get(count, sys:get_state(rpc:call(N, 'Potion.keyed@', 'lookup@', [{'Potion.App.Cart', 1}])))"), "2");
     assert_eq!(std::fs::read_to_string(pkg.join("releases/start_erl.data")).unwrap().split_whitespace().nth(1), Some("0.2.0"));
     // The same version again.
@@ -4579,20 +4622,31 @@ fn release_update() {
     assert!(!ok && out.contains("is the version running already"), "{out}");
 
     // Back with the older package: Cart's block has no `downgrade`.
-    assert_eq!(call("rpc:call(N, 'Potion.Trial', hold, [])"), "1");
+    let holder = call("rpc:call(N, erlang, spawn, ['Potion.Trial', wait, []])");
     let (ok, out) = update(&[v1.to_str().unwrap()]);
     assert!(!ok && out.contains("Cart: 1 server(s) would start again") && out.contains("has no `downgrade`"), "{out}");
     let (ok, out) = update(&[v1.to_str().unwrap(), "--allow-restart"]);
     assert!(ok, "{out}");
     assert_eq!(call("rpc:call(N, 'Potion.Trial', tag, [])"), "{<<118,49>>,<<118,49>>}");
+    // Counter's state went back with its `downgrade`.
+    assert_eq!(call("rpc:call(N, 'Potion.Trial', value, [])"), "5");
     // The spawned process still runs 0.2's code: the next update stops.
     let (ok, out) = update(&[v2.to_str().unwrap(), "--allow-restart"]);
     assert!(!ok && out.contains("still run code from the update before"), "{out}");
+    // Without it: up again, the state converted again.
+    assert!(holder.starts_with('<'), "{holder}");
+    assert_eq!(
+        call("length([exit(P, kill) || P <- rpc:call(N, erlang, processes, []), rpc:call(N, erlang, process_info, [P, initial_call]) =:= {initial_call, {'Potion.Trial', wait, 0}}])"),
+        "1"
+    );
+    let (ok, out) = update(&[v2.to_str().unwrap(), "--allow-restart"]);
+    assert!(ok, "{out}");
+    assert_eq!(call("rpc:call(N, 'Potion.Trial', value, [])"), "50");
 
     // Started again: the version made permanent.
     drop(node);
     std::thread::sleep(std::time::Duration::from_millis(500));
     let _node = Stop(start());
     wait_up();
-    assert_eq!(call("rpc:call(N, 'Potion.Trial', tag, [])"), "{<<118,49>>,<<118,49>>}");
+    assert_eq!(call("rpc:call(N, 'Potion.Trial', tag, [])"), "{<<118,50>>,<<118,50>>}");
 }
