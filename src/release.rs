@@ -149,6 +149,11 @@ pub fn make(inputs: &Inputs) -> Result<PathBuf, String> {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).map_err(io(&script))?;
     }
     std::fs::write(extra.join("potion.toml"), packaged_toml(p)).map_err(io(&extra))?;
+    // The copy bin/<name> reads: each version has its own, so that `update`
+    // brings a changed `[env]` (used from the next start).
+    let version_dir = extra.join("releases").join(&p.version);
+    std::fs::create_dir_all(&version_dir).map_err(io(&version_dir))?;
+    std::fs::write(version_dir.join("potion.toml"), packaged_toml(p)).map_err(io(&version_dir))?;
 
     // `bin/<name> update`'s code: releases/<vsn>/potion.
     let tools = extra.join("releases").join(&p.version).join("potion");
@@ -267,7 +272,11 @@ ROOTDIR="$ROOT"
 EMU=beam
 PROGNAME=erl
 POTION_ROOT="$ROOT"
-export ROOTDIR BINDIR EMU PROGNAME POTION_ROOT
+# The running version's potion.toml ([env] files); the one at the root is
+# the first version's.
+POTION_TOML="$ROOT/releases/$VSN/potion.toml"
+[ -f "$POTION_TOML" ] || POTION_TOML="$ROOT/potion.toml"
+export ROOTDIR BINDIR EMU PROGNAME POTION_ROOT POTION_TOML
 BOOT="$ROOT/releases/$VSN/start"
 # The node of a started system, `$NAME@localhost`: only on the loopback
 # interface, with a random cookie in var/ (never on a command line). The VM

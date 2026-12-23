@@ -4420,7 +4420,11 @@ fn release_update() {
         std::fs::create_dir_all(d.join("src")).unwrap();
         std::fs::write(
             d.join("potion.toml"),
-            format!("[project]\nname = \"{name}\"\nversion = \"{version}\"\n\n[application]\nsupervisor = \"App\"\n"),
+            // 0.2 reads a `.env` file: from the start after the update on.
+            format!(
+                "[project]\nname = \"{name}\"\nversion = \"{version}\"\n\n[application]\nsupervisor = \"App\"\n{}",
+                if version == "0.2.0" { "\n[env]\nfiles = [\".env.v2\"]\n" } else { "" }
+            ),
         )
         .unwrap();
         std::fs::write(d.join("src/app.potion"), src).unwrap();
@@ -4443,6 +4447,7 @@ fn release_update() {
                  export function bump(): int {{ App.Counter.add(5); return App.Counter.value(); }}\n\
                  export function value(): int {{ return App.Counter.value(); }}\n\
                  export function version(): string {{ return \"{tag}\"; }}\n\
+                 export function setting(): Option<string> {{ return Env.get(\"UPD_SETTING\"); }}\n\
                  export function wait() receives int {{ receive {{ _ -> {{ wait(); }} }} }}\n\
              }}\n\
              supervisor App {{ Counter(); Meter(); Cart(user_id: _); }}\n"
@@ -4493,11 +4498,12 @@ fn release_update() {
     std::fs::create_dir_all(&pkg).unwrap();
     assert!(Command::new("tar").arg("-xzf").arg(&v1).arg("-C").arg(&pkg).status().unwrap().success());
     let bin = pkg.join("bin").join(&name);
-    let update = |args: &[&str]| {
+    let update_with = |args: &[&str], env: &[(&str, &str)]| {
         let log = root.join("update.log");
         let mut child = Command::new(&bin)
             .arg("update")
             .args(args)
+            .envs(env.iter().copied())
             .stdout(std::fs::File::create(&log).unwrap())
             .stderr(std::process::Stdio::from(std::fs::OpenOptions::new().append(true).open(&log).unwrap()))
             .spawn()
@@ -4511,6 +4517,7 @@ fn release_update() {
         let _ = child.kill();
         panic!("`update {args:?}` did not finish: {}", std::fs::read_to_string(&log).unwrap());
     };
+    let update = |args: &[&str]| update_with(args, &[]);
     let (ok, out) = update(&[v2.to_str().unwrap()]);
     assert!(!ok && out.contains("has not been started here"), "{out}");
     let start = || {
@@ -4625,6 +4632,11 @@ fn release_update() {
     let holder = call("rpc:call(N, erlang, spawn, ['Potion.Trial', wait, []])");
     let (ok, out) = update(&[v1.to_str().unwrap()]);
     assert!(!ok && out.contains("Cart: 1 server(s) would start again") && out.contains("has no `downgrade`"), "{out}");
+    // An install that fails after the states went down: they are put back.
+    let (ok, out) = update_with(&[v1.to_str().unwrap(), "--allow-restart"], &[("POTION_TEST_INSTALL_FAILS", "1")]);
+    assert!(!ok && out.contains("test_install_failed"), "{out}");
+    assert_eq!(call("rpc:call(N, 'Potion.Trial', value, [])"), "50");
+    assert_eq!(call("rpc:call(N, 'Potion.Trial', tag, [])"), "{<<118,50>>,<<118,50>>}");
     let (ok, out) = update(&[v1.to_str().unwrap(), "--allow-restart"]);
     assert!(ok, "{out}");
     assert_eq!(call("rpc:call(N, 'Potion.Trial', tag, [])"), "{<<118,49>>,<<118,49>>}");
@@ -4646,7 +4658,10 @@ fn release_update() {
     // Started again: the version made permanent.
     drop(node);
     std::thread::sleep(std::time::Duration::from_millis(500));
+    std::fs::write(pkg.join(".env.v2"), "UPD_SETTING=two\n").unwrap();
     let _node = Stop(start());
     wait_up();
     assert_eq!(call("rpc:call(N, 'Potion.Trial', tag, [])"), "{<<118,50>>,<<118,50>>}");
+    // 0.2's potion.toml, with its `[env]`.
+    assert_eq!(call("rpc:call(N, 'Potion.Trial', setting, [])"), "{ok,<<116,119,111>>}");
 }

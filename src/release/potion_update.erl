@@ -81,7 +81,12 @@ run(Root, Name, _Vsn, Args) ->
                      "nothing was changed (`--allow-restart` updates anyway)", [length(Restarts)]);
             true ->
                 install(Node, Root, Work, Name, App, Current, New, NewEbin, Added, Changed, Removed),
-                Spec = #{mods => Mods, from => From, to => To, release => New, restart => Restarts},
+                Spec0 = #{mods => Mods, from => From, to => To, release => New, restart => Restarts},
+                %% Tests only: an install that fails, after the states went down.
+                Spec = case os:getenv("POTION_TEST_INSTALL_FAILS") of
+                           "1" -> Spec0#{install => fail};
+                           _ -> Spec0
+                       end,
                 case rpc:call(Node, 'Potion.watch@', update, [Spec], infinity) of
                     {ok, Said} ->
                         [say("~ts", [S]) || S <- Said],

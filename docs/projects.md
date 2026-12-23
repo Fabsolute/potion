@@ -246,6 +246,14 @@ bin/shop update shop-0.2.0.tar.gz --allow-restart  # even if a server loses its 
 - `spawn`ed processes go on running the code they were started with. At the
   next update, processes still on code from the update before are listed,
   and nothing is changed.
+- Each version has its own `releases/<version>/potion.toml`, which
+  `bin/<name>` reads: an `[env] files` list changed by an update applies
+  from the next start. The `potion.toml` at the package's root and
+  `bin/<name>` stay those of the version first unpacked (the script reads
+  the running version from `releases/start_erl.data`).
+- If the update fails while going back, after the states were converted
+  for the older version, they are put back as they were before the
+  servers resume.
 - Another Erlang version, other Hex packages, or a changed run-time module
   that keeps state of its own (servers opened per key, topics) need a full
   restart: `update` says so and changes nothing.

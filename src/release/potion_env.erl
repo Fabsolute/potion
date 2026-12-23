@@ -27,9 +27,15 @@ stop(_State) -> ok.
 
 init([]) -> {ok, {#{strategy => one_for_one}, []}}.
 
-%% Sets the variables of the files that `Root`/potion.toml lists.
+%% Sets the variables of the files that the running version's potion.toml
+%% lists (POTION_TOML, set by bin/<name>: releases/<vsn>/potion.toml), or
+%% `Root`/potion.toml; relative paths start at `Root`.
 load(Root) ->
-    Files = [filename:absname(F, Root) || F <- env_files(filename:join(Root, "potion.toml"))],
+    Toml = case os:getenv("POTION_TOML") of
+               false -> filename:join(Root, "potion.toml");
+               T -> T
+           end,
+    Files = [filename:absname(F, Root) || F <- env_files(Toml)],
     case read_all(Files, [], false) of
         {error, _} = E -> E;
         {_, false} when Files =/= [] ->

@@ -114,7 +114,12 @@ update(#{mods := Mods, from := From, to := To, release := Vsn} = Spec) ->
     end,
     put('$potion_said', []),
     Load = fun() ->
-                   case release_handler:install_release(Vsn) of
+                   %% `install => fail`: tests only.
+                   Install = case maps:get(install, Spec, real) of
+                                 fail -> {error, test_install_failed};
+                                 real -> release_handler:install_release(Vsn)
+                             end,
+                   case Install of
                        {ok, _, _} -> {ok, []};
                        {error, Why} -> {error, Why}
                    end
@@ -146,9 +151,17 @@ change(Mods, From, To, Load, Forced) ->
     Sups = [{P, S} || P <- erlang:processes(), {supervisor, S, 1} <- [initial_call(P)], lists:member(S, Mods)],
     Suspended = [{P, M} || {P, M} <- Servers, ok =:= attempt(fun() -> sys:suspend(P) end)],
     try
-        %% Going back: the newer code (still loaded) knows the blocks.
+        %% Going back: the newer code (still loaded) knows the blocks. The
+        %% states before are kept, for a load that fails.
+        Before = [{P, S} || Dir =:= down, {P, _} <- Suspended, {ok, S} <- [attempt_ok(fun() -> sys:get_state(P) end)]],
         Down = [{P, down(P, M, From, To)} || Dir =:= down, {P, M} <- Suspended, not maps:is_key(P, Forced)],
-        case Load() of
+        Loaded = try Load() catch Class:Reason -> {error, {Class, Reason}} end,
+        case Loaded of
+            {error, _} ->
+                [attempt(fun() -> sys:replace_state(P, fun(_) -> S end) end) || {P, S} <- Before];
+            _ -> ok
+        end,
+        case Loaded of
             {ok, Failed} ->
                 Results = [{M, case maps:find(P, Forced) of
                                    {ok, Why} -> resume(P), restart(P, M, Why);
