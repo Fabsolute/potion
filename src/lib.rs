@@ -20,6 +20,7 @@ pub mod resolve;
 pub mod rustgen;
 pub mod typecheck;
 pub mod version;
+pub mod watch;
 pub mod migrate;
 
 use std::path::{Path, PathBuf};

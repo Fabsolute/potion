@@ -2902,7 +2902,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("migrate", potion::migrate::FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
@@ -4232,4 +4232,95 @@ fn native_code_reloads_in_a_running_system() {
     );
     let o = Command::new("erl").args(["-noshell", "-eval", &script]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&o.stdout), "ok", "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[test]
+fn start_watch_loads_changes() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let d = out_dir("start_watch");
+    std::fs::create_dir_all(d.join("src")).unwrap();
+    let toml = |v: &str| format!("[project]\nname = \"wt\"\nversion = \"{v}\"\n\n[application]\nsupervisor = \"App\"\n");
+    std::fs::write(d.join("potion.toml"), toml("0.1.0")).unwrap();
+    let app = "server Counter(n: int = 0) {\n\
+                   export call get(c: Counter): int { return c.n; }\n\
+                   export cast add(c: Counter, k: int): Counter { return {...c, n: c.n + k}; }\n\
+               }\n\
+               supervisor App { Counter(); }\n\
+               module Ping {\n\
+                   export function go(): int { App.Counter.add(5); return App.Counter.get(); }\n\
+               }\n";
+    std::fs::write(d.join("src/app.potion"), app).unwrap();
+    // A node name, to look into the running system from another VM.
+    let node = format!("potionwatch{}", std::process::id());
+    let wrapper = d.join("erl-named");
+    std::fs::write(&wrapper, format!("#!/bin/sh\nexec erl -sname {node} \"$@\"\n")).unwrap();
+    Command::new("chmod").arg("+x").arg(&wrapper).status().unwrap();
+    let log = d.join("watch.log");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_potion"))
+        .args(["start", "--watch"])
+        .current_dir(&d)
+        .env("ERL", &wrapper)
+        .stdout(std::fs::File::create(&log).unwrap())
+        .stderr(std::fs::File::create(d.join("watch.err")).unwrap())
+        .spawn()
+        .unwrap();
+    let read = || std::fs::read_to_string(&log).unwrap_or_default() + &std::fs::read_to_string(d.join("watch.err")).unwrap_or_default();
+    let wait_for = |text: &str, count: usize| {
+        for _ in 0..200 {
+            if read().matches(text).count() >= count {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        panic!("no `{text}` in:\n{}", read());
+    };
+    let host = String::from_utf8(Command::new("hostname").arg("-s").output().unwrap().stdout).unwrap().trim().to_string();
+    let probe = |expr: &str| -> String {
+        let script = format!("N = list_to_atom(\"{node}@{host}\"), io:format(\"~w\", [{expr}]), halt()");
+        let o = Command::new("erl").args(["-noshell", "-sname", &format!("probe{node}"), "-eval", &script]).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    wait_for("watching for changes", 1);
+    assert_eq!(probe("rpc:call(N, 'Potion.Ping', go, [])"), "5");
+
+    // A new field with a default: the state is kept.
+    let app2 = app
+        .replace("server Counter(n: int = 0)", "server Counter(n: int = 0, label: string = \"x\")")
+        .replace("return c.n; }", "return c.n * 100; }\n    export call label(c: Counter): string { return c.label; }");
+    std::fs::write(d.join("src/app.potion"), &app2).unwrap();
+    wait_for("updated:", 1);
+    assert!(read().contains("Counter: state kept (1 server(s))"), "{}", read());
+    assert_eq!(probe("{rpc:call(N, 'Potion.Counter', get, ['Potion.App.Counter']), rpc:call(N, 'Potion.Counter', label, ['Potion.App.Counter'])}"), "{500,<<120>>}");
+
+    // A file that does not compile: the running code stays.
+    std::fs::write(d.join("src/broken.potion"), "module Broken { export function f(): int { return \"x\"; } }\n").unwrap();
+    wait_for("the running code is unchanged", 1);
+    std::fs::remove_file(d.join("src/broken.potion")).unwrap();
+
+    // A new version with a block: it runs. A new child of the supervisor starts.
+    let app3 = app2
+        .replace("server Counter(n: int = 0, label: string = \"x\") {", "server Counter(n: int = 0, label: string = \"x\") {\n    migrate 0.1 to 0.2 { upgrade n(n: int): int { return n + 1; } }")
+        .replace("supervisor App { Counter(); }", "supervisor App { Counter(); Counter() as Second; }");
+    std::fs::write(d.join("src/app.potion"), &app3).unwrap();
+    std::fs::write(d.join("potion.toml"), toml("0.2.0")).unwrap();
+    wait_for("updated:", 2);
+    wait_for("started child Second", 1);
+    assert_eq!(probe("rpc:call(N, 'Potion.Counter', get, ['Potion.App.Counter'])"), "600");
+    assert_eq!(probe("is_pid(rpc:call(N, erlang, whereis, ['Potion.App.Second']))"), "true");
+
+    // A field whose type changed without a block: the server restarts.
+    let app4 = app3.replace("label: string = \"x\"", "label: atom = :x").replace("label(c: Counter): string", "label(c: Counter): atom");
+    std::fs::write(d.join("src/app.potion"), &app4).unwrap();
+    wait_for("updated:", 3);
+    assert!(read().contains("restarted 2 server(s) from the initial state (field `label`: its type changed from `string` to `atom`"), "{}", read());
+    assert_eq!(probe("rpc:call(N, 'Potion.Counter', get, ['Potion.App.Counter'])"), "0");
+
+    // Stopping `potion` stops the system.
+    child.kill().unwrap();
+    let _ = child.wait();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(probe("net_adm:ping(N)"), "pang");
 }

@@ -1366,7 +1366,10 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
         specs.push(map(spec));
     }
     let init = format!("{{tuple,{l},[{{atom,{l},ok}},{{tuple,{l},[{flags},{}]}}]}}", list_of(l, &specs));
-    forms.push(function(l, "init", 1, &[clause(l, &[prefix.clone()], &[init])]));
+    // The prefix is kept in the process dictionary: `potion start --watch`
+    // runs `init` again with it to find a changed supervisor's new children.
+    let keep = remote(l, "erlang", "put", &[format!("{{atom,{l},'$potion_prefix'}}"), prefix.clone()]);
+    forms.push(function(l, "init", 1, &[clause(l, &[prefix.clone()], &[keep, init])]));
     if !starts.is_empty() {
         forms.push(function(l, "start_child@", 2, &starts));
     }

@@ -81,6 +81,36 @@ named after `project.name` (which must then be lowercase letters, digits and
 `App` must be a [supervisor](language.md#servers-and-supervisors) of the
 project.
 
+### `potion start --watch`
+
+`potion start --watch` runs the application and loads each saved change
+into it, without stopping it:
+
+- On every save of a source file (a new file, or a new part of a `partial`
+  declaration, included) or of potion.toml, the project is built again. A
+  build that fails prints its errors, and the code that was running goes on
+  running.
+- Only the modules whose code changed are loaded. Each server of a changed
+  module keeps its state, converted by the rules of
+  [migrating state](language.md#migrating-state): fields that stay are kept,
+  new fields get their defaults, removed ones are dropped, and `migrate`
+  blocks run when potion.toml's `version` changes. A server whose state
+  cannot be converted (a field's type changed with no `upgrade`, a new field
+  without a default, a function value in the state) is restarted by its
+  supervisor from its initial state; one with no supervisor
+  (`Cache.start()`) is stopped. Each update says what happened to which
+  servers.
+- A changed supervisor starts its new children and stops the removed ones;
+  the others are untouched.
+- `spawn`ed processes go on running the code they were started with, and
+  are closed when their code is replaced a second time.
+- Native code (pure functions) is loaded too: each build of it has a module
+  of its own (see [pure functions](pure-functions.md#how-it-is-built)).
+- A change of `[dependencies]`, `[rust-dependencies]`, `[application]`, the
+  project's name or `[build]` needs a restart: it is said, and nothing else
+  happens. `.erl` and `.ex` files are not watched.
+- Ctrl-C stops the system.
+
 ## Environment variables
 
 Code reads environment variables with the lib's `Env` module, on the

@@ -8,7 +8,9 @@ USAGE:
     potion build [<file.potion>...] [-o <dir>] [-I <dir>] [--emit-erl] [--keep-abstr] [--no-nif] [--beam-fallback]
     potion check [<file.potion>...] [-I <dir>]
     potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] [-I <dir>]
-    potion start              build an [application] project and run it until stopped
+    potion start [--watch]    build an [application] project and run it until stopped
+                              (--watch: load each saved change into it, keeping
+                              the servers' states)
     potion release [--target linux-x64|linux-arm64]
                               package the project to run without Potion
                               (<output>/release/<name>-<version>.tar.gz)
@@ -62,6 +64,7 @@ struct Opts {
     no_nif: bool,
     beam_fallback: bool,
     target: Option<String>,
+    watch: bool,
     rest: Vec<String>,
 }
 
@@ -75,6 +78,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
     let mut beam_fallback = false;
     let mut rest = Vec::new();
     let mut target = None;
+    let mut watch = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -91,11 +95,12 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--no-nif" => no_nif = true,
             "--beam-fallback" => beam_fallback = true,
             "--target" => target = Some(it.next().ok_or("--target needs a target (linux-x64, linux-arm64)")?.clone()),
+            "--watch" => watch = true,
             _ if a.ends_with(".potion") => files.push(PathBuf::from(a)),
             _ => rest.push(a.clone()),
         }
     }
-    Ok(Opts { files, search, out_dir, emit_erl, keep_abstr, no_nif, beam_fallback, target, rest })
+    Ok(Opts { files, search, out_dir, emit_erl, keep_abstr, no_nif, beam_fallback, target, watch, rest })
 }
 
 fn main() -> ExitCode {
@@ -175,6 +180,9 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         Some(_) => return Err("error: `--target` is an option of `potion release`".into()),
         None => None,
     };
+    if opts.watch && cmd != "start" {
+        return Err("error: `--watch` is an option of `potion start`".into());
+    }
     if cmd == "release" && (project.is_none() || !opts.files.is_empty()) {
         return Err(format!("error: `release` packages a project: run it in a folder with a {}", potion::project::FILE));
     }
@@ -381,6 +389,10 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         _ => Vec::new(),
     };
     let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
+    if cmd == "start" && opts.watch {
+        let p = project.as_ref().unwrap();
+        return watch(p, &options, out_dir, &dep_paths, &env_vars, &start_app.unwrap_or_default(), &apps);
+    }
     if cmd == "start" {
         let p = project.as_ref().unwrap();
         let call = format!("{}io:format(\"started ~s (stop with Ctrl-C)~n\", [{}]).", start_app.unwrap_or_default(), potion::codegen::atom(&p.name));
@@ -429,3 +441,104 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         Err("error: the Erlang VM exited with an error".into())
     }
 }
+
+/// `potion start --watch`: runs the application, and loads each saved
+/// change into it (see `potion::watch`). A change that does not build
+/// leaves the running code as it is.
+fn watch(
+    project: &potion::project::Project,
+    options: &potion::Options,
+    out_dir: &Path,
+    dep_paths: &[PathBuf],
+    env_vars: &[(String, String)],
+    start_app: &str,
+    apps: &[String],
+) -> Result<(), String> {
+    use std::io::Write;
+    let helper = out_dir.join(".watch");
+    std::fs::create_dir_all(&helper).map_err(|e| format!("error: {}: {e}", helper.display()))?;
+    let forms = helper.join(format!("{}.abstr", potion::watch::MODULE));
+    std::fs::write(&forms, potion::watch::FORMS).map_err(|e| format!("error: {}: {e}", forms.display()))?;
+    potion::erlc(&forms, &helper)?;
+    let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
+    let call = format!(
+        "{start_app}'Potion.watch@':start(), io:format(\"started ~s, watching for changes (stop with Ctrl-C)~n\", [{}]).",
+        potion::codegen::atom(&project.name)
+    );
+    let mut child = Command::new(&erl)
+        // `+Bd`: Ctrl-C stops the system (no break menu).
+        .args(["-noshell", "+pc", "unicode", "+Bd", "-pa"])
+        .arg(out_dir)
+        .arg("-pa")
+        .arg(&helper)
+        .args(dep_paths.iter().flat_map(|p| [std::ffi::OsStr::new("-pa"), p.as_os_str()]))
+        .args(["-eval", &call])
+        .envs(env_vars.iter().map(|(k, v)| (k, v)))
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("error: could not run `{erl}`: {e}"))?;
+    let mut stdin = child.stdin.take().unwrap();
+    let mut seen = potion::watch::snapshot(project);
+    let mut version = potion::watch::version(project);
+    let stage = out_dir.join(".watch").join("stage");
+    let target_dir = out_dir.join("native").join("target");
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        if let Some(status) = child.try_wait().map_err(|e| format!("error: {e}"))? {
+            return if status.success() { Ok(()) } else { Err("error: the Erlang VM exited with an error".into()) };
+        }
+        let now = match potion::project::Project::find(&project.root) {
+            Some(Ok(p)) => p,
+            Some(Err(e)) => {
+                let snap = potion::watch::snapshot(project);
+                if snap != seen {
+                    seen = snap;
+                    eprintln!("error: {e}\nthe running code is unchanged");
+                }
+                continue;
+            }
+            None => continue,
+        };
+        let snap = potion::watch::snapshot(&now);
+        if snap == seen {
+            continue;
+        }
+        seen = snap;
+        if let Some(what) = potion::watch::needs_restart(project, &now) {
+            eprintln!("{} changed {what}: stop and run `potion start --watch` again to use it", potion::project::FILE);
+            continue;
+        }
+        let outputs = match potion::compile_project(&now, options) {
+            Ok(o) => o,
+            Err(e) => {
+                eprint!("{}", e.render());
+                eprintln!("the running code is unchanged");
+                continue;
+            }
+        };
+        for out in &outputs {
+            for w in out.render_warnings() {
+                eprint!("{w}");
+            }
+        }
+        if let Err(e) = potion::watch::build_stage(&outputs, &stage, &target_dir, options.no_nif) {
+            eprintln!("{e}\nthe running code is unchanged");
+            continue;
+        }
+        let changed = potion::watch::install(&stage, out_dir, &outputs).map_err(|e| format!("error: {e}"))?;
+        if let Some(sup) = &now.application {
+            let modules: Vec<String> = outputs.iter().filter(|o| !o.extern_only).map(|o| o.beam()).collect();
+            let _ = std::fs::write(out_dir.join(format!("{}.app", now.name)), now.app_file(sup, &modules, apps));
+        }
+        let new_version = potion::watch::version(&now);
+        if changed.is_empty() {
+            continue;
+        }
+        let line = potion::watch::request(&changed, &version, &new_version);
+        if stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush()).is_err() {
+            continue;
+        }
+        version = new_version;
+    }
+}
+

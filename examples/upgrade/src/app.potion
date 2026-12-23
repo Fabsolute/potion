@@ -1,0 +1,4 @@
+// The application's supervisor: `potion start` (and `--watch`) runs it.
+supervisor App {
+    Cart();
+}

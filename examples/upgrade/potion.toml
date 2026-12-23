@@ -2,7 +2,13 @@
 # convert a running server's state when it gets the new code
 # (`potion start --watch`, `bin/upgrade update`).
 # Run: cd examples/upgrade && potion run Shop demo
+# Or:  potion start --watch, then edit src/cart.potion and save: the running
+#      App.Cart keeps its lines (a field whose type changes without an
+#      `upgrade` restarts it instead).
 
 [project]
 name = "upgrade"
 version = "0.3.0"
+
+[application]
+supervisor = "App"
