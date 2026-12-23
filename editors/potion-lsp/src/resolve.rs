@@ -1010,6 +1010,25 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     }
                     fields.push((tokens[def].text.clone(), id));
                     children.push(Child { name: tokens[def].text.clone(), field: id, ty, named, keys });
+                    // `Database(password: Env.require("DB_PASSWORD"))`: calls
+                    // of other modules in the arguments.
+                    let mut a = p + 2;
+                    while a < close {
+                        if tokens.get(a).is_some_and(is_ident) && txt(a).starts_with(|c: char| c.is_ascii_uppercase()) && txt(a + 1) == "." && (a == 0 || txt(a - 1) != ".") {
+                            let mut segs = vec![a];
+                            while txt(segs[segs.len() - 1] + 1) == "." && tokens.get(segs[segs.len() - 1] + 2).is_some_and(is_ident) {
+                                segs.push(segs[segs.len() - 1] + 2);
+                            }
+                            if segs.len() > 1 {
+                                let f = segs.pop().unwrap();
+                                let module = segs.iter().map(|&s| txt(s)).collect::<Vec<_>>().join(".");
+                                remote.insert(segs[segs.len() - 1], (module.clone(), None));
+                                remote.insert(f, (module, Some(txt(f).to_string())));
+                                a = f;
+                            }
+                        }
+                        a += 1;
+                    }
                 }
                 k = stop + 1;
             }

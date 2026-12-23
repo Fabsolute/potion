@@ -2160,6 +2160,19 @@ fn completions(text: &str) -> Vec<CompletionItem> {
             ..Default::default()
         }))
         .collect();
+    // The lib modules: `String`, `Option`, `Env`, ...
+    for (file, _) in potion::builtin::FILES {
+        let name = file.trim_end_matches(".potion");
+        // (`Option` is already there as a type)
+        if name != "Core" && !items.iter().any(|i| i.label == name) {
+            items.push(CompletionItem {
+                label: name.to_string(),
+                kind: Some(CompletionItemKind::MODULE),
+                detail: Some(format!("lib/{file}")),
+                ..Default::default()
+            });
+        }
+    }
     let struct_item = |s: DocumentSymbol| CompletionItem {
         label: s.name,
         kind: Some(CompletionItemKind::STRUCT),
@@ -2269,6 +2282,20 @@ mod tests {
             }
             _ => None,
         }
+    }
+
+    #[test]
+    fn lib_modules() {
+        let src = "server Database(password: string) {\n}\nsupervisor App {\n    Database(password: Env.require(\"DB_PASSWORD\"));\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        let line = src.lines().nth(3).unwrap();
+        let at = |needle: &str| r.token_at(3, line.find(needle).unwrap()).unwrap();
+        assert_eq!(r.remote.get(&at("Env")), Some(&("Env".to_string(), None)));
+        assert_eq!(r.remote.get(&at("require")), Some(&("Env".to_string(), Some("require".to_string()))));
+        let labels: Vec<String> = completions(src).into_iter().map(|i| i.label).collect();
+        assert!(labels.iter().any(|l| l == "Env") && labels.iter().any(|l| l == "String"));
+        assert!(!labels.iter().any(|l| l == "Core"));
+        assert_eq!(labels.iter().filter(|l| *l == "Option").count(), 1);
     }
 
     #[test]
