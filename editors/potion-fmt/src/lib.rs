@@ -90,18 +90,9 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
                 i += 1;
             }
             i += 1;
-            loop {
-                match chars.get(i) {
-                    None | Some('\n') => {
-                        return Err(FormatError { message: "unterminated string".into(), line });
-                    }
-                    Some('\\') => i += 2,
-                    Some('"') => {
-                        i += 1;
-                        break;
-                    }
-                    Some(_) => i += 1,
-                }
+            match string_end(&chars, i) {
+                Some(end) => i = end,
+                None => return Err(FormatError { message: "unterminated string".into(), line }),
             }
             if c == ':' { Kind::Atom } else { Kind::Str }
         } else if starts_atom {
@@ -222,6 +213,37 @@ fn check_balanced(tokens: &[Token]) -> Result<(), FormatError> {
 
 // `receives` and `in` are contextual, but an atom after them is a value
 // (`receives :ping`, not `receives: ping`) and `in [...]` keeps its space.
+/// Where a string whose text starts at `i` (after its `"`) ends: after the
+/// closing `"`. `${...}` inside may hold code with strings of its own
+/// (`"${f("x")}"`). `None` when the line ends first.
+fn string_end(chars: &[char], mut i: usize) -> Option<usize> {
+    loop {
+        match chars.get(i)? {
+            '\n' => return None,
+            '\\' => i += 2,
+            '"' => return Some(i + 1),
+            '$' if chars.get(i + 1) == Some(&'{') => {
+                i += 2;
+                let mut depth = 1;
+                while depth > 0 {
+                    match chars.get(i)? {
+                        '\n' => return None,
+                        '"' => {
+                            i = string_end(chars, i + 1)?;
+                            continue;
+                        }
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+}
+
 const KEYWORDS: [&str; 20] = [
     "module", "extern", "unchecked", "export", "pure", "function", "return", "let", "if", "else", "true", "false",
     "match", "for", "in", "receives", "const", "while", "try", "raise",
@@ -1121,6 +1143,13 @@ return n;
     fn hex_and_bytes() {
         let src = "module M {\nfunction f(d: bytes): bytes {\nif let bytes[0x89,\"PNG\",..._]=d {return bytes[0xCA_FE];}\nlet bytes[u8(v),bytes(b,v),...rest]=d else {return bytes[];};\nreturn bytes[0Xff, u16le(v), ...rest];\n}\n}\n";
         let want = "module M {\n    function f(d: bytes): bytes {\n        if let bytes[0x89, \"PNG\", ..._] = d {\n            return bytes[0xCA_FE];\n        }\n        let bytes[u8(v), bytes(b, v), ...rest] = d else {\n            return bytes[];\n        };\n        return bytes[0Xff, u16le(v), ...rest];\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+    }
+
+    #[test]
+    fn strings_with_values() {
+        let src = "module M {\nfunction f(n:int):string {\nreturn \"a ${n+1} \\${x} $5 \\\"q\\\" ${g(\"}\", \"${n}\")}\";\n}\n}\n";
+        let want = "module M {\n    function f(n: int): string {\n        return \"a ${n+1} \\${x} $5 \\\"q\\\" ${g(\"}\", \"${n}\")}\";\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
     }
 }
