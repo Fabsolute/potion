@@ -544,10 +544,21 @@ module.exports = grammar({
     bytes_pattern: $ => seq(
       alias(token(seq('bytes', '[')), $.bytes_open),
       optional(choice(
-        seq(commaSep1($._pattern), optional(seq(',', $.rest_pattern)), optional(',')),
+        seq(commaSep1($._bytes_pattern_item), optional(seq(',', $.rest_pattern)), optional(',')),
         seq($.rest_pattern, optional(',')),
       )),
       ']',
+    ),
+
+    _bytes_pattern_item: $ => choice($.bytes_segment, $._literal_pattern),
+
+    // `u16(length)`, `bytes(body, length - 2)`: the size may be computed.
+    bytes_segment: $ => seq(
+      field('kind', $.identifier),
+      '(',
+      field('value', $._pattern),
+      optional(seq(',', field('size', $._expression))),
+      ')',
     ),
 
     // `{tea, coffee: c, ...others}` (the rest last)

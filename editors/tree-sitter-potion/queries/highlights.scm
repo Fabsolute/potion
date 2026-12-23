@@ -192,4 +192,4 @@
 ; `bytes[u8(v), bytes(b, n), ...rest]`: segments read like calls.
 (bytes_open) @type.builtin
 (bytes_literal (call_expression function: (identifier) @function.builtin))
-(bytes_pattern (struct_pattern name: (identifier) @function.builtin))
+(bytes_segment kind: (identifier) @function.builtin)

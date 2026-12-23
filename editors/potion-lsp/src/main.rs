@@ -2469,6 +2469,18 @@ mod cross_module_tests {
         assert!(r.symbol_at(2, 31).is_some() && r.symbol_at(2, 46).is_some());
         // `u8` and `bytes` are segment kinds, not names
         assert_eq!(r.symbol_at(2, 18), None);
+        assert_eq!(r.symbol_at(2, 13), None);
+        // computed sizes: an earlier segment wins over an outer name; others
+        // are the outer variables
+        let src = "module M {\n    function f(d: bytes, p: bytes, m: map<atom, int>): int {\n        let bytes[u8(d), bytes(b, d - 1), bytes(_, Bytes.size(p)), bytes(c, m.n), ...r] = d else {\n            return 0;\n        };\n        return 1;\n    }\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        let line = src.lines().nth(2).unwrap();
+        let at = |needle: &str| r.symbol_at(2, line.find(needle).unwrap() + 1);
+        assert_eq!(at("d - 1"), at("d),"));
+        assert_ne!(at("d - 1"), r.symbol_at(1, 16));
+        assert_eq!(at("p))"), r.symbol_at(1, 26));
+        assert_eq!(at("m.n"), r.symbol_at(1, 36));
+        assert_eq!(at("size(p"), None);
     }
 
     #[test]

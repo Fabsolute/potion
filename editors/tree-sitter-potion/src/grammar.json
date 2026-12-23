@@ -3385,7 +3385,7 @@
                       "members": [
                         {
                           "type": "SYMBOL",
-                          "name": "_pattern"
+                          "name": "_bytes_pattern_item"
                         },
                         {
                           "type": "REPEAT",
@@ -3398,7 +3398,7 @@
                               },
                               {
                                 "type": "SYMBOL",
-                                "name": "_pattern"
+                                "name": "_bytes_pattern_item"
                               }
                             ]
                           }
@@ -3471,6 +3471,73 @@
         {
           "type": "STRING",
           "value": "]"
+        }
+      ]
+    },
+    "_bytes_pattern_item": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "SYMBOL",
+          "name": "bytes_segment"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_literal_pattern"
+        }
+      ]
+    },
+    "bytes_segment": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "FIELD",
+          "name": "kind",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
+          }
+        },
+        {
+          "type": "STRING",
+          "value": "("
+        },
+        {
+          "type": "FIELD",
+          "name": "value",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_pattern"
+          }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": ","
+                },
+                {
+                  "type": "FIELD",
+                  "name": "size",
+                  "content": {
+                    "type": "SYMBOL",
+                    "name": "_expression"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "STRING",
+          "value": ")"
         }
       ]
     },

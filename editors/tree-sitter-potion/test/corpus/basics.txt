@@ -3035,7 +3035,7 @@ module M {
         if let bytes[0x89, "PNG", ..._] = d {
             return bytes[0xCA_FE];
         }
-        let bytes[u8(v), bytes(b, v), ...rest] = d else {
+        let bytes[u8(v), bytes(b, v - 2), bytes(_, Bytes.size(d)), ...rest] = d else {
             return bytes[];
         };
         return bytes[0Xff, u16le(v), bytes(b), ...rest];
@@ -3075,13 +3075,24 @@ module M {
           (let_statement
             (bytes_pattern
               (bytes_open)
-              (struct_pattern
+              (bytes_segment
                 (identifier)
                 (identifier))
-              (struct_pattern
+              (bytes_segment
                 (identifier)
                 (identifier)
-                (identifier))
+                (binary_expression
+                  (identifier)
+                  (integer)))
+              (bytes_segment
+                (identifier)
+                (identifier)
+                (call_expression
+                  (remote_function
+                    (identifier)
+                    (identifier))
+                  (argument_list
+                    (identifier))))
               (rest_pattern
                 (identifier)))
             (identifier)

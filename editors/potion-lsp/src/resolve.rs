@@ -607,12 +607,46 @@ fn bind_pattern(
     let mut stack: Vec<&str> = Vec::new();
     // The structs of open `User(` patterns ("S(" on `stack`).
     let mut spats: Vec<String> = Vec::new();
-    let mut names = Vec::new();
+    let mut names: Vec<(String, usize)> = Vec::new();
+    // In `bytes(body, length - 2)`, the size: (stack depth inside the
+    // segment's `(`). Its names are uses: an earlier segment's, else an
+    // outer variable.
+    let mut size: Option<usize> = None;
     let mut k = start;
     while k < end {
         let s = txt(k);
+        if let Some(depth) = size {
+            match s {
+                "(" | "[" | "{" => stack.push(s),
+                ")" | "]" | "}" => {
+                    stack.pop();
+                    if stack.len() < depth {
+                        size = None;
+                    }
+                }
+                _ if is_ident(&tokens[k]) && !(k > 0 && txt(k - 1) == ".") => {
+                    let id = names.iter().rev().find(|(n, _)| n == s).map(|(_, id)| *id)
+                        .or_else(|| scopes.iter().rev().find_map(|sc| sc.get(s).copied()));
+                    if let Some(id) = id {
+                        refs.insert(k, id);
+                    }
+                }
+                _ => {}
+            }
+            k += 1;
+            continue;
+        }
         let entry_start = stack.last() == Some(&"{") && k > 0 && matches!(txt(k - 1), "{" | ",");
         match s {
+            // `bytes[u8(v), ...]`: segments, not struct patterns.
+            "[" if k > start && txt(k - 1) == "bytes" => stack.push("B["),
+            "bytes" if txt(k + 1) == "[" => {}
+            _ if is_ident(&tokens[k]) && txt(k + 1) == "(" && stack.last() == Some(&"B[") => {
+                stack.push("B(");
+                k += 2;
+                continue;
+            }
+            "," if stack.last() == Some(&"B(") => size = Some(stack.len()),
             "[" if entry_start => stack.push("key"),
             "(" | "{" | "[" => stack.push(s),
             ")" | "}" | "]" => {
