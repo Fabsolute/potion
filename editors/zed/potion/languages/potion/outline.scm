@@ -68,3 +68,14 @@
 (supervisor_child
   value: (call_expression function: (_) @name)
   !name) @item
+
+(migrate_block
+  "migrate" @context
+  from: (version) @name
+  "to" @name
+  to: (version) @name) @item
+
+(migration
+  ["upgrade" "downgrade"] @context
+  name: (identifier) @name
+  parameters: (parameter_list) @context.extra) @item
