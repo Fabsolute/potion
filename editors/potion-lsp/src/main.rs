@@ -184,6 +184,7 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                 // Typed `.` with nothing known after it (`3.`): no keyword list.
                 let after_dot = p.context.as_ref().and_then(|c| c.trigger_character.as_deref()) == Some(".");
                 let items = in_string_text(text, tdp).then(Vec::new)
+                    .or_else(|| match_case_completions(text, here.as_deref(), tdp))
                     .or_else(|| namespace_completions(text, tdp, here.as_deref()))
                     .or_else(|| dot_completions(text, here.as_deref(), tdp))
                     .or_else(|| remote_completions(text, tdp))
@@ -405,6 +406,11 @@ fn struct_type_name(ty: &potion::ast::Type) -> Option<String> {
     match ty {
         potion::ast::Type::Struct(full, _) => Some(full.clone()),
         potion::ast::Type::Server(inner) => struct_type_name(inner),
+        // `type Node = Branch`, recursive: what it stands for.
+        potion::ast::Type::Rec(..) => match ty.unfold_known()? {
+            potion::ast::Type::Rec(..) => None,
+            t => struct_type_name(&t),
+        },
         _ => None,
     }
 }
@@ -1017,6 +1023,93 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
 }
 
 /// Inside `User(`: the struct's fields, as `name: `.
+/// At the start of an arm of `match x {`: the cases of `x`'s type, also
+/// through a recursive type (`:leaf`, `(:node, _, _, _)`, `folder: Folder`).
+fn match_case_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
+    use potion::ast::Type;
+    let line0 = tdp.position.line as usize;
+    let line = text.lines().nth(line0)?;
+    let col = utf16_to_char_col(line, tdp.position.character as usize);
+    // The word being typed (`:le`), left out so that the file parses.
+    let before: String = line.chars().take(col).collect();
+    let word = before.chars().rev().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '(')).count();
+    let start = col - word;
+    let r = resolve::resolve(text)?;
+    let before_cursor = |t: &potion_fmt::Token| (t.line, t.col) < (line0 + 1, start);
+    let mut k = r.tokens.iter().rposition(|t| before_cursor(t))?;
+    if !matches!(r.tokens[k].text.as_str(), "{" | ",") {
+        return None;
+    }
+    // The `{` of the arms, past the arms before.
+    let mut d = 0i32;
+    loop {
+        match r.tokens[k].text.as_str() {
+            ")" | "]" | "}" => d += 1,
+            "(" | "[" if d == 0 => return None,
+            "(" | "[" | "{" if d > 0 => d -= 1,
+            "{" => break,
+            _ => {}
+        }
+        k = k.checked_sub(1)?;
+    }
+    // `match x {`
+    if k < 2 || r.tokens[k - 2].text != "match" {
+        return None;
+    }
+    let sym = *r.refs.get(&(k - 1))?;
+    let lines: Vec<&str> = text.lines().collect();
+    let edited = |with: &str| {
+        let mut ls: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        let rest: String = line.chars().skip(col).collect();
+        ls[line0] = format!("{}{with}{rest}", line.chars().take(start).collect::<String>());
+        ls.join("\n")
+    };
+    let ty = [text.to_string(), edited("_ -> raise \"\","), edited("")].iter().find_map(|t| {
+        let r = resolve::resolve(t)?;
+        let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, t));
+        binding_type(&r, &bindings, sym).cloned()
+    })?;
+    let short = |full: &str| full.rsplit('.').next().unwrap_or(full).to_string();
+    let item = |pattern: String, detail: String| CompletionItem {
+        label: pattern.clone(),
+        kind: Some(CompletionItemKind::ENUM_MEMBER),
+        detail: Some(detail),
+        insert_text: Some(format!("{pattern} -> ")),
+        ..Default::default()
+    };
+    let items = ty
+        .members()
+        .into_iter()
+        .map(|m| match &m {
+            Type::AtomLit(_) => item(m.to_string(), m.to_string()),
+            Type::Tuple(ts) => {
+                let parts: Vec<String> = ts.iter().map(|t| if matches!(t, Type::AtomLit(_)) { t.to_string() } else { "_".into() }).collect();
+                item(format!("({})", parts.join(", ")), m.to_string())
+            }
+            Type::Struct(full, _) => {
+                let s = short(full);
+                let mut name = s.clone();
+                name[..1].make_ascii_lowercase();
+                item(format!("{name}: {s}"), format!("struct {full}"))
+            }
+            _ => {
+                let name = match &m {
+                    Type::Int | Type::Int64 => "n",
+                    Type::Float => "x",
+                    Type::String => "s",
+                    Type::Bool => "b",
+                    Type::Bytes => "data",
+                    Type::List(_) => "items",
+                    Type::Map(..) => "fields",
+                    _ => "value",
+                };
+                item(format!("{name}: {m}"), m.to_string())
+            }
+        })
+        .collect();
+    Some(items)
+}
+
 fn ctor_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
     let r = resolve::resolve(text)?;
     let line0 = tdp.position.line as usize + 1;
@@ -1337,7 +1430,12 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
     let shown = match sym.kind {
         resolve::SymKind::Variable | resolve::SymKind::Parameter => {
             let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, text));
-            format!("{}: {}", sym.name, binding_type(&r, &bindings, sym_id)?)
+            let ty = binding_type(&r, &bindings, sym_id)?;
+            // `j: Recursive.Json`, then what the recursive type stands for.
+            match ty.unfold_known().filter(|_| matches!(ty, potion::ast::Type::Rec(..))) {
+                Some(open) => format!("{}: {ty}\n\n`{ty}` is `{open}`", sym.name),
+                None => format!("{}: {ty}", sym.name),
+            }
         }
         resolve::SymKind::Label => format!("label {}", sym.name),
         _ => item_hover(text, &r, sym_id)? + &doc_comment(text, &r, sym_id),
@@ -1840,7 +1938,8 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                             "," | ")" if e == 0 => break,
                             _ => {}
                         }
-                        if !ty.is_empty() && !matches!(s, ")" | "," | "<" | ">" | "]") && !ty.ends_with(['(', '<', '[']) {
+                        // `list<Recursive.Item>`: no spaces around `.`
+                        if !ty.is_empty() && !matches!(s, ")" | "," | "<" | ">" | "]" | ".") && !ty.ends_with(['(', '<', '[', '.']) {
                             ty.push(' ');
                         }
                         ty.push_str(s);
@@ -2170,6 +2269,23 @@ mod tests {
             }
             _ => None,
         }
+    }
+
+    #[test]
+    fn recursive_types() {
+        let src = "module M {\n    export type Tree<T> = (:node, Tree<T>, T, Tree<T>) | :leaf;\n    export function size(t: Tree<int>): int {\n        return match t {\n            :le\n        };\n    }\n}\n";
+        let tdp = TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: "file:///M.potion".parse().unwrap() },
+            position: Position::new(4, 15),
+        };
+        let labels: Vec<String> = match_case_completions(src, None, &tdp).unwrap().into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["(:node, _, _, _)", ":leaf"]);
+        // the hover names the type, then what it stands for
+        let src = src.replace(":le\n", ":leaf -> 0,\n            (:node, l, _, r) -> size(l) + size(r),\n");
+        let h = hover(&Docs::new(), None, &src, 2, 25).unwrap();
+        let HoverContents::Markup(m) = h.contents else { panic!() };
+        assert!(m.value.contains("t: M.Tree<int>"), "{}", m.value);
+        assert!(m.value.contains("is `(:node, M.Tree<int>, int, M.Tree<int>) | :leaf`"), "{}", m.value);
     }
 
     #[test]
