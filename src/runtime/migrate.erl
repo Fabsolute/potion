@@ -20,7 +20,7 @@
 %% The compiler embeds this module as abstract format (migrate.forms, made
 %% from this file; tests/beam.rs checks the two agree).
 -module('Potion.migrate@').
--export([code_change/4, convert/6, plan/5, path/4, key/1]).
+-export([code_change/4, convert/6, plan/6, path/4, key/1]).
 
 %% A server's code_change/3: Extra = {potion, From, To} goes up.
 code_change(M, _Old, S, {potion, From, To}) ->
@@ -107,28 +107,67 @@ normalize(S, Fields) ->
                end
        end || {F, D} <- Fields])).
 
-%% Whether the state of the module's other version (Other, its
-%% '$potion_state'()) can be converted by M (the newer version's module,
-%% going up or down) without a restart: ok, or {restart, Why}. A field is
+%% Whether State, of the other version of M's module (going up: the
+%% older; going down: the newer), can be converted by M (the newer
+%% version's module) without a restart: ok, or {restart, Why}. Others maps
+%% each module whose code changes to its other version's '$potion_state'():
+%% M's own, and those of the structs whose values are in State. A field is
 %% fine when a block on the way makes it, when the other version has it
-%% with the same type, or when it is new with a default.
-plan(M, Dir, From, To, {_, OtherFields}) ->
-    case path(M:'$potion_migrations'(), Dir, From, To) of
-        {error, {potion_migrate, Why}} -> {restart, Why};
-        {ok, Path} ->
-            Made = lists:usort([F || {_, Convs} <- Path, {F, _, _} <- Convs]),
-            {_, MyFields} = M:'$potion_state'(),
-            {Have, Want} = case Dir of
-                               up -> {OtherFields, MyFields};
-                               down -> {MyFields, OtherFields}
-                           end,
-            Bad = [{F, Why} || {F, D, T} <- Want, not lists:member(F, Made),
-                               Why <- [field_problem(lists:keyfind(F, 1, Have), D, T)], Why =/= ok],
-            case Bad of
-                [] -> ok;
-                [{F, Why} | _] -> {restart, {field, F, Why}}
+%% with the same type, or when it is new with a default. A function value
+%% in the state needs a restart: it holds the old code.
+plan(M, Dir, From, To, Others, State) ->
+    case has_fun(State) of
+        true -> {restart, function_value};
+        false ->
+            Structs = lists:usort(structs_in(State, [])) -- [M],
+            Checks = [{M, M}] ++ [{struct_module(S), S} || S <- Structs],
+            first_problem([plan_one(Mod, Dir, From, To, Others) || {Mod, _} <- Checks])
+    end.
+
+first_problem([]) -> ok;
+first_problem([ok | Rest]) -> first_problem(Rest);
+first_problem([Problem | _]) -> Problem.
+
+plan_one(Mod, Dir, From, To, Others) ->
+    case maps:find(Mod, Others) of
+        error -> ok;
+        {ok, {_, OtherFields}} ->
+            _ = code:ensure_loaded(Mod),
+            case erlang:function_exported(Mod, '$potion_migrations', 0) of
+                false -> {restart, {no_longer_a_struct, Mod}};
+                true ->
+                    case path(Mod:'$potion_migrations'(), Dir, From, To) of
+                        {error, {potion_migrate, Why}} -> {restart, {Mod, Why}};
+                        {ok, Path} ->
+                            Made = lists:usort([F || {_, Convs} <- Path, {F, _, _} <- Convs]),
+                            {_, MyFields} = Mod:'$potion_state'(),
+                            {Have, Want} = case Dir of
+                                               up -> {OtherFields, MyFields};
+                                               down -> {MyFields, OtherFields}
+                                           end,
+                            Bad = [{F, Why} || {F, D, T} <- Want, not lists:member(F, Made),
+                                               Why <- [field_problem(lists:keyfind(F, 1, Have), D, T)], Why =/= ok],
+                            case Bad of
+                                [] -> ok;
+                                [{F, Why} | _] -> {restart, {Mod, field, F, Why}}
+                            end
+                    end
             end
     end.
+
+%% The struct names of the values in a term.
+structs_in(#{'__struct__' := Name} = V, Acc) when is_atom(Name) ->
+    maps:fold(fun(_, X, A) -> structs_in(X, A) end, [Name | Acc], maps:remove('__struct__', V));
+structs_in(V, Acc) when is_map(V) -> maps:fold(fun(_, X, A) -> structs_in(X, A) end, Acc, V);
+structs_in([H | T], Acc) -> structs_in(T, structs_in(H, Acc));
+structs_in(V, Acc) when is_tuple(V) -> structs_in(tuple_to_list(V), Acc);
+structs_in(_, Acc) -> Acc.
+
+has_fun(F) when is_function(F) -> true;
+has_fun(V) when is_map(V) -> lists:any(fun has_fun/1, maps:values(V));
+has_fun([H | T]) -> has_fun(H) orelse has_fun(T);
+has_fun(V) when is_tuple(V) -> has_fun(tuple_to_list(V));
+has_fun(_) -> false.
 
 field_problem({_, _, T}, _, T) -> ok;
 field_problem({_, _, Old}, _, New) -> {type_changed, Old, New};

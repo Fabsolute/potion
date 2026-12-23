@@ -4117,6 +4117,7 @@ fn migrate_blocks() {
          P = 'Potion.Wallet':start_detached(#{{'__struct__' => 'Elixir.Potion.Wallet', cents => 0, items => []}}), \
          'Potion.Wallet':add(P, 250), 'Potion.Wallet':add(P, 1), \
          code:del_path(\"{v1}\"), code:add_patha(\"{v2}\"), \
+         S1 = sys:get_state(P), \
          ok = sys:suspend(P), \
          [begin code:purge(M), {{module, M}} = code:load_file(M) end || M <- ['Potion.Item', 'Potion.Wallet']], \
          ok = sys:change_code(P, 'Potion.Wallet', \"0.1.0\", {{potion, <<\"0.1.0\">>, <<\"0.2.0\">>}}), \
@@ -4125,7 +4126,8 @@ fn migrate_blocks() {
          io:format(\"~p~n\", ['Potion.Wallet':get(P)]), \
          io:format(\"~w~n\", [[{{maps:get(euros, I), maps:get(tag, I)}} || I <- maps:get(items, S)]]), \
          io:format(\"~p~n\", [maps:get(note, S)]), \
-         io:format(\"~p~n\", ['Potion.migrate@':plan('Potion.Wallet', up, <<\"0.1.0\">>, <<\"0.2.0\">>, {{x, [{{cents, {{default, 0}}, <<\"int\">>}}]}})]), \
+         io:format(\"~p~n\", ['Potion.migrate@':plan('Potion.Wallet', up, <<\"0.1.0\">>, <<\"0.2.0\">>, #{{'Potion.Wallet' => {{x, [{{cents, {{default, 0}}, <<\"int\">>}}]}}}}, S1)]), \
+         io:format(\"~p~n\", ['Potion.migrate@':plan('Potion.Wallet', up, <<\"0.1.0\">>, <<\"0.2.0\">>, #{{'Potion.Wallet' => {{x, []}}, 'Potion.Item' => {{x, [{{name, none, <<\"int\">>}}]}}}}, S1)]), \
          io:format(\"~p~n\", ['Potion.migrate@':convert('Potion.Wallet', down, <<\"0.2.0\">>, <<\"0.1.0\">>, S, [{{cents, {{default, 0}}}}])]), \
          io:format(\"~p~n\", ['Potion.migrate@':convert('Potion.Wallet', up, <<\"0.0.9\">>, <<\"0.2.0\">>, S, own)]), \
          io:format(\"~p~n\", ['Potion.migrate@':convert('Potion.Item', down, <<\"0.2.0\">>, <<\"0.1.0\">>, hd(maps:get(items, S)), keep)]), \
@@ -4140,9 +4142,11 @@ fn migrate_blocks() {
     assert_eq!(lines[1], "[{0.01,<<110,111,110,101>>},{2.5,<<110,111,110,101>>}]", "{out}");
     assert_eq!(lines[2], "<<\"new\">>", "{out}");
     assert_eq!(lines[3], "ok", "{out}");
+    // A struct in the state whose field changed type without a block.
+    assert!(lines[4].contains("type_changed") && lines[4].contains("Potion.Item"), "{out}");
     // Going back past an `upgrade` without a `downgrade` needs a restart.
-    assert!(lines[4].contains("no_way_back"), "{out}");
-    assert!(lines[5].contains("unsupported_version"), "{out}");
+    assert!(lines[5].contains("no_way_back"), "{out}");
+    assert!(lines[6].contains("unsupported_version"), "{out}");
     assert!(out.contains("cents => 1"), "{out}");
 
     // Compile errors.
