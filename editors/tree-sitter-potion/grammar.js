@@ -828,13 +828,24 @@ module.exports = grammar({
 
     string: $ => seq(
       '"',
-      repeat(choice($.string_content, $.escape_sequence)),
+      repeat(choice($.string_content, $.escape_sequence, $.interpolation)),
       token.immediate('"'),
     ),
 
-    string_content: _ => token.immediate(prec(1, /[^"\\\n]+/)),
+    // A lone `$` is text; `${` starts a value.
+    string_content: _ => choice(
+      token.immediate(prec(1, /[^"\\\n$]+/)),
+      token.immediate('$'),
+    ),
 
-    escape_sequence: _ => token.immediate(/\\[ntr0\\"]/),
+    // `"Hello ${name}"`
+    interpolation: $ => seq(
+      token.immediate('${'),
+      field('value', $._expression),
+      '}',
+    ),
+
+    escape_sequence: _ => token.immediate(/\\[ntr0\\"$]/),
 
     list: $ => seq('[', commaSep(choice($._expression, $.spread)), optional(','), ']'),
 

@@ -75,8 +75,11 @@
 (parameter name: (identifier) @variable.parameter)
 (let_statement name: (identifier) @variable)
 
-(string) @string
+; Only the text: code inside `${...}` keeps its own colours.
+(string "\"" @string)
+(string_content) @string
 (escape_sequence) @string.escape
+(interpolation "${" @punctuation.special "}" @punctuation.special)
 (atom) @string.special.symbol
 
 (integer) @number

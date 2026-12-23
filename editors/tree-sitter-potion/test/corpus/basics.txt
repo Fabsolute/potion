@@ -3114,3 +3114,69 @@ module M {
                   (identifier)))
               (spread
                 (identifier)))))))))
+
+================
+Values in strings
+================
+
+module M {
+    function f(n: int): string {
+        let m = {tea: 1};
+        return "a ${n + 1} \${x} $5 $ \"q\" ${g("}", "${n}")} ${ m.tea }";
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (map
+              (map_entry
+                (map_key)
+                (integer))))
+          (return_statement
+            (string
+              (string_content)
+              (interpolation
+                (binary_expression
+                  (identifier)
+                  (integer)))
+              (string_content)
+              (escape_sequence)
+              (string_content)
+              (string_content)
+              (string_content)
+              (string_content)
+              (string_content)
+              (escape_sequence)
+              (string_content)
+              (escape_sequence)
+              (string_content)
+              (interpolation
+                (call_expression
+                  (identifier)
+                  (argument_list
+                    (string
+                      (string_content))
+                    (string
+                      (interpolation
+                        (identifier))))))
+              (string_content)
+              (interpolation
+                (field_expression
+                  (identifier)
+                  (field_name))))))))))
