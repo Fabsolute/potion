@@ -1276,7 +1276,23 @@ pub fn resolve(text: &str) -> Option<Resolved> {
     // Pass 2: walk each function with a scope stack.
     let mut i = 0;
     while i < tokens.len() {
-        let handler = handler_at(&structs, i);
+        // `upgrade total(total_cents: int): float { ... }` in a `migrate`
+        // block: walked like a function. An upgrade's name is a field of the
+        // newer version (linked when the struct has it today); a downgrade's
+        // is an older version's, not linked.
+        let migration = matches!(txt(i), "upgrade" | "downgrade")
+            && i > 0
+            && matches!(txt(i - 1), "{" | "}")
+            && tokens.get(i + 1).is_some_and(is_ident)
+            && txt(i + 2) == "("
+            && struct_at(&structs, i).is_some();
+        if migration && txt(i) == "upgrade" {
+            let st = struct_at(&structs, i).unwrap();
+            if let Some(&(_, f)) = structs[&st].fields.iter().find(|(n, _)| n == txt(i + 1)) {
+                refs.insert(i + 1, f);
+            }
+        }
+        let handler = handler_at(&structs, i).or(migration.then_some(i + 1));
         if txt(i) != "function" && handler.is_none() {
             i += 1;
             continue;

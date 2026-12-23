@@ -106,7 +106,20 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
             }
             Message::Notification(note) => {
                 if let Some((uri, text)) = handle_notification(&mut docs, note) {
-                    publish(&connection, uri, text.as_deref())?;
+                    set_open(&docs);
+                    // The other open parts of its partial declarations see
+                    // the change too.
+                    let path = uri_to_path(&uri);
+                    publish(&connection, uri.clone(), text.as_deref())?;
+                    if let Some(path) = path.filter(|p| potion::partial::group_on_disk(p).len() > 1 || text.as_deref().is_some_and(|t| t.contains("partial"))) {
+                        for (other, t) in &docs {
+                            let Ok(other) = Uri::from_str(other) else { continue };
+                            let same = uri_to_path(&other).is_some_and(|o| o != path && potion::partial::same_group(&o, &path));
+                            if same {
+                                publish(&connection, other, Some(t))?;
+                            }
+                        }
+                    }
                 }
             }
             Message::Response(_) => {}
@@ -1802,6 +1815,17 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
 
 // ---------- diagnostics ----------
 
+thread_local! {
+    /// The open documents, by path: the compiler reads a partial
+    /// declaration's other parts from them before the disk.
+    static OPEN: std::cell::RefCell<Vec<(PathBuf, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn set_open(docs: &Docs) {
+    let open = docs.iter().filter_map(|(u, t)| Some((uri_to_path(&Uri::from_str(u).ok()?)?, t.clone()))).collect();
+    OPEN.with(|o| *o.borrow_mut() = open);
+}
+
 /// Type-checks with the modules it calls loaded from disk (next to the file).
 /// Without a file path (unsaved buffer) other modules are unknown.
 /// On success returns the compiler's warnings (unused functions).
@@ -1817,7 +1841,11 @@ fn check(path: Option<&Path>, text: &str) -> Result<Vec<potion::Warning>, potion
         Some(path) if is_lib_file(path) => potion::check_lib_file(text)?,
         Some(path) => {
             let index = project::index(path).map_err(|e| potion::CompileError::new(e, Default::default()))?;
-            potion::check_file_with(path, text, &[], &index)?
+            // The open parts of its group as typed, unsaved ones too.
+            let open: Vec<(PathBuf, String)> = OPEN.with(|o| {
+                o.borrow().iter().filter(|(p, _)| p != path && potion::partial::same_group(p, path)).cloned().collect()
+            });
+            potion::check_file_open(path, text, &open, &[], &index)?
         }
         // An unsaved buffer: checked as a file of its own (structs too).
         None => potion::check_file(Path::new("untitled.potion"), text, &[])?,
@@ -2161,6 +2189,67 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                     children: None,
                 });
             }
+        }
+        // `migrate 0.1 to 0.2 { ... }` in a struct or server, holding its
+        // `upgrade total(...)` and `downgrade ...` functions.
+        if t == "migrate" && (in_kind(SymbolKind::CLASS) || in_kind(SymbolKind::STRUCT)) && name.kind == potion_fmt::Kind::Number
+            && i > 0 && matches!(toks[i - 1].text.as_str(), "{" | "}")
+        {
+            let mut label = String::from("migrate");
+            let mut j = i + 1;
+            while j < toks.len() && toks[j].text != "{" {
+                let s = toks[j].text.as_str();
+                if s == "to" || toks[j - 1].text == "migrate" || toks[j - 1].text == "to" {
+                    label.push(' ');
+                }
+                label.push_str(s);
+                if s == "to" {
+                    // (the space before the next version is added above)
+                }
+                j += 1;
+            }
+            let r = token_range(text, toks[i]);
+            #[allow(deprecated)]
+            let sym = DocumentSymbol {
+                name: label,
+                detail: None,
+                kind: SymbolKind::NAMESPACE,
+                tags: None,
+                deprecated: None,
+                range: r,
+                selection_range: r,
+                children: Some(Vec::new()),
+            };
+            pending = Some(sym);
+            i = j;
+            continue;
+        }
+        if matches!(t, "upgrade" | "downgrade") && in_kind(SymbolKind::NAMESPACE) && name.kind == potion_fmt::Kind::Word && next(i + 2) == "(" {
+            let mut sig = String::new();
+            let mut j = i + 2;
+            while j < toks.len() && toks[j].text != "{" {
+                let s = toks[j].text.as_str();
+                if !sig.is_empty() && !matches!(s, "(" | ")" | "," | ":" | "<" | ">") && !sig.ends_with(['(', '<']) {
+                    sig.push(' ');
+                }
+                sig.push_str(s);
+                if matches!(s, "," | ":") {
+                    sig.push(' ');
+                }
+                j += 1;
+            }
+            let r = token_range(text, name);
+            #[allow(deprecated)]
+            add(&mut stack, &mut modules, DocumentSymbol {
+                name: format!("{t} {}", name.text),
+                detail: Some(sig.replace("  ", " ")),
+                kind: SymbolKind::EVENT,
+                tags: None,
+                deprecated: None,
+                range: r,
+                selection_range: r,
+                children: None,
+            });
         }
         let handler_head = in_kind(SymbolKind::CLASS)
             && i > 0
@@ -2648,6 +2737,27 @@ mod tests {
         assert_eq!(labels(dot_completions(src, None, &tdp(2, 21)).unwrap()), ["count", "name"]);
         // a running server: its handlers
         assert_eq!(labels(dot_completions(src, None, &tdp(8, 17)).unwrap()), ["get"]);
+    }
+
+    #[test]
+    fn migrate_blocks() {
+        let src = "server Cart(total: float = 0.0) {\n    migrate 0.1 to 1.0.0-rc.1 {\n        upgrade total(total_cents: int): float {\n            return total_cents / 100.0;\n        }\n        downgrade total_cents(total: float): int {\n            return 0;\n        }\n    }\n\n    export call total(cart: Cart): float {\n        return cart.total;\n    }\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        // the parameter, in the body
+        let p = r.symbol_at(2, 22).unwrap();
+        assert_eq!(r.symbol_at(3, 19), Some(p));
+        // an upgrade names the newer version's field; a downgrade does not
+        assert_eq!(r.symbol_at(2, 17), r.symbol_at(0, 12));
+        assert_eq!(r.symbol_at(5, 19), None);
+        let outline = document_symbols(src);
+        let names: Vec<String> = outline[0].children.clone().unwrap().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["total", "migrate 0.1 to 1.0.0-rc.1", "total"]);
+        let block = &outline[0].children.as_ref().unwrap()[1];
+        let inner: Vec<String> = block.children.clone().unwrap().into_iter().map(|c| c.name).collect();
+        assert_eq!(inner, ["upgrade total", "downgrade total_cents"]);
+        // not offered as members
+        let labels: Vec<String> = struct_members(src, "Cart", false, false).unwrap().into_iter().map(|i| i.label).collect();
+        assert!(!labels.iter().any(|l| l.contains("upgrade") || l.contains("migrate")), "{labels:?}");
     }
 
     #[test]
