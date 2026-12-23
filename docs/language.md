@@ -1976,7 +1976,8 @@ server Wallet(euros: float = 0.0, owner: string = "guest", note: string = "") {
   converted by their struct's own blocks.
 
 The [upgrade example](../examples/upgrade) has a server with two blocks and
-a struct with one.
+a struct with one. The server is `partial`: its blocks are in a part of
+their own, `cart.migrate.potion`, next to `cart.potion`.
 
 ## Partial declarations
 

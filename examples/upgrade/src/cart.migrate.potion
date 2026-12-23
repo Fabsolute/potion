@@ -1,0 +1,25 @@
+extern module erlang {
+    function round(x: float): int;
+    function atom_to_binary(a: atom): string;
+}
+
+// How a running Cart's state becomes each version's, and back.
+partial server Cart {
+    migrate 0.1 to 0.2 {
+        upgrade total(total_cents: int): float {
+            return total_cents / 100.0;
+        }
+        downgrade total_cents(total: float): int {
+            return erlang.round(total * 100.0);
+        }
+    }
+
+    migrate 0.2 to 0.3 {
+        upgrade owner(owner: atom): string {
+            return erlang.atom_to_binary(owner);
+        }
+        downgrade owner(owner: string): atom {
+            return :guest;
+        }
+    }
+}

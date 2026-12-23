@@ -1,30 +1,9 @@
-extern module erlang {
-    function round(x: float): int;
-    function atom_to_binary(a: atom): string;
-}
-
 // 0.1: Cart(total_cents: int, lines: list<Line>)
 // 0.2: the total in euros.
 // 0.3: a discount, a new field with a default (no block needed for it);
 //      `owner` became a string, which needs its own upgrade.
-server Cart(total: float = 0.0, lines: list<Line> = [], owner: string = "guest", discount: float = 0.0) {
-    migrate 0.1 to 0.2 {
-        upgrade total(total_cents: int): float {
-            return total_cents / 100.0;
-        }
-        downgrade total_cents(total: float): int {
-            return erlang.round(total * 100.0);
-        }
-    }
-
-    migrate 0.2 to 0.3 {
-        upgrade owner(owner: atom): string {
-            return erlang.atom_to_binary(owner);
-        }
-        downgrade owner(owner: string): atom {
-            return :guest;
-        }
-    }
+partial server Cart(total: float = 0.0, lines: list<Line> = [], owner: string = "guest", discount: float = 0.0) {
+    // The `migrate` blocks are in cart.migrate.potion.
 
     export cast add(cart: Cart, line: Line): Cart {
         return {...cart, total: cart.total + line.euros * line.count, lines: [line, ...cart.lines]};
