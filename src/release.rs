@@ -4,8 +4,11 @@
 //! layout (`lib/App-Vsn`, `releases/Vsn`, `erts-Vsn`), made with OTP's
 //! `systools` by `release/builder.escript`, plus:
 //!
-//! - `bin/<name>`: `start` (the application, in the foreground) and
-//!   `run Module function args...`;
+//! - `bin/<name>`: `start` (the application, in the foreground, as the
+//!   node `<name>@localhost` on loopback), `run Module function args...`
+//!   and `update <package>` (`release/potion_update.erl`, compiled into
+//!   `releases/<vsn>/potion` with Potion.watch@ and Potion.migrate@, run
+//!   with `releases/<vsn>/start_clean.boot`);
 //! - `potion.toml` with only `[project]` and `[env]`: the `.env` files are
 //!   read by the `potion_env` application (`release/potion_env.erl`), which
 //!   starts before the project's own. `.env` files are never packed.
@@ -20,6 +23,7 @@ use crate::project::Project;
 
 const BUILDER: &str = include_str!("release/builder.escript");
 const POTION_ENV: &str = include_str!("release/potion_env.erl");
+const POTION_UPDATE: &str = include_str!("release/potion_update.erl");
 
 /// A `--target`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -146,6 +150,21 @@ pub fn make(inputs: &Inputs) -> Result<PathBuf, String> {
     }
     std::fs::write(extra.join("potion.toml"), packaged_toml(p)).map_err(io(&extra))?;
 
+    // `bin/<name> update`'s code: releases/<vsn>/potion.
+    let tools = extra.join("releases").join(&p.version).join("potion");
+    std::fs::create_dir_all(&tools).map_err(io(&tools))?;
+    let update_src = work.join("potion_update.erl");
+    std::fs::write(&update_src, POTION_UPDATE).map_err(io(&update_src))?;
+    let status = Command::new(&erlc).arg("-o").arg(&tools).arg(&update_src).status().map_err(|e| format!("could not run `{erlc}`: {e}"))?;
+    if !status.success() {
+        return Err("could not compile potion_update.erl".into());
+    }
+    for (module, forms) in [(crate::watch::MODULE, crate::watch::FORMS), (crate::migrate::MODULE, crate::migrate::FORMS)] {
+        let path = work.join(format!("{module}.abstr"));
+        std::fs::write(&path, forms).map_err(io(&path))?;
+        crate::erlc(&path, &tools)?;
+    }
+
     let builder = work.join("builder.escript");
     std::fs::write(&builder, BUILDER).map_err(io(&builder))?;
     let file = dir.join(match inputs.target {
@@ -213,9 +232,12 @@ fn packaged_toml(p: &Project) -> String {
 fn bin_script(p: &Project, erts: &str, otp: &str) -> String {
     format!(
         r#"#!/bin/sh
-# {name} {version}, packaged by `potion release`.
+# {name}, packaged by `potion release` ({version}).
 #   bin/{name} start                       start the application (foreground)
 #   bin/{name} run Module function [args]  call a function, print its result
+#   bin/{name} update <package> [--check] [--allow-restart]
+#                                          put another version into the running
+#                                          system, keeping the servers' states
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NAME="{name}"
@@ -223,6 +245,10 @@ VSN="{version}"
 ERTS_VSN="{erts}"
 OTP="{otp}"
 APPLICATION="{application}"
+# After `update`, the version release_handler made permanent.
+if [ -f "$ROOT/releases/start_erl.data" ]; then
+    read -r ERTS_VSN VSN < "$ROOT/releases/start_erl.data" || true
+fi
 if [ -d "$ROOT/erts-$ERTS_VSN" ]; then
     BINDIR="$ROOT/erts-$ERTS_VSN/bin"
 else
@@ -243,6 +269,36 @@ PROGNAME=erl
 POTION_ROOT="$ROOT"
 export ROOTDIR BINDIR EMU PROGNAME POTION_ROOT
 BOOT="$ROOT/releases/$VSN/start"
+# The node of a started system, `$NAME@localhost`: only on the loopback
+# interface, with a random cookie in var/ (never on a command line). The VM
+# reads it as $HOME/.erlang.cookie, so it runs with HOME=var until the
+# distribution is up, then gets the real HOME back.
+VAR="$ROOT/var"
+distribution() {{
+    mkdir -p "$VAR"
+    chmod 700 "$VAR"
+    if [ ! -f "$VAR/.erlang.cookie" ]; then
+        (umask 077 && od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$VAR/.erlang.cookie")
+    fi
+    chmod 400 "$VAR/.erlang.cookie"
+    # A running epmd is used as it is; otherwise one on loopback only.
+    if ! "$BINDIR/epmd" -names > /dev/null 2>&1; then
+        ERL_EPMD_ADDRESS=127.0.0.1 "$BINDIR/epmd" -daemon
+    fi
+    POTION_HOME="${{HOME:-}}"
+    POTION_HAS_HOME="${{HOME+yes}}"
+    HOME="$VAR"
+    export POTION_HOME POTION_HAS_HOME HOME
+}}
+# Starts the node, or says why not.
+start_node() {{
+    printf "%s" "case erl_epmd:names(\"localhost\") of {{ok, Names}} -> lists:keymember(\"$NAME\", 1, Names) andalso begin io:format(standard_error, \"error: $NAME is already running on this machine (node $NAME@localhost)~n\", []), halt(1) end; _ -> ok end, case net_kernel:start('$NAME@localhost', #{{name_domain => shortnames}}) of {{ok, _}} -> ok; {{error, NodeWhy}} -> io:format(standard_error, \"error: the node $NAME@localhost did not start: ~tp~n\", [NodeWhy]), halt(1) end, case os:getenv(\"POTION_HAS_HOME\") of \"yes\" -> os:putenv(\"HOME\", os:getenv(\"POTION_HOME\")); _ -> os:unsetenv(\"HOME\") end, os:unsetenv(\"POTION_HOME\"), os:unsetenv(\"POTION_HAS_HOME\")"
+}}
+# release_handler's list of releases, made on the first start (and read
+# again by release_handler, which started without it).
+releases() {{
+    printf "%s" "case filelib:is_regular(\"$ROOT/releases/RELEASES\") of true -> ok; false -> ok = release_handler:create_RELEASES(\"$ROOT\", \"$ROOT/releases\", \"$ROOT/releases/$VSN/$NAME.rel\", []), ok = supervisor:terminate_child(sasl_sup, release_handler), {{ok, _}} = supervisor:restart_child(sasl_sup, release_handler) end"
+}}
 # Starts the application; `permanent` for `start`: the VM stops with it.
 start_app() {{
     printf "%s" "case application:ensure_all_started('$NAME', $1) of {{ok, _}} -> ok; {{error, Why}} -> io:format(standard_error, \"error: application \\\`~s\\\` did not start: ~tp~n\", ['$NAME', Why]), halt(1) end"
@@ -250,6 +306,7 @@ start_app() {{
 usage() {{
     echo "usage: bin/$NAME start" >&2
     echo "       bin/$NAME run Module function [erlang-term-args...]" >&2
+    echo "       bin/$NAME update <package.tar.gz> [--check] [--allow-restart]" >&2
     exit 1
 }}
 case "${{1:-}}" in
@@ -258,7 +315,10 @@ case "${{1:-}}" in
             echo "error: $NAME is not an application (no [application] in its potion.toml): use \`bin/$NAME run\`" >&2
             exit 1
         fi
-        exec "$BINDIR/erlexec" -boot "$BOOT" -noshell +pc unicode -eval "$(start_app permanent)."
+        distribution
+        exec "$BINDIR/erlexec" -boot "$BOOT" -noshell +pc unicode \
+            -kernel inet_dist_use_interface "{{127,0,0,1}}" \
+            -eval "$(start_node), $(releases), $(start_app permanent)."
         ;;
     run)
         shift
@@ -274,6 +334,20 @@ case "${{1:-}}" in
         done
         exec "$BINDIR/erlexec" -boot "$BOOT" -noshell +pc unicode \
             -eval "$START io:format(\"~tp~n\", ['Potion.$MODULE':'$FUNCTION'($ARGS)]), halt()."
+        ;;
+    update)
+        shift
+        if [ ! -f "$VAR/.erlang.cookie" ]; then
+            echo "error: $NAME has not been started here (bin/$NAME start)" >&2
+            exit 1
+        fi
+        SASL="$(ls -d "$ROOT"/lib/sasl-*/ebin | head -n 1)"
+        HOME="$VAR"
+        export HOME
+        exec "$BINDIR/erlexec" -boot "$ROOT/releases/$VSN/start_clean" -noshell +pc unicode \
+            -pa "$ROOT/releases/$VSN/potion" -pa "$SASL" \
+            -kernel inet_dist_use_interface "{{127,0,0,1}}" \
+            -eval "potion_update:main()" -extra "$ROOT" "$NAME" "$VSN" "$@"
         ;;
     *)
         usage

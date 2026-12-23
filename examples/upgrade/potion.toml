@@ -5,6 +5,10 @@
 # Or:  potion start --watch, then edit src/cart.potion and save: the running
 #      App.Cart keeps its lines (a field whose type changes without an
 #      `upgrade` restarts it instead).
+# Or a release: `potion release`, unpack it and run `bin/upgrade start`;
+#      then change the version and the code, `potion release` again, and
+#      `bin/upgrade update _build/release/upgrade-<version>.tar.gz` puts it
+#      into the running system (`--check` shows the plan first).
 
 [project]
 name = "upgrade"

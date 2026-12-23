@@ -45,6 +45,16 @@ build(Name, Vsn, Work, OtpRoot, IncludeErts, Out, ExtraPaths) ->
     ok = file:write_file(RelName ++ ".rel", io_lib:format("~p.~n", [Rel])),
     Opts = [{path, Paths1}, {outdir, RelDir}, silent],
     check(systools:make_script(RelName, Opts)),
+    %% start_clean.boot (kernel, stdlib, sasl): `bin/<name> update` runs
+    %% in a VM of its own.
+    Clean = filename:join(RelDir, "start_clean"),
+    CleanRel = {release, {"start_clean", Vsn}, {erts, ErtsVsn},
+                [{A, proplists:get_value(A, Apps)} || A <- [kernel, stdlib, sasl]]},
+    ok = file:write_file(Clean ++ ".rel", io_lib:format("~p.~n", [CleanRel])),
+    check(systools:make_script(Clean, Opts)),
+    CleanDest = filename:join([Work, "extra", "releases", Vsn, "start_clean.boot"]),
+    ok = filelib:ensure_dir(CleanDest),
+    {ok, _} = file:copy(Clean ++ ".boot", CleanDest),
     TarOpts = Opts ++ [{erts, OtpRoot} || IncludeErts],
     check(systools:make_tar(RelName, TarOpts)),
     %% The package: systools' tar plus the extra files, packed again.

@@ -4406,3 +4406,193 @@ fn atoms_example() {
         ],
     );
 }
+
+#[test]
+fn release_update() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let root = out_dir("release_update");
+    let name = format!("upd{}", std::process::id());
+    let project = |dir: &str, version: &str, src: &str| -> PathBuf {
+        let d = root.join(dir);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::write(
+            d.join("potion.toml"),
+            format!("[project]\nname = \"{name}\"\nversion = \"{version}\"\n\n[application]\nsupervisor = \"App\"\n"),
+        )
+        .unwrap();
+        std::fs::write(d.join("src/app.potion"), src).unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).arg("release").current_dir(&d).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        d.join(format!("_build/release/{name}-{version}.tar.gz"))
+    };
+    // 0.2: Cart gets `count` from a block; Cache's `n` became a string with
+    // no block (its server starts again); the tags tell the code apart.
+    let common = |tag: &str| {
+        format!(
+            "module Trial {{\n\
+                 export function fill(): int {{ App.Cart(1).add(\"tea\"); return App.Cart(1).add(\"milk\"); }}\n\
+                 export function tag(): (string, string) {{ return (App.Counter.tag(), App.Cart(1).tag()); }}\n\
+                 export function cache(): int {{ let c = Cache.start(); return 1; }}\n\
+                 export function hold(): int {{ let p = spawn wait(); return 1; }}\n\
+                 export function version(): string {{ return \"{tag}\"; }}\n\
+                 function wait() receives int {{ receive {{ _ -> {{ wait(); }} }} }}\n\
+             }}\n\
+             server Counter(count: int = 0) {{ export call tag(c: Counter): string {{ return \"{tag}\"; }} }}\n\
+             supervisor App {{ Counter(); Cart(user_id: _); }}\n"
+        )
+    };
+    let v1 = project(
+        "v1",
+        "0.1.0",
+        &(common("v1")
+            + "server Cart(user_id: int, items: list<string> = []) {\n\
+                   export call add(c: Cart, item: string): (int, Cart) { let items = [item, ...c.items]; return (List.length(items), {...c, items: items}); }\n\
+                   export call tag(c: Cart): string { return \"v1\"; }\n\
+               }\n\
+               server Cache(n: int = 7) { export call n(c: Cache): int { return c.n; } }\n"),
+    );
+    let v2 = project(
+        "v2",
+        "0.2.0",
+        &(common("v2")
+            + "server Cart(user_id: int, items: list<string> = [], count: int = 0) {\n\
+                   migrate 0.1 to 0.2 { upgrade count(items: list<string>): int { return List.length(items); } }\n\
+                   export call add(c: Cart, item: string): (int, Cart) { let items = [item, ...c.items]; return (List.length(items), {...c, items: items, count: c.count + 1}); }\n\
+                   export call tag(c: Cart): string { return \"v2\"; }\n\
+                   export call count(c: Cart): int { return c.count; }\n\
+               }\n\
+               server Cache(n: string = \"seven\") { export call n(c: Cache): string { return c.n; } }\n"),
+    );
+    let pkg = root.join("installed");
+    std::fs::create_dir_all(&pkg).unwrap();
+    assert!(Command::new("tar").arg("-xzf").arg(&v1).arg("-C").arg(&pkg).status().unwrap().success());
+    let bin = pkg.join("bin").join(&name);
+    let update = |args: &[&str]| {
+        let o = Command::new(&bin).arg("update").args(args).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let (ok, out) = update(&[v2.to_str().unwrap()]);
+    assert!(!ok && out.contains("has not been started here"), "{out}");
+    let start = || {
+        Command::new(&bin)
+            .arg("start")
+            .stdout(std::fs::File::create(root.join("start.log")).unwrap())
+            .stderr(std::fs::File::create(root.join("start.err")).unwrap())
+            .spawn()
+            .unwrap()
+    };
+    // Stopped however the test ends.
+    struct Stop(std::process::Child);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut node = Stop(start());
+    let var = pkg.join("var");
+    // An Erlang call in the running system, from a hidden node with its cookie.
+    let call = |expr: &str| -> String {
+        let script = format!("N = '{name}@localhost', io:format(\"~w\", [{expr}]), halt().");
+        let o = Command::new("erl")
+            .args(["-noshell", "-hidden", "-sname", &format!("probe{name}@localhost"), "-eval", &script])
+            .env("HOME", &var)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    let wait_up = || {
+        for _ in 0..100 {
+            if call("net_adm:ping(N)") == "pong" {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("the system did not start: {}", std::fs::read_to_string(root.join("start.err")).unwrap_or_default());
+    };
+    wait_up();
+    // The cookie: private, never on a command line; the node only on loopback.
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(var.join(".erlang.cookie")).unwrap().permissions().mode() & 0o777, 0o400);
+    let lsof = Command::new("lsof").args(["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", &node.0.id().to_string()]).output();
+    if let Ok(o) = lsof {
+        let text = String::from_utf8_lossy(&o.stdout).to_string();
+        assert!(text.lines().skip(1).all(|l| l.contains("127.0.0.1:")), "{text}");
+    }
+    let (ok, out) = {
+        let o = Command::new(&bin).arg("start").output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    assert!(!ok && out.contains(&format!("error: {name} is already running on this machine")), "{out}");
+
+    assert_eq!(call("rpc:call(N, 'Potion.Trial', fill, [])"), "2");
+    // Cache, started by a process of its own (an rpc's process exits abnormally).
+    assert!(call("is_pid(rpc:call(N, erlang, spawn, [fun() -> 'Potion.Trial':cache(), receive stop -> ok end end]))") == "true");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let tree = || {
+        let mut files: Vec<String> = Vec::new();
+        for dir in ["lib", "releases"] {
+            let o = Command::new("find").arg(pkg.join(dir)).output().unwrap();
+            files.extend(String::from_utf8_lossy(&o.stdout).lines().map(String::from));
+        }
+        files.sort();
+        files
+    };
+    let before = tree();
+    // Other Erlang or Hex packages: a full restart, nothing touched.
+    let other = root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    assert!(Command::new("tar").arg("-xzf").arg(&v2).arg("-C").arg(&other).status().unwrap().success());
+    let rel = other.join(format!("releases/0.2.0/{name}.rel"));
+    let text = std::fs::read_to_string(&rel).unwrap();
+    let stdlib = text.find("{stdlib,\"").unwrap() + "{stdlib,\"".len();
+    std::fs::write(&rel, format!("{}99.{}", &text[..stdlib], &text[stdlib..])).unwrap();
+    let other_tar = root.join("other.tar.gz");
+    assert!(Command::new("tar").arg("-czf").arg(&other_tar).arg("-C").arg(&other).arg("lib").arg("releases").status().unwrap().success());
+    let (ok, out) = update(&[other_tar.to_str().unwrap(), "--allow-restart"]);
+    assert!(!ok && out.contains("the Erlang or Hex packages changed (stdlib 99.") && out.contains("a full restart is needed (nothing was changed)"), "{out}");
+    assert_eq!(tree(), before);
+    // --check: the plan only.
+    let (ok, out) = update(&[v2.to_str().unwrap(), "--check"]);
+    assert!(ok, "{out}");
+    assert!(out.contains(&format!("{name} 0.1.0 -> 0.2.0")), "{out}");
+    assert!(out.contains("Cart: state kept (1 server(s))") && out.contains("Counter: state kept (1 server(s))"), "{out}");
+    assert!(out.contains("Cache: 1 server(s) would start again from the initial state (field `n`: its type changed from `int` to `string`"), "{out}");
+    assert_eq!(tree(), before);
+    // A server that would lose its state stops the update.
+    let (ok, out) = update(&[v2.to_str().unwrap()]);
+    assert!(!ok && out.contains("would start again from the initial state and lose their state; nothing was changed"), "{out}");
+    assert_eq!(tree(), before);
+    assert_eq!(call("rpc:call(N, 'Potion.Trial', tag, [])"), "{<<118,49>>,<<118,49>>}");
+    // With --allow-restart: the states are converted, Cache stops.
+    let (ok, out) = update(&[v2.to_str().unwrap(), "--allow-restart"]);
+    assert!(ok, "{out}");
+    assert!(out.contains(&format!("{name} is now 0.2.0")) && out.contains("Cache") && out.contains("stopped"), "{out}");
+    assert_eq!(call("rpc:call(N, 'Potion.Trial', tag, [])"), "{<<118,50>>,<<118,50>>}");
+    assert_eq!(call("maps:get(count, sys:get_state(rpc:call(N, 'Potion.keyed@', 'lookup@', [{'Potion.App.Cart', 1}])))"), "2");
+    assert_eq!(std::fs::read_to_string(pkg.join("releases/start_erl.data")).unwrap().split_whitespace().nth(1), Some("0.2.0"));
+    // The same version again.
+    let (ok, out) = update(&[v2.to_str().unwrap()]);
+    assert!(!ok && out.contains("is the version running already"), "{out}");
+
+    // Back with the older package: Cart's block has no `downgrade`.
+    assert_eq!(call("rpc:call(N, 'Potion.Trial', hold, [])"), "1");
+    let (ok, out) = update(&[v1.to_str().unwrap()]);
+    assert!(!ok && out.contains("Cart: 1 server(s) would start again") && out.contains("has no `downgrade`"), "{out}");
+    let (ok, out) = update(&[v1.to_str().unwrap(), "--allow-restart"]);
+    assert!(ok, "{out}");
+    assert_eq!(call("rpc:call(N, 'Potion.Trial', tag, [])"), "{<<118,49>>,<<118,49>>}");
+    // The spawned process still runs 0.2's code: the next update stops.
+    let (ok, out) = update(&[v2.to_str().unwrap(), "--allow-restart"]);
+    assert!(!ok && out.contains("still run code from the update before"), "{out}");
+
+    // Started again: the version made permanent.
+    drop(node);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let _node = Stop(start());
+    wait_up();
+    assert_eq!(call("rpc:call(N, 'Potion.Trial', tag, [])"), "{<<118,49>>,<<118,49>>}");
+}

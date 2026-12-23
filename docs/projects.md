@@ -212,6 +212,50 @@ bin/settings run Settings show         # calls a function, prints the result
   runtime out and uses the one on the machine, which must be the same
   Erlang/OTP version (`bin/settings` says so when it is not).
 
+### Updating a running system
+
+`bin/<name> update` puts another version, a package made by `potion
+release`, into the running system without stopping it:
+
+```sh
+bin/shop update shop-0.2.0.tar.gz --check          # only shows the plan
+bin/shop update shop-0.2.0.tar.gz                  # updates
+bin/shop update shop-0.1.0.tar.gz                  # goes back
+bin/shop update shop-0.2.0.tar.gz --allow-restart  # even if a server loses its state
+```
+
+- Each server of a changed module keeps its state, converted by the rules
+  of [migrating state](language.md#migrating-state) from the running
+  version to the package's: the `migrate` blocks run, fields that stay are
+  kept, new ones get their defaults. Going back is the same command with
+  the older package: the running (newer) code converts the states back with
+  the `downgrade`s before the older code is loaded.
+- Before anything changes, every conversion is tried on a copy of the real
+  state. A server that would start again from its initial state (a field
+  whose type changed with no `upgrade`, a failing conversion, going back
+  past a block without a `downgrade`) stops the update, unless
+  `--allow-restart`: then its supervisor starts it again (one started with
+  `Cache.start()` is stopped). `--check` only shows this plan.
+- In the real step, the servers are suspended, OTP's release_handler loads
+  the new code, each state is converted and the servers resume. A
+  conversion that fails there anyway starts only that server again, and is
+  logged. A changed supervisor starts its new children and stops the
+  removed ones. The new version is made permanent last: `bin/<name> start`
+  runs it from then on, and a system that stopped in the middle starts the
+  version before.
+- `spawn`ed processes go on running the code they were started with. At the
+  next update, processes still on code from the update before are listed,
+  and nothing is changed.
+- Another Erlang version, other Hex packages, or a changed run-time module
+  that keeps state of its own (servers opened per key, topics) need a full
+  restart: `update` says so and changes nothing.
+- `update` talks to the running system over Erlang distribution:
+  `bin/<name> start` starts the node `<name>@localhost`, on the loopback
+  interface only (and the epmd it starts, when none runs), with a random
+  cookie in `var/.erlang.cookie` (mode 400), which is never packed nor put
+  on a command line. A second `bin/<name> start` of the same name on the
+  machine says it is running already.
+
 `--target` compiles the Potion modules here, builds their native code in a
 Docker container (the `rust` image), and takes Erlang for Linux from the
 `erlang` image of this machine's Erlang/OTP version. Docker must be running.

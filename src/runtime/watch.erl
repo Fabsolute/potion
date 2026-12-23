@@ -14,10 +14,15 @@
 %% A changed supervisor starts its new children and stops the removed ones;
 %% the others are untouched.
 %%
+%% `bin/<name> update` (src/release/potion_update.erl) uses it too: it loads
+%% this module into the running system, asks `inspect/1` for the states and
+%% for processes still on old code, and then runs `update/1`, where OTP's
+%% release_handler loads the code instead.
+%%
 %% The compiler embeds this module as abstract format (watch.forms, made
 %% from this file; tests/beam.rs checks the two agree).
 -module('Potion.watch@').
--export([start/0, reload/3]).
+-export([start/0, reload/3, inspect/1, update/1, why/1]).
 
 start() ->
     spawn(fun read/0),
@@ -44,40 +49,121 @@ parse(Line) ->
         E -> E
     end.
 
-say(Format, Args) -> io:format(standard_error, Format, Args).
+%% Messages: on standard error (`--watch`), or kept for `update/1`'s
+%% answer and logged.
+say(Format, Args) ->
+    case get('$potion_said') of
+        undefined -> io:format(standard_error, Format, Args);
+        Said ->
+            Text = unicode:characters_to_binary(io_lib:format(Format, Args)),
+            logger:notice("~ts", [Text]),
+            put('$potion_said', [Text | Said])
+    end.
 
 reload(Mods, From, To) ->
     Loaded = [M || M <- Mods, code:is_loaded(M) =/= false],
-    Dir = case 'Potion.migrate@':key(To) < 'Potion.migrate@':key(From) of
-              true -> down;
-              false -> up
-          end,
-    %% What the code before says about its states: gone once it is replaced.
-    Old = maps:from_list([{M, M:'$potion_state'()} || M <- Loaded, erlang:function_exported(M, '$potion_state', 0)]),
-    Servers = [{P, M} || P <- erlang:processes(), {M, init, 1} <- [initial_call(P)], lists:member(M, Loaded)],
-    Sups = [{P, S} || P <- erlang:processes(), {supervisor, S, 1} <- [initial_call(P)], lists:member(S, Loaded)],
-    Suspended = [{P, M} || {P, M} <- Servers, ok =:= attempt(fun() -> sys:suspend(P) end)],
-    %% Going back: the newer code (still loaded) knows the blocks.
-    Down = [{P, M, down(P, M, From, To)} || Dir =:= down, {P, M} <- Suspended],
-    Closed = lists:usort([P || M <- Loaded, P <- erlang:processes(), erlang:check_process_code(P, M)]),
-    [code:purge(M) || M <- Loaded],
-    Failed = [{M, Why} || M <- Loaded, {error, Why} <- [code:load_file(M)]],
-    [say("~s did not load (~tp): the code before keeps running~n", [name(M), Why]) || {M, Why} <- Failed],
-    case Closed of
-        [] -> ok;
-        _ -> say("closed ~b process(es) still running the code from two builds ago~n", [length(Closed)])
-    end,
-    Results = [{M, server(P, M, Dir, From, To, Old, proplists:get_value(P, [{Q, R} || {Q, _, R} <- Down], ok))}
-               || {P, M} <- Suspended],
-    report(Results),
-    [supervisor_changed(P, S) || {P, S} <- Sups],
+    Load = fun() ->
+                   Closed = lists:usort([P || M <- Loaded, P <- erlang:processes(), erlang:check_process_code(P, M)]),
+                   [code:purge(M) || M <- Loaded],
+                   Failed = [{M, Why} || M <- Loaded, {error, Why} <- [code:load_file(M)]],
+                   [say("~s did not load (~tp): the code before keeps running~n", [name(M), Why]) || {M, Why} <- Failed],
+                   case Closed of
+                       [] -> ok;
+                       _ -> say("closed ~b process(es) still running the code from two builds ago~n", [length(Closed)])
+                   end,
+                   {ok, [F || {F, _} <- Failed]}
+           end,
+    {ok, Failed} = change(Loaded, From, To, Load, #{}),
     New = [M || M <- Mods, not lists:member(M, Loaded)],
-    Changed = [name(M) || M <- Loaded -- [F || {F, _} <- Failed], not internal(M)] ++ [name(M) || M <- New, not internal(M)],
+    Changed = [name(M) || M <- Loaded -- Failed, not internal(M)] ++ [name(M) || M <- New, not internal(M)],
     case Changed of
         [] -> ok;
         _ -> say("updated: ~ts~n", [lists:join(", ", Changed)])
     end,
     ok.
+
+%% The servers of Mods (with a copy of each state), and the processes that
+%% still run old code of any Potion module (from the update before).
+inspect(Mods) ->
+    Servers = [{P, M, State} || P <- erlang:processes(), {M, init, 1} <- [initial_call(P)], lists:member(M, Mods),
+                                {ok, State} <- [attempt_ok(fun() -> sys:get_state(P, 5000) end)]],
+    Potion = [M || {M, _} <- code:all_loaded(), is_potion(M), erlang:check_old_code(M)],
+    OldCode = [{P, [M || M <- Potion, erlang:check_process_code(P, M)]} || P <- erlang:processes()],
+    #{servers => Servers, old_code => [{P, Ms} || {P, Ms} <- OldCode, Ms =/= []]}.
+
+is_potion(M) ->
+    case atom_to_binary(M) of
+        <<"Potion.", _/binary>> -> true;
+        _ -> false
+    end.
+
+attempt_ok(F) ->
+    try {ok, F()} catch _:_ -> error end.
+
+%% `bin/<name> update`, in the running system: Spec has mods (the changed
+%% modules that are loaded), from and to (versions), release (the
+%% unpacked release to install) and restart ([{Pid, Why}]: servers whose
+%% conversion failed when it was tried on a copy). Gives {ok, Messages}
+%% or {error, Why, Messages}; the release is made permanent only after
+%% every state is converted.
+update(#{mods := Mods, from := From, to := To, release := Vsn} = Spec) ->
+    %% Logged by the system itself, not on `update`'s output.
+    case whereis(user) of
+        undefined -> ok;
+        User -> group_leader(User, self())
+    end,
+    put('$potion_said', []),
+    Load = fun() ->
+                   case release_handler:install_release(Vsn) of
+                       {ok, _, _} -> {ok, []};
+                       {error, Why} -> {error, Why}
+                   end
+           end,
+    Result = try change(Mods, From, To, Load, maps:from_list(maps:get(restart, Spec, [])))
+             catch Class:Reason -> {error, {Class, Reason}}
+             end,
+    Said = lists:reverse(erase('$potion_said')),
+    case Result of
+        {ok, _} ->
+            case release_handler:make_permanent(Vsn) of
+                ok -> {ok, Said};
+                {error, Why} -> {error, {make_permanent, Why}, Said}
+            end;
+        {error, Why} -> {error, Why, Said}
+    end.
+
+%% Suspends the servers of the loaded modules Mods, loads the new code
+%% (Load), converts each state (Forced: servers to restart instead) and
+%% resumes them; changed supervisors get their new children.
+change(Mods, From, To, Load, Forced) ->
+    Dir = case 'Potion.migrate@':key(To) < 'Potion.migrate@':key(From) of
+              true -> down;
+              false -> up
+          end,
+    %% What the code before says about its states: gone once it is replaced.
+    Old = maps:from_list([{M, M:'$potion_state'()} || M <- Mods, erlang:function_exported(M, '$potion_state', 0)]),
+    Servers = [{P, M} || P <- erlang:processes(), {M, init, 1} <- [initial_call(P)], lists:member(M, Mods)],
+    Sups = [{P, S} || P <- erlang:processes(), {supervisor, S, 1} <- [initial_call(P)], lists:member(S, Mods)],
+    Suspended = [{P, M} || {P, M} <- Servers, ok =:= attempt(fun() -> sys:suspend(P) end)],
+    try
+        %% Going back: the newer code (still loaded) knows the blocks.
+        Down = [{P, down(P, M, From, To)} || Dir =:= down, {P, M} <- Suspended, not maps:is_key(P, Forced)],
+        case Load() of
+            {ok, Failed} ->
+                Results = [{M, case maps:find(P, Forced) of
+                                   {ok, Why} -> resume(P), restart(P, M, Why);
+                                   error -> server(P, M, Dir, From, To, Old, proplists:get_value(P, Down, ok))
+                               end} || {P, M} <- Suspended],
+                report(Results),
+                [supervisor_changed(P, S) || {P, S} <- Sups],
+                {ok, Failed};
+            {error, Why} ->
+                {error, Why}
+        end
+    after
+        %% Whatever happened, no server stays suspended.
+        [resume(P) || {P, _} <- Suspended]
+    end.
 
 attempt(F) ->
     try F() catch Class:Reason -> {error, {Class, Reason}} end.
@@ -156,6 +242,8 @@ supervisor_of(P) ->
         {dictionary, D} = erlang:process_info(P, dictionary),
         [Parent | _] = proplists:get_value('$ancestors', D),
         Sup = case is_atom(Parent) of true -> whereis(Parent); false -> Parent end,
+        %% Started by another kind of process (`Cache.start()`): none.
+        {supervisor, _, 1} = initial_call(Sup),
         case [Id || {Id, Child, _, _} <- supervisor:which_children(Sup), Child =:= P] of
             [Id] -> {Sup, Id};
             _ -> none
@@ -240,6 +328,8 @@ why({field, F, Why}) -> io_lib:format("field `~s`: ~ts", [F, why(Why)]);
 why({_Mod, field, F, Why}) -> io_lib:format("field `~s`: ~ts", [F, why(Why)]);
 why({type_changed, Old, New}) -> io_lib:format("its type changed from `~s` to `~s` with no `upgrade`", [Old, New]);
 why(no_default) -> "a new field without a default";
+why({conversion_failed, Why}) -> io_lib:format("its conversion failed when tried on a copy: ~ts", [why(Why)]);
+why({failed, Class, Reason}) -> io_lib:format("~p: ~tp", [Class, Reason]);
 why({missing_field, F}) -> io_lib:format("a `migrate` block needs the field `~s`, which the running state does not have", [F]);
 why(function_value) -> "the state holds a function value";
 why({unsupported_version, V}) -> io_lib:format("no `migrate` block starts at or before ~s", [V]);
