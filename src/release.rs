@@ -1,0 +1,365 @@
+//! `potion release`: a package of the project that runs without Potion.
+//!
+//! The package is `<output>/release/<name>-<version>.tar.gz` in OTP's release
+//! layout (`lib/App-Vsn`, `releases/Vsn`, `erts-Vsn`), made with OTP's
+//! `systools` by `release/builder.escript`, plus:
+//!
+//! - `bin/<name>`: `start` (the application, in the foreground) and
+//!   `run Module function args...`;
+//! - `potion.toml` with only `[project]` and `[env]`: the `.env` files are
+//!   read by the `potion_env` application (`release/potion_env.erl`), which
+//!   starts before the project's own. `.env` files are never packed.
+//!
+//! With `--target linux-x64|linux-arm64`, the NIFs are built in a Docker
+//! container and Erlang is taken from the `erlang` image of the same version.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::project::Project;
+
+const BUILDER: &str = include_str!("release/builder.escript");
+const POTION_ENV: &str = include_str!("release/potion_env.erl");
+
+/// A `--target`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Target {
+    LinuxX64,
+    LinuxArm64,
+}
+
+impl Target {
+    pub fn parse(s: &str) -> Result<Target, String> {
+        match s {
+            "linux-x64" => Ok(Target::LinuxX64),
+            "linux-arm64" => Ok(Target::LinuxArm64),
+            _ => Err(format!("unknown target `{s}` (targets: linux-x64, linux-arm64)")),
+        }
+    }
+
+    /// Docker's name for it.
+    pub fn platform(self) -> &'static str {
+        match self {
+            Target::LinuxX64 => "linux/amd64",
+            Target::LinuxArm64 => "linux/arm64",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Target::LinuxX64 => "linux-x64",
+            Target::LinuxArm64 => "linux-arm64",
+        }
+    }
+}
+
+/// What goes into the package besides the Potion modules' beams.
+pub struct Inputs<'a> {
+    pub project: &'a Project,
+    /// The output directory of the build: its `.beam` files (and, for the
+    /// local machine, `.so` files) are the application's.
+    pub out_dir: &'a Path,
+    /// The NIF libraries to pack instead of `out_dir`'s (`--target`).
+    pub nifs: Option<Vec<PathBuf>>,
+    /// Code paths of Hex packages and Elixir (ebin directories).
+    pub dep_paths: &'a [PathBuf],
+    /// The Hex packages' application names.
+    pub dep_apps: &'a [String],
+    pub target: Option<Target>,
+}
+
+/// Makes the package; returns its path.
+pub fn make(inputs: &Inputs) -> Result<PathBuf, String> {
+    let p = inputs.project;
+    fn io(what: &Path) -> impl Fn(std::io::Error) -> String + '_ {
+        move |e| format!("{}: {e}", what.display())
+    }
+    let dir = p.output.join("release");
+    let work = dir.join("work");
+    if work.exists() {
+        std::fs::remove_dir_all(&work).map_err(io(&work))?;
+    }
+    let ebin = work.join("lib").join(&p.name).join("ebin");
+    std::fs::create_dir_all(&ebin).map_err(io(&ebin))?;
+
+    if inputs.target.is_some() {
+        native_packages(inputs.dep_paths)?;
+    }
+    // The application: the build's beams, and its NIFs. systools packs only
+    // the modules of an ebin, so the NIFs go in with the extra files, next
+    // to their modules (where their `on_load` looks).
+    let extra = work.join("extra");
+    let nif_dir = extra.join("lib").join(format!("{}-{}", p.name, p.version)).join("ebin");
+    std::fs::create_dir_all(&nif_dir).map_err(io(&nif_dir))?;
+    let mut modules = Vec::new();
+    for entry in std::fs::read_dir(inputs.out_dir).map_err(io(inputs.out_dir))?.flatten() {
+        let path = entry.path();
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ext == "beam" {
+            std::fs::copy(&path, ebin.join(entry.file_name())).map_err(io(&path))?;
+            modules.push(path.file_stem().unwrap().to_string_lossy().to_string());
+        } else if ext == "so" && inputs.nifs.is_none() {
+            std::fs::copy(&path, nif_dir.join(entry.file_name())).map_err(io(&path))?;
+        }
+    }
+    for nif in inputs.nifs.iter().flatten() {
+        std::fs::copy(nif, nif_dir.join(nif.file_name().unwrap())).map_err(io(nif))?;
+    }
+    modules.sort();
+    let elixir = inputs.dep_paths.iter().any(|d| d.join("elixir.app").is_file()) && p.elixir;
+    std::fs::write(ebin.join(format!("{}.app", p.name)), app_file(p, &modules, inputs.dep_apps, elixir)).map_err(io(&ebin))?;
+
+    // potion_env, compiled here.
+    let env_ebin = work.join("lib").join("potion_env").join("ebin");
+    std::fs::create_dir_all(&env_ebin).map_err(io(&env_ebin))?;
+    let env_src = work.join("potion_env.erl");
+    std::fs::write(&env_src, POTION_ENV).map_err(io(&env_src))?;
+    let erlc = std::env::var("ERLC").unwrap_or_else(|_| "erlc".to_string());
+    let status = Command::new(&erlc).arg("-o").arg(&env_ebin).arg(&env_src).status().map_err(|e| format!("could not run `{erlc}`: {e}"))?;
+    if !status.success() {
+        return Err("could not compile potion_env.erl".into());
+    }
+    std::fs::write(
+        env_ebin.join("potion_env.app"),
+        "{application,potion_env,[{description,\"Sets the variables of the .env files of potion.toml\"},{vsn,\"1.0.0\"},\
+         {modules,[potion_env]},{registered,[]},{applications,[kernel,stdlib]},{mod,{potion_env,[]}}]}.\n",
+    )
+    .map_err(io(&env_ebin))?;
+
+    // Erlang: this machine's, or the target's from Docker.
+    let otp_root = match inputs.target {
+        None => local_otp_root()?,
+        Some(t) => linux_otp(&dir, t)?,
+    };
+    let erts = erts_version(&otp_root)?;
+    let otp = otp_version(&otp_root);
+
+    // bin/<name> and the packaged potion.toml.
+    let bin = extra.join("bin");
+    std::fs::create_dir_all(&bin).map_err(io(&bin))?;
+    let script = bin.join(&p.name);
+    std::fs::write(&script, bin_script(p, &erts, &otp)).map_err(io(&script))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).map_err(io(&script))?;
+    }
+    std::fs::write(extra.join("potion.toml"), packaged_toml(p)).map_err(io(&extra))?;
+
+    let builder = work.join("builder.escript");
+    std::fs::write(&builder, BUILDER).map_err(io(&builder))?;
+    let file = dir.join(match inputs.target {
+        Some(t) => format!("{}-{}-{}.tar.gz", p.name, p.version, t.name()),
+        None => format!("{}-{}.tar.gz", p.name, p.version),
+    });
+    let escript = std::env::var("ESCRIPT").unwrap_or_else(|_| "escript".to_string());
+    let output = Command::new(&escript)
+        .arg(&builder)
+        .arg(&p.name)
+        .arg(&p.version)
+        .arg(&work)
+        .arg(&otp_root)
+        .arg(if p.include_erlang { "true" } else { "false" })
+        .arg(&file)
+        .args(inputs.dep_paths)
+        .output()
+        .map_err(|e| format!("could not run `{escript}`: {e}"))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        let err = err.trim().trim_start_matches("error: ");
+        return Err(format!("the release could not be made: {err}"));
+    }
+    Ok(file)
+}
+
+/// The application resource file of the release: like `potion build`'s for
+/// an `[application]`, and one without a callback for a library.
+fn app_file(p: &Project, modules: &[String], dep_apps: &[String], elixir: bool) -> String {
+    let q = |s: &str| crate::codegen::atom(s);
+    let mut apps: Vec<String> = vec!["kernel".into(), "stdlib".into(), "potion_env".into()];
+    if elixir {
+        apps.push("elixir".into());
+    }
+    apps.extend(dep_apps.iter().filter(|a| !apps.contains(a)).cloned().collect::<Vec<_>>());
+    let callback = match &p.application {
+        Some(sup) => format!(",{{mod,{{{},[]}}}}", q(&crate::codegen::beam_module(sup))),
+        None => String::new(),
+    };
+    format!(
+        "{{application,{},[{{description,\"{}\"}},{{vsn,\"{}\"}},{{modules,[{}]}},{{registered,[]}},{{applications,[{}]}}{callback}]}}.\n",
+        q(&p.name),
+        p.name.replace('"', ""),
+        p.version.replace('"', ""),
+        modules.iter().map(|m| q(m)).collect::<Vec<_>>().join(","),
+        apps.iter().map(|a| q(a)).collect::<Vec<_>>().join(","),
+    )
+}
+
+/// `[project]` and `[env]` only.
+fn packaged_toml(p: &Project) -> String {
+    let s = |v: &str| toml::Value::String(v.to_string()).to_string();
+    let mut out = format!(
+        "# Packaged by `potion release`: only [project] and [env].\n[project]\nname = {}\nversion = {}\n",
+        s(&p.name),
+        s(&p.version)
+    );
+    if p.has_env {
+        let files: Vec<String> = p.env_file_names.iter().map(|f| s(f)).collect();
+        out.push_str(&format!("\n[env]\nfiles = [{}]\n", files.join(", ")));
+    }
+    out
+}
+
+fn bin_script(p: &Project, erts: &str, otp: &str) -> String {
+    format!(
+        r#"#!/bin/sh
+# {name} {version}, packaged by `potion release`.
+#   bin/{name} start                       start the application (foreground)
+#   bin/{name} run Module function [args]  call a function, print its result
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+NAME="{name}"
+VSN="{version}"
+ERTS_VSN="{erts}"
+OTP="{otp}"
+APPLICATION="{application}"
+if [ -d "$ROOT/erts-$ERTS_VSN" ]; then
+    BINDIR="$ROOT/erts-$ERTS_VSN/bin"
+else
+    # Packaged without Erlang (`include_erlang = false`): the machine's.
+    if ! ERL_ROOT="$(erl -noshell -eval 'io:format("~s", [code:root_dir()]), halt().' 2>/dev/null)"; then
+        echo "error: $NAME needs Erlang/OTP $OTP (erts $ERTS_VSN), and \`erl\` is not found" >&2
+        exit 1
+    fi
+    BINDIR="$ERL_ROOT/erts-$ERTS_VSN/bin"
+    if [ ! -d "$BINDIR" ]; then
+        echo "error: $NAME needs Erlang/OTP $OTP (erts $ERTS_VSN); $ERL_ROOT has another version" >&2
+        exit 1
+    fi
+fi
+ROOTDIR="$ROOT"
+EMU=beam
+PROGNAME=erl
+POTION_ROOT="$ROOT"
+export ROOTDIR BINDIR EMU PROGNAME POTION_ROOT
+BOOT="$ROOT/releases/$VSN/start"
+# Starts the application; `permanent` for `start`: the VM stops with it.
+start_app() {{
+    printf "%s" "case application:ensure_all_started('$NAME', $1) of {{ok, _}} -> ok; {{error, Why}} -> io:format(standard_error, \"error: application \\\`~s\\\` did not start: ~tp~n\", ['$NAME', Why]), halt(1) end"
+}}
+usage() {{
+    echo "usage: bin/$NAME start" >&2
+    echo "       bin/$NAME run Module function [erlang-term-args...]" >&2
+    exit 1
+}}
+case "${{1:-}}" in
+    start)
+        if [ "$APPLICATION" != yes ]; then
+            echo "error: $NAME is not an application (no [application] in its potion.toml): use \`bin/$NAME run\`" >&2
+            exit 1
+        fi
+        exec "$BINDIR/erlexec" -boot "$BOOT" -noshell +pc unicode -eval "$(start_app permanent)."
+        ;;
+    run)
+        shift
+        [ $# -ge 2 ] || usage
+        START=""
+        if [ "$APPLICATION" = yes ]; then START="$(start_app temporary),"; fi
+        MODULE="$1"
+        FUNCTION="$2"
+        shift 2
+        ARGS=""
+        for a in "$@"; do
+            if [ -z "$ARGS" ]; then ARGS="$a"; else ARGS="$ARGS, $a"; fi
+        done
+        exec "$BINDIR/erlexec" -boot "$BOOT" -noshell +pc unicode \
+            -eval "$START io:format(\"~tp~n\", ['Potion.$MODULE':'$FUNCTION'($ARGS)]), halt()."
+        ;;
+    *)
+        usage
+        ;;
+esac
+"#,
+        name = p.name,
+        version = p.version,
+        application = if p.application.is_some() { "yes" } else { "no" },
+    )
+}
+
+fn local_otp_root() -> Result<PathBuf, String> {
+    let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
+    let out = Command::new(&erl)
+        .args(["-noshell", "-eval", "io:format(\"~s\", [code:root_dir()]), halt()."])
+        .output()
+        .map_err(|e| format!("could not run `{erl}`: {e}"))?;
+    Ok(PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+}
+
+fn erts_version(root: &Path) -> Result<String, String> {
+    std::fs::read_dir(root)
+        .map_err(|e| format!("{}: {e}", root.display()))?
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_prefix("erts-").map(String::from))
+        .max()
+        .ok_or_else(|| format!("no erts in {}", root.display()))
+}
+
+/// `29.2.1`, from `releases/<major>/OTP_VERSION`.
+fn otp_version(root: &Path) -> String {
+    std::fs::read_dir(root.join("releases"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("OTP_VERSION")).ok())
+        .map(|v| v.trim().to_string())
+        .next()
+        .unwrap_or_default()
+}
+
+/// Erlang for `target`, the version of this machine's, from Docker's
+/// `erlang` image; kept under `<output>/release/otp-<target>-<version>`.
+fn linux_otp(dir: &Path, target: Target) -> Result<PathBuf, String> {
+    let version = otp_version(&local_otp_root()?);
+    if version.is_empty() {
+        return Err("cannot tell this machine's Erlang/OTP version".into());
+    }
+    let cache = dir.join(format!("otp-{}-{version}", target.name()));
+    if cache.join("lib").is_dir() {
+        return Ok(cache);
+    }
+    let image = format!("erlang:{version}");
+    let docker = |args: &[&str]| -> Result<String, String> {
+        let out = Command::new("docker").args(args).output().map_err(|e| format!("could not run `docker` (is Docker installed and running?): {e}"))?;
+        if !out.status.success() {
+            return Err(format!("`docker {}` failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let id = docker(&["create", "--platform", target.platform(), &image])?;
+    let tmp = dir.join(format!("otp-{}-{version}.tmp", target.name()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let copied = docker(&["cp", &format!("{id}:/usr/local/lib/erlang"), &tmp.to_string_lossy()]);
+    let _ = docker(&["rm", &id]);
+    copied?;
+    std::fs::rename(&tmp, &cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+    Ok(cache)
+}
+
+/// `--target` cannot build Hex packages' own native code yet.
+fn native_packages(dep_paths: &[PathBuf]) -> Result<(), String> {
+    for ebin in dep_paths {
+        let Some(app) = ebin.parent() else { continue };
+        let native = std::fs::read_dir(app.join("priv")).into_iter().flatten().flatten().any(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            n.ends_with(".so") || n.ends_with(".dylib") || n.ends_with(".dll")
+        });
+        if native {
+            let name = app.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            return Err(format!(
+                "Hex package `{name}` has native code of its own, which `--target` cannot build yet: \
+                 build the release on the target machine (`potion release` without `--target`)"
+            ));
+        }
+    }
+    Ok(())
+}

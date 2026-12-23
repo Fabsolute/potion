@@ -2,6 +2,9 @@
 # Run: cd examples/settings && potion run Settings show
 #  or: cd examples/settings && GREETING=Hi potion run Settings show
 #      (a variable set on the machine wins over the files)
+# Package: cd examples/settings && potion release
+#      then, in the unpacked _build/release/settings-0.1.0.tar.gz:
+#      DB_PASSWORD=secret bin/settings start
 
 [project]
 name = "settings"
@@ -14,3 +17,7 @@ supervisor = "App"
 # Only `.env` exists here; `.env.local` is for your own machine.
 [env]
 files = [".env", ".env.local"]
+
+# `potion release`: Erlang goes into the package (the default).
+[release]
+include_erlang = true

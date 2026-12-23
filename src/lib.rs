@@ -14,6 +14,7 @@ pub mod lexer;
 pub mod lock;
 pub mod parser;
 pub mod project;
+pub mod release;
 pub mod resolve;
 pub mod rustgen;
 pub mod typecheck;
@@ -986,8 +987,9 @@ pub fn write_erl(forms_path: &Path, out_dir: &Path) -> Result<PathBuf, String> {
 /// cargo target directory (share one between builds to compile rustler once);
 /// it defaults to `<out_dir>/native/target`. Returns `Ok(None)` if the module
 /// has no pure functions.
-pub fn build_nif(out: &CompileOutput, out_dir: &Path, target_dir: Option<&Path>) -> Result<Option<PathBuf>, String> {
-    let Some(rust) = &out.rust else { return Ok(None) };
+/// Writes the NIF crate of `out` under `out_dir/native/<module>` and returns
+/// its directory (with the project's Cargo.lock, if any, in place).
+fn write_nif_crate(out: &CompileOutput, rust: &str, out_dir: &Path) -> Result<PathBuf, String> {
     let io = |e: std::io::Error| format!("error writing NIF crate: {e}");
     let crate_dir = out_dir.join("native").join(&out.module);
     std::fs::create_dir_all(crate_dir.join(".cargo")).map_err(io)?;
@@ -1003,6 +1005,56 @@ pub fn build_nif(out: &CompileOutput, out_dir: &Path, target_dir: Option<&Path>)
             std::fs::write(&crate_lock, text).map_err(io)?;
         }
     }
+    Ok(crate_dir)
+}
+
+/// Builds the NIF of `out` for Linux (`platform`: `linux/amd64` or
+/// `linux/arm64`) in a Docker container, into `dest_dir`/<beam>.so.
+pub fn build_nif_linux(out: &CompileOutput, out_dir: &Path, platform: &str, dest_dir: &Path) -> Result<Option<PathBuf>, String> {
+    let Some(rust) = &out.rust else { return Ok(None) };
+    let io = |e: std::io::Error| format!("error building the Linux NIF: {e}");
+    let crate_dir = std::path::absolute(write_nif_crate(out, rust, out_dir)?).map_err(io)?;
+    let arch = platform.rsplit('/').next().unwrap_or("amd64");
+    let target_dir = std::path::absolute(out_dir.join("native").join(format!("target-linux-{arch}"))).map_err(io)?;
+    std::fs::create_dir_all(&target_dir).map_err(io)?;
+    let mut cmd = Command::new("docker");
+    cmd.args(["run", "--rm", "--platform", platform])
+        .arg("-v")
+        .arg(format!("{}:/work", crate_dir.display()))
+        .arg("-v")
+        .arg(format!("{}:/target", target_dir.display()))
+        .args(["-v", "potion-cargo-registry:/usr/local/cargo/registry", "-e", "CARGO_TARGET_DIR=/target", "-w", "/work"]);
+    // The project's Rust modules are named by their absolute paths.
+    for (_, path) in &out.rust_setup.modules {
+        if let Some(dir) = path.parent() {
+            cmd.arg("-v").arg(format!("{0}:{0}:ro", dir.display()));
+        }
+    }
+    let output = cmd
+        .args([DOCKER_RUST_IMAGE, "cargo", "build", "--release", "--quiet"])
+        .output()
+        .map_err(|e| format!("could not run `docker` to build the NIF for {platform} (is Docker installed and running?): {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "building the NIF of `{}` for {platform} failed:\n{}",
+            out.module,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let built = target_dir.join("release").join(format!("lib{}.so", rustgen::crate_name(&out.module)));
+    let dest = dest_dir.join(format!("{}.so", out.beam()));
+    std::fs::copy(&built, &dest).map_err(|e| format!("could not copy {}: {e}", built.display()))?;
+    Ok(Some(dest))
+}
+
+/// The image `potion release --target` builds NIFs in.
+pub const DOCKER_RUST_IMAGE: &str = "rust:1-bookworm";
+
+pub fn build_nif(out: &CompileOutput, out_dir: &Path, target_dir: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    let Some(rust) = &out.rust else { return Ok(None) };
+    let io = |e: std::io::Error| format!("error writing NIF crate: {e}");
+    let crate_dir = write_nif_crate(out, rust, out_dir)?;
+    let crate_lock = crate_dir.join("Cargo.lock");
 
     let target_dir = match target_dir {
         Some(t) => t.to_path_buf(),

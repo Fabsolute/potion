@@ -28,6 +28,9 @@ supervisor = "App"       # the supervisor it starts
 
 [env]                    # optional: .env files for `potion run` and `potion start`
 files = [".env", ".env.local"]
+
+[release]                # optional: `potion release`
+include_erlang = true    # put Erlang in the package (the default)
 ```
 
 Unknown keys are errors. `no_nif = true` turns `beam_fallback` on unless it is
@@ -144,6 +147,48 @@ files = [".env", ".env.local"]
 
 The [settings example](../examples/settings) reads a password, a port and a
 greeting this way.
+
+## Releases
+
+`potion release` packages the project so that it runs on a machine without
+Potion, Rust or Mix:
+
+```sh
+potion release                      # for this machine
+potion release --target linux-x64   # for Linux (also linux-arm64), with Docker
+```
+
+It writes `_build/release/<name>-<version>.tar.gz` (the `version` of
+`[project]`, `0.1.0` if not given) in OTP's release layout: the project's
+modules and their native code, the Hex packages, Elixir when the project
+needs it, and Erlang itself. Unpacked anywhere, it runs with:
+
+```sh
+bin/settings start                     # an [application]: runs until stopped
+bin/settings run Settings show         # calls a function, prints the result
+```
+
+- `start` needs `[application]`. It runs in the foreground, so a service
+  manager (systemd, a container) can watch it; when the application's
+  supervisor fails, the VM stops.
+- `run` starts the application first, as `potion run` does.
+- The package has its own `potion.toml`, with only `[project]` and `[env]`.
+  `.env` files are never packed: `bin/settings start` and `run` read the
+  files of `[env] files` with the rules of
+  [`potion run`](#environment-variables), relative paths starting at the
+  package's folder. On a server, the variables are usually set by the
+  service manager instead.
+- With `[release] include_erlang = false`, the package leaves Erlang's
+  runtime out and uses the one on the machine, which must be the same
+  Erlang/OTP version (`bin/settings` says so when it is not).
+
+`--target` compiles the Potion modules here, builds their native code in a
+Docker container (the `rust` image), and takes Erlang for Linux from the
+`erlang` image of this machine's Erlang/OTP version. Docker must be running.
+That Erlang is built on a recent Debian, so the package runs on Linux
+systems at least as new (Debian 13, Ubuntu 24.04).
+A Hex package with its own native code cannot be built for another machine
+yet: build that release on the target machine instead.
 
 ## Hex dependencies
 

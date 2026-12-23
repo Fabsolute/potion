@@ -3873,3 +3873,99 @@ fn env_and_dotenv_files() {
     let message = compile_error(&[("U.potion", "module U { export pure function f(): int64 { let x = Env.get(\"A\"); return 1; } }")], &potion::Options::default());
     assert!(message.contains("cannot call non-pure function `Env.get`"), "{message}");
 }
+
+#[test]
+fn release_package() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // The settings example, with a pure function (a NIF in the package).
+    let root = out_dir("release");
+    copy_dir(Path::new("examples/settings"), &root);
+    std::fs::write(
+        root.join("src/math.potion"),
+        "module Math { export pure function twice(x: float): float { return x * 2.0; } }",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_potion")).arg("release").current_dir(&root).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let tar = root.join("_build/release/settings-0.1.0.tar.gz");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("settings-0.1.0.tar.gz"));
+    let pkg = root.join("unpacked");
+    std::fs::create_dir_all(&pkg).unwrap();
+    assert!(Command::new("tar").arg("-xzf").arg(&tar).arg("-C").arg(&pkg).status().unwrap().success());
+    // OTP's layout, Erlang included; no `.env` file; potion.toml cut down.
+    for p in ["bin/settings", "releases/0.1.0/start.boot", "lib/settings-0.1.0/ebin/Potion.Math.so", "lib/potion_env-1.0.0/ebin/potion_env.beam"] {
+        assert!(pkg.join(p).exists(), "{p}");
+    }
+    assert!(std::fs::read_dir(&pkg).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("erts-")));
+    assert!(!pkg.join(".env").exists());
+    let toml = std::fs::read_to_string(pkg.join("potion.toml")).unwrap();
+    assert!(toml.contains("[project]") && toml.contains("files = [\".env\", \".env.local\"]") && !toml.contains("application"), "{toml}");
+
+    let bin = |args: &[&str], env: &[(&str, &str)]| {
+        let mut c = Command::new(pkg.join("bin/settings"));
+        c.args(args).current_dir(std::env::temp_dir());
+        for k in ["DB_PASSWORD", "PORT", "GREETING", "SUFFIX"] {
+            c.env_remove(k);
+        }
+        c.envs(env.iter().copied());
+        let o = c.output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).trim().to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    // `.env` files next to the packaged potion.toml, with `potion run`'s rules.
+    let (_, _, err) = bin(&["run", "Settings", "show"], &[]);
+    assert!(err.contains("warning: none of the [env] files of potion.toml exists"), "{err}");
+    assert!(err.contains("error: application `settings` did not start") && err.contains("missing_env"), "{err}");
+    std::fs::copy(root.join(".env"), pkg.join(".env")).unwrap();
+    std::fs::write(pkg.join(".env.local"), "PORT=5000\n").unwrap();
+    let (ok, out, err) = bin(&["run", "Settings", "show"], &[("GREETING", "Hi")]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "{<<\"Hi\">>,5000,true}");
+    let (_, out, _) = bin(&["run", "Math", "twice", "2.5"], &[]);
+    assert_eq!(out, "5.0");
+    std::fs::write(pkg.join(".env.local"), "not a setting\n").unwrap();
+    let (ok, _, err) = bin(&["run", "Settings", "show"], &[]);
+    assert!(!ok && err.contains(".env.local:1: expected `NAME=value`, found `not a setting`"), "{err}");
+    std::fs::remove_file(pkg.join(".env.local")).unwrap();
+    // `start`: the application in the foreground; the VM stops with it.
+    std::fs::remove_file(pkg.join(".env")).unwrap();
+    let (ok, _, err) = bin(&["start"], &[]);
+    assert!(!ok && err.contains("did not start"), "{err}");
+    let mut child = Command::new(pkg.join("bin/settings"))
+        .arg("start")
+        .env("DB_PASSWORD", "p")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(child.try_wait().unwrap().is_none(), "start should keep running");
+    child.kill().unwrap();
+    let _ = child.wait();
+    let (ok, _, err) = bin(&["nope"], &[]);
+    assert!(!ok && err.contains("usage: bin/settings start"), "{err}");
+
+    // Without Erlang: no erts; `--target` is refused elsewhere; a library has no `start`.
+    let mut toml = std::fs::read_to_string(root.join("potion.toml")).unwrap();
+    toml = toml.replace("[application]\nsupervisor = \"App\"", "");
+    toml = toml.replace("include_erlang = true", "include_erlang = false");
+    std::fs::write(root.join("potion.toml"), toml).unwrap();
+    std::fs::remove_file(root.join("src/app.potion")).unwrap();
+    std::fs::write(root.join("src/app.potion"), "module Settings { export function show(): string { return \"lib\"; } }").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_potion")).arg("release").current_dir(&root).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let lib = root.join("unpacked-lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    assert!(Command::new("tar").arg("-xzf").arg(&tar).arg("-C").arg(&lib).status().unwrap().success());
+    assert!(!std::fs::read_dir(&lib).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("erts-")));
+    let o = Command::new(lib.join("bin/settings")).args(["run", "Settings", "show"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "<<\"lib\">>", "{}", String::from_utf8_lossy(&o.stderr));
+    let o = Command::new(lib.join("bin/settings")).arg("start").output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stderr).contains("is not an application"));
+    let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(["build", "--target", "linux-x64"]).current_dir(&root).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stderr).contains("`--target` is an option of `potion release`"));
+    let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(["release", "--target", "windows"]).current_dir(&root).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stderr).contains("unknown target `windows`"));
+}

@@ -9,6 +9,9 @@ USAGE:
     potion check [<file.potion>...] [-I <dir>]
     potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] [-I <dir>]
     potion start              build an [application] project and run it until stopped
+    potion release [--target linux-x64|linux-arm64]
+                              package the project to run without Potion
+                              (<output>/release/<name>-<version>.tar.gz)
     potion deps  [update]     fetch and compile the project's Hex dependencies
                               (update: also lets the next build move Rust crates)
                               (`update`: move to the newest allowed versions)
@@ -58,6 +61,7 @@ struct Opts {
     keep_abstr: bool,
     no_nif: bool,
     beam_fallback: bool,
+    target: Option<String>,
     rest: Vec<String>,
 }
 
@@ -70,6 +74,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
     let mut no_nif = false;
     let mut beam_fallback = false;
     let mut rest = Vec::new();
+    let mut target = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -85,11 +90,12 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             }
             "--no-nif" => no_nif = true,
             "--beam-fallback" => beam_fallback = true,
+            "--target" => target = Some(it.next().ok_or("--target needs a target (linux-x64, linux-arm64)")?.clone()),
             _ if a.ends_with(".potion") => files.push(PathBuf::from(a)),
             _ => rest.push(a.clone()),
         }
     }
-    Ok(Opts { files, search, out_dir, emit_erl, keep_abstr, no_nif, beam_fallback, rest })
+    Ok(Opts { files, search, out_dir, emit_erl, keep_abstr, no_nif, beam_fallback, target, rest })
 }
 
 fn main() -> ExitCode {
@@ -154,7 +160,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         println!("dependencies ready: {} (versions in {})", names.join(", "), potion::deps::LOCK_FILE);
         return Ok(());
     }
-    if !matches!(cmd, "build" | "run" | "check" | "start") {
+    if !matches!(cmd, "build" | "run" | "check" | "start" | "release") {
         return Err(format!("error: unknown command `{cmd}`\n\n{USAGE}"));
     }
     // A project: the one the first file belongs to, or the current directory's.
@@ -164,6 +170,14 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         Some(Err(e)) => return Err(format!("error: {e}")),
         _ => None,
     };
+    let target = match &opts.target {
+        Some(t) if cmd == "release" => Some(potion::release::Target::parse(t).map_err(|e| format!("error: {e}"))?),
+        Some(_) => return Err("error: `--target` is an option of `potion release`".into()),
+        None => None,
+    };
+    if cmd == "release" && (project.is_none() || !opts.files.is_empty()) {
+        return Err(format!("error: `release` packages a project: run it in a folder with a {}", potion::project::FILE));
+    }
     if project.is_none() && opts.files.is_empty() {
         return Err(format!("error: missing input file (or a {} in this directory or above)\n\n{USAGE}", potion::project::FILE));
     }
@@ -189,7 +203,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     };
     // Hex packages: fetched (if needed) and compiled before building.
     let dep_paths = match (&project, cmd) {
-        (Some(p), "build" | "run" | "start") => potion::deps::ensure(p, potion::deps::Fetch::Locked).map_err(|e| format!("error: {e}"))?,
+        (Some(p), "build" | "run" | "start" | "release") => potion::deps::ensure(p, potion::deps::Fetch::Locked).map_err(|e| format!("error: {e}"))?,
         _ => Vec::new(),
     };
     let mut run_module = None;
@@ -257,7 +271,15 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         return Ok(());
     }
 
+    let mut linux_nifs = Vec::new();
     for out in outputs.iter().filter(|o| !o.extern_only) {
+        if let Some(t) = target {
+            let dir = out_dir.join("release").join("native-out");
+            std::fs::create_dir_all(&dir).map_err(|e| format!("error: {}: {e}", dir.display()))?;
+            if !opts.no_nif {
+                linux_nifs.extend(potion::build_nif_linux(out, out_dir, t.platform(), &dir)?);
+            }
+        }
         let forms_path = potion::write_forms(out, out_dir).map_err(|e| format!("error: {e}"))?;
         let beam = potion::erlc(&forms_path, out_dir)?;
         let erl = if opts.emit_erl { Some(potion::write_erl(&forms_path, out_dir)?) } else { None };
@@ -292,12 +314,9 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
             }
         }
     }
-    // An application: its `.app` file, next to the modules.
-    let app = project.as_ref().and_then(|p| Some((p, p.application.as_ref()?)));
-    if let Some((p, sup)) = app {
-        let modules: Vec<String> = outputs.iter().filter(|o| !o.extern_only).map(|o| potion::codegen::beam_module(&o.module)).collect();
-        // The Hex packages' own application names, from their `.app` files.
-        let mut apps: Vec<String> = Vec::new();
+    // The Hex packages' own application names, from their `.app` files.
+    let mut apps: Vec<String> = Vec::new();
+    if let Some(p) = &project {
         for dir in dep_paths.iter().filter(|d| d.starts_with(potion::deps::dir(p))) {
             for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                 let path = entry.path();
@@ -309,6 +328,11 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
             }
         }
         apps.sort();
+    }
+    // An application: its `.app` file, next to the modules.
+    let app = project.as_ref().and_then(|p| Some((p, p.application.as_ref()?)));
+    if let Some((p, sup)) = app {
+        let modules: Vec<String> = outputs.iter().filter(|o| !o.extern_only).map(|o| potion::codegen::beam_module(&o.module)).collect();
         let file = out_dir.join(format!("{}.app", p.name));
         std::fs::write(&file, p.app_file(sup, &modules, &apps)).map_err(|e| format!("error: cannot write {}: {e}", file.display()))?;
         if cmd == "build" {
@@ -321,6 +345,20 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     let mut dep_paths = dep_paths;
     if project.as_ref().is_some_and(|p| p.elixir) && dep_paths.is_empty() {
         dep_paths = potion::deps::elixir_paths();
+    }
+    if cmd == "release" {
+        let p = project.as_ref().unwrap();
+        let file = potion::release::make(&potion::release::Inputs {
+            project: p,
+            out_dir,
+            nifs: target.map(|_| linux_nifs),
+            dep_paths: &dep_paths,
+            dep_apps: &apps,
+            target,
+        })
+        .map_err(|e| format!("error: {e}"))?;
+        println!("wrote {}", file.display());
+        return Ok(());
     }
     // `[application]`: started first (`run`), or only (`start`).
     let start_app = app.map(|(p, _)| {

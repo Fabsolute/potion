@@ -21,6 +21,9 @@
 //!
 //! [env]                    # optional: `.env` files for `run` and `start`
 //! files = [".env", ".env.local"]
+//!
+//! [release]                # optional: `potion release`
+//! include_erlang = true    # put Erlang (erts) in the package
 //! ```
 //!
 //! In a project every `.potion` file under the `source` directories is part of
@@ -67,6 +70,12 @@ pub struct Project {
     /// `[env] files = [...]`: `.env` files read by `run` and `start`,
     /// absolute (relative ones joined to `root`), in order.
     pub env_files: Vec<PathBuf>,
+    /// The `[env] files` as written (for the packaged potion.toml).
+    pub env_file_names: Vec<String>,
+    /// Whether `[env]` is there at all.
+    pub has_env: bool,
+    /// `[release] include_erlang`: the package holds Erlang itself.
+    pub include_erlang: bool,
 }
 
 
@@ -82,6 +91,18 @@ struct File {
     rust_dependencies: BTreeMap<String, toml::Value>,
     application: Option<ApplicationSection>,
     env: Option<EnvSection>,
+    release: Option<ReleaseSection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseSection {
+    #[serde(default = "default_true")]
+    include_erlang: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -229,9 +250,14 @@ impl Project {
                 parsed.project.name
             ));
         }
-        let env_files = parsed.env.map(|e| e.files).unwrap_or_default().iter().map(|f| root.join(f)).collect();
+        let has_env = parsed.env.is_some();
+        let env_file_names = parsed.env.map(|e| e.files).unwrap_or_default();
+        let env_files = env_file_names.iter().map(|f| root.join(f)).collect();
         Ok(Project {
             env_files,
+            env_file_names,
+            has_env,
+            include_erlang: parsed.release.is_none_or(|r| r.include_erlang),
             application,
             rust: parsed.build.rust,
             rust_dependencies,
