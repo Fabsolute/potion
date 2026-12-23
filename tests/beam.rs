@@ -2288,6 +2288,9 @@ fn structs_are_elixir_structs() {
         .unwrap_or_else(|e| panic!("{}", e.render()));
     for out in &outs {
         potion::erlc(&potion::write_forms(out, &dir).unwrap(), &dir).unwrap();
+        if out.bridge.is_empty() {
+            continue; // a run-time module (`code_change` calls Potion.migrate@)
+        }
         let bridge = dir.join(format!("{}.abstr", potion::codegen::bridge_module(&out.module)));
         std::fs::write(&bridge, &out.bridge).unwrap();
         potion::erlc(&bridge, &dir).unwrap();
@@ -2503,6 +2506,9 @@ fn servers_in_elixir_supervisors() {
         .unwrap_or_else(|e| panic!("{}", e.render()));
     for out in &outs {
         potion::erlc(&potion::write_forms(out, &dir).unwrap(), &dir).unwrap();
+        if out.bridge.is_empty() {
+            continue; // a run-time module (`code_change` calls Potion.migrate@)
+        }
         let bridge = dir.join(format!("{}.abstr", potion::codegen::bridge_module(&out.module)));
         std::fs::write(&bridge, &out.bridge).unwrap();
         potion::erlc(&bridge, &dir).unwrap();
@@ -2890,7 +2896,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("topic", potion::codegen::TOPIC_FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("migrate", potion::migrate::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
@@ -4049,4 +4055,108 @@ fn partial_declarations() {
     assert_eq!(e.span.file, 1, "{e}");
     let e = potion::check_file(&loose.join("User.potion"), &std::fs::read_to_string(loose.join("User.potion")).unwrap().replace("age: int", "age: string"), &[]).unwrap_err();
     assert!(e.message.contains("(in User.potion:") || e.span.file == 0, "{e}");
+    // An editor's unsaved text of another part, and an unsaved new part.
+    let uses_new = text.replace("years(user)", "shout(user)");
+    let index = potion::index_for(&part, &[]).unwrap();
+    assert!(potion::check_file_open(&part, &uses_new, &[], &[], &index).is_err());
+    let main_text = std::fs::read_to_string(loose.join("User.potion")).unwrap();
+    let with_shout = main_text.replace("function years(", "function shout(user: User): string { return user.name; }\n    function years(");
+    potion::check_file_open(&part, &uses_new, &[(loose.join("User.potion"), with_shout)], &[], &index).unwrap();
+    let new_part = (loose.join("User.loud.potion"), "partial struct User {\n    function shout(user: User): string { return user.name; }\n}\n".to_string());
+    potion::check_file_open(&part, &uses_new, &[new_part], &[], &index).unwrap();
+}
+
+#[test]
+fn migrate_blocks() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let root = out_dir("migrate_blocks");
+    let project = |dir: &str, version: &str, src: &str| -> PathBuf {
+        let d = root.join(dir);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::write(d.join("potion.toml"), format!("[project]\nname = \"wallet\"\nversion = \"{version}\"\n")).unwrap();
+        std::fs::write(d.join("src/wallet.potion"), src).unwrap();
+        d
+    };
+    let build = |d: &Path| Command::new(env!("CARGO_BIN_EXE_potion")).arg("build").current_dir(d).output().unwrap();
+    let v1 = project(
+        "v1",
+        "0.1",
+        "struct Item(name: string, cents: int) { }\n\
+         server Wallet(cents: int = 0, items: list<Item> = []) {\n\
+             export call get(w: Wallet): int { return w.cents; }\n\
+             export cast add(w: Wallet, n: int): Wallet { return {...w, cents: w.cents + n, items: [Item(name: \"x\", cents: n), ...w.items]}; }\n\
+         }\n",
+    );
+    let v2 = project(
+        "v2",
+        "0.2.0",
+        "extern module erlang { function round(x: float): int; }\n\
+         struct Item(name: string, euros: float, tag: string = \"none\") {\n\
+             migrate 0.1 to 0.2 {\n\
+                 upgrade euros(cents: int): float { return cents / 100.0; }\n\
+                 downgrade cents(euros: float): int { return erlang.round(euros * 100.0); }\n\
+             }\n\
+         }\n\
+         server Wallet(euros: float = 0.0, items: list<Item> = [], note: string = \"new\") {\n\
+             migrate 0.1 to 0.2 {\n\
+                 upgrade euros(cents: int): float { return cents / 100.0; }\n\
+             }\n\
+             export call get(w: Wallet): float { return w.euros; }\n\
+         }\n",
+    );
+    for d in [&v1, &v2] {
+        let o = build(d);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    // A running server of 0.1 gets the code of 0.2: its state is converted.
+    let script = format!(
+        "code:add_patha(\"{v1}\"), \
+         P = 'Potion.Wallet':start_detached(#{{'__struct__' => 'Elixir.Potion.Wallet', cents => 0, items => []}}), \
+         'Potion.Wallet':add(P, 250), 'Potion.Wallet':add(P, 1), \
+         code:del_path(\"{v1}\"), code:add_patha(\"{v2}\"), \
+         ok = sys:suspend(P), \
+         [begin code:purge(M), {{module, M}} = code:load_file(M) end || M <- ['Potion.Item', 'Potion.Wallet']], \
+         ok = sys:change_code(P, 'Potion.Wallet', \"0.1.0\", {{potion, <<\"0.1.0\">>, <<\"0.2.0\">>}}), \
+         ok = sys:resume(P), \
+         S = sys:get_state(P), \
+         io:format(\"~p~n\", ['Potion.Wallet':get(P)]), \
+         io:format(\"~w~n\", [[{{maps:get(euros, I), maps:get(tag, I)}} || I <- maps:get(items, S)]]), \
+         io:format(\"~p~n\", [maps:get(note, S)]), \
+         io:format(\"~p~n\", ['Potion.migrate@':plan('Potion.Wallet', up, <<\"0.1.0\">>, <<\"0.2.0\">>, {{x, [{{cents, {{default, 0}}, <<\"int\">>}}]}})]), \
+         io:format(\"~p~n\", ['Potion.migrate@':convert('Potion.Wallet', down, <<\"0.2.0\">>, <<\"0.1.0\">>, S, [{{cents, {{default, 0}}}}])]), \
+         io:format(\"~p~n\", ['Potion.migrate@':convert('Potion.Wallet', up, <<\"0.0.9\">>, <<\"0.2.0\">>, S, own)]), \
+         io:format(\"~p~n\", ['Potion.migrate@':convert('Potion.Item', down, <<\"0.2.0\">>, <<\"0.1.0\">>, hd(maps:get(items, S)), keep)]), \
+         halt()",
+        v1 = v1.join("_build").display(),
+        v2 = v2.join("_build").display()
+    );
+    let o = Command::new("erl").args(["-noshell", "-eval", &script]).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).to_string();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.first().copied(), Some("2.51"), "{out}{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(lines[1], "[{0.01,<<110,111,110,101>>},{2.5,<<110,111,110,101>>}]", "{out}");
+    assert_eq!(lines[2], "<<\"new\">>", "{out}");
+    assert_eq!(lines[3], "ok", "{out}");
+    // Going back past an `upgrade` without a `downgrade` needs a restart.
+    assert!(lines[4].contains("no_way_back"), "{out}");
+    assert!(lines[5].contains("unsupported_version"), "{out}");
+    assert!(out.contains("cents => 1"), "{out}");
+
+    // Compile errors.
+    let errors = [
+        ("migrate 0.1 to 0.3 { }", "ends after the project's version, 0.2.0"),
+        ("migrate 0.1 to 0.2 { upgrade euros(cents: int): int { return cents; } }", "returns `int`, but field `euros` is a `float`"),
+        ("migrate 0.1 to 0.2 { upgrade total(cents: int): int { return cents; } }", "has no field `total`"),
+        ("migrate 0.1 to 0.2 { } migrate 0.1.0 to 0.2 { }", "written twice"),
+        ("migrate 0.1 to 0.2 { upgrade euros(cents: int): float { let o = Other.start(); let k = o.n(); return k / 100.0; } }", "cannot call a server"),
+    ];
+    for (block, want) in errors {
+        let d = project("bad", "0.2.0", &format!("server Wallet(euros: float = 0.0) {{\n    {block}\n    export call get(w: Wallet): float {{ return w.euros; }}\n}}\nserver Other(n: int = 0) {{ export call n(o: Other): int {{ return o.n; }} }}\n"));
+        let o = build(&d);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && err.contains(want), "{block}: {err}");
+    }
 }

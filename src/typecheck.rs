@@ -796,7 +796,7 @@ pub fn unused_functions(module: &Module) -> Vec<&Function> {
     let mut stack: Vec<&Function> = module
         .functions
         .iter()
-        .filter(|f| f.visibility == Visibility::Export || f.handler.is_some() || (module.server && (f.name == "init" || f.name == "terminate")) || f.name.starts_with("child@"))
+        .filter(|f| f.visibility == Visibility::Export || f.handler.is_some() || (module.server && (f.name == "init" || f.name == "terminate")) || f.name.starts_with("child@") || f.name.starts_with("migrate@"))
         .collect();
     while let Some(f) = stack.pop() {
         if !reached.insert(f.name.as_str()) {

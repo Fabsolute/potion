@@ -218,6 +218,12 @@ pub fn parse_group(files: &[(PathBuf, String)], prelude: &[TypeDecl]) -> Result<
                 ));
             }
             all_pure &= part.pure;
+            for m in part.migrations {
+                if let Some(prev) = main.migrations.iter().find(|p| p.from == m.from && p.to == m.to) {
+                    return Err(CompileError::new(format!("`migrate {} to {}` is also in {}: a pair of versions has one block", m.from, m.to, place(files, prev.span)), m.span));
+                }
+                main.migrations.push(m);
+            }
             for f in part.functions {
                 if let Some(prev) = main.functions.iter().find(|g| g.name == f.name) {
                     return Err(CompileError::new(

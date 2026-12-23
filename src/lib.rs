@@ -19,6 +19,8 @@ pub mod release;
 pub mod resolve;
 pub mod rustgen;
 pub mod typecheck;
+pub mod version;
+pub mod migrate;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -42,6 +44,9 @@ pub struct Options {
     pub no_nif: bool,
     /// What `extern rust` code may use: crates and the project's `.rs` files.
     pub rust: RustSetup,
+    /// potion.toml's `version`, which `migrate` blocks compare with (`None`
+    /// outside a project).
+    pub version: Option<String>,
 }
 
 /// The Rust code a program's pure functions may call through `extern rust`.
@@ -190,7 +195,8 @@ pub fn compile_project(project: &project::Project, options: &Options) -> Result<
         })?;
         sources.push((path, source));
     }
-    compile_units(sources, &[], options, Some(project))
+    let options = Options { version: options.version.clone().or_else(|| Some(project.version.clone())), ..options.clone() };
+    compile_units(sources, &[], &options, Some(project))
 }
 
 fn compile_units(
@@ -512,6 +518,9 @@ fn compile_units(
             let error = if project.is_some() { by_content_wording(error) } else { error };
             return Err(u.err(error));
         }
+        if let Err(error) = migrate::check(&u.module, options.version.as_deref()) {
+            return Err(u.err(error));
+        }
     }
 
     // Unused functions are type-checked (above) but not compiled.
@@ -613,7 +622,7 @@ fn compile_units(
             };
             CompileOutput {
                 module: u.module.name.clone(),
-                forms: codegen::generate(&u.module, &u.path.display().to_string(), options.beam_fallback, &limited),
+                forms: codegen::generate(&u.module, &u.path.display().to_string(), options.beam_fallback, &limited, options.version.as_deref()),
                 bridge: codegen::bridge(&u.module, &u.path.display().to_string()),
                 rust,
                 rust_shims,
@@ -630,6 +639,11 @@ fn compile_units(
     let mut runtimes = Vec::new();
     if keyed {
         runtimes.push(runtime(codegen::KEYED_MODULE, codegen::KEYED_FORMS, "keyed.erl"));
+    }
+    // Every server's `code_change` calls this one.
+    let migrate = format!("'{}'", migrate::MODULE);
+    if outputs.iter().any(|o| o.forms.contains(&migrate)) {
+        runtimes.push(runtime(migrate::MODULE, migrate::FORMS, "migrate.erl"));
     }
     // `monitor`, and the `receive`s that take its messages, call this one.
     let monitor = format!("'{}'", codegen::MONITOR_MODULE);
@@ -703,16 +717,38 @@ pub fn check_file_with(
     search: &[PathBuf],
     index: &externs::ExternIndex,
 ) -> Result<ast::Module, CompileError> {
+    check_file_open(path, source, &[], search, index)
+}
+
+/// [`check_file_with`] where `open` holds the texts of files an editor has
+/// open (and maybe not saved): for the other parts of a `partial`
+/// declaration they replace the text on disk. Other entries are ignored.
+pub fn check_file_open(
+    path: &Path,
+    source: &str,
+    open: &[(PathBuf, String)],
+    search: &[PathBuf],
+    index: &externs::ExternIndex,
+) -> Result<ast::Module, CompileError> {
     // The other files of its group, for `partial` declarations.
     let group: Vec<(PathBuf, String)> = {
         let mut g: Vec<(PathBuf, String)> = partial::group_on_disk(path)
             .into_iter()
             .filter(|p| !externs_same_path(p, path))
             .map(|p| {
-                let s = std::fs::read_to_string(&p).unwrap_or_default();
+                let s = match open.iter().find(|(o, _)| externs_same_path(o, &p)) {
+                    Some((_, text)) => text.clone(),
+                    None => std::fs::read_to_string(&p).unwrap_or_default(),
+                };
                 (p, s)
             })
             .collect();
+        // An open part not saved yet.
+        for (o, text) in open {
+            if partial::same_group(o, path) && !externs_same_path(o, path) && !g.iter().any(|(p, _)| externs_same_path(p, o)) {
+                g.push((o.clone(), text.clone()));
+            }
+        }
         g.push((path.to_path_buf(), source.to_string()));
         partial::order_group(&mut g);
         g
@@ -916,6 +952,10 @@ fn check_declaration(
     typecheck::check_with(&mut module, &interfaces)
         .map_err(|e| with_skipped_note(e, &index))
         .map_err(|e| if index.by_content { by_content_wording(e) } else { e })?;
+    if !module.migrations.is_empty() {
+        let version = path.parent().and_then(project::Project::find).and_then(|r| r.ok()).map(|p| p.version);
+        migrate::check(&module, version.as_deref())?;
+    }
     // The file's own inline functions: recursion and what exported ones call.
     inline::expand(vec![&mut module.clone()]).map_err(|(_, e)| e)?;
     Ok(module)

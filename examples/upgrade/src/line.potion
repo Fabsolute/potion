@@ -1,0 +1,15 @@
+extern module erlang {
+    function round(x: float): int;
+}
+
+// 0.1 kept a line's price in cents; 0.2 keeps it in euros.
+struct Line(name: string, euros: float, count: int = 1) {
+    migrate 0.1 to 0.2 {
+        upgrade euros(cents: int): float {
+            return cents / 100.0;
+        }
+        downgrade cents(euros: float): int {
+            return erlang.round(euros * 100.0);
+        }
+    }
+}

@@ -522,6 +522,30 @@ pub struct Module {
     /// `User.<part>.potion` files): `Span::file` indexes this. Empty when
     /// there is only one file.
     pub parts: Vec<std::path::PathBuf>,
+    /// `migrate 0.1 to 0.2 { ... }` blocks of a server or struct.
+    pub migrations: Vec<Migration>,
+}
+
+/// `migrate 0.1 to 0.2 { upgrade total(total: int): int { ... } }`: how
+/// the state (a server's) or a value (a struct's) of version `from` becomes
+/// that of version `to`, and back. Each `upgrade`/`downgrade` is a private
+/// function of the module, named by [`Migration::function_name`].
+#[derive(Debug, Clone)]
+pub struct Migration {
+    /// The versions as written, and normalized (`0.1` is `0.1.0`).
+    pub from: String,
+    pub to: String,
+    /// `upgrade f(...)`: the newer version's field and its function.
+    pub upgrades: Vec<(String, String)>,
+    /// `downgrade f(...)`: the older version's field and its function.
+    pub downgrades: Vec<(String, String)>,
+    pub span: Span,
+}
+
+impl Migration {
+    pub fn function_name(from: &str, to: &str, up: bool, field: &str) -> String {
+        format!("migrate@{from}@{to}@{}@{field}", if up { "up" } else { "down" })
+    }
 }
 
 /// A `supervisor` declaration's options and children.

@@ -45,7 +45,7 @@ use crate::ast::*;
 /// `limited` names the pure functions whose calls can hit the native limits
 /// (see `rustgen::limited_functions`); without `beam_fallback`, only these get
 /// the `$nif` / `$nif_dirty` pair, the others are a single NIF under their own name.
-pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &HashSet<String>) -> String {
+pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &HashSet<String>, version: Option<&str>) -> String {
     let owned;
     let module = if module.server || module.supervisor.is_some() {
         owned = server_module(module);
@@ -75,6 +75,11 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
         (Vec::new(), Vec::new())
     };
     exports.extend(extra.0.iter().cloned());
+    let state_forms = if module.fields.is_some() && module.supervisor.is_none() { migration_forms(module, version) } else { Vec::new() };
+    if !state_forms.is_empty() {
+        exports.push("{'$potion_state',0}".into());
+        exports.push("{'$potion_migrations',0}".into());
+    }
     if has_pure {
         exports.push(format!("{{{},0}}", atom(NATIVE_PROBE)));
     }
@@ -169,6 +174,7 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
     if file != 0 {
         forms.push(file_attr(0, l));
     }
+    forms.extend(state_forms);
     if has_pure {
         forms.push(format!(
             "{{function,{l},{},0,[{{clause,{l},[],[],[{{atom,{l},false}}]}}]}}",
@@ -907,6 +913,56 @@ fn started(l: usize, m: &str, start: String) -> String {
     format!("{{'case',{l},{start},[{ok},{err}]}}")
 }
 
+/// A server's or struct's `'$potion_state'/0` and `'$potion_migrations'/0`
+/// (see src/runtime/migrate.erl):
+///   '$potion_state'() -> {<<"0.2.0">>, [{total, {default, 0}, <<"int">>}, ...]}.
+///   '$potion_migrations'() -> [{<<"0.1.0">>, <<"0.2.0">>,
+///       [{total, fun 'migrate@0.1.0@0.2.0@up@total'/1, [total]}], Downs}].
+fn migration_forms(module: &Module, version: Option<&str>) -> Vec<String> {
+    let l = module.span.line.max(1);
+    let vsn = match version.and_then(|v| crate::version::Version::parse(v).ok()) {
+        Some(v) => binary_lit(l, &v.normalized()),
+        None => format!("{{atom,{l},undefined}}"),
+    };
+    let list = |items: Vec<String>| items.into_iter().rev().fold(format!("{{nil,{l}}}"), |acc, i| format!("{{cons,{l},{i},{acc}}}"));
+    let tuple = |items: &[String]| format!("{{tuple,{l},[{}]}}", items.join(","));
+    let fields: Vec<String> = module
+        .fields
+        .iter()
+        .flatten()
+        .map(|f| {
+            let default = match &f.default {
+                Some(d) => tuple(&[format!("{{atom,{l},default}}"), FnGen::default().expr(d, &Env::new())]),
+                None => format!("{{atom,{l},none}}"),
+            };
+            tuple(&[format!("{{atom,{l},{}}}", atom(&f.name)), default, binary_lit(l, &f.ty.to_string())])
+        })
+        .collect();
+    let state = tuple(&[vsn, list(fields)]);
+    let arity = |name: &str| module.functions.iter().find(|f| f.name == name).map(|f| f.params.iter().map(|p| p.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
+    let convs = |list_of: &[(String, String)]| {
+        list(
+            list_of
+                .iter()
+                .map(|(field, name)| {
+                    let params = arity(name);
+                    let fun = format!("{{'fun',{l},{{function,{},{}}}}}", atom(name), params.len());
+                    tuple(&[format!("{{atom,{l},{}}}", atom(field)), fun, list(params.iter().map(|p| format!("{{atom,{l},{}}}", atom(p))).collect())])
+                })
+                .collect(),
+        )
+    };
+    let steps: Vec<String> = module
+        .migrations
+        .iter()
+        .map(|m| {
+            let downs = if m.downgrades.is_empty() && !m.upgrades.is_empty() { format!("{{atom,{l},none}}") } else { convs(&m.downgrades) };
+            tuple(&[binary_lit(l, &m.from), binary_lit(l, &m.to), convs(&m.upgrades), downs])
+        })
+        .collect();
+    vec![function(l, "$potion_state", 0, &[clause(l, &[], &[state])]), function(l, "$potion_migrations", 0, &[clause(l, &[], &[list(steps)])])]
+}
+
 /// The function every server module exports that turns a `server<T>` value
 /// (a pid or a registered name) into a pid.
 pub const PID_OF_SERVER: &str = "pid@";
@@ -1102,11 +1158,13 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
             clause(l, &[h.clone(), msg.clone(), t.clone()], &[remote(l, "gen_server", "call", &[h.clone(), msg.clone(), t.clone()])]),
         ],
     ));
+    // code_change(Old, S, Extra) -> 'Potion.migrate@':code_change(?MODULE, Old, S, Extra).
+    let (old, extra) = (var(l, "Old"), var(l, "Extra"));
     forms.push(function(
         l,
         "code_change",
         3,
-        &[clause(l, &[var(l, "_Old"), s.clone(), var(l, "_Extra")], &[format!("{{tuple,{l},[{{atom,{l},ok}},{s}]}}")])],
+        &[clause(l, &[old.clone(), s.clone(), extra.clone()], &[remote(l, crate::migrate::MODULE, "code_change", &[me.clone(), old, s.clone(), extra])])],
     ));
     // `server<T>` used as a `pid<...>`: a pid stays, a registered name
     // (a supervisor's child) becomes the pid running now.

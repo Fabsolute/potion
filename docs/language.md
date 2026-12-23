@@ -1918,6 +1918,66 @@ module News {
   `[]`, `publish` and `leave` do nothing, and `join` raises.
 - Keys never become atoms, and no Elixir is needed.
 
+## Migrating state
+
+A running server keeps its state when it gets new code (`potion start
+--watch`, `bin/<name> update`). When the state of a version differs from the
+one before, a `migrate` block in the server (or in a struct, for its values
+inside a state) says how one becomes the other:
+
+```potion
+extern module erlang {
+    function round(x: float): int;
+}
+
+// 0.1 kept the total in cents: Wallet(cents: int, owner: string).
+server Wallet(euros: float = 0.0, owner: string = "guest", note: string = "") {
+    migrate 0.1 to 0.2 {
+        upgrade euros(cents: int): float {
+            return cents / 100.0;
+        }
+        downgrade cents(euros: float): int {
+            return erlang.round(euros * 100.0);
+        }
+    }
+
+    export call euros(wallet: Wallet): float {
+        return wallet.euros;
+    }
+}
+```
+
+- `migrate A to B`: the versions are potion.toml's `version`s, read as
+  versions, not numbers: `0.10` is newer than `0.9`, `0.1` is `0.1.0`, and
+  `0.2.1` and `1.0.0-rc.1` are versions too. `migrate` and `to` are words
+  only here.
+- `upgrade f(...)`: `f` is a field of version `B`, made from the fields of
+  version `A` taken as parameters (names and types as they were). The
+  return type is the field's type. `downgrade` goes back: a field of `A`
+  from the fields of `B`. It is optional.
+- Fields a block does not name follow the automatic rules, and so does a
+  server without blocks: a field with the same name and type is kept, a new
+  field gets its default (`note` above), a removed field is dropped
+  (`cents`). A field whose type changed without an `upgrade`, a new field
+  without a default, or a function value in the state needs a restart of
+  the server, which starts from its initial state.
+- Blocks chain: `0.1 to 0.2` and `0.2 to 0.3` take a 0.1 state to 0.3. A
+  direct block (`0.1 to 0.3`, even an empty one) wins over a chain. A
+  version without a block did not change the state: blocks `0.1 to 0.2`
+  and `0.5 to 0.6` take 0.3 to 0.6 with the second one.
+- A version older than the oldest block cannot be converted (a restart).
+  Neither can going back past a block that has an `upgrade` and no
+  `downgrade`.
+- A block ends at a version the project has reached: `migrate 0.2 to 0.3`
+  with `version = "0.2.0"` is an error. Each pair of versions has one
+  block, and a block cannot call a server: it runs while servers are being
+  updated.
+- Struct values in the state (in its fields, lists, maps and tuples) are
+  converted by their struct's own blocks.
+
+The [upgrade example](../examples/upgrade) has a server with two blocks and
+a struct with one.
+
 ## Partial declarations
 
 A `module`, `struct` or `server` can be split over several files with
@@ -1962,6 +2022,8 @@ partial struct User {
   `partial pure module` makes only that part's functions pure.
 - A server's `call`s and `cast`s can be in any part; `init`, `receive` and
   `terminate` are in one part each.
+- `migrate` blocks can be in any part; a pair of versions has one block in
+  all parts.
 - The declaration's private functions, `type`s and structs are visible in
   every part. A name is defined once in all parts: the error shows both
   places.

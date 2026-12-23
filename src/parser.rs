@@ -177,6 +177,7 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
             partial: false,
             parens: false,
             parts: Vec::new(),
+            migrations: Vec::new(),
         };
         return Ok(module);
     }
@@ -1043,6 +1044,7 @@ impl Parser {
             partial: false,
             parens: false,
             parts: Vec::new(),
+            migrations: Vec::new(),
         })
     }
 
@@ -1050,6 +1052,7 @@ impl Parser {
         let is_struct = fields.is_some();
         let mut nested: Vec<Module> = Vec::new();
         let mut functions = Vec::new();
+        let mut migrations: Vec<Migration> = Vec::new();
         let mut natives = Vec::new();
         let mut types = Vec::new();
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
@@ -1100,6 +1103,19 @@ impl Parser {
                 let ty = self.ty()?;
                 self.expect(Tok::Semi)?;
                 types.push(TypeDecl { name: tname, params, defaults, converts_to: None, ty, export, native: false, span: tspan });
+                continue;
+            }
+            // `migrate 0.1 to 0.2 { ... }`: `migrate` is contextual.
+            if self.word("migrate") && matches!(self.tok_at(1), Some(Tok::Int(_) | Tok::Float(_))) {
+                if !is_struct {
+                    return Err(CompileError::new("`migrate` blocks are in a server or a struct: they convert its state or its values", self.span()));
+                }
+                let (m, fs) = self.migrate()?;
+                if let Some(prev) = migrations.iter().find(|p| p.from == m.from && p.to == m.to) {
+                    return Err(CompileError::new(format!("`migrate {} to {}` is written twice (also at line {})", m.from, m.to, prev.span.line), m.span));
+                }
+                migrations.push(m);
+                functions.extend(fs);
                 continue;
             }
             if self.word("partial") && (self.word_at(1, "struct") || self.word_at(1, "server")) {
@@ -1158,7 +1174,99 @@ impl Parser {
             partial: false,
             parens: false,
             parts: Vec::new(),
+            migrations,
         })
+    }
+
+    /// A version after `migrate` or `to`: `0.2`, `1.4.0`, `1.0.0-rc.1`, read
+    /// as text (the tokens it is made of, written without spaces).
+    fn version(&mut self) -> Result<(String, Span)> {
+        let span = self.span();
+        if !matches!(self.peek(), Tok::Int(_) | Tok::Float(_)) {
+            return Err(self.unexpected("a version, as `0.2`"));
+        }
+        let mut text = String::new();
+        let mut end: Option<(usize, usize)> = None;
+        loop {
+            let t = &self.tokens[self.pos];
+            let piece = match &t.tok {
+                Tok::Int(s) | Tok::Float(s) => s.clone(),
+                Tok::Ident(s) if end.is_some() => s.clone(),
+                Tok::Dot => ".".into(),
+                Tok::Minus => "-".into(),
+                _ => break,
+            };
+            if let Some((line, col)) = end {
+                if t.span.line != line || t.span.col != col {
+                    break;
+                }
+            }
+            end = Some((t.span.line, t.span.col + piece.chars().count()));
+            text.push_str(&piece);
+            self.pos += 1;
+        }
+        let v = crate::version::Version::parse(&text).map_err(|e| CompileError::new(e, span))?;
+        Ok((v.normalized(), span))
+    }
+
+    /// `migrate 0.1 to 0.2 { upgrade total(total: int): int { ... } ... }`.
+    fn migrate(&mut self) -> Result<(Migration, Vec<Function>)> {
+        let span = self.advance().span;
+        let (from, fspan) = self.version()?;
+        if !self.word("to") {
+            return Err(self.unexpected("`to` and the newer version: `migrate 0.1 to 0.2 { ... }`"));
+        }
+        self.advance();
+        let (to, _) = self.version()?;
+        if crate::version::Version::parse(&from).unwrap() >= crate::version::Version::parse(&to).unwrap() {
+            return Err(CompileError::new(format!("`migrate {from} to {to}`: the first version is the older one"), fspan));
+        }
+        self.expect(Tok::LBrace)?;
+        let mut m = Migration { from: from.clone(), to: to.clone(), upgrades: Vec::new(), downgrades: Vec::new(), span };
+        let mut functions = Vec::new();
+        while *self.peek() != Tok::RBrace {
+            let up = self.word("upgrade");
+            if !(up || self.word("downgrade")) || !matches!(self.tok_at(1), Some(Tok::Ident(_))) || self.tok_at(2) != Some(&Tok::LParen) {
+                return Err(self.unexpected("`upgrade field(...)` or `downgrade field(...)`"));
+            }
+            let fspan = self.advance().span;
+            let (field, _) = self.ident()?;
+            let list = if up { &mut m.upgrades } else { &mut m.downgrades };
+            if list.iter().any(|(f, _)| *f == field) {
+                return Err(CompileError::new(format!("`{} {field}` is written twice in this block", if up { "upgrade" } else { "downgrade" }), fspan));
+            }
+            let with_patterns = self.params_with_patterns()?;
+            let mut params = Vec::new();
+            for (p, pattern) in with_patterns {
+                if pattern.is_some() {
+                    return Err(CompileError::new("a parameter of `upgrade` or `downgrade` is a field: a name and its type", p.span));
+                }
+                params.push(p);
+            }
+            if !self.eat(&Tok::Colon) {
+                return Err(self.unexpected(&format!("`:` and the type of field `{field}`")));
+            }
+            let ret = self.ty()?;
+            let body = self.block()?;
+            let name = Migration::function_name(&from, &to, up, &field);
+            list.push((field, name.clone()));
+            functions.push(Function {
+                visibility: Visibility::Private,
+                pure: false,
+                native: false,
+                inline: false,
+                name,
+                type_params: Vec::new(),
+                params,
+                ret,
+                receives: None,
+                handler: None,
+                body,
+                span: fspan,
+            });
+        }
+        self.expect(Tok::RBrace)?;
+        Ok((m, functions))
     }
 
     fn extern_module(&mut self) -> Result<ExternModule> {
@@ -3207,5 +3315,28 @@ mod tests {
         // `Core` keeps the built-in types.
         let m = parse(lex("module Core { function f(native: int): Option<int> { let type = native; return (:ok, type); } }").unwrap()).unwrap();
         assert_eq!(m.functions[0].ret.to_string(), "(:ok, int) | :none");
+    }
+}
+
+#[cfg(test)]
+mod migrate_tests {
+    #[test]
+    fn migrate_blocks_parse() {
+        let src = "server C(total: int = 0) {\n    migrate 0.1 to 0.2 {\n        upgrade total(total: int): int { return total / 100; }\n        downgrade total(total: int): int { return total * 100; }\n    }\n    migrate 0.2 to 1.0.0-rc.1 { }\n    migrate 0.9 to 0.10 { }\n}";
+        let m = super::parse(crate::lexer::lex(src).unwrap()).unwrap();
+        let pairs: Vec<(String, String)> = m.migrations.iter().map(|x| (x.from.clone(), x.to.clone())).collect();
+        assert_eq!(pairs, [("0.1.0".into(), "0.2.0".into()), ("0.2.0".into(), "1.0.0-rc.1".into()), ("0.9.0".into(), "0.10.0".into())]);
+        assert_eq!(m.migrations[0].upgrades, [("total".to_string(), "migrate@0.1.0@0.2.0@up@total".to_string())]);
+        assert!(m.functions.iter().any(|f| f.name == "migrate@0.1.0@0.2.0@down@total"));
+        for (bad, want) in [
+            ("module M { migrate 0.1 to 0.2 { } }", "in a server or a struct"),
+            ("struct S(a: int) { migrate 0.2 to 0.1 { } }", "the first version is the older one"),
+            ("struct S(a: int) { migrate 0.1 to 0.2 { } migrate 0.1.0 to 0.2 { } }", "written twice"),
+            ("struct S(a: int) { migrate 01.1 to 0.2 { } }", "is not a version"),
+            ("struct S(a: int) { migrate 0.1 to 0.2 { upgrade a(b: int) { return b; } } }", "the type of field `a`"),
+        ] {
+            let e = super::parse(crate::lexer::lex(bad).unwrap()).unwrap_err();
+            assert!(e.message.contains(want), "{bad}: {}", e.message);
+        }
     }
 }
