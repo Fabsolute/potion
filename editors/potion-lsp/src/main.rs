@@ -1223,6 +1223,8 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
             return Some(topic_items());
         }
     }
+    // A struct value (a server's `state` too), not a running server.
+    let mut value = matches!(binding_type(&r, &bindings, sym), Some(potion::ast::Type::Struct(..)));
     let name = match binding_type(&r, &bindings, sym).and_then(struct_type_name) {
         Some(full) => full,
         _ => {
@@ -1231,12 +1233,53 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
             let def = r.symbols[sym].def;
             let next = |i: usize| r.tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
             match (next(def + 1), next(def + 2)) {
-                (":", t) | ("=", t) if t.starts_with(|c: char| c.is_ascii_uppercase()) => t.to_string(),
+                (":", t) | ("=", t) if t.starts_with(|c: char| c.is_ascii_uppercase()) => {
+                    value = next(def + 1) == ":" || next(def + 3) == "(";
+                    t.to_string()
+                }
                 _ => return None,
             }
         }
     };
+    if value {
+        if let Some(items) = state_fields(text, path, &r, &name) {
+            return Some(items);
+        }
+    }
     members_anywhere(text, path, &r, &name, true, false)
+}
+
+/// After `state.` in a server (a value of a server's type): its fields.
+/// `None` when `name` is not a server.
+fn state_fields(text: &str, path: Option<&Path>, r: &resolve::Resolved, name: &str) -> Option<Vec<CompletionItem>> {
+    let src = match r.local_struct(name) {
+        Some(_) => text.to_string(),
+        None => struct_file(path, r, name)?.0,
+    };
+    let short = name.rsplit('.').next().unwrap_or(name);
+    fn servers(syms: Vec<DocumentSymbol>, name: &str, out: &mut Vec<DocumentSymbol>) {
+        for s in syms {
+            if s.kind == SymbolKind::CLASS && s.name == name {
+                out.push(s);
+            } else {
+                servers(s.children.unwrap_or_default(), name, out);
+            }
+        }
+    }
+    // Every part of a partial server: the fields are in the main one.
+    let mut found = Vec::new();
+    servers(document_symbols(&src), short, &mut found);
+    if found.is_empty() {
+        return None;
+    }
+    Some(
+        found
+            .into_iter()
+            .flat_map(|s| s.children.unwrap_or_default())
+            .filter(|c| c.kind == SymbolKind::FIELD)
+            .map(|c| CompletionItem { label: c.name, kind: Some(CompletionItemKind::FIELD), detail: c.detail, ..Default::default() })
+            .collect(),
+    )
 }
 
 /// Inside `User(`: the struct's fields, as `name: `.
@@ -2592,6 +2635,19 @@ mod tests {
         let labels: Vec<String> = struct_members(&merged, "Counter", true, false).unwrap().into_iter().map(|i| i.label).collect();
         assert!(labels.contains(&"get".to_string()) && labels.contains(&"add".to_string()), "{labels:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn server_state_fields() {
+        let src = "server C(count: int = 0, name: string = \"\") {\n    export call get(state: C): int {\n        return state.;\n    }\n}\nmodule M {\n    export function f(): int {\n        let c = C.start();\n        return c.;\n    }\n}\n";
+        let tdp = |line: u32, col: u32| TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: "file:///C.potion".parse().unwrap() },
+            position: Position::new(line, col),
+        };
+        let labels = |items: Vec<CompletionItem>| items.into_iter().map(|i| i.label).collect::<Vec<_>>();
+        assert_eq!(labels(dot_completions(src, None, &tdp(2, 21)).unwrap()), ["count", "name"]);
+        // a running server: its handlers
+        assert_eq!(labels(dot_completions(src, None, &tdp(8, 17)).unwrap()), ["get"]);
     }
 
     #[test]
