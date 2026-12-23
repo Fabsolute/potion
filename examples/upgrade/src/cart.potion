@@ -1,7 +1,9 @@
 // 0.1: Cart(total_cents: int, lines: list<Line>)
-// 0.2: the total in euros.
-// 0.3: a discount, a new field with a default (no block needed for it);
-//      `owner` became a string, which needs its own upgrade.
+// 0.2: Cart(total: float, lines: list<Line>, owner: atom = :guest):
+//      the total in euros, and a new field `owner`.
+// 0.3: `owner` became a string, which needs its own upgrade (its value is
+//      the 0.2 state's atom); `discount` is a new field with a default (no
+//      block needed for it).
 partial server Cart(total: float = 0.0, lines: list<Line> = [], owner: string = "guest", discount: float = 0.0) {
     // The `migrate` blocks are in cart.migrate.potion.
 
