@@ -24,8 +24,14 @@ main(Tests, Limit) ->
     %% A failure is shown by its test: OTP's own reports (a crash, a
     %% supervisor ending) would only repeat it.
     logger:add_primary_filter(potion_test, {fun logger_filters:domain/2, {stop, sub, [otp]}}),
+    %% Nor the VM's own "Error in process" report of a crashed process: it
+    %% comes late and could land in the middle of a later test's output.
+    logger:add_primary_filter(potion_test_emulator, {fun emulator/2, []}),
     lists:foldl(fun(T, I) -> run(T, I, Limit), I + 1 end, 1, Tests),
     halt(0).
+
+emulator(#{meta := #{error_logger := #{emulator := true}}}, _) -> stop;
+emulator(_, _) -> ignore.
 
 run({Module, Function}, Index, Limit) ->
     Before = registered(),

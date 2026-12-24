@@ -55,7 +55,7 @@ impl Mode {
 /// Compiles to .beam and, unless `BeamOnly`, builds the NIF for pure functions.
 fn build_with(example: &str, source: &str, out_dir: &Path, mode: Mode) {
     let options = potion::Options { beam_fallback: mode != Mode::Native, ..Default::default() };
-    let mut outs = potion::compile_sources_with(vec![(PathBuf::from(example), source.to_string())], &[], &options)
+    let outs = potion::compile_sources_with(vec![(PathBuf::from(example), source.to_string())], &[], &options)
         .unwrap_or_else(|e| panic!("{}", e.render()));
     // The module, and the module of its native functions.
     for out in &outs {
@@ -4735,6 +4735,9 @@ extern module io {
     assert!(stdout.contains("FAIL  Counter: assert in a task\n  --> src/counter.test.potion:59:9\n") && stdout.contains("  left:  4\n  right: 5\n"), "{stdout}");
     assert!(stdout.contains("no line break\n\nFAIL  Counter: printé sans fin de ligne ✓\n  --> src/counter.test.potion:55:9\n") && stdout.contains("  left:  \"çay ☕\"\n  right: \"tea\"\n"), "{stdout}");
     assert!(stdout.ends_with("\n9 tests, 7 failed\n"), "{stdout}");
+    // The VM's late "Error in process" report of the linked crash is not
+    // shown: it could land inside a later test's output.
+    assert!(!stdout.contains("Error in process"), "{stdout}");
     // The same with a terminal that is not UTF-8: the runner writes ASCII.
     let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(["test", "src/counter.potion"]).env("LC_ALL", "C").env("LANG", "C").current_dir(&root).output().unwrap();
     let c_stdout = String::from_utf8_lossy(&out.stdout);
