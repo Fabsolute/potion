@@ -261,12 +261,39 @@ fn pat(p: &mut Pattern, span: Span, fix: &mut dyn FnMut(&mut String, Span) -> bo
     }
 }
 
+thread_local! {
+    /// The `use` lines through which type names were found: the declaration
+    /// that wrote the name, the line's namespace and its file.
+    static TYPE_USES: std::cell::RefCell<Vec<(String, String, u32)>> = Default::default();
+}
+
+/// Notes that `short`, written in `from`, was found as `found`: through a
+/// `use` line of `from` when `found` is that namespace's `short`.
+pub(crate) fn note_use(from: &Module, found: &str, short: &str) {
+    for u in from.uses.iter().filter(|u| found == format!("{}.{short}", u.path)) {
+        TYPE_USES.with(|t| t.borrow_mut().push((from.name.clone(), u.path.clone(), u.span.file)));
+    }
+}
+
 /// Replaces other modules' type names (`Shop.Price`, `Money<int>` from a
 /// `use`d namespace written as `Money.Amount`) with their definitions, in the
 /// module's functions, extern declarations and `type` declarations. The
 /// module part follows the rules of calls (see [`candidates`]); the type must
-/// be `export type`. `modules` gives a module by its full name.
+/// be `export type`. `modules` gives a module by its full name. A `use` line
+/// that a type name needed is marked used.
 pub fn qualified_types(module: &mut Module, modules: &dyn Fn(&str) -> Option<Module>) -> Result<(), CompileError> {
+    TYPE_USES.with(|t| t.borrow_mut().clear());
+    qualified_types_in(module, modules)?;
+    let noted = TYPE_USES.with(|t| std::mem::take(&mut *t.borrow_mut()));
+    for u in module.uses.iter_mut() {
+        if noted.iter().any(|(m, p, f)| *m == module.name && *p == u.path && *f == u.span.file) {
+            u.used = true;
+        }
+    }
+    Ok(())
+}
+
+fn qualified_types_in(module: &mut Module, modules: &dyn Fn(&str) -> Option<Module>) -> Result<(), CompileError> {
     supervisor_children(module, modules)?;
     // Patterns by their shapes, in values, patterns and types.
     crate::patterns::expand(module, modules)?;
@@ -538,6 +565,7 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
         return Err(format!("`{name}` is ambiguous: it can mean {}; write the full name", list.join(" or ")));
     }
     if let Some(s) = structs.pop() {
+        note_use(from, &s.name, name);
         if let Some(owner) = s.private_to.as_ref().filter(|o| **o != from.name && from.private_to.as_ref() != Some(*o)) {
             return Err(format!("struct `{}` is private to module `{owner}` (declare it outside the module to share it)", s.name));
         }
@@ -591,6 +619,7 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
             return Err(format!("`{mref}` in type `{name}` is ambiguous: it can mean {}; write the full name", list.join(" or ")));
         }
     };
+    note_use(from, &target.name, mref);
     let full = format!("{}.{tname}", target.name);
     let Some(d) = target.types.iter().find(|d| d.name == tname) else {
         return Err(format!("module `{}` has no type `{tname}`", target.name));

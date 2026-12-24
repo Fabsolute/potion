@@ -231,6 +231,7 @@ impl<'a> Finder<'a> {
                 return Err(format!("`{mref}` in `{name}` is ambiguous: it can mean {}; write the full name", list.join(" or ")));
             }
         };
+        crate::resolve::note_use(from, &target.name, mref);
         let Some(d) = target.patterns.iter().find(|p| p.name == pname) else { return Ok(None) };
         if !d.export && target.name != from.name {
             return Err(format!("pattern `{pname}` of module `{}` is not exported (mark it `export pattern`)", target.name));

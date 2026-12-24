@@ -1779,6 +1779,36 @@ fn lib_modules_give_way_to_the_program() {
 }
 
 #[test]
+fn use_lines_count_for_type_names() {
+    // A `use` line needed only by a type name (a struct, a module's type) is
+    // used; one that nothing needs is not.
+    let dir = out_dir("use-types");
+    let src = dir.join("src");
+    let _ = std::fs::remove_dir_all(&src);
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("Date.potion"), "namespace Shop;\nstruct Date(day: int);").unwrap();
+    std::fs::write(src.join("Prices.potion"), "namespace Stock;\nmodule Prices { export type Cents = int; }").unwrap();
+    std::fs::write(src.join("Other.potion"), "namespace Other;\nmodule Tools { export function f(): int { return 1; } }").unwrap();
+    let app = "use Shop;\nuse Stock;\nuse Other;\nmodule App {\n    export function day(d: Date): int -> d.day;\n    export function cents(c: Prices.Cents): int -> c;\n}";
+    let main = src.join("App.potion");
+    std::fs::write(&main, app).unwrap();
+    let unused = |w: Vec<potion::error::Warning>| -> Vec<String> { w.into_iter().map(|w| w.message).filter(|m| m.contains("is never used")).collect() };
+    let m = potion::check_file(&main, app, &[]).unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!(unused(potion::typecheck::warnings(&m)), ["`use Other` is never used"]);
+    let outs = potion::compile_files(&[main.clone()], &[]).unwrap_or_else(|e| panic!("{}", e.render()));
+    assert_eq!(unused(outs.iter().flat_map(|o| o.warnings.clone()).collect()), ["`use Other` is never used"]);
+    // In a project, also for a struct of the file that needs the line.
+    let root = dir.join("proj");
+    let _ = std::fs::remove_dir_all(&root);
+    copy_dir(&src, &root.join("src"));
+    std::fs::write(root.join("src/App.potion"), app.replace("module App {", "struct Stamp(when: Date);\nmodule App {").replace("d: Date", "d: Stamp").replace("d.day", "d.when.day")).unwrap();
+    std::fs::write(root.join("potion.toml"), "[project]\nname = \"uses\"\n[build]\nsource = [\"src\"]\noutput = \"out\"\n").unwrap();
+    let project = potion::project::Project::find(&root).unwrap().unwrap();
+    let outs = potion::compile_project(&project, &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    assert_eq!(unused(outs.iter().flat_map(|o| o.warnings.clone()).collect()), ["`use Other` is never used"]);
+}
+
+#[test]
 fn tuples_and_maps() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

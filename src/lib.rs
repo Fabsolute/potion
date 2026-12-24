@@ -596,23 +596,6 @@ fn compile_units(
             return Err(u.err(error));
         }
     }
-    // A `use` line counts for every declaration that has it (the
-    // declarations of its file, and a `partial` declaration with that part):
-    // used by one, used by all; each warning is then given once.
-    {
-        let mut used: std::collections::HashMap<(usize, error::Span), bool> = Default::default();
-        for u in &units {
-            for x in &u.module.uses {
-                *used.entry((u.group, x.span)).or_default() |= x.used;
-            }
-        }
-        for u in &mut units {
-            let group = u.group;
-            for x in &mut u.module.uses {
-                x.used = used[&(group, x.span)];
-            }
-        }
-    }
     // Extern blocks count only for their own file (in a `partial` declaration).
     for u in units.iter().filter(|u| !u.lib) {
         let has = |m: &str, f: &str| shared.modules.get(m).is_some_and(|s| s.functions.iter().any(|(g, _)| g.name == f));
@@ -644,6 +627,24 @@ fn compile_units(
         let result = resolve::qualified_types(&mut u.module, &|n| snapshot.iter().find(|m| m.name == n && !m.is_extern_only() && sees(lib, package, n)).cloned());
         if let Err(error) = result {
             return Err(u.err(error));
+        }
+    }
+    // A `use` line counts for every declaration that has it (the
+    // declarations of its file, and a `partial` declaration with that part):
+    // used by one, used by all, by a call or a type name; each warning is
+    // then given once.
+    {
+        let mut used: std::collections::HashMap<(usize, error::Span), bool> = Default::default();
+        for u in &units {
+            for x in &u.module.uses {
+                *used.entry((u.group, x.span)).or_default() |= x.used;
+            }
+        }
+        for u in &mut units {
+            let group = u.group;
+            for x in &mut u.module.uses {
+                x.used = used[&(group, x.span)];
+            }
         }
     }
     // `potion repl`: the types of its function, which it cannot write.
