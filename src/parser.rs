@@ -1908,6 +1908,28 @@ impl Parser {
                 self.expect(Tok::Semi)?;
                 Ok(Stmt::Return { value, span })
             }
+            // `defer close(file);`, `defer { ... }`: `defer` is a word only
+            // here, before a name, `try` or a block.
+            Tok::Ident(w) if w == "defer" && matches!(self.tok_at(1), Some(Tok::Ident(_) | Tok::LBrace | Tok::Try)) => {
+                self.advance();
+                if *self.peek() == Tok::LBrace {
+                    let body = self.block()?;
+                    self.eat(&Tok::Semi);
+                    return Ok(Stmt::Defer { body, span });
+                }
+                let espan = self.span();
+                let expr = self.expr()?;
+                let call = |e: &Expr| matches!(e.kind, ExprKind::Call(..) | ExprKind::RemoteCall(..) | ExprKind::MethodCall(..) | ExprKind::Pipe(..) | ExprKind::Apply(..) | ExprKind::Field(..));
+                let ok = match &expr.kind {
+                    ExprKind::TryCatch(inner) => call(inner),
+                    _ => call(&expr) && !matches!(expr.kind, ExprKind::Field(..)),
+                };
+                if !ok {
+                    return Err(CompileError::new("`defer` takes a call or a block: `defer close(file);`, `defer try close(file);` or `defer { ... }`", espan));
+                }
+                self.expect(Tok::Semi)?;
+                Ok(Stmt::Defer { body: vec![Stmt::Expr { expr, span: espan }], span })
+            }
             Tok::If => self.if_stmt(),
             // A `for` statement needs no `;` after its `}`; `outer: for ...`
             // names it.

@@ -1755,6 +1755,11 @@ struct Loop {
     /// `for (let i = 0; ...; i++)`: the step's variable and value, and the
     /// environment at the start of a round (what the step sees).
     step: Option<(String, Expr, Env)>,
+    /// Not a loop: the rest of a block after a `defer`, compiled as `try
+    /// Rest after Cleanup end`. It gives `{done, A...}` at the block's end,
+    /// `{ret, V}` and `{exit, Tag, A...}` as a loop's body does, so that
+    /// the next round or the code after the block runs outside the `try`.
+    region: bool,
 }
 
 /// Parts of a pattern compiled for a `case` clause (`match`, `let ... else`).
@@ -1844,6 +1849,10 @@ impl FnGen {
             let Some((last, outer)) = conts.split_last() else {
                 // The end of a loop's body: the next element.
                 if let Some(lp) = self.loops.last().cloned() {
+                    if lp.region {
+                        let values: Vec<String> = lp.carried.iter().map(|o| var(l, &env[&format!("@{o}")])).collect();
+                        return vec![done_tuple(l, &values)];
+                    }
                     return vec![self.next_element(&lp, &env, l)];
                 }
                 return vec![void(l)];
@@ -1878,8 +1887,8 @@ impl FnGen {
                 let brk = matches!(first, Stmt::Break { .. });
                 let inner = self.loops.last().cloned().expect("the type checker allows these only in a loop");
                 let target = match label {
-                    Some(name) => self.loops.iter().rposition(|lp| lp.label.as_deref() == Some(name.as_str())).expect("checked"),
-                    None => self.loops.len() - 1,
+                    Some(name) => self.loops.iter().rposition(|lp| !lp.region && lp.label.as_deref() == Some(name.as_str())).expect("checked"),
+                    None => self.loops.iter().rposition(|lp| !lp.region).expect("checked"),
                 };
                 let values: Vec<String> = inner.carried.iter().map(|o| var(line, &env[&format!("@{o}")])).collect();
                 if target == self.loops.len() - 1 {
@@ -1905,6 +1914,19 @@ impl FnGen {
                 let mut body = vec![format!("{{match,{line},{},{val}}}", var(line, &v))];
                 body.extend(self.seq(rest, env2, conts, line));
                 body
+            }
+            Stmt::Defer { body, .. } => {
+                // try <the rest of the block> after <body> end, and then what
+                // the rest gave: go on after the block, return, or leave a loop.
+                let cleanup = self.cleanup(body, &env, line);
+                let carried = carried_vars(rest, &env);
+                self.loop_count += 1;
+                let region = Loop { id: self.loop_count, label: None, fun: String::new(), tail: None, carried: carried.clone(), step: None, region: true };
+                self.loops.push(region);
+                let code = self.seq(rest, env.clone(), &[], line);
+                self.loops.pop();
+                let protected = format!("{{'try',{line},[{}],[],[],[{cleanup}]}}", code.join(","));
+                self.after_loop(line, protected, &carried, &[], env, conts)
             }
             Stmt::While { label, pattern, cond, body, init, step, .. } => {
                 self.while_stmt(line, label, pattern.as_ref(), cond, body, (init, step), rest, env, conts)
@@ -2303,12 +2325,21 @@ impl FnGen {
         start
     }
 
+    /// The code of a `defer`'s body, run where the `defer` is: it sees no
+    /// loop around (the type checker allows no `break`, `return` or `?`).
+    fn cleanup(&mut self, body: &[Stmt], env: &Env, l: usize) -> String {
+        let loops = std::mem::take(&mut self.loops);
+        let code = self.seq(body, env.clone(), &[], l);
+        self.loops = loops;
+        format!("{{block,{l},[{}]}}", code.join(","))
+    }
+
     /// A new loop's id, fun and elements' variable.
     fn new_loop(&mut self, label: Option<String>, elements: bool, carried: Vec<String>) -> Loop {
         self.loop_count += 1;
         let fun = self.fresh("Loop");
         let tail = elements.then(|| self.fresh("Rest"));
-        Loop { id: self.loop_count, label, fun, tail, carried, step: None }
+        Loop { id: self.loop_count, label, fun, tail, carried, step: None, region: false }
     }
 
     /// Fresh variables for the carried variables, and `env` with them as
@@ -2337,7 +2368,17 @@ impl FnGen {
         let v = var(l, &self.fresh_tmp());
         let returned = self.ret(l, v.clone());
         clauses.push(format!("{{clause,{l},[{}],[],[{returned}]}}", tuple(vec![format!("{{atom,{l},ret}}"), v])));
-        if !self.loops.is_empty() {
+        if self.loops.last().is_some_and(|lp| lp.region) {
+            // Inside the rest of a block after a `defer`: what leaves a loop
+            // around it goes on out of the `try`.
+            let tagv = var(l, &self.fresh_tmp());
+            let outer = self.loops.last().cloned().unwrap();
+            let mut exit_p = vec![format!("{{atom,{l},exit}}"), tagv.clone()];
+            exit_p.extend(after_vals);
+            let mut pass = vec![format!("{{atom,{l},exit}}"), tagv];
+            pass.extend(outer.carried.iter().map(|o| var(l, &after_env[&format!("@{o}")])));
+            clauses.push(format!("{{clause,{l},[{}],[],[{}]}}", tuple(exit_p), tuple(pass)));
+        } else if !self.loops.is_empty() {
             // `break` or `continue` of a loop around this one.
             let tagv = var(l, &self.fresh_tmp());
             let outer = self.loops.last().cloned().unwrap();

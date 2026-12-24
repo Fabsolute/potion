@@ -606,6 +606,7 @@ fn block(s: &mut String, cx: &Ctx, stmts: &[Stmt], lvl: usize) {
                 let t = rust_type(value.ty.as_ref().expect("typed"));
                 writeln!(s, "{i}let mut {}: {t} = {};", var(name), expr(m, value)).unwrap();
             }
+            Stmt::Defer { .. } => unreachable!("the type checker refuses `defer` in pure functions"),
             Stmt::Assign { name, value, .. } => writeln!(s, "{i}{} = {};", var(name), expr(m, value)).unwrap(),
             Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::While { .. } => unreachable!("the type checker keeps loops out of pure functions"),
             Stmt::Return { value: Some(Expr { kind: ExprKind::Call(f, args), .. }), .. }

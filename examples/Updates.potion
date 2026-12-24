@@ -3,9 +3,9 @@
 // other variables holding the old value keep it.
 // Run: potion run examples/Updates.potion demo
 
-struct User(name: string, age: int) { }
+struct User(name: string, age: int) {}
 
-struct Order(id: int, user: User, lines: map<string, int> = {}) { }
+struct Order(id: int, user: User, lines: map<string, int> = {}) {}
 
 server Counter(count: int = 0, by_name: map<string, int> = {}) {
     // A `call` gives the new state by returning `(reply, state)`.

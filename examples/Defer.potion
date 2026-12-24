@@ -1,0 +1,92 @@
+// `defer`: cleanup that runs when its block ends, however the block is
+// left: at its end, by `return`, a failed `?`, `break`/`continue`, or an
+// error. Several run in reverse order.
+// Run: potion run examples/Defer.potion demo
+
+// The process dictionary keeps a log here, to show the order things run in.
+extern module erlang {
+    function put(key: atom, value: list<string>): void;
+    function get(key: atom): list<string>;
+}
+
+module Defer {
+    function log(line: string) {
+        erlang.put(:log, [...erlang.get(:log), line]);
+    }
+
+    function open(path: string): Result<string, string> {
+        if (path == "") {
+            return (:error, "no path");
+        }
+        log("open ${path}");
+        return (:ok, path);
+    }
+
+    function close(file: string) {
+        log("close ${file}");
+    }
+
+    function read_number(file: string): Result<int, string> {
+        return match (Int.parse(file)) {
+            (:ok, n) -> (:ok, n),
+            :none -> (:error, "not a number: ${file}"),
+        };
+    }
+
+    // `close` runs on every path once the file is open: after the
+    // `return`'s value is computed, or when `?` returns the error.
+    export function first_number(path: string): Result<int, string> {
+        const file = open(path)?;
+        defer close(file);
+        const n = read_number(file)?;
+        return (:ok, n * 2);
+    }
+
+    // In a loop body it runs at the end of every round, also on
+    // `continue` and `break`; a block form takes several statements.
+    export function rounds(paths: list<string>): int {
+        let opened = 0;
+        for (const path in paths) {
+            const (:ok, file) = open(path) else {
+                continue;
+            };
+            defer {
+                close(file);
+                log("round done");
+            }
+            if (path == "stop") {
+                break;
+            }
+            opened++;
+        }
+        return opened;
+    }
+
+    // Reverse order; a variable that changes is read `as const`, its value
+    // at the `defer`.
+    export function order(): int {
+        let step = 1;
+        defer log("first, step ${step as const}");
+        step = 2;
+        defer log("second, step ${step as const}");
+        step = 3;
+        return step;
+    }
+
+    // An error still runs the cleanup, and goes on after it.
+    export function failing(): int {
+        defer log("cleaned up after the error");
+        raise "something broke";
+    }
+
+    export function demo(): (Result<int, string>, Result<int, string>, Result<int, string>, int, int, Result<int, Failure>, list<string>) {
+        erlang.put(:log, []);
+        const a = first_number("21");
+        const b = first_number("tea");
+        const c = first_number("");
+        const d = rounds(["1", "", "2", "stop", "3"]);
+        const e = order();
+        const f = try failing();
+        return (a, b, c, d, e, f, erlang.get(:log));
+    }
+}

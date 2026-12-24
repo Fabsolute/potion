@@ -3286,7 +3286,7 @@ fn assignment_and_loop_control() {
         ("module U { export function f(): int { let a = 1; a = \"x\"; return a; } }", "`a` holds `int` values, and this is a `string`"),
         ("module U { export function f(): int { let n = 1; let g = () => n; n = 2; return g(); } }", "`n` is assigned, so this lambda must say which value it reads: `n as const`"),
         ("module U { export function f(): int { let n = 1; let g = () => { n = 3; return 1; }; return g(); } }", "a lambda cannot assign `n`, a variable from outside it"),
-        ("module U { export function f(): int { let n = 1; return n as const; } }", "`n as const` is only for a lambda reading a variable from outside it"),
+        ("module U { export function f(): int { let n = 1; return n as const; } }", "`n as const` is only for a lambda or a `defer` reading a variable from outside it"),
     ];
     for (src, expected) in errors {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
@@ -4818,6 +4818,194 @@ fn field_and_key_assignment() {
         let message = compile_error(&[("U.potion", &src)], &potion::Options::default());
         assert!(message.contains(expected), "{body}: {message}");
     }
+}
+
+#[test]
+fn defer_cleanup() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("defer");
+    let outs = build_bodies(&[("Defer.potion", &read_example("Defer.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &["'Potion.Defer':demo() =:= {{ok, 42}, {error, <<\"not a number: tea\">>}, {error, <<\"no path\">>}, 2, 3, {error, {error, <<\"something broke\">>}}, \
+            [<<\"open 21\">>, <<\"close 21\">>, <<\"open tea\">>, <<\"close tea\">>, <<\"open 1\">>, <<\"close 1\">>, <<\"round done\">>, \
+             <<\"open 2\">>, <<\"close 2\">>, <<\"round done\">>, <<\"open stop\">>, <<\"close stop\">>, <<\"round done\">>, \
+             <<\"second, step 2\">>, <<\"first, step 1\">>, <<\"cleaned up after the error\">>]}"],
+    );
+    let cases = "extern module erlang {\n\
+            function put(k: atom, v: list<string>): void;\n\
+            function get(k: atom): list<string>;\n\
+        }\n\
+        server Box(owner: pid<:cleaned>, n: int = 0) {\n\
+            export call bump(state: Box): (int, Box) {\n\
+                const owner = state.owner;\n\
+                defer send(owner, :cleaned);\n\
+                state.n++;\n\
+                return (state.n, state);\n\
+            }\n\
+        }\n\
+        module C {\n\
+        function log(s: string) { erlang.put(:log, [...erlang.get(:log), s]); }\n\
+        function logged(): list<string> { const l = erlang.get(:log); erlang.put(:log, []); return l; }\n\
+        export function loops(): (int, list<string>) {\n\
+            erlang.put(:log, []);\n\
+            let total = 0;\n\
+            outer: for (const row in [[1, 2, 3], [4, 5], [6]]) {\n\
+                defer log(\"row\");\n\
+                for (const x in row) {\n\
+                    defer log(\"x${x}\");\n\
+                    if (x == 2) { continue; }\n\
+                    if (x == 5) { continue outer; }\n\
+                    if (x == 6) { break outer; }\n\
+                    total += x;\n\
+                }\n\
+                total += 100;\n\
+            }\n\
+            return (total, logged());\n\
+        }\n\
+        export function counting(): (int, list<string>) {\n\
+            erlang.put(:log, []);\n\
+            let sum = 0;\n\
+            for (let i = 0; i < 5; i++) {\n\
+                defer log(\"end ${i}\");\n\
+                if (i == 1) { continue; }\n\
+                if (i == 3) { break; }\n\
+                sum += i;\n\
+            }\n\
+            let k = 0;\n\
+            while (k < 2) {\n\
+                defer log(\"w${k as const}\");\n\
+                k++;\n\
+            }\n\
+            return (sum + k, logged());\n\
+        }\n\
+        export function out_of_block(c: bool): (int, list<string>) {\n\
+            erlang.put(:log, []);\n\
+            let t = 0;\n\
+            if (c) {\n\
+                defer log(\"if\");\n\
+                t = 5;\n\
+                if (t > 1) { defer log(\"inner\"); t += 1; }\n\
+                t *= 2;\n\
+            }\n\
+            t += 1;\n\
+            return (t, logged());\n\
+        }\n\
+        export function value(): (int, list<string>) {\n\
+            erlang.put(:log, []);\n\
+            const v = compute();\n\
+            return (v, logged());\n\
+        }\n\
+        function compute(): int {\n\
+            let n = 10;\n\
+            defer log(\"n=${n as const}\");\n\
+            n = 20;\n\
+            return n + 1;\n\
+        }\n\
+        export function raises(): list<string> {\n\
+            erlang.put(:log, []);\n\
+            const r = try boom();\n\
+            const tag = match (r) { (:error, (_, text)) -> text, _ -> \"none\" };\n\
+            return [...logged(), tag];\n\
+        }\n\
+        function boom(): int {\n\
+            defer log(\"a\");\n\
+            defer { log(\"b\"); raise \"cleanup failed\"; }\n\
+            raise \"first\";\n\
+        }\n\
+        export function in_lambda(): (int, list<string>) {\n\
+            erlang.put(:log, []);\n\
+            const f = (x: int) => { defer log(\"lambda\"); return x * 2; };\n\
+            const v = f(4);\n\
+            log(\"after\");\n\
+            return (v, logged());\n\
+        }\n\
+        export function void_end() {\n\
+            defer log(\"void\");\n\
+            log(\"body\");\n\
+        }\n\
+        export function server(): (int, bool) receives :cleaned {\n\
+            const b = Box.start(owner: self());\n\
+            const n = b.bump();\n\
+            // The cleanup ran before the reply was sent.\n\
+            const first = receive { :cleaned -> true, after 0 -> false };\n\
+            return (n, first);\n\
+        }\n\
+        export function many(n: int): int {\n\
+            let t = 0;\n\
+            for (const i in 1..n) { defer t2(); t += i; }\n\
+            return t;\n\
+        }\n\
+        function t2() { }\n\
+    }\n";
+    let dir2 = out_dir("defer_cases");
+    let outs = build_bodies(&[("C.potion", cases)], &potion::Options::default(), &dir2);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir2,
+        &[
+            "'Potion.C':loops() =:= {108, [<<\"x1\">>,<<\"x2\">>,<<\"x3\">>,<<\"row\">>,<<\"x4\">>,<<\"x5\">>,<<\"row\">>,<<\"x6\">>,<<\"row\">>]}",
+            "'Potion.C':counting() =:= {4, [<<\"end 0\">>,<<\"end 1\">>,<<\"end 2\">>,<<\"end 3\">>,<<\"w0\">>,<<\"w1\">>]}",
+            "'Potion.C':out_of_block(true) =:= {13, [<<\"inner\">>, <<\"if\">>]}",
+            "'Potion.C':out_of_block(false) =:= {1, []}",
+            "'Potion.C':value() =:= {21, [<<\"n=10\">>]}",
+            "'Potion.C':raises() =:= [<<\"b\">>, <<\"a\">>, <<\"cleanup failed\">>]",
+            "'Potion.C':in_lambda() =:= {8, [<<\"lambda\">>, <<\"after\">>]}",
+            "begin erlang:put(log, []), ok = 'Potion.C':void_end(), erlang:get(log) =:= [<<\"body\">>, <<\"void\">>] end",
+            "'Potion.C':server() =:= {1, true}",
+            // Rounds stay in constant stack.
+            "'Potion.C':many(1000000) =:= 500000500000",
+        ],
+    );
+
+    // Errors.
+    let cases: &[(&str, &str)] = &[
+        ("defer { return; }", "`return` cannot be used in `defer`"),
+        ("defer f(g()?);", "`?` cannot be used in `defer`"),
+        ("for (const x in [1]) { defer { break; } f(1); }", "`break` cannot leave a `defer` for a loop around it"),
+        ("for (const x in [1]) { defer { continue; } f(1); }", "`continue` cannot leave a `defer`"),
+        ("let n = 1; defer f(n); n = 2;", "`n` is assigned, so this `defer` must say which value it uses: `n as const`"),
+        ("let n = 1; defer { n = 2; } f(1);", "a `defer` cannot assign `n`, a variable from outside it"),
+        ("let u = U(a: 1); defer { u.a = 2; } f(1);", "a `defer` cannot assign `u`"),
+        ("let m = {\"a\": 1}; defer { m[\"a\"] += 1; } f(1);", "a `defer` cannot assign `m`"),
+        ("defer x;", "`defer` takes a call or a block"),
+        ("defer U(a: 1).a;", "`defer` takes a call or a block"),
+    ];
+    for (body, expected) in cases {
+        let src = format!(
+            "struct U(a: int);\nmodule Q {{ function f(x: int) {{ }} function g(): Result<int, string> {{ return (:ok, 1); }}\n export function h(x: int) {{ {body} }} }}"
+        );
+        let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
+        assert!(message.contains(expected), "{body}: {message}");
+    }
+    let src = "module Q { pure function p(x: int64): int64 { defer { const y = x; } return x; } }";
+    let message = compile_error(&[("Q.potion", src)], &potion::Options::default());
+    assert!(message.contains("pure function `p` cannot use `defer` yet"), "{message}");
+
+    // Fine, with no warning: `defer` as a name, `try` and a pipe, `self()`.
+    let ok = "module Q { function f(x: int) { } function g(x: int): int { return x; }\n\
+        export function h(x: int) receives int {\n\
+            const defer = 3; f(defer);\n\
+            defer try f(1);\n\
+            defer x |> g() |> f();\n\
+            defer { const me = self(); send(me, 1); }\n\
+            f(2);\n\
+        } }";
+    let module = potion::check_file(std::path::Path::new("Q.potion"), ok, &[]).unwrap_or_else(|e| panic!("{}", e.message));
+    let w: Vec<String> = potion::typecheck::warnings(&module).into_iter().map(|w| w.message).collect();
+    assert!(w.is_empty(), "{w:?}");
+    // The last statement of its block.
+    let last = "module Q { function f(x: int) { }\n export function h(c: bool) {\n if (c) { defer f(1); }\n f(2);\n } }";
+    let module = potion::check_file(std::path::Path::new("Q.potion"), last, &[]).unwrap();
+    let w: Vec<(String, usize)> = potion::typecheck::warnings(&module).into_iter().map(|w| (w.message, w.span.line)).collect();
+    assert_eq!(
+        w,
+        [("this `defer` is the last statement of its block, so it runs at once: a `defer` runs when its block ends, so put it before the code it cleans up after".to_string(), 3)]
+    );
 }
 
 #[test]

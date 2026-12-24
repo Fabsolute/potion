@@ -622,6 +622,76 @@ module Bank {
   something that cannot fail is allowed. Neither `try` nor `raise` works
   in pure functions yet.
 
+## `defer`
+
+```potion
+module Files {
+    function open(path: string): Result<string, string> {
+        return path == "" ? (:error, "no path") : (:ok, path);
+    }
+
+    function close(file: string) { }
+
+    function read_line(file: string): Result<string, string> {
+        return (:ok, "42");
+    }
+
+    export function first_number(path: string): Result<int, string> {
+        const file = open(path)?;
+        defer close(file);                    // runs however the block is left
+        const line = read_line(file)?;
+        return match (Int.parse(line)) {
+            (:ok, n) -> (:ok, n),
+            :none -> (:error, "not a number"),
+        };
+    }
+
+    export function each(paths: list<string>): int {
+        let opened = 0;
+        for (const path in paths) {
+            const (:ok, file) = open(path) else {
+                continue;
+            };
+            defer {                           // at the end of every round
+                close(file);
+                close(path);
+            }
+            opened++;
+        }
+        return opened;
+    }
+}
+```
+
+- `defer call;` or `defer { ... }` is a statement: the call or the block
+  runs when the block around the `defer` ends (not the function), however
+  it is left: at its end, by `return`, a failed `?`, `break` or `continue`,
+  or an error (`raise`, a failed match, an error in a call). In a loop body
+  it runs at the end of every round, before the step of a `for (...; ...;
+  ...)`. A `defer` that was not reached does not run.
+- Several in one block run in reverse order. A `return`'s value is computed
+  first, then the `defer`s run; they cannot change it. In a server's `call`
+  they run before the reply is sent.
+- The short form takes a call, also with `|>` or `try`: `defer try
+  close(file);` ignores an error in the cleanup. Its value is dropped.
+- Inside it, no `return`, no `?`, and no `break` or `continue` of a loop
+  outside it. Like a lambda, it reads the variables around it and cannot
+  assign them (nor their fields and keys); a variable that is assigned is
+  read as `n as const`, its value at the `defer`. Unlike a lambda, it runs
+  in the same process: `self()`, `send` and `receive` work as outside.
+- If the cleanup raises, its error replaces the one before (as in Erlang's
+  `try ... after`), and the other `defer`s still run.
+- It does not run when the process is killed or ended by an exit signal
+  from outside. Not in pure functions yet.
+- A `defer` as the last statement of its block runs at once, which gets a
+  warning (as in `if (c) { defer close(f); }`).
+- It compiles to Erlang's `try Rest after Cleanup end` around the rest of
+  the block (in a loop, around the round only, so rounds still run in
+  constant stack). So a call after a `defer` in the same block is not a
+  tail call: a function that calls itself there grows the stack.
+- `defer` is a word only at the start of a statement, before a name,
+  `try` or a block: it can still be a variable's name.
+
 ## `bytes`: binary data
 
 `bytes` is binary data: network packets, file headers, anything that is not

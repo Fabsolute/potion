@@ -882,6 +882,13 @@ pub enum Stmt {
         expr: Expr,
         span: Span,
     },
+    /// `defer close(file);` or `defer { ... }`: `body` runs when the block
+    /// around it ends, however it is left (the end, `return`, `?`,
+    /// `break`/`continue`, an error); several run in reverse order.
+    Defer {
+        body: Vec<Stmt>,
+        span: Span,
+    },
 }
 
 impl Stmt {
@@ -893,6 +900,7 @@ impl Stmt {
             | Stmt::If { span, .. }
             | Stmt::IfLet { span, .. }
             | Stmt::Assign { span, .. }
+            | Stmt::Defer { span, .. }
             | Stmt::Break { span, .. }
             | Stmt::Continue { span, .. }
             | Stmt::While { span, .. }
@@ -1637,7 +1645,7 @@ impl Stmt {
             Stmt::While { pattern, cond, .. } => std::iter::once(cond).chain(pattern.iter().flat_map(|p| p.keys())).collect(),
             Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
-            Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => vec![],
+            Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Defer { .. } => vec![],
         }
     }
 
@@ -1650,6 +1658,7 @@ impl Stmt {
             }
             Stmt::LetPattern { else_body: Some(b), .. } => vec![b.as_slice()],
             Stmt::While { body, init, step, .. } => vec![init.as_slice(), body.as_slice(), step.as_slice()],
+            Stmt::Defer { body, .. } => vec![body.as_slice()],
             _ => vec![],
         };
         let mut out = own;
@@ -1667,7 +1676,7 @@ impl Stmt {
             Stmt::While { pattern, cond, .. } => std::iter::once(cond).chain(pattern.iter_mut().flat_map(|p| p.keys_mut())).collect(),
             Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
-            Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => vec![],
+            Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Defer { .. } => vec![],
         }
     }
 
@@ -1717,6 +1726,7 @@ impl Stmt {
                 expr_blocks_mut(e, &mut out)
             }
             Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            Stmt::Defer { body, .. } => out.push(body),
         }
         out
     }

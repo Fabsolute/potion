@@ -657,6 +657,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 server_self: None,
                 spawning: std::cell::Cell::new(false),
                 in_lambda: false,
+                in_defer: std::cell::Cell::new(false),
                 in_for: std::cell::Cell::new(0),
                 loops: Default::default(),
                 infer: None,
@@ -718,6 +719,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             server_self: server_self.clone().filter(|_| f.visibility != Visibility::Export || f.handler.is_some()),
             spawning: std::cell::Cell::new(false),
             in_lambda: false,
+                in_defer: std::cell::Cell::new(false),
             in_for: std::cell::Cell::new(0),
             loops: Default::default(),
             infer: None,
@@ -936,6 +938,7 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
         }
         let names: Vec<(String, bool)> = f.params.iter().filter(|p| Some(p.name.as_str()) != skip).map(|p| (p.name.clone(), true)).collect();
         lost_changes(&f.body, names, &mut out);
+        defer_at_end(&f.body, &mut out);
     }
     // A server waiting on a `call` to a server of its own type: if it is
     // itself, it never answers.
@@ -1236,6 +1239,8 @@ struct FnCtx<'a> {
     spawning: std::cell::Cell<bool>,
     /// In a lambda.
     in_lambda: bool,
+    /// In the body of a `defer`.
+    in_defer: std::cell::Cell<bool>,
     /// The labels of the `for` statements around (innermost last), for
     /// `break` and `continue`.
     loops: std::cell::RefCell<Vec<Option<String>>>,
@@ -1443,7 +1448,8 @@ impl FnCtx<'_> {
                     return Err(CompileError::new(format!("unknown variable `{name}`: declare it first, as in `let {name} = ...;`"), span));
                 };
                 if level < scopes.floor {
-                    return Err(CompileError::new(format!("a lambda cannot assign `{name}`, a variable from outside it"), span));
+                    let what = if self.in_defer.get() { "`defer`" } else { "lambda" };
+                    return Err(CompileError::new(format!("a {what} cannot assign `{name}`, a variable from outside it"), span));
                 }
                 let id = match kind {
                     Some(Kind::Var(id)) => id,
@@ -1516,6 +1522,28 @@ impl FnCtx<'_> {
             }
             Stmt::Break { label, span } => self.leave_loop("break", label.as_deref(), *span),
             Stmt::Continue { label, span } => self.leave_loop("continue", label.as_deref(), *span),
+            Stmt::Return { span, .. } if self.in_defer.get() => Err(CompileError::new(
+                "`return` cannot be used in `defer`: the block's value is already decided when it runs",
+                *span,
+            )),
+            Stmt::Defer { body, span } => {
+                let span = *span;
+                if self.pure {
+                    return Err(CompileError::new(format!("pure function `{}` cannot use `defer` yet", self.name), span));
+                }
+                // Like a lambda, it reads the variables around it and does
+                // not assign them; unlike one, it runs in this process.
+                let mut inner = scopes.clone();
+                inner.floor = inner.stack.len();
+                inner.push(HashMap::new());
+                let loops = self.loops.replace(Vec::new());
+                let was = self.in_defer.replace(true);
+                let r = self.stmts(body, &mut inner);
+                self.in_defer.set(was);
+                *self.loops.borrow_mut() = loops;
+                r?;
+                Ok(false)
+            }
             Stmt::Return { value: None, .. } if self.infer.is_some() => {
                 self.infer.as_ref().unwrap().borrow_mut().push(Type::Void);
                 Ok(true)
@@ -2139,8 +2167,8 @@ impl FnCtx<'_> {
                 (**vt).clone()
             }
             ExprKind::AsConst(name) => {
-                if !self.in_lambda {
-                    return Err(CompileError::new(format!("`{name} as const` is only for a lambda reading a variable from outside it"), span));
+                if !self.in_lambda && !self.in_defer.get() {
+                    return Err(CompileError::new(format!("`{name} as const` is only for a lambda or a `defer` reading a variable from outside it"), span));
                 }
                 match scopes.lookup(name) {
                     Some(t) => t,
@@ -2151,7 +2179,7 @@ impl FnCtx<'_> {
                 Some(t) => {
                     if let Some((level, Some(Kind::Var(id)))) = scopes.declared(name) {
                         if level < scopes.floor {
-                            LAMBDA_READS.with(|r| r.borrow_mut().push((id, name.clone(), span)));
+                            LAMBDA_READS.with(|r| r.borrow_mut().push((id, name.clone(), span, self.in_defer.get())));
                         }
                     }
                     t
@@ -3133,6 +3161,9 @@ impl FnCtx<'_> {
                 span,
             ));
         }
+        if self.in_defer.get() {
+            return Err(CompileError::new("`?` cannot be used in `defer`: handle the error with `match`, or ignore it with `defer try ...;`", span));
+        }
         if self.in_for.get() > 0 {
             return Err(CompileError::new(
                 "`?` cannot be used in the head of a `for` or `while`, or in a comprehension (`[x in xs -> ...]`): handle the error with `match`, or use `?` in the body of a loop",
@@ -3463,7 +3494,9 @@ impl FnCtx<'_> {
     fn leave_loop(&self, word: &str, label: Option<&str>, span: Span) -> Result<bool> {
         let loops = self.loops.borrow();
         if loops.is_empty() {
-            let msg = if self.in_lambda {
+            let msg = if self.in_defer.get() {
+                format!("`{word}` cannot leave a `defer` for a loop around it")
+            } else if self.in_lambda {
                 format!("`{word}` cannot leave a loop from inside a lambda")
             } else {
                 format!("`{word}` is only for a `for` statement, and there is none around it")
@@ -3484,9 +3517,15 @@ impl FnCtx<'_> {
         let reads = LAMBDA_READS.with(|r| std::mem::take(&mut *r.borrow_mut()));
         let assigned = ASSIGNED.with(|a| std::mem::take(&mut *a.borrow_mut()));
         let counters = COUNTERS.with(|c| std::mem::take(&mut *c.borrow_mut()));
-        let mut bad: Vec<&(u32, String, Span)> = reads.iter().filter(|(id, _, _)| assigned.contains(id) && !counters.contains(id)).collect();
-        bad.sort_by_key(|(_, _, s)| (s.line, s.col));
-        if let Some((_, name, span)) = bad.first() {
+        let mut bad: Vec<&(u32, String, Span, bool)> = reads.iter().filter(|(id, _, _, _)| assigned.contains(id) && !counters.contains(id)).collect();
+        bad.sort_by_key(|(_, _, s, _)| (s.line, s.col));
+        if let Some((_, name, span, true)) = bad.first() {
+            return Err(CompileError::new(
+                format!("`{name}` is assigned, so this `defer` must say which value it uses: `{name} as const` takes the value `{name}` has at the `defer`"),
+                *span,
+            ));
+        }
+        if let Some((_, name, span, _)) = bad.first() {
             return Err(CompileError::new(
                 format!("`{name}` is assigned, so this lambda must say which value it reads: `{name} as const` takes the value `{name}` has when the lambda is made"),
                 *span,
@@ -4183,6 +4222,7 @@ impl FnCtx<'_> {
             server_self: None,
             spawning: std::cell::Cell::new(false),
             in_lambda: true,
+            in_defer: std::cell::Cell::new(false),
             in_for: std::cell::Cell::new(0),
             loops: Default::default(),
             infer: infer.then(|| std::cell::RefCell::new(Vec::new())),
@@ -4471,7 +4511,7 @@ thread_local! {
     static ASSIGNED: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
     /// Reads of an outer `let` in a lambda, without `as const`: an error if
     /// the variable is assigned anywhere (see `FnCtx::lambda_reads_ok`).
-    static LAMBDA_READS: std::cell::RefCell<Vec<(u32, String, Span)>> = Default::default();
+    static LAMBDA_READS: std::cell::RefCell<Vec<(u32, String, Span, bool)>> = Default::default();
 }
 
 /// Whether a `break` in `body` leaves the loop whose body it is (labelled
@@ -4568,6 +4608,21 @@ fn loop_warnings(stmts: &[Stmt], out: &mut Vec<Warning>) {
         }
         for b in s.blocks() {
             loop_warnings(b, out);
+        }
+    }
+}
+
+/// A `defer` as the last statement of its block runs at once.
+fn defer_at_end(stmts: &[Stmt], out: &mut Vec<Warning>) {
+    if let Some(Stmt::Defer { span, .. }) = stmts.last() {
+        out.push(Warning::new(
+            "this `defer` is the last statement of its block, so it runs at once: a `defer` runs when its block ends, so put it before the code it cleans up after",
+            *span,
+        ));
+    }
+    for s in stmts {
+        for b in s.blocks() {
+            defer_at_end(b, out);
         }
     }
 }
