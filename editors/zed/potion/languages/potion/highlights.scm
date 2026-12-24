@@ -174,6 +174,13 @@
 ; Structs: `struct User { name: string }`, `User("Ada", age: 36)`,
 ; `User(name, active: false) ->`, `ada.birthday()`.
 "struct" @keyword
+"interface" @keyword
+(interface_declaration "for" @keyword)
+(interface_declaration name: (identifier) @type)
+(interface_declaration self: (identifier) @type)
+(constrained_type_parameter name: (identifier) @type)
+(interface_handler kind: _ @keyword)
+(interface_handler name: (identifier) @function)
 (struct_declaration name: (identifier) @type)
 (struct_pattern name: (identifier) @type)
 (struct_pattern name: (remote_function name: (identifier) @type))

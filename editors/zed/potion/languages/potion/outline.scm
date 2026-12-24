@@ -9,6 +9,14 @@
   "struct" @context
   name: (identifier) @name) @item
 
+(interface_declaration
+  "interface" @context
+  name: (identifier) @name) @item
+
+(interface_handler
+  kind: _ @context
+  name: (identifier) @name) @item
+
 (struct_field
   name: (field_name) @name
   ":" @context.extra
