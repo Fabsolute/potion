@@ -1728,7 +1728,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     let names = bind_pattern(&tokens, j + 1, close, SymKind::Parameter, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs, &mut remote);
                     scopes.push(names.into_iter().collect());
                     let body = arrow + 1;
-                    let end = if txt(body) == "{" { scan_to(&tokens, body + 1, &[]) + 1 } else { scan_to(&tokens, body, &[","]) };
+                    let end = if txt(body) == "{" { matching_close(&tokens, body) + 1 } else { scan_to(&tokens, body, &[","]) };
                     lambdas.push((end, keep));
                     j = body;
                     continue;

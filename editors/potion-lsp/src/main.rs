@@ -352,6 +352,7 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     .or_else(|| after_dot.then(Vec::new))
                     .unwrap_or_else(|| {
                     let mut items = named_argument_completions(docs, tdp);
+                    items.extend(local_completions(text, here.as_deref(), tdp.position));
                     items.extend(missing_interface_functions(text, here.as_deref(), tdp));
                     items.extend(bound_completions(text, tdp));
                     items.extend(ctor_completions(text, here.as_deref(), tdp).unwrap_or_default());
@@ -2016,6 +2017,90 @@ fn module_exports(target: &Path) -> Option<Vec<CompletionItem>> {
 
 /// An open document's text, else the file on disk.
 /// In a function's `<T: ...>`: `number` (interfaces come with the types).
+/// The variables and parameters in scope at the cursor, with their types.
+/// The names of this file's variables are put at the cursor in place of
+/// the word being typed, `(a, b, ...)`, and those that resolve to a
+/// binding before it are the ones in scope (so lambda, `for`, match-arm
+/// and spawn-block scopes are the resolver's own).
+fn local_completions(text: &str, path: Option<&Path>, pos: Position) -> Vec<CompletionItem> {
+    let line0 = pos.line as usize;
+    let Some(line) = text.lines().nth(line0) else { return Vec::new() };
+    let col = utf16_to_char_col(line, pos.character as usize);
+    let chars: Vec<char> = line.chars().collect();
+    let word = |c: &char| c.is_alphanumeric() || *c == '_';
+    let start = (0..col.min(chars.len())).rev().take_while(|&i| word(&chars[i])).last().unwrap_or(col.min(chars.len()));
+    let end = (col.min(chars.len())..chars.len()).take_while(|&i| word(&chars[i])).last().map_or(col.min(chars.len()), |i| i + 1);
+    let Some(r0) = resolve::resolve(text) else { return Vec::new() };
+    let mut names: Vec<&str> = Vec::new();
+    for sym in &r0.symbols {
+        if matches!(sym.kind, resolve::SymKind::Variable | resolve::SymKind::Parameter) && sym.name != "_" && !names.contains(&sym.name.as_str()) {
+            names.push(&sym.name);
+        }
+    }
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+    let head: String = chars[..start].iter().collect();
+    let tail: String = chars[end..].iter().collect();
+    lines[line0] = format!("{head} ({}) {tail}", names.join(", "));
+    let probe = lines.join("\n");
+    let Some(r) = resolve::resolve(&probe) else { return Vec::new() };
+    let head_cols = head.chars().count();
+    let Some(open) = r.tokens.iter().position(|t| t.line == line0 + 1 && t.col == head_cols + 1 && t.text == "(") else { return Vec::new() };
+    // Types: from the text as it is, else with the line being typed left out.
+    let (res, mut bindings) = potion::typecheck::with_binding_types(|| check(path, text));
+    if res.is_err() {
+        let mut blank: Vec<&str> = text.split('\n').collect();
+        blank[line0] = "";
+        let blank = blank.join("\n");
+        let (res2, b2) = potion::typecheck::with_binding_types(|| check(path, &blank));
+        if res2.is_ok() || b2.len() > bindings.len() {
+            bindings = b2;
+        }
+    }
+    let mut out = Vec::new();
+    for k in (open + 1..open + 2 * names.len()).step_by(2) {
+        let Some(&id) = r.refs.get(&k) else { continue };
+        let sym = &r.symbols[id];
+        if !matches!(sym.kind, resolve::SymKind::Variable | resolve::SymKind::Parameter) || sym.def >= open {
+            continue;
+        }
+        let detail = binding_type(&r, &bindings, id).map(|t| t.to_string()).or_else(|| declared_type(&r.tokens, sym.def));
+        out.push(CompletionItem {
+            label: sym.name.clone(),
+            kind: Some(CompletionItemKind::VARIABLE),
+            detail,
+            sort_text: Some(format!("0{}", sym.name)),
+            ..Default::default()
+        });
+    }
+    out
+}
+
+/// `name: T` as written after the name at `def` (a parameter, `let x: T`).
+fn declared_type(tokens: &[potion_fmt::Token], def: usize) -> Option<String> {
+    if tokens.get(def + 1)?.text != ":" {
+        return None;
+    }
+    let mut out = String::new();
+    let mut depth = 0i32;
+    for t in &tokens[def + 2..] {
+        match t.text.as_str() {
+            "(" | "<" | "[" => depth += 1,
+            ")" | ">" | "]" if depth > 0 => depth -= 1,
+            ")" | "," | "=" | ";" | "{" if depth == 0 => break,
+            _ => {}
+        }
+        match t.text.as_str() {
+            "," => out.push_str(", "),
+            "|" => out.push_str(" | "),
+            x => out.push_str(x),
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 fn bound_completions(text: &str, tdp: &TextDocumentPositionParams) -> Vec<CompletionItem> {
     let Some(line) = text.lines().nth(tdp.position.line as usize) else { return Vec::new() };
     let col = utf16_to_char_col(line, tdp.position.character as usize);
@@ -4112,6 +4197,28 @@ mod tests {
         let tok = |n: usize, needle: &str| r.token_at(n, line(n).find(needle).unwrap()).unwrap();
         assert_eq!(r.symbols[r.refs[&tok(6, "me,")]].def, tok(4, "me"));
         assert_eq!(r.symbols[r.refs[&tok(6, "id)")]].def, tok(3, "id"));
+    }
+
+    #[test]
+    fn local_names() {
+        let src = "module L {\n    function other(zzz: int): int -> zzz;\n\n    export function f(id: int, names: list<string>): int receives int {\n        const me = self();\n        let total = 0;\n        for (const x in [1, 2]) {\n            total += x;\n            \n        }\n        const g = (lam: int) => {\n            \n            return lam;\n        };\n        const r = match (id) {\n            1 -> 0,\n            armv -> armv,\n        };\n        spawn {\n            const inner = 1;\n            \n        }\n        \n        return total;\n    }\n}\n";
+        let names = |line: u32, col: u32| -> Vec<(String, String)> {
+            local_completions(src, None, Position::new(line, col)).into_iter().map(|i| (i.label, i.detail.unwrap_or_default())).collect()
+        };
+        let labels = |line: u32, col: u32| -> Vec<String> { names(line, col).into_iter().map(|(l, _)| l).collect() };
+        // in a `for` body; a lambda's; after them (a block lambda ends at
+        // its `}`, not at its first `;`); in a spawn block
+        assert_eq!(names(8, 12), [("id", "int"), ("names", "list<string>"), ("me", "pid<int>"), ("total", "int"), ("x", "int")].map(|(a, b)| (a.to_string(), b.to_string())));
+        assert_eq!(labels(11, 12), ["id", "names", "me", "total", "lam"]);
+        assert_eq!(labels(20, 12), ["id", "names", "me", "total", "g", "r", "inner"]);
+        assert_eq!(names(22, 8)[4], ("g".to_string(), "(int) => int".to_string()));
+        assert_eq!(labels(22, 8), ["id", "names", "me", "total", "g", "r"]);
+        assert_eq!(labels(1, 40), ["zzz"]);
+        // while typing (the file does not compile): the types still come
+        let typing = src.replace("            const inner = 1;\n", "            const inner = 1;\n            const q = i\n");
+        let typed: Vec<(String, String)> = local_completions(&typing, None, Position::new(20, 23)).into_iter().map(|i| (i.label, i.detail.unwrap_or_default())).collect();
+        assert_eq!(typed.last().unwrap(), &("inner".to_string(), "int".to_string()));
+        assert_eq!(typed[2], ("me".to_string(), "pid<int>".to_string()));
     }
 
     #[test]
