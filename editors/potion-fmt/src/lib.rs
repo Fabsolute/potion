@@ -1490,4 +1490,11 @@ return n;
         let want = "module M {\n    export function f(word: regex = r\"\\w+\"): bool {\n        return \"a\" |> Regex.matches(r\"^te\\\"a${x}\\\\\"im) && g(r\"[,;]\\s*\");\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
     }
+
+    #[test]
+    fn type_arguments() {
+        let src = "module M {\nfunction f(): int {\nconst a = Json.decode< list<User> >(t);\nconst b = first <int>(xs) + x.f<Map<string,int>>(1);\nconst c = a<b && c>(d);\nreturn List.first<int>([]);\n}\n}\n";
+        let want = "module M {\n    function f(): int {\n        const a = Json.decode<list<User>>(t);\n        const b = first<int>(xs) + x.f<Map<string, int>>(1);\n        const c = a < b && c > (d);\n        return List.first<int>([]);\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+    }
 }

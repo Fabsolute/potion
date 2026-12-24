@@ -4326,3 +4326,113 @@ server Tally(count: int = 0) {
           (atom))
         (arrow_body
           (identifier))))))
+
+================
+Type arguments and comparisons
+================
+
+module M {
+    function f(): bool {
+        const u = Json.decode<User>(text)?;
+        const all = Json.decode<list<User>>(text);
+        const n = first<int>(xs) + x.f<map<string, int>>(1);
+        const p = text |> Json.decode<User>();
+        const c = a < b && c > (d);
+        return f(a < b, c > d);
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (try_expression
+              (call_expression
+                (remote_function
+                  (identifier)
+                  (identifier))
+                (type_arguments
+                  (type
+                    (identifier)))
+                (argument_list
+                  (identifier)))))
+          (let_statement
+            (identifier)
+            (call_expression
+              (remote_function
+                (identifier)
+                (identifier))
+              (type_arguments
+                (type
+                  (generic_type
+                    (identifier)
+                    (type
+                      (identifier)))))
+              (argument_list
+                (identifier))))
+          (let_statement
+            (identifier)
+            (binary_expression
+              (call_expression
+                (identifier)
+                (type_arguments
+                  (type
+                    (identifier)))
+                (argument_list
+                  (identifier)))
+              (call_expression
+                (remote_function
+                  (identifier)
+                  (identifier))
+                (type_arguments
+                  (type
+                    (generic_type
+                      (identifier)
+                      (type
+                        (identifier))
+                      (type
+                        (identifier)))))
+                (argument_list
+                  (integer)))))
+          (let_statement
+            (identifier)
+            (binary_expression
+              (identifier)
+              (call_expression
+                (remote_function
+                  (identifier)
+                  (identifier))
+                (type_arguments
+                  (type
+                    (identifier)))
+                (argument_list))))
+          (let_statement
+            (identifier)
+            (binary_expression
+              (binary_expression
+                (identifier)
+                (identifier))
+              (binary_expression
+                (identifier)
+                (parenthesized_expression
+                  (identifier)))))
+          (return_statement
+            (call_expression
+              (identifier)
+              (argument_list
+                (binary_expression
+                  (identifier)
+                  (identifier))
+                (binary_expression
+                  (identifier)
+                  (identifier))))))))))

@@ -66,6 +66,11 @@ module.exports = grammar({
     // asks for `(n: int)` there).
     [$._pattern, $.type],
     [$.method_call_expression, $.field_expression],
+    [$.generic_type, $._expression, $.call_expression],
+    [$._expression, $.call_expression],
+    [$._expression, $.remote_function],
+    [$.generic_type, $.type_arguments],
+    [$.qualified_type, $.remote_function],
     [$.type, $._literal_pattern],
   ],
 
@@ -769,10 +774,22 @@ module.exports = grammar({
       field('value', $._expression),
     )),
 
-    call_expression: $ => prec(PREC.call, seq(
-      field('function', choice($.identifier, $.remote_function)),
-      field('arguments', $.argument_list),
-    )),
+    // (with type arguments, `a < b` stays a comparison unless a whole
+    // `<types>(` follows: decided at parse time)
+    call_expression: $ => choice(
+      prec(PREC.call, seq(
+        field('function', choice($.identifier, $.remote_function)),
+        field('arguments', $.argument_list),
+      )),
+      seq(
+        field('function', choice($.identifier, $.remote_function)),
+        field('type_arguments', $.type_arguments),
+        field('arguments', $.argument_list),
+      ),
+    ),
+
+    // `Json.decode<list<User>>(text)`: the type parameters given by hand.
+    type_arguments: $ => prec.dynamic(1, seq('<', commaSep1($.type), optional(','), '>')),
 
     // `Geometry.area` in `Geometry.area(3, 4)`: an exported function of
     // another module (Geometry.potion).
@@ -793,12 +810,21 @@ module.exports = grammar({
 
     // `User("Ada").birthday()`: a function of the value's struct, with the
     // value first. `ada.birthday()` parses as a remote call.
-    method_call_expression: $ => prec(PREC.call, seq(
-      field('receiver', $._expression),
-      '.',
-      field('name', $.identifier),
-      field('arguments', $.argument_list),
-    )),
+    method_call_expression: $ => choice(
+      prec(PREC.call, seq(
+        field('receiver', $._expression),
+        '.',
+        field('name', $.identifier),
+        field('arguments', $.argument_list),
+      )),
+      prec(PREC.call, seq(
+        field('receiver', $._expression),
+        '.',
+        field('name', $.identifier),
+        field('type_arguments', $.type_arguments),
+        field('arguments', $.argument_list),
+      )),
+    ),
 
     // `match (value) { pattern if guard -> result, ... }`; `match (a, b)`
     // matches the tuple.
