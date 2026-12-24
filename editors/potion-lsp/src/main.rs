@@ -5355,6 +5355,27 @@ mod tests {
     }
 
     #[test]
+    fn program_modules_before_lib_ones() {
+        // `use System;` and a `System.Math`: `Math` is the program's, though lib has a `Math`.
+        let dir = std::env::temp_dir().join(format!("potion-lsp-lib-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Math.potion"), "namespace System;\n\nmodule Math {\n    export function square(x: int): int -> x * x;\n}\n").unwrap();
+        let app = dir.join("App.potion");
+        let text = "use System;\n\nmodule App {\n    export function f(): int -> Math.square(2);\n}\n";
+        std::fs::write(&app, text).unwrap();
+        let labels: Vec<String> = potion_module_completions(text, &app, "Math").unwrap().into_iter().map(|i| i.label).collect();
+        assert!(labels.contains(&"square".to_string()) && !labels.contains(&"sqrt".to_string()), "{labels:?}");
+        let docs = Docs::from([(path_to_uri(&app).unwrap().to_string(), text.to_string())]);
+        let (path, _, _, _) = remote_target(&docs, Some(&app), text, 3, 38).unwrap();
+        assert!(path.ends_with("Math.potion") && path.starts_with(&dir));
+        // without the `use`: lib's
+        let text = "module App {\n    export function f(): float -> Math.sqrt(2.0);\n}\n";
+        let labels: Vec<String> = potion_module_completions(text, &app, "Math").unwrap().into_iter().map(|i| i.label).collect();
+        assert!(labels.contains(&"sqrt".to_string()) && !labels.contains(&"square".to_string()), "{labels:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn packages() {
         // examples/geo_app uses examples/geo_tools: `geo_tools = { path = "../geo_tools" }`
         let dir = std::env::temp_dir().join(format!("potion-lsp-packages-{}", std::process::id()));
