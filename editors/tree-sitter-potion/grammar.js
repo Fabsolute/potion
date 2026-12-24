@@ -108,7 +108,8 @@ module.exports = grammar({
       optional(field('type_parameters', $.type_parameters)),
       field('parameters', $.parameter_list),
       optional(seq(':', field('return_type', $.type))),
-      ';',
+      // `extern rust`: a Potion body, used when the Rust one cannot be.
+      choice(';', field('body', $.block)),
     ),
 
     // Elixir function names ending in `?` or `!` (extern declarations only).

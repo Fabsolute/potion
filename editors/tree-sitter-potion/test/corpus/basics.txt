@@ -3502,3 +3502,53 @@ module M {
                     (identifier))
                   (float)
                   (float))))))))))
+
+================
+Rust function bodies
+================
+
+extern rust module f64 as F64 {
+    pure function sqrt(x: float): float {
+        return x == 0.0 ? 0.0 : 1.0;
+    }
+
+    pure function cbrt(x: float): float;
+}
+
+---
+
+(source_file
+  (extern_module
+    (rust)
+    (identifier)
+    (identifier)
+    (extern_body
+      (extern_function
+        (pure)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (return_statement
+            (binary_expression
+              (identifier)
+              (conditional_expression
+                (try_expression
+                  (float))
+                (float)
+                (float))))))
+      (extern_function
+        (pure)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))))))
