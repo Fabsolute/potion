@@ -90,7 +90,12 @@
   "+" "-" "*" "/" "%"
   "==" "!=" "<" "<=" ">" ">="
   "&&" "||" "|>" "!" "="
+  "+=" "-=" "*=" "/=" "++" "--"
 ] @operator
+
+; `[n in xs -> n * 2]`
+(list_comprehension "->" @operator)
+(map_comprehension "->" @operator)
 
 ["(" ")" "{" "}" "[" "]"] @punctuation.bracket
 (generic_type ["<" ">"] @punctuation.bracket)
@@ -140,7 +145,7 @@
 (function_type "=>" @operator)
 (lambda_parameter name: (identifier) @variable.parameter)
 (or_pattern "|" @operator)
-(if_statement "let" @keyword)
+(binding) @keyword
 
 ; Function values: `Int.to_string`, `System.Math.area` without a call. Modules
 ; start with a capital letter, variables don't, so `m.tea` stays a field.
