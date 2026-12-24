@@ -297,7 +297,7 @@ fn top_loops(f: &Function) -> Vec<LoopRound> {
     for (at, st) in f.body.iter().enumerate() {
         match st {
             Stmt::Let { .. } => scope.extend(let_of(st)),
-            Stmt::LetPattern { .. } => return Vec::new(),
+            Stmt::LetPattern { .. } | Stmt::Assert { .. } => return Vec::new(),
             Stmt::While { init, .. } => {
                 let mut vars = scope.clone();
                 vars.extend(init.iter().filter_map(let_of));
@@ -1827,7 +1827,7 @@ fn subst_stmts(body: &mut [Stmt], sub: &dyn Fn(&Type) -> Type) {
         match s {
             Stmt::Let { ty: Some(t), .. } => *t = sub(t),
             Stmt::LetPattern { pattern, .. } | Stmt::IfLet { pattern, .. } => subst_pat(pattern, sub),
-            Stmt::While { pattern: Some(p), .. } => subst_pat(p, sub),
+            Stmt::While { pattern: Some(p), .. } | Stmt::Assert { pattern: Some(p), .. } => subst_pat(p, sub),
             _ => {}
         }
         for e in s.exprs_mut() {
@@ -2446,6 +2446,7 @@ fn block(s: &mut String, cx: &Ctx, stmts: &[Stmt], lvl: usize) {
             Stmt::Return { value: None, .. } => writeln!(s, "{i}return Ok(());").unwrap(),
             Stmt::LetPattern { pattern, value, else_body, .. } => let_pattern(s, cx, pattern, value, else_body.as_deref(), lvl),
             Stmt::IfLet { .. } => unreachable!("the type checker makes `if (const ...)` a `match`"),
+            Stmt::Assert { .. } => unreachable!("`assert` is never in a pure function"),
             Stmt::Expr { expr: e, .. } => writeln!(s, "{i}let _ = {};", expr(cx, e)).unwrap(),
             Stmt::If { cond, then_body, else_body, .. } => {
                 writeln!(s, "{i}if {} {{", expr(cx, cond)).unwrap();

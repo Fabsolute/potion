@@ -8,6 +8,10 @@ USAGE:
     potion build [<file.potion>...] [-o <dir>] [-I <dir>] [--emit-erl] [--keep-abstr] [--no-nif] [--beam-fallback]
     potion check [<file.potion>...] [-I <dir>]
     potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] [-I <dir>]
+    potion test  [<file.potion>[:<line>]...]
+                              build the tests into <output>/test and run them
+                              (a file: its tests, or its test file's; `:12`:
+                              the test at line 12)
     potion start [--watch]    build an [application] project and run it until stopped
                               (--watch: load each saved change into it, keeping
                               the servers' states)
@@ -66,6 +70,8 @@ struct Opts {
     target: Option<String>,
     watch: bool,
     rest: Vec<String>,
+    /// `file.potion:12` (`potion test`): the line, for each of `files`.
+    lines: Vec<Option<usize>>,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
@@ -79,6 +85,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
     let mut rest = Vec::new();
     let mut target = None;
     let mut watch = false;
+    let mut lines = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -96,11 +103,20 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--beam-fallback" => beam_fallback = true,
             "--target" => target = Some(it.next().ok_or("--target needs a target (linux-x64, linux-arm64)")?.clone()),
             "--watch" => watch = true,
-            _ if a.ends_with(".potion") => files.push(PathBuf::from(a)),
+            _ if a.ends_with(".potion") => {
+                files.push(PathBuf::from(a));
+                lines.push(None);
+            }
+            // `src/bank.test.potion:12`
+            _ if a.rsplit_once(':').is_some_and(|(f, n)| f.ends_with(".potion") && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => {
+                let (f, n) = a.rsplit_once(':').unwrap();
+                files.push(PathBuf::from(f));
+                lines.push(Some(n.parse().map_err(|_| format!("`{a}`: the line is too big"))?));
+            }
             _ => rest.push(a.clone()),
         }
     }
-    Ok(Opts { files, search, out_dir, emit_erl, keep_abstr, no_nif, beam_fallback, target, watch, rest })
+    Ok(Opts { files, search, out_dir, emit_erl, keep_abstr, no_nif, beam_fallback, target, watch, rest, lines })
 }
 
 fn main() -> ExitCode {
@@ -165,13 +181,23 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         println!("dependencies ready: {} (versions in {})", names.join(", "), potion::deps::LOCK_FILE);
         return Ok(());
     }
-    if !matches!(cmd, "build" | "run" | "check" | "start" | "release") {
+    if !matches!(cmd, "build" | "run" | "check" | "start" | "release" | "test") {
         return Err(format!("error: unknown command `{cmd}`\n\n{USAGE}"));
     }
+    if cmd != "test" && opts.lines.iter().any(Option::is_some) {
+        return Err("error: `file.potion:<line>` names a test: it is for `potion test`".into());
+    }
+    // `potion check` and `potion test` take the tests too (and a project's
+    // `test/` folder); the other commands leave them out, unread.
+    let tests = match cmd {
+        "check" => potion::Tests::Check,
+        "test" => potion::Tests::Run,
+        _ => potion::Tests::Leave,
+    };
     // A project: the one the first file belongs to, or the current directory's.
     let start = opts.files.first().cloned().unwrap_or_else(|| PathBuf::from("."));
     let project = match potion::project::Project::find(&start) {
-        Some(Ok(p)) if opts.files.iter().all(|f| p.contains(f)) => Some(p),
+        Some(Ok(p)) if opts.files.iter().all(|f| p.contains(f) || (tests != potion::Tests::Leave && p.in_test_dir(f))) => Some(p),
         Some(Err(e)) => return Err(format!("error: {e}")),
         _ => None,
     };
@@ -194,6 +220,8 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         .clone()
         .or_else(|| project.as_ref().map(|p| p.output.clone()))
         .unwrap_or_else(|| PathBuf::from("_build"));
+    // Tests are built apart from the program.
+    let out_dir = if cmd == "test" { out_dir.join("test") } else { out_dir };
     let no_nif = opts.no_nif || project.as_ref().is_some_and(|p| p.no_nif);
     let opts = &Opts { out_dir: Some(out_dir), no_nif, ..opts.clone() };
     let out_dir = opts.out_dir.as_ref().unwrap();
@@ -204,14 +232,14 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         Some(p) => p.rust_setup().map_err(|e| format!("error: {e}"))?,
         None => potion::RustSetup::default(),
     };
-    let options = potion::Options { beam_fallback: fallback || opts.no_nif, no_nif: opts.no_nif, rust, ..Default::default() };
+    let options = potion::Options { beam_fallback: fallback || opts.no_nif, no_nif: opts.no_nif, rust, tests, ..Default::default() };
     let mut outputs = match &project {
         Some(p) => potion::compile_project(p, &options).map_err(|e| e.render())?,
         None => potion::compile_files_with(&opts.files, &opts.search, &options).map_err(|e| e.render())?,
     };
     // Hex packages: fetched (if needed) and compiled before building.
     let dep_paths = match (&project, cmd) {
-        (Some(p), "build" | "run" | "start" | "release") => potion::deps::ensure(p, potion::deps::Fetch::Locked).map_err(|e| format!("error: {e}"))?,
+        (Some(p), "build" | "run" | "start" | "release" | "test") => potion::deps::ensure(p, potion::deps::Fetch::Locked).map_err(|e| format!("error: {e}"))?,
         _ => Vec::new(),
     };
     let mut run_module = None;
@@ -228,7 +256,18 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
             return Err(format!("error: {}: [application] `supervisor = \"{sup}\"` names no supervisor: {what}", potion::project::FILE));
         }
     }
-    if let Some(p) = &project {
+    // `potion test`: the tests to run, found before anything is built.
+    let selected = if cmd == "test" { Some(select_tests(&outputs, opts)?) } else { None };
+    if selected.as_ref().is_some_and(|s| s.is_empty()) {
+        for out in &outputs {
+            for w in out.render_warnings() {
+                eprint!("{w}");
+            }
+        }
+        println!("no tests found{}", if opts.files.is_empty() { "" } else { " in the given files" });
+        return Ok(());
+    }
+    if let Some(p) = project.as_ref().filter(|_| cmd != "test") {
         // In a project `run` names a module (or a file); listed files narrow the outputs.
         if cmd == "run" && opts.files.is_empty() {
             let (module, rest) = opts.rest.split_first().ok_or("error: `run` needs a module name and a function name")?;
@@ -381,7 +420,9 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         println!("wrote {}", file.display());
         return Ok(());
     }
-    // `[application]`: started first (`run`), or only (`start`).
+    // `[application]`: started first (`run`), or only (`start`); not for
+    // tests, which start what they need.
+    let app = app.filter(|_| cmd != "test");
     let start_app = app.map(|(p, _)| {
         format!(
             "case application:ensure_all_started({}) of {{ok, _}} -> ok; {{error, Why}} -> io:format(standard_error, \"error: application `~s` did not start: ~tp~n\", [{}, Why]), halt(1) end, ",
@@ -402,6 +443,9 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         _ => Vec::new(),
     };
     let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
+    if let Some(selected) = selected {
+        return run_tests(&erl, out_dir, &dep_paths, &env_vars, &apps, &selected);
+    }
     if cmd == "start" && opts.watch {
         let p = project.as_ref().unwrap();
         return watch(p, &options, out_dir, &dep_paths, &env_vars, &start_app.unwrap_or_default(), &apps);
@@ -453,6 +497,159 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     } else {
         Err("error: the Erlang VM exited with an error".into())
     }
+}
+
+/// A test to run: the module it is in (its Potion name) and the test.
+struct Selected {
+    module: String,
+    test: potion::TestInfo,
+}
+
+/// The tests `potion test` runs: all of them, or those of the given files
+/// (a test file's, or the test file next to a source file), at a line if
+/// one is given (the test that starts there or last before it).
+fn select_tests(outputs: &[potion::CompileOutput], opts: &Opts) -> Result<Vec<Selected>, String> {
+    let same = |a: &Path, b: &Path| a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b);
+    let all: Vec<Selected> = outputs
+        .iter()
+        .filter(|o| !o.extern_only && o.kind != "runtime" && o.kind != "native")
+        .flat_map(|o| o.tests.iter().map(|t| Selected { module: o.module.clone(), test: t.clone() }))
+        .collect();
+    if opts.files.is_empty() {
+        return Ok(all);
+    }
+    let mut out: Vec<Selected> = Vec::new();
+    for (file, line) in opts.files.iter().zip(&opts.lines) {
+        let tests_file = if potion::partial::is_test_file(file) { file.clone() } else { potion::partial::test_file_of(file) };
+        let mut here: Vec<&Selected> = all.iter().filter(|s| same(&s.test.path, &tests_file)).collect();
+        if let Some(n) = line {
+            let at = here.iter().filter(|s| s.test.line <= *n).max_by_key(|s| s.test.line).copied();
+            here = match at {
+                Some(s) => vec![s],
+                None => return Err(format!("error: {} has no test at line {n} (or before it)", file.display())),
+            };
+        }
+        for s in here {
+            if !out.iter().any(|o| o.module == s.module && o.test.function == s.test.function) {
+                out.push(Selected { module: s.module.clone(), test: s.test.clone() });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Runs the tests in a fresh VM, one after another (see
+/// src/runtime/test.erl), and shows what failed.
+fn run_tests(erl: &str, out_dir: &Path, dep_paths: &[PathBuf], env_vars: &[(String, String)], apps: &[String], tests: &[Selected]) -> Result<(), String> {
+    use std::io::{BufRead, Write};
+    let bin = |s: &str| format!("<<\"{}\"/utf8>>", s.replace('\\', "\\\\").replace('"', "\\\""));
+    let list: Vec<String> = tests
+        .iter()
+        .map(|s| {
+            format!(
+                "{{{}, {}, {}, {}}}",
+                potion::codegen::atom(&potion::codegen::beam_module(&s.module)),
+                potion::codegen::atom(&s.test.function),
+                bin(&s.module),
+                bin(&s.test.name)
+            )
+        })
+        .collect();
+    // The Hex packages' applications, as `potion run` has them.
+    let started: String = apps
+        .iter()
+        .map(|a| format!("case application:ensure_all_started({}) of {{ok, _}} -> ok; {{error, Why}} -> io:format(standard_error, \"error: application `~s` did not start: ~tp~n\", [{}, Why]), halt(1) end, ", potion::codegen::atom(a), potion::codegen::atom(a)))
+        .collect();
+    let call = format!("{started}'Potion.test@':main([{}]).", list.join(", "));
+    let mut child = Command::new(erl)
+        .args(["-noshell", "+pc", "unicode", "-pa"])
+        .arg(out_dir)
+        .args(dep_paths.iter().flat_map(|p| [std::ffi::OsStr::new("-pa"), p.as_os_str()]))
+        .args(["-eval", &call])
+        .envs(env_vars.iter().map(|(k, v)| (k, v)))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("error: could not run `{erl}`: {e}"))?;
+    let stdout = child.stdout.take().unwrap();
+    let (mut ran, mut failed) = (0usize, 0usize);
+    let mut out = std::io::stdout();
+    for line in std::io::BufReader::new(stdout).lines() {
+        let line = line.map_err(|e| format!("error: {e}"))?;
+        let Some(json) = line.strip_prefix('\u{1f}') else {
+            // What the tests print.
+            let _ = writeln!(out, "{line}");
+            continue;
+        };
+        let result: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("error: the test runner wrote `{json}`: {e}"))?;
+        ran += 1;
+        let text = |k: &str| result.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        let title = format!("{}: {}", text("module"), text("name"));
+        if text("result") == "pass" {
+            let _ = writeln!(out, "PASS  {title}");
+            continue;
+        }
+        failed += 1;
+        let test = tests.iter().find(|s| s.module == text("module") && s.test.name == text("name")).map(|s| &s.test);
+        let _ = write!(out, "{}", show_failure(&title, &result, test));
+    }
+    let status = child.wait().map_err(|e| format!("error: {e}"))?;
+    if !status.success() || ran < tests.len() {
+        return Err(format!("error: the Erlang VM running the tests stopped after {ran} of {} tests", tests.len()));
+    }
+    let noun = if ran == 1 { "test" } else { "tests" };
+    if failed == 0 {
+        println!("\n{ran} {noun}, all passed");
+        Ok(())
+    } else {
+        // The failures are shown: only the exit code is left.
+        println!("\n{ran} {noun}, {failed} failed");
+        std::process::exit(1);
+    }
+}
+
+/// A failed test, as `potion test` shows it: where, the line, and why.
+fn show_failure(title: &str, result: &serde_json::Value, test: Option<&potion::TestInfo>) -> String {
+    let text = |k: &str| result.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    let num = |k: &str| result.get(k).and_then(|v| v.as_u64()).map(|n| n as usize);
+    // Where: the `assert`, the error's line, or the test.
+    let (file, line, col) = match (text("file"), num("line")) {
+        (Some(f), Some(l)) => (PathBuf::from(f), l, num("col")),
+        _ => match test {
+            Some(t) => (t.path.clone(), t.line, Some(t.col)),
+            None => (PathBuf::new(), 0, None),
+        },
+    };
+    let shown = std::env::current_dir().ok().and_then(|d| file.strip_prefix(&d).ok().map(Path::to_path_buf)).unwrap_or_else(|| file.clone());
+    let mut s = format!("\nFAIL  {title}\n");
+    if line > 0 {
+        let gutter = line.to_string();
+        let pad = " ".repeat(gutter.len());
+        let at = match col {
+            Some(c) => format!("{}:{line}:{c}", shown.display()),
+            None => format!("{}:{line}", shown.display()),
+        };
+        let source = std::fs::read_to_string(&file).unwrap_or_default();
+        let code = source.lines().nth(line - 1).unwrap_or("");
+        s.push_str(&format!("{pad}--> {at}\n{pad} |\n{gutter} | {code}\n{pad} |\n"));
+    }
+    match (text("result").as_deref(), text("kind").as_deref()) {
+        (Some("assert"), Some("compare")) => {
+            s.push_str(&format!("  left:  {}\n  right: {}\n", text("left").unwrap_or_default(), text("right").unwrap_or_default()));
+        }
+        (Some("assert"), Some("no_match")) => {
+            s.push_str(&format!("  the pattern does not match: {}\n", text("value").unwrap_or_default()));
+        }
+        (Some("assert"), _) => s.push_str("  the value is false\n"),
+        (Some("error"), _) => s.push_str(&format!("  error: {}\n", text("reason").unwrap_or_default())),
+        (Some("linked"), _) => s.push_str(&format!("  a linked process ended: {}\n", text("reason").unwrap_or_default())),
+        (Some("timeout"), _) => {
+            let ms = num("ms").unwrap_or(60_000);
+            let limit = if ms % 1000 == 0 { format!("{} s", ms / 1000) } else { format!("{ms} ms") };
+            s.push_str(&format!("  still running after {limit}: stopped\n"));
+        }
+        _ => s.push_str(&format!("  {result}\n")),
+    }
+    s
 }
 
 /// `potion start --watch`: runs the application, and loads each saved

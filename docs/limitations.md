@@ -27,6 +27,10 @@ Potion is young. Things that do not exist yet:
 - `i++`, `i--`, `+=`, `-=`, `*=` and `/=` are statements: they give no value.
 - A `for (let i = 0; ...; ...)` declares one counter; its step is one
   assignment.
+- Tests run one at a time, each in a process of its own: there is no
+  `setup` block (call a private function), no `assert_raise` (take the
+  error from `try`), no way to run tests in parallel, and a test's time
+  limit is 60 seconds.
 - Processes have `spawn` and `spawn_link` (a function or a block), `send`,
   `receive`, links, monitors, timers, servers, supervisors, servers opened
   per key and topics: no `trap_exit`, supervisors only start the children

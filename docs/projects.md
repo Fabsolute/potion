@@ -57,6 +57,10 @@ potion run ShoppingCart total 3 9.99
   `target` are skipped.
 - Modules removed from the project have their `.beam`, `.so` and bridge files
   deleted from the output directory on the next build.
+- Test files (`bank.test.potion`) and the `test/` folder next to
+  `potion.toml` are left out of `build`, `run`, `start` and `release`;
+  `potion check` checks them and `potion test` builds them into
+  `<output>/test` and runs them (see [tests](language.md#tests)).
 
 Without a `potion.toml`, everything works on single files as described in
 [the language](language.md#calling-other-modules).

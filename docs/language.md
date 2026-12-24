@@ -2780,6 +2780,85 @@ Outside a project, a module found as `User.potion` brings its
 starts from its main file. The [partial example](../examples/partial) has
 a partial struct and a partial server.
 
+## Tests
+
+```potion
+// file: testing/Fees.potion
+module Fees {
+    function fee(amount: int): int {
+        return amount / 100 + 1;
+    }
+
+    export function withdraw(balance: int, amount: int): int {
+        if (amount < 0) {
+            raise "amount can't be negative";
+        }
+        return balance - amount - fee(amount);
+    }
+}
+```
+
+```potion
+// file: testing/Fees.test.potion
+partial module Fees {
+    test "takes the fee too" {
+        assert fee(300) == 4;                 // a private function of Fees
+        assert withdraw(1000, 300) == 696;
+    }
+
+    test "refuses a negative amount" {
+        assert const (:error, (_, text)) = try withdraw(100, -5);
+        assert text == "amount can't be negative";
+    }
+}
+```
+
+- **Test files.** A file's tests go in its test file, `Fees.test.potion`
+  next to `Fees.potion`: `partial module Fees { ... }` (`partial struct`,
+  `partial server`, without parentheses), with the same namespace. The
+  main declaration need not say `partial`; a test part with no matching
+  declaration is an error. For a `pure module`, the test part is a plain
+  `partial module`: tests are ordinary code.
+- All of the declaration is visible in its test part, private functions
+  included. The test part holds only `test` blocks and private functions
+  (`use` lines and `extern` blocks are fine); those functions are for the
+  tests: the other parts cannot call them. A test part does not count for
+  the warning about a `partial` declaration with only its main part.
+- **`test/` folder.** Tests of several modules go in a project's `test/`
+  folder, next to `potion.toml`: `test/checkout.test.potion` holds a plain
+  `module CheckoutTest` of tests and private functions. The other
+  `.potion` files there are helpers the tests can call; code in the
+  source directories cannot use them.
+- `test` blocks are only in test files (elsewhere an error names the file
+  they go in). `test "name" { ... }` has the body of a void function;
+  `test "name" receives Msg { ... }` takes messages, as a `receives`
+  function does. Two tests of one name in a declaration are an error.
+  `test` and `assert` are contextual words: they stay usable as names.
+- **`assert value;`** takes a bool. For a comparison (`==`, `!=`, `<`,
+  `<=`, `>`, `>=`) a failure shows both sides, each computed once.
+- **`assert const pattern = value;`** (or `assert let`) fails when the
+  pattern does not match, and shows the value; the names it binds live on
+  after it. A `let` that is never reassigned gets the usual warning, and a
+  pattern that always matches is an error, as in `if (const ...)`.
+- `assert` works anywhere in test files and in the `test/` folder, helper
+  functions included, but not in pure functions; elsewhere it is an error.
+  `try` does not catch a failed `assert`: to expect an error, take it
+  apart from `try`, as above.
+- Each test runs in a process of its own, one after another. The servers
+  and supervisors it starts are linked to it and stop when it ends, before
+  the next test starts (their names are fixed). A failed `assert`, an
+  error, the crash of a linked process or 60 seconds fail the test; the
+  others still run. A project's `[application]` is not started: a test
+  starts what it needs (`App.start();`).
+- `potion build`, `start` and `release` leave the test files and `test/`
+  out, unread (an error in them does not stop a build), and a private
+  function only tests call gets no warning and is left out of the output.
+  `potion check` and editors check them; `potion test` builds and runs
+  them (see [the command line](cli.md#tests)).
+
+The [testing example](../examples/testing) has test files of a module and
+a server, and a `test/` folder.
+
 ## Calling other modules
 
 ```potion

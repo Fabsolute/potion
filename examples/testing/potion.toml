@@ -1,0 +1,5 @@
+# Tests: `test` blocks in test files, `assert`, a `test/` folder.
+# Run: cd examples/testing && potion test
+
+[project]
+name = "testing"

@@ -1,0 +1,15 @@
+partial server Counter {
+    // Each test runs in a process of its own: what it starts stops when it
+    // ends, so the next test can start `App` again.
+    test "starts at zero" {
+        App.start();
+        assert App.Counter.get() == 0;
+    }
+
+    test "adds" {
+        App.start();
+        App.Counter.add(2);
+        App.Counter.add(3);
+        assert App.Counter.get() == 5;
+    }
+}

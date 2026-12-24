@@ -140,7 +140,10 @@ impl ExternIndex {
     /// Reads every file of a `potion.toml` project: all of them are parsed,
     /// so Potion modules can be found by the name they declare.
     pub fn scan_project(project: &crate::project::Project) -> ExternIndex {
-        Self::read(project.files(), true)
+        // The `test/` folder too: its files are checked as the others.
+        let mut files = project.files();
+        files.extend(project.test_files());
+        Self::read(files, true)
     }
 
     /// An empty project index, to be filled with [`ExternIndex::with_file`].

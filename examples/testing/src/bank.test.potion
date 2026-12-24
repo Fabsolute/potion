@@ -1,0 +1,13 @@
+// The tests of bank.potion (`potion test src/bank.potion`). They see all of
+// Bank, its private functions too; `potion build` leaves them out.
+partial module Bank {
+    test "takes the fee too" {
+        assert fee(300) == 4;
+        assert withdraw(1000, 300) == 696;
+    }
+
+    test "refuses a negative amount" {
+        assert const (:error, (_, text)) = try withdraw(100, -5);
+        assert text == "amount can't be negative";
+    }
+}

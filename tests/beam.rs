@@ -3817,7 +3817,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("num", potion::codegen::NUM_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("task", potion::codegen::TASK_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("num", potion::codegen::NUM_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
@@ -4572,6 +4572,182 @@ module T {
     let warned = potion::compile_sources_with(vec![(PathBuf::from("U.potion"), "module U { export function f() { Task.start(() => 1); } }".to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
     let warnings: Vec<String> = warned.iter().flat_map(|o| o.warnings.iter().map(|w| w.message.clone())).collect();
     assert!(warnings.iter().any(|w| w.contains("use `spawn { ... }`")), "{warnings:?}");
+}
+
+#[test]
+fn potion_test() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let root = out_dir("potion-test");
+    copy_dir(Path::new("examples/testing"), &root);
+    let _ = std::fs::remove_dir_all(root.join("_build"));
+    let potion = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(&root).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    // The example's tests pass, from both kinds of test files.
+    let (code, stdout, stderr) = potion(&["test"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    for name in ["Bank: takes the fee too", "Bank: refuses a negative amount", "Counter: starts at zero", "Counter: adds", "CheckoutTest: pays from a fresh account", "CheckoutTest: hears from a worker"] {
+        assert!(stdout.contains(&format!("PASS  {name}\n")), "{name}: {stdout}");
+    }
+    assert!(stdout.ends_with("\n6 tests, all passed\n"), "{stdout}");
+    // One file's tests, or the test at a line.
+    let (code, stdout, _) = potion(&["test", "src/bank.potion"]);
+    assert_eq!(code, Some(0));
+    assert!(stdout.ends_with("\n2 tests, all passed\n"), "{stdout}");
+    let (_, stdout, _) = potion(&["test", "src/bank.test.potion:11"]);
+    assert!(stdout.contains("PASS  Bank: refuses a negative amount") && stdout.ends_with("\n1 test, all passed\n"), "{stdout}");
+    let (code, _, stderr) = potion(&["test", "src/bank.test.potion:2"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("has no test at line 2"), "{stderr}");
+    // A build leaves the tests and `test/` out, and has no warning for a
+    // function only the tests call.
+    let (code, stdout, stderr) = potion(&["build"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!stderr.contains("warning"), "{stderr}");
+    assert!(stdout.contains("Potion.Bank.beam") && !stdout.contains("CheckoutTest") && !stdout.contains("Fixtures"), "{stdout}");
+    assert!(root.join("_build/test/Potion.CheckoutTest.beam").is_file());
+
+    // Failures: an `assert` (both sides, each computed once), a pattern, a
+    // raise, a linked crash; the servers a failed test started are gone
+    // before the next test starts them again.
+    let failing = r#"partial server Counter {
+    test "fails with App running" {
+        App.start();
+        App.Counter.add(1);
+        assert App.Counter.get() == 2;
+    }
+
+    test "starts App again" {
+        App.start();
+        assert App.Counter.get() == 0;
+    }
+
+    test "no match" {
+        assert const (:ok, _) = try fail();
+    }
+
+    test "raises" {
+        App.start();
+        fail();
+    }
+
+    test "linked crash" receives int {
+        App.start();
+        spawn_link {
+            fail();
+        }
+        receive {
+            _ -> {},
+            after 1000 -> {}
+        };
+    }
+
+    test "starts App once more" {
+        App.start();
+        assert App.Counter.get() == 0;
+    }
+
+    function fail(): int {
+        raise "boom";
+    }
+}
+"#;
+    std::fs::write(root.join("src/counter.test.potion"), failing).unwrap();
+    let (code, stdout, stderr) = potion(&["test", "src/counter.potion"]);
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("FAIL  Counter: fails with App running\n --> src/counter.test.potion:5:9\n  |\n5 |         assert App.Counter.get() == 2;\n  |\n  left:  1\n  right: 2\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("PASS  Counter: starts App again\n"), "{stdout}");
+    assert!(stdout.contains("FAIL  Counter: no match\n") && stdout.contains("  the pattern does not match: (:error, (:error, \"boom\"))\n"), "{stdout}");
+    assert!(stdout.contains("FAIL  Counter: raises\n  --> src/counter.test.potion:39\n") && stdout.contains("  error: boom\n"), "{stdout}");
+    assert!(stdout.contains("FAIL  Counter: linked crash\n  --> src/counter.test.potion:22:5\n") && stdout.contains("  a linked process ended: boom\n"), "{stdout}");
+    assert!(stdout.contains("PASS  Counter: starts App once more\n"), "{stdout}");
+    assert!(stdout.ends_with("\n6 tests, 4 failed\n"), "{stdout}");
+    // A test file that does not compile fails `potion test` and `check`, not `build`.
+    std::fs::write(root.join("src/bank.test.potion"), "partial module Bank { test \"x\" { assert fee(1) == ; } }").unwrap();
+    assert_eq!(potion(&["build"]).0, Some(0));
+    assert_eq!(potion(&["check"]).0, Some(1));
+    let (code, _, stderr) = potion(&["test"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("src/bank.test.potion:1:"), "{stderr}");
+
+    // A test past its time limit is stopped (the limit given to the runner).
+    let dir = out_dir("potion-test-limit");
+    let slow = "module Slow { export function f(): int { return 1; } }";
+    let slow_test = "partial module Slow { test \"sleeps\" receives int { receive { _ -> {}, after 5000 -> {} }; } test \"next\" { assert f() == 1; } }";
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Slow.potion"), slow).unwrap();
+    std::fs::write(dir.join("Slow.test.potion"), slow_test).unwrap();
+    let options = potion::Options { tests: potion::Tests::Run, ..Default::default() };
+    let outs = potion::compile_files_with(&[dir.join("Slow.potion")], &[], &options).unwrap_or_else(|e| panic!("{}", e.render()));
+    for out in &outs {
+        potion::erlc(&potion::write_forms(out, &dir).unwrap(), &dir).unwrap();
+    }
+    let tests = &outs.iter().find(|o| o.module == "Slow").unwrap().tests;
+    assert_eq!(tests.iter().map(|t| (t.name.as_str(), t.line)).collect::<Vec<_>>(), [("sleeps", 1), ("next", 1)]);
+    let list: Vec<String> = tests.iter().map(|t| format!("{{'Potion.Slow', '{}', <<\"Slow\">>, <<\"{}\">>}}", t.function, t.name)).collect();
+    let out = Command::new("erl")
+        .args(["-noshell", "-pa"])
+        .arg(&dir)
+        .args(["-eval", &format!("'Potion.test@':main([{}], 200).", list.join(", "))])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("\"result\":\"timeout\"") && text.contains("\"ms\":200") && text.contains("\"result\":\"pass\""), "{text}");
+
+    // Where tests and `assert` may be, and what test files hold.
+    let errors = out_dir("potion-test-errors");
+    let err = |files: &[(&str, &str)]| -> String {
+        let _ = std::fs::remove_dir_all(&errors);
+        std::fs::create_dir_all(&errors).unwrap();
+        for (n, t) in files {
+            std::fs::write(errors.join(n), t).unwrap();
+        }
+        match potion::compile_files_with(&[errors.join(files[0].0)], &[], &potion::Options::default()) {
+            Ok(_) => panic!("expected an error: {files:?}"),
+            Err(e) => e.error.message,
+        }
+    };
+    let main = "module M { function h(): int { return 1; } export function f(): int { return h(); } }";
+    let cases: &[(&[(&str, &str)], &str)] = &[
+        (&[("M.potion", "module M { test \"x\" { } export function f(): int { return 1; } }")], "`test` blocks go in the test file `M.test.potion`, next to `M.potion`"),
+        (&[("M.potion", "module M { export function f(): int { assert 1 == 1; return 1; } }")], "`assert` is for tests"),
+        (&[("M.potion", main), ("M.test.potion", "partial module M { export function g(): int { return 1; } }")], "`g` cannot be exported"),
+        (&[("M.potion", main), ("M.test.potion", "partial module M { type T = int; }")], "type `T` goes in `M.potion`"),
+        (&[("M.potion", main), ("M.test.potion", "module M { test \"a\" { } }")], "holds the tests of `M.potion`: `partial module M"),
+        (&[("M.potion", main), ("M.test.potion", "partial pure module M { test \"a\" { } }")], "tests are ordinary code"),
+        (&[("M.potion", "module M { export function f(): int { return helper(); } }"), ("M.test.potion", "partial module M { function helper(): int { return 1; } test \"a\" { assert helper() == 1; } }")], "`helper` is a function of the test file `M.test.potion`: only its tests can use it"),
+        (&[("M.potion", main), ("M.test.potion", "partial module M { test \"a\" { } test \"a\" { } }")], "test \"a\" is also at line 1"),
+        (&[("M.potion", main), ("M.test.potion", "partial module M { test \"a\" { assert const x = f(); } }")], "so this `assert` can never fail"),
+        (&[("M.potion", main), ("M.test.potion", "partial module M { test \"a\" { assert f(); } }")], "`assert` takes a bool"),
+        (&[("M.potion", main), ("M.test.potion", "partial module M { pure function p(n: int64): int64 { assert n == 1; return n; } test \"a\" { assert p(1) == 1; } }")], "`assert` can never be used in a pure function"),
+        (&[("M.potion", main), ("M.test.potion", "partial module M { test \"a\" { receive { _ -> {} }; } }")], "write `receives T` after the test's name: `test \"a\" receives T { ... }`"),
+    ];
+    for (files, expected) in cases {
+        let message = err(files);
+        assert!(message.contains(expected), "{files:?}: {message}");
+    }
+    // `assert` and `test` stay names elsewhere.
+    let names = "module N { function assert(b: bool): bool { return b; } export function f(): bool { const test = true; assert(test); return assert(test); } }";
+    potion::compile_sources_with(vec![(PathBuf::from("N.potion"), names.to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    // Code in `src/` cannot use the `test/` folder.
+    std::fs::write(root.join("src/bank.test.potion"), "partial module Bank { }").unwrap();
+    std::fs::write(root.join("src/uses.potion"), "module Uses { export function f(): int { return Fixtures.balance(); } }").unwrap();
+    let (code, _, stderr) = potion(&["check"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("`Fixtures` is in the `test/` folder: only tests can use it"), "{stderr}");
+    // The editor's check too, which checks test files as the others.
+    let uses = root.join("src/uses.potion");
+    let message = potion::check_file(&uses, &std::fs::read_to_string(&uses).unwrap(), &[]).unwrap_err().message;
+    assert!(message.contains("`Fixtures` is in the `test/` folder"), "{message}");
+    let checkout = root.join("test/checkout.test.potion");
+    potion::check_file(&checkout, &std::fs::read_to_string(&checkout).unwrap(), &[]).unwrap();
 }
 
 #[test]

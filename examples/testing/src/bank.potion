@@ -1,0 +1,13 @@
+module Bank {
+    // Private, but the test file next to this one can call it.
+    function fee(amount: int): int {
+        return amount / 100 + 1;
+    }
+
+    export function withdraw(balance: int, amount: int): int {
+        if (amount < 0) {
+            raise "amount can't be negative";
+        }
+        return balance - amount - fee(amount);
+    }
+}

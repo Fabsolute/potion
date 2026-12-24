@@ -436,7 +436,8 @@ fn check_server(module: &Module) -> Result<Option<Type>> {
     let state = module.struct_type().unwrap();
     let mut message = Type::Void;
     for f in &module.functions {
-        if f.receives.is_some() {
+        // A test runs in a process of its own.
+        if f.receives.is_some() && !module.tests.blocks.iter().any(|t| t.function == f.name) {
             return Err(CompileError::new(
                 "a server takes messages with `receive(state: S, message: T): S`, not `receives`",
                 f.span,
@@ -1092,6 +1093,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 spawning: std::cell::Cell::new(false),
                 in_lambda: false,
                 spawned: false,
+                test_code: false,
                 in_defer: std::cell::Cell::new(false),
                 in_for: std::cell::Cell::new(0),
                 loops: Default::default(),
@@ -1107,6 +1109,10 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     }
 
     let module = &mut *module;
+    let tests = module.tests.clone();
+    if let Some(t) = tests.blocks.iter().find(|t| !tests.allowed_in(t.span.file)) {
+        return Err(CompileError::new("`test` blocks go in a test file: `Bank.test.potion`, next to `Bank.potion`, or a project's `test/` folder", t.span));
+    }
     let mut lints = Vec::new();
     let module_name = module.name.clone();
     let struct_fields = |n: &str| (if n == module_name { Some(&sigs) } else { others.get(n) }).and_then(|i| i.get(STRUCT)).and_then(|s| s.fields.clone());
@@ -1158,10 +1164,11 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             try_ok: std::cell::Cell::new(true),
             receives: f.receives.clone(),
             // In a server, its handlers and private functions run in its process.
-            server_self: server_self.clone().filter(|_| f.visibility != Visibility::Export || f.handler.is_some()),
+            server_self: server_self.clone().filter(|_| (f.visibility != Visibility::Export || f.handler.is_some()) && tests.part != Some(f.span.file) && !tests.blocks.iter().any(|t| t.function == f.name)),
             spawning: std::cell::Cell::new(false),
             in_lambda: false,
             spawned: false,
+            test_code: tests.allowed_in(f.span.file),
                 in_defer: std::cell::Cell::new(false),
             in_for: std::cell::Cell::new(0),
             loops: Default::default(),
@@ -1177,6 +1184,16 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             // A default body copied in: told at the struct's `: Money`.
             Some((n, iface, span)) => CompileError::new(format!("the default body of `{iface}.{n}` does not fit `{}`: {}", module.name.rsplit('.').next().unwrap_or(&module.name), e.message), *span),
             None => e,
+        });
+        // A test is told by its name.
+        let returns = returns.map_err(|mut e| {
+            if let Some(t) = tests.blocks.iter().find(|t| t.function == f.name) {
+                e.message = e
+                    .message
+                    .replace(&format!("after the return type of `{}`", f.name), &format!("after the test's name: `test \"{}\" receives T {{ ... }}`", t.name))
+                    .replace(&format!("`{}`", f.name), &format!("test \"{}\"", t.name));
+            }
+            e
         })?;
         let lets = LETS.with(|l| std::mem::take(&mut *l.borrow_mut()));
         if !f.name.starts_with(EXTERN_BODY_PREFIX) {
@@ -1317,7 +1334,14 @@ pub fn unused_functions(module: &Module) -> Vec<&Function> {
     let mut stack: Vec<&Function> = module
         .functions
         .iter()
-        .filter(|f| f.visibility == Visibility::Export || f.handler.is_some() || (module.server && (f.name == "init" || f.name == "terminate")) || f.name.starts_with("child@") || f.name.starts_with("migrate@"))
+        .filter(|f| {
+            f.visibility == Visibility::Export
+                || f.handler.is_some()
+                || (module.server && (f.name == "init" || f.name == "terminate"))
+                || f.name.starts_with("child@")
+                || f.name.starts_with("migrate@")
+                || module.tests.blocks.iter().any(|t| t.function == f.name)
+        })
         .collect();
     while let Some(f) = stack.pop() {
         if !reached.insert(f.name.as_str()) {
@@ -1332,6 +1356,22 @@ pub fn unused_functions(module: &Module) -> Vec<&Function> {
         }
     }
     module.functions.iter().filter(|f| !reached.contains(f.name.as_str())).collect()
+}
+
+/// The functions `names` call, themselves included, as far as they go.
+fn reached_from(module: &Module, names: &[String]) -> std::collections::HashSet<String> {
+    let mut reached = std::collections::HashSet::new();
+    let mut stack: Vec<String> = names.to_vec();
+    while let Some(name) = stack.pop() {
+        let Some(f) = module.functions.iter().find(|f| f.name == name) else { continue };
+        if !reached.insert(name) {
+            continue;
+        }
+        let mut calls = Vec::new();
+        f.body.iter().for_each(|s| local_calls_stmt(s, &module.name, &mut calls));
+        stack.extend(calls);
+    }
+    reached
 }
 
 /// Warnings for a (parsed or checked) file, given by its first declaration
@@ -1390,10 +1430,12 @@ fn topic_warnings(module: &Module, out: &mut Vec<Warning>) {
 pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
     let mut out: Vec<Warning> = module.lints.clone();
     topic_warnings(module, &mut out);
+    // Functions only the (left out) test files call.
+    let for_tests = reached_from(module, &module.tests.used);
     out.extend(unused_functions(module)
         .into_iter()
         // The Potion body of an `extern rust` function is there when needed.
-        .filter(|f| !f.name.starts_with(EXTERN_BODY_PREFIX))
+        .filter(|f| !f.name.starts_with(EXTERN_BODY_PREFIX) && !for_tests.contains(&f.name))
         .map(|f| {
             Warning::new(
                 format!("function `{}` is never used (it is not exported and no exported function calls it); it is left out of the output", f.name),
@@ -1471,7 +1513,8 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
         s.blocks().into_iter().flatten().for_each(|s| own_calls_stmt(s, me, out));
     }
     if module.server {
-        for f in module.functions.iter().filter(|f| f.handler.is_some() || f.visibility != Visibility::Export) {
+        // (The test part runs in the tests' processes.)
+        for f in module.functions.iter().filter(|f| (f.handler.is_some() || f.visibility != Visibility::Export) && module.tests.part != Some(f.span.file)) {
             f.body.iter().for_each(|s| own_calls_stmt(s, &module.name, &mut out));
         }
     }
@@ -1521,7 +1564,7 @@ fn extern_calls_expr(e: &Expr, out: &mut Vec<(String, String)>) {
     e.children().into_iter().for_each(|a| extern_calls_expr(a, out));
 }
 
-fn local_calls_stmt(s: &Stmt, module: &str, out: &mut Vec<String>) {
+pub fn local_calls_stmt(s: &Stmt, module: &str, out: &mut Vec<String>) {
     s.exprs().into_iter().for_each(|e| local_calls_expr(e, module, out));
     s.blocks().into_iter().flatten().for_each(|s| local_calls_stmt(s, module, out));
 }
@@ -1906,6 +1949,8 @@ struct FnCtx<'a> {
     in_lambda: bool,
     /// In the block of `spawn { ... }` (not in a lambda in it).
     spawned: bool,
+    /// In test code (a test file, or a project's `test/` folder): `assert` works.
+    test_code: bool,
     /// In the body of a `defer`.
     in_defer: std::cell::Cell<bool>,
     /// The labels of the `for` statements around (innermost last), for
@@ -2062,6 +2107,86 @@ impl FnCtx<'_> {
         Ok(returned)
     }
 
+    /// `let pattern = value (else { ... });`, or `assert const pattern = value;`
+    /// (`assert`: the pattern must be able to fail).
+    #[allow(clippy::too_many_arguments)]
+    fn let_pattern(&self, pattern: &mut Pattern, value: &mut Expr, else_body: Option<&mut Vec<Stmt>>, constant: bool, span: Span, assert: bool, scopes: &mut Scopes) -> Result<bool> {
+        if pattern.has_or() {
+            return Err(CompileError::new(
+                "`|` alternatives can be used in `match`, `receive` and `if (const ...)`, not in `let` or `const`",
+                pattern.span().unwrap_or(span),
+            ));
+        }
+        let vt = self.value_expr(value, scopes, Mode::Value(None))?;
+        let mut seen: Vec<&str> = Vec::new();
+        for (name, span) in pattern.names() {
+            if seen.contains(&name) {
+                return Err(CompileError::new(format!("`{name}` appears twice in this pattern"), span));
+            }
+            seen.push(name);
+        }
+        let bound = match self.bind_pat(pattern, &vt, scopes)? {
+            Some(bound) => bound,
+            None => {
+                // Says what is wrong (a tuple pattern on a map, ...).
+                let mut b = Vec::new();
+                self.bind(pattern, &vt, value.span, scopes, &mut b).map_err(|err| match &value.kind {
+                    ExprKind::Map(entries) => shorthand_hint(err, entries),
+                    _ => err,
+                })?;
+                return Err(CompileError::new(format!("this pattern can never match a `{vt}`"), span));
+            }
+        };
+        match else_body {
+            _ if assert => {
+                if useful(&[vec![to_p(pattern)]], &[P::Any], &[vt.clone()]).is_none() {
+                    return Err(CompileError::new(
+                        format!("this pattern matches every `{vt}`, so this `assert` can never fail: write `{} ... = ...;` without `assert`", if constant { "const" } else { "let" }),
+                        span,
+                    ));
+                }
+            }
+            None if !covers_let(pattern, &vt) => {
+                return Err(CompileError::new(
+                    format!("this pattern does not match every `{vt}`: add `else {{ ... }}` (`let pattern = value else {{ return ...; }};`) or use `match`"),
+                    span,
+                ));
+            }
+            None => {}
+            Some(body) => {
+                if useful(&[vec![to_p(pattern)]], &[P::Any], &[vt.clone()]).is_none() {
+                    return Err(CompileError::new("this pattern always matches, so the `else` block never runs: remove it", span));
+                }
+                if !self.block(body, scopes)? {
+                    return Err(CompileError::new(
+                        "the `else` block of `let ... else` must leave the function with `return` on every path",
+                        span,
+                    ));
+                }
+            }
+        }
+        let spans: Vec<(String, Span)> = pattern.names().into_iter().map(|(n, s)| (n.to_string(), s)).collect();
+        // A parameter's pattern (`f((a, b): ...)`) is no `let`.
+        let parameter = matches!(&value.kind, ExprKind::Var(v) if v.contains('@'));
+        let (mut ids, mut names) = (Vec::new(), Vec::new());
+        for (name, t) in bound {
+            let at = spans.iter().find(|(n, _)| *n == name).map(|(_, s)| *s);
+            if let Some(s) = at {
+                record(&name, s, &t);
+            }
+            let kind = if constant { Kind::Const } else { Kind::Var(next_binding()) };
+            if let Kind::Var(id) = kind {
+                ids.push(id);
+                names.push(name.clone());
+            }
+            scopes.declare(&name, t, kind, at.unwrap_or(span))?;
+        }
+        if !parameter && !ids.is_empty() {
+            note_let(ids, names, span);
+        }
+        Ok(false)
+    }
+
     fn stmt(&self, stmt: &mut Stmt, scopes: &mut Scopes) -> Result<bool> {
         match stmt {
             Stmt::Let { name, ty, value, constant, span } => {
@@ -2118,73 +2243,30 @@ impl FnCtx<'_> {
                     }
                 })
             }
-            Stmt::LetPattern { pattern, value, else_body, constant, span } => {
-                if pattern.has_or() {
+            Stmt::LetPattern { pattern, value, else_body, constant, span } => self.let_pattern(pattern, value, else_body.as_mut(), *constant, *span, false, scopes),
+            Stmt::Assert { pattern, value, constant, span } => {
+                if self.pure {
+                    return Err(CompileError::new("`assert` can never be used in a pure function: it has side effects", *span));
+                }
+                if !self.test_code {
                     return Err(CompileError::new(
-                        "`|` alternatives can be used in `match`, `receive` and `if (const ...)`, not in `let` or `const`",
-                        pattern.span().unwrap_or(*span),
+                        "`assert` is for tests: it works in a test file (`Bank.test.potion`, next to `Bank.potion`) and in a project's `test/` folder",
+                        *span,
                     ));
                 }
-                let vt = self.value_expr(value, scopes, Mode::Value(None))?;
-                let mut seen: Vec<&str> = Vec::new();
-                for (name, span) in pattern.names() {
-                    if seen.contains(&name) {
-                        return Err(CompileError::new(format!("`{name}` appears twice in this pattern"), span));
-                    }
-                    seen.push(name);
-                }
-                let bound = match self.bind_pat(pattern, &vt, scopes)? {
-                    Some(bound) => bound,
+                match pattern {
+                    Some(pattern) => self.let_pattern(pattern, value, None, *constant, *span, true, scopes),
                     None => {
-                        // Says what is wrong (a tuple pattern on a map, ...).
-                        let mut b = Vec::new();
-                        self.bind(pattern, &vt, value.span, scopes, &mut b).map_err(|err| match &value.kind {
-                            ExprKind::Map(entries) => shorthand_hint(err, entries),
-                            _ => err,
-                        })?;
-                        return Err(CompileError::new(format!("this pattern can never match a `{vt}`"), *span));
-                    }
-                };
-                match else_body {
-                    None if !covers_let(pattern, &vt) => {
-                        return Err(CompileError::new(
-                            format!("this pattern does not match every `{vt}`: add `else {{ ... }}` (`let pattern = value else {{ return ...; }};`) or use `match`"),
-                            *span,
-                        ));
-                    }
-                    None => {}
-                    Some(body) => {
-                        if useful(&[vec![to_p(pattern)]], &[P::Any], &[vt.clone()]).is_none() {
-                            return Err(CompileError::new("this pattern always matches, so the `else` block never runs: remove it", *span));
-                        }
-                        if !self.block(body, scopes)? {
+                        let t = self.expr(value, scopes)?;
+                        if t != Type::Bool {
                             return Err(CompileError::new(
-                                "the `else` block of `let ... else` must leave the function with `return` on every path",
-                                *span,
+                                format!("`assert` takes a bool, as in `assert total == 31;` (or a pattern: `assert const (:ok, n) = value;`); found `{t}`"),
+                                value.span,
                             ));
                         }
+                        Ok(false)
                     }
                 }
-                let spans: Vec<(String, Span)> = pattern.names().into_iter().map(|(n, s)| (n.to_string(), s)).collect();
-                // A parameter's pattern (`f((a, b): ...)`) is no `let`.
-                let parameter = matches!(&value.kind, ExprKind::Var(v) if v.contains('@'));
-                let (mut ids, mut names) = (Vec::new(), Vec::new());
-                for (name, t) in bound {
-                    let at = spans.iter().find(|(n, _)| *n == name).map(|(_, s)| *s);
-                    if let Some(s) = at {
-                        record(&name, s, &t);
-                    }
-                    let kind = if *constant { Kind::Const } else { Kind::Var(next_binding()) };
-                    if let Kind::Var(id) = kind {
-                        ids.push(id);
-                        names.push(name.clone());
-                    }
-                    scopes.declare(&name, t, kind, at.unwrap_or(*span))?;
-                }
-                if !parameter && !ids.is_empty() {
-                    note_let(ids, names, *span);
-                }
-                Ok(false)
             }
             Stmt::Assign { name, value, span, .. } => {
                 let span = *span;
@@ -5550,6 +5632,7 @@ impl FnCtx<'_> {
             spawning: std::cell::Cell::new(false),
             in_lambda: true,
             spawned: false,
+            test_code: self.test_code,
             in_defer: std::cell::Cell::new(false),
             in_for: std::cell::Cell::new(0),
             loops: Default::default(),
@@ -5644,6 +5727,7 @@ impl FnCtx<'_> {
             spawning: std::cell::Cell::new(false),
             in_lambda: false,
             spawned: true,
+            test_code: self.test_code,
             in_defer: std::cell::Cell::new(false),
             in_for: std::cell::Cell::new(0),
             loops: Default::default(),
@@ -6392,7 +6476,7 @@ fn lost_changes(body: &[Stmt], names: Vec<(String, bool)>, out: &mut Vec<Warning
         for s in stmts {
             match s {
                 Stmt::Let { name, .. } => names.push((name.clone(), true)),
-                Stmt::LetPattern { pattern, .. } => names.extend(pattern.names().into_iter().map(|(n, _)| (n.to_string(), true))),
+                Stmt::LetPattern { pattern, .. } | Stmt::Assert { pattern: Some(pattern), .. } => names.extend(pattern.names().into_iter().map(|(n, _)| (n.to_string(), true))),
                 _ => {}
             }
         }

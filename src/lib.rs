@@ -51,6 +51,33 @@ pub struct Options {
     /// potion.toml's `version`, which `migrate` blocks compare with (`None`
     /// outside a project).
     pub version: Option<String>,
+    /// What happens to tests (test files, `test` blocks, a project's `test/` folder).
+    pub tests: Tests,
+}
+
+/// What a compilation does with tests.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tests {
+    /// Checked as the rest, left out of the output (`potion check`, editors).
+    #[default]
+    Check,
+    /// Left out, unread (`potion build`, `start`, `release`): an error in a
+    /// test file does not stop the build. A function only tests call gets no
+    /// warning.
+    Leave,
+    /// Compiled, to be run (`potion test`): see [`CompileOutput::tests`].
+    Run,
+}
+
+/// A test of a compiled module: its name, the function that runs it, and
+/// where its `test` block is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestInfo {
+    pub name: String,
+    pub function: String,
+    pub path: PathBuf,
+    pub line: usize,
+    pub col: usize,
 }
 
 /// The Rust code a program's pure functions may call through `extern rust`.
@@ -117,6 +144,9 @@ pub struct CompileOutput {
     /// With `no_nif`: the `extern rust` functions (`Block.f`) whose Potion
     /// bodies run instead.
     pub bodies: Vec<String>,
+    /// With [`Tests::Run`]: the module's tests (exported functions of no
+    /// parameters), in the order of their files.
+    pub tests: Vec<TestInfo>,
 }
 
 impl CompileOutput {
@@ -198,7 +228,12 @@ pub fn compile_sources_with(
 /// `source` directories only. One output per file, sorted by path.
 pub fn compile_project(project: &project::Project, options: &Options) -> Result<Vec<CompileOutput>, FileError> {
     let mut sources = Vec::new();
-    for path in project.files() {
+    let mut files = project.files();
+    match options.tests {
+        Tests::Leave => files.retain(|p| !partial::is_test_file(p)),
+        Tests::Check | Tests::Run => files.extend(project.test_files()),
+    }
+    for path in files {
         let source = std::fs::read_to_string(&path).map_err(|e| FileError {
             path: path.clone(),
             source: String::new(),
@@ -242,10 +277,12 @@ fn compile_units(
     }
     let mut groups = 0usize;
     // One unit for each declaration of a group of files (see `partial`).
+    let in_test_dir = |p: &Path| project.is_some_and(|pr| pr.in_test_dir(p));
     let mut parse_group = |mut files: Vec<(PathBuf, String)>| -> Result<Vec<Unit>, FileError> {
         partial::order_group(&mut files);
         groups += 1;
-        match partial::parse_group(&files, builtin::prelude()) {
+        let test_dir = files.first().is_some_and(|(p, _)| in_test_dir(p));
+        match partial::parse_group_in(&files, builtin::prelude(), test_dir) {
             Ok((decls, warnings)) => {
                 let parts = if files.len() > 1 { files.clone() } else { Vec::new() };
                 let mut out: Vec<Unit> = decls
@@ -289,8 +326,13 @@ fn compile_units(
                     continue;
                 }
                 done.push(path.clone());
+                if options.tests == Tests::Leave && partial::is_test_file(path) {
+                    let error = CompileError::new("this is a test file: `potion test` builds and runs it", Default::default());
+                    return Err(FileError { path: path.clone(), source: String::new(), error });
+                }
                 let group: Vec<(PathBuf, String)> = partial::group_on_disk(path)
                     .into_iter()
+                    .filter(|p| options.tests != Tests::Leave || !partial::is_test_file(p))
                     .map(|p| match files.iter().find(|(f, _)| externs_same_path(f, &p)) {
                         Some((f, s)) => (f.clone(), s.clone()),
                         None => {
@@ -374,8 +416,10 @@ fn compile_units(
                     if units.iter().any(known) {
                         continue;
                     }
+                    // A module found this way: its tests are not this program's.
                     let group = partial::group_on_disk(&path)
                         .into_iter()
+                        .filter(|p| !partial::is_test_file(p))
                         .map(|p| {
                             let s = std::fs::read_to_string(&p).unwrap_or_default();
                             (p, s)
@@ -463,8 +507,25 @@ fn compile_units(
     // Extern blocks count only for their own file (in a `partial` declaration).
     for u in units.iter().filter(|u| !u.lib) {
         let has = |m: &str, f: &str| shared.modules.get(m).is_some_and(|s| s.functions.iter().any(|(g, _)| g.name == f));
-        if let Err(error) = partial::check_extern_calls(&u.module, &has) {
+        if let Err(error) = partial::check_extern_calls(&u.module, &has).and_then(|_| partial::check_test_calls(&u.module)) {
             return Err(u.err(error));
+        }
+    }
+    // The modules of the `test/` folder are only for tests.
+    let test_modules: Vec<String> = units.iter().filter(|u| u.module.tests.dir).map(|u| u.module.name.clone()).collect();
+    if !test_modules.is_empty() {
+        for u in units.iter().filter(|u| !u.lib && !u.module.tests.dir) {
+            for (name, span) in remote_modules(&u.module).into_iter().chain(resolve::type_modules(&u.module)) {
+                if test_modules.contains(&name) {
+                    return Err(u.err(CompileError::new(format!("`{name}` is in the `test/` folder: only tests can use it"), span)));
+                }
+            }
+        }
+    }
+    // Leaving the test files out: the functions they call, for the warnings.
+    if options.tests == Tests::Leave {
+        for u in units.iter_mut().filter(|u| !u.lib && !u.module.tests.dir) {
+            u.module.tests.used = partial::test_file_calls(&u.path, &u.module.name);
         }
     }
     // Other modules' types by their definitions.
@@ -624,6 +685,18 @@ fn compile_units(
     for u in &mut units {
         let unused: Vec<String> = typecheck::unused_functions(&u.module).iter().map(|f| f.name.clone()).collect();
         u.module.functions.retain(|f| !unused.contains(&f.name));
+        // Tests run only in `potion test`: elsewhere they and the test part
+        // are left out; there they are exported.
+        let tests = &mut u.module.tests;
+        if options.tests == Tests::Run {
+            for f in u.module.functions.iter_mut().filter(|f| tests.blocks.iter().any(|t| t.function == f.name)) {
+                f.visibility = ast::Visibility::Export;
+            }
+        } else {
+            let part = tests.part;
+            let blocks = std::mem::take(&mut tests.blocks);
+            u.module.functions.retain(|f| !blocks.iter().any(|t| t.function == f.name) && (part.is_none() || Some(f.span.file) != part));
+        }
     }
     // Calls of inline functions get their bodies; the functions go away.
     if let Err((i, error)) = inline::expand(units.iter_mut().map(|u| &mut u.module).collect()) {
@@ -668,6 +741,7 @@ fn compile_units(
         parts: Vec::new(),
         nif: None,
         bodies: Vec::new(),
+        tests: Vec::new(),
     };
     let outputs: Vec<CompileOutput> = units
         .iter()
@@ -690,6 +764,7 @@ fn compile_units(
                     parts: Vec::new(),
                     nif: None,
                     bodies: Vec::new(),
+                    tests: Vec::new(),
                 }];
             }
             let plan = rustgen::plan(&u.module, &program, options.beam_fallback, options.no_nif);
@@ -723,6 +798,7 @@ fn compile_units(
                 parts: Vec::new(),
                 nif: None,
                 bodies: Vec::new(),
+                tests: Vec::new(),
             });
             let main = CompileOutput {
                 module: u.module.name.clone(),
@@ -739,6 +815,19 @@ fn compile_units(
                 parts: u.parts.clone(),
                 nif,
                 bodies: body_notes,
+                tests: u
+                    .module
+                    .tests
+                    .blocks
+                    .iter()
+                    .map(|t| TestInfo {
+                        name: t.name.clone(),
+                        function: t.function.clone(),
+                        path: u.parts.get(t.span.file as usize).map(|(p, _)| p.clone()).unwrap_or_else(|| u.path.clone()),
+                        line: t.span.line,
+                        col: t.span.col,
+                    })
+                    .collect(),
             };
             std::iter::once(main).chain(native_output).collect()
         })
@@ -753,8 +842,12 @@ fn compile_units(
         runtimes.push(runtime(migrate::MODULE, migrate::FORMS, "migrate.erl"));
     }
     // `monitor`, and the `receive`s that take its messages, call this one.
+    // `potion test`: the runner, which takes errors apart as `try` does.
+    if options.tests == Tests::Run {
+        runtimes.push(runtime(codegen::TEST_MODULE, codegen::TEST_FORMS, "test.erl"));
+    }
     let monitor = format!("'{}'", codegen::MONITOR_MODULE);
-    if outputs.iter().any(|o| o.forms.contains(&monitor)) {
+    if options.tests == Tests::Run || outputs.iter().any(|o| o.forms.contains(&monitor)) {
         runtimes.push(runtime(codegen::MONITOR_MODULE, codegen::MONITOR_FORMS, "monitor.erl"));
     }
     let iface = format!("'{}'", codegen::IFACE_MODULE);
@@ -848,7 +941,7 @@ pub fn check_file(path: &Path, source: &str, search: &[PathBuf]) -> Result<ast::
 pub fn index_for(path: &Path, search: &[PathBuf]) -> Result<externs::ExternIndex, CompileError> {
     match project::Project::find(path) {
         Some(Err(e)) => Err(CompileError::new(e, Default::default())),
-        Some(Ok(p)) if p.contains(path) || !path.exists() => Ok(externs::ExternIndex::scan_project(&p)),
+        Some(Ok(p)) if p.contains(path) || p.in_test_dir(path) || !path.exists() => Ok(externs::ExternIndex::scan_project(&p)),
         _ => Ok(externs::ExternIndex::scan(&externs::project_roots(&[path], search))),
     }
 }
@@ -907,14 +1000,21 @@ pub fn check_file_open(
         }
         e
     };
+    let test_dir = matches!(project::Project::find(path), Some(Ok(p)) if p.in_test_dir(path));
     let (decls, _) = if group.len() > 1 {
-        partial::parse_group(&group, builtin::prelude()).map_err(here)?
+        partial::parse_group_in(&group, builtin::prelude(), test_dir).map_err(here)?
     } else {
-        (parser::parse(lexer::lex(source)?)?.split(), Vec::new())
+        let mut decls = parser::parse(lexer::lex(source)?)?.split();
+        for d in &mut decls {
+            d.tests.dir = test_dir;
+        }
+        (decls, Vec::new())
     };
-    // This file's declarations, and the `partial` ones it has a part of.
+    // This file's declarations, and the `partial` ones it has a part of (a
+    // test part too).
     let mine = |d: &ast::Module| {
-        d.span.file == me || (d.partial && (d.functions.iter().any(|f| f.span.file == me) || d.types.iter().any(|t| t.span.file == me)))
+        d.span.file == me
+            || ((d.partial || d.tests.part.is_some()) && (d.functions.iter().any(|f| f.span.file == me) || d.types.iter().any(|t| t.span.file == me)))
     };
     let decls: Vec<ast::Module> = decls.into_iter().filter(mine).collect();
     if decls.is_empty() {
@@ -923,6 +1023,17 @@ pub fn check_file_open(
     if !builtin::is_lib_path(path) && !path.components().any(|c| c.as_os_str() == "lib") {
         if let Some(f) = decls.iter().flat_map(|d| &d.functions).find(|f| f.portable && f.span.file == me) {
             return Err(CompileError::new(PORTABLE_LIB_ONLY, f.span));
+        }
+    }
+    // Only tests use the modules of the `test/` folder.
+    if let Some(Ok(p)) = project::Project::find(path).filter(|_| !test_dir) {
+        for d in &decls {
+            for (name, span) in remote_modules(d).into_iter().chain(resolve::type_modules(d)) {
+                let files = index.module_files(&name);
+                if !files.is_empty() && files.iter().all(|f| p.in_test_dir(f)) {
+                    return Err(here(CompileError::new(format!("`{name}` is in the `test/` folder: only tests can use it"), span)));
+                }
+            }
         }
     }
     let mut whole = decls[0].clone();
@@ -976,7 +1087,7 @@ fn check_declaration(
     inject_extern_bodies(&mut module, &shared)?;
     if index.by_content {
         let files = index.module_files(&module.name);
-        if let Some(other) = files.iter().find(|p| !externs_same_path(p, path) && !(module.partial && partial::same_group(p, path))) {
+        if let Some(other) = files.iter().find(|p| !externs_same_path(p, path) && !((module.partial || module.tests.part.is_some()) && partial::same_group(p, path))) {
             return Err(CompileError::new(
                 format!("{} `{}` is also defined in {}", module.kind(), module.name, other.display()),
                 module.span,
@@ -1019,6 +1130,7 @@ fn check_declaration(
         index.by_content.then_some(all.as_slice()),
     )?;
     partial::check_extern_calls(&module, &|m, f| shared.modules.get(m).is_some_and(|s| s.functions.iter().any(|(g, _)| g.name == f)))?;
+    partial::check_test_calls(&module)?;
     // Other modules by full name, for their types and signatures: the files
     // found above, a lib module, or (for a type of a module those name) a file
     // found the same way.
@@ -1258,7 +1370,7 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
         e.children().into_iter().for_each(|a| expr(a, out));
     }
     fn stmt(s: &Stmt, out: &mut Vec<(String, error::Span)>) {
-        if let Stmt::LetPattern { pattern, span, .. } | Stmt::IfLet { pattern, span, .. } | Stmt::While { pattern: Some(pattern), span, .. } = s {
+        if let Stmt::LetPattern { pattern, span, .. } | Stmt::IfLet { pattern, span, .. } | Stmt::While { pattern: Some(pattern), span, .. } | Stmt::Assert { pattern: Some(pattern), span, .. } = s {
             pat(pattern, *span, out);
         }
         s.exprs().into_iter().for_each(|e| expr(e, out));

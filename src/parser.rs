@@ -195,7 +195,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(),
+            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(),
         };
         return Ok(module);
     }
@@ -574,7 +574,7 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
             let span = s.span();
             match s {
                 Stmt::Let { ty: Some(t), .. } => fix(t, span)?,
-                Stmt::LetPattern { pattern, .. } | Stmt::IfLet { pattern, .. } | Stmt::While { pattern: Some(pattern), .. } => {
+                Stmt::LetPattern { pattern, .. } | Stmt::IfLet { pattern, .. } | Stmt::While { pattern: Some(pattern), .. } | Stmt::Assert { pattern: Some(pattern), .. } => {
                     for t in pattern.types_mut() {
                         fix(t, span)?;
                     }
@@ -873,6 +873,50 @@ impl Parser {
             }
             Some(Tok::Semi | Tok::RParen | Tok::Comma | Tok::Dot) | None => false,
             _ => true,
+        }
+    }
+
+    /// Whether the `assert` at the cursor starts an `assert` statement (and
+    /// is not a name: `assert(x);` calls a function `assert`, `assert = 1;`
+    /// assigns a variable).
+    fn assert_here(&self) -> bool {
+        match self.tok_at(1) {
+            Some(
+                Tok::Let
+                | Tok::Const
+                | Tok::Ident(_)
+                | Tok::Int(_)
+                | Tok::Float(_)
+                | Tok::Str(_)
+                | Tok::Template(_)
+                | Tok::True
+                | Tok::False
+                | Tok::Bang
+                | Tok::Colon
+                | Tok::Try
+                | Tok::Match,
+            ) => true,
+            // `assert (a + b) == c;`, but not `assert(x);`.
+            Some(Tok::LParen) => {
+                let mut depth = 0usize;
+                let mut k = 1;
+                while let Some(t) = self.tok_at(k) {
+                    match t {
+                        Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                        Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return self.tok_at(k + 1) != Some(&Tok::Semi);
+                            }
+                        }
+                        Tok::Eof => return false,
+                        _ => {}
+                    }
+                    k += 1;
+                }
+                false
+            }
+            _ => false,
         }
     }
 
@@ -1373,7 +1417,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(),
+            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(),
         })
     }
 
@@ -1384,7 +1428,52 @@ impl Parser {
         let mut migrations: Vec<Migration> = Vec::new();
         let mut natives = Vec::new();
         let mut types = Vec::new();
+        let mut tests: Vec<TestBlock> = Vec::new();
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
+            // `test "name" { ... }`: `test` is a word only before a string.
+            if self.word("test") && matches!(self.tok_at(1), Some(Tok::Str(_) | Tok::Template(_))) {
+                let tspan = self.advance().span;
+                let nspan = self.span();
+                let Tok::Str(tname) = self.advance().tok else {
+                    return Err(CompileError::new("a test's name is plain text, without `${...}`", nspan));
+                };
+                if tname.trim().is_empty() {
+                    return Err(CompileError::new("a test has a name: `test \"adds the fee\" { ... }`", nspan));
+                }
+                if let Some(prev) = tests.iter().find(|t| t.name == tname) {
+                    return Err(CompileError::new(format!("test \"{tname}\" is also at line {}: two tests have two names", prev.span.line), nspan));
+                }
+                let receives = if self.word("receives") && *self.tok_at(1).unwrap_or(&Tok::Eof) != Tok::LBrace {
+                    self.advance();
+                    Some(self.ty()?)
+                } else {
+                    None
+                };
+                if *self.peek() != Tok::LBrace {
+                    return Err(self.unexpected("`{` and the test's body: `test \"adds the fee\" { ... }`"));
+                }
+                let body = self.block()?;
+                let function = format!("test@{}.{}.{}", tspan.file, tspan.line, tspan.col);
+                functions.push(Function {
+                    bounds: Vec::new(),
+                    visibility: Visibility::Private,
+                    pure: false,
+                    portable: false,
+                    native: false,
+                    inline: false,
+                    name: function.clone(),
+                    type_params: Vec::new(),
+                    params: Vec::new(),
+                    ret: Type::Void,
+                    receives,
+                    handler: None,
+                    clauses: Clauses::None,
+                    body,
+                    span: tspan,
+                });
+                tests.push(TestBlock { name: tname, function, span: tspan });
+                continue;
+            }
             // `type` is only a word here, so it stays usable as a name.
             // `native type int;`: only in lib/Core.potion, checked by the caller.
             let at_type = |k: usize| {
@@ -1501,7 +1590,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations,
-            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(),
+            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Tests { blocks: tests, ..Default::default() },
         })
     }
 
@@ -2631,6 +2720,25 @@ impl Parser {
                 let value = if *self.peek() == Tok::Semi { None } else { Some(self.expr()?) };
                 self.expect(Tok::Semi)?;
                 Ok(Stmt::Return { value, span })
+            }
+            // `assert total == 31;`, `assert const (:ok, n) = parse(s);`:
+            // `assert` is a word only here, before a value or a pattern.
+            Tok::Ident(w) if w == "assert" && self.assert_here() => {
+                self.advance();
+                if matches!(self.peek(), Tok::Let | Tok::Const) {
+                    let constant = self.advance().tok == Tok::Const;
+                    let pattern = self.pattern()?;
+                    self.expect(Tok::Assign)?;
+                    let value = self.expr()?;
+                    if *self.peek() == Tok::Else {
+                        return Err(CompileError::new("`assert const` has no `else`: it fails the test when the pattern does not match", self.span()));
+                    }
+                    self.expect(Tok::Semi)?;
+                    return Ok(Stmt::Assert { pattern: Some(pattern), value, constant, span });
+                }
+                let value = self.expr()?;
+                self.expect(Tok::Semi)?;
+                Ok(Stmt::Assert { pattern: None, value, constant: false, span })
             }
             // `defer close(file);`, `defer { ... }`: `defer` is a word only
             // here, before a name, `try` or a block.

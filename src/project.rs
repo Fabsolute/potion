@@ -321,6 +321,26 @@ impl Project {
         out
     }
 
+    /// The `test/` folder next to potion.toml: modules of tests and their helpers.
+    pub fn test_dir(&self) -> PathBuf {
+        self.root.join("test")
+    }
+
+    /// Every `.potion` file of the `test/` folder, sorted.
+    pub fn test_files(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        crate::externs::walk(&self.test_dir(), &mut seen, &mut out);
+        out.sort();
+        out
+    }
+
+    /// Whether `path` is in the `test/` folder.
+    pub fn in_test_dir(&self, path: &Path) -> bool {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        self.test_dir().canonicalize().is_ok_and(|d| path.starts_with(d))
+    }
+
     /// Whether `path` is one of the project's source files.
     pub fn contains(&self, path: &Path) -> bool {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());

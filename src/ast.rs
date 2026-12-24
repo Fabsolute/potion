@@ -554,6 +554,36 @@ pub struct Module {
     /// (names until `resolve::qualified_types` makes them
     /// `Type::Interface`), with where each is written.
     pub implements: Vec<(Type, crate::error::Span)>,
+    /// Tests: the `test` blocks, and where test code may be (see [`Tests`]).
+    pub tests: Tests,
+}
+
+/// What a declaration has to do with tests: its `test` blocks (each a
+/// private function of no parameters, named `test@...`), the file of its
+/// test part (`Bank.test.potion`, as an index into `parts`), whether it is
+/// in a project's `test/` folder, and, when the test files are left out
+/// (`potion build`), the names of its functions they call.
+#[derive(Debug, Clone, Default)]
+pub struct Tests {
+    pub blocks: Vec<TestBlock>,
+    pub part: Option<u32>,
+    pub dir: bool,
+    pub used: Vec<String>,
+}
+
+impl Tests {
+    /// Whether test code (`assert`, `test`) may be in file `file` of the declaration.
+    pub fn allowed_in(&self, file: u32) -> bool {
+        self.dir || self.part == Some(file)
+    }
+}
+
+/// `test "takes the fee too" { ... }`: its name, and the function that runs it.
+#[derive(Debug, Clone)]
+pub struct TestBlock {
+    pub name: String,
+    pub function: String,
+    pub span: crate::error::Span,
 }
 
 /// What an `interface` declares besides its functions.
@@ -939,6 +969,15 @@ pub enum Stmt {
         constant: bool,
         span: Span,
     },
+    /// `assert value;` (a bool; for a comparison the failure shows both
+    /// sides), or `assert const pattern = value;` (`let` unless
+    /// `constant`): the names it binds live on after it. Only in test code.
+    Assert {
+        pattern: Option<Pattern>,
+        value: Expr,
+        constant: bool,
+        span: Span,
+    },
     If {
         cond: Expr,
         then_body: Vec<Stmt>,
@@ -992,6 +1031,7 @@ impl Stmt {
         match self {
             Stmt::Let { span, .. }
             | Stmt::LetPattern { span, .. }
+            | Stmt::Assert { span, .. }
             | Stmt::Return { span, .. }
             | Stmt::If { span, .. }
             | Stmt::IfLet { span, .. }
@@ -1751,6 +1791,7 @@ impl Stmt {
             Stmt::LetPattern { pattern, value, .. } | Stmt::IfLet { pattern, value, .. } => {
                 std::iter::once(value).chain(pattern.keys()).collect()
             }
+            Stmt::Assert { pattern, value, .. } => std::iter::once(value).chain(pattern.iter().flat_map(|p| p.keys())).collect(),
             Stmt::While { pattern, cond, .. } => std::iter::once(cond).chain(pattern.iter().flat_map(|p| p.keys())).collect(),
             Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
@@ -1782,6 +1823,7 @@ impl Stmt {
             Stmt::LetPattern { pattern, value, .. } | Stmt::IfLet { pattern, value, .. } => {
                 std::iter::once(value).chain(pattern.keys_mut()).collect()
             }
+            Stmt::Assert { pattern, value, .. } => std::iter::once(value).chain(pattern.iter_mut().flat_map(|p| p.keys_mut())).collect(),
             Stmt::While { pattern, cond, .. } => std::iter::once(cond).chain(pattern.iter_mut().flat_map(|p| p.keys_mut())).collect(),
             Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
@@ -1829,6 +1871,12 @@ impl Stmt {
                 out.push(then_body);
                 if let Some(b) = else_body {
                     out.push(b);
+                }
+            }
+            Stmt::Assert { pattern, value, .. } => {
+                expr_blocks_mut(value, &mut out);
+                for k in pattern.iter_mut().flat_map(|p| p.keys_mut()) {
+                    expr_blocks_mut(k, &mut out);
                 }
             }
             Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => {

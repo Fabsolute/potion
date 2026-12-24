@@ -182,6 +182,8 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, plan: &crate
                 pure_direct: pure_direct.clone(),
                 native_only: !beam_fallback,
                 checkers: checkers.clone(),
+                files: if module.parts.is_empty() { vec![source.to_string()] } else { module.parts.iter().map(|p| p.display().to_string()).collect() },
+                in_tests: module.tests.part.is_some() || module.tests.dir,
                 ..Default::default()
             };
             forms.push({ gen }.function(f, &f.name));
@@ -1268,6 +1270,10 @@ pub const MONITOR_MODULE: &str = "Potion.monitor@";
 /// The module, as the `.abstr` contents of a build output.
 pub const MONITOR_FORMS: &str = include_str!("runtime/monitor.forms");
 
+/// The test runner of `potion test` (src/runtime/test.erl).
+pub const TEST_MODULE: &str = "Potion.test@";
+pub const TEST_FORMS: &str = include_str!("runtime/test.forms");
+
 /// The module `Json.decode` and `Json.encode` call (src/runtime/json.erl).
 /// The runtime of `<T: number>` arithmetic (src/runtime/num.erl).
 pub const NUM_MODULE: &str = "Potion.num@";
@@ -2033,6 +2039,10 @@ struct FnGen {
     /// code: an inner part does not carry them (each round of an outer
     /// part gives them fresh).
     split_owned: Vec<String>,
+    /// The module's files, by `Span::file`: where an `assert` is.
+    files: Vec<String>,
+    /// The module has test code: `try` does not catch a failed `assert`.
+    in_tests: bool,
 }
 
 /// A `for` statement being compiled: a recursive fun over its elements that
@@ -2089,6 +2099,19 @@ fn has_try(e: &Expr) -> bool {
     }
 }
 
+/// The Erlang operator of a comparison.
+fn compare_op(op: BinOp) -> &'static str {
+    match op {
+        BinOp::Eq => "=:=",
+        BinOp::Ne => "=/=",
+        BinOp::Lt => "<",
+        BinOp::Le => "=<",
+        BinOp::Gt => ">",
+        BinOp::Ge => ">=",
+        _ => unreachable!("not a comparison"),
+    }
+}
+
 fn has_call(e: &Expr) -> bool {
     matches!(e.kind, ExprKind::Call(..) | ExprKind::RemoteCall(..) | ExprKind::ExternCall(_) | ExprKind::Match(..) | ExprKind::ServerCall(..))
         || e.children().into_iter().any(has_call)
@@ -2096,6 +2119,20 @@ fn has_call(e: &Expr) -> bool {
 
 impl FnGen {
     /// A fresh Erlang variable for a Potion name: `x` -> `X`, then `X@1`, ...
+    /// `erlang:error({'$potion_assert', File, Line, Column, Detail})`: an
+    /// `assert` at `span` failed (the test runner shows it).
+    fn assert_failed(&self, span: crate::error::Span, detail: &str) -> String {
+        let l = span.line.max(1);
+        let file = self.files.get(span.file as usize).or(self.files.first()).cloned().unwrap_or_default();
+        let info = format!(
+            "{{tuple,{l},[{{atom,{l},'$potion_assert'}},{},{{integer,{l},{}}},{{integer,{l},{}}},{detail}]}}",
+            binary_lit(l, &file),
+            span.line,
+            span.col
+        );
+        remote(l, "erlang", "error", &[info])
+    }
+
     fn fresh_var(&mut self, name: &str) -> String {
         let mut base: String = name.to_string();
         match base.chars().next() {
@@ -2264,6 +2301,47 @@ impl FnGen {
                     b = body.join(","),
                     e = else_code.join(","),
                 ));
+                out
+            }
+            Stmt::Assert { pattern: Some(pattern), value, span, .. } => {
+                // case Value of Pattern when Guards -> <rest>; V -> error({'$potion_assert', ..., {no_match, V}}) end
+                let val = self.expr(value, &env);
+                let mut env2 = env.clone();
+                let mut c = Clause::default();
+                let p = self.mpattern(line, pattern, &env, &mut env2, &mut c);
+                bind_names(&mut env2, pattern);
+                let mut body = c.after;
+                body.extend(self.seq(rest, env2, conts, line));
+                let v = var(line, &self.fresh_var("assert@value"));
+                let fail = self.assert_failed(*span, &format!("{{tuple,{line},[{{atom,{line},no_match}},{v}]}}"));
+                let mut out = c.before;
+                out.push(format!(
+                    "{{'case',{line},{val},[{{clause,{line},[{p}],{g},[{b}]}},{{clause,{line},[{v}],[],[{fail}]}}]}}",
+                    g = guards(&c.guards),
+                    b = body.join(","),
+                ));
+                out
+            }
+            Stmt::Assert { pattern: None, value, span, .. } => {
+                // A comparison: `L = A, R = B, case L == R of true -> ok; false -> error(...) end`,
+                // so the failure shows both sides, each computed once.
+                let mut out = Vec::new();
+                let (test, detail) = match &value.kind {
+                    ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), a, b) => {
+                        let (a, b) = (self.expr(a, &env), self.expr(b, &env));
+                        let (l, r) = (var(line, &self.fresh_var("assert@left")), var(line, &self.fresh_var("assert@right")));
+                        out.push(format!("{{match,{line},{l},{a}}}"));
+                        out.push(format!("{{match,{line},{r},{b}}}"));
+                        let detail = format!("{{tuple,{line},[{{atom,{line},compare}},{},{l},{r}]}}", binary_lit(line, &op.to_string()));
+                        (op2(line, compare_op(*op), l, r), detail)
+                    }
+                    _ => (self.expr(value, &env), format!("{{atom,{line},false}}")),
+                };
+                let fail = self.assert_failed(*span, &detail);
+                out.push(format!(
+                    "{{'case',{line},{test},[{{clause,{line},[{{atom,{line},true}}],[],[{{atom,{line},ok}}]}},{{clause,{line},[{{atom,{line},false}}],[],[{fail}]}}]}}"
+                ));
+                out.extend(self.seq(rest, env, conts, line));
                 out
             }
             Stmt::LetPattern { pattern, value, .. } => {
@@ -3409,6 +3487,13 @@ impl FnGen {
                 let text = remote(l, MONITOR_MODULE, "text@", &[reason.clone()]);
                 let failed = format!("{{tuple,{l},[{{atom,{l},error}},{{tuple,{l},[{class},{text}]}}]}}");
                 let catch = clause(l, &[format!("{{tuple,{l},[{class},{reason},{{var,{l},'_'}}]}}")], &[failed]);
+                if self.in_tests {
+                    // error:{'$potion_assert', ...} = E:Stack -> erlang:raise(error, E, Stack)
+                    let (e, stack) = (var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));
+                    let failed_assert = format!("{{match,{l},{{tuple,{l},[{{atom,{l},'$potion_assert'}},{{var,{l},'_'}},{{var,{l},'_'}},{{var,{l},'_'}},{{var,{l},'_'}}]}},{e}}}");
+                    let rethrow = clause(l, &[format!("{{tuple,{l},[{{atom,{l},error}},{failed_assert},{stack}]}}")], &[remote(l, "erlang", "raise", &[format!("{{atom,{l},error}}"), e, stack])]);
+                    return format!("{{'try',{l},[{code}],[{ok}],[{rethrow},{catch}],[]}}");
+                }
                 format!("{{'try',{l},[{code}],[{ok}],[{catch}],[]}}")
             }
             // begin Pipe = <left>, f(..., Pipe, ...) end: the left side first.
@@ -3613,18 +3698,13 @@ impl FnGen {
                 let is_float = a_expr.ty == Some(Type::Float);
                 let (a, b) = (self.expr(a_expr, env), self.expr(b_expr, env));
                 let f = match op {
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => compare_op(*op),
                     BinOp::Add => "+",
                     BinOp::Sub => "-",
                     BinOp::Mul => "*",
                     BinOp::Div if is_float => "/",
                     BinOp::Div => "div",
                     BinOp::Rem => "rem",
-                    BinOp::Eq => "=:=",
-                    BinOp::Ne => "=/=",
-                    BinOp::Lt => "<",
-                    BinOp::Le => "=<",
-                    BinOp::Gt => ">",
-                    BinOp::Ge => ">=",
                     BinOp::And | BinOp::Or => unreachable!(),
                 };
                 let v = op2(l, f, a, b);

@@ -1,0 +1,19 @@
+// Tests of several modules: a module of tests in the `test/` folder.
+module CheckoutTest {
+    test "pays from a fresh account" {
+        const balance = Fixtures.balance();
+        assert Bank.withdraw(balance, 500) == 9_494;
+    }
+
+    test "hears from a worker" receives int {
+        const me = self();
+        spawn_link {
+            send(me, 42);
+        }
+        const answer = receive {
+            n -> n,
+            after 1000 -> 0
+        };
+        assert answer == 42;
+    }
+}

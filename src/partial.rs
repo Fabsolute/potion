@@ -25,6 +25,14 @@ fn stem(path: &Path) -> String {
     name.strip_suffix(".potion").unwrap_or(&name).to_string()
 }
 
+/// Whether `path` is a test file: `Bank.test.potion` (the test part of the
+/// declaration in `Bank.potion`, or in a project's `test/` folder a module
+/// of tests).
+pub fn is_test_file(path: &Path) -> bool {
+    let s = stem(path);
+    s.split('.').count() == 2 && s.ends_with(".test")
+}
+
 /// The main file's stem of a file of a group: `User` for `User.text.potion`.
 fn main_stem(path: &Path) -> String {
     stem(path).split('.').next().unwrap_or_default().to_string()
@@ -47,7 +55,12 @@ pub fn same_group(a: &Path, b: &Path) -> bool {
 /// The declarations of `path`'s group on disk, parts merged: what another
 /// file sees of the declarations `path` has. `None` if it does not compile.
 pub fn read_group(path: &Path, prelude: &[TypeDecl]) -> Option<Vec<Module>> {
-    let mut files: Vec<(PathBuf, String)> = group_on_disk(path).into_iter().filter_map(|p| Some((p.clone(), std::fs::read_to_string(&p).ok()?))).collect();
+    // A test part adds only private functions: other files do not see it.
+    let mut files: Vec<(PathBuf, String)> = group_on_disk(path)
+        .into_iter()
+        .filter(|p| !is_test_file(p) || p == path)
+        .filter_map(|p| Some((p.clone(), std::fs::read_to_string(&p).ok()?)))
+        .collect();
     order_group(&mut files);
     parse_group(&files, prelude).ok().map(|(decls, _)| decls)
 }
@@ -99,6 +112,11 @@ fn place(files: &[(PathBuf, String)], span: Span) -> String {
 /// merges their `partial` declarations. Returns every declaration of the
 /// group, types resolved, and warnings. Errors carry the file in their span.
 pub fn parse_group(files: &[(PathBuf, String)], prelude: &[TypeDecl]) -> Result<(Vec<Module>, Vec<Warning>)> {
+    parse_group_in(files, prelude, false)
+}
+
+/// [`parse_group`], for files in a project's `test/` folder if `in_test_dir`.
+pub fn parse_group_in(files: &[(PathBuf, String)], prelude: &[TypeDecl], in_test_dir: bool) -> Result<(Vec<Module>, Vec<Warning>)> {
     let mut per_file: Vec<Vec<Module>> = Vec::new();
     for (k, (_, source)) in files.iter().enumerate() {
         let tokens = crate::lexer::lex_in(source, k as u32)?;
@@ -125,6 +143,64 @@ pub fn parse_group(files: &[(PathBuf, String)], prelude: &[TypeDecl]) -> Result<
         }
     }
 
+    // Test files hold tests and private functions; tests are only there.
+    for (k, decls) in per_file.iter().enumerate() {
+        let file = name_of(files, k as u32);
+        let test_file = is_test_file(&files[k].0);
+        for d in decls {
+            if !test_file {
+                if let Some(t) = d.tests.blocks.first() {
+                    let message = if in_test_dir {
+                        format!("in `test/`, tests go in `.test.potion` files (`{}.test.potion`): `{file}` holds helpers for them", main_stem(&files[k].0))
+                    } else {
+                        format!(
+                            "`test` blocks go in the test file `{}.test.potion`, next to `{file}`: `partial {} {} {{ test \"...\" {{ ... }} }}`",
+                            main_stem(&files[k].0),
+                            d.kind(),
+                            short(&d.name)
+                        )
+                    };
+                    return Err(CompileError::new(message, t.span));
+                }
+                continue;
+            }
+            let home = if in_test_dir { "a helper file of `test/`".to_string() } else { format!("`{main_name}.potion`") };
+            if d.interface.is_some() || d.supervisor.is_some() || d.private_to.is_some() {
+                return Err(CompileError::new(format!("a test file holds tests and private functions: this {} goes in {home}", d.kind()), d.span));
+            }
+            if !in_test_dir && !d.partial {
+                return Err(CompileError::new(
+                    format!(
+                        "`{file}` holds the tests of `{main_name}.potion`: `partial {} {} {{ ... }}` (tests of several modules go in a project's `test/` folder)",
+                        d.kind(),
+                        short(&d.name)
+                    ),
+                    d.span,
+                ));
+            }
+            if d.pure {
+                return Err(CompileError::new(
+                    format!("tests are ordinary code: write `{}{} {}`, without `pure`", if d.partial { "partial " } else { "" }, d.kind(), short(&d.name)),
+                    d.span,
+                ));
+            }
+            if let Some(t) = d.types.first() {
+                return Err(CompileError::new(format!("a test file holds tests and private functions: type `{}` goes in {home}", t.name), t.span));
+            }
+            if let Some(m) = d.migrations.first() {
+                return Err(CompileError::new(format!("a test file holds tests and private functions: this `migrate` block goes in {home}"), m.span));
+            }
+            for f in &d.functions {
+                if f.visibility == Visibility::Export {
+                    return Err(CompileError::new(format!("a test file holds tests and private functions: `{}` cannot be exported", f.name), f.span));
+                }
+                if f.handler.is_some() {
+                    return Err(CompileError::new(format!("a test file holds tests and private functions: this handler goes in {home}"), f.span));
+                }
+            }
+        }
+    }
+
     // The partial declarations, by full name.
     let mut names: Vec<String> = Vec::new();
     for d in per_file.iter().flatten().filter(|d| d.partial) {
@@ -138,7 +214,14 @@ pub fn parse_group(files: &[(PathBuf, String)], prelude: &[TypeDecl]) -> Result<
             .enumerate()
             .flat_map(|(k, ds)| ds.iter().enumerate().filter(|(_, d)| d.partial && d.name == name).map(move |(i, _)| (k, i)))
             .collect();
-        let Some(&(mk, mi)) = at.iter().find(|(k, _)| *k == 0 && has_main) else {
+        // A test part's main part need not say `partial`.
+        let main_at = at.iter().find(|(k, _)| *k == 0 && has_main).copied().or_else(|| {
+            if !has_main || !at.iter().all(|&(k, _)| is_test_file(&files[k].0)) {
+                return None;
+            }
+            per_file[0].iter().position(|m| !m.partial && m.name == name).map(|i| (0, i))
+        });
+        let Some((mk, mi)) = main_at else {
             let (k, i) = at[0];
             let d = &per_file[k][i];
             // The same name in another namespace, maybe.
@@ -163,7 +246,8 @@ pub fn parse_group(files: &[(PathBuf, String)], prelude: &[TypeDecl]) -> Result<
             ));
         };
         let mut main = per_file[mk][mi].clone();
-        if at.len() == 1 {
+        let others = at.iter().filter(|&&(k, i)| (k, i) != (mk, mi) && !is_test_file(&files[k].0)).count();
+        if main.partial && others == 0 {
             warnings.push(Warning::new(
                 format!(
                     "`partial {} {}` has no other part: the other parts go in `{main_name}.<part>.potion` files next to `{main_name}.potion`",
@@ -217,7 +301,12 @@ pub fn parse_group(files: &[(PathBuf, String)], prelude: &[TypeDecl]) -> Result<
                     part.span,
                 ));
             }
-            all_pure &= part.pure;
+            if is_test_file(&files[k].0) {
+                main.tests.part = Some(k as u32);
+                main.tests.blocks.extend(part.tests.blocks);
+            } else {
+                all_pure &= part.pure;
+            }
             for m in part.migrations {
                 if let Some(prev) = main.migrations.iter().find(|p| p.from == m.from && p.to == m.to) {
                     return Err(CompileError::new(format!("`migrate {} to {}` is also in {}: a pair of versions has one block", m.from, m.to, place(files, prev.span)), m.span));
@@ -275,9 +364,57 @@ pub fn parse_group(files: &[(PathBuf, String)], prelude: &[TypeDecl]) -> Result<
     for mut d in per_file.into_iter().flatten() {
         crate::parser::resolve_types(&mut d, prelude)?;
         d.parts = parts.clone();
+        d.tests.dir = in_test_dir;
         out.push(d);
     }
     Ok((out, warnings))
+}
+
+/// The test file of the declarations in `path`: `Bank.test.potion` for `Bank.potion`.
+pub fn test_file_of(path: &Path) -> PathBuf {
+    path.with_file_name(format!("{}.test.potion", main_stem(path)))
+}
+
+/// The functions of `module` that the test file next to `path` calls, as
+/// well as it can be read (when the test files are left out of a build: an
+/// error in it is no error of the build).
+pub fn test_file_calls(path: &Path, module: &str) -> Vec<String> {
+    let file = test_file_of(path);
+    let Ok(source) = std::fs::read_to_string(&file) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = crate::lexer::lex(&source).and_then(crate::parser::parse_unresolved) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for d in parsed.split().into_iter().filter(|d| d.name == module || short(&d.name) == short(module)) {
+        for f in &d.functions {
+            f.body.iter().for_each(|s| crate::typecheck::local_calls_stmt(s, &d.name, &mut out));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The functions of a test part (its tests and private functions) are only
+/// for its tests: the other parts cannot call them.
+pub fn check_test_calls(module: &Module) -> Result<()> {
+    let Some(part) = module.tests.part else {
+        return Ok(());
+    };
+    let own: Vec<&str> = module.functions.iter().filter(|f| f.span.file == part).map(|f| f.name.as_str()).collect();
+    let file = module.parts.get(part as usize).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    for f in module.functions.iter().filter(|f| f.span.file != part) {
+        for s in &f.body {
+            let mut calls = Vec::new();
+            crate::typecheck::local_calls_stmt(s, &module.name, &mut calls);
+            if let Some(name) = calls.iter().find(|c| own.contains(&c.as_str())) {
+                return Err(CompileError::new(format!("`{name}` is a function of the test file `{file}`: only its tests can use it"), s.span()));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn short(name: &str) -> &str {

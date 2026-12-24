@@ -1,0 +1,6 @@
+// A helper of the tests: code in `src/` cannot use it.
+module Fixtures {
+    export function balance(): int {
+        return 10_000;
+    }
+}

@@ -4,6 +4,7 @@
 potion build [<file.potion>...] [-o <dir>] [-I <dir>] [--emit-erl] [--keep-abstr] [--no-nif] [--beam-fallback]
 potion check [<file.potion>...] [-I <dir>]
 potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] [-I <dir>]
+potion test  [<file.potion>[:<line>]...] [-o <dir>] [-I <dir>]
 potion deps  [update]
 ```
 
@@ -27,9 +28,49 @@ potion deps  [update]
 
   In a project the first argument is a module name, full name for modules in
   a namespace. Outside a project it is a file, and the file's module runs.
+- `test` builds the tests into `<output>/test` and runs them (see
+  [tests](#tests)).
 - `deps` fetches and compiles the project's Hex packages; `deps update` moves
   them to the newest versions the requirements allow, and lets the next build
   do the same for the Rust crates.
+
+## Tests
+
+`potion test` runs every test of the project ([test files and the `test/`
+folder](language.md#tests)), or those of the given files:
+
+```bash
+potion test                          # all of them
+potion test src/bank.test.potion     # one test file
+potion test src/bank.potion          # the tests in src/bank.test.potion
+potion test src/bank.test.potion:12  # the test at line 12 (or last before it)
+```
+
+```text
+PASS  Bank: refuses a negative amount
+
+FAIL  Bank: takes the fee too
+ --> src/bank.test.potion:4:9
+  |
+4 |         assert with_fee(30) == 32;
+  |
+  left:  31
+  right: 32
+
+2 tests, 1 failed
+```
+
+- It works outside a project too, on the given files.
+- The tests are built into `<output>/test` (`_build/test`), apart from the
+  program. A test file that does not compile fails `potion test` (and
+  `potion check`), never `potion build`.
+- The Hex packages' applications are started and the `[env]` files read,
+  as for `potion run`; the project's `[application]` is not started.
+- A failure shows where: the `assert`, the line of the error, or the test
+  for a linked crash or a test still running after 60 seconds (it is
+  stopped). What the tests print appears as they run.
+- The exit code is 1 when a test fails or a file does not compile. With no
+  tests to run, it says so and exits with 0.
 
 ## Options
 
@@ -50,7 +91,7 @@ In a project, the output directory, `beam_fallback` and `no_nif` come from
 | Variable | Default | Used for |
 |---|---|---|
 | `ERLC` | `erlc` | compiling `.beam` files |
-| `ERL` | `erl` | `potion run` |
+| `ERL` | `erl` | `potion run`, `potion test` |
 | `CARGO` | `cargo` | building NIFs |
 | `MIX` | `mix` | Hex packages |
 | `ELIXIRC` | `elixirc` | a project's `.ex` files |
