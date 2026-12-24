@@ -4032,6 +4032,18 @@ mod tests {
     }
 
     #[test]
+    fn streams() {
+        let src = "module S {\n    function evens(): stream<int> -> Stream.range(1, 9);\n\n    export function f(): list<int> {\n        let total = 0;\n        for (const x in evens()) {\n            total += x;\n        }\n        return [y in evens() -> y + total];\n    }\n}\n";
+        assert!(hover_text(src, 1, 24).unwrap().starts_with("export native type stream<T>"));
+        assert_eq!(hover_text(src, 5, 19).as_deref(), Some("x: int"));
+        assert_eq!(hover_text(src, 8, 16).as_deref(), Some("y: int"));
+        // `Stream` is not portable: nothing of it in a pure function
+        let stream = module_exports(&lib_file("Stream").unwrap()).unwrap();
+        assert!(stream.iter().any(|i| i.label == "take"));
+        assert!(!stream.iter().any(|i| callable_from_pure(i.detail.as_deref())));
+    }
+
+    #[test]
     fn clauses() {
         let src = "module M {\n    export type Tree = (:node, Tree, Tree) | :leaf;\n    export function size(t: Tree, extra: int): int;\n    function size(:leaf, e) -> e;\n    function size((:node, l, r), e) if (e > 0) -> size(l, e) + size(r, e);\n    function size(_, _) -> 0;\n    export function one(t: Tree): int;\n    function one(\n    export function double(n: int): int -> n * 2;\n    export function double(x: float): float -> x * 2.0;\n    function g(): float -> double(1.5);\n}\n";
         let r = resolve::resolve(src).unwrap();
