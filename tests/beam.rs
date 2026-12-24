@@ -2244,7 +2244,7 @@ module Shop {
         ("export function f(u: User): User { return {...u, nam: \"x\"}; }", "struct `User` has no field or function `nam`"),
         ("export function f(u: User): User { return u.guest(); }", "the first parameter of `User.guest` is not a `User`"),
         ("export function f(x: int): int { return x.abs(); }", "unknown module `x`"),
-        ("export function f(): int { return g(1, x: 2); } function g(a: int, x: int): int { return a; }", "only a struct construction takes"),
+        ("export function f(): int { const g = (x: int) => x; return g(x: 2); }", "a function value takes its arguments by position"),
         ("export pure function f(u: User): int64 { return 1; }", "pure function `f` cannot use `User` yet"),
         ("type T = User | map<string, int>; export function f(t: T): int { return 1; }", "cannot be told apart at run time"),
         ("export function f(u: Usr): int { return 1; }", "unknown type `Usr`"),
@@ -5006,6 +5006,81 @@ fn defer_cleanup() {
         w,
         [("this `defer` is the last statement of its block, so it runs at once: a `defer` runs when its block ends, so put it before the code it cleans up after".to_string(), 3)]
     );
+}
+
+#[test]
+fn defaults_and_named_arguments() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("arguments");
+    let outs = build_bodies(&[("Arguments.potion", &read_example("Arguments.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Arguments':demo() =:= {[<<\"Hello, Ada!\">>, <<\"Hi, Ada!\">>, <<\"Hello, Ada?\">>, <<\"Hello, Bo.\">>, <<\"Hey, Cy!\">>, <<\"Welcome, Di!\">>], [<<\"Hello, Ed!\">>, <<\"Hello, Flo!\">>], #{x => 1, y => 7, '__struct__' => 'Elixir.Potion.Point'}, {ok, 9}, 11}",
+            // The shorter forms, for Erlang and Elixir.
+            "'Potion.Arguments':greet(<<\"Ada\">>) =:= <<\"Hello, Ada!\">>",
+            "'Potion.Arguments':greet(<<\"Ada\">>, <<\"Hi\">>) =:= <<\"Hi, Ada!\">>",
+            "lists:sort([A || {nth, A} <- 'Potion.Arguments':module_info(exports)]) =:= [1, 2]",
+            "lists:sort([A || {add, A} <- 'Potion.Counter':module_info(exports)]) =:= [1, 2]",
+        ],
+    );
+    // Order of evaluation, `pure` and `inline` functions, int to float,
+    // extern names, a function value expecting all parameters.
+    let src = "extern module lists { function seq(from: int, to: int): list<int>; }\n\
+        module M {\n\
+        function mark(s: string): string receives string {\n\
+            send(self(), s);\n\
+            return s;\n\
+        }\n\
+        function join3(a: string, b: string = \"-\", c: string = \"-\"): string { return \"${a}${b}${c}\"; }\n\
+        pure function times(x: int64, by: int64 = 2): int64 { return x * by; }\n\
+        inline function wrap(s: string, left: string = \"[\", right: string = \"]\"): string { return \"${left}${s}${right}\"; }\n\
+        function scale(x: float, by: float = 2): float { return x * by; }\n\
+        export function run(): (string, list<string>, int64, int64, string, float, list<int>, string) receives string {\n\
+            const r = join3(c: mark(\"c\"), b: mark(\"b\"), a: mark(\"a\"));\n\
+            const order = [receive { m -> m }, receive { m -> m }, receive { m -> m }];\n\
+            const f: (string, string, string) => string = join3;\n\
+            return (r, order, times(4), times(by: 3, x: 4), wrap(\"x\", right: \">\"), scale(3), lists.seq(to: 3, from: 1), f(\"x\", \"y\", \"z\"));\n\
+        }\n\
+    }\n";
+    let dir2 = out_dir("arguments_more");
+    let outs = build_bodies(&[("M.potion", src)], &potion::Options::default(), &dir2);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(&dir2, &["'Potion.M':run() =:= {<<\"abc\">>, [<<\"c\">>, <<\"b\">>, <<\"a\">>], 8, 12, <<\"[x>\">>, 6.0, [1, 2, 3], <<\"xyz\">>}"]);
+    let g = "function g(name: string, greeting: string = \"Hello\"): string { return greeting; }";
+    let errors = [
+        ("function f(a: int = 1, b: int): int { return a; }".to_string(), "parameter `b` needs a default, as `a` before it has one"),
+        ("function f((x, y): (int, int) = (1, 2)): int { return x; }".into(), "a parameter that is a pattern has no default"),
+        ("function f(a: int = g()): int { return a; } function g(): int { return 1; }".into(), "a parameter's default is a constant"),
+        ("function f(a: int = \"x\"): int { return a; }".into(), "expected `int`, found `string`"),
+        ("function f<T>(a: T = 1): int { return 0; }".into(), "has the type of type parameter `T`"),
+        ("function f(): void { const h = (s: string = \"a\") => s; }".into(), "a lambda's parameters have no defaults"),
+        (format!("{g} function f(): string {{ return g(\"a\", nme: \"x\"); }}"), "`g` has no parameter `nme`: it has the parameters `name`, `greeting`"),
+        (format!("{g} function f(): string {{ return g(\"a\", name: \"x\"); }}"), "parameter `name` of `g` is given twice (by position and by name)"),
+        (format!("{g} function f(): string {{ return g(name: \"a\", name: \"b\"); }}"), "parameter `name` of `g` is given twice"),
+        (format!("{g} function f(): string {{ return g(greeting: \"x\", \"a\"); }}"), "arguments by position come before named ones"),
+        (format!("{g} function f(): string {{ return g(greeting: \"x\"); }}"), "`g` needs a value for `name` (no default)"),
+        (format!("{g} function f(): string {{ return g(\"a\", \"b\", \"c\"); }}"), "`g` takes 2 argument(s) but 3 were given"),
+        (format!("{g} function f(): string {{ return \"a\" |> g(name: \"b\"); }}"), "given twice (by position and by name)"),
+        ("function f(): string { const h = (s: string) => s; return h(s: \"x\"); }".into(), "a function value takes its arguments by position"),
+    ];
+    for (body, expected) in errors {
+        let src = format!("module Q {{ {body}\n export function z(): int {{ return 0; }} }}");
+        let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
+        assert!(message.contains(expected), "{body}: {message}");
+    }
+    for (src, expected) in [
+        ("extern module lists { function reverse(l: list<int> = []): list<int>; }\nmodule Q { export function z(): int { return 0; } }", "an extern function's parameters have no defaults"),
+        ("server S(n: int = 0) { receive(state: S, m: int = 1): S { return state; } }", "`receive` has no parameter defaults"),
+        ("server S(n: int = 0) { function init(state: S, x: int = 1): S { return state; } }", "`init` has no parameter defaults"),
+    ] {
+        let message = compile_error(&[("Q.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
 }
 
 #[test]

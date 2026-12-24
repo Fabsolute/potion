@@ -31,6 +31,12 @@ pub struct Sig {
     pub fields: Option<Vec<StructField>>,
     /// A server's `call`, `cast` or `receive`.
     pub handler: Option<Handler>,
+    /// The parameters' names, for named arguments (empty where there are
+    /// none to name).
+    pub names: Vec<String>,
+    /// The parameters' defaults (`greeting: string = "Hello"`), parsed and
+    /// not yet checked; empty when none has one.
+    pub defaults: Vec<Option<Expr>>,
 }
 
 /// The key of a struct's own entry in its interface (no function has a
@@ -122,6 +128,8 @@ pub fn interface(module: &Module) -> Interface {
                 inline: f.inline,
                 fields: None,
                 handler: f.handler.clone(),
+                names: f.params.iter().map(|p| p.name.clone()).collect(),
+                defaults: defaults_of(&f.params),
             };
             (f.name.clone(), sig)
         })
@@ -140,6 +148,8 @@ pub fn interface(module: &Module) -> Interface {
             inline: false,
             fields: Some(fields.clone()),
             handler: None,
+            names: Vec::new(),
+            defaults: Vec::new(),
         };
         if module.server {
             out.insert(SERVER.to_string(), sig.clone());
@@ -187,11 +197,22 @@ pub fn interface(module: &Module) -> Interface {
             inline: false,
             fields: None,
             handler: None,
+            names: Vec::new(),
+            defaults: Vec::new(),
         };
         out.insert("start".to_string(), base.clone());
         out.insert(SUPERVISOR.to_string(), Sig { fields: Some(children), ..base });
     }
     out
+}
+
+/// The defaults of a function's parameters, or nothing when none has one.
+fn defaults_of(params: &[Param]) -> Vec<Option<Expr>> {
+    if params.iter().any(|p| p.default.is_some()) {
+        params.iter().map(|p| p.default.clone()).collect()
+    } else {
+        Vec::new()
+    }
 }
 
 /// What a parsed file offers other files as a Potion module (nothing for a
@@ -234,6 +255,8 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
                 inline: false,
                 fields: None,
                 handler: None,
+                names: f.params.iter().map(|p| p.name.clone()).collect(),
+                defaults: Vec::new(),
             };
             (f.name.clone(), sig)
         })
@@ -635,7 +658,8 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         }
     });
     buildable(module)?;
-    // Field defaults: constants of the field's type.
+    // Field and parameter defaults: constants of their types.
+    let mut defaults: Vec<(&mut Expr, Type, String)> = Vec::new();
     if let Some(fields) = &mut module.fields {
         for field in fields.iter_mut() {
             let Some(d) = &mut field.default else { continue };
@@ -645,12 +669,38 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                     d.span,
                 ));
             }
+            defaults.push((d, field.ty.clone(), field.name.clone()));
+        }
+    }
+    for f in module.functions.iter_mut() {
+        let type_params = f.type_params.clone();
+        for p in f.params.iter_mut() {
+            let Some(d) = &mut p.default else { continue };
+            if !constant(d) {
+                return Err(CompileError::new(
+                    "a parameter's default is a constant (a number, string, atom, `true`/`false`, or a list, tuple or map of those)",
+                    d.span,
+                ));
+            }
+            let mut vars = Vec::new();
+            p.ty.vars(&mut vars);
+            if let Some(v) = vars.iter().find(|v| type_params.contains(v)) {
+                return Err(CompileError::new(
+                    format!("parameter `{}` has the type of type parameter `{v}`, which each call decides, so it cannot have a default", p.name),
+                    d.span,
+                ));
+            }
+            defaults.push((d, p.ty.clone(), p.name.clone()));
+        }
+    }
+    {
+        for (d, ty, name) in defaults {
             let ctx = FnCtx {
                 sigs: &sigs,
                 others,
                 module: &module.name,
                 ret: Type::Void,
-                name: &field.name,
+                name: &name,
                 pure: false,
                 try_ok: std::cell::Cell::new(true),
                 receives: None,
@@ -665,7 +715,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 want: Default::default(),
             };
             let t = ctx.expr(d, &Scopes::new())?;
-            coerce(&field.ty, d, &t)?;
+            coerce(&ty, d, &t)?;
         }
     }
 
@@ -1266,6 +1316,80 @@ fn stray_placeholder(e: &Expr) -> Option<Span> {
     }
 }
 
+/// A value whose evaluation has no effects that another argument could
+/// see (it calls nothing, sends nothing).
+fn effect_free(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Var(_)
+        | ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_)
+        | ExprKind::Atom(_)
+        | ExprKind::Lambda(_)
+        | ExprKind::FnRef(..)
+        | ExprKind::Placeholder
+        | ExprKind::AsConst(_) => true,
+        ExprKind::List(_)
+        | ExprKind::Tuple(_)
+        | ExprKind::Map(_)
+        | ExprKind::Field(..)
+        | ExprKind::Unary(..)
+        | ExprKind::Binary(..)
+        | ExprKind::Template(_)
+        | ExprKind::ListCons(..)
+        | ExprKind::ListConcat(..)
+        | ExprKind::MapUpdate(..)
+        | ExprKind::MapMerge(..)
+        | ExprKind::Index(..)
+        | ExprKind::Cast(..)
+        | ExprKind::NamedArg(..) => e.children().into_iter().all(effect_free),
+        _ => false,
+    }
+}
+
+/// A call with two or more named arguments that do something (`f(b: g(),
+/// a: h())`): their values would be taken in the parameters' order, so
+/// every argument that does something is taken first, in the order
+/// written, each by a one-arm `match` around the call. `None` when the
+/// order cannot be seen, or a `_` of `|>` is among the arguments.
+fn in_written_order(e: &Expr) -> Option<Expr> {
+    let args = match &e.kind {
+        ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) | ExprKind::MethodCall(_, _, args) => args,
+        _ => return None,
+    };
+    let named = args.iter().filter(|a| matches!(&a.kind, ExprKind::NamedArg(_, v) if !effect_free(v))).count();
+    if named < 2 || args.iter().any(|a| matches!(&a.kind, ExprKind::Placeholder) || matches!(&a.kind, ExprKind::NamedArg(_, v) if matches!(v.kind, ExprKind::Placeholder))) {
+        return None;
+    }
+    let mut call = e.clone();
+    let mut taken: Vec<(String, Expr)> = Vec::new();
+    let mut take = |v: &mut Expr| {
+        if !effect_free(v) {
+            let tmp = format!("arg@{}@{}", v.span.line, v.span.col);
+            let value = std::mem::replace(v, Expr::new(ExprKind::Var(tmp.clone()), v.span));
+            taken.push((tmp, value));
+        }
+    };
+    if let ExprKind::MethodCall(recv, _, _) = &mut call.kind {
+        take(recv);
+    }
+    let (ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) | ExprKind::MethodCall(_, _, args)) = &mut call.kind else { unreachable!() };
+    for a in args.iter_mut() {
+        match &mut a.kind {
+            ExprKind::NamedArg(_, v) => take(v),
+            _ => take(a),
+        }
+    }
+    let mut out = call;
+    for (tmp, value) in taken.into_iter().rev() {
+        let at = value.span;
+        let arm = MatchArm { pattern: Pattern::Name(tmp, at), assignable: false, guard: None, body: ArmBody::Expr(out), span: at };
+        out = Expr::new(ExprKind::Match(Box::new(value), vec![arm]), at);
+    }
+    Some(out)
+}
+
 /// A value whose evaluation has no effects: it may go into a piped call's
 /// argument list as it is.
 fn simple(e: &Expr) -> bool {
@@ -1630,6 +1754,11 @@ impl FnCtx<'_> {
 
     fn expr(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
+        if !self.spawning.get() {
+            if let Some(ordered) = in_written_order(e) {
+                *e = ordered;
+            }
+        }
         if matches!(e.kind, ExprKind::Match(..)) {
             let mut inner = scopes.clone();
             return Ok(self.match_expr(e, &mut inner, Mode::Nested)?.0);
@@ -1692,7 +1821,7 @@ impl FnCtx<'_> {
             }
             ExprKind::NamedArg(name, _) => {
                 return Err(CompileError::new(
-                    format!("`{name}: ...` is a named argument, which only a struct construction takes (`User(\"Ada\", age: 36)`)"),
+                    format!("`{name}: ...` names a parameter, and only a function called by its name has them: a function value takes its arguments by position"),
                     span,
                 ))
             }
@@ -2467,7 +2596,14 @@ impl FnCtx<'_> {
             }
             _ => (Type::Void, None),
         };
-        let client = Sig { params: sig.params[1..].to_vec(), ret: ret.clone(), handler: None, ..sig.clone() };
+        let client = Sig {
+            params: sig.params[1..].to_vec(),
+            ret: ret.clone(),
+            handler: None,
+            names: sig.names.get(1..).unwrap_or_default().to_vec(),
+            defaults: sig.defaults.get(1..).unwrap_or_default().to_vec(),
+            ..sig.clone()
+        };
         let ty = self.call(&format!("{s}.{f}"), &client, &mut args, scopes, span)?;
         e.kind = ExprKind::ServerCall(Box::new(recv), s.to_string(), f, args, timeout);
         e.ty = Some(ty.clone());
@@ -3892,7 +4028,74 @@ impl FnCtx<'_> {
         e.children_mut().into_iter().for_each(|c| self.guard_calls(c));
     }
 
-    fn call(&self, name: &str, sig: &Sig, args: &mut [Expr], scopes: &Scopes, span: Span) -> Result<Type> {
+    /// Puts named arguments (`greet("Ada", another: "Hi")`) in their
+    /// parameters' places and fills in the defaults of the ones left out.
+    fn arrange(&self, name: &str, sig: &Sig, args: &mut Vec<Expr>, span: Span) -> Result<()> {
+        let named = args.iter().any(|a| matches!(a.kind, ExprKind::NamedArg(..)));
+        let n = sig.params.len();
+        if !named && (args.len() >= n || sig.defaults.is_empty()) {
+            return Ok(());
+        }
+        let short = name.rsplit('.').next().unwrap_or(name);
+        if named && sig.names.is_empty() {
+            let at = args.iter().find(|a| matches!(a.kind, ExprKind::NamedArg(..))).map_or(span, |a| a.span);
+            return Err(CompileError::new(format!("`{name}` takes no named arguments"), at));
+        }
+        let shown: Vec<String> = sig.names.iter().filter(|p| !p.contains('@')).map(|p| format!("`{p}`")).collect();
+        let mut slots: Vec<Option<Expr>> = vec![None; n];
+        let mut positional = 0;
+        let mut seen_named = false;
+        for a in std::mem::take(args) {
+            match a.kind {
+                ExprKind::NamedArg(p, v) => {
+                    let Some(k) = sig.names.iter().position(|x| *x == p) else {
+                        let has = if shown.is_empty() { "no parameter that can be named".to_string() } else { format!("the parameters {}", shown.join(", ")) };
+                        return Err(CompileError::new(format!("`{short}` has no parameter `{p}`: it has {has}"), a.span));
+                    };
+                    if slots[k].is_some() {
+                        let how = if k < positional { " (by position and by name)" } else { "" };
+                        return Err(CompileError::new(format!("parameter `{p}` of `{short}` is given twice{how}"), a.span));
+                    }
+                    slots[k] = Some(*v);
+                    seen_named = true;
+                }
+                _ => {
+                    if seen_named {
+                        return Err(CompileError::new(format!("arguments by position come before named ones, as in `{short}(x, name: y)`"), a.span));
+                    }
+                    if positional >= n {
+                        return Err(CompileError::new(format!("`{name}` takes {n} argument(s) but more were given"), a.span));
+                    }
+                    slots[positional] = Some(a);
+                    positional += 1;
+                }
+            }
+        }
+        let missing: Vec<String> = slots
+            .iter()
+            .enumerate()
+            .filter(|(k, s)| s.is_none() && sig.defaults.get(*k).is_none_or(Option::is_none))
+            .map(|(k, _)| format!("`{}`", sig.names.get(k).cloned().unwrap_or_else(|| format!("#{}", k + 1))))
+            .collect();
+        if !missing.is_empty() {
+            return Err(CompileError::new(format!("`{name}` needs a value for {} (no default)", missing.join(", ")), span));
+        }
+        *args = slots
+            .into_iter()
+            .enumerate()
+            .map(|(k, s)| {
+                s.unwrap_or_else(|| {
+                    let mut d = sig.defaults[k].clone().unwrap();
+                    d.span = span;
+                    d
+                })
+            })
+            .collect();
+        Ok(())
+    }
+
+    fn call(&self, name: &str, sig: &Sig, args: &mut Vec<Expr>, scopes: &Scopes, span: Span) -> Result<Type> {
+        self.arrange(name, sig, args, span)?;
         // A Rust function from code on the BEAM goes through a generated pure
         // function (see `rust_wrappers`).
         let rust = sig.external.as_ref().is_some_and(|e| e.rust.is_some());
@@ -3998,7 +4201,9 @@ impl FnCtx<'_> {
         };
         let mut direct = Vec::new();
         for (i, arg) in args.iter().enumerate() {
-            if matches!(arg.kind, ExprKind::Placeholder) {
+            // `x |> f(a, b: _)`: `x` goes in `b`.
+            let named_slot = matches!(&arg.kind, ExprKind::NamedArg(_, v) if matches!(v.kind, ExprKind::Placeholder));
+            if matches!(arg.kind, ExprKind::Placeholder) || named_slot {
                 direct.push(i);
             } else if let Some(at) = stray_placeholder(arg) {
                 return Err(CompileError::new(
@@ -4019,7 +4224,11 @@ impl FnCtx<'_> {
         };
         let others_simple = args.iter().enumerate().all(|(i, a)| i == at || simple(a));
         if self.pure || simple(lhs) || others_simple {
-            args[at] = std::mem::replace(&mut **lhs, Expr::new(ExprKind::Placeholder, span));
+            let value = std::mem::replace(&mut **lhs, Expr::new(ExprKind::Placeholder, span));
+            match &mut args[at].kind {
+                ExprKind::NamedArg(_, v) => **v = value,
+                _ => args[at] = value,
+            }
             let call = std::mem::replace(&mut **rhs, Expr::new(ExprKind::Placeholder, span));
             *e = call;
             return self.expr(e, scopes);
@@ -4108,13 +4317,20 @@ impl FnCtx<'_> {
         let span = e.span;
         let shown = module.map(|m| format!("{m}.{name}")).unwrap_or_else(|| name.to_string());
         let want = self.want.borrow_mut().take();
+        // With defaults, the expected function type says how many
+        // parameters the value takes (`List.map(names, greet)`).
+        let required = sig.params.len() - sig.defaults.iter().filter(|d| d.is_some()).count();
+        let take = match &want {
+            Some(Type::Fn(ps, _)) if ps.len() >= required && ps.len() < sig.params.len() => ps.len(),
+            _ => sig.params.len(),
+        };
         let (params, ret) = if sig.type_params.is_empty() {
             (sig.params.clone(), sig.ret.clone())
         } else {
             // The type parameters come from the expected function type.
             let mut found: HashMap<String, Vec<Type>> = HashMap::new();
             if let Some(Type::Fn(ps, r)) = &want {
-                if ps.len() == sig.params.len() {
+                if ps.len() == take {
                     for (p, a) in sig.params.iter().zip(ps).chain(std::iter::once((&sig.ret, &**r))) {
                         if !has_unknown_var(a) {
                             collect_vars(p, a, &sig.type_params, &mut found);
@@ -4154,7 +4370,7 @@ impl FnCtx<'_> {
                 span,
             ));
         }
-        let names: Vec<String> = (1..=sig.params.len()).map(|i| format!("arg@{i}")).collect();
+        let names: Vec<String> = (1..=take).map(|i| format!("arg@{i}")).collect();
         let args: Vec<Expr> = names.iter().map(|n| Expr::new(ExprKind::Var(n.clone()), span)).collect();
         let call = match module {
             Some(m) => ExprKind::RemoteCall(m.to_string(), name.to_string(), args),

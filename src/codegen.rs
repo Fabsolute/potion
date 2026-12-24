@@ -73,7 +73,7 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
         .functions
         .iter()
         .filter(|f| f.visibility == Visibility::Export)
-        .map(|f| format!("{{{},{}}}", atom(&f.name), f.params.len()))
+        .flat_map(|f| short_arities(f).chain(std::iter::once(f.params.len())).map(|n| format!("{{{},{n}}}", atom(&f.name))))
         .collect();
     let extra = if module.server {
         server_forms(module)
@@ -99,8 +99,11 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
     // Listing exactly the module's functions (rather than `no_auto_import` for
     // everything) keeps BIFs such as `error/1` callable unqualified in the
     // `.erl` that `erl_pp` prints.
-    let own: Vec<String> =
-        module.functions.iter().map(|f| format!("{{{},{}}}", atom(&f.name), f.params.len())).collect();
+    let own: Vec<String> = module
+        .functions
+        .iter()
+        .flat_map(|f| short_arities(f).chain(std::iter::once(f.params.len())).map(|n| format!("{{{},{n}}}", atom(&f.name))))
+        .collect();
     if !own.is_empty() {
         forms.push(format!("{{attribute,{l},compile,[{{no_auto_import,[{}]}}]}}", own.join(",")));
     }
@@ -151,6 +154,18 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
             };
             forms.push({ gen }.function(f, &f.name));
         }
+        // `greet/1` and `greet/2` for `greet(name, greeting = ..., another = ...)`:
+        // each fills in the defaults it leaves out.
+        if !f.pure || entries.contains(&f.name) {
+            let l = f.span.line.max(1);
+            for n in short_arities(f) {
+                let vars: Vec<String> = (1..=n).map(|i| var(l, &format!("Arg@{i}"))).collect();
+                let mut args = vars.clone();
+                args.extend(f.params[n..].iter().map(|p| const_code(l, p.default.as_ref().expect("defaults come last"))));
+                let call = format!("{{call,{l},{{atom,{l},{}}},[{}]}}", atom(&f.name), args.join(","));
+                forms.push(function(l, &f.name, n, &[clause(l, &vars, &[call])]));
+            }
+        }
     }
 
     if file != 0 {
@@ -184,6 +199,13 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
         out.push_str(".\n");
     }
     out
+}
+
+/// The shorter arities a function has on the BEAM, one for each parameter
+/// with a default (none for a server's handlers, called by the runtime).
+fn short_arities(f: &Function) -> impl Iterator<Item = usize> + '_ {
+    let first = if f.handler.is_some() { f.params.len() } else { f.params.iter().position(|p| p.default.is_some()).unwrap_or(f.params.len()) };
+    first..f.params.len()
 }
 
 /// Exported by modules with pure functions: `true` iff the native NIF is loaded.

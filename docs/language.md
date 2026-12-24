@@ -1022,6 +1022,60 @@ module Functions {
 - Functions may be recursive and call each other in any order.
 - A call whose result is not used is a statement (`twice(n);`).
 
+### Defaults and named arguments
+
+```potion
+module Greetings {
+    export function greet(name: string, greeting: string = "Hello", punctuation: string = "!"): string {
+        return "${greeting}, ${name}${punctuation}";
+    }
+
+    export function all(): list<string> {
+        return [
+            greet("Ada"),                        // "Hello, Ada!"
+            greet("Ada", "Hi"),                  // "Hi, Ada!"
+            greet("Ada", punctuation: "?"),      // "Hello, Ada?"
+            greet(punctuation: ".", name: "Bo"), // "Hello, Bo."
+            "Cy" |> greet(greeting: "Hey"),      // "Hey, Cy!"
+        ];
+    }
+}
+```
+
+- A parameter may have a default, written as a struct field's: `greeting:
+  string = "Hello"`. The default is a constant (a number, string, atom,
+  `true`/`false`, or a list, tuple or map of those) of the parameter's
+  type. Parameters with a default come last.
+- Defaults work for every Potion function with a body: in modules,
+  structs and servers (`call`, `cast`), generic, `inline` and `pure`
+  ones, and ones with a `match` body. Not for lambdas, extern functions,
+  a server's `init`, `receive` and `terminate`, a parameter that is a
+  pattern, or a parameter whose type is a type parameter (`x: T = ...`).
+- A call names arguments as a struct construction does: values by
+  position first, then `name: value`, in any order. Any parameter can be
+  named, also one without a default (`greet(name: "Ada")`); an unknown
+  name, a parameter given twice (by position and by name too), and a
+  missing parameter without a default are errors. The arguments are
+  evaluated in the order they are written.
+- Named arguments work in every call of a function by its name, extern
+  ones too (with the names of its declaration), and in `value.f(...)` and
+  server calls (`counter.add(by: 10)`). Not in calls of a function value
+  or a lambda (`f(x: 1)` where `f` is a variable).
+- `|>` fills the first parameter, so naming it too is an error;
+  `x |> f(a, b: _)` puts `x` in `b`.
+- Used as a value, a function with defaults takes as many parameters as
+  the function type expected there: `List.map(names, greet)` passes one,
+  and the defaults fill the rest. With no type expected, it takes all.
+- A parameter's name is part of the function's interface: renaming it
+  breaks the calls that name it.
+- On the BEAM each shorter form is a function of its own (`greet/1`,
+  `greet/2` and `greet/3`, all exported when `greet` is), as in Elixir,
+  so Erlang and Elixir can leave out defaults from the end. Leaving out a
+  middle one works only from Potion, where the compiler fills in the
+  constant.
+- A name still has one definition: `greet(name)` and `greet(name,
+  greeting)` cannot both be written.
+
 ### Functions with a `match` body
 
 ```potion
@@ -1067,7 +1121,7 @@ module Shapes {
   and there is at least one.
 - It works for every Potion function with a body: in modules, structs and
   servers (`call`, `cast`, `receive`), `inline` ones and ones that
-  `receives`; not lambdas. There is no `;` after the `}`. A name still has
+  `receives`; not lambdas. Parameters may have defaults. There is no `;` after the `}`. A name still has
   one definition: a second `function nth` is an error, not another case.
 - Pure functions cannot have one yet, as they cannot use `match`.
 
@@ -1728,8 +1782,8 @@ module Accounts {
 - `User("Ada", age: 36)` builds one: values for the first fields in order,
   then named ones (`name: value`). A field with a default (`active: bool =
   true`, a constant) may be left out; any other missing field, an unknown
-  field or a field given twice is an error. Named arguments exist only
-  here.
+  field or a field given twice is an error. Function calls take named
+  arguments the same way ([defaults and named arguments](#defaults-and-named-arguments)).
 - `user.age` reads a field (an unknown field is an error).
   `{...user, age: 37}` is a copy with fields replaced, of the same struct.
 - `value.f(args)` calls function `f` of the value's struct with the value

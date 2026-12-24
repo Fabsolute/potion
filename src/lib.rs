@@ -1868,7 +1868,7 @@ fn rust_wrappers(module: &mut ast::Module) {
     for (_, name, template, span) in w.made {
         let decl = template.rust.clone().expect("rust call");
         let params: Vec<ast::Param> =
-            decl.params.iter().enumerate().map(|(i, t)| ast::Param { name: format!("a{i}"), ty: t.clone(), span }).collect();
+            decl.params.iter().enumerate().map(|(i, t)| ast::Param { name: format!("a{i}"), ty: t.clone(), span, default: None }).collect();
         let args = params
             .iter()
             .map(|p| {

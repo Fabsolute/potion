@@ -1070,8 +1070,8 @@ impl Parser {
                 inline: false,
                 name: format!("child@{cname}"),
                 type_params: Vec::new(),
-                params: std::iter::once(Param { name: "prefix@".into(), ty: Type::String, span: cspan })
-                    .chain(keys.iter().map(|k| Param { name: k.clone(), ty: Type::Void, span: cspan }))
+                params: std::iter::once(Param { name: "prefix@".into(), ty: Type::String, span: cspan, default: None })
+                    .chain(keys.iter().map(|k| Param { name: k.clone(), ty: Type::Void, span: cspan, default: None }))
                     .collect(),
                 ret: Type::Named(ty.clone(), Vec::new()),
                 receives: None,
@@ -1310,6 +1310,9 @@ impl Parser {
             let with_patterns = self.params_with_patterns()?;
             let mut params = Vec::new();
             for (p, pattern) in with_patterns {
+                if p.default.is_some() {
+                    return Err(CompileError::new("a parameter of `upgrade` or `downgrade` has no default", p.span));
+                }
                 if pattern.is_some() {
                     return Err(CompileError::new("a parameter of `upgrade` or `downgrade` is a field: a name and its type", p.span));
                 }
@@ -1451,6 +1454,9 @@ impl Parser {
             };
             let type_params = self.type_params()?;
             let params = self.params()?;
+            if let Some(p) = params.iter().find(|p| p.default.is_some()) {
+                return Err(CompileError::new("an extern function's parameters have no defaults: the function is not Potion's", p.span));
+            }
             let ret = if self.eat(&Tok::Colon) { self.ty()? } else { Type::Void };
             // `pure function hypot(...): float { ... }`: a Potion body for
             // when the Rust function cannot be used.
@@ -1518,7 +1524,16 @@ impl Parser {
                     self.expect(Tok::Colon)?;
                     let ty = self.ty()?;
                     let name = format!("arg@{}", params.len() + 1);
-                    params.push((Param { name, ty, span: pspan }, Some(pattern)));
+                    if *self.peek() == Tok::Assign {
+                        return Err(CompileError::new("a parameter that is a pattern has no default: give it a name to give it a default", self.span()));
+                    }
+                    if let Some((p, _)) = params.iter().find(|(p, _): &&(Param, Option<Pattern>)| p.default.is_some()) {
+                        return Err(CompileError::new(
+                            format!("this parameter needs a default, as `{}` before it has one: parameters with a default come last", p.name),
+                            pspan,
+                        ));
+                    }
+                    params.push((Param { name, ty, span: pspan, default: None }, Some(pattern)));
                     if !self.eat(&Tok::Comma) {
                         break;
                     }
@@ -1527,7 +1542,17 @@ impl Parser {
                 let (pname, pspan) = self.ident()?;
                 self.expect(Tok::Colon)?;
                 let ty = self.ty()?;
-                params.push((Param { name: pname, ty, span: pspan }, None));
+                // `greeting: string = "Hello"`: defaults come last.
+                let default = if self.eat(&Tok::Assign) { Some(self.expr()?) } else { None };
+                if default.is_none() {
+                    if let Some((p, _)) = params.iter().find(|(p, _): &&(Param, Option<Pattern>)| p.default.is_some()) {
+                        return Err(CompileError::new(
+                            format!("parameter `{pname}` needs a default, as `{}` before it has one: parameters with a default come last", p.name),
+                            pspan,
+                        ));
+                    }
+                }
+                params.push((Param { name: pname, ty, span: pspan, default }, None));
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
@@ -1593,6 +1618,18 @@ impl Parser {
             return Err(CompileError::new("a server's `call`, `cast` and `receive` cannot take type parameters", span));
         }
         let with_patterns = self.params_with_patterns()?;
+        if let Some((p, _)) = with_patterns.iter().find(|(p, _)| p.default.is_some()) {
+            let fixed = if handler == Some(Handler::Receive) {
+                Some("`receive`")
+            } else if self.in_server && matches!(name.as_str(), "init" | "terminate") {
+                Some(if name == "init" { "`init`" } else { "`terminate`" })
+            } else {
+                None
+            };
+            if let Some(what) = fixed {
+                return Err(CompileError::new(format!("{what} has no parameter defaults: the runtime calls it with every argument"), p.span));
+            }
+        }
         // No return type means `void`.
         let ret = if self.eat(&Tok::Colon) { self.ty()? } else { Type::Void };
         // `call reload(...): (int, Cache) timeout 30000`: `timeout` is contextual.
@@ -2889,6 +2926,9 @@ impl Parser {
             let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
             if ty == Some(Type::Void) {
                 return Err(CompileError::new(format!("parameter `{name}` cannot have type `void`"), pspan));
+            }
+            if *self.peek() == Tok::Assign {
+                return Err(CompileError::new("a lambda's parameters have no defaults: only named functions have them", self.span()));
             }
             params.push((name, ty, pspan));
             if !self.eat(&Tok::Comma) {

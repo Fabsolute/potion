@@ -1,0 +1,50 @@
+// Default parameter values and named arguments.
+// Run: potion run examples/Arguments.potion demo
+
+struct Point(x: int, y: int) {
+    export function moved(p: Point, dx: int = 0, dy: int = 0): Point {
+        return {...p, x: p.x + dx, y: p.y + dy};
+    }
+}
+
+server Counter(count: int = 0) {
+    export cast add(state: Counter, by: int = 1): Counter {
+        return {...state, count: state.count + by};
+    }
+
+    export call get(state: Counter): (int, Counter) {
+        return (state.count, state);
+    }
+}
+
+module Arguments {
+    // Parameters with a default come last; a default is a constant.
+    export function greet(name: string, greeting: string = "Hello", punctuation: string = "!"): string {
+        return "${greeting}, ${name}${punctuation}";
+    }
+
+    // A function with a `match` body may have defaults too.
+    export function nth(xs: list<int>, index: int = 0): Option<int> match {
+        ([], _) -> :none,
+        ([x, ..._], 0) -> (:ok, x),
+        ([_, ...rest], i) if i > 0 -> nth(rest, i - 1),
+        _ -> :none,
+    }
+
+    export function demo(): (list<string>, list<string>, Point, Option<int>, int) {
+        const greetings = [
+            greet("Ada"),                                 // "Hello, Ada!"
+            greet("Ada", "Hi"),                           // "Hi, Ada!"
+            greet("Ada", punctuation: "?"),               // the middle one left out
+            greet(punctuation: ".", name: "Bo"),          // any order, any parameter
+            "Cy" |> greet(greeting: "Hey"),               // the pipe fills `name`
+            "Welcome" |> greet("Di", greeting: _),        // ... or the `_`
+        ];
+        // As a value, the function type expected says how many it takes.
+        const many = List.map(["Ed", "Flo"], greet);
+        const counter = Counter.start();
+        counter.add();
+        counter.add(by: 10);
+        return (greetings, many, Point(x: 1, y: 2).moved(dy: 5), nth([7, 8, 9], index: 2), counter.get());
+    }
+}

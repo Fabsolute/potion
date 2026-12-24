@@ -758,6 +758,9 @@ pub struct Param {
     pub name: String,
     pub ty: Type,
     pub span: Span,
+    /// `greeting: string = "Hello"`: a constant, used when a call leaves
+    /// the parameter out.
+    pub default: Option<Expr>,
 }
 
 #[derive(Debug, Clone)]
