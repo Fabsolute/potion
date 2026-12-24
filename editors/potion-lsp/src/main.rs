@@ -477,7 +477,16 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
         }
         References::METHOD => serde_json::from_value::<ReferenceParams>(req.params).ok().map(|p| {
             let tdp = p.text_document_position;
-            let include_decl = p.context.include_declaration;
+            // From a declaration's own name (Zed's Cmd+B there): only the
+            // other places, whatever `include_declaration` says.
+            let on_decl = with_symbol(docs, &tdp, |r, text, sym| {
+                let line0 = tdp.position.line as usize;
+                let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
+                let k = r.token_at(line0, col)?;
+                (r.symbols[sym].def == k || !partial_decls(r, r.symbols[sym].def).is_empty() && partial_decls(r, r.symbols[sym].def).contains(&k)).then_some(())
+            })
+            .is_some();
+            let include_decl = p.context.include_declaration && !on_decl;
             if let (Some(key), Some(here)) = (project_key(docs, &tdp), uri_to_path(&tdp.text_document.uri)) {
                 let mut locs = Vec::new();
                 for (path, text, r, toks) in project_occurrences(docs, &here, &key) {
@@ -4550,6 +4559,26 @@ mod tests {
         let d = diagnostics_for(Some(&stray), src);
         assert!(d.len() == 1 && d[0].message.contains("outside the namespace of package `geo_tools`"), "{d:?}");
         assert_eq!(d[0].range, Range::new(Position::new(1, 7), Position::new(1, 12)));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn references_from_declaration() {
+        // Cmd+B on a declaration's own name lists only the other places
+        let src = "module M {\n    function counted(n: int): int -> n + 1;\n    export function f(): int -> counted(1) + counted(2);\n}\n";
+        let dir = std::env::temp_dir().join(format!("potion-lsp-refs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("M.potion"), src).unwrap();
+        let uri = path_to_uri(&dir.join("M.potion")).unwrap();
+        let docs = Docs::from([(uri.to_string(), src.to_string())]);
+        let lines = |line: u32, col: u32| {
+            let params = serde_json::json!({"textDocument": {"uri": uri.to_string()}, "position": {"line": line, "character": col}, "context": {"includeDeclaration": true}});
+            let resp = handle_request(&docs, Request { id: 0.into(), method: References::METHOD.into(), params });
+            let locs: Vec<Location> = serde_json::from_value(resp.result.unwrap()).unwrap();
+            locs.iter().map(|l| l.range.start.line).collect::<Vec<_>>()
+        };
+        assert_eq!(lines(1, 14), [2, 2]);
+        assert_eq!(lines(2, 34), [1, 2, 2]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
