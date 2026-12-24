@@ -630,6 +630,39 @@ impl<T: Depth> Depth for List<T> {{
 const REC_DEPTH: u32 = {REC_DEPTH};
 thread_local! {{
     static DECODING: std::cell::Cell<u32> = const {{ std::cell::Cell::new(0) }};
+    /// Steps left for reading a value of a recursive type: a union whose
+    /// members differ only deep inside could read parts again and again.
+    /// When they run out, the BEAM copy computes (such functions have one).
+    static BUDGET: std::cell::Cell<u64> = const {{ std::cell::Cell::new(u64::MAX) }};
+}}
+
+#[inline(always)]
+fn spend() -> NifResult<()> {{
+    BUDGET.with(|b| {{
+        let left = b.get();
+        if left == 0 {{ return Err(rustler::Error::BadArg); }}
+        b.set(left - 1);
+        Ok(())
+    }})
+}}
+
+/// The number of tuples, list cells and map entries in a term.
+fn term_size(t: Term) -> u64 {{
+    let mut n = 0u64;
+    let mut todo = vec![t];
+    while let Some(t) = todo.pop() {{
+        n += 1;
+        match t.get_type() {{
+            TermType::Tuple => {{ if let Ok(ts) = rustler::types::tuple::get_tuple(t) {{ todo.extend(ts); }} }}
+            TermType::List => {{
+                let mut cur = t;
+                while let Ok((h, rest)) = cur.list_get_cell() {{ n += 1; todo.push(h); cur = rest; }}
+            }}
+            TermType::Map => {{ if let Some(it) = rustler::types::map::MapIterator::new(t) {{ for (k, v) in it {{ n += 1; todo.push(k); todo.push(v); }} }} }}
+            _ => {{}}
+        }}
+    }}
+    n
 }}
 
 /// A value seen in the BEAM's term order: numbers < atoms < tuples < maps

@@ -120,6 +120,10 @@ module Impure {
 - A value of a recursive type nests at most 400 levels deep in the NIF:
   a deeper one, given or built, makes the BEAM copy compute (a function
   that uses a recursive type always has one, as for `int`).
+  Reading such a value looks at the tags of each union member first; when
+  members differ only inside a recursive value, reading stops after a
+  budget (16 steps for each part of the term) and the BEAM copy computes,
+  so no argument keeps the VM busy.
 - A lib function marked `export portable function` (or `export portable
   inline function`) runs in Rust when a pure function calls it, and stays
   BEAM code everywhere else. `portable` is only for lib functions.

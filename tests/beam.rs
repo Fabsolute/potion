@@ -480,6 +480,29 @@ fn pure_lists_native_and_beam_agree() {
         };
     }
 
+    // The members differ inside a nested tuple (looked at first) or only
+    // inside a recursive value (reading stops after a budget, and the BEAM
+    // copy computes): no part is read again and again.
+    type E2 = int64 | (E2, (:a, int64)) | (E2, (:b, int64));
+    type G = :x | (:g, G);
+    type H = :y | (:h, H);
+    type F = int64 | (F, G) | (F, H);
+
+    export pure function sum2(e: E2): int64 {
+        return match (e) {
+            n: int64 -> n,
+            (x, (:a, k)) -> sum2(x) + k,
+            (x, (:b, k)) -> sum2(x) - k,
+        };
+    }
+
+    export pure function count(f: F): int64 {
+        return match (f) {
+            n: int64 -> n,
+            (x, _) -> count(x) + 1,
+        };
+    }
+
     export pure function empty(): list<int64> {
         return List.reverse([]);
     }
@@ -544,6 +567,9 @@ fn pure_lists_native_and_beam_agree() {
         "'Potion.Lists2':eval(lists:foldl(fun(_, A) -> {A, times, 2} end, 1, lists:seq(1, 40))) =:= 1099511627776",
         "'Potion.Lists2':eval(lists:foldl(fun(_, A) -> {A, plus, 1} end, 1, lists:seq(1, 2000))) =:= 2001",
         "'Potion.Lists2':empty() =:= []",
+        "'Potion.Lists2':sum2(lists:foldl(fun(_, A) -> {A, {b, 1}} end, 100, lists:seq(1, 80))) =:= 20",
+        "'Potion.Lists2':count(lists:foldl(fun(_, A) -> {A, {h, {h, y}}} end, 0, lists:seq(1, 200))) =:= 200",
+        "'Potion.Lists2':count(lists:foldl(fun(_, A) -> {A, {g, x}} end, 0, lists:seq(1, 200))) =:= 200",
         "'Potion.Lists2':sum(lists:seq(1, 300000)) =:= 45000150000",
         "'Potion.Lists2':pairs(3) =:= [{1,1},{1,2},{1,3},{2,2},{2,3},{3,3}]",
         "{'Potion.Lists2':second([1, 2, 3, 4]), 'Potion.Lists2':second([1])} =:= {4, -1}",

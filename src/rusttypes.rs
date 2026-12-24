@@ -160,6 +160,25 @@ pub fn is_copy(t: &Type) -> bool {
     }
 }
 
+/// Does the type hold a recursive type (`seen`: structs on the way)?
+fn has_rec(t: &Type, seen: &mut Vec<String>) -> bool {
+    match t {
+        Type::Rec(..) => true,
+        Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(|m| has_rec(m, seen)),
+        Type::List(e) => has_rec(e, seen),
+        Type::Struct(n, _) => {
+            if seen.contains(n) {
+                return true;
+            }
+            seen.push(n.clone());
+            let r = fields(t).iter().any(|(_, ft)| has_rec(ft, seen));
+            seen.pop();
+            r
+        }
+        _ => false,
+    }
+}
+
 /// A recursive type's definition (one level).
 pub fn unfold(t: &Type) -> Type {
     t.unfold()
@@ -255,7 +274,9 @@ pub fn rust_type(t: &Type) -> String {
         Type::Tuple(ts) => {
             let mut checks = vec![format!("let Ok(ts) = rustler::types::tuple::get_tuple(t) else {{ return false }}; ts.len() == {}", ts.len())];
             for (i, et) in ts.iter().enumerate() {
-                if matches!(et, Type::AtomLit(_) | Type::Atom | Type::Int | Type::Int64 | Type::Float | Type::Bool) {
+                // (Nested values too, when looking cannot recurse: a union of
+                // `(E, (:a, X)) | (E, (:b, X))` reads `E` once.)
+                if !has_rec(et, &mut Vec::new()) {
                     checks.push(format!("<{}>::shape(ts[{i}])", rust_type(et)));
                 }
             }
@@ -291,7 +312,7 @@ pub fn rust_type(t: &Type) -> String {
             let dec: Vec<String> = (0..ts.len()).map(|i| format!("ts[{i}].decode()?")).collect();
             writeln!(
                 d,
-                "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{\n        let ts = rustler::types::tuple::get_tuple(t)?;\n        if ts.len() != {} {{ return Err(rustler::Error::BadArg); }}\n        Ok({name}({}))\n    }}\n}}",
+                "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{\n        spend()?;\n        let ts = rustler::types::tuple::get_tuple(t)?;\n        if ts.len() != {} {{ return Err(rustler::Error::BadArg); }}\n        Ok({name}({}))\n    }}\n}}",
                 ts.len(),
                 dec.join(", ")
             )
@@ -307,7 +328,7 @@ pub fn rust_type(t: &Type) -> String {
                 .enumerate()
                 .map(|(i, m)| format!("        if <{0}>::shape(t) {{ if let Ok(x) = t.decode::<{0}>() {{ return Ok({name}::V{i}(x)); }} }}\n", rust_type(m)))
                 .collect();
-            writeln!(d, "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{\n{dec}        Err(rustler::Error::BadArg)\n    }}\n}}").unwrap();
+            writeln!(d, "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{\n        spend()?;\n{dec}        Err(rustler::Error::BadArg)\n    }}\n}}").unwrap();
         }
         Type::Struct(s, _) => {
             let fs = fields(t);
@@ -331,7 +352,7 @@ pub fn rust_type(t: &Type) -> String {
             let dec: Vec<String> = fs.iter().map(|(f, _)| format!("f_{f}: t.map_get({})?.decode()?", atom(f))).collect();
             writeln!(
                 d,
-                "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{\n        if t.map_get({key})?.decode::<rustler::Atom>()? != {tag} {{ return Err(rustler::Error::BadArg); }}\n        Ok({name} {{ {} }})\n    }}\n}}",
+                "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{\n        spend()?;\n        if t.map_get({key})?.decode::<rustler::Atom>()? != {tag} {{ return Err(rustler::Error::BadArg); }}\n        Ok({name} {{ {} }})\n    }}\n}}",
                 dec.join(", ")
             )
             .unwrap();
@@ -348,7 +369,7 @@ pub fn rust_type(t: &Type) -> String {
             writeln!(d, "impl Encoder for {name} {{\n    fn encode<'a>(&self, env: Env<'a>) -> Term<'a> {{ self.0.encode(env) }}\n}}").unwrap();
             writeln!(
                 d,
-                "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{\n        let level = DECODING.with(|d| d.get()) + 1;\n        if level > REC_DEPTH {{ return Err(rustler::Error::BadArg); }}\n        DECODING.with(|d| d.set(level));\n        let x = t.decode();\n        DECODING.with(|d| d.set(level - 1));\n        {name}::new(x?).map_err(|_| rustler::Error::BadArg)\n    }}\n}}"
+                "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{\n        let level = DECODING.with(|d| d.get()) + 1;\n        if level > REC_DEPTH {{ return Err(rustler::Error::BadArg); }}\n        // The outermost one sets how much reading the value may take.\n        if level == 1 {{ BUDGET.with(|b| b.set(16 * term_size(t) + 10_000)); }}\n        DECODING.with(|d| d.set(level));\n        let x = t.decode();\n        DECODING.with(|d| d.set(level - 1));\n        if level == 1 {{ BUDGET.with(|b| b.set(u64::MAX)); }}\n        {name}::new(x?).map_err(|_| rustler::Error::BadArg)\n    }}\n}}"
             )
             .unwrap();
         }
