@@ -415,8 +415,11 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     let line0 = tdp.position.line as usize;
                     let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
                     let path = uri_to_path(&tdp.text_document.uri);
-                    let def = r.token_at(line0, col).and_then(|k| chosen_clause(path.as_deref(), text, r, k)).unwrap_or(r.symbols[sym].def);
-                    Some(GotoDefinitionResponse::Scalar(Location { uri, range: token_range(text, &r.tokens[def]) }))
+                    let defs = r.token_at(line0, col).and_then(|k| chosen_clauses(path.as_deref(), text, r, k)).unwrap_or(vec![r.symbols[sym].def]);
+                    if defs.len() > 1 {
+                        return Some(GotoDefinitionResponse::Array(defs.iter().map(|&d| Location { uri: uri.clone(), range: token_range(text, &r.tokens[d]) }).collect()));
+                    }
+                    Some(GotoDefinitionResponse::Scalar(Location { uri, range: token_range(text, &r.tokens[defs[0]]) }))
                 });
                 serde_json::to_value(loc).unwrap()
             })
@@ -653,92 +656,47 @@ fn link_supervisor_paths(path: Option<&Path>, r: &mut resolve::Resolved) -> bool
 
 /// The compiler's type for variable or parameter symbol `sym`.
 /// A call to typed clauses (`double(1.5)` with `double(n: int)` and
-/// `double(x: float)`): the name token of the definition its arguments fit,
-/// from their literals or known types; `None` when it is not such a call.
-fn chosen_clause(path: Option<&Path>, text: &str, r: &resolve::Resolved, tok: usize) -> Option<usize> {
+/// `double(x: float)`), or such a function as a value: the name tokens of
+/// the definitions the compiler took (several for a union argument);
+/// `None` when it is not one.
+fn chosen_clauses(path: Option<&Path>, text: &str, r: &resolve::Resolved, tok: usize) -> Option<Vec<usize>> {
     let t = |k: usize| r.tokens.get(k).map(|t| t.text.as_str()).unwrap_or("");
     let sym = *r.refs.get(&tok)?;
-    if r.symbols[sym].kind != resolve::SymKind::Function || t(tok + 1) != "(" || matches!(t(tok.wrapping_sub(1)), "function" | "call" | "cast") {
+    if r.symbols[sym].kind != resolve::SymKind::Function || matches!(t(tok.wrapping_sub(1)), "function" | "call" | "cast") {
         return None;
     }
-    // Split `(a, b)` at its top-level commas: the token ranges.
-    let parts = |open: usize| -> (Vec<(usize, usize)>, usize) {
-        let mut out = Vec::new();
-        let mut d = 0i32;
-        let mut start = open + 1;
-        let mut k = open;
-        while k < r.tokens.len() {
-            match t(k) {
-                "(" | "[" | "{" | "<" => d += 1,
-                ")" | "]" | "}" | ">" => {
-                    d -= 1;
-                    if d == 0 {
-                        if k > start {
-                            out.push((start, k));
-                        }
-                        return (out, k);
-                    }
-                }
-                "," if d == 1 => {
-                    out.push((start, k));
-                    start = k + 1;
-                }
-                _ => {}
-            }
-            k += 1;
-        }
-        (out, k)
-    };
-    let squash = |a: usize, b: usize| (a..b).map(|k| t(k)).collect::<String>();
-    // The typed definitions: a name, `(n: T, ...)` and a body (not `;`).
-    let defs: Vec<(usize, Vec<String>)> = (1..r.tokens.len())
+    // The typed definitions, in written order: a name, `(n: T, ...)` and a
+    // body (not a signature's `;`).
+    let defs: Vec<usize> = (1..r.tokens.len())
         .filter(|&k| r.refs.get(&k) == Some(&sym) && t(k - 1) == "function" && t(k + 1) == "(" && t(k + 3) == ":")
-        .filter_map(|k| {
-            let (ps, close) = parts(k + 1);
-            let mut e = close + 1;
-            while e < r.tokens.len() && !matches!(t(e), "{" | ";" | "->") {
+        .filter(|&k| {
+            let mut d = 0i32;
+            let mut e = k + 1;
+            while e < r.tokens.len() {
+                match t(e) {
+                    "(" | "[" | "<" => d += 1,
+                    ")" | "]" | ">" => d -= 1,
+                    "{" | "->" | ";" if d == 0 => break,
+                    _ => {}
+                }
                 e += 1;
             }
-            if t(e) == ";" {
-                return None;
-            }
-            let types = ps.iter().map(|&(a, b)| (a..b).find(|&c| t(c) == ":").map(|c| squash(c + 1, b)).unwrap_or_default()).collect();
-            Some((k, types))
+            t(e) != ";"
         })
         .collect();
     if defs.len() < 2 {
         return None;
     }
-    let (args, _) = parts(tok + 1);
-    let mut bindings: Option<Vec<potion::typecheck::BindingType>> = None;
-    let mut guess = |a: usize, b: usize| -> Option<String> {
-        let first = &r.tokens[a];
-        if b - a == 1 || (b - a == 2 && first.text == "-") {
-            let last = &r.tokens[b - 1];
-            return match last.kind {
-                potion_fmt::Kind::Number if last.text.contains('.') => Some("float".into()),
-                potion_fmt::Kind::Number => Some("int".into()),
-                potion_fmt::Kind::Str => Some("string".into()),
-                potion_fmt::Kind::Atom => Some("atom".into()),
-                _ if matches!(last.text.as_str(), "true" | "false") => Some("bool".into()),
-                _ => {
-                    let s = *r.refs.get(&(b - 1))?;
-                    let bs = bindings.get_or_insert_with(|| potion::typecheck::with_binding_types(|| check(path, text)).1);
-                    binding_type(r, bs, s).map(|ty| ty.to_string().replace(' ', ""))
-                }
-            };
-        }
-        (first.kind == potion_fmt::Kind::Str).then(|| "string".into())
-    };
-    let given: Vec<Option<String>> = args.iter().map(|&(a, b)| guess(a, b)).collect();
-    let fits = |types: &[String], loose: bool| {
-        types.len() == given.len()
-            && types.iter().zip(&given).all(|(p, g)| match g {
-                None => true,
-                Some(g) => p == g || (loose && p == "float" && g == "int"),
-            })
-    };
-    defs.iter().find(|(_, ts)| fits(ts, false)).or_else(|| defs.iter().find(|(_, ts)| fits(ts, true))).map(|(k, _)| *k)
+    // Where the compiler puts the call: its first token (`Shapes.double`).
+    let mut start = tok;
+    while start >= 2 && t(start - 1) == "." && r.tokens[start - 2].kind == potion_fmt::Kind::Word {
+        start -= 2;
+    }
+    let (_, picks) = potion::typecheck::with_clause_picks(|| check(path, text));
+    let at = |k: usize| (r.tokens[k].line, r.tokens[k].col + 1);
+    let pick = picks.iter().find(|p| (p.span.line, p.span.col) == at(start) || (p.span.line, p.span.col) == at(tok))?;
+    let chosen: Vec<usize> = pick.clauses.iter().filter_map(|&i| defs.get(i).copied()).collect();
+    (!chosen.is_empty()).then_some(chosen)
 }
 
 fn binding_type<'a>(
@@ -2078,8 +2036,14 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
     let r = resolve_typed(path, text)?;
     let tok = r.token_at(line0, col)?;
     let range = Some(token_range(text, &r.tokens[tok]));
+    // `Json.decode<User>(`: the type arguments given, put in.
+    let given = type_arguments_at(&r.tokens, tok);
     // `shown`: the code line, then (after a blank line) its doc comment.
     let markdown = |shown: String| {
+        let shown = match &given {
+            Some(args) => fill_type_arguments(&shown, args),
+            None => shown,
+        };
         let (code, doc) = shown.split_once("\n\n").unwrap_or((&shown, ""));
         let mut value = format!("```potion\n{code}\n```");
         if !doc.is_empty() {
@@ -2107,14 +2071,97 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
         }
         resolve::SymKind::Label => format!("label {}", sym.name),
         // A call to typed clauses: the definition it takes.
-        resolve::SymKind::Function if chosen_clause(path, text, &r, tok).is_some() => {
+        resolve::SymKind::Function if chosen_clauses(path, text, &r, tok).is_some() => {
+            let chosen = chosen_clauses(path, text, &r, tok)?;
             let mut r = r.clone();
-            r.symbols[sym_id].def = chosen_clause(path, text, &r, tok)?;
-            item_hover(text, &r, sym_id)? + &doc_comment(text, &r, sym_id)
+            let mut shown = Vec::new();
+            for &d in &chosen {
+                r.symbols[sym_id].def = d;
+                shown.push(item_hover(text, &r, sym_id)?);
+            }
+            r.symbols[sym_id].def = chosen[0];
+            shown.join("\n") + &doc_comment(text, &r, sym_id)
         }
         _ => item_hover(text, &r, sym_id)? + &doc_comment(text, &r, sym_id),
     };
     Some(markdown(shown))
+}
+
+/// After a function name, `<list<User>, int>(`: the types, as written.
+fn type_arguments_at(tokens: &[potion_fmt::Token], name: usize) -> Option<Vec<String>> {
+    if tokens.get(name + 1)?.text != "<" {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut d = 0i32;
+    for k in name + 1..tokens.len() {
+        let s = tokens[k].text.as_str();
+        match s {
+            "<" => {
+                d += 1;
+                if d == 1 {
+                    continue;
+                }
+            }
+            ">" => {
+                d -= 1;
+                if d == 0 {
+                    out.push(std::mem::take(&mut cur));
+                    return (tokens.get(k + 1)?.text == "(").then_some(out);
+                }
+            }
+            "," if d == 1 => {
+                out.push(std::mem::take(&mut cur));
+                continue;
+            }
+            ";" | "{" | "}" | ")" if d >= 1 && s != ")" => return None,
+            _ => {}
+        }
+        cur.push_str(s);
+        if s == "," {
+            cur.push(' ');
+        }
+    }
+    None
+}
+
+/// `function decode<T>(text: string): Result<T, string>` with `T` given as
+/// `User`: `function decode<User>(text: string): Result<User, string>`.
+fn fill_type_arguments(shown: &str, args: &[String]) -> String {
+    let (code, rest) = match shown.find('\n') {
+        Some(at) => (&shown[..at], &shown[at..]),
+        None => (shown, ""),
+    };
+    let Some(open) = code.find('<') else { return shown.to_string() };
+    let Some(close) = code[open..].find('>').map(|c| open + c) else { return shown.to_string() };
+    let names: Vec<&str> = code[open + 1..close].split(',').map(|n| n.split('=').next().unwrap_or("").trim()).collect();
+    if names.iter().any(|n| n.is_empty() || !n.chars().all(|c| c.is_alphanumeric() || c == '_')) {
+        return shown.to_string();
+    }
+    let tail: String = {
+        let mut out = String::new();
+        let mut word = String::new();
+        let flush = |word: &mut String, out: &mut String| {
+            match names.iter().position(|n| n == word) {
+                Some(i) if i < args.len() => out.push_str(&args[i]),
+                _ => out.push_str(word),
+            }
+            word.clear();
+        };
+        for c in code[close + 1..].chars() {
+            if c.is_alphanumeric() || c == '_' {
+                word.push(c);
+            } else {
+                flush(&mut word, &mut out);
+                out.push(c);
+            }
+        }
+        flush(&mut word, &mut out);
+        out
+    };
+    let shown_args: Vec<&str> = (0..names.len()).map(|i| args.get(i).map(String::as_str).unwrap_or(names[i])).collect();
+    format!("{}<{}>{tail}{rest}", &code[..open], shown_args.join(", "))
 }
 
 /// The `//` comment lines right above a declaration, as "\n\n" + text, or
@@ -3412,6 +3459,22 @@ mod tests {
     }
 
     #[test]
+    fn type_arguments_in_hover() {
+        let toks: Vec<potion_fmt::Token> = potion_fmt::tokenize("const a = Json.decode<list<User>, int>(t) < 3;").unwrap();
+        let name = toks.iter().position(|t| t.text == "decode").unwrap();
+        let args = type_arguments_at(&toks, name).unwrap();
+        assert_eq!(args, ["list<User>", "int"]);
+        assert_eq!(
+            fill_type_arguments("export function decode<T, E>(text: string): Result<T, E>\n\ndoc", &args),
+            "export function decode<list<User>, int>(text: string): Result<list<User>, int>\n\ndoc"
+        );
+        // a comparison: no type arguments
+        let toks = potion_fmt::tokenize("const c = a < b && c > d;").unwrap();
+        let a = toks.iter().position(|t| t.text == "a").unwrap();
+        assert_eq!(type_arguments_at(&toks, a), None);
+    }
+
+    #[test]
     fn clauses() {
         let src = "module M {\n    export type Tree = (:node, Tree, Tree) | :leaf;\n    export function size(t: Tree, extra: int): int;\n    function size(:leaf, e) -> e;\n    function size((:node, l, r), e) if (e > 0) -> size(l, e) + size(r, e);\n    function size(_, _) -> 0;\n    export function one(t: Tree): int;\n    function one(\n    export function double(n: int): int -> n * 2;\n    export function double(x: float): float -> x * 2.0;\n    function g(): float -> double(1.5);\n}\n";
         let r = resolve::resolve(src).unwrap();
@@ -3429,7 +3492,13 @@ mod tests {
         let names: Vec<&str> = outline[0].children.as_ref().unwrap().iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["Tree", "size", "one", "double", "double", "g"]);
         // a call to typed clauses: the definition it takes
-        assert_eq!(chosen_clause(None, src, &r, tok(10, "double", 0)), Some(tok(9, "double", 0)));
+        // (from the compiler: the file must check)
+        let ok = src.replace("    function one(\n", "    function one(_) -> 0;\n");
+        let ro = resolve::resolve(&ok).unwrap();
+        let line = ok.lines().nth(10).unwrap();
+        let call = ro.token_at(10, line.find("double").unwrap()).unwrap();
+        let second = ro.token_at(9, ok.lines().nth(9).unwrap().find("double").unwrap()).unwrap();
+        assert_eq!(chosen_clauses(None, &ok, &ro, call), Some(vec![second]));
         // the cases of the parameter's type at a clause's start
         let tdp = TextDocumentPositionParams {
             text_document: TextDocumentIdentifier { uri: "file:///M.potion".parse().unwrap() },
