@@ -1460,7 +1460,12 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             }
         }
         let handler = handler_at(&structs, i).or(migration.then_some(i + 1));
-        if txt(i) != "function" && handler.is_none() {
+        // `test "adds" receives int { ... }`: walked like a function.
+        let test_item = txt(i) == "test"
+            && tokens.get(i + 1).is_some_and(|t| t.kind == Kind::Str)
+            && i > 0
+            && matches!(txt(i - 1), "{" | "}" | ";");
+        if txt(i) != "function" && handler.is_none() && !test_item {
             i += 1;
             continue;
         }
@@ -1474,6 +1479,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         // Open `User(` constructions: (open.len() inside, struct).
         let mut ctor: Vec<(usize, String)> = Vec::new();
         let mut j = match handler {
+            _ if test_item => i + 2,
             // `receive(state: Cache, message: T)`
             Some(n) if n == i => i + 1,
             _ if txt(i + 2) == "as" => i + 4,

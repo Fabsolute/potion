@@ -164,7 +164,43 @@ fn publish(
     text: Option<&str>,
 ) -> Result<(), Box<dyn Error + Sync + Send>> {
     let path = uri_to_path(&uri);
-    let diagnostics = text.map(|t| diagnostics_for(path.as_deref(), t)).unwrap_or_default();
+    let mut diagnostics = text.map(|t| diagnostics_for(path.as_deref(), t)).unwrap_or_default();
+    // An error of the test file next to this one (`bank.test.potion`), said
+    // at this file's top by the compiler: shown in the test file instead
+    // (its own check does that when it is open).
+    if let Some(path) = path.as_deref().filter(|p| !potion::partial::is_test_file(p)) {
+        for test in potion::partial::group_on_disk(path).into_iter().filter(|p| potion::partial::is_test_file(p)) {
+            let Some(name) = test.file_name().map(|n| n.to_string_lossy().to_string()) else { continue };
+            let mark = format!(" (in {name}:");
+            let mut moved = Vec::new();
+            diagnostics.retain(|d| {
+                let Some(at) = d.message.rfind(&mark) else { return true };
+                let place: Vec<usize> = d.message[at + mark.len()..].trim_end_matches(')').split(':').filter_map(|n| n.parse().ok()).collect();
+                if let (Some(&line), Some(&col)) = (place.first(), place.get(1)) {
+                    moved.push((d.message[..at].to_string(), line, col, d.severity));
+                }
+                false
+            });
+            let open = OPEN.with(|o| o.borrow().iter().any(|(p, _)| *p == test));
+            if open {
+                continue;
+            }
+            let Ok(test_text) = std::fs::read_to_string(&test) else { continue };
+            let Some(test_uri) = path_to_uri(&test) else { continue };
+            let moved: Vec<Diagnostic> = moved
+                .into_iter()
+                .map(|(message, line, col, severity)| Diagnostic {
+                    range: span_range(&test_text, line, col),
+                    severity,
+                    source: Some("potion".into()),
+                    message,
+                    ..Default::default()
+                })
+                .collect();
+            let params = PublishDiagnosticsParams { uri: test_uri, diagnostics: moved, version: None };
+            conn.sender.send(Message::Notification(Notification::new(PublishDiagnostics::METHOD.to_string(), params)))?;
+        }
+    }
     let params = PublishDiagnosticsParams { uri, diagnostics, version: None };
     conn.sender.send(Message::Notification(Notification::new(
         PublishDiagnostics::METHOD.to_string(),
@@ -1949,7 +1985,12 @@ fn module_completions(text: &str, here: &Path) -> Vec<CompletionItem> {
             items.push(CompletionItem { label: label.to_string(), kind: Some(kind), detail: Some(detail), ..Default::default() });
         }
     };
-    let modules = project::modules(here);
+    // Test files hold only tests; modules in `test/` are for tests only.
+    let tests_here = in_test_code(here);
+    let modules: Vec<(String, PathBuf)> = project::modules(here)
+        .into_iter()
+        .filter(|(_, p)| !potion::partial::is_test_file(p) && (tests_here || !in_test_code(p)))
+        .collect();
     for (name, _) in &modules {
         if Some(name) == own.as_ref() {
             continue;
@@ -1967,6 +2008,13 @@ fn module_completions(text: &str, here: &Path) -> Vec<CompletionItem> {
         }
     }
     items
+}
+
+/// Test code: a `*.test.potion` file, or a file in a project's `test/`
+/// folder (next to its potion.toml).
+fn in_test_code(path: &Path) -> bool {
+    potion::partial::is_test_file(path)
+        || path.ancestors().skip(1).any(|a| a.file_name().is_some_and(|n| n == "test") && a.parent().is_some_and(|p| p.join("potion.toml").is_file()))
 }
 
 /// The exported functions of the Potion module in `target`.
@@ -4375,6 +4423,37 @@ mod tests {
         // not in a pure function
         let task = module_exports(&lib).unwrap();
         assert!(!task.iter().any(|i| callable_from_pure(i.detail.as_deref())));
+    }
+
+    #[test]
+    fn test_files() {
+        let dir = std::env::temp_dir().join(format!("potion-lsp-tests-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("test")).unwrap();
+        let root = env!("CARGO_MANIFEST_DIR").to_string() + "/../../examples/testing/";
+        for f in ["potion.toml", "src/bank.potion", "src/bank.test.potion", "test/fixtures.potion", "test/checkout.test.potion"] {
+            std::fs::copy(format!("{root}{f}"), dir.join(f)).unwrap();
+        }
+        let (bank, bank_test, fixtures) = (dir.join("src/bank.potion"), dir.join("src/bank.test.potion"), dir.join("test/fixtures.potion"));
+        assert!(in_test_code(&bank_test) && in_test_code(&fixtures) && in_test_code(&dir.join("test/checkout.test.potion")));
+        assert!(!in_test_code(&bank));
+        // a test file sees its module's private functions; names in tests resolve
+        let text = std::fs::read_to_string(&bank_test).unwrap();
+        let docs = Docs::new();
+        let (merged, _) = with_parts(&docs, &bank_test, &text).unwrap();
+        let col = |line: usize, needle: &str| text.lines().nth(line).unwrap().find(needle).unwrap() + 1;
+        let shown = |line: usize, needle: &str| match hover(&docs, Some(&bank_test), &merged, line, col(line, needle)).map(|h| h.contents) {
+            Some(HoverContents::Markup(m)) => m.value,
+            _ => String::new(),
+        };
+        assert!(shown(4, "fee").starts_with("```potion\nfunction fee(amount: int): int\n```"));
+        assert!(shown(10, "text ").contains("text: string"));
+        // modules in `test/` (and test files) only for tests
+        let labels = |p: &Path| module_completions(&std::fs::read_to_string(p).unwrap(), p).into_iter().map(|i| i.label).collect::<Vec<_>>();
+        assert!(!labels(&bank).iter().any(|l| l == "Fixtures" || l == "CheckoutTest"));
+        assert!(labels(&dir.join("test/checkout.test.potion")).iter().any(|l| l == "Fixtures"));
+        assert!(!labels(&fixtures).iter().any(|l| l == "CheckoutTest" || l.contains('@')));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
