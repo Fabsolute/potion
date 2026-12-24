@@ -5010,6 +5010,74 @@ fn defer_cleanup() {
 }
 
 #[test]
+fn dates_and_times() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("dates");
+    let outs = build_bodies(&[("Dates.potion", &read_example("Dates.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &["'Potion.Dates':demo() =:= {{<<\"2027-01-21\">>, 4}, {ok, {<<\"2026-12-23T09:30:00.000Z\">>, <<\"2026-12-23T12:30:00.000+03:00\">>, <<\"2026-12-23\">>}}, none, {ok, #{'__struct__' => 'Elixir.Potion.Date', year => 2028, month => 2, day => 29}}, 10, true}"],
+    );
+    let src = r#"module M {
+    function text(t: Option<DateTime>): string {
+        return match (t) {
+            (:ok, v) -> v.to_string(),
+            :none -> "none",
+        };
+    }
+    export function all(): list<bool> {
+        const d = Date(2024, 2, 28);
+        const (:ok, t) = DateTime.parse("2026-12-23T04:44:30.5+03:00") else {
+            return [false];
+        };
+        return [
+            t.to_string() == "2026-12-23T01:44:30.500Z", t.to_string_at(180) == "2026-12-23T04:44:30.500+03:00",
+            t.to_string_at(-90) == "2026-12-23T00:14:30.500-01:30", t.unix_ms == 1797990270500,
+            t.add(Duration(hours: 2, minutes: -4)).to_string() == "2026-12-23T03:40:30.500Z",
+            t.date() == Date(2026, 12, 23), t.date_at(-300) == Date(2026, 12, 22), t.date_at(1380) == Date(2026, 12, 24),
+            t.diff_ms(DateTime(0)) == t.unix_ms, DateTime(0).to_string() == "1970-01-01T00:00:00.000Z",
+            text(DateTime.parse("2026-12-23 01:44:30z")) == "2026-12-23T01:44:30.000Z",
+            text(DateTime.parse("2026-12-23t03:44:30.123456+0200")) == "2026-12-23T01:44:30.123Z",
+            text(DateTime.parse("2026-12-23T03:44:30-02")) == "2026-12-23T05:44:30.000Z",
+            DateTime.parse("2026-13-01T00:00:00Z") == :none, DateTime.parse("2026-02-29T00:00:00Z") == :none,
+            DateTime.parse("2026-12-23T24:00:00Z") == :none, DateTime.parse("2026-12-23T01:44:30") == :none,
+            DateTime.parse("2026-12-23T01:44:30+03:75") == :none, DateTime.parse("yesterday") == :none,
+            DateTime.from(Date(2026, 2, 29), 0, 0, 0) == :none, DateTime.from(Date(2026, 1, 1), 0, 60, 0) == :none,
+            text(DateTime.from(Date(2026, 1, 1), 23, 59, 59)) == "2026-01-01T23:59:59.000Z",
+            DateTime(0).is_before(DateTime(1)), DateTime(1).is_after(DateTime(0)), !DateTime(1).is_after(DateTime(1)),
+            DateTime.now().is_after(t), DateTime.now().local_offset() % 15 == 0,
+            d.add_days(1) == Date(2024, 2, 29), d.add_days(2) == Date(2024, 3, 1), d.add_days(-59) == Date(2023, 12, 31),
+            Date(2026, 1, 1).diff_days(d) == 673, d.diff_days(Date(2026, 1, 1)) == -673,
+            Date(2026, 12, 24).day_of_week() == 4, Date(2026, 12, 27).day_of_week() == 7,
+            Date.parse("2026-02-29") == :none, Date.parse("2026-02-28") == (:ok, Date(2026, 2, 28)), Date.parse("2026-2-28") == :none,
+            Date.new(2024, 2, 29) == (:ok, Date(2024, 2, 29)), Date.new(2026, 0, 1) == :none,
+            Date(5, 1, 2).to_string() == "0005-01-02", Date(2026, 1, 2).is_after(Date(2026, 1, 1)), Date(2025, 12, 31).is_before(Date(2026, 1, 1)),
+            Date.today() == DateTime.now().date(),
+            Duration(days: 1, hours: 1, minutes: 1, seconds: 1, ms: 1).to_ms() == 90061001, Duration().to_ms() == 0, Duration(minutes: -1).to_ms() == -60000,
+        ];
+    }
+}
+"#;
+    let dir2 = out_dir("dates_more");
+    let outs = build_bodies(&[("M.potion", src)], &potion::Options::default(), &dir2);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(&dir2, &["lists:all(fun(X) -> X end, 'Potion.M':all())", "length('Potion.M':all()) =:= 46"]);
+    // A program's own `Date` replaces the lib's; the lib's `DateTime` needs that.
+    let own = "struct Date(text: string) { export function shout(d: Date): string { return \"${d.text}!\"; } }";
+    let user = "module U { export function demo(): string { return Date(\"x\").shout(); } }";
+    let dir3 = out_dir("dates_own");
+    build_bodies(&[("Date.potion", own), ("U.potion", user)], &potion::Options::default(), &dir3);
+    assert_erlang(&dir3, &["'Potion.U':demo() =:= <<\"x!\">>"]);
+    let user = "module U { export function demo(): string { return DateTime(0).to_string(); } }";
+    let message = compile_error(&[("Date.potion", own), ("U.potion", user)], &potion::Options::default());
+    assert!(message.contains("the lib's `DateTime` uses the lib's `Date`, which your `Date`"), "{message}");
+}
+
+#[test]
 fn regexes() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

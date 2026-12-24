@@ -2485,6 +2485,9 @@ module LibTour {
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
 | `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `:ok \| (:error, FileError)`; `exists(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
 | `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)` |
+| `Date` | struct `Date(year, month, day)`; `Date.new(y, m, d)`, `Date.parse(text)`: `Option<Date>`; `Date.today()`; `d.to_string()`, `d.add_days(n)`, `d.diff_days(other)`, `d.day_of_week()`, `d.is_after(other)`, `d.is_before(other)` (see [dates and times](#dates-and-times)) |
+| `DateTime` | struct `DateTime(unix_ms)`; `DateTime.now()`; `DateTime.parse(text)`, `DateTime.from(date, hour, minute, second)`: `Option<DateTime>`; `t.to_string()`, `t.to_string_at(offset)`, `t.add(duration)`, `t.diff_ms(other)`, `t.is_after(other)`, `t.is_before(other)`, `t.date()`, `t.date_at(offset)`, `t.local_offset()` |
+| `Duration` | struct `Duration(days = 0, hours = 0, minutes = 0, seconds = 0, ms = 0)`; `d.to_ms()` |
 | `Regex` | `matches(text, re)`: `bool`; `find(text, re)`: `Option<string>`; `find_all(text, re)`: `list<string>`; `replace(text, re, with)`, `split(text, re)`; `captures(text, re)`: `Option<list<string>>`; `parse(pattern, flags = "")`: `Option<regex>` (see [regular expressions](#regular-expressions)) |
 | `Option` | `unwrap_or(o, default)`, `map(o, f)` |
 | `Result` | `map(r, f)`, `map_error(r, f)`, `unwrap_or(r, default)` |
@@ -2571,6 +2574,55 @@ module Notes {
   part (`"."` for a bare name).
 - Reading a big file in parts (line by line) is not there yet. Pure
   functions cannot use `File` or `Path`.
+
+### Dates and times
+
+```potion
+module Billing {
+    export function due(issued: Date): string {
+        return issued.add_days(30).to_string();
+    }
+
+    export function reminder(text: string): Option<string> {
+        const sent = DateTime.parse(text)?;                // any offset, kept as UTC
+        return (:ok, sent.add(Duration(days: 1, hours: -2)).to_string());
+    }
+
+    export function age_in_days(born: Date): int {
+        return Date.today().diff_days(born);
+    }
+}
+```
+
+- `Date(year, month, day)` is a day of the calendar, with no time or
+  time zone. The constructor takes the numbers as they are
+  (`Date(2026, 2, 31)` too); `Date.new(y, m, d)` and `Date.parse("2026-12-22")`
+  give `:none` for a day that does not exist. `day_of_week` is 1 for
+  Monday to 7 for Sunday; `d.diff_days(other)` is positive when `d` is
+  later. `Date.today()` is today in UTC.
+- `DateTime(unix_ms)` is a moment: milliseconds since
+  1970-01-01T00:00:00Z, always UTC. There are no named time zones, only
+  fixed offsets in minutes (`180` for +03:00) and the machine's own:
+  `t.local_offset()` is its offset at that moment (it changes with
+  daylight saving time), so `t.date_at(t.local_offset())` is the local
+  day.
+- `DateTime.parse` reads ISO 8601 / RFC 3339 with an offset:
+  `"2026-12-23T01:44:30Z"`, `"2026-12-23T04:44:30.5+03:00"` (also `t` or a
+  space for `T`, `z` for `Z`, and offsets as `+03` or `+0300`); text
+  without an offset, or with a day or time that does not exist, gives
+  `:none`. Digits after the milliseconds are cut.
+- `t.to_string()` writes `"2026-12-23T01:44:30.000Z"`;
+  `t.to_string_at(180)` writes the same moment as
+  `"2026-12-23T04:44:30.000+03:00"`. `DateTime.from(date, hour, minute,
+  second)` is that time of the day in UTC.
+- `Duration(hours: 2, minutes: 30)` is a length of time; its parts may be
+  negative, and `t.add(d)` with a negative one goes back. `d.to_ms()` is
+  the whole length in milliseconds; `a.diff_ms(b)` is positive when `a` is
+  later.
+- They are structs of the lib: `==` compares them, and a program's own
+  `Date` (or `DateTime`, `Duration`) replaces the lib's. The lib's
+  `DateTime` uses its `Date`, so a program with its own `Date` cannot use
+  `DateTime`. Pure functions cannot use them, as with any struct.
 
 ### Regular expressions
 

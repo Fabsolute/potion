@@ -531,9 +531,31 @@ fn compile_units(
         .collect();
     let mut interfaces = shared.interfaces();
     interfaces.extend(modules.clone());
+    // The program's modules that replace lib modules.
+    let replaced: Vec<(String, PathBuf, String, error::Span)> = units
+        .iter()
+        .filter(|u| !u.lib && builtin::modules().iter().any(|m| m.name == u.module.name))
+        .map(|u| (u.module.name.clone(), u.path.clone(), u.source.clone(), u.module.span))
+        .collect();
     for u in &mut units {
         let interfaces = if u.lib { &modules } else { &interfaces };
         if let Err(error) = typecheck::check_with(&mut u.module, interfaces) {
+            // A lib module that uses another lib module the program replaced
+            // (`DateTime` uses `Date`).
+            if u.lib {
+                let uses = |name: &str| u.source.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == name);
+                if let Some(own) = replaced.iter().find(|(name, ..)| uses(name)) {
+                    let message = format!(
+                        "the lib's `{}` uses the lib's `{}`, which your `{}` ({}) replaces: rename yours to use `{}`",
+                        u.module.name,
+                        own.0,
+                        own.0,
+                        own.1.display(),
+                        u.module.name
+                    );
+                    return Err(FileError { path: own.1.clone(), source: own.2.clone(), error: CompileError::new(message, own.3) });
+                }
+            }
             let error = with_skipped_note(error, &index);
             let error = if project.is_some() { by_content_wording(error) } else { error };
             return Err(u.err(error));
@@ -755,8 +777,27 @@ fn exact_file(path: &Path) -> bool {
 /// `native function`s) against the other lib modules, as the editor does.
 pub fn check_lib_file(source: &str) -> Result<ast::Module, CompileError> {
     let mut module = parser::parse_lib(lexer::lex(source)?, true)?;
-    let others: typecheck::Interfaces =
-        builtin::modules().iter().filter(|m| m.name != module.name).map(|m| (m.name.clone(), typecheck::interface(m))).collect();
+    // Lib structs (`Date`) are known by name in every lib module.
+    let names: Vec<String> = builtin::modules().iter().map(|m| m.name.clone()).collect();
+    let resolved: Vec<ast::Module> = builtin::modules()
+        .iter()
+        .map(|m| {
+            let mut m = m.clone();
+            let locals: Vec<String> = m.externs.iter().map(|e| e.name.clone()).collect();
+            resolve::resolve(&mut m, &|c| names.iter().any(|n| n == c), &|n| locals.iter().any(|l| l == n), None)?;
+            Ok(m)
+        })
+        .collect::<Result<_, CompileError>>()?;
+    let load = |n: &str| resolved.iter().find(|m| m.name == n).cloned();
+    let locals: Vec<String> = module.externs.iter().map(|e| e.name.clone()).collect();
+    resolve::resolve(&mut module, &|c| names.iter().any(|n| n == c), &|n| locals.iter().any(|l| l == n), None)?;
+    resolve::qualified_types(&mut module, &load)?;
+    let mut others: typecheck::Interfaces = typecheck::Interfaces::new();
+    for m in resolved.iter().filter(|m| m.name != module.name) {
+        let mut m = m.clone();
+        resolve::qualified_types(&mut m, &load)?;
+        others.insert(m.name.clone(), typecheck::interface(&m));
+    }
     typecheck::check_with(&mut module, &others)?;
     Ok(module)
 }

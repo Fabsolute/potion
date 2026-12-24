@@ -1,0 +1,109 @@
+// A moment in time: milliseconds since 1970-01-01T00:00:00Z, always UTC.
+// There are no named time zones: only fixed offsets (in minutes, as
+// `180` for +03:00) and the offset of the machine's local time.
+extern module erlang {
+    unchecked function system_time(unit: atom): int;
+    unchecked function binary_part(text: string, start: int, length: int): string;
+}
+extern module calendar {
+    unchecked function system_time_to_rfc3339(time: int, options: list<(atom, atom) | (atom, int) | (atom, list<int>)>): list<int>;
+    unchecked function system_time_to_universal_time(time: int, unit: atom): ((int, int, int), (int, int, int));
+    unchecked function system_time_to_local_time(time: int, unit: atom): ((int, int, int), (int, int, int));
+    unchecked function datetime_to_gregorian_seconds(datetime: ((int, int, int), (int, int, int))): int;
+}
+extern module unicode {
+    unchecked function characters_to_binary(chars: list<int>): string;
+}
+
+struct DateTime(unix_ms: int) {
+    // Now, from the machine's clock.
+    export function now(): DateTime {
+        return DateTime(erlang.system_time(:millisecond));
+    }
+
+    // An ISO 8601 / RFC 3339 date and time with an offset, turned into
+    // UTC: `"2026-12-23T01:44:30Z"`, `"2026-12-23T04:44:30.5+03:00"`
+    // (`t` or a space may stand for `T`, `z` for `Z`; the offset may be
+    // `+03`, `+0300` or `+03:00`). Digits after the milliseconds are cut.
+    export function parse(text: string): Option<DateTime> {
+        const re = r"^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:([Zz])|([+-])(\d{2})(?::?(\d{2}))?)$";
+        const [y, mo, d, h, mi, s, fraction, z, sign, oh, om] = Regex.captures(text, re)? else {
+            return :none;
+        };
+        const date = Date.new(Int.parse(y)?, Int.parse(mo)?, Int.parse(d)?)?;
+        const start = from(date, Int.parse(h)?, Int.parse(mi)?, Int.parse(s)?)?;
+        // Three digits: `.5` is 500 ms, `.123456` is 123.
+        const ms = Int.parse(erlang.binary_part("${fraction}000", 0, 3))?;
+        let offset = 0;
+        if (z == "") {
+            const minutes = Int.parse("0${om}")?;
+            if (minutes > 59) {
+                return :none;
+            }
+            offset = Int.parse(oh)? * 60 + minutes;
+            if (sign == "-") {
+                offset = -offset;
+            }
+        }
+        return (:ok, DateTime(start.unix_ms + ms - offset * 60000));
+    }
+
+    // The moment at `hour:minute:second` UTC of `date`, or `:none` when the
+    // date does not exist or a part is out of range.
+    export function from(date: Date, hour: int, minute: int, second: int): Option<DateTime> {
+        if (Date.new(date.year, date.month, date.day) == :none || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+            return :none;
+        }
+        const seconds = calendar.datetime_to_gregorian_seconds(((date.year, date.month, date.day), (hour, minute, second)));
+        return (:ok, DateTime((seconds - 62167219200) * 1000));
+    }
+
+    // `"2026-12-23T01:44:30.000Z"`.
+    export function to_string(t: DateTime): string {
+        return unicode.characters_to_binary(calendar.system_time_to_rfc3339(t.unix_ms, [(:unit, :millisecond), (:offset, [90])]));
+    }
+
+    // The same moment written at an offset in minutes:
+    // `to_string_at(180)` gives `"2026-12-23T04:44:30.000+03:00"`.
+    export function to_string_at(t: DateTime, offset_minutes: int): string {
+        return unicode.characters_to_binary(calendar.system_time_to_rfc3339(t.unix_ms, [(:unit, :millisecond), (:offset, offset_minutes * 60000)]));
+    }
+
+    // `d` later (earlier when its parts are negative).
+    export function add(t: DateTime, d: Duration): DateTime {
+        return DateTime(t.unix_ms + d.to_ms());
+    }
+
+    // The milliseconds from `other` to `t`: positive when `t` is later.
+    export function diff_ms(t: DateTime, other: DateTime): int {
+        return t.unix_ms - other.unix_ms;
+    }
+
+    export function is_after(t: DateTime, other: DateTime): bool {
+        return t.unix_ms > other.unix_ms;
+    }
+
+    export function is_before(t: DateTime, other: DateTime): bool {
+        return t.unix_ms < other.unix_ms;
+    }
+
+    // The day in UTC.
+    export function date(t: DateTime): Date {
+        return date_at(t, 0);
+    }
+
+    // The day at an offset in minutes (`date_at(t, t.local_offset())` is the
+    // machine's local day).
+    export function date_at(t: DateTime, offset_minutes: int): Date {
+        const ((year, month, day), _) = calendar.system_time_to_universal_time(t.unix_ms + offset_minutes * 60000, :millisecond);
+        return Date(year, month, day);
+    }
+
+    // The offset of the machine's local time from UTC at that moment, in
+    // minutes (`180` for +03:00; it changes with daylight saving time).
+    export function local_offset(t: DateTime): int {
+        const local = calendar.system_time_to_local_time(t.unix_ms, :millisecond);
+        const utc = calendar.system_time_to_universal_time(t.unix_ms, :millisecond);
+        return (calendar.datetime_to_gregorian_seconds(local) - calendar.datetime_to_gregorian_seconds(utc)) / 60;
+    }
+}

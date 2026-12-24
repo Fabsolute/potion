@@ -89,6 +89,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/Recursive.potion](examples/Recursive.potion) | Recursive types: a JSON value, a generic tree, `pid<Msg>` inside `Msg`, a folder of items |
 | [examples/Arguments.potion](examples/Arguments.potion) | default parameter values (`greeting: string = "Hello"`) and named arguments (`greet("Ada", punctuation: "?")`), in pipes, as function values, on structs and servers |
 | [examples/MatchBody.potion](examples/MatchBody.potion) | functions with a `match` body: `function classify(n: int): atom match { 0 -> :zero, _ -> :other }`, one pattern per parameter, in structs and servers |
+| [examples/Dates.potion](examples/Dates.potion) | `Date`, `DateTime` and `Duration`: parsing, adding days and durations, offsets, comparing |
 | [examples/Regexes.potion](examples/Regexes.potion) | regular expressions: `r"(\d+)"` literals checked at build time, flags (`r"^tea"i`), `Regex.find_all` / `captures` / `replace` / `split`, `Regex.parse` |
 | [examples/Files.potion](examples/Files.potion) | `File` and `Path`: reading, changing and writing a file back through a temporary file removed by `defer`, listing a folder, `FileError` values |
 | [examples/Defer.potion](examples/Defer.potion) | `defer`: cleanup when a block ends (`return`, `?`, `break`/`continue`, errors), every round of a loop, reverse order, `as const` |
