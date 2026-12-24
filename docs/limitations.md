@@ -31,6 +31,10 @@ Potion is young. Things that do not exist yet:
   use it (their own supervisor starts what they need). A package with a
   folder dependency cannot be published, and a package's Elixir Hex
   dependencies need Mix (rebar3 alone builds only Erlang ones).
+- The prompt (`potion repl`) has no tab completion and cannot connect to a
+  running `potion start`. A struct declared again
+  at the prompt changes the values made after it only. The `.erl` and
+  `.ex` files of a project are not reloaded by `/reload`.
 - `potion publish` needs Elixir's Mix (and the Hex archive) and publishes
   public packages only: there is no `--organization` or `--replace`;
   reverting a version is `mix hex.publish --revert` in the package's folder.

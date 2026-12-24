@@ -21,6 +21,10 @@ USAGE:
     potion release [--target linux-x64|linux-arm64]
                               package the project to run without Potion
                               (<output>/release/<name>-<version>.tar.gz)
+    potion repl  [<file.potion>...] [--no-start]
+                              the interactive prompt: in a project it builds it and
+                              starts its [application] (not with --no-start);
+                              outside one, the lib and the given files
     potion package [--lib] [-o <dir>]
                               write the project's Hex package (sources, generated
                               Erlang, .app.src, rebar.config) to
@@ -264,7 +268,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         println!("dependencies ready: {} (versions in {})", names.join(", "), potion::deps::LOCK_FILE);
         return Ok(());
     }
-    if !matches!(cmd, "build" | "run" | "check" | "start" | "release" | "test" | "doc") {
+    if !matches!(cmd, "build" | "run" | "check" | "start" | "release" | "test" | "doc" | "repl") {
         return Err(format!("error: unknown command `{cmd}`\n\n{USAGE}"));
     }
     if cmd != "test" && opts.lines.iter().any(Option::is_some) {
@@ -295,7 +299,12 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     if cmd == "release" && (project.is_none() || !opts.files.is_empty()) {
         return Err(format!("error: `release` packages a project: run it in a folder with a {}", potion::project::FILE));
     }
-    if project.is_none() && opts.files.is_empty() {
+    if cmd == "repl" {
+        if let Some(other) = opts.rest.iter().find(|a| a.as_str() != "--no-start") {
+            return Err(format!("error: `repl` takes files and `--no-start`, not `{other}`"));
+        }
+    }
+    if project.is_none() && opts.files.is_empty() && cmd != "repl" {
         return Err(format!("error: missing input file (or a {} in this directory or above)\n\n{USAGE}", potion::project::FILE));
     }
     // `potion doc` writes its pages to `-o`, or `doc/` (next to potion.toml).
@@ -304,7 +313,8 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         .out_dir
         .clone()
         .or_else(|| project.as_ref().map(|p| p.output.clone()))
-        .unwrap_or_else(|| PathBuf::from("_build"));
+        // `potion repl` with only the lib: nothing to keep.
+        .unwrap_or_else(|| if cmd == "repl" && opts.files.is_empty() { std::env::temp_dir().join(format!("potion-repl-{}", env!("CARGO_PKG_VERSION"))) } else { PathBuf::from("_build") });
     // Tests are built apart from the program.
     let out_dir = if cmd == "test" { out_dir.join("test") } else { out_dir };
     let no_nif = opts.no_nif || project.as_ref().is_some_and(|p| p.no_nif);
@@ -317,15 +327,16 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         Some(p) => p.rust_setup().map_err(|e| format!("error: {e}"))?,
         None => potion::RustSetup::default(),
     };
-    let options = potion::Options { beam_fallback: fallback || opts.no_nif, no_nif: opts.no_nif, rust, tests, keep_ast: cmd == "doc", ..Default::default() };
+    let options = potion::Options { beam_fallback: fallback || opts.no_nif, no_nif: opts.no_nif, rust, tests, keep_ast: cmd == "doc", all_lib: cmd == "repl", ..Default::default() };
     // Hex packages: fetched (if needed) and compiled first: Potion packages
     // among them are compiled from their sources with the program.
     let dep_paths = match (&project, cmd) {
-        (Some(p), "build" | "run" | "start" | "release" | "test") => potion::deps::ensure(p, potion::deps::Fetch::Locked).map_err(|e| format!("error: {e}"))?,
+        (Some(p), "build" | "run" | "start" | "release" | "test" | "repl") => potion::deps::ensure(p, potion::deps::Fetch::Locked).map_err(|e| format!("error: {e}"))?,
         _ => Vec::new(),
     };
     let mut outputs = match &project {
         Some(p) => potion::compile_project(p, &options).map_err(|e| e.render())?,
+        None if opts.files.is_empty() => potion::compile_sources_with(Vec::new(), &opts.search, &options).map_err(|e| e.render())?,
         None => potion::compile_files_with(&opts.files, &opts.search, &options).map_err(|e| e.render())?,
     };
     let mut run_module = None;
@@ -424,7 +435,16 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
             }
         }
         let forms_path = potion::write_forms(out, out_dir).map_err(|e| format!("error: {e}"))?;
-        let beam = potion::erlc(&forms_path, out_dir)?;
+        // `potion repl` starts often with the same build: a module whose
+        // code did not change is not compiled again.
+        let stamp = out_dir.join(".repl").join(format!("{}.stamp", out.beam()));
+        let beam_file = out_dir.join(format!("{}.beam", out.beam()));
+        let same = cmd == "repl" && beam_file.is_file() && std::fs::read_to_string(&stamp).is_ok_and(|s| s == out.forms);
+        let beam = if same { beam_file } else { potion::erlc(&forms_path, out_dir)? };
+        if cmd == "repl" && !same {
+            let _ = std::fs::create_dir_all(out_dir.join(".repl"));
+            let _ = std::fs::write(&stamp, &out.forms);
+        }
         let erl = if opts.emit_erl { Some(potion::write_erl(&forms_path, out_dir)?) } else { None };
         if !opts.keep_abstr {
             let _ = std::fs::remove_file(&forms_path);
@@ -538,6 +558,16 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         _ => Vec::new(),
     };
     let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
+    if cmd == "repl" {
+        let search: Vec<PathBuf> = if project.is_some() { Vec::new() } else { opts.search.clone() };
+        // The prompt's own files, apart from those of another prompt.
+        let own = out_dir.join(".repl").join(std::process::id().to_string());
+        let session = potion::repl::Session::new(project.clone(), &opts.files, &search, &own.join("work")).map_err(|e| format!("error: {e}"))?;
+        let start = if opts.rest.iter().any(|a| a == "--no-start") { String::new() } else { start_app.unwrap_or_default() };
+        let result = potion::repl::run(potion::repl::Setup { erl, out_dir: out_dir.clone(), own: own.clone(), dep_paths: dep_paths.clone(), env_vars, start, options, session });
+        let _ = std::fs::remove_dir_all(&own);
+        return result;
+    }
     if let Some(selected) = selected {
         return run_tests(&erl, out_dir, &dep_paths, &env_vars, &apps, &selected);
     }

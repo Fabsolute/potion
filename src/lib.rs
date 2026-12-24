@@ -27,6 +27,7 @@ pub mod version;
 pub mod watch;
 pub mod migrate;
 pub mod package;
+pub mod repl;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -63,6 +64,21 @@ pub struct Options {
     pub relative_to: Option<PathBuf>,
     /// Compile every lib module, also those nothing calls (`potion_lib`).
     pub all_lib: bool,
+    /// More files (path, text) compiled with a project's own (`potion
+    /// repl`'s inputs, whose paths start with [`repl::PROMPT_DIR`]).
+    pub extra_sources: Vec<(PathBuf, String)>,
+    /// The types of a function's parameters and result, set after the
+    /// names are resolved (`potion repl`: types the prompt cannot write).
+    pub prompt: Option<PromptTypes>,
+}
+
+/// See [`Options::prompt`].
+#[derive(Debug, Clone)]
+pub struct PromptTypes {
+    pub module: String,
+    pub function: String,
+    pub params: Vec<ast::Type>,
+    pub ret: Option<ast::Type>,
 }
 
 /// The name of `path` in generated code.
@@ -277,6 +293,7 @@ pub fn compile_project(project: &project::Project, options: &Options) -> Result<
         })?;
         sources.push((path, source));
     }
+    sources.extend(options.extra_sources.iter().cloned());
     let options = Options { version: options.version.clone().or_else(|| Some(project.version.clone())), ..options.clone() };
     compile_units(sources, &[], &options, Some(project), &packages).map_err(|mut e| {
         // A Potion package from Hex is read from where `potion deps` puts it.
@@ -396,7 +413,7 @@ fn compile_units(
     }
     let given = units.len();
     // A package's declarations are in its namespace.
-    for u in units.iter().filter(|u| !u.module.tests.dir) {
+    for u in units.iter().filter(|u| !u.module.tests.dir && !u.path.starts_with(repl::PROMPT_DIR)) {
         let package = match u.package {
             0 => project.filter(|p| p.package.is_some()),
             k => packages.get(k - 1),
@@ -601,6 +618,19 @@ fn compile_units(
         let result = resolve::qualified_types(&mut u.module, &|n| snapshot.iter().find(|m| m.name == n && !m.is_extern_only()).cloned());
         if let Err(error) = result {
             return Err(u.err(error));
+        }
+    }
+    // `potion repl`: the types of its function, which it cannot write.
+    if let Some(p) = &options.prompt {
+        for u in units.iter_mut().filter(|u| u.module.name == p.module) {
+            if let Some(f) = u.module.functions.iter_mut().find(|f| f.name == p.function) {
+                for (param, ty) in f.params.iter_mut().zip(&p.params) {
+                    param.ty = ty.clone();
+                }
+                if let Some(ret) = &p.ret {
+                    f.ret = ret.clone();
+                }
+            }
         }
     }
     // Discovery loads every file a short name might mean, and every lib

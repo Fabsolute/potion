@@ -3817,7 +3817,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("num", potion::codegen::NUM_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("num", potion::codegen::NUM_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
@@ -8430,4 +8430,201 @@ fn potion_publish() {
     copy_dir(&contents, &app.join("_build/deps/deps/geo_tools"));
     let out = Command::new(env!("CARGO_BIN_EXE_potion")).arg("check").current_dir(&app).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// `potion repl` with its input from a pipe, in `dir`; `steps` are written
+/// one after another, each after the answers it waits for (lines of
+/// output) have come, and a `None` step sends Ctrl-C (SIGINT) after a
+/// moment. Returns standard output and standard error.
+fn repl(dir: &Path, args: &[&str], steps: &[(Option<&str>, usize)]) -> (String, String) {
+    use std::io::{BufRead, Write};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_potion"))
+        .arg("repl")
+        .args(args)
+        .current_dir(dir)
+        .env("POTION_HISTORY", "")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut stderr = child.stderr.take().unwrap();
+    let err = std::thread::spawn(move || {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut stderr, &mut s).unwrap();
+        s
+    });
+    let mut out = String::new();
+    for (step, wait) in steps {
+        match step {
+            Some(text) => stdin.write_all(text.as_bytes()).unwrap(),
+            None => {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap();
+            }
+        }
+        stdin.flush().unwrap();
+        for _ in 0..*wait {
+            let mut line = String::new();
+            stdout.read_line(&mut line).unwrap();
+            out.push_str(&line);
+        }
+    }
+    drop(stdin);
+    std::io::Read::read_to_string(&mut stdout, &mut out).unwrap();
+    assert!(child.wait().unwrap().success(), "{out}");
+    (out, err.join().unwrap())
+}
+
+/// `potion repl`: values with their types, variables that live on (a new
+/// `let` replaces one), declarations, errors after which all stays, the
+/// commands, Ctrl-C, and a project's application with `/reload`.
+#[test]
+fn potion_repl() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let base = out_dir("potion-repl");
+    std::fs::create_dir_all(&base).unwrap();
+    let input = r#"1 + 2
+let n = 40;
+n + 2
+// A comment is skipped.
+let n = n + 1; let m = n * 2; (n, m)
+let n = "now a string ${n}"
+const c = (1, [:ok, :"hi there"], {"tea": 3})
+c = c
+n
+function sq(x: int): int -> x * x;
+sq(7)
+function sq(x: int): int -> x * x * x;
+sq(2)
+struct User(name: string, age: int = 36) {}
+let u = User(name: "Ada")
+u.age = u.age + 1
+u
+List.map([1, 2, 3], (x) => x * 10)
+let f = () => u.age
+1 / 0
+f()
+if (true) {
+    io.format("printed~n");
+}
+extern module io { function format(text: string): void; }
+for (const i in 1..2) {
+    io.format("line~n");
+}
+"çay ☕ ${sq(3)}"
+(true, bytes[1, 255], (1,))
+self()
+return 1
+pure function tri(n: int64): int64 -> n * (n + 1) / 2;
+tri(10)
+/type tri
+/type n
+/nope
+spawn_link { raise "boom"; }
+let t = Task.start(() => 6 * 7)
+Task.await(t)
+/help
+"#;
+    let (out, err) = repl(&base, &[], &[(Some(input), 0)]);
+    let expected = [
+        "3 : int",
+        "40 : int",
+        "42 : int",
+        "(41, 82) : (int, int)",
+        "\"now a string 41\" : string",
+        "(1, [:ok, :\"hi there\"], {\"tea\": 3}) : (int, list<atom>, map<string, int>)",
+        "\"now a string 41\" : string",
+        "49 : int",
+        "8 : int",
+        "User(name: \"Ada\", age: 36) : User",
+        "User(name: \"Ada\", age: 37) : User",
+        "[10, 20, 30] : list<int>",
+        "<function> : () => int",
+        "37 : int",
+        "line\nline",
+        "\"çay ☕ 27\" : string",
+        "(true, bytes[1, 255], (1,)) : (bool, bytes, (int,))",
+        "55 : int64",
+        "(int64) => int64\nstring",
+        "42 : int",
+    ];
+    let mut rest = out.as_str();
+    for e in expected {
+        let at = rest.find(e).unwrap_or_else(|| panic!("`{e}` (in order) not in:\n{out}"));
+        rest = &rest[at + e.len()..];
+    }
+    assert!(out.contains("a linked process <pid ") && out.contains("> ended: boom\n"), "{out}");
+    assert!(out.contains("/type <expr>   the type of an expression"), "{out}");
+    assert!(!out.contains("printed"), "{out}");
+    for e in [
+        "error: `c` is a `const` and cannot be assigned",
+        "error: badarith",
+        "error: unknown module `io`",
+        "error: `self()` and `receive` are not available at the prompt: use them inside `spawn { }`\n  |\n1 | self();\n  | ^\n",
+        "error: `return` has no function to leave at the prompt",
+        "error: unknown command `/nope`",
+    ] {
+        assert!(err.contains(e), "{e}: {err}");
+    }
+    assert!(!err.contains("-->") && !err.contains("PotionRepl"), "{err}");
+
+    // An input that runs on: Ctrl-C stops it, and only it.
+    let steps = [
+        (Some("let n = 5\nextern module timer { function sleep(ms: int): atom; }\n"), 1),
+        (Some("timer.sleep(60000)\n"), 0),
+        (None, 0),
+        (Some("n + 1\n"), 1),
+    ];
+    let (out, err) = repl(&base, &[], &steps);
+    assert_eq!(out, "5 : int\n6 : int\n");
+    assert_eq!(err, "interrupted\n");
+
+    // A project: its application runs; `/reload` loads a change, keeps the
+    // servers' state and drops a variable whose struct changed.
+    let app = base.join("app");
+    copy_dir(Path::new("examples/application"), &app);
+    let _ = std::fs::remove_dir_all(app.join("_build"));
+    let (out, _) = repl(&app, &["--no-start"], &[(Some("App.Visits.get()\n"), 0)]);
+    assert_eq!(out, "");
+    let source = std::fs::read_to_string(app.join("src/app.potion")).unwrap();
+    let edited = source.replace("return state.count;", "return state.count * 10;").replace("server Counter(count: int = 0)", "server Counter(count: int = 0, label: string = \"\")");
+    // The change is made between the first answers and `/reload`.
+    let (out, err) = {
+        use std::io::{BufRead, Write};
+        let mut child = Command::new(env!("CARGO_BIN_EXE_potion"))
+            .arg("repl")
+            .current_dir(&app)
+            .env("POTION_HISTORY", "")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut out = String::new();
+        stdin.write_all(b"Visits.today()\nlet c = Counter(count: 4)\nlet n = 7\n").unwrap();
+        stdin.flush().unwrap();
+        for _ in 0..3 {
+            stdout.read_line(&mut out).unwrap();
+        }
+        std::fs::write(app.join("src/app.potion"), &edited).unwrap();
+        stdin.write_all(b"/reload\nApp.Visits.get()\nn\nc\n").unwrap();
+        drop(stdin);
+        std::io::Read::read_to_string(&mut stdout, &mut out).unwrap();
+        let o = child.wait_with_output().unwrap();
+        (out, String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    assert_eq!(out, "(3, 1003) : (int, int)\nCounter(count: 4) : Counter\n7 : int\n30 : int\n7 : int\n", "{err}");
+    assert!(err.contains("Counter: state kept") && err.contains("dropped `c`: struct `Counter` changed") && err.contains("error: unknown variable `c`"), "{err}");
+
+    // Outside a project, with a file.
+    let (out, _) = repl(Path::new("examples"), &["Math.potion"], &[(Some("Math.fact(5)\n"), 0)]);
+    assert_eq!(out, "120 : int\n");
 }

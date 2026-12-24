@@ -55,6 +55,7 @@ cd examples/shop
 potion build
 potion run ShoppingCart total 3 9.99         # prints 35.96
 cd ../testing && potion test                 # runs the tests: 6 tests, all passed
+cd ../application && potion repl             # the prompt, with the application running
 ```
 
 ## Documentation
@@ -123,6 +124,7 @@ cd ../testing && potion test                 # runs the tests: 6 tests, all pass
 | [examples/Carts.potion](examples/Carts.potion) | servers a supervisor opens per key: `Cart(user_id: _)`, `App.Cart(42)`, `find`, `keys`, `start`, `stop`, `manual` |
 | [examples/upgrade](examples/upgrade) | `migrate 0.1 to 0.2 { upgrade ...; downgrade ... }`: how a running server's state becomes the new version's, and back (the blocks in a part of their own, `cart.migrate.potion`); `potion start --watch` loads each saved change into the running application, `bin/upgrade update` a new release |
 | [examples/geo_tools](examples/geo_tools) | a package (`[package]`, `namespace GeoTools;`) with `///` documentation; `potion doc` writes HTML pages with search, `potion package` its Hex package, `potion publish --dry-run` the tarball |
+| [examples/repl/session.txt](examples/repl/session.txt) | inputs for the prompt, `potion repl`: values with their types, a declaration, a `let` declared again that reads the old value, `/type` |
 | [examples/geo_app](examples/geo_app) | a project that uses the `geo_tools` package from a folder (`{ path = "../geo_tools" }`), with no `extern` |
 | [examples/testing](examples/testing) | tests: `test` blocks and `assert` in `bank.test.potion` next to `bank.potion`, tests of a server, a `test/` folder; `potion test` |
 | [examples/partial](examples/partial) | one declaration over several files: `partial struct User` in `user.potion` and `user.text.potion`, a `partial server` |

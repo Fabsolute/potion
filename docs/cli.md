@@ -6,6 +6,7 @@ potion check [<file.potion>...] [-I <dir>]
 potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] [-I <dir>]
 potion test  [<file.potion>[:<line>]...] [-o <dir>] [-I <dir>]
 potion doc   [<file.potion>...] [-o <dir>] [-I <dir>]
+potion repl  [<file.potion>...] [--no-start] [-I <dir>]
 potion package [--lib] [-o <dir>]
 potion publish [--lib] [--dry-run]
 potion deps  [update]
@@ -35,6 +36,7 @@ potion deps  [update]
   [tests](#tests)).
 - `doc` writes HTML pages of the exported declarations (see
   [documentation](#documentation)).
+- `repl` opens the interactive prompt (see [the prompt](#the-prompt)).
 - `package` writes the project's Hex package to
   `_build/package/<name>-<version>` (or `-o <dir>`) and lists its files:
   its sources, the generated Erlang code, `.app.src` and `rebar.config`
@@ -122,6 +124,70 @@ cd examples/geo_tools && potion doc   # wrote .../doc/index.html (6 declarations
   and the first sentences. The pages need no server: open
   `doc/index.html`.
 
+## The prompt
+
+`potion repl` reads Potion a line at a time and shows each value with its
+type:
+
+```text
+$ potion repl
+potion> let xs = [3, 1, 2]
+[3, 1, 2] : list<int>
+potion> List.sort(xs) |> List.map((x) => x * 10)
+[10, 20, 30] : list<int>
+potion> struct User(name: string, age: int = 36) {}
+potion> User(name: "Ada")
+User(name: "Ada", age: 36) : User
+```
+
+- In a project it builds the project, starts its `[application]` (not with
+  `--no-start`) and reads its `[env]` files, as `potion run` does; if the
+  build fails, its errors are shown and the prompt does not open. Outside a
+  project the lib is there, and the given files with the modules they call
+  (`potion repl Math.potion`). Every lib module can be used.
+- An input is an expression, statements (`let`, `const`, assignments,
+  `if`, `for`, `while`, `match`, ...) or a declaration (`function`, `type`,
+  `struct`, `module`, `server`, `supervisor`, `interface`, `use`,
+  `extern`). Its last `;` may be left out. While a bracket is open the
+  input goes on at a `...>` line (an empty line does not end it; Ctrl-C
+  drops it).
+- It is checked as in a file: only exported functions of modules can be
+  called, and the types must agree. There are no warnings at the prompt.
+- Variables live on from input to input. A second `let n` (or `const n`)
+  replaces the first, also with another type; assigning keeps the usual
+  rules (the same type, no assigning a `const`). A lambda, a `spawn { }` or
+  a call sees the value a variable has at that input, without `as const`.
+- A second declaration of a function, type, struct, module, ... replaces
+  the first. Functions declared at the prompt cannot use its variables, as
+  in a file; their `pure` functions run as BEAM code (the project's stay
+  native). `extern rust`, `partial`, `namespace`, `self()` and `receive`
+  are for files (`self()` and `receive` work inside `spawn { }`), and so
+  are `test` blocks and `assert`.
+- A value is shown in Potion's notation with its type (dimmed on a
+  terminal): `(3, 1003) : (int, int)`. A `let` or `const` shows its value
+  too; an input with no value (`void`) shows nothing. Pids and functions,
+  which have no literal, show as `<pid 0.95.0>` and `<function>`; a long
+  value is cut with `...`.
+- A compile error is shown as in a file, without a path; a run-time error
+  as its class and text (`error: badarith`). After any error, also the end
+  of a linked process (which is told when it happens), the prompt and its
+  variables stay.
+- Each input runs in a process of its own that lives on after it, the
+  owner of the servers, tasks and linked processes it started; the
+  modules of earlier inputs stay loaded, for their lambdas.
+
+| Key or command | Does |
+|---|---|
+| `/type <expr>` | shows the type of the expression, without running it |
+| `/reload` | builds the changed files and loads them, as [`potion start --watch`](projects.md#potion-start---watch) does: servers keep their state. A build that fails changes nothing. Then a variable whose struct changed, and a declaration that no longer compiles, is dropped, with a message |
+| `/help` | the commands |
+| `/quit`, Ctrl-D | leaves |
+| Ctrl-C | stops the running input only (or drops the one being typed) |
+| arrow keys | move in the line and through earlier inputs, kept in `~/.potion_history` (`POTION_HISTORY` names another file; empty: none) |
+
+With its input from a pipe or a file, the prompt shows no prompts and
+keeps no history: `potion repl < session.txt`.
+
 ## Options
 
 | Option | Meaning |
@@ -141,7 +207,8 @@ In a project, the output directory, `beam_fallback` and `no_nif` come from
 | Variable | Default | Used for |
 |---|---|---|
 | `ERLC` | `erlc` | compiling `.beam` files |
-| `ERL` | `erl` | `potion run`, `potion test` |
+| `ERL` | `erl` | `potion run`, `potion test`, `potion repl` |
+| `POTION_HISTORY` | `~/.potion_history` | the prompt's history (empty: none) |
 | `CARGO` | `cargo` | building NIFs |
 | `MIX` | `mix` | Hex packages |
 | `ELIXIRC` | `elixirc` | a project's `.ex` files |

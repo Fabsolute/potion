@@ -82,6 +82,10 @@ named after `project.name` (which must then be lowercase letters, digits and
   without calling `App.start()`.
 - `potion start` builds the project, starts the application and keeps
   running until stopped.
+- `potion repl` builds the project, starts the application (not with
+  `--no-start`) and opens the [prompt](cli.md#the-prompt), where `App`'s
+  children can be called; `/reload` loads saved changes as
+  `potion start --watch` does.
 - From Erlang: `application:ensure_all_started(name)` with the output
   directory on the code path.
 
