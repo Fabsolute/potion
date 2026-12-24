@@ -4151,6 +4151,43 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
     if let Some(p) = pending {
         modules.push(p);
     }
+    // `config { shop: [...], logger: [...] }`: the block, its applications inside.
+    let mut depth = 0usize;
+    for (i, t) in toks.iter().enumerate() {
+        match t.text.as_str() {
+            "{" | "(" | "[" => depth += 1,
+            "}" | ")" | "]" => depth = depth.saturating_sub(1),
+            "config" if depth == 0 && toks.get(i + 1).is_some_and(|n| n.text == "{") && (i == 0 || matches!(toks[i - 1].text.as_str(), "}" | ";")) => {
+                let mut d = 0usize;
+                let mut children = Vec::new();
+                let mut end = i + 1;
+                for (j, u) in toks.iter().enumerate().skip(i + 1) {
+                    match u.text.as_str() {
+                        "{" | "(" | "[" => d += 1,
+                        "}" | ")" | "]" => {
+                            d -= 1;
+                            if d == 0 {
+                                end = j;
+                                break;
+                            }
+                        }
+                        _ if d == 1 && u.kind == potion_fmt::Kind::Word && toks.get(j + 1).is_some_and(|n| n.text == ":") && matches!(toks[j - 1].text.as_str(), "{" | ",") => {
+                            let r = token_range(text, u);
+                            #[allow(deprecated)]
+                            children.push(DocumentSymbol { name: u.text.clone(), detail: None, kind: SymbolKind::PROPERTY, tags: None, deprecated: None, range: r, selection_range: r, children: None });
+                        }
+                        _ => {}
+                    }
+                }
+                let r = token_range(text, t);
+                let range = Range::new(r.start, token_range(text, toks[end]).end);
+                #[allow(deprecated)]
+                modules.push(DocumentSymbol { name: "config".into(), detail: None, kind: SymbolKind::NAMESPACE, tags: None, deprecated: None, range, selection_range: r, children: Some(children) });
+            }
+            _ => {}
+        }
+    }
+    modules.sort_by_key(|m| m.range.start);
     modules
 }
 
@@ -4893,6 +4930,19 @@ mod tests {
         assert!(shown(7, "n,", 0).contains("n: int"), "{}", shown(7, "n,", 0));
         assert!(shown(5, "p =", 0).contains("p: (:ok, int) | :none"), "{}", shown(5, "p =", 0));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn config_blocks() {
+        let src = "config {\n    shop: [currency: :eur, db_url: Env.require(\"DB_URL\")],\n    logger: [level: :info],\n}\nmodule M {\n    export function config(config: int): int -> config;\n}\n";
+        let syms = document_symbols(src);
+        let names: Vec<(String, Vec<String>)> = syms.iter().map(|s| (s.name.clone(), s.children.iter().flatten().map(|c| c.name.clone()).collect())).collect();
+        assert_eq!(names[0], ("config".to_string(), vec!["shop".to_string(), "logger".to_string()]));
+        assert_eq!(names[1].0, "M");
+        // a value's calls resolve; the hidden module and extern are never offered
+        let col = src.lines().nth(1).unwrap().find("require").unwrap() + 1;
+        assert!(hover_text_full(src, 1, col).contains("function require(name: string): string"), "{}", hover_text_full(src, 1, col));
+        assert!(!completions(src).iter().any(|i| i.label.contains('@') || i.label.contains("PotionConfig")));
     }
 
     #[test]

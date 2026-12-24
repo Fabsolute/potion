@@ -1466,7 +1466,10 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             && tokens.get(i + 1).is_some_and(|t| t.kind == Kind::Str)
             && i > 0
             && matches!(txt(i - 1), "{" | "}" | ";");
-        if txt(i) != "function" && handler.is_none() && !test_item {
+        // `config { shop: [url: Env.require("DB_URL")] }` at the top level:
+        // its values are walked like a body.
+        let config_item = txt(i) == "config" && txt(i + 1) == "{" && (i == 0 || matches!(txt(i - 1), "}" | ";"));
+        if txt(i) != "function" && handler.is_none() && !test_item && !config_item {
             i += 1;
             continue;
         }
@@ -1480,6 +1483,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         // Open `User(` constructions: (open.len() inside, struct).
         let mut ctor: Vec<(usize, String)> = Vec::new();
         let mut j = match handler {
+            _ if config_item => i + 1,
             _ if test_item => i + 2,
             // `receive(state: Cache, message: T)`
             Some(n) if n == i => i + 1,
