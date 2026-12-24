@@ -2593,8 +2593,9 @@ module Site {
 
 - A supervisor lists its children: a server with its initial state
   (`Counter(count: 100);`, built again at each start) or another supervisor
-  (`Payments();`, which takes no values). Children start top to bottom and
-  stop in reverse.
+  (`Payments();`, which takes no values); also a topic and a library's
+  process (see [topics](#topics) and [extern servers](#extern-servers)).
+  Children start top to bottom and stop in reverse.
 - A child is named after its type (`Counter`, `Payments`); `as` names a
   copy, with a capitalised name: `Counter() as Errors;`.
 - Children are reached by a path from the supervisor that was started:
@@ -2791,6 +2792,107 @@ module News {
   runs only under a supervisor. When it is not running, `members` gives
   `[]`, `publish` and `leave` do nothing, and `join` raises.
 - Keys never become atoms, and no Elixir is needed.
+
+### Extern servers
+
+An `extern server` is a library's process, such as a database pool, a web
+server or OTP's `pg`, run as a supervisor's child or on its own, and
+reached by the name it is registered under:
+
+```potion
+extern module pg {
+    unchecked function start_link(scope: atom): Result<pid<void>, (#already_started, pid<void>)>;
+    function join(scope: atom, group: string, member: pid<string>): #ok;
+    unchecked function get_members(scope: atom, group: string): list<pid<string>>;
+}
+
+/// Groups of processes: a `pg` scope, which is a process registered under
+/// the scope's name.
+extern server Groups() {
+    function start(state: Groups, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(name);
+
+    export function join(groups: atom, group: string, member: pid<string>) {
+        pg.join(groups, group, member);
+    }
+
+    export function members(groups: atom, group: string): list<pid<string>> -> pg.get_members(groups, group);
+}
+
+server Desk(groups: server<Groups>) {
+    export call open(state: Desk, member: pid<string>): int {
+        state.groups.join("open", member);
+        return List.length(state.groups.members("open"));
+    }
+}
+
+supervisor App {
+    Groups();                 // pg's process is the child itself
+    Groups() as Staff;
+    Desk(groups: Groups);     // the `Groups` above, by its name
+}
+
+module Office {
+    export function demo(): (int, int) receives string {
+        App.start();
+        App.Staff.join("all", self());
+        const mine = Groups.start();     // linked to this process
+        mine.join("me", self());
+        return (App.Desk.open(self()), List.length(mine.members("me")));
+    }
+}
+```
+
+- **`start`** starts the library's process linked to the caller (the
+  library's `start_link`) and gives `Ok(pid)` or an `Error`. It is private,
+  takes the extern server and, for a library that takes one, the name to
+  register the process under (pg's scope, Postgrex's `name:` option), and
+  gives a `Result<pid<T>, E>`. When the library registers nothing, Potion
+  registers the process under that name once it has started. A process
+  the library registered under a name of its own cannot be reached by the
+  path, so `start` stops it and fails with `{registered_as, Name}`: give
+  the library `name`.
+- **The fields are `start`'s arguments.** A supervisor's entry gives them
+  (`Database(url: Env.require("DATABASE_URL"), pool_size: 10) as Db;`), and
+  so does `Database.start(...)`; they are built again at each start, as a
+  server's initial state is. A Postgrex pool's `start` would pass them to
+  `Postgrex.start_link`, with `name: name`.
+- **The other functions run in the caller.** An exported function takes
+  first the name of the process, an `atom`, and `App.Staff.join(...)` or
+  `mine.join(...)` gives it: Erlang sees
+  `'Potion.Groups':join('Potion.App.Staff', ...)`. Library functions take
+  that name where they take the process (pg, Postgrex and `gen_event` do).
+  `Groups.join(...)`, with no running one, is an error; inside `Groups` the
+  functions are plain functions.
+- **A `server<Groups>` is the name**, and nothing else: it does not convert
+  to a `pid`, and `send`, `monitor` and `link` do not take it, since the
+  process belongs to the library. It can be passed around, kept in a struct
+  field or given to a sibling (`Desk(groups: Groups)`), and it reaches the
+  new process after a restart.
+- **Under a supervisor**, the library's process is the child, registered
+  under its path (`App.Staff` is `'Potion.App.Staff'`); when it ends, the
+  supervisor starts it again under the same name. Its child spec has
+  `shutdown => infinity`, so the library takes the time it needs to stop
+  (a pool closes its connections). It is a `worker` with no modules: tools
+  that walk a supervision tree ask each child marked `supervisor` for its
+  own children, a question that crashes a `gen_server` such as `pg`.
+- **On its own**, `Groups.start(...)` registers the process under
+  `'Potion.Groups@'` (one at a time: a second start raises
+  `{server_start_failed, 'Potion.Groups', {already_started, Pid}}`) and gives
+  the name. It is linked to the caller, as fits a script or a test (each
+  test runs in a process of its own). A process that traps exits (a
+  supervisor, a pool, a `gen_event`) ends with the caller, even when the
+  caller ends normally. One that does not (`pg`) ends only when the caller
+  crashes or is stopped; after a normal end it keeps running, under its
+  name.
+- **Updates** (`potion start --watch`, `bin/<name> update`): a new entry
+  starts and a removed one stops. A changed argument applies when the
+  process starts again: Potion does not restart the library's process for
+  it. A changed function applies at once.
+- Not yet: entries opened per key (`_`), `partial` extern servers (their
+  tests go in another declaration's test file or in `test/`), type
+  parameters and interfaces. A `migrate` block cannot call one.
+- [examples/ExternServer.potion](../examples/ExternServer.potion) is a chat
+  on `pg`.
 
 ## Migrating state
 

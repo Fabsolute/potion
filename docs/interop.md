@@ -34,9 +34,9 @@ module Interop {
 }
 ```
 
-- Extern blocks go before or after the module, in the same file. Calls look
-  like calls to Potion modules; arity and argument types are checked against
-  the declaration.
+- Extern blocks go before, between or after the declarations, in the same
+  file. Calls look like calls to Potion modules; arity and argument types
+  are checked against the declaration.
 - `extern elixir module` adds the `Elixir.` prefix. Dotted Elixir names are
   allowed: `extern elixir module Date.Range` is `'Elixir.Date.Range'`, called
   by its last segment (`Range.new(...)`), like Elixir's `alias`.
@@ -211,6 +211,15 @@ children = [{Potion.Cache, items: %{"tea" => "green"}}, Potion.App]
 Supervisor.start_link(children, strategy: :one_for_one)
 ```
 
+An [extern server](language.md#extern-servers) is a module of its
+functions, each taking first the name of the library's process:
+`'Potion.Groups':members('Potion.App.Groups', <<"open">>)`. Its
+`'start@'/2` (name and the extern server's map) starts the library's
+process under that name, linked to the caller, and gives `{ok, Pid}` as
+supervisors expect; `start/1` (the map) starts it under `'Potion.Groups@'`
+and gives that name. Its own `start` is `'start@extern'`. The run time for
+both is `'Potion.extern@'`, in `potion_lib`.
+
 ### Types on the BEAM
 
 | Potion | Erlang | Elixir |
@@ -228,6 +237,7 @@ Supervisor.start_link(children, strategy: :one_for_one)
 | `ref<T>` | reference (`ref<#monitor>` from `erlang:monitor/2`, `ref<#timer>` from `erlang:send_after/3`) | reference |
 | `Topic<K, M>` | the atom it is registered under (`'Potion.App.Chat'`) | atom |
 | `server<Cache>` | pid, registered name (atom), or `{via, 'Potion.keyed@', {Pool, Key}}` for a server opened per key | pid, atom or `{:via, :"Potion.keyed@", {pool, key}}` |
+| `server<Groups>` of an extern server | the atom the library's process is registered under (`'Potion.App.Groups'`, or `'Potion.Groups@'` when started on its own) | atom |
 | `#ok` | the atom `ok` | `:ok` |
 | `A \| B` | either (a union in the spec) | either |
 | `T` (type parameter) | any term (a type variable in the spec) | any term |

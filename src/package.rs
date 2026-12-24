@@ -51,6 +51,7 @@ const LIB_DESCRIPTION: &str = "The lib and run time of Potion: what packages wri
 
 /// The modules of the run time, in `potion_lib` as Erlang source.
 const RUNTIME: &[(&str, &str)] = &[
+    ("Potion.extern@", include_str!("runtime/extern.erl")),
     ("Potion.iface@", include_str!("runtime/iface.erl")),
     ("Potion.json@", include_str!("runtime/json.erl")),
     ("Potion.keyed@", include_str!("runtime/keyed.erl")),

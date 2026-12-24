@@ -1,6 +1,6 @@
 //! Static type checking. Annotates every expression with its type.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::resolve::KEYED;
@@ -77,6 +77,11 @@ pub const SERVER: &str = " server";
 /// The key of a supervisor's own entry: `fields` holds its server children
 /// (by name, typed `server<Cache>`).
 pub const SUPERVISOR: &str = " supervisor";
+
+/// The key marking an extern server's interface (a copy of its [`STRUCT`]
+/// entry): a `server<Database>` is the name its library process is
+/// registered under.
+pub const EXTERN_SERVER: &str = " extern server";
 
 /// The functions the compiler writes for a server or supervisor: a
 /// function of the program may not have these names.
@@ -204,6 +209,13 @@ pub fn interface(module: &Module) -> Interface {
             let starter = Sig { params: vec![state.clone()], ret: Type::Server(Box::new(state)), fields: None, type_params: Vec::new(), ..sig.clone() };
             out.insert("start".to_string(), starter.clone());
             out.insert("start_detached".to_string(), starter);
+        }
+        if module.extern_server {
+            out.insert(EXTERN_SERVER.to_string(), sig.clone());
+            // `Database.start(url: ...)`, as for a server; its own `start`
+            // function is the compiler's to call.
+            let state = sig.ret.clone();
+            out.insert("start".to_string(), Sig { params: vec![state.clone()], ret: Type::Server(Box::new(state)), fields: None, type_params: Vec::new(), ..sig.clone() });
         }
         out.insert(STRUCT.to_string(), sig);
     }
@@ -421,6 +433,70 @@ fn handler_word(h: &Handler) -> &'static str {
 
 /// The rules for a server's functions. Gives the type `self()` has in the
 /// server: its `receive`'s message type (`void` without one).
+/// `Result<pid<T>, E>`, what an extern server's `start` gives.
+fn start_result(t: &Type) -> bool {
+    let tagged = |m: &Type, tag: &str| matches!(m, Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit(tag.into()));
+    match t {
+        Type::Union(ms) => {
+            ms.len() == 2
+                && ms.iter().any(|m| tagged(m, "ok") && matches!(m, Type::Tuple(ts) if matches!(ts[1], Type::Pid(_))))
+                && ms.iter().any(|m| tagged(m, "error"))
+        }
+        _ => false,
+    }
+}
+
+/// An extern server: its `start`, and functions that take first the name
+/// its process is registered under.
+fn check_extern_server(module: &Module) -> Result<()> {
+    if !module.extern_server {
+        return Ok(());
+    }
+    let state = module.struct_type().unwrap();
+    let short = module.short_name();
+    let form = format!("`function start(state: {short}, name: atom): Result<pid<void>, string>`");
+    let Some(start) = module.functions.iter().find(|f| f.name == "start") else {
+        return Err(CompileError::new(
+            format!("an extern server has a `start` function, which starts the library's process linked to the caller and gives its pid: {form}"),
+            module.span,
+        ));
+    };
+    if start.visibility == Visibility::Export {
+        return Err(CompileError::new(format!("`start` is not exported: the compiler calls it, for `{short}.start(...)` and for supervisors"), start.span));
+    }
+    let takes = match start.params.as_slice() {
+        [s] => s.ty == state,
+        [s, n] => s.ty == state && n.ty == Type::Atom,
+        _ => false,
+    };
+    if !takes || !start.type_params.is_empty() || start.pure || start.receives.is_some() || !start_result(&start.ret) {
+        return Err(CompileError::new(
+            format!(
+                "`start` takes the arguments (and the name to register the process under, for a library that takes one) and gives the library's process, linked to the caller: {form}"
+            ),
+            start.span,
+        ));
+    }
+    for f in &module.functions {
+        if f.name == "init" || f.name == "terminate" {
+            return Err(CompileError::new(
+                format!("an extern server's process is the library's: no `{}` of its own runs (do the work in `start`)", f.name),
+                f.span,
+            ));
+        }
+        if f.visibility == Visibility::Export && f.name != "start" && f.params.first().map(|p| &p.ty) != Some(&Type::Atom) {
+            return Err(CompileError::new(
+                format!(
+                    "an extern server's exported function takes first the name its process is registered under, as in `export function {}(db: atom, ...)`: `App.Db.{}(...)` and `db.{}(...)` give it",
+                    f.name, f.name, f.name
+                ),
+                f.span,
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn check_server(module: &Module) -> Result<Option<Type>> {
     if !module.server && module.supervisor.is_none() {
         return Ok(None);
@@ -501,6 +577,35 @@ thread_local! {
     /// The message type of each server's `receive` (servers without one are
     /// left out), for `T.receive` in the conversions of [`converted`].
     static RECEIVES: std::cell::RefCell<HashMap<String, Type>> = std::cell::RefCell::new(HashMap::new());
+    /// The extern servers the module being checked can see.
+    static EXTERN_SERVERS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+}
+
+/// Whether `name` is an extern server (see [`EXTERN_SERVERS`]).
+fn is_extern_server(name: &str) -> bool {
+    EXTERN_SERVERS.with(|e| e.borrow().contains(name))
+}
+
+/// The error for `send`, `monitor`, `link` or `unlink` on an extern
+/// server's process.
+fn extern_process(what: &str, server: &str, span: Span) -> CompileError {
+    let short = server.rsplit('.').next().unwrap_or(server);
+    CompileError::new(
+        format!("`{what}` cannot take a `server<{short}>`: an extern server's process is the library's, used only through `{short}`'s functions"),
+        span,
+    )
+}
+
+/// `server<Database>` of an extern server: the name of a library's process,
+/// which takes no messages from Potion code.
+fn extern_server_of(t: &Type) -> Option<&str> {
+    match t {
+        Type::Server(s) => match &**s {
+            Type::Struct(n, _) if is_extern_server(n) => Some(n),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The message type of server `name`'s `receive`: `void` without one.
@@ -511,6 +616,9 @@ fn receive_of(name: &str) -> Type {
 /// What a value of type `t` converts to, as lib/Core.potion declares it
 /// (`native type server<T>: pid<T.receive>;`), or `None`.
 fn converted(t: &Type) -> Option<Type> {
+    if extern_server_of(t).is_some() {
+        return None;
+    }
     let (name, args) = match t {
         Type::Server(s) => ("server", vec![(**s).clone()]),
         _ => return None,
@@ -877,9 +985,17 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
             }
         }
     }
+    let externs: HashSet<String> = others
+        .iter()
+        .filter(|(_, i)| i.contains_key(EXTERN_SERVER))
+        .map(|(n, _)| n.to_string())
+        .chain(module.extern_server.then(|| module.name.clone()))
+        .collect();
     let outer = RECEIVES.with(|r| r.replace(receives));
+    let outer_externs = EXTERN_SERVERS.with(|e| e.replace(externs));
     let result = check_module(module, others);
     RECEIVES.with(|r| r.replace(outer));
+    EXTERN_SERVERS.with(|e| e.replace(outer_externs));
     result
 }
 
@@ -947,12 +1063,15 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     }
     let copied = implement(module, others)?;
     let server_self = check_server(module)?;
+    check_extern_server(module)?;
     let sigs = interface(module);
     let mut all = add_externs(module, others)?;
     default_sigs(&mut all);
     let others = &all;
     // `server<T>` names a server.
-    let is_server = |s: &str| (s == module.name && module.server) || others.get(s).is_some_and(|i| i.contains_key(SERVER));
+    let is_server = |s: &str| {
+        (s == module.name && (module.server || module.extern_server)) || others.get(s).is_some_and(|i| i.contains_key(SERVER) || i.contains_key(EXTERN_SERVER))
+    };
     crate::parser::each_type(&mut module.clone(), &mut |t: &mut Type, span: Span, _: &[String]| {
         fn find(t: &Type, ok: &dyn Fn(&str) -> bool) -> Option<Type> {
             match t {
@@ -1016,8 +1135,16 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                     }
                     let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name)).unwrap();
                     let Type::Struct(s, _) = &f.ret else { unreachable!() };
-                    if !others.get(s).is_some_and(|i| i.contains_key(SERVER)) {
+                    let extern_server = others.get(s).is_some_and(|i| i.contains_key(EXTERN_SERVER));
+                    if !others.get(s).is_some_and(|i| i.contains_key(SERVER)) && !extern_server {
                         return Err(CompileError::new(format!("child `{}` must be a server or a supervisor, and `{s}` is a struct", c.name), c.span));
+                    }
+                    if extern_server && !c.keys.is_empty() {
+                        let short = s.rsplit('.').next().unwrap_or(s);
+                        return Err(CompileError::new(
+                            format!("an extern server is not opened per key yet: give `{short}`'s fields their values, as in `{short}(...)`"),
+                            c.span,
+                        ));
                     }
                 }
             }
@@ -1333,8 +1460,8 @@ fn same_constant(a: &Expr, b: &Expr) -> bool {
 pub fn unused_functions(module: &Module) -> Vec<&Function> {
     let by_name: HashMap<&str, &Function> = module.functions.iter().map(|f| (f.name.as_str(), f)).collect();
     let mut reached: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    // A server's handlers and `init`, and a supervisor's children, run
-    // without a call in the file.
+    // A server's handlers and `init`, an extern server's `start`, and a
+    // supervisor's children, run without a call in the file.
     let mut stack: Vec<&Function> = module
         .functions
         .iter()
@@ -1342,6 +1469,7 @@ pub fn unused_functions(module: &Module) -> Vec<&Function> {
             f.visibility == Visibility::Export
                 || f.handler.is_some()
                 || (module.server && (f.name == "init" || f.name == "terminate"))
+                || (module.extern_server && f.name == "start")
                 || f.name.starts_with("child@")
                 || f.name.starts_with("migrate@")
                 || module.tests.blocks.iter().any(|t| t.function == f.name)
@@ -2681,6 +2809,9 @@ impl FnCtx<'_> {
                     if !matches!(pt, Type::Pid(_) | Type::Server(_)) {
                         return Err(CompileError::new(format!("`monitor` watches a process, a `pid<T>` or a server; found `{pt}`"), args[0].span));
                     }
+                    if let Some(s) = extern_server_of(&pt) {
+                        return Err(extern_process("monitor", s, args[0].span));
+                    }
                     let kt = self.expr(&mut args[1], scopes)?;
                     // This process gets `Down<K>`: it must take it.
                     let Some(own) = self.receives.clone().or_else(|| self.server_self.clone()) else {
@@ -2733,6 +2864,9 @@ impl FnCtx<'_> {
                     if !matches!(pt, Type::Pid(_) | Type::Server(_)) {
                         return Err(CompileError::new(format!("`{name}` takes a process, a `pid<T>` or a server; found `{pt}`"), args[0].span));
                     }
+                    if let Some(s) = extern_server_of(&pt) {
+                        return Err(extern_process(name, s, args[0].span));
+                    }
                     let args = std::mem::take(args);
                     e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::MONITOR_MODULE.into(), function: name.clone(), args, check: false, rust: None });
                     Type::Void
@@ -2769,6 +2903,9 @@ impl FnCtx<'_> {
                         return Err(CompileError::new("`send_after` takes a process, a message and milliseconds: `send_after(pid, message, 1000)`", span));
                     }
                     let mut pt = self.expr(&mut args[0], scopes)?;
+                    if let Some(s) = extern_server_of(&pt) {
+                        return Err(extern_process(name, s, args[0].span));
+                    }
                     // A server takes the messages of its `receive`.
                     // (A server is sent to by its pid or its registered name, as is;
                     // one opened per key by its pid now: `'Potion.S':'dest@'/1`.)
@@ -3307,7 +3444,18 @@ impl FnCtx<'_> {
                 t
             }
             // `Cache.start(items: ...)`: the fields, as in a construction.
-            ExprKind::RemoteCall(m, func, args) if (func == "start" || func == "start_detached") && self.is_server(m) => {
+            ExprKind::RemoteCall(m, func, _) if func == "start_detached" && self.is_extern(m) => {
+                return Err(CompileError::new(format!("an extern server's process is linked to the one that starts it: `{m}.start(...)`"), span));
+            }
+            // `Database.query(...)` from outside: called on a running one.
+            ExprKind::RemoteCall(m, func, _) if func != "start" && *m != self.module && self.is_extern(m) && self.others.get(m.as_str()).is_some_and(|i| i.get(func.as_str()).is_some_and(|s| s.exported)) => {
+                let short = m.rsplit('.').next().unwrap_or(m);
+                return Err(CompileError::new(
+                    format!("`{func}` of extern server `{short}` is called on a running one, which gives the name of its process: `db.{func}(...)`, or a supervisor's `App.{short}.{func}(...)`"),
+                    span,
+                ));
+            }
+            ExprKind::RemoteCall(m, func, args) if (func == "start" || func == "start_detached") && (self.is_server(m) || self.is_extern(m)) => {
                 let mut state = Expr::new(ExprKind::Call(m.clone(), std::mem::take(args)), span);
                 let st = self.construct(&mut state, scopes)?;
                 *args = vec![state];
@@ -3318,6 +3466,13 @@ impl FnCtx<'_> {
                 // `Self.f()` inside module `Self` is just a local call.
                 e.kind = ExprKind::Call(std::mem::take(func), std::mem::take(args));
                 return self.expr(e, scopes);
+            }
+            ExprKind::Call(name, _) if name == "start" && self.is_extern(self.module) => {
+                let short = self.module.rsplit('.').next().unwrap_or(self.module);
+                return Err(CompileError::new(
+                    format!("an extern server's `start` is called by the compiler: start one with `{short}.start(...)`"),
+                    span,
+                ));
             }
             ExprKind::Call(name, args) => {
                 let sig = self
@@ -3464,9 +3619,43 @@ impl FnCtx<'_> {
         iface.is_some_and(|i| i.contains_key(SERVER))
     }
 
+    /// An extern server (see [`EXTERN_SERVER`]).
+    fn is_extern(&self, name: &str) -> bool {
+        let iface = if name == self.module { Some(self.sigs) } else { self.others.get(name) };
+        iface.is_some_and(|i| i.contains_key(EXTERN_SERVER))
+    }
+
+    /// `db.query(sql)` on a `server<Database>` of an extern server: its
+    /// function, given the name of the process first, run here.
+    fn extern_call(&self, e: &mut Expr, recv: Expr, s: &str, f: String, mut args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        let short = s.rsplit('.').next().unwrap_or(s);
+        let iface = if s == self.module { Some(self.sigs) } else { self.others.get(s) };
+        let callable = |n: &str, sig: &Sig| sig.handler.is_none() && n != "start" && !n.starts_with(' ') && sig.params.first() == Some(&Type::Atom) && (sig.exported || s == self.module);
+        let Some(sig) = iface.and_then(|i| i.get(&f)).filter(|sig| callable(&f, sig)).cloned() else {
+            let mut names: Vec<String> = iface.into_iter().flat_map(|i| i.iter()).filter(|(n, sig)| callable(n, sig)).map(|(n, _)| format!("`{n}`")).collect();
+            names.sort();
+            return Err(CompileError::new(format!("extern server `{short}` has no exported function `{f}` (it has: {})", names.join(", ")), span));
+        };
+        let client = Sig {
+            params: sig.params[1..].to_vec(),
+            names: sig.names.get(1..).unwrap_or_default().to_vec(),
+            defaults: sig.defaults.get(1..).unwrap_or_default().to_vec(),
+            ..sig.clone()
+        };
+        let ty = self.call(&format!("{s}.{f}"), &client, &mut args, scopes, span)?;
+        let all: Vec<Expr> = std::iter::once(recv).chain(args).collect();
+        e.kind = if s == self.module { ExprKind::Call(f, all) } else { ExprKind::RemoteCall(s.to_string(), f, all) };
+        e.ty = Some(ty.clone());
+        Ok(ty)
+    }
+
     /// `cache.get("tea")` on a `server<Cache>`: a `call` (waits for the
     /// reply) or `cast` (gives `void`) of the server, without the state.
     fn server_call(&self, e: &mut Expr, recv: Expr, s: &str, f: String, mut args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
+        if is_extern_server(s) {
+            return self.extern_call(e, recv, s, f, args, scopes);
+        }
         let span = e.span;
         let iface = if s == self.module { Some(self.sigs) } else { self.others.get(s) };
         let sig = iface.and_then(|i| i.get(&f)).filter(|sig| matches!(sig.handler, Some(Handler::Call { .. } | Handler::Cast)));
@@ -7688,6 +7877,12 @@ fn coerce_value(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
     } else if let Some(to) = converted(found) {
         Err(CompileError::new(
             format!("type mismatch: expected `{expected}`, found `{found}` (a `{found}` converts only to `{to}`)"),
+            e.span,
+        ))
+    } else if let (Some(s), Type::Pid(_)) = (extern_server_of(found), expected) {
+        let short = s.rsplit('.').next().unwrap_or(s);
+        Err(CompileError::new(
+            format!("type mismatch: expected `{expected}`, found `{found}`: an extern server's `server<{short}>` is the name of the library's process, and does not convert to a `pid`"),
             e.span,
         ))
     } else {

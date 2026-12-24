@@ -571,6 +571,11 @@ pub struct Module {
     pub server: bool,
     /// `supervisor App(strategy: #one_for_one) { child ...; }`.
     pub supervisor: Option<Supervisor>,
+    /// `extern server Database(url: string) { function start(...) ...; }`:
+    /// a library's process, started by `start` and reached by the name it
+    /// is registered under. Its fields are `start`'s arguments; it is not a
+    /// `server` (no state of its own, no `call` or `cast`).
+    pub extern_server: bool,
     /// `partial module Shop`: one part of a declaration split over files
     /// (see `crate::partial`). After merging, the merged declaration.
     pub partial: bool,
@@ -723,6 +728,9 @@ pub struct Child {
     /// `resolve::qualified_types`, which also drops its `child@` function);
     /// `None` for a server, whose type is the return type of `child@<name>`.
     pub supervisor: Option<String>,
+    /// The child is an extern server (set by `resolve::qualified_types`):
+    /// its `start` starts the library's process, a child of the supervisor.
+    pub extern_server: bool,
     pub span: Span,
 }
 
@@ -756,10 +764,13 @@ impl Module {
         std::iter::once(self).chain(rest).collect()
     }
 
-    /// `struct`, `server`, `supervisor` or `module`, for messages.
+    /// `struct`, `server`, `extern server`, `supervisor` or `module`, for
+    /// messages.
     pub fn kind(&self) -> &'static str {
         if self.server {
             "server"
+        } else if self.extern_server {
+            "extern server"
         } else if self.supervisor.is_some() {
             "supervisor"
         } else if self.fields.is_some() {

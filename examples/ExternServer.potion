@@ -1,0 +1,71 @@
+// Extern servers: a library's process (a database pool, a web server) as a
+// child of a supervisor, reached by the name it is registered under. Here
+// it is `pg`, OTP's process groups: each scope is a process of its own.
+// Run: potion run examples/ExternServer.potion demo
+
+extern module pg {
+    unchecked function start_link(scope: atom): Result<pid<void>, (#already_started, pid<void>)>;
+    function join(scope: atom, group: string, member: pid<string>): #ok;
+    unchecked function get_members(scope: atom, group: string): list<pid<string>>;
+}
+
+/// Chat rooms: who is in which room.
+extern server Rooms(size: int = 100) {
+    // Starts the library's process, linked to the caller (the supervisor,
+    // or the one that calls `Rooms.start()`), under `name`: pg registers
+    // a scope under its name. A library that takes no name is registered
+    // under `name` once it has started.
+    function start(state: Rooms, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(name);
+
+    // The other functions run in the caller, with the name of the process
+    // first: `App.Rooms.join(...)` and `rooms.join(...)` give it.
+    export function join(rooms: atom, room: string, member: pid<string>) {
+        pg.join(rooms, room, member);
+    }
+
+    export function members(rooms: atom, room: string): list<pid<string>> -> pg.get_members(rooms, room);
+
+    /// Sends `text` to everyone in `room`; gives how many got it.
+    export function say(rooms: atom, room: string, text: string): int {
+        const members = members(rooms, room);
+        for (const m in members) {
+            send(m, text);
+        }
+        return List.length(members);
+    }
+}
+
+// A server keeps the name: a `server<Rooms>` reaches the rooms of a new
+// `pg` process after a restart.
+server Lobby(rooms: server<Rooms>, greeting: string = "welcome") {
+    export call enter(state: Lobby, member: pid<string>): int {
+        state.rooms.join("lobby", member);
+        return state.rooms.say("lobby", state.greeting);
+    }
+}
+
+supervisor App {
+    Rooms();                  // pg's process itself is the child
+    Rooms() as Support;       // a second scope, `App.Support`
+    Lobby(rooms: Rooms);      // gets the `Rooms` above, by its name
+}
+
+module Chat {
+    function listener(): string receives string {
+        return receive { text -> text };
+    }
+
+    export function demo(): (int, int, int) receives string {
+        App.start();
+        const heard = App.Lobby.enter(self());
+        const greeting = listener();
+        App.Support.join("help", self());
+        const helped = App.Support.say("help", "how can we help?");
+        listener();
+        // Started on its own (in a script or a test): linked to this
+        // process, and gone with it.
+        const rooms = Rooms.start(size: 10);
+        rooms.join("quiet", self());
+        return (heard + helped, String.length(greeting), List.length(rooms.members("quiet")));
+    }
+}

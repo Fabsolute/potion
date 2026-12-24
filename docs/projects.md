@@ -392,8 +392,8 @@ links = { Source = "https://example.com/geo_tools" }
 - `description` and `licenses` (SPDX identifiers) are needed to publish;
   `links` (name and URL) are optional. A package's `project.name` is its
   Hex name: lowercase letters, digits and `_`.
-- Every module, struct, server, supervisor and interface of package
-  `geo_tools` is in `namespace GeoTools;` (the name in CamelCase) or below
+- Every module, struct, server, extern server, supervisor and interface of
+  package `geo_tools` is in `namespace GeoTools;` (the name in CamelCase) or below
   it (`namespace GeoTools.Shapes;`); one module may instead be named
   `GeoTools` itself. `check`, `build` and the editor give an error for any
   other name (the `test/` folder is not checked).
@@ -410,7 +410,8 @@ geo_tools = { path = "../geo_tools" }
 ```
 
 - It calls `GeoTools.Area.square(4)` with no `extern`, and uses the
-  package's types, structs, servers and interfaces as its own.
+  package's types, structs, servers, extern servers and interfaces as its
+  own.
 - Every Potion package of the dependency tree is compiled from its sources
   with the project: its pure functions become native code, its migrations
   compare with its own version, its `extern rust` code uses its own `.rs`

@@ -332,6 +332,8 @@ fn declaration(text: &str) -> Option<Place> {
         // `pattern` is a word only before a name: `pattern Pt(...) -> ...;`.
         Some("pattern") if words.get(i + 1).is_some_and(|w| w.starts_with(|c: char| c.is_ascii_uppercase())) => Some(Place::Inside),
         Some("struct") | Some("module") | Some("server") | Some("supervisor") | Some("interface") => Some(Place::File),
+        // `extern server Db(...)` is a declaration; other `extern` blocks go on top.
+        Some("extern") if words.get(i + 1) == Some(&"server") => Some(Place::File),
         Some("use") | Some("extern") => Some(Place::Top),
         Some("namespace") => Some(Place::Top),
         _ => None,

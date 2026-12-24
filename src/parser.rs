@@ -162,7 +162,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         return Err(CompileError::new("`namespace` comes first in a file, before any `use`", p.span()));
     }
     let mut externs = Vec::new();
-    while *p.peek() == Tok::Extern {
+    while *p.peek() == Tok::Extern && !p.at_extern_server() {
         externs.push(p.extern_module()?);
     }
     if *p.peek() == Tok::Eof && !externs.is_empty() {
@@ -191,6 +191,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             private_structs: Vec::new(),
             server: false,
             supervisor: None,
+            extern_server: false,
             partial: false,
             parens: false,
             parts: Vec::new(),
@@ -205,6 +206,14 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     // Any number of `struct`s and at most one `module`, in any order.
     let mut decls: Vec<Module> = Vec::new();
     loop {
+        // Extern blocks may also come between the declarations.
+        if *p.peek() == Tok::Extern && !p.at_extern_server() {
+            externs.push(p.extern_module()?);
+            continue;
+        }
+        if p.word("partial") && p.tok_at(1) == Some(&Tok::Extern) {
+            return Err(CompileError::new("an extern server cannot be partial yet", p.span()));
+        }
         // `partial` is only a word before a declaration's keyword.
         let partial_span = p.span();
         let partial = p.word("partial")
@@ -233,7 +242,8 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             decls.push(d);
             continue;
         }
-        if !at_struct && !at_server && !at_supervisor && !at_interface && !matches!(p.peek(), Tok::Module | Tok::Pure) {
+        let at_extern_server = !partial && p.at_extern_server();
+        if !at_struct && !at_server && !at_supervisor && !at_interface && !at_extern_server && !matches!(p.peek(), Tok::Module | Tok::Pure) {
             break;
         }
         if partial && at_interface {
@@ -241,6 +251,8 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         }
         let mut d = if at_interface {
             p.interface()?
+        } else if at_extern_server {
+            p.extern_server()?
         } else if at_struct || at_server {
             p.partial_struct = partial;
             let d = p.structure(at_server);
@@ -283,7 +295,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         decls.push(d);
     }
     if decls.is_empty() {
-        return Err(p.unexpected("`module`, `struct`, `server`, `supervisor`, `interface` or `config`"));
+        return Err(p.unexpected("`module`, `struct`, `server`, `supervisor`, `interface`, `extern server` or `config`"));
     }
     while *p.peek() == Tok::Extern {
         externs.push(p.extern_module()?);
@@ -790,6 +802,9 @@ struct Parser {
     /// Parsing a `partial struct` or `partial server`: another part may
     /// leave out the parentheses.
     partial_struct: bool,
+    /// Parsing an `extern server`: a struct of `start`'s arguments with
+    /// plain functions.
+    extern_server: bool,
     /// At the position of a `?`: whether `c ? a : b` reads from there (its
     /// two values and where they end), or why not and whether its `:` was
     /// reached. Each `?` is tried once.
@@ -859,7 +874,7 @@ fn body_calls(body: &mut [Stmt], block: &str, own: &[String]) -> Result<()> {
 
 impl Parser {
     fn new(tokens: Vec<Token>, in_server: bool) -> Parser {
-        Parser { tokens, pos: 0, in_server, partial_struct: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false }
+        Parser { tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false }
     }
 
     /// `user?` as a value: the lexer keeps a `?` right after a name in the
@@ -1021,6 +1036,26 @@ impl Parser {
 
     fn word_at(&self, k: usize, w: &str) -> bool {
         matches!(self.tok_at(k), Some(Tok::Ident(x)) if x == w)
+    }
+
+    /// At `extern server Name`: a declaration, not an extern block.
+    fn at_extern_server(&self) -> bool {
+        *self.peek() == Tok::Extern && self.word_at(1, "server") && matches!(self.tok_at(2), Some(Tok::Ident(_)))
+    }
+
+    /// `extern server Database(url: string, pool_size: int = 10) { function
+    /// start(state: Database, name: atom): Result<pid<void>, E> ...; export
+    /// function query(db: atom, ...) ... }`: read as a struct of `start`'s
+    /// arguments (checked by the type checker).
+    fn extern_server(&mut self) -> Result<Module> {
+        let span = self.advance().span;
+        self.extern_server = true;
+        let m = self.structure(false);
+        self.extern_server = false;
+        let mut m = m?;
+        m.span = span;
+        m.extern_server = true;
+        Ok(m)
     }
 
     /// A function name after `Module.`: an identifier, or `match`.
@@ -1201,13 +1236,19 @@ impl Parser {
     /// a struct whose fields are the server's state.
     fn structure(&mut self, server: bool) -> Result<Module> {
         let span = self.advance().span;
-        let kind = if server { "server" } else { "struct" };
+        let kind = if server {
+            "server"
+        } else if self.extern_server {
+            "extern server"
+        } else {
+            "struct"
+        };
         let (name, nspan) = self.ident()?;
         if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
-            return Err(CompileError::new(format!("a {kind} name starts with an uppercase letter: `{}`", upper_first(&name)), nspan));
+            return Err(CompileError::new(format!("{} {kind} name starts with an uppercase letter: `{}`", if self.extern_server { "an" } else { "a" }, upper_first(&name)), nspan));
         }
-        if server && *self.peek() == Tok::Lt {
-            return Err(CompileError::new("a server cannot take type parameters yet", self.span()));
+        if (server || self.extern_server) && *self.peek() == Tok::Lt {
+            return Err(CompileError::new(format!("{} cannot take type parameters yet", if server { "a server" } else { "an extern server" }), self.span()));
         }
         let (type_params, type_defaults) = self.type_params_with_defaults()?;
         let form = format!("the fields go in parentheses: `{kind} {name}(name: string, age: int) {{ functions }}`");
@@ -1247,9 +1288,20 @@ impl Parser {
         let rparen = self.span();
         self.expect(Tok::RParen)?;
         let implements = self.implements()?;
-        // A server may have no state: `server Ticker() { ... }`, and a
-        // struct that implements interfaces no fields.
-        if fields.is_empty() && !server && implements.is_empty() {
+        if self.extern_server {
+            if let Some((_, at)) = implements.first() {
+                return Err(CompileError::new("an extern server cannot implement interfaces yet", *at));
+            }
+            if *self.peek() != Tok::LBrace {
+                return Err(self.unexpected(&format!(
+                    "`{{` and its functions: an extern server has a `start` function, as in `extern server {name}(...) {{ function start(state: {name}, name: atom): Result<pid<void>, string> ... }}`"
+                )));
+            }
+        }
+        // A server may have no state: `server Ticker() { ... }`, an extern
+        // server no arguments, and a struct that implements interfaces no
+        // fields.
+        if fields.is_empty() && !server && !self.extern_server && implements.is_empty() {
             return Err(CompileError::new("a struct has at least one field (`name: type`), unless it implements an interface (`struct Name(): Interface { ... }`)", rparen));
         }
         // `struct Point(x: int, y: int);`: no functions.
@@ -1345,6 +1397,7 @@ impl Parser {
             private_structs: Vec::new(),
             server: false,
             supervisor: None,
+            extern_server: false,
             partial: false,
             parens: false,
             parts: Vec::new(),
@@ -1473,7 +1526,7 @@ impl Parser {
                     body: Vec::new(),
                     span: cspan,
                 });
-                sup.children.push(Child { name: cname, ty: "Topic".into(), named, keys: Vec::new(), manual: false, idle_timeout: None, topic: Some(ty), supervisor: None, span: cspan });
+                sup.children.push(Child { name: cname, ty: "Topic".into(), named, keys: Vec::new(), manual: false, idle_timeout: None, topic: Some(ty), supervisor: None, extern_server: false, span: cspan });
                 continue;
             }
             let mut value = self.expr()?;
@@ -1565,7 +1618,7 @@ impl Parser {
                 body: vec![Stmt::Return { value: Some(value), span: cspan }],
                 span: cspan,
             });
-            sup.children.push(Child { name: cname, ty, named, keys, manual, idle_timeout, topic: None, supervisor: None, span: cspan });
+            sup.children.push(Child { name: cname, ty, named, keys, manual, idle_timeout, topic: None, supervisor: None, extern_server: false, span: cspan });
         }
         self.expect(Tok::RBrace)?;
         if sup.children.is_empty() {
@@ -1597,6 +1650,7 @@ impl Parser {
             private_structs: Vec::new(),
             server: false,
             supervisor: None,
+            extern_server: false,
             partial: false,
             parens: false,
             parts: Vec::new(),
@@ -1725,6 +1779,12 @@ impl Parser {
             }
             // `migrate 0.1 to 0.2 { ... }`: `migrate` is contextual.
             if self.word("migrate") && matches!(self.tok_at(1), Some(Tok::Int(_) | Tok::Float(_))) {
+                if self.extern_server {
+                    return Err(CompileError::new(
+                        "an extern server has no state of its own to convert: its process is the library's (`migrate` blocks are in servers and structs)",
+                        self.span(),
+                    ));
+                }
                 if !is_struct {
                     return Err(CompileError::new("`migrate` blocks are in a server or a struct: they convert its state or its values", self.span()));
                 }
@@ -1758,6 +1818,17 @@ impl Parser {
             if is_struct && matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Colon) {
                 return Err(CompileError::new("a struct's fields go in its parentheses: `struct User(name: string, age: int) { functions }`", self.span()));
             }
+            if self.extern_server {
+                let k = usize::from(*self.peek() == Tok::Export);
+                let handler = ((self.word_at(k, "call") || self.word_at(k, "cast")) && matches!(self.tok_at(k + 1), Some(Tok::Ident(_))))
+                    || (self.word_at(k, "receive") && self.tok_at(k + 1) == Some(&Tok::LParen));
+                if handler {
+                    return Err(CompileError::new(
+                        "an extern server has no `call`, `cast` or `receive`: its process is the library's, and its exported functions run in the caller, taking first the name the process is registered under",
+                        self.span(),
+                    ));
+                }
+            }
             let mut f = self.function()?;
             if f.native {
                 natives.push(f);
@@ -1786,6 +1857,7 @@ impl Parser {
             private_structs: Vec::new(),
             server: false,
             supervisor: None,
+            extern_server: false,
             partial: false,
             parens: false,
             parts: Vec::new(),

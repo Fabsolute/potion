@@ -1039,6 +1039,10 @@ fn compile_units(
     if outputs.iter().any(|o| o.forms.contains(&topic)) {
         runtimes.push(runtime(codegen::TOPIC_MODULE, codegen::TOPIC_FORMS, "topic.erl"));
     }
+    let externs = format!("'{}'", codegen::EXTERN_MODULE);
+    if outputs.iter().any(|o| o.forms.contains(&externs)) {
+        runtimes.push(runtime(codegen::EXTERN_MODULE, codegen::EXTERN_FORMS, "extern.erl"));
+    }
     Ok(outputs.into_iter().chain(runtimes).collect())
 }
 

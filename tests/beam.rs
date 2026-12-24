@@ -4083,11 +4083,205 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("num", potion::codegen::NUM_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("num", potion::codegen::NUM_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("extern", potion::codegen::EXTERN_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
     }
+}
+
+#[test]
+fn extern_servers() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("ExternServer.potion");
+    let probe = "extern module gen_event {\n\
+            unchecked function start_link(): Result<pid<void>, string>;\n\
+            unchecked function which_handlers(manager: atom): list<atom>;\n\
+        }\n\
+        extern module pg { unchecked function start_link(scope: atom): Result<pid<void>, (#already_started, pid<void>)>; }\n\
+        // A gen_event manager traps exits; started with no name, Potion registers it.\n\
+        extern server Events() {\n\
+            function start(state: Events): Result<pid<void>, string> -> gen_event.start_link();\n\
+            export function handlers(events: atom): list<atom> -> gen_event.which_handlers(events);\n\
+        }\n\
+        // A library that registers its process under a name of its own.\n\
+        extern server Fixed() {\n\
+            function start(state: Fixed): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(#fixed_scope);\n\
+        }\n\
+        struct Holder(rooms: server<Rooms>);\n\
+        supervisor Region { Rooms() as Db; Events(); }\n\
+        supervisor Top { Region() as Eu; }\n\
+        module Probe {\n\
+            function count(h: Holder, room: string): int -> List.length(h.rooms.members(room));\n\
+            export function join(): int receives string {\n\
+                App.Rooms.join(\"probe\", self());\n\
+                return List.length(App.Rooms.members(\"probe\"));\n\
+            }\n\
+            export function nested(): (int, list<atom>) receives string {\n\
+                Top.start();\n\
+                Top.Eu.Db.join(\"eu\", self());\n\
+                return (count(Holder(rooms: Top.Eu.Db), \"eu\"), Top.Eu.Events.handlers());\n\
+            }\n\
+            export function events(): list<atom> -> Events.start().handlers();\n\
+            export function rooms(): int receives string {\n\
+                const r = Rooms.start();\n\
+                r.join(\"x\", self());\n\
+                return List.length(r.members(\"x\"));\n\
+            }\n\
+            export function fixed() { Fixed.start(); }\n\
+        }\n";
+    let dir = out_dir("extern_servers");
+    let modules = build_files(&[("ExternServer.potion", &example), ("Probe.potion", probe)], &potion::Options::default(), &dir);
+    assert!(modules.contains(&"extern@".to_string()), "{modules:?}");
+    assert_erlang(
+        &dir,
+        &[
+            // Started on its own by a process that ends normally: pg does
+            // not trap exits, so it outlives it and keeps the name...
+            "begin Self = self(), spawn(fun() -> Self ! {rooms, 'Potion.Probe':rooms()} end), receive {rooms, 1} -> ok end, \
+             timer:sleep(50), is_pid(whereis('Potion.Rooms@')) end",
+            // ... and the next one cannot start under it.
+            "try 'Potion.Probe':rooms(), false catch error:{server_start_failed, 'Potion.Rooms', {already_started, Running}} -> Running =:= whereis('Potion.Rooms@') end",
+            "begin exit(whereis('Potion.Rooms@'), kill), timer:sleep(20), whereis('Potion.Rooms@') =:= undefined end",
+            // A starter that ends for another reason takes it along.
+            "begin Self = self(), spawn(fun() -> 'Potion.Probe':rooms(), Self ! started, exit(shutdown) end), receive started -> ok end, \
+             timer:sleep(50), whereis('Potion.Rooms@') =:= undefined end",
+            // gen_event traps exits: it ends with its starter, also when
+            // that one ends normally. Registered by Potion.
+            "begin Self = self(), spawn(fun() -> Self ! {events, 'Potion.Probe':events()} end), receive {events, []} -> ok end, \
+             timer:sleep(50), whereis('Potion.Events@') =:= undefined end",
+            // A process the library registered under another name: stopped.
+            "try 'Potion.Probe':fixed(), false catch error:{server_start_failed, 'Potion.Fixed', {registered_as, fixed_scope}} -> \
+             timer:sleep(20), whereis(fixed_scope) =:= undefined end",
+            "'Potion.Chat':demo() =:= {2, 7, 1}",
+            // The library's process is the supervisor's child, with nothing
+            // in between.
+            "case supervisor:get_childspec('Potion.App', 'Rooms') of {ok, #{type := worker, shutdown := infinity, modules := []}} -> true; _ -> false end",
+            "begin [{'Rooms', Child, worker, []}] = [C || {'Rooms', _, _, _} = C <- supervisor:which_children('Potion.App')], Child =:= whereis('Potion.App.Rooms') end",
+            // Killed: started again under the same name, which the calls
+            // (and the sibling that keeps it) reach.
+            "begin P1 = whereis('Potion.App.Rooms'), exit(P1, kill), \
+             Wait = fun W(0) -> undefined; W(N) -> case whereis('Potion.App.Rooms') of Q when is_pid(Q), Q =/= P1 -> Q; _ -> timer:sleep(10), W(N - 1) end end, \
+             is_pid(Wait(200)) andalso 'Potion.Probe':join() =:= 1 andalso 'Potion.Lobby':enter('Potion.App.Lobby', self()) =:= 1 end",
+            "'Potion.Probe':nested() =:= {1, []}",
+        ],
+    );
+    let errors: &[(&str, &str)] = &[
+        ("module U { export function f() { send(Rooms.start(), \"x\"); } }", "`send` cannot take a `server<Rooms>`: an extern server's process is the library's"),
+        ("module U { export function f() { monitor(Rooms.start(), #k); } }", "`monitor` cannot take a `server<Rooms>`"),
+        ("module U { export function f() { link(Rooms.start()); } }", "`link` cannot take a `server<Rooms>`"),
+        ("module U { export function f(): pid<void> -> Rooms.start(); }", "an extern server's `server<Rooms>` is the name of the library's process, and does not convert to a `pid`"),
+        ("module U { export function f(): list<pid<string>> -> Rooms.members(#x, \"a\"); }", "`members` of extern server `Rooms` is called on a running one"),
+        ("module U { export function f() { Rooms.start_detached(); } }", "an extern server's process is linked to the one that starts it"),
+        ("module U { export function f() { Rooms.start().nope(); } }", "extern server `Rooms` has no exported function `nope` (it has: `join`, `members`, `say`)"),
+        ("extern server Tag(t: string) { function start(state: Tag): Result<pid<void>, string> -> Error(\"no\"); }\nsupervisor S { Tag(t: _); }", "an extern server is not opened per key yet"),
+        ("extern server E2() { export function members(group: string): int -> 1; }", "an extern server has a `start` function"),
+        ("extern server E2() { export function start(state: E2): Result<pid<void>, string> -> Error(\"no\"); }", "`start` is not exported"),
+        ("extern server E2() { function start(state: E2): pid<void> -> self(); }", "`start` takes the arguments"),
+        ("extern server E2() { function start(state: E2): Result<pid<void>, string> -> Error(\"no\"); export function size(group: string): int -> 1; }", "an extern server's exported function takes first the name its process is registered under"),
+        ("extern server E2() { function start(state: E2): Result<pid<void>, string> -> Error(\"no\"); function terminate(state: E2) {} }", "no `terminate` of its own runs"),
+        ("extern server E2() { function start(state: E2): Result<pid<void>, string> -> Error(\"no\"); export function again(e: atom): server<E2> -> start(E2()); }", "an extern server's `start` is called by the compiler"),
+        ("extern server E2() { function start(state: E2): Result<pid<void>, string> -> Error(\"no\"); export call get(state: E2): int { return 1; } }", "an extern server has no `call`, `cast` or `receive`"),
+        ("extern server E2(n: int = 1) { migrate 0.1 to 0.2 { upgrade n(n: int): int { return n; } } function start(state: E2): Result<pid<void>, string> -> Error(\"no\"); }", "an extern server has no state of its own to convert"),
+    ];
+    for (source, want) in errors {
+        let err = compile_error(&[("ExternServer.potion", &example), ("U.potion", source)], &potion::Options::default());
+        assert!(err.contains(want), "{source}\n{err}");
+    }
+}
+
+/// An extern server a package exports, under the project's supervisor: the
+/// library's process is the child, started again under its name.
+#[test]
+fn extern_server_in_a_package() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let base = out_dir("extern_package");
+    let (kit, app) = (base.join("rooms_kit"), base.join("rooms_app"));
+    std::fs::create_dir_all(kit.join("src")).unwrap();
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(kit.join("potion.toml"), "[project]\nname = \"rooms_kit\"\nversion = \"0.1.0\"\n\n[package]\ndescription = \"Rooms on pg.\"\nlicenses = [\"Apache-2.0\"]\n").unwrap();
+    std::fs::write(kit.join("src/rooms.potion"), r#"namespace RoomsKit;
+
+extern module pg {
+    unchecked function start_link(scope: atom): Result<pid<void>, (#already_started, pid<void>)>;
+    function join(scope: atom, group: string, member: pid<string>): #ok;
+    unchecked function get_members(scope: atom, group: string): list<pid<string>>;
+}
+
+/// Rooms of processes.
+extern server Rooms() {
+    function start(state: Rooms, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(name);
+
+    /// Puts `member` in `room`.
+    export function join(rooms: atom, room: string, member: pid<string>) {
+        pg.join(rooms, room, member);
+    }
+
+    export function members(rooms: atom, room: string): list<pid<string>> -> pg.get_members(rooms, room);
+}
+"#).unwrap();
+    std::fs::write(app.join("potion.toml"), "[project]\nname = \"rooms_app\"\n\n[dependencies]\nrooms_kit = { path = \"../rooms_kit\" }\n").unwrap();
+    std::fs::write(app.join("src/app.potion"), r#"use RoomsKit;
+
+extern module erlang {
+    unchecked function whereis(name: atom): pid<void> | #undefined;
+    function exit(p: pid<void>, reason: atom): bool;
+}
+extern module timer { function sleep(ms: int): #ok; }
+
+supervisor App {
+    Rooms() as Db;
+}
+
+module Use {
+    // Started again by the supervisor, under the same name.
+    function restarted(old: pid<void> | #undefined, tries: int): bool {
+        const now = erlang.whereis(#"Potion.App.Db");
+        if (now != #undefined && now != old) {
+            return true;
+        }
+        if (tries == 0) {
+            return false;
+        }
+        timer.sleep(10);
+        return restarted(old, tries - 1);
+    }
+
+    export function demo(): (int, bool, int) receives string {
+        App.start();
+        App.Db.join("a", self());
+        const before = List.length(App.Db.members("a"));
+        const old = erlang.whereis(#"Potion.App.Db");
+        if (const p: pid<void> = old) {
+            erlang.exit(p, #kill);
+        }
+        const again = restarted(old, 100);
+        App.Db.join("b", self());
+        const solo = RoomsKit.Rooms.start();
+        solo.join("c", self());
+        return (before, again, List.length(App.Db.members("b")) + List.length(solo.members("c")));
+    }
+}
+"#).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(["run", "Use", "demo"]).current_dir(&app).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(stdout.lines().last(), Some("{1,true,2}"), "{stdout}");
+    // Its documentation, and its package, which needs `Potion.extern@`
+    // from `potion_lib`.
+    let out = Command::new(env!("CARGO_BIN_EXE_potion")).arg("doc").current_dir(&kit).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let page = std::fs::read_to_string(kit.join("doc/RoomsKit.Rooms.html")).unwrap();
+    assert!(page.contains("extern server") && page.contains("Puts <code>member</code> in <code>room</code>"), "{page}");
+    let out = Command::new(env!("CARGO_BIN_EXE_potion")).arg("package").current_dir(&kit).output().unwrap();
+    let listed = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && listed.contains("\n  src/Potion.RoomsKit.Rooms.erl\n") && !listed.contains("extern@"), "{listed}");
 }
 
 #[test]
@@ -6471,6 +6665,104 @@ fn start_watch_loads_changes() {
     assert_eq!(probe("net_adm:ping(N)"), "pang");
 }
 
+/// `potion start --watch` and an extern server: a new entry starts and a
+/// removed one stops; a changed argument applies when the library's process
+/// starts again; its functions change at once (they run in the caller).
+#[test]
+fn extern_server_updates() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let d = out_dir("extern_watch");
+    std::fs::create_dir_all(d.join("src")).unwrap();
+    std::fs::write(d.join("potion.toml"), "[project]\nname = \"xw\"\nversion = \"0.1.0\"\n\n[application]\nsupervisor = \"App\"\n").unwrap();
+    // `start` keeps its argument where the functions find it, by name.
+    let app = "extern module pg { unchecked function start_link(scope: atom): Result<pid<void>, (#already_started, pid<void>)>; }\n\
+               extern module persistent_term {\n\
+                   function put(key: atom, value: string): void;\n\
+                   unchecked function get(key: atom): string;\n\
+               }\n\
+               extern server Tagged(label: string) {\n\
+                   function start(state: Tagged, name: atom): Result<pid<void>, (#already_started, pid<void>)> {\n\
+                       persistent_term.put(name, state.label);\n\
+                       return pg.start_link(name);\n\
+                   }\n\
+                   export function label(tagged: atom): string -> persistent_term.get(tagged);\n\
+               }\n\
+               supervisor App { Tagged(label: \"one\"); }\n";
+    std::fs::write(d.join("src/app.potion"), app).unwrap();
+    let node = format!("potionxw{}", std::process::id());
+    let wrapper = d.join("erl-named");
+    std::fs::write(&wrapper, format!("#!/bin/sh\nexec erl -sname {node} \"$@\"\n")).unwrap();
+    Command::new("chmod").arg("+x").arg(&wrapper).status().unwrap();
+    let log = d.join("watch.log");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_potion"))
+        .args(["start", "--watch"])
+        .current_dir(&d)
+        .env("ERL", &wrapper)
+        .stdout(std::fs::File::create(&log).unwrap())
+        .stderr(std::fs::File::create(d.join("watch.err")).unwrap())
+        .spawn()
+        .unwrap();
+    let read = || std::fs::read_to_string(&log).unwrap_or_default() + &std::fs::read_to_string(d.join("watch.err")).unwrap_or_default();
+    let wait_for = |text: &str, count: usize| {
+        for _ in 0..200 {
+            if read().matches(text).count() >= count {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        panic!("no `{text}` in:\n{}", read());
+    };
+    let host = String::from_utf8(Command::new("hostname").arg("-s").output().unwrap().stdout).unwrap().trim().to_string();
+    let probe = |expr: &str| -> String {
+        let script = format!("N = list_to_atom(\"{node}@{host}\"), io:format(\"~w\", [{expr}]), halt()");
+        let o = Command::new("erl").args(["-noshell", "-sname", &format!("probe{node}"), "-eval", &script]).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    // The pid as the running system writes it, and the label by the name.
+    let pid = |name: &str| probe(&format!("rpc:call(N, erlang, pid_to_list, [rpc:call(N, erlang, whereis, ['Potion.App.{name}'])])"));
+    let label = |name: &str| probe(&format!("binary_to_atom(rpc:call(N, 'Potion.Tagged', label, ['Potion.App.{name}']))"));
+    wait_for("watching for changes", 1);
+    let first = pid("Tagged");
+    assert!(first.starts_with("[60,"), "{first}"); // "<0.123.0>", as character codes
+    assert_eq!(label("Tagged"), "one");
+
+    // A changed argument: the running process stays, with the old one.
+    let app2 = app.replace("Tagged(label: \"one\")", "Tagged(label: \"two\")");
+    std::fs::write(d.join("src/app.potion"), &app2).unwrap();
+    wait_for("updated:", 1);
+    assert_eq!(pid("Tagged"), first);
+    assert_eq!(label("Tagged"), "one");
+    // Started again by its supervisor: with the new one.
+    probe("rpc:call(N, erlang, exit, [rpc:call(N, erlang, whereis, ['Potion.App.Tagged']), kill])");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_ne!(pid("Tagged"), first);
+    assert_eq!(label("Tagged"), "two");
+
+    // A changed function: at once, the process untouched.
+    let second = pid("Tagged");
+    let app3 = app2.replace("-> persistent_term.get(tagged);", "-> \"${persistent_term.get(tagged)}!\";");
+    std::fs::write(d.join("src/app.potion"), &app3).unwrap();
+    wait_for("updated:", 2);
+    assert_eq!(label("Tagged"), "'two!'");
+    assert_eq!(pid("Tagged"), second);
+
+    // A new entry starts; a removed one stops.
+    let app4 = app3.replace("supervisor App { Tagged(label: \"two\"); }", "supervisor App { Tagged(label: \"two\"); Tagged(label: \"x\") as Second; }");
+    std::fs::write(d.join("src/app.potion"), &app4).unwrap();
+    wait_for("started child Second", 1);
+    assert_eq!(label("Second"), "'x!'");
+    assert_eq!(pid("Tagged"), second);
+    std::fs::write(d.join("src/app.potion"), &app3).unwrap();
+    wait_for("stopped child Second", 1);
+    assert_eq!(probe("rpc:call(N, erlang, whereis, ['Potion.App.Second'])"), "undefined");
+
+    child.kill().unwrap();
+    let _ = child.wait();
+}
+
 #[test]
 fn migrate_block_params_come_from_the_older_state() {
     if !have_erlang() {
@@ -8566,7 +8858,7 @@ fn potion_packages() {
     let potion_lib = base.join("potion_lib");
     let (code, stdout, stderr) = potion(&base, &["package", "--lib", "-o", "potion_lib"]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
-    for f in ["LICENSE", "src/potion_lib.app.src", "src/Potion.List.erl", "src/Potion.keyed@.erl", "src/Potion.task@.erl"] {
+    for f in ["LICENSE", "src/potion_lib.app.src", "src/Potion.List.erl", "src/Potion.keyed@.erl", "src/Potion.task@.erl", "src/Potion.extern@.erl"] {
         assert!(potion_lib.join(f).is_file(), "{f}: {stdout}");
     }
     assert!(std::fs::read_to_string(potion_lib.join("LICENSE")).unwrap().contains("Apache License"));

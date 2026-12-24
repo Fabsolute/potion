@@ -66,6 +66,12 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, plan: &crate
     let module = if module.server || module.supervisor.is_some() {
         owned = server_module(module);
         &owned
+    } else if module.extern_server {
+        // Its own `start` is the compiler's to call.
+        let mut m = module.clone();
+        m.functions.iter_mut().filter(|f| f.name == "start").for_each(|f| f.name = EXTERN_START.into());
+        owned = m;
+        &owned
     } else {
         module
     };
@@ -87,11 +93,14 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, plan: &crate
         server_forms(module)
     } else if let Some(sup) = &module.supervisor {
         supervisor_forms(module, sup)
+    } else if module.extern_server {
+        extern_server_forms(module)
     } else {
         (Vec::new(), Vec::new())
     };
     exports.extend(extra.0.iter().cloned());
-    let state_forms = if module.fields.is_some() && module.supervisor.is_none() { migration_forms(module, version) } else { Vec::new() };
+    // (An extern server keeps no state: its fields are `start`'s arguments.)
+    let state_forms = if module.fields.is_some() && module.supervisor.is_none() && !module.extern_server { migration_forms(module, version) } else { Vec::new() };
     if !state_forms.is_empty() {
         exports.push("{'$potion_state',0}".into());
         exports.push("{'$potion_migrations',0}".into());
@@ -1263,6 +1272,16 @@ pub const TOPIC_MODULE: &str = "Potion.topic@";
 /// The module, as the `.abstr` contents of a build output.
 pub const TOPIC_FORMS: &str = include_str!("runtime/topic.forms");
 
+/// The run-time module of extern servers (see src/runtime/extern.erl).
+pub const EXTERN_MODULE: &str = "Potion.extern@";
+
+/// [`EXTERN_MODULE`] as abstract format.
+pub const EXTERN_FORMS: &str = include_str!("runtime/extern.forms");
+
+/// What an extern server's own `start` is called on the BEAM: `start/1` is
+/// `Database.start(...)`.
+pub const EXTERN_START: &str = "start@extern";
+
 /// The run-time module of `monitor` (see src/runtime/monitor.erl), built
 /// along when a module uses it.
 pub const MONITOR_MODULE: &str = "Potion.monitor@";
@@ -1574,6 +1593,34 @@ fn handle_info(module: &Module, checkers: &Checkers) -> Vec<String> {
     vec![info, function(l, "handle_info", 2, &clauses)]
 }
 
+/// An extern server's `'start@'/2`, which starts the library's process under
+/// a name (a supervisor's child: its path), and `start/1`,
+/// `Database.start(...)`, which starts one on its own under
+/// `'Potion.Database@'` (a name no path has). Both go through
+/// src/runtime/extern.erl; its own `start` is [`EXTERN_START`].
+fn extern_server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
+    let l = module.span.line.max(1);
+    let m = beam_module(&module.name);
+    let own = module.functions.iter().find(|f| f.name == EXTERN_START).expect("checked: an extern server has a `start`");
+    let (state, name) = (var(l, "State"), var(l, "Name"));
+    // fun() -> 'start@extern'(State, Name) end (or without the name).
+    let start_with = |n: &str| {
+        let args = if own.params.len() == 2 { vec![state.clone(), n.to_string()] } else { vec![state.clone()] };
+        format!("{{'fun',{l},{{clauses,[{}]}}}}", clause(l, &[], &[local(l, EXTERN_START, &args)]))
+    };
+    let alone = format!("{{atom,{l},{}}}", atom(&format!("{m}@")));
+    let forms = vec![
+        function(l, "start@", 2, &[clause(l, &[name.clone(), state.clone()], &[remote(l, EXTERN_MODULE, "start", &[name.clone(), start_with(&name)])])]),
+        function(
+            l,
+            "start",
+            1,
+            &[clause(l, &[state.clone()], &[remote(l, EXTERN_MODULE, "alone", &[format!("{{atom,{l},{}}}", atom(&m)), alone.clone(), start_with(&alone)])])],
+        ),
+    ];
+    (vec![format!("{{{},2}}", atom("start@")), format!("{{{},1}}", atom("start"))], forms)
+}
+
 /// A supervisor's functions: `start/0` (registers it under its own name and
 /// links it), `start_link/0` (for a parent supervisor), `init/1`, and
 /// `start_child@/1`, which starts a server child from its initial state
@@ -1661,15 +1708,29 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
                 let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name)).unwrap();
                 let Type::Struct(server, _) = &f.ret else { unreachable!() };
                 // start_child@(Name, Prefix) -> 'Potion.Cache':start_link(binary_to_atom(<<Prefix/binary, ".Name">>), 'child@Name'(Prefix)).
+                // An extern server: 'Potion.Database':'start@'(...), the
+                // library's process itself the child.
                 let name = remote(cl, "erlang", "binary_to_atom", &[under(cl, &c.name)]);
-                let run = remote(cl, &beam_module(server), "start_link", &[name, local(cl, &f.name, &[prefix.clone()])]);
+                let starter = if c.extern_server { "start@" } else { "start_link" };
+                let run = remote(cl, &beam_module(server), starter, &[name, local(cl, &f.name, &[prefix.clone()])]);
                 starts.push(clause(cl, &[format!("{{atom,{cl},{}}}", atom(&c.name)), prefix.clone()], &[run]));
-                module_of = Some(beam_module(server));
+                if !c.extern_server {
+                    module_of = Some(beam_module(server));
+                }
                 let args = list_of(cl, &[format!("{{atom,{cl},{}}}", atom(&c.name)), prefix.clone()]);
                 (format!("{{tuple,{cl},[{me},{{atom,{cl},'start_child@'}},{args}]}}"), "worker")
             }
         };
         let mut spec = vec![(key("id"), key(&c.name)), (key("start"), start), (key("type"), key(kind))];
+        if c.extern_server {
+            // A library's process: maybe a supervisor or a pool, so waited
+            // for until it ends. It stays a `worker`: a tree walker (a
+            // release's `suspend`) asks a `supervisor` for its children,
+            // which a gen_server (`pg`) crashes on and a gen_event never
+            // answers. It runs no module of the project.
+            spec.push((key("shutdown"), key("infinity")));
+            spec.push((key("modules"), format!("{{nil,{cl}}}")));
+        }
         if let Some(m) = module_of {
             spec.push((key("modules"), list_of(cl, &[format!("{{atom,{cl},{}}}", atom(&m))])));
         }
