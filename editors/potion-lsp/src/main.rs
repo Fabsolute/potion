@@ -443,6 +443,16 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
         GotoDefinition::METHOD => {
             serde_json::from_value::<GotoDefinitionParams>(req.params).ok().map(|p| {
                 let tdp = p.text_document_position_params;
+                // `r"\d+"`: the sigil's declaration in Core.
+                let sigil = docs.get(&tdp.text_document.uri.to_string()).and_then(|text| {
+                    let line0 = tdp.position.line as usize;
+                    let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
+                    let (path, text, tok) = sigil_declaration(&sigil_at(text, line0, col)?)?;
+                    Some(Location { uri: path_to_uri(&path)?, range: token_range(&text, &tok) })
+                });
+                if let Some(loc) = sigil {
+                    return serde_json::to_value(GotoDefinitionResponse::Scalar(loc)).unwrap();
+                }
                 // `greet(greeting: "Hi")`: the parameter.
                 if let Some(param) = named_argument(docs, &tdp) {
                     return serde_json::to_value(GotoDefinitionResponse::Scalar(param.location)).unwrap();
@@ -2941,6 +2951,17 @@ fn type_name(t: &potion::ast::Type) -> String {
 /// compiler bound it, narrowed by its pattern), a function's signature, or a
 /// type declaration.
 fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<Hover> {
+    // `r"\d+"`: the sigil's declaration in Core.
+    if let Some(sigil) = sigil_at(text, line0, col) {
+        let shown = sigil_hover(&sigil)?;
+        let (code, doc) = shown.split_once("\n\n").unwrap_or((&shown, ""));
+        let mut value = format!("```potion\n{code}\n```");
+        if !doc.is_empty() {
+            value.push_str("\n\n");
+            value.push_str(doc);
+        }
+        return Some(Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range: None });
+    }
     let r = resolve_typed(path, text)?;
     let tok = r.token_at(line0, col)?;
     let range = Some(token_range(text, &r.tokens[tok]));
@@ -3032,6 +3053,44 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
         _ => extern_call_shown(&r, tok, text, &r, sym_id, item_hover(text, &r, sym_id)?) + &doc_comment(text, &r, sym_id),
     };
     Some(markdown(shown))
+}
+
+/// The sigil under (0-based line, char column): the `r` of `r"\d+"`, or the
+/// name in `native sigil r: regex;`.
+fn sigil_at(text: &str, line0: usize, col: usize) -> Option<String> {
+    let tokens: Vec<potion_fmt::Token> = potion_fmt::tokenize(text).ok()?.into_iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
+    // (a word or a literal: not the `(` that ends where it starts)
+    let k = tokens.iter().position(|t| {
+        matches!(t.kind, potion_fmt::Kind::Str | potion_fmt::Kind::Word) && t.line == line0 + 1 && t.col <= col && col <= t.col + t.text.chars().count()
+    })?;
+    let t = &tokens[k];
+    if t.kind == potion_fmt::Kind::Str {
+        let prefix: String = t.text.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+        return (!prefix.is_empty() && t.text[prefix.len()..].starts_with('"') && col <= t.col + prefix.len()).then_some(prefix);
+    }
+    let decl = t.kind == potion_fmt::Kind::Word && k >= 2 && tokens[k - 1].text == "sigil" && tokens[k - 2].text == "native";
+    decl.then(|| t.text.clone())
+}
+
+/// Where lib declares sigil `name` (`export native sigil r: regex;` in
+/// Core): its file, its text and its name's token.
+fn sigil_declaration(name: &str) -> Option<(PathBuf, String, potion_fmt::Token)> {
+    let path = lib_file("Core")?;
+    let text = file_text_plain(&path)?;
+    let tokens: Vec<potion_fmt::Token> = potion_fmt::tokenize(&text).ok()?.into_iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
+    let k = (2..tokens.len()).find(|&k| tokens[k].text == name && tokens[k - 1].text == "sigil" && tokens[k - 2].text == "native")?;
+    let tok = tokens[k].clone();
+    Some((path, text, tok))
+}
+
+/// Hover on a sigil: `export native sigil r: regex`, then its `///` text.
+fn sigil_hover(name: &str) -> Option<String> {
+    let (_, text, tok) = sigil_declaration(name)?;
+    let sym = document_symbols(&text).into_iter().flat_map(|m| m.children.unwrap_or_default()).find(|c| c.kind == SymbolKind::KEY && c.name == name)?;
+    let d = sym.detail.unwrap_or_default();
+    let (head, ty) = d.split_once(": ").unwrap_or((&d, ""));
+    let doc = compiler_doc(&text, tok.line).map(|doc| format!("\n\n{doc}")).unwrap_or_default();
+    Some(format!("{} sigil {name}: {ty}{doc}", head.trim_end()))
 }
 
 /// A function of an `extern server` called through a value (`rooms.join`,
@@ -4174,6 +4233,29 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             i = j;
             continue;
         }
+        if t == "sigil" && i > 0 && toks[i - 1].text == "native" && name.kind == potion_fmt::Kind::Word && next(i + 2) == ":" {
+            // `export native sigil r: regex;`: detail `export native: regex`.
+            let mut j = i + 3;
+            while j < toks.len() && !matches!(toks[j].text.as_str(), ";" | "}") {
+                j += 1;
+            }
+            let export = i > 1 && toks[i - 2].text == "export";
+            let ty = join_code(toks[i + 3..j].iter().map(|t| t.text.as_str()));
+            let r = token_range(text, name);
+            let sym = DocumentSymbol {
+                name: name.text.clone(),
+                detail: Some(format!("{}native: {ty}", if export { "export " } else { "" })),
+                kind: SymbolKind::KEY,
+                tags: None,
+                deprecated: None,
+                range: r,
+                selection_range: r,
+                children: None,
+            };
+            add(&mut stack, &mut modules, sym);
+            i = j;
+            continue;
+        }
         if t == "pattern"
             && name.kind == potion_fmt::Kind::Word
             && matches!(next(i + 2), "(" | "<")
@@ -4776,6 +4858,25 @@ mod tests {
         let labels: Vec<String> = struct_members(&merged, "Counter", true, false).unwrap().into_iter().map(|i| i.label).collect();
         assert!(labels.contains(&"get".to_string()) && labels.contains(&"add".to_string()), "{labels:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn native_sigils() {
+        let src = "module M {\n    export function f(sigil: string): bool -> Regex.matches(r\"\\d+\"i, sigil);\n}\n";
+        let col = src.lines().nth(1).unwrap().find("r\"").unwrap();
+        let shown = hover_text_full(src, 1, col);
+        assert!(shown.starts_with("```potion\nexport native sigil r: regex\n```\n\nA regular expression"), "{shown}");
+        assert_eq!(hover_text_full(src, 1, col + 1), shown);
+        // not inside the text, and `sigil` stays a name
+        assert_eq!(sigil_at(src, 1, col + 3), None);
+        assert_eq!(hover_text(src, 1, 22).as_deref(), Some("sigil: string"));
+        // the declaration, in Core's outline
+        let (path, text, tok) = sigil_declaration("r").unwrap();
+        assert!(path.ends_with("Core.potion"));
+        assert_eq!(text.lines().nth(tok.line - 1).unwrap().trim(), "export native sigil r: regex;");
+        let core = document_symbols(&text);
+        let r = core[0].children.as_ref().unwrap().iter().find(|c| c.name == "r").unwrap();
+        assert_eq!((r.kind, r.detail.as_deref()), (SymbolKind::KEY, Some("export native: regex")));
     }
 
     #[test]
