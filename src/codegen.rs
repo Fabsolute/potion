@@ -3346,6 +3346,14 @@ impl FnGen {
                 format!("{{block,{l},[{}]}}", body.join(","))
             }
             // fun(P1, ...) -> <body> end; the body may use the names around it.
+            ExprKind::SpawnBlock(_, lam) => {
+                // erlang:spawn(fun() -> Body end): not linked, so an error
+                // ends only the new process (and is logged).
+                let loops = std::mem::take(&mut self.loops);
+                let fun = self.lambda_code(l, lam, env);
+                self.loops = loops;
+                remote(l, "erlang", "spawn", &[fun])
+            }
             ExprKind::Lambda(lam) => {
                 // A lambda's body is not part of the loops around it.
                 let loops = std::mem::take(&mut self.loops);

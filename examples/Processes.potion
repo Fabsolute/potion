@@ -1,5 +1,6 @@
-// Processes: `spawn` starts a function in a new process, `send` sends it a
-// message, and a function with `receives T` takes messages of type `T`.
+// Processes: `spawn` starts a function, or a block, in a new process, `send`
+// sends it a message, and a function with `receives T` takes messages of
+// type `T`.
 module Processes {
     type CounterMessage = :increment | (:get, pid<int>) | :stop;
 
@@ -45,6 +46,35 @@ module Processes {
     // A counter for Erlang or Elixir code to talk to.
     export function start(): pid<CounterMessage> {
         return spawn counter(0);
+    }
+
+    // A block in a new process: it reads the variables around it, and its
+    // `self()` is the new process, so the pid to answer is taken before.
+    export function squares(xs: list<int>): list<int> receives int {
+        const me = self();
+        for (const x in xs) {
+            spawn {
+                send(me, x * x);
+            }
+        }
+        // The answers come in any order.
+        return List.sort([_ in xs -> receive { square -> square }]);
+    }
+
+    // `spawn receives T { ... }`: a block that takes messages; it gives a
+    // `pid<T>`.
+    export function echo(text: string): Option<string> receives string {
+        const me = self();
+        const echoer = spawn receives (:say, string) {
+            receive {
+                (:say, said) -> send(me, said),
+            }
+        };
+        send(echoer, (:say, text));
+        return receive {
+            said -> (:ok, said),
+            after 1000 -> :none,
+        };
     }
 
     // Nothing arrives: `after` gives `:none`.

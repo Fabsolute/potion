@@ -1093,6 +1093,8 @@ module Ping {
   process ends; an error ends the process (the BEAM logs it).
 - `send(pid, message)` sends a message; the message must fit the process's
   `T` (compile-time check; numbers convert like in a call). It gives no value.
+- `spawn { ... }` runs a block in a new process; see
+  [spawn blocks](#spawn-blocks).
 - A `receives T` function runs `receive` in the process that calls it, so it
   can only be called directly from a function with the same `T`; anything
   else starts it with `spawn`.
@@ -1113,12 +1115,59 @@ module Ping {
   (`pid<int> | :undefined` can).
 - `spawn`, `send`, `self`, `receive`, `receives` and `after` stay usable as
   names: `receive` is special only before `{`, `spawn` only before a
-  function name, `after` only at the start of an arm followed by a time, and
+  function name, `{` or `receives` and a type, `after` only at the start of an arm followed by a time, and
   a module's own function (or a variable) named `send`, `self`, `monitor`
   or `demonitor` replaces the built-in one.
 - Not in pure functions. Links are not part of Potion yet; call Erlang or
   Elixir for them. For servers and supervisors, see
   [below](#servers-and-supervisors).
+
+### Spawn blocks
+
+```potion
+module Loader {
+    type Job = (:greet, pid<string>) | :stop;
+
+    function load(id: int): string -> "user ${id}";
+
+    export function name_of(id: int): string receives (:loaded, string) {
+        const me = self();
+        spawn {                                 // pid<void>
+            send(me, (:loaded, load(id)));
+        }
+        return receive { (:loaded, name) -> name };
+    }
+
+    export function greeter(): pid<Job> {
+        return spawn receives Job {             // pid<Job>
+            receive {
+                (:greet, to) -> send(to, "hello"),
+                :stop -> {},
+            }
+        };
+    }
+}
+```
+
+- `spawn { ... }` is an expression: it runs the block in a new process and
+  gives its pid. `spawn receives T { ... }` gives a `pid<T>`, and the block
+  can `receive` and call `receives T` functions directly; without
+  `receives` it is a `pid<void>`. `T` is a concrete type.
+- In the block, `self()` is always the new process (`pid<T>`, or
+  `pid<void>` without `receives`, also in a function without `receives`).
+  To answer the process that runs the `spawn`, take its pid before:
+  `const me = self();`. `send(self(), x)` in a block without `receives` is
+  a compile error that says so.
+- The block reads the variables around it, as they are at the `spawn`, and
+  cannot assign them (nor their fields or keys). One that is assigned
+  elsewhere is read as `n as const`, as in a lambda.
+- The block is like the body of a `void` function: no `?`, `return;` ends
+  the process, and `break`/`continue` cannot leave it for a loop around it.
+  An error ends only that process and is logged; the new process is not
+  linked, so it does not end with the one that started it.
+- It works in functions, servers, loops and lambdas; not in pure functions
+  or guards. `self()` and `receive` stay forbidden in lambdas, also in one
+  inside the block. As a statement it needs no `;` after its `}`.
 
 ### Monitors
 
@@ -1506,7 +1555,8 @@ module Lambdas {
   and other types can.
 - Not in pure functions or guards. `receive` and `self()` cannot be used
   inside a lambda (take `let me = self();` before it). Function types have
-  no `receives`, and `spawn` still takes a named function call.
+  no `receives`; to run code in a new process, use
+  [`spawn { ... }`](#spawn-blocks).
 - Extern functions can take and return function types. A function coming
   from Erlang or Elixir is only checked to be a function with the right
   number of parameters (`is_function(F, N)`); what it returns is not checked.

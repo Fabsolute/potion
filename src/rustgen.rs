@@ -2928,7 +2928,7 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             }
             s
         }
-        ExprKind::ExternCall(_) | ExprKind::Regex(..) | ExprKind::Map(_) | ExprKind::Index(..) | ExprKind::MapMerge(..) | ExprKind::Receive(_) | ExprKind::Spawn(_) | ExprKind::Lambda(_) | ExprKind::FnRef(..) | ExprKind::Apply(..) | ExprKind::Pipe(..) | ExprKind::Placeholder | ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::ServerCall(..) | ExprKind::AsConst(_) | ExprKind::TryCatch(_) => {
+        ExprKind::ExternCall(_) | ExprKind::Regex(..) | ExprKind::Map(_) | ExprKind::Index(..) | ExprKind::MapMerge(..) | ExprKind::Receive(_) | ExprKind::Spawn(_) | ExprKind::SpawnBlock(..) | ExprKind::Lambda(_) | ExprKind::FnRef(..) | ExprKind::Apply(..) | ExprKind::Pipe(..) | ExprKind::Placeholder | ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::ServerCall(..) | ExprKind::AsConst(_) | ExprKind::TryCatch(_) => {
             unreachable!("the type checker keeps these out of pure functions: {:?}", e.kind)
         }
     }

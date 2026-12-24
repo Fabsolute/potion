@@ -1090,6 +1090,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 server_self: None,
                 spawning: std::cell::Cell::new(false),
                 in_lambda: false,
+                spawned: false,
                 in_defer: std::cell::Cell::new(false),
                 in_for: std::cell::Cell::new(0),
                 loops: Default::default(),
@@ -1159,6 +1160,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             server_self: server_self.clone().filter(|_| f.visibility != Visibility::Export || f.handler.is_some()),
             spawning: std::cell::Cell::new(false),
             in_lambda: false,
+            spawned: false,
                 in_defer: std::cell::Cell::new(false),
             in_for: std::cell::Cell::new(0),
             loops: Default::default(),
@@ -1895,6 +1897,8 @@ struct FnCtx<'a> {
     spawning: std::cell::Cell<bool>,
     /// In a lambda.
     in_lambda: bool,
+    /// In the block of `spawn { ... }` (not in a lambda in it).
+    spawned: bool,
     /// In the body of a `defer`.
     in_defer: std::cell::Cell<bool>,
     /// The labels of the `for` statements around (innermost last), for
@@ -2181,7 +2185,13 @@ impl FnCtx<'_> {
                     return Err(CompileError::new(format!("unknown variable `{name}`: declare it first, as in `let {name} = ...;`"), span));
                 };
                 if level < scopes.floor {
-                    let what = if self.in_defer.get() { "`defer`" } else { "lambda" };
+                    let what = if self.in_defer.get() {
+                        "`defer`"
+                    } else if self.spawned {
+                        "`spawn` block"
+                    } else {
+                        "lambda"
+                    };
                     return Err(CompileError::new(format!("a {what} cannot assign `{name}`, a variable from outside it"), span));
                 }
                 let id = match kind {
@@ -2294,6 +2304,9 @@ impl FnCtx<'_> {
             Stmt::Return { value: Some(value), .. } => {
                 let expected = if self.ret == Type::Void { None } else { Some(self.ret.clone()) };
                 let vt = self.value_expr(value, scopes, Mode::Value(expected))?;
+                if self.ret == Type::Void && self.spawned {
+                    return Err(CompileError::new("a `spawn` block gives no value: `return;` ends its process", value.span));
+                }
                 if self.ret == Type::Void {
                     return Err(CompileError::new(
                         "a `void` function cannot return a value (use `return;`)",
@@ -2423,7 +2436,7 @@ impl FnCtx<'_> {
                 fn has_question(e: &Expr) -> Option<Span> {
                     match &e.kind {
                         ExprKind::Try(_) => Some(e.span),
-                        ExprKind::Lambda(_) => None,
+                        ExprKind::Lambda(_) | ExprKind::SpawnBlock(..) => None,
                         _ => e.children().into_iter().find_map(has_question),
                     }
                 }
@@ -2459,9 +2472,9 @@ impl FnCtx<'_> {
             }
             // `ada.birthday()`, `order.user.birthday()`: the parser's guess was
             // a module; a variable of a struct type wins.
-            ExprKind::RemoteCall(m, _, _) if self.struct_receiver(m, scopes).is_some() => {
+            ExprKind::RemoteCall(m, _, _) if self.struct_receiver(m, scopes, span).is_some() => {
                 let ExprKind::RemoteCall(m, f, args) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
-                let recv = self.struct_receiver(&m, scopes).unwrap();
+                let recv = self.struct_receiver(&m, scopes, span).unwrap();
                 e.kind = ExprKind::MethodCall(Box::new(recv), f, args);
                 return self.method_call(e, scopes);
             }
@@ -2477,6 +2490,9 @@ impl FnCtx<'_> {
                     return Err(CompileError::new("`receive` cannot be used inside a lambda", span));
                 }
                 let Some(t) = self.receives.clone() else {
+                    if self.spawned {
+                        return Err(CompileError::new("`receive` needs the type of the messages: write `spawn receives T { ... }`", span));
+                    }
                     return Err(CompileError::new(
                         format!("`receive` needs the type of the messages: write `receives T` after the return type of `{}`", self.name),
                         span,
@@ -2527,7 +2543,7 @@ impl FnCtx<'_> {
                     if !args.is_empty() {
                         return Err(CompileError::new("`self()` takes no arguments", span));
                     }
-                    let Some(t) = self.receives.clone().or_else(|| self.server_self.clone()) else {
+                    let Some(t) = self.receives.clone().or_else(|| self.server_self.clone()).or_else(|| self.spawned.then_some(Type::Void)) else {
                         return Err(CompileError::new(
                             format!("`self()` is a `pid<T>` of the messages the process takes: write `receives T` after the return type of `{}`", self.name),
                             span,
@@ -2647,6 +2663,12 @@ impl FnCtx<'_> {
                     let Type::Pid(m) = &pt else {
                         return Err(CompileError::new(format!("`{name}` needs a `pid<T>` or a server, found `{pt}`"), args[0].span));
                     };
+                    if **m == Type::Void && self.spawned && matches!(&args[0].kind, ExprKind::ExternCall(c) if c.module == "erlang" && c.function == "self") {
+                        return Err(CompileError::new(
+                            "`self()` in a `spawn` block is the new process, which takes no messages: to send to the process that runs the `spawn`, take its pid before it, as in `const me = self();`",
+                            args[0].span,
+                        ));
+                    }
                     if **m == Type::Void {
                         return Err(CompileError::new(
                             "this process takes no messages (`pid<void>`: its function has no `receives`, or its server no `receive`)",
@@ -2931,8 +2953,8 @@ impl FnCtx<'_> {
                 (**vt).clone()
             }
             ExprKind::AsConst(name) => {
-                if !self.in_lambda && !self.in_defer.get() {
-                    return Err(CompileError::new(format!("`{name} as const` is only for a lambda or a `defer` reading a variable from outside it"), span));
+                if !self.in_lambda && !self.in_defer.get() && !self.spawned {
+                    return Err(CompileError::new(format!("`{name} as const` is only for a lambda, a `defer` or a `spawn` block reading a variable from outside it"), span));
                 }
                 match scopes.lookup(name) {
                     Some(t) => t,
@@ -2943,7 +2965,14 @@ impl FnCtx<'_> {
                 Some(t) => {
                     if let Some((level, Some(Kind::Var(id)))) = scopes.declared(name) {
                         if level < scopes.floor {
-                            LAMBDA_READS.with(|r| r.borrow_mut().push((id, name.clone(), span, self.in_defer.get())));
+                            let kind = if self.in_defer.get() {
+                                1
+                            } else if self.spawned {
+                                2
+                            } else {
+                                0
+                            };
+                            LAMBDA_READS.with(|r| r.borrow_mut().push((id, name.clone(), span, kind)));
                         }
                     }
                     t
@@ -2994,6 +3023,7 @@ impl FnCtx<'_> {
                 None => return Err(CompileError::new(format!("unknown variable `{name}`"), span)),
             },
             ExprKind::Lambda(_) => return self.lambda(e, None, scopes),
+            ExprKind::SpawnBlock(..) => return self.spawn_block(e, scopes),
             ExprKind::FnRef(m, f)
                 if scopes.lookup(m).is_none()
                     && (if *m == self.module { self.sigs.contains_key(SUPERVISOR) } else { self.others.get(m.as_str()).is_some_and(|i| i.contains_key(SUPERVISOR)) }) =>
@@ -3325,11 +3355,10 @@ impl FnCtx<'_> {
 
     /// For `RemoteCall` module text `m` (`ada`, `order.user`): the value it
     /// reads, if its first name is a variable and the value is a struct.
-    fn struct_receiver(&self, m: &str, scopes: &Scopes) -> Option<Expr> {
+    fn struct_receiver(&self, m: &str, scopes: &Scopes, span: Span) -> Option<Expr> {
         let mut parts = m.split('.');
         let first = parts.next()?;
         scopes.lookup(first)?;
-        let span = Span::new(0, 0);
         let mut recv = Expr::new(ExprKind::Var(first.to_string()), span);
         for p in parts {
             recv = Expr::new(ExprKind::Field(Box::new(recv), p.to_string()), span);
@@ -3763,7 +3792,7 @@ impl FnCtx<'_> {
         let (s, sig) = match &rt {
             Type::Struct(s, _) => (s, self.method_sig(s, &f, span)?),
             Type::Interface(i, iargs) => (i, self.iface_fn_sig(i, &f, Some(iargs), span)?),
-            _ => return Err(CompileError::new(format!("`.{f}(...)` calls a function of a struct, and this is a `{rt}`"), recv.span)),
+            _ => return Err(CompileError::new(format!("`.{f}(...)` calls a function of a struct, and `{rt}` is not one"), recv.span)),
         };
         // The checked value stands in as a variable while the call is checked.
         let tmp = fresh("recv");
@@ -4157,6 +4186,12 @@ impl FnCtx<'_> {
                 span,
             ));
         }
+        if self.spawned && !self.in_defer.get() {
+            return Err(CompileError::new(
+                "`?` cannot be used in a `spawn` block: nothing would get the error; handle it with `match` (an error raised ends only that process, and is logged)",
+                span,
+            ));
+        }
         if self.in_defer.get() {
             return Err(CompileError::new("`?` cannot be used in `defer`: handle the error with `match`, or ignore it with `defer try ...;`", span));
         }
@@ -4533,6 +4568,8 @@ impl FnCtx<'_> {
         if loops.is_empty() {
             let msg = if self.in_defer.get() {
                 format!("`{word}` cannot leave a `defer` for a loop around it")
+            } else if self.spawned {
+                format!("`{word}` cannot leave a `spawn` block for a loop around it: the block runs in another process")
             } else if self.in_lambda {
                 format!("`{word}` cannot leave a loop from inside a lambda")
             } else {
@@ -4554,9 +4591,15 @@ impl FnCtx<'_> {
         let reads = LAMBDA_READS.with(|r| std::mem::take(&mut *r.borrow_mut()));
         let assigned = ASSIGNED.with(|a| std::mem::take(&mut *a.borrow_mut()));
         let counters = COUNTERS.with(|c| std::mem::take(&mut *c.borrow_mut()));
-        let mut bad: Vec<&(u32, String, Span, bool)> = reads.iter().filter(|(id, _, _, _)| assigned.contains(id) && !counters.contains(id)).collect();
+        let mut bad: Vec<&(u32, String, Span, u8)> = reads.iter().filter(|(id, _, _, _)| assigned.contains(id) && !counters.contains(id)).collect();
         bad.sort_by_key(|(_, _, s, _)| (s.line, s.col));
-        if let Some((_, name, span, true)) = bad.first() {
+        if let Some((_, name, span, 2)) = bad.first() {
+            return Err(CompileError::new(
+                format!("`{name}` is assigned, so this `spawn` block must say which value it reads: `{name} as const` takes the value `{name}` has at the `spawn`"),
+                *span,
+            ));
+        }
+        if let Some((_, name, span, 1)) = bad.first() {
             return Err(CompileError::new(
                 format!("`{name}` is assigned, so this `defer` must say which value it uses: `{name} as const` takes the value `{name}` has at the `defer`"),
                 *span,
@@ -5050,6 +5093,12 @@ impl FnCtx<'_> {
         }
         if let Some(t) = &sig.receives {
             if !self.spawning.get() && self.receives.as_ref() != Some(t) {
+                if self.spawned {
+                    return Err(CompileError::new(
+                        format!("`{name}` takes messages (`receives {t}`): call it from `spawn receives {t} {{ ... }}`, or start it with `spawn {name}(...)`"),
+                        span,
+                    ));
+                }
                 return Err(CompileError::new(
                     format!(
                         "`{name}` takes messages (`receives {t}`), so it runs as a process: start it with `spawn {name}(...)`, \
@@ -5461,6 +5510,7 @@ impl FnCtx<'_> {
             server_self: None,
             spawning: std::cell::Cell::new(false),
             in_lambda: true,
+            spawned: false,
             in_defer: std::cell::Cell::new(false),
             in_for: std::cell::Cell::new(0),
             loops: Default::default(),
@@ -5510,6 +5560,61 @@ impl FnCtx<'_> {
             return Err(CompileError::new(format!("this lambda must return a `{ret}` on every path"), span));
         }
         let t = Type::Fn(params, Box::new(ret));
+        e.ty = Some(t.clone());
+        Ok(t)
+    }
+
+    /// `spawn { ... }` / `spawn receives Msg { ... }`: the block is checked
+    /// like a `void` function's body in a process of its own, reading the
+    /// variables around it (not assigning them); its type is the new
+    /// process's pid.
+    fn spawn_block(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        if self.pure {
+            return Err(CompileError::new("`spawn` can never be used in a pure function: it has side effects", span));
+        }
+        let ExprKind::SpawnBlock(receives, lam) = &mut e.kind else { unreachable!() };
+        if let Some(t) = receives {
+            let mut vars = Vec::new();
+            t.vars(&mut vars);
+            if let Some(v) = vars.first() {
+                return Err(CompileError::new(
+                    format!("`receives` needs a concrete type, not the type parameter `{v}`: a process takes one kind of message"),
+                    span,
+                ));
+            }
+            if *t == Type::Void {
+                return Err(CompileError::new("a `spawn` block that takes no messages has no `receives`: `spawn { ... }`", span));
+            }
+        }
+        let mut inner = scopes.clone();
+        inner.floor = inner.stack.len();
+        inner.push(HashMap::new());
+        let c = FnCtx {
+            sigs: self.sigs,
+            others: self.others,
+            module: self.module,
+            ret: Type::Void,
+            name: self.name,
+            pure: false,
+            portable: false,
+            try_ok: std::cell::Cell::new(true),
+            receives: receives.clone(),
+            server_self: None,
+            spawning: std::cell::Cell::new(false),
+            in_lambda: false,
+            spawned: true,
+            in_defer: std::cell::Cell::new(false),
+            in_for: std::cell::Cell::new(0),
+            loops: Default::default(),
+            infer: None,
+            pipe: Default::default(),
+            want: Default::default(),
+            clauses: None,
+            explicit: Default::default(),
+        };
+        c.stmts(&mut lam.body, &mut inner)?;
+        let t = Type::Pid(Box::new(receives.clone().unwrap_or(Type::Void)));
         e.ty = Some(t.clone());
         Ok(t)
     }
@@ -6031,7 +6136,7 @@ thread_local! {
     static ASSIGNED: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
     /// Reads of an outer `let` in a lambda, without `as const`: an error if
     /// the variable is assigned anywhere (see `FnCtx::lambda_reads_ok`).
-    static LAMBDA_READS: std::cell::RefCell<Vec<(u32, String, Span, bool)>> = Default::default();
+    static LAMBDA_READS: std::cell::RefCell<Vec<(u32, String, Span, u8)>> = Default::default();
 }
 
 /// Whether a `break` in `body` leaves the loop whose body it is (labelled
@@ -6151,7 +6256,7 @@ fn defer_at_end(stmts: &[Stmt], out: &mut Vec<Warning>) {
 /// assign it).
 fn assigns(stmts: &[Stmt], name: &str) -> Option<Span> {
     fn in_expr(e: &Expr, name: &str) -> Option<Span> {
-        if let ExprKind::Lambda(_) = e.kind {
+        if let ExprKind::Lambda(_) | ExprKind::SpawnBlock(..) = e.kind {
             return None;
         }
         e.blocks().into_iter().find_map(|b| assigns(b, name)).or_else(|| e.children().into_iter().find_map(|c| in_expr(c, name)))
@@ -6213,7 +6318,7 @@ fn lost_changes(body: &[Stmt], names: Vec<(String, bool)>, out: &mut Vec<Warning
     }
     fn exprs<'a>(e: &'a Expr, top: bool, stack: &mut Vec<Frame<'a>>, out: &mut Vec<Warning>) {
         match &e.kind {
-            ExprKind::Lambda(l) => {
+            ExprKind::Lambda(l) | ExprKind::SpawnBlock(_, l) => {
                 let names = l.params.iter().map(|(n, _, _)| (n.clone(), true)).collect();
                 walk(&l.body, names, false, false, &mut Vec::new(), out);
                 return;
@@ -6632,7 +6737,7 @@ fn guard_safe(e: &Expr) -> Result<()> {
         ExprKind::MapUpdate(..) | ExprKind::MapMerge(..) => return bad("`{...m}`"),
         ExprKind::Match(..) => return bad("`match` or `receive`"),
         ExprKind::Cond(..) => return bad("`c ? a : b`"),
-        ExprKind::Spawn(_) => return bad("`spawn`"),
+        ExprKind::Spawn(_) | ExprKind::SpawnBlock(..) => return bad("`spawn`"),
         ExprKind::Apply(..) | ExprKind::Lambda(_) => return bad("function values"),
         ExprKind::Try(_) => return bad("`?`"),
         ExprKind::TryCatch(_) | ExprKind::Raise(_) => return bad("`try` or `raise`"),

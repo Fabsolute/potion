@@ -86,7 +86,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/Results.potion](examples/Results.potion) | union types, `match`, `?` and `let ... else` |
 | [examples/Generics.potion](examples/Generics.potion) | generic functions and types, `Result` and `Option` |
 | [examples/Patterns.potion](examples/Patterns.potion) | `==id` and `as` patterns, alternatives (`:sat \| :sun`), `if (const ...)` |
-| [examples/Processes.potion](examples/Processes.potion) | `spawn`, `send`, `receive` and `after` |
+| [examples/Processes.potion](examples/Processes.potion) | `spawn` (a function or a block), `send`, `receive` and `after` |
 | [examples/Assign.potion](examples/Assign.potion) | `let` and `const`, assignment through `if`/`for`, `break`/`continue`/`return`/`?` in loops, labels, `n as const` |
 | [examples/While.potion](examples/While.potion) | `while (...)`, `while (const ...)`, `while (true)` with `return`, a labelled `break` |
 | [examples/Idle.potion](examples/Idle.potion) | `idle_timeout` on servers opened per key, `terminate`, a kept handle opening the server again |

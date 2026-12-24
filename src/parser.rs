@@ -596,6 +596,7 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
                     fix(t, span)?;
                 }
             }
+            ExprKind::SpawnBlock(Some(t), _) => fix(t, span)?,
             ExprKind::Lambda(l) => {
                 for (_, t, pspan) in l.params.iter_mut() {
                     if let Some(t) = t {
@@ -839,6 +840,35 @@ impl Parser {
 
     fn tok_at(&self, k: usize) -> Option<&Tok> {
         self.tokens.get(self.pos + k).map(|t| &t.tok)
+    }
+
+    /// Whether a type starts `k` tokens ahead, after `spawn receives` (not
+    /// the arguments of a call `spawn receives(x)`): a `(` that is a tuple
+    /// type is followed, after its `)`, by `{` or `|`.
+    fn spawn_type_at(&self, k: usize) -> bool {
+        match self.tok_at(k) {
+            Some(Tok::LParen) => {
+                let mut depth = 0;
+                let mut i = k;
+                while let Some(t) = self.tok_at(i) {
+                    match t {
+                        Tok::LParen => depth += 1,
+                        Tok::RParen => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return matches!(self.tok_at(i + 1), Some(Tok::LBrace | Tok::Pipe));
+                            }
+                        }
+                        Tok::Eof => return false,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                false
+            }
+            Some(Tok::Semi | Tok::RParen | Tok::Comma | Tok::Dot) | None => false,
+            _ => true,
+        }
     }
 
     fn word_at(&self, k: usize, w: &str) -> bool {
@@ -2666,8 +2696,9 @@ impl Parser {
                         expr.span,
                     ));
                 }
-                // A `receive` statement, like `match`, needs no `;`.
-                if matches!(expr.kind, ExprKind::Match(..)) {
+                // A `receive` statement, like `match`, needs no `;`; nor a
+                // `spawn { ... }`.
+                if matches!(expr.kind, ExprKind::Match(..) | ExprKind::SpawnBlock(..)) {
                     self.eat(&Tok::Semi);
                 } else {
                     self.expect(Tok::Semi)?;
@@ -3966,6 +3997,24 @@ impl Parser {
                 Ok(Expr::new(ExprKind::Placeholder, span))
             }
             Tok::Ident(name) if name == "receive" && self.tok_at(1) == Some(&Tok::LBrace) => self.receive_expr(),
+            // `spawn { ... }`, `spawn receives Msg { ... }` (`spawn receives(x)`
+            // calls a function `receives`).
+            Tok::Ident(name)
+                if name == "spawn"
+                    && (self.tok_at(1) == Some(&Tok::LBrace)
+                        || (self.word_at(1, "receives") && self.spawn_type_at(2))) =>
+            {
+                self.advance();
+                let receives = if self.word("receives") {
+                    self.advance();
+                    Some(self.ty()?)
+                } else {
+                    None
+                };
+                let body = self.block()?;
+                let lambda = Lambda { params: vec![], ret: Some(Type::Void), body, expr_body: false };
+                Ok(Expr::new(ExprKind::SpawnBlock(receives, Box::new(lambda)), span))
+            }
             Tok::Ident(name) if name == "spawn" && matches!(self.tok_at(1), Some(Tok::Ident(_))) => {
                 self.advance();
                 let call = self.primary()?;
@@ -4247,6 +4296,7 @@ mod tests {
                 .collect(),
             ExprKind::Receive(_) => "receive".to_string(),
             ExprKind::Spawn(a) => format!("spawn {}", show(a)),
+            ExprKind::SpawnBlock(..) => "spawn { ... }".to_string(),
             ExprKind::Lambda(l) => format!("lambda/{}", l.params.len()),
             ExprKind::FnRef(m, f) => format!("{m}.{f}"),
             ExprKind::Apply(f, args) => format!("{}({})", show(f), args.iter().map(show).collect::<Vec<_>>().join(", ")),

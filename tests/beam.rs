@@ -4284,6 +4284,155 @@ fn streams() {
 }
 
 #[test]
+fn spawn_blocks() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("Processes.potion");
+    let extra = r#"module T {
+    type Msg = (:add, int) | (:total, pid<int>);
+
+    function adder(sum: int): void receives Msg {
+        receive {
+            (:add, n) -> adder(sum + n),
+            (:total, to) -> send(to, sum),
+        }
+    }
+
+    function twice(n: int): int -> n * 2;
+
+    export function basic(id: int): int receives (:loaded, int) {
+        const me = self();
+        spawn {
+            send(me, (:loaded, twice(id)));
+        }
+        return receive { (:loaded, n) -> n };
+    }
+
+    // `self()` in the block is the new process; a function with the same
+    // `receives` is called directly.
+    export function worker(): int receives int {
+        const me = self();
+        const w = spawn receives Msg {
+            const own: pid<Msg> = self();
+            send(own, (:add, 100));
+            send(me, 0);
+            receive {
+                (:add, n) -> adder(n),
+                (:total, to) -> send(to, 0),
+            }
+        };
+        receive { _ -> {} }
+        send(w, (:add, 1));
+        send(w, (:add, 2));
+        send(w, (:total, me));
+        return receive { n -> n };
+    }
+
+    // Reads what the variables hold at the `spawn`; `n as const` for one
+    // that is assigned.
+    export function captured(): list<int> receives int {
+        const me = self();
+        let n = 1;
+        let got: list<int> = [];
+        for (const i in 1..3) {
+            n = n * 10;
+            spawn {
+                send(me, i + (n as const));
+            }
+            got = [...got, receive { v -> v }];
+        }
+        return got;
+    }
+
+    // `return;` ends the process.
+    export function ends(): int receives int {
+        const me = self();
+        spawn {
+            send(me, 1);
+            const done = true;
+            if (done) {
+                return;
+            }
+            send(me, 2);
+        }
+        const a = receive { v -> v };
+        const b = receive { v -> v, after 100 -> 0 };
+        return a + b;
+    }
+
+    export function crash(): (pid<void>, int) receives int {
+        const me = self();
+        const p = spawn {
+            send(me, 7);
+            raise "boom";
+        };
+        return (p, receive { x -> x });
+    }
+
+    // In a lambda; the process outlives the one that started it.
+    export function orphan(to: pid<int>): void {
+        const start = (k: int) => spawn receives int {
+            receive {
+                n -> send(to, n + k),
+                after 50 -> send(to, k),
+            }
+        };
+        start(5);
+        raise "parent";
+    }
+
+    // `spawn` is still a name.
+    export function named(): int {
+        const spawn = (x: int) => x + 1;
+        return spawn(2);
+    }
+}
+"#;
+    let dir = out_dir("spawn_blocks");
+    build_files(&[("Processes.potion", &example), ("T.potion", extra)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Processes':squares([3, 1, 4]) =:= [1, 9, 16]",
+            "'Potion.Processes':echo(<<\"hi\">>) =:= {ok, <<\"hi\">>}",
+            "'Potion.T':basic(21) =:= 42",
+            "'Potion.T':worker() =:= 103",
+            "'Potion.T':captured() =:= [11, 102, 1003]",
+            "'Potion.T':ends() =:= 1",
+            "begin {P, V} = 'Potion.T':crash(), timer:sleep(20), {V, is_process_alive(P)} end =:= {7, false}",
+            "begin Me = self(), spawn(fun() -> 'Potion.T':orphan(Me) end), receive R -> R after 1000 -> none end end =:= 5",
+            "'Potion.T':named() =:= 3",
+        ],
+    );
+    let cases: &[(&str, &str)] = &[
+        ("module U { export function f(): void { spawn { send(self(), 1); } } }", "take its pid before it, as in `const me = self();`"),
+        ("module U { export function f(): void { spawn { receive { x -> {} } } } }", "write `spawn receives T { ... }`"),
+        ("module U { export function f(): void { let n = 1; spawn { n = 2; } } }", "a `spawn` block cannot assign `n`"),
+        ("module U { struct P(x: int) {} export function f(): void { let p = P(1); spawn { p.x = 2; } } }", "a `spawn` block cannot assign `p`"),
+        ("module U { export function f(): void { let n = 1; n = 3; spawn { const m = n; } } }", "this `spawn` block must say which value it reads: `n as const`"),
+        ("module U { export function f(): Result<int, string> { spawn { const x = g()?; } return (:ok, 1); } function g(): Result<int, string> -> (:ok, 1); }", "`?` cannot be used in a `spawn` block"),
+        ("module U { export function f(): void { for (const i in [1]) { spawn { break; } } } }", "`break` cannot leave a `spawn` block"),
+        ("module U { export function f(): void { spawn { return 1; } } }", "a `spawn` block gives no value"),
+        ("module U { export pure function f(): int { spawn { }; return 1; } }", "`spawn` can never be used in a pure function"),
+        ("module U { function g(): void receives int { receive { x -> {} } } export function f(): void { spawn { g(); } } }", "call it from `spawn receives int { ... }`"),
+        ("module U { export function f(): void { spawn receives int { const h = () => self(); } } }", "`self()` cannot be used inside a lambda"),
+        ("module U { export function f<T>(x: T): void { spawn receives T { } } }", "`receives` needs a concrete type"),
+        ("module U { export function f(): void { const p: pid<int> = spawn { }; } }", "expected `pid<int>`, found `pid<void>`"),
+    ];
+    for (src, expected) in cases {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+    // A dot call on what is not a struct points at the call.
+    let src = "module U {\n    export function f(): list<int> {\n        const s = Stream.range(1, 5);\n        return s.take(2);\n    }\n}";
+    let Err(e) = potion::compile_sources_with(vec![(PathBuf::from("U.potion"), src.to_string())], &[], &potion::Options::default()) else { panic!("compiled") };
+    let message = e.render();
+    assert!(message.contains("`stream<int>` is not one") && message.contains("U.potion:4:16"), "{message}");
+}
+
+#[test]
 fn for_ranges_are_lazy() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
@@ -4495,7 +4644,7 @@ fn assignment_and_loop_control() {
         ("module U { export function f(): int { let a = 1; a = \"x\"; return a; } }", "`a` holds `int` values, and this is a `string`"),
         ("module U { export function f(): int { let n = 1; let g = () => n; n = 2; return g(); } }", "`n` is assigned, so this lambda must say which value it reads: `n as const`"),
         ("module U { export function f(): int { let n = 1; let g = () => { n = 3; return 1; }; return g(); } }", "a lambda cannot assign `n`, a variable from outside it"),
-        ("module U { export function f(): int { let n = 1; return n as const; } }", "`n as const` is only for a lambda or a `defer` reading a variable from outside it"),
+        ("module U { export function f(): int { let n = 1; return n as const; } }", "`n as const` is only for a lambda, a `defer` or a `spawn` block reading a variable from outside it"),
     ];
     for (src, expected) in errors {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());

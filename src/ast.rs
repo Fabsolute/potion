@@ -1420,6 +1420,10 @@ pub enum ExprKind {
     Receive(Option<Box<Expr>>),
     /// `spawn f(args)`: the call (`Call` or `RemoteCall`) runs in a new process.
     Spawn(Box<Expr>),
+    /// `spawn { ... }`, `spawn receives Msg { ... }`: the block runs in a new
+    /// process (a `Lambda` of no parameters returning `void`); the type is
+    /// what `self()` is in it, `void` without `receives`.
+    SpawnBlock(Option<Type>, Box<Lambda>),
     /// `(x: int) => x * 2`, `(x) => { ... }`. The type checker also turns a
     /// named function used as a value into one.
     Lambda(Box<Lambda>),
@@ -1610,7 +1614,7 @@ impl Expr {
             ExprKind::Pipe(a, b) => vec![a, b],
             ExprKind::Cond(c, a, b) => vec![c, a, b],
             ExprKind::Placeholder => vec![],
-            ExprKind::Lambda(_) | ExprKind::FnRef(..) => vec![],
+            ExprKind::Lambda(_) | ExprKind::SpawnBlock(..) | ExprKind::FnRef(..) => vec![],
             ExprKind::For(f) => f.exprs(),
             ExprKind::NamedArg(_, a) => vec![a],
             ExprKind::MethodCall(recv, _, args) => std::iter::once(&**recv).chain(args.iter()).collect(),
@@ -1651,7 +1655,7 @@ impl Expr {
                     ArmBody::Expr(_) => None,
                 })
                 .collect(),
-            ExprKind::Lambda(l) => vec![l.body.as_slice()],
+            ExprKind::Lambda(l) | ExprKind::SpawnBlock(_, l) => vec![l.body.as_slice()],
             ExprKind::For(f) => match &f.body {
                 ForBody::Each(b) => vec![b.as_slice()],
                 _ => vec![],
@@ -1669,7 +1673,7 @@ impl Expr {
                     ArmBody::Expr(_) => None,
                 })
                 .collect(),
-            ExprKind::Lambda(l) => vec![&mut l.body],
+            ExprKind::Lambda(l) | ExprKind::SpawnBlock(_, l) => vec![&mut l.body],
             ExprKind::For(f) => match &mut f.body {
                 ForBody::Each(b) => vec![b],
                 _ => vec![],
@@ -1704,7 +1708,7 @@ impl Expr {
             ExprKind::Pipe(a, b) => vec![a, b],
             ExprKind::Cond(c, a, b) => vec![c, a, b],
             ExprKind::Placeholder => vec![],
-            ExprKind::Lambda(_) | ExprKind::FnRef(..) => vec![],
+            ExprKind::Lambda(_) | ExprKind::SpawnBlock(..) | ExprKind::FnRef(..) => vec![],
             ExprKind::For(f) => f.exprs_mut(),
             ExprKind::NamedArg(_, a) => vec![a],
             ExprKind::MethodCall(recv, _, args) => std::iter::once(&mut **recv).chain(args.iter_mut()).collect(),
@@ -1842,14 +1846,14 @@ fn expr_blocks<'a>(e: &'a Expr, out: &mut Vec<&'a [Stmt]>) {
 }
 
 fn expr_blocks_mut<'a>(e: &'a mut Expr, out: &mut Vec<&'a mut Vec<Stmt>>) {
-    if !matches!(e.kind, ExprKind::Lambda(_) | ExprKind::For(_) | ExprKind::Match(..)) {
+    if !matches!(e.kind, ExprKind::Lambda(_) | ExprKind::SpawnBlock(..) | ExprKind::For(_) | ExprKind::Match(..)) {
         for c in e.children_mut() {
             expr_blocks_mut(c, out);
         }
         return;
     }
     match &mut e.kind {
-        ExprKind::Lambda(l) => out.push(&mut l.body),
+        ExprKind::Lambda(l) | ExprKind::SpawnBlock(_, l) => out.push(&mut l.body),
         ExprKind::For(f) => {
             let For { sources, filter, body, .. } = &mut **f;
             for s in sources.iter_mut() {
