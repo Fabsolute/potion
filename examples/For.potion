@@ -33,4 +33,16 @@ module Loops {
         const heard = List.length([n in 1..3 -> receive { :ping -> n }]);
         return (doubled, big, prices, paid, seats, heard);
     }
+
+    // A range in a `for` statement makes no list: the numbers come one at
+    // a time, so this ends after 1001 rounds, with no list of 10^12.
+    // Run: potion run examples/For.potion first_square_over 1000000
+    export function first_square_over(limit: int): int {
+        for (const i in 1..1_000_000_000_000) {
+            if (i * i > limit) {
+                return i;
+            }
+        }
+        return 0;
+    }
 }

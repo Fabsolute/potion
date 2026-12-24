@@ -2461,13 +2461,28 @@ impl FnGen {
     fn for_stmt<'a>(&mut self, l: usize, f: &'a For, rest: &'a [Stmt], env: Env, conts: &[Cont<'a>]) -> Vec<String> {
         let ForBody::Each(body) = &f.body else { unreachable!() };
         let carried = carried_vars(body, &env);
+        // A first source `lo..hi` whose later sources cannot be seen being
+        // computed late is lazy: `Gen(I)` gives the elements of `I`, then a
+        // fun for those of `I + 1` (an improper list the loop calls on).
+        let lazy = f.sources[0].to.is_some() && f.sources[1..].iter().all(|s| unseen(&s.from) && s.to.as_ref().is_none_or(unseen));
+        let mut start: Vec<String> = Vec::new();
+        let (gen_fun, ivar, hivar) = (self.fresh_tmp(), var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));
         // The elements: a list comprehension over the generators.
         let mut quals: Vec<String> = Vec::new();
         let mut names: Vec<String> = Vec::new();
         let mut genv = env.clone();
         let filter = |code: &str| format!("{{block,{l},[{code},{{atom,{l},true}}]}}");
-        for src in &f.sources {
+        for (k, src) in f.sources.iter().enumerate() {
             let from = match &src.to {
+                // Both ends once, before the first round.
+                Some(to) if lazy && k == 0 => {
+                    let lo = var(l, &self.fresh_tmp());
+                    let (lc, hc) = (self.expr(&src.from, &genv), self.expr(to, &genv));
+                    start.push(format!("{{match,{l},{lo},{lc}}}"));
+                    start.push(format!("{{match,{l},{hivar},{hc}}}"));
+                    start.push(lo);
+                    list_of(l, std::slice::from_ref(&ivar))
+                }
                 Some(to) => {
                     let (lo, hi) = (var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));
                     let (lc, hc) = (self.expr(&src.from, &genv), self.expr(to, &genv));
@@ -2492,7 +2507,21 @@ impl FnGen {
             }
         }
         let element = |e: &Env| format!("{{tuple,{l},[{}]}}", names.iter().map(|n| var(l, &e[n])).collect::<Vec<_>>().join(","));
-        let elements = format!("{{lc,{l},{},[{}]}}", element(&genv), quals.join(","));
+        let mut elements = format!("{{lc,{l},{},[{}]}}", element(&genv), quals.join(","));
+        if lazy {
+            // fun Gen(I) when I > Hi -> []; Gen(I) -> [<elements of I>] ++ fun() -> Gen(I + 1) end end
+            let next = op2(l, "+", ivar.clone(), format!("{{integer,{l},1}}"));
+            let later = format!("{{'fun',{l},{{clauses,[{{clause,{l},[],[],[{{call,{l},{},[{next}]}}]}}]}}}}", var(l, &gen_fun));
+            let guard = format!("[[{}]]", op2(l, ">", ivar.clone(), hivar.clone()));
+            let gen = format!(
+                "{{named_fun,{l},{},[{{clause,{l},[{ivar}],{guard},[{{nil,{l}}}]}},{{clause,{l},[{ivar}],[],[{}]}}]}}",
+                atom(&gen_fun),
+                op2(l, "++", elements, later)
+            );
+            let lo = start.pop().unwrap();
+            start.push(format!("{{call,{l},{gen},[{lo}]}}"));
+            elements = format!("{{block,{l},[{}]}}", start.join(","));
+        }
         // The fun's clauses.
         let lp = self.new_loop(f.label.clone(), true, carried.clone());
         let tail = lp.tail.clone().unwrap();
@@ -2524,7 +2553,24 @@ impl FnGen {
         }
         self.loops.pop();
         let clause1 = format!("{{clause,{l},[{}],[],[{}]}}", params1.join(","), code.join(","));
-        let fun_code = format!("{{named_fun,{l},{},[{clause0},{clause1}]}}", atom(&fun));
+        let mut clauses = vec![clause0, clause1];
+        if lazy {
+            // Loop(F, A...) when is_function(F) -> Loop(F(), A...): the next
+            // number's elements.
+            let (params, _) = self.fresh_carried(l, &carried, &env);
+            let f = var(l, &self.fresh_tmp());
+            let mut args = vec![format!("{{call,{l},{f},[]}}")];
+            args.extend(params.iter().cloned());
+            let mut all = vec![f.clone()];
+            all.extend(params);
+            clauses.push(format!(
+                "{{clause,{l},[{}],[[{{call,{l},{{atom,{l},is_function}},[{f}]}}]],[{{call,{l},{},[{}]}}]}}",
+                all.join(","),
+                var(l, &fun),
+                args.join(",")
+            ));
+        }
+        let fun_code = format!("{{named_fun,{l},{},[{}]}}", atom(&fun), clauses.join(","));
         let mut args = vec![elements];
         args.extend(carried.iter().map(|o| var(l, &env[&format!("@{o}")])));
         let call = format!("{{call,{l},{fun_code},[{}]}}", args.join(","));
@@ -3615,4 +3661,20 @@ mod tests {
 /// `after` time (at span `time`) is up.
 fn after_ref(time: crate::error::Span) -> String {
     format!("After@{}_{}", time.line, time.col)
+}
+
+/// Whether computing `e` later (in a lazy `for`) could not be seen: no
+/// calls, nothing that can raise. Variables are read as they were before
+/// the loop either way.
+fn unseen(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Var(_) | ExprKind::Atom(_) | ExprKind::Str(_) => true,
+        ExprKind::List(xs) | ExprKind::Tuple(xs) => xs.iter().all(unseen),
+        ExprKind::Field(x, _) => matches!(x.ty, Some(Type::Struct(..))) && unseen(x),
+        // Integer arithmetic (a float result can overflow and raise).
+        ExprKind::Unary(UnOp::Neg, x) => matches!(e.ty, Some(Type::Int | Type::Int64)) && unseen(x),
+        ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, a, b) => matches!(e.ty, Some(Type::Int | Type::Int64)) && unseen(a) && unseen(b),
+        ExprKind::Binary(BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, a, b) => unseen(a) && unseen(b),
+        _ => false,
+    }
 }

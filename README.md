@@ -105,7 +105,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/Defer.potion](examples/Defer.potion) | `defer`: cleanup when a block ends (`return`, `?`, `break`/`continue`, errors), every round of a loop, reverse order, `as const` |
 | [examples/Updates.potion](examples/Updates.potion) | assigning fields and keys (`user.age += 1`, `order.user.age = 37`, `prices["tea"] = 3`), copies left unchanged, server state |
 | [examples/Counting.potion](examples/Counting.potion) | `for (let i = 0; i < n; i++)`, `for (let x in xs)`, `while (let ...)` and `if (let ...)` with assignable names, `+=`/`-=`/`*=`/`/=`/`++`/`--`, `continue` running the step |
-| [examples/For.potion](examples/For.potion) | comprehensions (`[x in xs -> v]`, `{x in xs -> k: v}`) and `for (const ...)`: lists, maps and ranges, filters, patterns, several sources |
+| [examples/For.potion](examples/For.potion) | comprehensions (`[x in xs -> v]`, `{x in xs -> k: v}`) and `for (const ...)`: lists, maps and ranges, filters, patterns, several sources; a range in a `for` statement makes no list |
 | [examples/Timers.potion](examples/Timers.potion) | `send_after` gives a `ref<:timer>`; `cancel_timer`, before and after it fires |
 | [examples/Topics.potion](examples/Topics.potion) | `Topic<K, M>`: `join`, `publish`, `leave`, `members` for many processes |
 | [examples/Monitors.potion](examples/Monitors.potion) | `monitor` and `demonitor`: `Down<K>` messages, `ExitReason` |

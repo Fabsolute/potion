@@ -1723,6 +1723,15 @@ module Loops {
 - A `for` statement's elements are taken before its body runs; the `if`
   filter is tested for each element when its turn comes, so it sees the
   values the body assigned. Each round runs in constant stack space.
+- A range as the first source of a `for` statement makes no list: both
+  ends are evaluated once, before the first round, and each number comes
+  when its turn does, so `for (const n in 1..10_000_000)` takes no memory
+  and a `return` after a few rounds ends it. Later sources are then
+  evaluated for each number in turn, unless that could be seen (they call
+  a function, or compute something that can fail, such as `a / b`): then
+  all the elements come first, as with a list. Later sources see the
+  values from before the loop either way. A comprehension builds its list
+  of numbers.
 - Comprehensions compile to Erlang list and map comprehensions; a `for`
   statement to a recursive fun that carries the variables its body
   assigns.

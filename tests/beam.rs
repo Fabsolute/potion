@@ -4096,6 +4096,116 @@ fn timers_and_refs() {
 }
 
 #[test]
+fn for_ranges_are_lazy() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"module R {
+    export function first_square_over(limit: int): int {
+        for (const i in 1..1_000_000_000_000) {
+            if (i * i > limit) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    export function sum(n: int): int {
+        let total = 0;
+        for (let i in 1..n) {
+            i = i * 2;
+            total += i;
+        }
+        return total;
+    }
+
+    export function once(): list<int> {
+        let out: list<int> = [];
+        let lo = 1;
+        let hi = 3;
+        for (const i in lo..hi) {
+            hi = 10;
+            lo = 7;
+            out = [...out, i];
+        }
+        for (const i in 5..1) {
+            out = [...out, i];
+        }
+        for (const 2 in 1..3) {
+            out = [...out, 20];
+        }
+        for (const i in 1..4 if i % 2 == 0) {
+            out = [...out, i * 100];
+        }
+        return out;
+    }
+
+    export function pairs(n: int): list<(int, int)> {
+        let out: list<(int, int)> = [];
+        let m = 2;
+        outer: for (const a in 1..n, b in a..m, c in [a]) {
+            m = 100;
+            if (b == 3) {
+                continue outer;
+            }
+            if (a == 5) {
+                break outer;
+            }
+            out = [...out, (a, b + c - a)];
+        }
+        return out;
+    }
+
+    function mark(a: int): list<int> receives int {
+        send(self(), a);
+        return [a];
+    }
+
+    function waiting(n: int): int receives int {
+        return receive {
+            _ -> waiting(n + 1),
+            after 0 -> n,
+        };
+    }
+
+    // A later source that calls something: all elements first, as before.
+    export function eager(): list<int> receives int {
+        let seen: list<int> = [];
+        for (const a in 1..3, b in mark(a)) {
+            seen = [...seen, waiting(0)];
+        }
+        return seen;
+    }
+
+    export function nested(n: int): int {
+        let count = 0;
+        for (const a in 1..n) {
+            for (const b in 1..a) {
+                count += 1;
+            }
+        }
+        return count;
+    }
+}
+"#;
+    let dir = out_dir("for_ranges_are_lazy");
+    build_files(&[("R.potion", src)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            // A list of 10^12 numbers would never be built in time.
+            "'Potion.R':first_square_over(1000000) =:= 1001",
+            "'Potion.R':sum(10000000) =:= 100000010000000",
+            "'Potion.R':once() =:= [1, 2, 3, 20, 200, 400]",
+            "'Potion.R':pairs(9) =:= [{1, 1}, {1, 2}, {2, 2}]",
+            "'Potion.R':eager() =:= [3, 0, 0]",
+            "'Potion.R':nested(300) =:= 45150",
+        ],
+    );
+}
+
+#[test]
 fn for_loops() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
