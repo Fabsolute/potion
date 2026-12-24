@@ -2,5 +2,5 @@
 // `.env` files are read (so `Env` works) and before the dependencies start.
 // A key given here wins over the same key of sys.config.
 config {
-    shop: [currency: :eur, db_url: Env.require("DB_URL"), pool_size: 5],
+    shop: [currency: #eur, db_url: Env.require("DB_URL"), pool_size: 5],
 }

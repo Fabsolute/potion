@@ -14,8 +14,8 @@ module Settings {
     // Values are strings: `Int.parse` turns one into a number.
     export function port(): int {
         return match (Env.get("PORT")) {
-            (:ok, text) -> Option.unwrap_or(Int.parse(text), 8080),
-            :none -> 8080,
+            (#ok, text) -> Option.unwrap_or(Int.parse(text), 8080),
+            #none -> 8080,
         };
     }
 

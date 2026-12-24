@@ -25,7 +25,7 @@ module Pipes {
     // `?` after a piped call applies to that call's result.
     export function parse_plus_one(text: string): Option<int> {
         const n = text |> String.trim() |> Int.parse()?;
-        return (:ok, n + 1);
+        return (#ok, n + 1);
     }
 
     // A lambda on the right names the value, to use it more than once or

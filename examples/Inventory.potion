@@ -6,7 +6,7 @@ extern module maps {
 }
 
 module Inventory {
-    // A map with atom keys: `tea: 12` is the same as `:tea: 12`.
+    // A map with atom keys: `tea: 12` is the same as `#tea: 12`.
     export function stock(): map<atom, int> {
         return {tea: 12, coffee: 7, cake: 0};
     }
@@ -28,7 +28,7 @@ module Inventory {
     }
 
     // Maps are taken apart like tuples: `{tea}` binds `tea` to the value of
-    // `:tea`, `coffee: c` binds it to `c`. Other keys may exist.
+    // `#tea`, `coffee: c` binds it to `c`. Other keys may exist.
     export function counts(): (int, int) {
         const {tea, coffee: c} = stock();
         return (tea, c);
@@ -39,10 +39,10 @@ module Inventory {
         return tea;
     }
 
-    // Three ways to read: `m.tea` and `m[:tea]` for atom keys, `m[key]` for any key.
+    // Three ways to read: `m.tea` and `m[#tea]` for atom keys, `m[key]` for any key.
     export function tea_and_coffee(): int {
         const s = stock();
-        return s.tea + s[:coffee];
+        return s.tea + s[#coffee];
     }
 
     export function price(name: string): float {
@@ -53,8 +53,8 @@ module Inventory {
     // On the BEAM it is an ordinary tuple: `{tea, 2, 6.0}`.
     export function order(item: atom, count: int): (atom, int, float) {
         const p = prices();
-        if (item == :tea) {
-            return (:tea, count, p["tea"] * count);
+        if (item == #tea) {
+            return (#tea, count, p["tea"] * count);
         }
         return (item, count, 0);
     }
@@ -78,12 +78,12 @@ module Inventory {
 
     // Maps and tuples compare by value.
     export function same(): bool {
-        return order(:tea, 2) == (:tea, 2, 6.0) && stock() != {};
+        return order(#tea, 2) == (#tea, 2, 6.0) && stock() != {};
     }
 
     // A missing key raises `{badkey, Key}`, like Erlang's maps:get/2.
     export function missing(): int {
-        return stock()[:milk];
+        return stock()[#milk];
     }
 
     // Erlang's own map functions through `extern`; results are checked.
@@ -119,6 +119,6 @@ module Inventory {
     }
 
     export function report(): list<(atom, int, float)> {
-        return [order(:tea, 2), order(:cake, 1)];
+        return [order(#tea, 2), order(#cake, 1)];
     }
 }

@@ -5,7 +5,7 @@
 // the rest of the list.
 // Run: potion run examples/PureLists.potion demo
 module PureLists {
-    type Tree = :leaf | (:node, Tree, int, Tree);
+    type Tree = #leaf | (#node, Tree, int, Tree);
 
     export pure function evens_squared(xs: list<int>): list<int> {
         return [x in xs if x % 2 == 0 -> x * x];
@@ -14,29 +14,29 @@ module PureLists {
     // `[first, ...rest]` takes a list apart; `[]` is the empty one.
     export pure function describe(xs: list<float>): atom {
         return match (xs) {
-            [] -> :empty,
-            [_] -> :one,
-            [a, b, ..._] if a > b -> :falling,
-            _ -> :other,
+            [] -> #empty,
+            [_] -> #one,
+            [a, b, ..._] if a > b -> #falling,
+            _ -> #other,
         };
     }
 
     export pure function insert(t: Tree, v: int): Tree {
         return match (t) {
-            :leaf -> (:node, :leaf, v, :leaf),
-            (:node, l, x, r) -> v < x ? (:node, insert(l, v), x, r) : (:node, l, x, insert(r, v)),
+            #leaf -> (#node, #leaf, v, #leaf),
+            (#node, l, x, r) -> v < x ? (#node, insert(l, v), x, r) : (#node, l, x, insert(r, v)),
         };
     }
 
     export pure function in_order(t: Tree): list<int> {
         return match (t) {
-            :leaf -> [],
-            (:node, l, x, r) -> [...in_order(l), x, ...in_order(r)],
+            #leaf -> [],
+            (#node, l, x, r) -> [...in_order(l), x, ...in_order(r)],
         };
     }
 
     export pure function tree_sort(xs: list<int>): list<int> {
-        let t: Tree = :leaf;
+        let t: Tree = #leaf;
         for (const x in xs) {
             t = insert(t, x);
         }
@@ -59,7 +59,7 @@ module PureLists {
             List.last(xs),
             List.take(List.sort(xs), 3),
             List.unique(List.reverse(xs)),
-            List.zip(xs, [:a, :b]),
+            List.zip(xs, [#a, #b]),
         );
     }
 

@@ -11,10 +11,10 @@ module Packet {
         return bytes[u8(version), u16(Bytes.size(body)), ...body];
     }
 
-    export function decode(packet: bytes): Result<(int, bytes, bytes), :bad_packet> {
+    export function decode(packet: bytes): Result<(int, bytes, bytes), #bad_packet> {
         return match (packet) {
-            bytes[u8(version), u16(size), bytes(body, size), ...rest] -> (:ok, (version, body, rest)),
-            _ -> (:error, :bad_packet),
+            bytes[u8(version), u16(size), bytes(body, size), ...rest] -> (#ok, (version, body, rest)),
+            _ -> (#error, #bad_packet),
         };
     }
 
@@ -26,8 +26,8 @@ module Packet {
 
     export function unframe(data: bytes): Option<(bytes, bytes)> {
         return match (data) {
-            bytes[u16(length), bytes(body, length - 2), ...rest] -> (:ok, (body, rest)),
-            _ -> :none,
+            bytes[u16(length), bytes(body, length - 2), ...rest] -> (#ok, (body, rest)),
+            _ -> #none,
         };
     }
 
@@ -36,10 +36,10 @@ module Packet {
     export function all(stream: bytes): list<(int, string)> {
         let found: list<(int, string)> = [];
         let left = stream;
-        while (const (:ok, (version, body, rest)) = decode(left)) {
+        while (const (#ok, (version, body, rest)) = decode(left)) {
             const text = match (Bytes.to_string(body)) {
-                (:ok, t) -> t,
-                :none -> Bytes.to_hex(body),
+                (#ok, t) -> t,
+                #none -> Bytes.to_hex(body),
             };
             found = [(version, text), ...found];
             left = rest;
@@ -50,12 +50,12 @@ module Packet {
     // What a file is, by its first bytes.
     export function kind(data: bytes): atom {
         if (const bytes[0x89, "PNG", ..._] = data) {
-            return :png;
+            return #png;
         }
         return match (data) {
-            bytes["GIF8", ..._] -> :gif,
-            bytes[0xFF, 0xD8, ..._] -> :jpeg,
-            _ -> :unknown,
+            bytes["GIF8", ..._] -> #gif,
+            bytes[0xFF, 0xD8, ..._] -> #jpeg,
+            _ -> #unknown,
         };
     }
 
@@ -64,14 +64,14 @@ module Packet {
         return bytes[u4(high), u4(low), u32le(count), f32(scale)];
     }
 
-    export function read_header(h: bytes): (int, int, int, float) | :none {
+    export function read_header(h: bytes): (int, int, int, float) | #none {
         const bytes[u4(high), u4(low), u32le(count), f32(scale)] = h else {
-            return :none;
+            return #none;
         };
         return (high, low, count, scale);
     }
 
-    export function demo(): (bytes, list<(int, string)>, list<atom>, (int, int, int, float) | :none, Result<bytes, Failure>) {
+    export function demo(): (bytes, list<(int, string)>, list<atom>, (int, int, int, float) | #none, Result<bytes, Failure>) {
         const hello = encode(1, String.to_bytes("hello"));
         const stream = Bytes.concat([hello, encode(2, bytes[0xCA, 0xFE]), bytes[9]]);
         const kinds = [kind(bytes[0x89, "PNG", 13, 10]), kind(String.to_bytes("GIF89a")), kind(bytes[])];

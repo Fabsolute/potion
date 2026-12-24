@@ -10,7 +10,7 @@ struct Order(
     id: int64,
     items: list<Item>,
     note: Option<string>,
-    status: :open | :paid = :open,
+    status: #open | #paid = #open,
 ) {}
 
 struct Summary(id: int64, total: float, count: int, paid: bool, note: Option<string>) {}
@@ -34,16 +34,16 @@ module PureJson {
             id: o.id,
             total: total(o.items),
             count: List.length(o.items),
-            paid: o.status == :paid,
+            paid: o.status == #paid,
             note: o.note
         )];
-        return (:ok, Json.encode(out));
+        return (#ok, Json.encode(out));
     }
 
     // The sum of the numbers in a tree of arrays (`[1, [2, [3]]]`).
     export pure function tree_sum(text: string): Result<int, string> {
         const tree = Json.decode<Tree>(text)?;
-        return (:ok, sum(tree));
+        return (#ok, sum(tree));
     }
 
     pure function sum(t: Tree): int {

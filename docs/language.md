@@ -27,19 +27,27 @@ Comments start with `//` and run to the end of the line.
 | `float` | 64-bit floats | float |
 | `bool` | `true`, `false` | `true`, `false` atoms |
 | `void` | no value | the atom `ok` |
-| `atom` | `:ok`, `:"two words"` | atom |
+| `atom` | `#ok`, `#"two words"` | atom |
 | `string` | `"text"`, UTF-8 | binary (the same as an Elixir string) |
 | `bytes` | `bytes[0x89, u16(n), ...rest]`, see [`bytes`](#bytes-binary-data) | binary |
 | `list<T>` | `[1, 2, 3]`, `[]` | list |
-| `(T1, T2, ...)` | `(:ok, 5)`, `(x,)` | tuple `{ok, 5}` |
+| `(T1, T2, ...)` | `(#ok, 5)`, `(x,)` | tuple `{ok, 5}` |
 | `map<K, V>` | `{tea: 3}`, `{"tea": 3}`, `{}` | map `#{tea => 3}` |
-| `:ok` | only the atom `ok` | atom |
+| `#ok` | only the atom `ok` | atom |
 | `A \| B` | a value of type `A` or `B` | either |
 
 - `int` is unbounded, like Erlang integers, also in pure functions (see
   [pure functions](pure-functions.md#int-in-pure-functions)). `int64` is
   checked: `+ - * /` and unary `-` on `int64` raise `int_overflow` when the
   result does not fit in 64 bits (`erlang:error(int_overflow)`).
+- An atom is `#` and its name: `#ok`, `#not_found`, `#valid?`. A name
+  that is not a plain name goes in quotes, `#"two words"` (without
+  `${...}`), and keywords are names too: `#module`, `#true`. Atoms are
+  written the same way in types (`int | #none`, `ref<#timer>`), patterns,
+  map keys (`{#tea: 3}`, the same as `{tea: 3}`) and map access (`m[#tea]`,
+  the same as `m.tea`). Keys written `tea:` in maps, keyword lists and
+  named arguments stay as they are. `:ok`, as atoms were written before,
+  is an error that says to write `#ok`.
 - String escapes: `\n \t \r \0 \\ \" \$`. A string may not span lines.
   `${...}` puts a value into a string, see [values in strings](#values-in-strings).
 - An empty list takes its element type from the context:
@@ -56,10 +64,10 @@ result is a `string`.
 
 ```potion
 module Greet {
-    function day(n: int): :weekday | :weekend {
+    function day(n: int): #weekday | #weekend {
         return match (n % 7) {
-            5 | 6 -> :weekend,
-            _ -> :weekday,
+            5 | 6 -> #weekend,
+            _ -> #weekday,
         };
     }
 
@@ -76,16 +84,16 @@ module Greet {
   error.
 - A `string` goes in as it is; `int` and `int64` as `Int.to_string` writes
   them, `float` as `Float.to_string`, `bool` as `true`/`false`, an atom as
-  its name (`:ok` as `ok`), and so does a union of atoms
-  (`:weekday | :weekend`).
-- Any other type is an error: a union such as `int | :none` or
+  its name (`#ok` as `ok`), and so does a union of atoms
+  (`#weekday | #weekend`).
+- Any other type is an error: a union such as `int | #none` or
   `Option<T>` (take it apart with `match` or `Option.unwrap_or` first),
   a struct (nothing is called by itself: write `${order.to_string()}`),
   lists, tuples, maps, `bytes`, `pid`, `server`, `ref`, functions, `void`
   and type parameters.
 - A lone `$` is an ordinary character (`"$5"`), and `\${` writes `${`.
 - Not in patterns (`"user:" + id` matches a prefix) and guards (in pure
-  functions only of numbers, strings, `bool` and atom literal types), nor in atom names (`:"a ${x}"`), quoted map keys (write
+  functions only of numbers, strings, `bool` and atom literal types), nor in atom names (`#"a ${x}"`), quoted map keys (write
   `{["a ${x}"]: 1}`) or strings in `bytes[...]`.
 
 ## Tuples
@@ -94,14 +102,14 @@ module Greet {
 module Tuples {
     export function divide(a: int, b: int): (atom, int) {
         if (b == 0) {
-            return (:error, 0);
+            return (#error, 0);
         }
-        return (:ok, a / b);
+        return (#ok, a / b);
     }
 
     export function quotient(a: int, b: int): int {
         const (status, value) = divide(a, b);   // take a tuple apart
-        if (status == :ok) {
+        if (status == #ok) {
             return value;
         }
         const (_, zero) = divide(a, b);         // `_` skips an element
@@ -122,10 +130,10 @@ module Tuples {
 - A tuple type is written in parentheses: `(atom, int)`. The comma makes a
   tuple; `(x)` is just `x` in parentheses, and `(x,)` is a one-element tuple.
   There is no empty tuple.
-- On the BEAM a Potion tuple is an ordinary tuple: `(:ok, 5)` is `{ok, 5}`.
+- On the BEAM a Potion tuple is an ordinary tuple: `(#ok, 5)` is `{ok, 5}`.
 - `let (a, _, (b, c)) = expr;` takes a tuple apart; the pattern must have the
   tuple's number of elements.
-- Braces are for maps: `{:ok, 5}` is an error that suggests `(:ok, 5)`.
+- Braces are for maps: `{#ok, 5}` is an error that suggests `(#ok, 5)`.
 - Patterns nest: `let ((a, b), [c, ...rest], {tea}) = value;` mixes tuple,
   list and map patterns.
 
@@ -175,15 +183,15 @@ brackets:
 
 ```potion
 extern module proplists {
-    function get_bool(key: atom, options: [port: int, :inet]): bool;
+    function get_bool(key: atom, options: [port: int, #inet]): bool;
 }
 
 module Listen {
-    export type Options = [port: int, name: string, "x-request-id": string, :inet];
+    export type Options = [port: int, name: string, "x-request-id": string, #inet];
 
     export function options(name: string, ipv4: bool): Options {
-        const key = :name;
-        return [port: 4000, [key]: name, ...(ipv4 ? [:inet] : [])];
+        const key = #name;
+        return [port: 4000, [key]: name, ...(ipv4 ? [#inet] : [])];
     }
 
     export function first_port(options: Options): int {
@@ -194,37 +202,37 @@ module Listen {
     }
 
     export function port(options: Options): int {
-        return Keyword.get(options, :port) |> Option.unwrap_or(80);
+        return Keyword.get(options, #port) |> Option.unwrap_or(80);
     }
 
     export function ipv4(): bool {
-        return proplists.get_bool(:inet, [port: 4000, :inet]);
+        return proplists.get_bool(#inet, [port: 4000, #inet]);
     }
 }
 ```
 
-- `[port: 4000, :inet]` is the list `[(:port, 4000), :inet]`, in Erlang
+- `[port: 4000, #inet]` is the list `[(#port, 4000), #inet]`, in Erlang
   `[{port, 4000}, inet]`. Keys are written as in [map literals](#maps):
-  `port:` is the atom `:port`, `"x-request-id":` a string, `[key]:` the
+  `port:` is the atom `#port`, `"x-request-id":` a string, `[key]:` the
   value of `key`. The order stays as written and a key may come more than
-  once. Spreads mix in other lists, and `(:port, 4000)` may still be
+  once. Spreads mix in other lists, and `(#port, 4000)` may still be
   written as a tuple.
-- The type takes the same form: `[port: int, "x-request-id": string, :inet]`
-  is `list<(:port, int) | (string, string) | :inet>`; both spellings are
+- The type takes the same form: `[port: int, "x-request-id": string, #inet]`
+  is `list<(#port, int) | (string, string) | #inet>`; both spellings are
   the same type, and messages show the second. Every key is optional. A
   string key is not checked by name. An entry the type does not have is
   an error that lists the keys it has.
 - The brackets are always written: `f(port: 4000)` is a
   [named argument](#defaults-and-named-arguments).
 - In a pattern, `[port: p, ...rest]` matches a list whose first entry is
-  `(:port, p)`. There `x: int` is an entry too: to check the type of an
+  `(#port, p)`. There `x: int` is an entry too: to check the type of an
   element, write `(x: int)`.
 - The lib's `Keyword` reads them. The key is an atom literal, and the
-  result's type comes from it: on a `[port: int, :inet]`,
-  `Keyword.get(options, :port)` is an `Option<int>` (the first entry with
-  the key), `Keyword.get_all(options, :port)` a `list<int>` (all of them, in
-  order), and `Keyword.has(options, :inet)` a `bool` (true for the atom
-  `:inet` and for an entry `(:inet, _)`). A key the type does not have is
+  result's type comes from it: on a `[port: int, #inet]`,
+  `Keyword.get(options, #port)` is an `Option<int>` (the first entry with
+  the key), `Keyword.get_all(options, #port)` a `list<int>` (all of them, in
+  order), and `Keyword.has(options, #inet)` a `bool` (true for the atom
+  `#inet` and for an entry `(#inet, _)`). A key the type does not have is
   an error, as is `get` of a key that is only there as an atom.
 
 ## Maps
@@ -236,12 +244,12 @@ module Maps {
     }
 
     export function stock(): map<atom, int> {
-        return {tea: 12, coffee: 7};           // `tea:` is the atom key `:tea`
+        return {tea: 12, coffee: 7};           // `tea:` is the atom key `#tea`
     }
 
     export function read(): int {
         const s = stock();
-        return s.tea + s[:coffee];            // `s.tea` is `s[:tea]`
+        return s.tea + s[#coffee];            // `s.tea` is `s[#tea]`
     }
 
     export function price(name: string): float {
@@ -278,15 +286,15 @@ module Maps {
 - `map<K, V>` maps keys of one type to values of one type. Keys can be of
   any type, including tuples: `map<(int, int), string>`.
 - Keys in a map literal:
-  - a bare name is an atom: `{tea: 3}` is `{:tea: 3}`;
-  - literals stay as they are: `{"tea": 3}`, `{1: "one"}`, `{:ok: 1}`;
+  - a bare name is an atom: `{tea: 3}` is `{#tea: 3}`;
+  - literals stay as they are: `{"tea": 3}`, `{1: "one"}`, `{#ok: 1}`;
   - any other expression goes in brackets: `{[key]: 3}`, `{[(1, 2)]: 3}`.
     A list key needs two pairs: `{[[1, 2]]: 3}`;
   - a bare variable alone is shorthand: `{tea}` is `{tea: tea}`, and it
     mixes with other entries: `{tea, coffee: 5}`.
 - `{}` is the empty map. Like `[]`, it takes its type from context:
   `let m: map<string, int> = {};`.
-- Reading: `m[key]` for any key type, `m.tea` as short for `m[:tea]`
+- Reading: `m[key]` for any key type, `m.tea` as short for `m[#tea]`
   (only on maps with atom keys). Reads chain: `shop.minimum.tea`,
   `m["a"]["b"]`. A missing key raises `{badkey, Key}`, like Erlang's
   `maps:get/2`.
@@ -295,11 +303,11 @@ module Maps {
   does; other holders of the old map keep it. See
   [Statements](#statements).
 - `...m` inside a map literal copies the entries of `m`: `{...m, tea: 10}`
-  is `m` with `:tea` added or replaced (Erlang's `M#{tea => 10}`), and
+  is `m` with `#tea` added or replaced (Erlang's `M#{tea => 10}`), and
   `{...a, ...b}` merges two maps (`maps:merge/2`). Later entries win.
   Both sides must have the same map type.
 - `let {tea, coffee: c} = m;` takes a map apart: `{tea}` binds `tea` to the
-  value of `:tea`, `coffee: c` binds `c`. Keys are written as in literals
+  value of `#tea`, `coffee: c` binds `c`. Keys are written as in literals
   (`{"tea": t}`, `{[key]: v}`), values can be further patterns
   (`{minimum: {tea}}`, `{pair: (a, b)}`), and the map may have other keys.
   A missing key raises `{badkey, Key}`.
@@ -313,18 +321,18 @@ module Maps {
 
 ```potion
 module Division {
-    type DivideResult = (:ok, int) | (:error, string);
+    type DivideResult = (#ok, int) | (#error, string);
 
     export function divide(a: int, b: int): DivideResult {
         if (b == 0) {
-            return (:error, "division by zero");
+            return (#error, "division by zero");
         }
-        return (:ok, a / b);
+        return (#ok, a / b);
     }
 
-    export function find(xs: list<int>, wanted: int): int | :none {
+    export function find(xs: list<int>, wanted: int): int | #none {
         return match (xs) {
-            [] -> :none,
+            [] -> #none,
             [x, ..._] if x == wanted -> x,
             [_, ...rest] -> find(rest, wanted),
         };
@@ -332,11 +340,11 @@ module Division {
 }
 ```
 
-- An atom written as a type (`:ok`, `:none`, `:"two words"`) accepts only
-  that atom, so a typo such as `(:okk, 5)` is a compile error. `:ok` fits
+- An atom written as a type (`#ok`, `#none`, `#"two words"`) accepts only
+  that atom, so a typo such as `(#okk, 5)` is a compile error. `#ok` fits
   where an `atom` is expected.
 - `A | B | ...` is a value of one of the members. Unions are written inline
-  (`int | :none`, used instead of null) or named with `type Name = ...;`
+  (`int | #none`, used instead of null) or named with `type Name = ...;`
   inside a module. A `type` name is private to its module unless it is
   `export type` (see [types of other modules](#types-of-other-modules));
   either way other modules see the full type in the function's signature. `DivideResult` above is spelled out to show a union; it is the same
@@ -347,15 +355,15 @@ module Division {
 - The members must be told apart at run time by the kind of value, a
   tuple's size and atoms: `int | int64`, `list<int> | list<string>` (the
   empty list is both), `map<...> | map<...>` and `bool | atom` are errors.
-  `(:ok, int) | (:error, string)` is fine: the first elements differ.
+  `(#ok, int) | (#error, string)` is fine: the first elements differ.
 - A union value cannot be used as one of its members (`+` on `int | string`
   is an error) until `match` has taken it apart.
-- An atom literal is of its literal type: `let r = (:ok, 5);` is an
-  `(:ok, int)`, which fits `DivideResult`. In lists and maps atoms count as
-  `atom` (`[:a, :b]` is a `list<atom>`). List and map literals whose values
+- An atom literal is of its literal type: `let r = (#ok, 5);` is an
+  `(#ok, int)`, which fits `DivideResult`. In lists and maps atoms count as
+  `atom` (`[#a, #b]` is a `list<atom>`). List and map literals whose values
   have different types that can be told apart get a union element type
-  (`[1, :none]` is a `list<atom | int>`).
-- On the BEAM nothing changes: `(:ok, 5)` is `{ok, 5}`, and specs say
+  (`[1, #none]` is a `list<atom | int>`).
+- On the BEAM nothing changes: `(#ok, 5)` is `{ok, 5}`, and specs say
   `{error, binary()} | {ok, integer()}`.
 
 ## Recursive types
@@ -365,9 +373,9 @@ other types, in other modules too:
 
 ```potion
 module Shapes {
-    export type Json = int | string | bool | :null | list<Json> | map<string, Json>;
-    export type Tree<T> = (:node, Tree<T>, T, Tree<T>) | :leaf;
-    type Msg = (:hello, pid<Msg>) | :bye;
+    export type Json = int | string | bool | #null | list<Json> | map<string, Json>;
+    export type Tree<T> = (#node, Tree<T>, T, Tree<T>) | #leaf;
+    type Msg = (#hello, pid<Msg>) | #bye;
 
     export function count(j: Json): int {
         return match (j) {
@@ -378,14 +386,14 @@ module Shapes {
 
     export function size<T>(t: Tree<T>): int {
         return match (t) {
-            :leaf -> 0,
-            (:node, l, _, r) -> size(l) + 1 + size(r),
+            #leaf -> 0,
+            (#node, l, _, r) -> size(l) + 1 + size(r),
         };
     }
 
     export function demo(): int {
-        const doc: Json = [1, ["a", true], {["k"]: :null}];
-        return count(doc) + size((:node, :leaf, "x", :leaf));
+        const doc: Json = [1, ["a", true], {["k"]: #null}];
+        return count(doc) + size((#node, #leaf, "x", #leaf));
     }
 }
 ```
@@ -397,11 +405,11 @@ module Shapes {
   same order: `type Rose<T> = (T, list<Rose<int>>);` is an error ("`Rose`
   must refer to itself as `Rose<T>`"), also when it comes back through
   another `type`. A struct's fields have no such rule:
-  `struct Nest<T>(value: T, next: Nest<(T, T)> | :none = :none);` is fine.
+  `struct Nest<T>(value: T, next: Nest<(T, T)> | #none = #none);` is fine.
 - Something must stand between a type and itself: `type A = A | int;` is
   an error. So is a type no value can have, as every value would need
   another one inside: `type Bad = (int, Bad);`, `struct Bad(next: Bad);`.
-  Add a case without it (`| :none`) or use a list.
+  Add a case without it (`| #none`) or use a list.
 - Two recursive `type`s of the same shape are the same type, as with other
   `type` names; two structs are different types.
 - `match` opens a recursive value one level at a time, and checks for
@@ -421,27 +429,27 @@ module Shapes {
 module Matching {
     export function describe(result: Result<int, string>): string {
         return match (result) {
-            (:ok, 0) -> "zero",
-            (:ok, n) if n > 100 -> "big",
-            (:ok, _) -> "small",
-            (:error, reason) -> reason,
+            (#ok, 0) -> "zero",
+            (#ok, n) if n > 100 -> "big",
+            (#ok, _) -> "small",
+            (#error, reason) -> reason,
         };
     }
 
     export function classify(n: int): atom {
         return match (n) {
-            0 -> :zero,
-            1..9 -> :digit,                   // both ends included
-            _ -> :other,
+            0 -> #zero,
+            1..9 -> #digit,                   // both ends included
+            _ -> #other,
         };
     }
 
-    export function label(value: int | string | :none): string {
+    export function label(value: int | string | #none): string {
         return match (value) {
             n: int -> "a number",
             "user:" + id -> id,               // a string starting with "user:"
             s: string -> s,
-            :none -> "nothing",
+            #none -> "nothing",
         };
     }
 
@@ -464,17 +472,17 @@ module Matching {
 
     export function who(message: (atom, int), id: int): string {
         return match (message) {
-            (:user, ==id) -> "me",            // the value equals `id`
-            (:user, _) -> "someone else",
+            (#user, ==id) -> "me",            // the value equals `id`
+            (#user, _) -> "someone else",
             _ -> "not a user",
         };
     }
 
     export function positive(result: Result<int, string>): Result<int, string> {
         return match (result) {
-            (:ok, n) as whole if n > 0 -> whole,   // `whole`: the matched value
-            (:ok, _) -> (:error, "not positive"),
-            (:error, _) as failed -> failed,
+            (#ok, n) as whole if n > 0 -> whole,   // `whole`: the matched value
+            (#ok, _) -> (#error, "not positive"),
+            (#error, _) as failed -> failed,
         };
     }
 
@@ -499,32 +507,32 @@ module Matching {
   | Pattern | Matches |
   |---|---|
   | `x`, `_` | anything (`x` is bound to it) |
-  | `0`, `-1.5`, `"tea"`, `:ok`, `true` | that value |
+  | `0`, `-1.5`, `"tea"`, `#ok`, `true` | that value |
   | `1..9` | a number from 1 to 9, both included |
   | `"user:" + id` | a string that starts with `user:`; `id` is the rest |
   | `n: int`, `_: string` | a value of that type, for a union |
-  | `(a, :ok, _)` | a tuple of that size |
+  | `(a, #ok, _)` | a tuple of that size |
   | `[]`, `[a, b]`, `[first, ...rest]` | a list of that length (or longer, with `...`) |
-  | `[port: p, :inet, ...rest]` | a [keyword list](#keyword-lists) starting with `(:port, p)` and `:inet` |
+  | `[port: p, #inet, ...rest]` | a [keyword list](#keyword-lists) starting with `(#port, p)` and `#inet` |
   | `{tea, coffee: c, "x": 1, [key]: v, ...others}` | a map with those keys (others may exist) |
   | `==id` | a value equal to the variable `id` (as `==`); binds nothing |
   | `pattern as name` | what `pattern` matches; `name` is bound to the whole value |
-  | `:sat \| :sun`, `(:a \| :b, n)` | any of the alternatives |
+  | `#sat \| #sun`, `(#a \| #b, n)` | any of the alternatives |
 
   Patterns nest. A typed name inside a map value needs parentheses:
   `{tea: (t: int)}`, because `{tea: int}` would bind a name; that is an
   error that says so.
 - `as` works on any pattern, also nested (`[(a, _) as first, ...rest]`) and
   in `let` and `let ... else`. The name has the type of what the pattern
-  matched: in `(:ok, n) as whole` on a `Result<int, string>`, `whole` is
-  `(:ok, int)`.
+  matched: in `(#ok, n) as whole` on a `Result<int, string>`, `whole` is
+  `(#ok, int)`.
 - `p1 | p2 | ...` matches what any alternative matches, at the top of an
-  arm or nested (`(:day, :sat | :sun)`), in `match`, `receive` and `if
+  arm or nested (`(#day, #sat | #sun)`), in `match`, `receive` and `if
   let`, not in `let`. Every alternative must bind the same names; a name
-  has the union of its types in the alternatives (`(:i, x) | (:f, x)` on
-  `(:i, int) | (:f, float)` makes `x` an `int | float`). A guard or `as`
+  has the union of its types in the alternatives (`(#i, x) | (#f, x)` on
+  `(#i, int) | (#f, float)` makes `x` an `int | float`). A guard or `as`
   after the last alternative applies to the whole group:
-  `:sat | :sun as day if open -> ...`. The alternatives count together for
+  `#sat | #sun as day if open -> ...`. The alternatives count together for
   the missing-case check. In a typed name `n: int | float` the `|` belongs
   to the type; write `(n: int) | (n: float)` for alternatives.
 - `==id` takes a variable from before the pattern (never a name bound
@@ -536,7 +544,7 @@ module Matching {
 - In a `match`, a pattern that does not fit means the next arm is tried: a
   map without the key, a list of another length.
 - A missing case is a compile error that names a value no arm covers:
-  ``this `match` does not cover `(:error, _)` ``. `_` covers the rest. An arm
+  ``this `match` does not cover `(#error, _)` ``. `_` covers the rest. An arm
   with a guard does not count as covering its pattern. Numbers, strings and
   maps need a `_` (or a name) to be covered. An arm that can never run
   (earlier arms match everything it matches) is an error too.
@@ -561,7 +569,7 @@ module Matching {
   block, and `({})` an empty map.
 - The arms' values have one type: the expected type when there is one
   (`return match ...`, `let x: T = match ...`), otherwise their common type
-  (`0 -> :zero, _ -> :many` gives `:many | :zero`; mixed numbers give
+  (`0 -> #zero, _ -> #many` gives `#many | #zero`; mixed numbers give
   `float`), or an error if their types cannot be told apart.
 - A `match` statement needs no `;` after its `}`.
 
@@ -571,23 +579,23 @@ module Matching {
 module Orders {
     function find_user(id: int): Result<int, string> {
         if (id > 0) {
-            return (:ok, id * 10);
+            return (#ok, id * 10);
         }
-        return (:error, "user not found");
+        return (#error, "user not found");
     }
 
-    function save(user: int): :ok | (:error, string) {
-        return :ok;
+    function save(user: int): #ok | (#error, string) {
+        return #ok;
     }
 
     export function order(id: int): Result<int, string> {
         const user = find_user(id)?;            // the int, or return the error
-        save(user)?;                          // `:ok`, or return the error
-        return (:ok, user + 1);
+        save(user)?;                          // `#ok`, or return the error
+        return (#ok, user + 1);
     }
 
     export function order_or_zero(id: int): int {
-        const (:ok, user) = find_user(id) else {
+        const (#ok, user) = find_user(id) else {
             return 0;
         };
         return user;
@@ -599,12 +607,12 @@ module Orders {
 }
 ```
 
-- `value?` gives `T` when the value is `(:ok, T)`; on a `:ok` member it gives
-  no value (`save(user)?;`). Any other member (`(:error, ...)`, `:none`, ...)
+- `value?` gives `T` when the value is `(#ok, T)`; on a `#ok` member it gives
+  no value (`save(user)?;`). Any other member (`(#error, ...)`, `#none`, ...)
   is returned from the function as it is, so the function's return type must
   accept each of them; otherwise it is a compile error. It chains:
   `load_cart(find_user(id)?)?`.
-- `?` needs a type with an `(:ok, T)` or a `:ok` member. It cannot be used in
+- `?` needs a type with an `(#ok, T)` or a `#ok` member. It cannot be used in
   a `void` function (it would have nowhere to return the error), on the
   right of `&&`/`||`, in a guard, in a `match` arm's
   value, or in a side of `c ? a : b`; compute the value in a `let` first. The values in a statement that
@@ -615,8 +623,8 @@ module Orders {
   `else` block runs, and it must leave the function with `return`. A pattern
   that always matches is an error (the `else` would never run).
 - Without `else`, a `let` pattern must fit every value of the type:
-  `let (:ok, n) = divide(4, 2);` is an error, because the result may be
-  `(:error, ...)`. As before, a list of another length raises
+  `let (#ok, n) = divide(4, 2);` is an error, because the result may be
+  `(#error, ...)`. As before, a list of another length raises
   `{badmatch, List}` and a missing key `{badkey, Key}`.
 - A parameter may be a pattern with a type: `(w, h): (int, int)`. It follows
   the rules of `let` without `else`.
@@ -642,7 +650,7 @@ module Bank {
 
     export function demo(): (Result<int, Failure>, Result<int, Failure>) {
         return (try withdraw(100, 30), try withdraw(100, -5));
-        // ((:ok, 70), (:error, (:error, "amount can't be negative")))
+        // ((#ok, 70), (#error, (#error, "amount can't be negative")))
     }
 
     export function total(plans: list<string>): Result<int, Failure> {
@@ -650,7 +658,7 @@ module Bank {
         for (const p in plans) {
             sum = sum + try price(p)?;
         }
-        return (:ok, sum);
+        return (#ok, sum);
     }
 }
 ```
@@ -666,9 +674,9 @@ module Bank {
 - `Result` and `Option` stay the way for failures a caller should handle:
   they show in the type, and `raise` does not. `raise` is for what should
   never happen. The compiler does not enforce this.
-- `try expr` gives `(:ok, value)`, or `(:error, failure)` when the
+- `try expr` gives `(#ok, value)`, or `(#error, failure)` when the
   expression raised, a `Result<T, Failure>`; for a `void` expression,
-  `:ok | (:error, Failure)`. `Failure` is `(:error | :exit | :throw,
+  `#ok | (#error, Failure)`. `Failure` is `(#error | #exit | #throw,
   string)`, built in: the Erlang class and the error's text. The text is
   the string of `raise`, an Elixir exception's message, the reason of a
   failed `call` (`"noproc"`, `"timeout"`, or what the server raised), or
@@ -690,13 +698,13 @@ module Bank {
 ```potion
 module Files {
     function open(path: string): Result<string, string> {
-        return path == "" ? (:error, "no path") : (:ok, path);
+        return path == "" ? (#error, "no path") : (#ok, path);
     }
 
     function close(file: string) { }
 
     function read_line(file: string): Result<string, string> {
-        return (:ok, "42");
+        return (#ok, "42");
     }
 
     export function first_number(path: string): Result<int, string> {
@@ -704,15 +712,15 @@ module Files {
         defer close(file);                    // runs however the block is left
         const line = read_line(file)?;
         return match (Int.parse(line)) {
-            (:ok, n) -> (:ok, n),
-            :none -> (:error, "not a number"),
+            (#ok, n) -> (#ok, n),
+            #none -> (#error, "not a number"),
         };
     }
 
     export function each(paths: list<string>): int {
         let opened = 0;
         for (const path in paths) {
-            const (:ok, file) = open(path) else {
+            const (#ok, file) = open(path) else {
                 continue;
             };
             defer {                           // at the end of every round
@@ -767,10 +775,10 @@ module Wire {
         return bytes[u8(version), u16(Bytes.size(body)), ...body];
     }
 
-    export function decode(packet: bytes): Result<(int, bytes, bytes), :bad_packet> {
+    export function decode(packet: bytes): Result<(int, bytes, bytes), #bad_packet> {
         return match (packet) {
-            bytes[u8(version), u16(size), bytes(body, size), ...rest] -> (:ok, (version, body, rest)),
-            _ -> (:error, :bad_packet),
+            bytes[u8(version), u16(size), bytes(body, size), ...rest] -> (#ok, (version, body, rest)),
+            _ -> (#error, #bad_packet),
         };
     }
 
@@ -836,15 +844,15 @@ module Boxes {
 
     export function first<T>(xs: list<T>): Option<T> {
         return match (xs) {
-            [] -> :none,
-            [x, ..._] -> (:ok, x),
+            [] -> #none,
+            [x, ..._] -> (#ok, x),
         };
     }
 
     export function or_default<T>(value: Option<T>, default: T): T {
         return match (value) {
-            (:ok, v) -> v,
-            :none -> default,
+            (#ok, v) -> v,
+            #none -> default,
         };
     }
 
@@ -863,9 +871,9 @@ module Boxes {
 
     export function find_user(id: int): Result<string, atom> {
         if (id > 0) {
-            return (:ok, "ada");
+            return (#ok, "ada");
         }
-        return (:error, :not_found);
+        return (#error, #not_found);
     }
 }
 ```
@@ -877,11 +885,11 @@ module Boxes {
   module (they live in [`lib/Core.potion`](../lib/Core.potion)):
 
   ```text
-  type Result<T, E> = (:ok, T) | (:error, E);
-  type Option<T> = (:ok, T) | :none;
+  type Result<T, E> = (#ok, T) | (#error, E);
+  type Option<T> = (#ok, T) | #none;
   ```
 
-  `Option` uses `:ok` (not `:some`) so that `?` works on it. A module may
+  `Option` uses `#ok` (not `#some`) so that `?` works on it. A module may
   define its own `Result` or `Option`, which then replaces the built-in one
   in that module.
 - The last type parameters of a `type` or a `struct` may have a default,
@@ -891,13 +899,13 @@ module Boxes {
 
   ```potion
   module Api {
-      export type Response<T, E = string> = (:ok, T) | (:error, E);
+      export type Response<T, E = string> = (#ok, T) | (#error, E);
       export type Pair<A, B = A> = (A, B);
 
       // `Response<int>` is `Response<int, string>`, `Pair<int>` is `(int, int)`.
       export function first(p: Pair<int>): Response<int> {
           const (a, _) = p;
-          return (:ok, a);
+          return (#ok, a);
       }
   }
   ```
@@ -920,7 +928,7 @@ module Boxes {
   another `T`. It cannot be used with `+`, `<` and the like, nor matched by a
   pattern that looks at it (`n: int`): `T` may be any type, unless a
   [constraint](#constraints) says what it is.
-- `T | :none` is an error, because `T` could itself be `:none`; use
+- `T | #none` is an error, because `T` could itself be `#none`; use
   `Option<T>`.
 - Types are erased: on the BEAM a generic function is one ordinary
   function, whatever the types at the call.
@@ -1117,27 +1125,27 @@ module Totals {
 
 ```potion
 module Ping {
-    type Message = (:ping, pid<atom>) | :stop;
+    type Message = (#ping, pid<atom>) | #stop;
 
     function server(served: int) receives Message {
         receive {
-            (:ping, from) -> {
-                send(from, :pong);
+            (#ping, from) -> {
+                send(from, #pong);
                 server(served + 1);           // a loop: a real tail call
             }
-            :stop -> {}
+            #stop -> {}
         }
     }
 
     export function ping(): atom receives atom {
         const s = spawn server(0);              // pid<Message>
-        send(s, (:ping, self()));
+        send(s, (#ping, self()));
         const answer = receive {
-            :pong -> :pong,
-            _ -> :other,
-            after 1000 -> :timeout,           // milliseconds
+            #pong -> #pong,
+            _ -> #other,
+            after 1000 -> #timeout,           // milliseconds
         };
-        send(s, :stop);
+        send(s, #stop);
         return answer;
     }
 }
@@ -1173,7 +1181,7 @@ module Ping {
   only "a pid" can be checked, not what it takes: an extern function that
   returns a `pid<T>` (anywhere in its result) must be declared
   `unchecked function`, and two `pid` types cannot form a union
-  (`pid<int> | :undefined` can).
+  (`pid<int> | #undefined` can).
 - `spawn`, `spawn_link`, `send`, `self`, `receive`, `receives` and `after`
   stay usable as names: `receive` is special only before `{`, `spawn` and
   `spawn_link` only before a function name, `{` or `receives` and a type,
@@ -1187,30 +1195,30 @@ module Ping {
 
 ```potion
 module Pair {
-    type Job = (:work, int) | :done;
+    type Job = (#work, int) | #done;
 
     function worker(boss: pid<int>): void receives Job {
         receive {
-            (:work, n) -> {
+            (#work, n) -> {
                 send(boss, 100 / n);
                 worker(boss);
             }
-            :done -> {}
+            #done -> {}
         }
     }
 
     export function half(n: int): int receives int {
         const w = spawn_link worker(self());   // pid<Job>, linked
-        send(w, (:work, n));                   // n = 0: both processes end
+        send(w, (#work, n));                   // n = 0: both processes end
         const answer = receive { x -> x };
-        send(w, :done);                        // a normal end: this one goes on
+        send(w, #done);                        // a normal end: this one goes on
         return answer;
     }
 }
 ```
 
 - Two linked processes end together: when one of them ends with any reason
-  but `:normal` (`:shutdown` too), the other ends with that reason. One
+  but `#normal` (`#shutdown` too), the other ends with that reason. One
   that ends normally does not affect the other. Potion has no
   `trap_exit`: to be told about an end instead, use
   [`monitor`](#monitors).
@@ -1226,7 +1234,7 @@ module Pair {
   ends the caller with `noproc`, as on the BEAM; `spawn_link` cannot
   miss that way.
 - A server with `terminate` traps exits, but behaves as without: a linked
-  process that crashes ends it (`terminate` gets `(:crash, text)`), one
+  process that crashes ends it (`terminate` gets `(#crash, text)`), one
   that ends normally is ignored, and after `unlink` an exit already
   waiting does not end it.
 - Not in pure functions.
@@ -1235,23 +1243,23 @@ module Pair {
 
 ```potion
 module Loader {
-    type Job = (:greet, pid<string>) | :stop;
+    type Job = (#greet, pid<string>) | #stop;
 
     function load(id: int): string -> "user ${id}";
 
-    export function name_of(id: int): string receives (:loaded, string) {
+    export function name_of(id: int): string receives (#loaded, string) {
         const me = self();
         spawn {                                 // pid<void>
-            send(me, (:loaded, load(id)));
+            send(me, (#loaded, load(id)));
         }
-        return receive { (:loaded, name) -> name };
+        return receive { (#loaded, name) -> name };
     }
 
     export function greeter(): pid<Job> {
         return spawn receives Job {             // pid<Job>
             receive {
-                (:greet, to) -> send(to, "hello"),
-                :stop -> {},
+                (#greet, to) -> send(to, "hello"),
+                #stop -> {},
             }
         };
     }
@@ -1303,7 +1311,7 @@ module Prices {
 - `Task.start(work)` runs `work` (a function of no parameters) in a new
   process. `Task.await(t)` waits for its result with no time limit;
   `Task.await_within(t, ms)` waits at most `ms` milliseconds and gives
-  `(:ok, value)` or `:none`, after which the task goes on and can be
+  `(#ok, value)` or `#none`, after which the task goes on and can be
   awaited again. `Task.stop(t)` stops it (a finished one too).
 - An error in the work is raised where the task is awaited, with the same
   class and text, so `try Task.await(t)` is a `Result<T, Failure>`; it is
@@ -1313,14 +1321,14 @@ module Prices {
 - The result waits in the task until it is asked for: nothing comes to the
   starter's mailbox, also not a result that comes after `await_within`'s
   time, so no `receives` is needed. A result is taken once: a second
-  `await`, or one after `stop`, raises an `:exit` with "noproc".
+  `await`, or one after `stop`, raises an `#exit` with "noproc".
 - Any process may await a task; its life still follows its starter.
 - `Task.map(xs, f)` runs `f` on all elements in parallel and gives the
   results in order; `Task.map_limit(xs, limit, f)` runs at most `limit` at
-  once (`limit < 1` raises `:badarg`). The first element whose `f` fails,
+  once (`limit < 1` raises `#badarg`). The first element whose `f` fails,
   in list order, raises at the call, and the rest are stopped.
 - A `task<void>` is work without a value: `await` gives none, and
-  `await_within` gives `:ok` or `:none`.
+  `await_within` gives `#ok` or `#none`.
 - `Task.start(...)` as a statement gets a warning: to run work without
   waiting for it, use [`spawn { ... }`](#spawn-blocks).
 - `task<T>` has the limits of `pid<T>`: two task types (or a task and a
@@ -1333,7 +1341,7 @@ module Prices {
 ### Monitors
 
 `monitor(process, key)` watches another process: when it ends, the
-watching process gets `(:down, key, reason)`, a `Down<K>` (lib/Core.potion).
+watching process gets `(#down, key, reason)`, a `Down<K>` (lib/Core.potion).
 
 ```potion
 module Watch {
@@ -1341,12 +1349,12 @@ module Watch {
         return 10 / n;
     }
 
-    export function run(n: int): Option<ExitReason> receives :tick | Down<string> {
+    export function run(n: int): Option<ExitReason> receives #tick | Down<string> {
         const m = monitor(spawn work(n), "work");
         const result = receive {
-            (:down, _, reason) -> (:ok, reason),
-            :tick -> :none,
-            after 1000 -> :none,
+            (#down, _, reason) -> (#ok, reason),
+            #tick -> #none,
+            after 1000 -> #none,
         };
         demonitor(m);
         return result;
@@ -1356,16 +1364,16 @@ module Watch {
 
 - The message is an ordinary one: the process that calls `monitor(x, key)`
   must take `Down<K>` for that key's type, alone or in a union
-  (`receives :tick | Down<string>`, or a server's
+  (`receives #tick | Down<string>`, or a server's
   `receive(state: S, message: Down<string>)`); otherwise it does not
   compile. Erlang's `DOWN` message and its reference stay hidden.
-- `reason` is an `ExitReason`: `:normal` (the process's function
-  returned), `:shutdown` (stopped, as by its supervisor), `:noproc` (it was
-  not running, or its node is gone), or `(:crash, why)`, the error as text
-  (`(:crash, "badarith")`, `(:crash, "killed")`).
+- `reason` is an `ExitReason`: `#normal` (the process's function
+  returned), `#shutdown` (stopped, as by its supervisor), `#noproc` (it was
+  not running, or its node is gone), or `(#crash, why)`, the error as text
+  (`(#crash, "badarith")`, `(#crash, "killed")`).
 - If the process is already gone, the message comes at once with
-  `:noproc`.
-- `monitor` gives a `ref<:monitor>`; after `demonitor(m)` no message of it
+  `#noproc`.
+- `monitor` gives a `ref<#monitor>`; after `demonitor(m)` no message of it
   arrives, not even one already waiting.
 - A server (`App.Cache`, `App.Cart(42)`) is watched as the process running
   at that moment: after a restart, call `monitor` again.
@@ -1374,12 +1382,12 @@ module Watch {
 ### Timers and refs
 
 `send_after(process, message, ms)` sends a message later and gives a
-`ref<:timer>`; `cancel_timer(timer)` stops it.
+`ref<#timer>`; `cancel_timer(timer)` stops it.
 
 ```potion
 module Remind {
-    export function run(): bool receives :ping {
-        const timer = send_after(self(), :ping, 5_000);
+    export function run(): bool receives #ping {
+        const timer = send_after(self(), #ping, 5_000);
         return cancel_timer(timer);
     }
 }
@@ -1391,10 +1399,10 @@ module Remind {
   the timer already fired or was cancelled before. A message that already
   arrived stays in the mailbox: `cancel_timer` does not take it out
   (`demonitor` does, for a monitor's message).
-- `ref<T>` is an Erlang reference tagged with what made it: `ref<:timer>`
-  from `send_after`, `ref<:monitor>` from `monitor`. The tag is only known
+- `ref<T>` is an Erlang reference tagged with what made it: `ref<#timer>`
+  from `send_after`, `ref<#monitor>` from `monitor`. The tag is only known
   to the compiler: `demonitor(timer)` does not compile. At run time a ref is
-  just a reference, so `ref<:monitor> | ref<:timer>` is not a valid union,
+  just a reference, so `ref<#monitor> | ref<#timer>` is not a valid union,
   and an extern function that returns a `ref<T>` must be declared
   `unchecked function`, as for `pid<T>`.
 
@@ -1487,14 +1495,14 @@ module Greetings {
 ```potion
 module Shapes {
     export function classify(n: int): atom;
-    function classify(0) -> :zero;
-    function classify(1..9) -> :digit;
-    function classify(_) -> :other;
+    function classify(0) -> #zero;
+    function classify(1..9) -> #digit;
+    function classify(_) -> #other;
 
     export function nth<T>(xs: list<T>, index: int = 0): Option<T>;
-    function nth([], _) -> :none;
-    function nth(_, i) if (i < 0) -> :none;
-    function nth([x, ..._], 0) -> (:ok, x);
+    function nth([], _) -> #none;
+    function nth(_, i) if (i < 0) -> #none;
+    function nth([x, ..._], 0) -> (#ok, x);
     function nth([_, ...rest], i) -> nth(rest, i - 1);
 
     function log(code: int);
@@ -1521,7 +1529,7 @@ module Shapes {
   one pattern per parameter in order, then `if (guard)` if needed, then
   `-> value;` or a `{ ... }` body. A clause takes every pattern of `match`:
   literals, ranges, lists, maps, structs, `|`, `as`, and `n: int` to split
-  a union; a tuple keeps its own parentheses (`function done((:error, r))`).
+  a union; a tuple keeps its own parentheses (`function done((#error, r))`).
 - The clauses are tried in order. As in `match`, they must cover every
   value, a clause that can never run is an error, and the guard follows the
   rules of `match` guards. No tuple is built at run time: on the BEAM the
@@ -1535,7 +1543,7 @@ module Shapes {
   can be assigned, like parameters. `==id` does not go in a clause head:
   compare in a guard, `function same(a, b) if (a == b) -> true;`.
 - Clauses work in modules, structs and servers (`call add(state, 0) ->
-  state;`, `cast`, `receive(state, :tick) -> ...;`), and for `inline`
+  state;`, `cast`, `receive(state, #tick) -> ...;`), and for `inline`
   functions and ones that `receives`; not lambdas. Pure functions cannot
   have them yet, as they cannot use `match`.
 - **Typed clauses.** Definitions of the same name, one right after the
@@ -1675,7 +1683,7 @@ module Lambdas {
 - A function type is written `(int, string) => bool`, or `() => void`, and
   can be used wherever a type can: parameters, return types, `let`, lists,
   maps, tuples and generics (`function map<T, U>(xs: list<T>, f: (T) => U):
-  list<U>`). In a union it is put in parentheses: `((int) => int) | :none`.
+  list<U>`). In a union it is put in parentheses: `((int) => int) | #none`.
 - A lambda's return type is inferred; it can also be written:
   `(s: string): Result<int, string> => { ... }`. A lambda that uses `?` must
   write it.
@@ -1733,11 +1741,11 @@ module Statements {
         total = total * 2;              // a `let` can be assigned
         total += 1;                     // `total = total + 1;`
         if (total >= limit * 2) {
-            return :high;
+            return #high;
         } else if (total >= limit) {
-            return :medium;
+            return #medium;
         } else {
-            return :low;
+            return #low;
         }
     }
 }
@@ -1745,7 +1753,7 @@ module Statements {
 
 - `let name (: type)? = expr;` declares a variable that can be assigned:
   `name = expr;` (a statement). `const name = expr;` declares one that
-  cannot. Both take patterns: `let (a, b) = pair;`, `const (:ok, x) = r
+  cannot. Both take patterns: `let (a, b) = pair;`, `const (#ok, x) = r
   else { ... };`. Parameters can be assigned like `let`s; names bound by a
   `match` arm, a comprehension, or a `const` pattern cannot.
 - `let` means "can be assigned" and `const` "cannot", everywhere: also in
@@ -1796,8 +1804,8 @@ module Statements {
   copy of each element, not `users` (``u` is a copy and nothing reads it
   after this, so the change is lost``).
 - A variable keeps the type it was declared with. Without a written type
-  it is the first value's: after `let state = :idle;`, `state = :busy;` is
-  an error that shows the fix, `let state: :idle | :busy = :idle;`.
+  it is the first value's: after `let state = #idle;`, `state = #busy;` is
+  an error that shows the fix, `let state: #idle | #busy = #idle;`.
 - A name cannot be declared twice in the same block (the function's
   parameters count as its top block): `let a = 4; let a = 5;` is an error
   that suggests `a = 5;`. A block inside may declare its own variable with
@@ -1816,19 +1824,19 @@ module Statements {
 module IfConst {
     function find_user(id: int): Option<string> {
         if (id == 1) {
-            return (:ok, "ann");
+            return (#ok, "ann");
         }
-        return :none;
+        return #none;
     }
 
     export function greet(id: int, prices: list<int>): (string, int) {
         const note = "first price";
-        if (const (:ok, user) = find_user(id)) {
+        if (const (#ok, user) = find_user(id)) {
             return (user, 0);
         } else if (const [_, second, ..._] = prices) {
             return ("second price", second);
         }
-        if (let (:ok, first) = List.first(prices)) {
+        if (let (#ok, first) = List.first(prices)) {
             if (first < 0) {
                 first = 0;                      // `let`: assignable in the block
             }
@@ -1855,12 +1863,12 @@ module IfConst {
 
 ```potion
 module Loops {
-    export function demo(orders: list<(:paid, string, int) | (:open, string)>): (list<int>, map<string, int>, list<string>, int) {
+    export function demo(orders: list<(#paid, string, int) | (#open, string)>): (list<int>, map<string, int>, list<string>, int) {
         const xs = [5, 120, 7];
         const doubled = [n in xs -> n * 2];                    // a list
         const big = [n in xs if n > 100 -> n];                 // with a filter
         const prices = {(name, price) in {"tea": 3} -> [name]: price * 2};   // a map
-        const paid = [(:paid, who, _) in orders -> who];       // other orders are skipped
+        const paid = [(#paid, who, _) in orders -> who];       // other orders are skipped
         let total = 0;
         for (const n in big) {                                 // a statement
             total += n;
@@ -2063,7 +2071,7 @@ list patterns.
 ```potion
 module Shipping {
     export function size(n: int): atom {
-        const size = n > 100 ? :big : :small;        // :big | :small
+        const size = n > 100 ? #big : #small;        // #big | #small
         return size;
     }
 
@@ -2089,7 +2097,7 @@ module Shipping {
   lambda's body takes the whole conditional: `(x) => x > 0 ? 1 : 2`.
 - Its type is the expected type when there is one (a `let` with a type, a
   `return`, an argument); otherwise the type both sides fit in, as for the
-  arms of a `match`: `:big | :small`, and `float` for an `int` and a `float`.
+  arms of a `match`: `#big | #small`, and `float` for an `int` and a `float`.
   A side may be `raise "..."`. A side that gives no value (`void`) is an
   error, and so is a conditional whose value is not used: for statements,
   write `if`.
@@ -2098,8 +2106,6 @@ module Shipping {
   `f(x)? -1 : 2` is a conditional, `f(x)? - 1` unwraps and subtracts, and
   so is `user?` against `user? 1 : 2`. A `?` that unwraps may be used in the
   condition, not in the two sides (as in a `match` arm's value).
-- `:` before a name starts an atom, so the second atom needs its own `:`:
-  `c ? :big : :small`. In `c ? :big :small`, `small` is a variable.
 - A `{` on a side is a map, never a block. It works inside `${...}` and in
   pure functions, not in guards or patterns; there is no form with a pattern.
 
@@ -2122,7 +2128,7 @@ module Pipes {
             |> String.join(", ");
         const doubled = prices |> List.reverse() |> lists.map(double, _);
         const n = text |> String.trim() |> Int.parse()?;
-        return (:ok, (big, doubled, n));
+        return (#ok, (big, doubled, n));
     }
 }
 ```
@@ -2358,7 +2364,7 @@ a running one.
 server Cache(items: map<string, string> = {}) {
     // Optional: runs in the server before `start` returns.
     function init(state: Cache): Cache {
-        send_after(self(), :clean, 60_000);
+        send_after(self(), #clean, 60_000);
         return state;
     }
 
@@ -2377,10 +2383,10 @@ server Cache(items: map<string, string> = {}) {
         return {...state, items: {...state.items, [key]: value}};
     }
 
-    receive(state: Cache, message: :clean | (:drop, string)): Cache {
+    receive(state: Cache, message: #clean | (#drop, string)): Cache {
         return match (message) {
-            :clean -> {...state, items: {}},
-            (:drop, key) -> {...state, items: Map.filter(state.items, (k, _) => k != key)},
+            #clean -> {...state, items: {}},
+            (#drop, key) -> {...state, items: Map.filter(state.items, (k, _) => k != key)},
         };
     }
 }
@@ -2400,9 +2406,9 @@ module Shop {
   does not start and `start` raises (`{server_start_failed, Module, Reason}`).
 - `function terminate(state: Cache, reason: ExitReason)` (optional, not
   exported, no return value) runs when the server ends, with its last
-  state: `:normal` when it closed for being idle (see `idle_timeout`
-  below), `:shutdown` when it was stopped or its supervisor stopped, and
-  `(:crash, text)` after an error in its own code (with the last state it
+  state: `#normal` when it closed for being idle (see `idle_timeout`
+  below), `#shutdown` when it was stopped or its supervisor stopped, and
+  `(#crash, text)` after an error in its own code (with the last state it
   returned) or when a linked process crashed. It does not run when the
   process is killed (`exit(Pid, kill)`), so it is no place for anything
   that must not be lost. A server with `terminate` traps exits; this does
@@ -2482,12 +2488,12 @@ server Gateway(ledger: server<Ledger>) {
     }
 }
 
-supervisor Payments(strategy: :one_for_all) {
+supervisor Payments(strategy: #one_for_all) {
     Ledger();
     Gateway(ledger: Ledger);    // the `Ledger` above, in the same copy
 }
 
-supervisor App(strategy: :one_for_one, max_restarts: 3, max_seconds: 5) {
+supervisor App(strategy: #one_for_one, max_restarts: 3, max_seconds: 5) {
     Counter(count: 100);
     Counter() as Errors;
     Payments();
@@ -2525,8 +2531,8 @@ module Site {
   before it: `Gateway(ledger: Ledger)` gives `Gateway` the `Ledger` of the
   same copy, by its registered name, so it reaches the new `Ledger` after a
   restart.
-- `strategy` is `:one_for_one` (the default: only the crashed child
-  restarts), `:one_for_all` or `:rest_for_one`. More than `max_restarts`
+- `strategy` is `#one_for_one` (the default: only the crashed child
+  restarts), `#one_for_all` or `#rest_for_one`. More than `max_restarts`
   (default 3) restarts in `max_seconds` (default 5) stop the supervisor too.
 - `App.start()` starts the supervisor linked to the caller (in an
   [application](projects.md#applications) the project starts it). A
@@ -2568,8 +2574,8 @@ module Store {
         Shop.Cart(42).add("tea");
         const n = Shop.Cart(42).add("milk");
         const open = match (Shop.Room.find("Lund", 3)) {
-            (:ok, _) -> true,
-            :none -> false,
+            (#ok, _) -> true,
+            #none -> false,
         };
         return (n, Shop.Cart.keys(), open);
     }
@@ -2587,7 +2593,7 @@ module Store {
   keys (a `list<int>`; with several `_` fields, a list of tuples, as
   `list<(string, int)>`), `Shop.Cart.stop(42)` closes one, and
   `Shop.Cart.start(42)` opens one and gives
-  `Result<server<Cart>, :already_started>`.
+  `Result<server<Cart>, #already_started>`.
 - `manual` before an entry: a server is opened only by `start`. Reaching a
   key that is not open then behaves like any server that is not running: a
   call fails, a cast is lost. `manual` needs a `_` field.
@@ -2595,7 +2601,7 @@ module Store {
   key's server when it has received nothing for that long: no call, cast,
   message or timer of its own. Closing this way is no crash: the server
   does not start again and it does not count toward the restart limit;
-  its `terminate` gets `:normal`.
+  its `terminate` gets `#normal`.
 
   ```potion
   server Cart(user_id: int, items: list<string> = []) {
@@ -2615,7 +2621,7 @@ module Store {
   `init`), and a call that reaches the server as it closes is sent once
   more. With `manual`, using it fails until `App.Cart.start(42)`.
   `idle_timeout` needs a `_` field. The idle timer has a message of its
-  own, so a `:timeout` sent to the server is an ordinary message: its
+  own, so a `#timeout` sent to the server is an ordinary message: its
   `receive` takes it (or it is logged and dropped), and it counts as
   activity like any other.
 - A crashed server opens again with the same key, from its initial state,
@@ -2663,9 +2669,9 @@ server Board(chat: Topic<string, string>, seen: int = 0) {
     }
 }
 
-// `:rest_for_one`, topic first: a topic crash restarts the topic and its
+// `#rest_for_one`, topic first: a topic crash restarts the topic and its
 // members once.
-supervisor Site(strategy: :rest_for_one) {
+supervisor Site(strategy: #rest_for_one) {
     Topic<string, string>() as Chat;    // key type, message type
     Board(chat: Chat);
 }
@@ -2693,12 +2699,12 @@ module News {
   leaves by itself (one already gone when it joins is taken out at once).
 - If the topic's process ends, its members end too, as with `Registry`:
   servers under a supervisor start again and join again in `init`. Each
-  of them counts as a restart: with `:one_for_one`, a topic with more
+  of them counts as a restart: with `#one_for_one`, a topic with more
   members than `max_restarts` stops its supervisor when it crashes. List
-  the topic first under `strategy: :rest_for_one`: then a topic crash
+  the topic first under `strategy: #rest_for_one`: then a topic crash
   restarts it and the children after it once. The compiler warns about a
-  topic under `:one_for_one` (also the default) next to other children,
-  and under `:rest_for_one` after other children.
+  topic under `#one_for_one` (also the default) next to other children,
+  and under `#rest_for_one` after other children.
 - A member that ends, and `leave`, look through the whole table: fine for
   thousands of members, not yet for millions.
 - A topic is reached by its path like any child (`App.Chat`, or
@@ -2754,7 +2760,7 @@ server Wallet(euros: float = 0.0, owner: string = "guest", note: string = "") {
 - An `upgrade` with no parameters gives a new field's value. A later
   block's parameters are the fields of the state before it, those made by
   earlier blocks included: when 0.2 added `owner: atom` and 0.3 made it a
-  string, `upgrade owner(): atom { return :guest; }` in `0.1 to 0.2` gives
+  string, `upgrade owner(): atom { return #guest; }` in `0.1 to 0.2` gives
   a 0.1 state the `owner` that `0.2 to 0.3`'s `upgrade owner(owner: atom)`
   takes. A parameter that the running state has no field for (none of the
   blocks before made it) needs a restart.
@@ -2868,7 +2874,7 @@ partial module Fees {
     }
 
     test "refuses a negative amount" {
-        assert const (:error, (_, text)) = try withdraw(100, -5);
+        assert const (#error, (_, text)) = try withdraw(100, -5);
         assert text == "amount can't be negative";
     }
 }
@@ -3008,11 +3014,11 @@ module Shapes {
 namespace Store;
 
 module Shop {
-    export type Price = (:eur, float) | (:usd, float);
+    export type Price = (#eur, float) | (#usd, float);
     export type Tagged<T> = (string, T);
 
     export function cheap(): Price {
-        return (:eur, 1.5);
+        return (#eur, 1.5);
     }
 }
 ```
@@ -3035,7 +3041,7 @@ module Till {
   (`namespace`, `use`, full names such as `Store.Shop.Price`). A type
   without `export` is private to its module.
 - Types are structural: `Shop.Price` is just a name for
-  `(:eur, float) | (:usd, float)`, so a value of that type needs no
+  `(#eur, float) | (#usd, float)`, so a value of that type needs no
   conversion, and an exported function may use a private type in its
   signature (callers see the full type).
 
@@ -3054,7 +3060,7 @@ module LibTour {
     export function tour(): (Option<int>, int, list<atom>, list<string>, Option<int>) {
         const prices = {tea: 3, coffee: 5};
         const words = String.split("a,b,c", ",");
-        return (List.first([4, 5]), Map.get_or(prices, :cake, 0), Map.keys(prices),
+        return (List.first([4, 5]), Map.get_or(prices, #cake, 0), Map.keys(prices),
             List.reverse(words), Int.parse("42"));
     }
 }
@@ -3070,7 +3076,7 @@ module LibTour {
 | `Int` | `to_string(n)`, `parse(s)`: `Option<int>`; `abs(n)`, `min(a, b)`, `max(a, b)` |
 | `Float` | `to_string(x)`, `parse(s)`: `Option<float>`; `abs(x)`, `min(a, b)`, `max(a, b)` |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
-| `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `:ok \| (:error, FileError)`; `exists(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
+| `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `#ok \| (#error, FileError)`; `exists(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
 | `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)` |
 | `Date` | struct `Date(year, month, day)`; `Date.new(y, m, d)`, `Date.parse(text)`: `Option<Date>`; `Date.today()`; `d.to_string()`, `d.add_days(n)`, `d.diff_days(other)`, `d.day_of_week()`, `d.is_after(other)`, `d.is_before(other)` (see [dates and times](#dates-and-times)) |
 | `DateTime` | struct `DateTime(unix_ms)`; `DateTime.now()`; `DateTime.parse(text)`, `DateTime.from(date, hour, minute, second)`: `Option<DateTime>`; `t.to_string()`, `t.to_string_at(offset)`, `t.add(duration)`, `t.diff_ms(other)`, `t.is_after(other)`, `t.is_before(other)`, `t.date()`, `t.date_at(offset)`, `t.local_offset()` |
@@ -3079,12 +3085,12 @@ module LibTour {
 | `Task` | work in another process: `start(work)`, `await(t)`, `await_within(t, ms)`, `stop(t)`, `map(xs, f)`, `map_limit(xs, limit, f)` (see [tasks](#tasks)) |
 | `Stream` | lazy streams: `from(xs)`, `range(from, to)`, `iterate(start, next)`, `unfold(start, step)`; `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`; `to_list`, `reduce`, `each`, `first`, `find` (see [streams](#streams)) |
 | `Regex` | `matches(text, re)`: `bool`; `find(text, re)`: `Option<string>`; `find_all(text, re)`: `list<string>`; `replace(text, re, with)`, `split(text, re)`; `captures(text, re)`: `Option<list<string>>`; `parse(pattern, flags = "")`: `Option<regex>` (see [regular expressions](#regular-expressions)) |
-| `Keyword` | on a [keyword list](#keyword-lists), with an atom literal key: `get(options, :key)`: `Option<V>`; `get_all(options, :key)`: `list<V>`; `has(options, :key)`: `bool` |
+| `Keyword` | on a [keyword list](#keyword-lists), with an atom literal key: `get(options, #key)`: `Option<V>`; `get_all(options, #key)`: `list<V>`; `has(options, #key)`: `bool` |
 | `Option` | `unwrap_or(o, default)`, `map(o, f)` |
 | `Result` | `map(r, f)`, `map_error(r, f)`, `unwrap_or(r, default)` |
 
 - Functions that may find no value return an `Option` instead of raising.
-- `List.nth` counts from 0; a negative or too large index gives `:none`.
+- `List.nth` counts from 0; a negative or too large index gives `#none`.
 - `List.reduce(xs, start, f)` calls `f(acc, x)` for each element from the
   first: `List.reduce([1, 2, 3], 0, (sum, x) => sum + x)` is `6`.
 - The data comes first in every function, so they chain with `|>`:
@@ -3097,7 +3103,7 @@ module LibTour {
 - `Map.map(m, f)` calls `f` with each value and keeps the keys;
   `Map.filter(m, keep)` calls `keep(key, value)`.
 - `Result.map` and `Option.map` change the value and keep an error or
-  `:none`; `Result.map_error` changes the error.
+  `#none`; `Result.map_error` changes the error.
 - `Map.keys` is sorted (Erlang's term order), and `Map.values` follows it.
 - `String.length` counts characters as people see them (grapheme
   clusters), not bytes; `upper`, `lower` and `trim` know Unicode.
@@ -3111,17 +3117,17 @@ module LibTour {
 - `Atom.to_atom` makes the atom when there is none yet. Atoms are never
   freed, and the BEAM stops when there are too many (about a million by
   default), so text from outside (users, requests, files) goes through
-  `Atom.to_existing_atom`, which makes no atom and gives `:none` when the
+  `Atom.to_existing_atom`, which makes no atom and gives `#none` when the
   program has no such atom. Text of more than 255 characters raises in
-  `to_atom` and gives `:none` in `to_existing_atom`. Pure functions cannot
+  `to_atom` and gives `#none` in `to_existing_atom`. Pure functions cannot
   call them.
 - `Float.to_string` writes the shortest text that reads back as the same
   float: `"0.1"`, `"1.0e10"`.
 - `String.to_bytes` gives the text's UTF-8 bytes (no copy);
-  `Bytes.to_string` gives them back as text, or `:none` when they are not
+  `Bytes.to_string` gives them back as text, or `#none` when they are not
   valid UTF-8. `Bytes.slice` counts from 0 and leaves out what is past the
   end. `Bytes.to_hex` writes lowercase; `Bytes.from_hex` reads either case
-  and gives `:none` for an odd number of digits or another character.
+  and gives `#none` for an odd number of digits or another character.
 
 ### Files and paths
 
@@ -3132,12 +3138,12 @@ module Notes {
         const path = Path.join(dir, "notes.txt");
         File.append(path, "${note}\n")?;                 // made if missing
         const text = File.read(path)?;
-        return (:ok, List.length(String.split(text, "\n")) - 1);
+        return (#ok, List.length(String.split(text, "\n")) - 1);
     }
 
-    export function backup(path: string): :ok | (:error, FileError) {
+    export function backup(path: string): #ok | (#error, FileError) {
         if (!File.exists(path)) {
-            return (:error, :not_found);
+            return (#error, #not_found);
         }
         return File.copy(path, "${path}.bak");
     }
@@ -3146,15 +3152,15 @@ module Notes {
 
 - `File` reads and writes whole files; paths are strings, absolute or
   relative to the folder the program runs in. Failures are values of the
-  exported type `FileError`, used by its bare name: `:not_found`,
-  `:no_access`, `:exists`, `:not_text` (`File.read` of bytes that are not
-  UTF-8), `:is_directory`, `:not_directory`, `:no_space`, or `(:other,
+  exported type `FileError`, used by its bare name: `#not_found`,
+  `#no_access`, `#exists`, `#not_text` (`File.read` of bytes that are not
+  UTF-8), `#is_directory`, `#not_directory`, `#no_space`, or `(#other,
   reason)` with Erlang's reason (`"eloop"`).
 - `write` and `write_bytes` replace the whole file and make no missing
   folders; `append` adds at the end and makes a missing file. `make_dir`
-  makes the folders above too, and is `:ok` when the folder is there
-  already (`:exists` when a file is). `delete` deletes files only
-  (`:is_directory` for a folder); there is no recursive delete. `copy`
+  makes the folders above too, and is `#ok` when the folder is there
+  already (`#exists` when a file is). `delete` deletes files only
+  (`#is_directory` for a folder); there is no recursive delete. `copy`
   replaces `to`; `rename` moves files and folders.
 - `exists` is true for files and folders. `list` gives the names in a
   folder (not their paths), sorted.
@@ -3178,7 +3184,7 @@ module Billing {
 
     export function reminder(text: string): Option<string> {
         const sent = DateTime.parse(text)?;                // any offset, kept as UTC
-        return (:ok, sent.add(Duration(days: 1, hours: -2)).to_string());
+        return (#ok, sent.add(Duration(days: 1, hours: -2)).to_string());
     }
 
     export function age_in_days(born: Date): int {
@@ -3190,7 +3196,7 @@ module Billing {
 - `Date(year, month, day)` is a day of the calendar, with no time or
   time zone. The constructor takes the numbers as they are
   (`Date(2026, 2, 31)` too); `Date.new(y, m, d)` and `Date.parse("2026-12-22")`
-  give `:none` for a day that does not exist. `day_of_week` is 1 for
+  give `#none` for a day that does not exist. `day_of_week` is 1 for
   Monday to 7 for Sunday; `d.diff_days(other)` is positive when `d` is
   later. `Date.today()` is today in UTC.
 - `DateTime(unix_ms)` is a moment: milliseconds since
@@ -3203,7 +3209,7 @@ module Billing {
   `"2026-12-23T01:44:30Z"`, `"2026-12-23T04:44:30.5+03:00"` (also `t` or a
   space for `T`, `z` for `Z`, and offsets as `+03` or `+0300`); text
   without an offset, or with a day or time that does not exist, gives
-  `:none`. Digits after the milliseconds are cut.
+  `#none`. Digits after the milliseconds are cut.
 - `t.to_string()` writes `"2026-12-23T01:44:30.000Z"`;
   `t.to_string_at(180)` writes the same moment as
   `"2026-12-23T04:44:30.000+03:00"`. `DateTime.from(date, hour, minute,
@@ -3220,7 +3226,7 @@ module Billing {
 ### JSON
 
 ```potion
-struct Customer(name: string, email: Option<string>, tier: :free | :pro = :free, since: Date) {}
+struct Customer(name: string, email: Option<string>, tier: #free | #pro = #free, since: Date) {}
 
 module Api {
     export function customers(text: string): Result<list<Customer>, string> {
@@ -3233,8 +3239,8 @@ module Api {
 }
 ```
 
-- `Json.decode<T>(text)` reads a value of type `T` and gives `(:ok,
-  value)`, or `(:error, text)` naming the place: `[2].age: expected int,
+- `Json.decode<T>(text)` reads a value of type `T` and gives `(#ok,
+  value)`, or `(#error, text)` naming the place: `[2].age: expected int,
   found string`. Broken JSON and text after the value are errors too.
   `Json.encode(value)` writes the value as JSON text. The compiler writes
   the reader and the writer for the concrete type at each call; `T` cannot
@@ -3246,25 +3252,25 @@ module Api {
   | a struct | an object, the keys are the field names |
   | `list<T>`, `map<string, T>` | an array, an object |
   | `int`, `int64`, `float`, `bool`, `string` | a number, a boolean, a string |
-  | `Option<T>` | the value, or `null` for `:none` |
-  | `:open \| :closed` | the strings `"open"`, `"closed"` |
-  | `:null` | `null` |
+  | `Option<T>` | the value, or `null` for `#none` |
+  | `#open \| #closed` | the strings `"open"`, `"closed"` |
+  | `#null` | `null` |
   | `Date`, `DateTime` | ISO text: `"2026-12-24"`, `"2026-12-24T09:30:00.000Z"` |
 
-- Reading a struct: a missing or `null` `Option` field is `:none`; a missing
+- Reading a struct: a missing or `null` `Option` field is `#none`; a missing
   field with a default takes the default; any other missing field is an
   error; keys the struct does not have are left out. A key given twice:
   the last one wins. Fields are written in the order they are declared.
 - `3` is read as a `float`, but `3.0` is not an `int`; an `int64` must fit
   in 64 bits. A union reads by the kind of JSON value (`int | string`
   takes `1` and `"a"`), so its members must be of different kinds:
-  `Cat | Dog` (two objects) and `:open | string` (two strings) are errors.
+  `Cat | Dog` (two objects) and `#open | string` (two strings) are errors.
 - No JSON form, an error at the call: `atom` (reading would create atoms;
   use atom literals), `bytes`, tuples (use a struct), `Option<Option<T>>`,
   `Duration`, maps with keys that are not strings, functions, `pid`,
   `server`, `ref` and `regex`.
 - JSON of no fixed shape is `Json.decode<Json>(text)`, with the lib's type
-  `Json = :null | bool | int | float | string | list<Json> | map<string, Json>`:
+  `Json = #null | bool | int | float | string | list<Json> | map<string, Json>`:
   a number with a fraction or an exponent is a `float`, any other an `int`.
 - It uses Erlang's own `json` module (OTP 27 and later). In a [pure
   function](pure-functions.md) it runs in Rust with the same results, for
@@ -3304,12 +3310,12 @@ module Numbers {
 - Making one: `Stream.from(xs)`; `Stream.range(from, to)` (both ends
   included, none if `to < from`); `Stream.iterate(start, next)` (`start`,
   `next(start)`, ...); `Stream.unfold(start, step)`, where `step(state)`
-  gives `(:ok, (element, next state))`, or `:none` to end.
+  gives `(#ok, (element, next state))`, or `#none` to end.
 - New streams from a stream, which run nothing themselves: `map(s, f)`,
   `filter(s, keep)`, `take(s, n)`, `drop(s, n)`, `take_while(s, test)`,
   `drop_while(s, test)`, `flat_map(s, f)` (`f` gives a list), `zip(a, b)`
   (pairs, until the shorter ends) and `chunk(s, n)` (lists of `n`, the
-  last may be shorter; `n < 1` raises `:badarg`). `take` and `drop` with
+  last may be shorter; `n < 1` raises `#badarg`). `take` and `drop` with
   `n <= 0` work as for lists.
 - No element is made before it is needed: `take(s, 3)` never asks for a
   4th, `first` for a 2nd, and a `for` stops asking at `break`, `return` or
@@ -3325,7 +3331,7 @@ module Numbers {
   comes and, like the `if`, sees what the body assigned. `[x in s -> v]`
   and `{x in s -> [k]: v}` run the whole stream and give a list or a map.
 - Like a function value, a stream cannot be compared with `==`, nor be in
-  a union with a function type (`stream<T> | :none` is fine); a pattern
+  a union with a function type (`stream<T> | #none` is fine); a pattern
   can only give it a name. It is not usable in pure functions or in
   `extern` declarations yet. A stream thrown away as a statement
   (`Stream.map(s, f);`) gets a warning: nothing runs. In a server's state
@@ -3344,7 +3350,7 @@ module Dates {
     }
 
     export function has_word(text: string, word: string): bool {
-        const (:ok, re) = Regex.parse("\\b${word}\\b", "i") else {
+        const (#ok, re) = Regex.parse("\\b${word}\\b", "i") else {
             return false;
         };
         return Regex.matches(text, re);
@@ -3373,7 +3379,7 @@ module Dates {
 - `replace(text, re, with)` replaces every match; in `with`, `$0` is the
   whole match, `$1` to `$9` its groups and `$$` a `$`.
 - `Regex.parse(pattern, flags)` makes a regex from text known only when
-  the program runs, with flags as a string (`"im"`), or gives `:none` for
+  the program runs, with flags as a string (`"im"`), or gives `#none` for
   a bad pattern or flag. Its text is a normal string, so a backslash is
   written `\\` there: `Regex.parse("\\d+")`.
 - Regexes cannot be compared with `==` and are not patterns of `match`.

@@ -3,28 +3,28 @@
 // process linked from its first moment, `link` and `unlink` link and
 // unlink a running one. To be told about an end instead, use `monitor`.
 extern module timer {
-    function sleep(ms: int): :ok;
+    function sleep(ms: int): #ok;
 }
 
 module Links {
-    type Job = (:work, int) | :done;
+    type Job = (#work, int) | #done;
 
     function worker(boss: pid<int>): void receives Job {
         receive {
-            (:work, n) -> {
+            (#work, n) -> {
                 send(boss, 100 / n);        // n = 0 crashes the worker
                 worker(boss);
             }
-            :done -> {}
+            #done -> {}
         }
     }
 
     // The worker ends normally: this process goes on.
     export function finished(): int receives int {
         const w = spawn_link worker(self());
-        send(w, (:work, 4));
+        send(w, (#work, 4));
         const answer = receive { n -> n };
-        send(w, :done);
+        send(w, #done);
         return answer;
     }
 
@@ -32,7 +32,7 @@ module Links {
     // reason. (A `try` does not catch it: it is no error of this process.)
     export function crashed(): int receives int {
         const w = spawn_link worker(self());
-        send(w, (:work, 0));
+        send(w, (#work, 0));
         return receive {
             n -> n,
             after 1000 -> 0

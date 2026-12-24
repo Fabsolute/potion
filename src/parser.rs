@@ -21,7 +21,7 @@
 //! type     := "int" | "int64" | "float" | "bool" | "void" | "atom" | "string" | "list" "<" type ">"
 //!           | "map" "<" type "," type ">" | "(" type "," (type ("," type)* ","?)? ")"
 //!           | ":" IDENT | type "|" type | path ("<" type ("," type)* ">")?   (atom literal, union, named; `Shop.Price`)
-//!           | "(" (type ("," type)*)? ")" "=>" type      (function type; `((int) => int) | :none` groups)
+//!           | "(" (type ("," type)*)? ")" "=>" type      (function type; `((int) => int) | #none` groups)
 //! block    := "{" stmt* "}"
 //! stmt     := "let" IDENT (":" type)? "=" expr ";"
 //!           | "let" pattern "=" expr ";"
@@ -45,7 +45,7 @@
 //!           | "{" (entry ("," entry)* ","?)? "}"                                   (map)
 //! entry    := key ":" expr | IDENT | "..." expr     (`{tea}` is `{tea: tea}`; `...m` copies m, later wins)
 //! key      := IDENT (an atom) | literal | "[" expr "]"
-//! postfix  := primary ("[" expr "]" | "." IDENT)*  (`m.tea` is `m[:tea]`)
+//! postfix  := primary ("[" expr "]" | "." IDENT)*  (`m.tea` is `m[#tea]`)
 //! lambda   := "(" (IDENT (":" type)? ("," IDENT (":" type)?)*)? ")" (":" type)? "=>" (block | expr)   (a primary)
 //! fnref    := path "." IDENT   (no `(` after it, path starting uppercase: a function as a value; a variable `Config.port` is a map read)
 //! expr     := precedence climbing over || && == != < <= > >= |> + - * / % and unary - !
@@ -432,7 +432,7 @@ fn equal_in(p: &Pattern) -> Option<Span> {
 pub fn unknown_type(name: &str) -> String {
     format!(
         "unknown type `{name}` (supported: int, int64, float, bool, void, atom, string, list<T>, map<K, V>, \
-         (T1, T2, ...), :atom, A | B, pid<T>, server<T>, ref<T>, Result<T, E>, Option<T>, ExitReason, Down<K>, \
+         (T1, T2, ...), #atom, A | B, pid<T>, server<T>, ref<T>, Result<T, E>, Option<T>, ExitReason, Down<K>, \
          Topic<K, M>, names declared with `type Name = ...;` in this module, \
          structs, and `Module.Name` for a type another module exports){}",
         // Outside a `potion.toml` project, another file's struct or server
@@ -572,8 +572,8 @@ pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
         Ok(())
     };
     for d in module.types.iter_mut().filter(|d| !d.native) {
-        // Checked with its parameters standing for any type (`T | :none` is
-        // an error: `T` may be `:none`).
+        // Checked with its parameters standing for any type (`T | #none` is
+        // an error: `T` may be `#none`).
         let own: Vec<Type> = d.params.iter().map(|p| Type::Var(p.clone())).collect();
         d.ty = expand(&d.name, own, &decls, &mut Vec::new(), &[], &me).and_then(|t| recheck(&t)).map_err(|m| CompileError::new(m, d.span))?;
         for i in 0..d.defaults.len() {
@@ -972,6 +972,7 @@ impl Parser {
                 | Tok::False
                 | Tok::Bang
                 | Tok::Colon
+                | Tok::Atom(_)
                 | Tok::Try
                 | Tok::Match,
             ) => true,
@@ -1253,8 +1254,8 @@ impl Parser {
         Ok(m)
     }
 
-    /// `supervisor App(strategy: :one_for_one) { child cache = Cache(); child payments = Payments; }`
-    /// `config { logger: [level: :info], my_dep: [pool_size: 5] }`: the
+    /// `supervisor App(strategy: #one_for_one) { child cache = Cache(); child payments = Payments; }`
+    /// `config { logger: [level: #info], my_dep: [pool_size: 5] }`: the
     /// settings of applications, set when the program starts.
     fn config_block(&mut self) -> Result<Module> {
         let span = self.advance().span;
@@ -1267,7 +1268,7 @@ impl Parser {
                 Tok::Ident(n) => n,
                 t => match t.keyword() {
                     Some(k) => k.to_string(),
-                    None => return Err(self.unexpected("an application's name, as in `logger: [level: :info]`")),
+                    None => return Err(self.unexpected("an application's name, as in `logger: [level: #info]`")),
                 },
             };
             self.advance();
@@ -1275,7 +1276,7 @@ impl Parser {
                 return Err(CompileError::new(format!("`{app}` is set twice in `config`: give all its settings in one list"), at));
             }
             apps.push(app.clone());
-            self.expect(Tok::Colon).map_err(|_| self.unexpected("`:` after the application's name, as in `logger: [level: :info]`"))?;
+            self.expect(Tok::Colon).map_err(|_| self.unexpected("`:` after the application's name, as in `logger: [level: #info]`"))?;
             let value = self.expr()?;
             let entry = Expr::new(ExprKind::Tuple(vec![Expr::new(ExprKind::Atom(app), at), value]), at);
             let persistent = Expr::new(ExprKind::Tuple(vec![Expr::new(ExprKind::Atom("persistent".into()), at), Expr::new(ExprKind::Bool(true), at)]), at);
@@ -1356,11 +1357,11 @@ impl Parser {
                 self.expect(Tok::Colon)?;
                 match opt.as_str() {
                     "strategy" => {
-                        let value = match (self.peek(), self.tok_at(1)) {
-                            (Tok::Colon, Some(Tok::Ident(a))) if ["one_for_one", "one_for_all", "rest_for_one"].contains(&a.as_str()) => a.clone(),
-                            _ => return Err(self.unexpected("a strategy: `:one_for_one`, `:one_for_all` or `:rest_for_one`")),
+                        let value = match self.peek() {
+                            Tok::Atom(a) if ["one_for_one", "one_for_all", "rest_for_one"].contains(&a.as_str()) => a.clone(),
+                            Tok::Colon => return Err(self.old_atom()),
+                            _ => return Err(self.unexpected("a strategy: `#one_for_one`, `#one_for_all` or `#rest_for_one`")),
                         };
-                        self.advance();
                         self.advance();
                         sup.strategy = value;
                     }
@@ -2654,6 +2655,29 @@ impl Parser {
         Ok((out, defaults))
     }
 
+    /// Whether an atom starts here as atoms were written before, `:ok`: a
+    /// `:` with a name right after it, with no space between.
+    fn old_atom_at(&self) -> bool {
+        let (Some(colon), Some(name)) = (self.tokens.get(self.pos), self.tokens.get(self.pos + 1)) else { return false };
+        colon.tok == Tok::Colon
+            && (matches!(name.tok, Tok::Ident(_) | Tok::Str(_)) || name.tok.keyword().is_some())
+            && name.span.line == colon.span.line
+            && name.span.col == colon.span.col + 1
+    }
+
+    /// At a `:` where a value, pattern or type starts: an atom written as
+    /// atoms were before (`:ok`), and how it is written now (`#ok`).
+    fn old_atom(&self) -> CompileError {
+        let name = match self.tok_at(1) {
+            Some(Tok::Ident(n) | Tok::Str(n)) => n.clone(),
+            Some(t) if t.keyword().is_some() => t.keyword().unwrap().to_string(),
+            _ => return self.unexpected("a value"),
+        };
+        let quoted = crate::ast::atom_text(&name);
+        let old = if matches!(self.tok_at(1), Some(Tok::Str(_))) { format!("{name:?}") } else { name.clone() };
+        CompileError::new(format!("atoms are written with `#`: `#{quoted}`, not `:{old}`"), self.span())
+    }
+
     /// A type: `T`, or a union `T1 | T2 | ...` (checked when names are resolved).
     fn ty(&mut self) -> Result<Type> {
         let first = self.ty_one()?;
@@ -2669,26 +2693,20 @@ impl Parser {
 
     fn ty_one(&mut self) -> Result<Type> {
         let span = self.span();
-        if self.eat(&Tok::Colon) {
-            // An atom literal type: `:ok`, `:"two words"`, `:true`.
-            return match self.peek().clone() {
-                Tok::Ident(n) | Tok::Str(n) => {
-                    self.advance();
-                    Ok(Type::AtomLit(n))
-                }
-                t if t.keyword().is_some() => {
-                    self.advance();
-                    Ok(Type::AtomLit(t.keyword().unwrap().to_string()))
-                }
-                _ => Err(self.unexpected("an atom name after `:` in a type (`:ok`)")),
-            };
+        // An atom literal type: `#ok`, `#"two words"`, `#true`.
+        if let Tok::Atom(n) = self.peek().clone() {
+            self.advance();
+            return Ok(Type::AtomLit(n));
+        }
+        if *self.peek() == Tok::Colon {
+            return Err(self.old_atom());
         }
         if *self.peek() == Tok::LBrace {
             return Err(CompileError::new("tuple types use parentheses: `(atom, int)`", span));
         }
         if self.eat(&Tok::LBracket) {
-            // A keyword list: `[port: int, "x-id": string, :inet]` is
-            // `list<(:port, int) | (string, string) | :inet>`.
+            // A keyword list: `[port: int, "x-id": string, #inet]` is
+            // `list<(#port, int) | (string, string) | #inet>`.
             let mut members = Vec::new();
             while *self.peek() != Tok::RBracket {
                 let member = match (self.peek().clone(), self.tok_at(1) == Some(&Tok::Colon)) {
@@ -2716,7 +2734,7 @@ impl Parser {
             }
             self.expect(Tok::RBracket).map_err(|_| self.unexpected("`,` or `]` in a keyword list type"))?;
             return match members.len() {
-                0 => Err(CompileError::new("a keyword list type names its entries: `[port: int, :inet]` (an empty list is `list<T>`)", span)),
+                0 => Err(CompileError::new("a keyword list type names its entries: `[port: int, #inet]` (an empty list is `list<T>`)", span)),
                 1 => Ok(Type::list(members.pop().unwrap())),
                 _ => Ok(Type::list(Type::Union(members))),
             };
@@ -2790,12 +2808,12 @@ impl Parser {
                 self.expect(Tok::Gt)?;
                 Ok(Type::Server(Box::new(state)))
             }
-            // `ref<:monitor>`: an Erlang reference, tagged by what made it.
+            // `ref<#monitor>`: an Erlang reference, tagged by what made it.
             "ref" if *self.peek() == Tok::Lt => {
                 self.advance();
                 let tag = self.ty()?;
                 if tag == Type::Void {
-                    return Err(CompileError::new("a `ref` is tagged with what made it, as in `ref<:timer>`, not `void`", span));
+                    return Err(CompileError::new("a `ref` is tagged with what made it, as in `ref<#timer>`, not `void`", span));
                 }
                 self.expect(Tok::Gt)?;
                 Ok(Type::Native("ref".into(), vec![tag]))
@@ -2886,7 +2904,7 @@ impl Parser {
             Tok::Let
                 if matches!(
                     self.tok_at(1),
-                    Some(Tok::LParen | Tok::LBrace | Tok::LBracket | Tok::Colon | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Minus | Tok::EqEq)
+                    Some(Tok::LParen | Tok::LBrace | Tok::LBracket | Tok::Colon | Tok::Atom(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Minus | Tok::EqEq)
                 ) || self.word_at(2, "as")
                     || (matches!(self.tok_at(1), Some(Tok::Ident(n)) if n == "bytes") && self.tok_at(2) == Some(&Tok::LBracket)) =>
             {
@@ -2906,7 +2924,7 @@ impl Parser {
                 let value = self.expr()?;
                 if *self.peek() == Tok::Else {
                     return Err(CompileError::new(
-                        "`let ... else` needs a pattern that can fail to match, as in `let (:ok, user) = find(id) else { ... };`",
+                        "`let ... else` needs a pattern that can fail to match, as in `let (#ok, user) = find(id) else { ... };`",
                         self.span(),
                     ));
                 }
@@ -2919,7 +2937,7 @@ impl Parser {
                 self.expect(Tok::Semi)?;
                 Ok(Stmt::Return { value, span })
             }
-            // `assert total == 31;`, `assert const (:ok, n) = parse(s);`:
+            // `assert total == 31;`, `assert const (#ok, n) = parse(s);`:
             // `assert` is a word only here, before a value or a pattern.
             Tok::Ident(w) if w == "assert" && self.assert_here() => {
                 self.advance();
@@ -3161,13 +3179,13 @@ impl Parser {
         Ok(Stmt::Assign { name, value, span, path: true })
     }
 
-    /// A pattern: a name, `_`, a literal (`0`, `"tea"`, `:ok`, `true`), a range
+    /// A pattern: a name, `_`, a literal (`0`, `"tea"`, `#ok`, `true`), a range
     /// `1..9`, a string prefix `"user:" + rest`, a typed name `n: int`, a
     /// tuple `(a, _, (b, c))` / `(a,)`, a list `[first, ...rest]` or a map
     /// `{tea, coffee: c, "x": y, [key]: (a, b), ...others}`.
     /// A pattern, maybe followed by `as name` (which binds the whole value).
     fn pattern(&mut self) -> Result<Pattern> {
-        // `:sat | :sun`: alternatives; `as` after the last one names the whole.
+        // `#sat | #sun`: alternatives; `as` after the last one names the whole.
         let start = self.span();
         let mut p = self.pattern_one()?;
         if *self.peek() == Tok::Pipe {
@@ -3249,7 +3267,7 @@ impl Parser {
                     }
                     let k = self.key_or_expr()?;
                     if let (ExprKind::Var(name), Tok::Comma | Tok::RBrace) = (&k.kind, self.peek()) {
-                        // `{tea}` binds `tea` to the value of the key `:tea`.
+                        // `{tea}` binds `tea` to the value of the key `#tea`.
                         let p = self.name_pattern(name.clone(), k.span)?;
                         entries.push((Expr::new(ExprKind::Atom(name.clone()), k.span), p));
                     } else {
@@ -3280,7 +3298,7 @@ impl Parser {
                         }
                         break;
                     }
-                    // `[port: p]` matches `(:port, p)`.
+                    // `[port: p]` matches `(#port, p)`.
                     if let Some(key) = self.keyword_key()? {
                         let at = key.span;
                         if let Tok::Ident(n) = self.peek().clone() {
@@ -3335,7 +3353,7 @@ impl Parser {
                 }
                 Ok(Pattern::Literal(lo))
             }
-            Tok::True | Tok::False | Tok::Colon => Ok(Pattern::Literal(self.primary()?)),
+            Tok::True | Tok::False | Tok::Colon | Tok::Atom(_) => Ok(Pattern::Literal(self.primary()?)),
             // `User(name, active: true)`, `Shop.Item(price)`: a struct's fields.
             Tok::Ident(name) if name.starts_with(|c: char| c.is_ascii_uppercase()) && self.at_struct_pattern() => {
                 let mut name = name;
@@ -3483,7 +3501,7 @@ impl Parser {
         let message = match word {
             "for" => "the head of `for` goes in parentheses: `for (const x in xs) { ... }` (or `for (let i = 0; i < 10; i++) { ... }`)".to_string(),
             _ if matches!(self.peek(), Tok::Let | Tok::Const) => {
-                format!("the pattern of `{word}` goes in parentheses: `{word} (const (:ok, x) = value) {{ ... }}` (`let` instead of `const` makes the names assignable)")
+                format!("the pattern of `{word}` goes in parentheses: `{word} (const (#ok, x) = value) {{ ... }}` (`let` instead of `const` makes the names assignable)")
             }
             _ => format!("the condition of `{word}` goes in parentheses: `{word} (x > 0) {{ ... }}`"),
         };
@@ -3674,10 +3692,14 @@ impl Parser {
 
     fn read_cond(&mut self) -> CondTry {
         self.advance(); // ?
+        // `c ? :big : :small`, written as atoms were.
+        if self.old_atom_at() {
+            return Err((self.old_atom(), true));
+        }
         // A value right after the `?` cannot follow `value?`: the
         // conditional was meant, and its error is the one to report.
         let meant = match self.peek() {
-            Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::True | Tok::False | Tok::Bang => true,
+            Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Atom(_) | Tok::True | Tok::False | Tok::Bang => true,
             Tok::Ident(w) => w != "as",
             _ => false,
         };
@@ -3937,7 +3959,8 @@ impl Parser {
             loop {
                 // `age: 36`: a named argument (only a struct construction takes them).
                 if let (Tok::Ident(name), Some(Tok::Colon)) = (self.peek().clone(), self.tok_at(1)) {
-                    // `email: :none`: a named argument whose value is an atom.
+                    // `email: :none`, written as atoms were: a named argument, whose
+                    // value then says how atoms are written.
                     let atom_value = matches!(self.tok_at(2), Some(Tok::Colon)) && matches!(self.tok_at(3), Some(Tok::Ident(_) | Tok::Str(_)));
                     if !matches!(self.tok_at(2), Some(Tok::Colon)) || atom_value {
                         let span = self.advance().span;
@@ -3975,10 +3998,13 @@ impl Parser {
             Some(Tok::Ellipsis) => true,
             Some(Tok::Ident(_)) => matches!(self.tok_at(2), Some(Tok::Colon | Tok::Comma | Tok::RBrace)),
             // `{module: 1}`: a keyword as a key.
-            // (Not `return :ok;`, `if`, `let` or `match`, which start statements.)
+            // (Not `return #ok;`, `if`, `let` or `match`, which start statements.)
             Some(t) if t.keyword().is_some() && !matches!(t, Tok::Return | Tok::Let | Tok::If | Tok::Match) => self.tok_at(2) == Some(&Tok::Colon),
             Some(Tok::Str(_) | Tok::Int(_) | Tok::Float(_) | Tok::True | Tok::False) => self.tok_at(2) == Some(&Tok::Colon),
-            // `{:tea: 1}`: an atom key.
+            // `{#tea: 1}`: an atom key.
+            Some(Tok::Atom(_)) => self.tok_at(2) == Some(&Tok::Colon),
+            // `{:tea: 1}`, written as atoms were: a map, whose key then says
+            // how atoms are written.
             Some(Tok::Colon) => matches!(self.tok_at(2), Some(Tok::Ident(_))) && self.tok_at(3) == Some(&Tok::Colon),
             Some(Tok::LBracket) => {
                 let mut depth = 0;
@@ -4185,7 +4211,7 @@ impl Parser {
                     }
                     (_, Tok::Comma | Tok::RBrace) => {
                         return Err(CompileError::new(
-                            "tuples use parentheses, as in `(:ok, 5)`; braces are for maps: `{key: value}`",
+                            "tuples use parentheses, as in `(#ok, 5)`; braces are for maps: `{key: value}`",
                             span,
                         ));
                     }
@@ -4320,26 +4346,12 @@ impl Parser {
                 }
                 Ok(Expr::new(ExprKind::Template(pieces), span))
             }
-            Tok::Colon => {
+            // Keywords make fine atom names too: `#true`, `#module`.
+            Tok::Atom(name) => {
                 self.advance();
-                match self.peek().clone() {
-                    Tok::Ident(name) => {
-                        self.advance();
-                        Ok(Expr::new(ExprKind::Atom(name), span))
-                    }
-                    Tok::Str(name) => {
-                        self.advance();
-                        Ok(Expr::new(ExprKind::Atom(name), span))
-                    }
-                    Tok::Template(_) => Err(CompileError::new("an atom's name is fixed: `:\"...\"` cannot hold `${...}`", span)),
-                    // Keywords make fine atom names too: `:true`, `:module`.
-                    t if t.keyword().is_some() => {
-                        self.advance();
-                        Ok(Expr::new(ExprKind::Atom(t.keyword().unwrap().into()), span))
-                    }
-                    _ => Err(self.unexpected("an atom name after `:` (`:ok`, `:\"two words\"`)")),
-                }
+                Ok(Expr::new(ExprKind::Atom(name), span))
             }
+            Tok::Colon => Err(self.old_atom()),
             Tok::LBracket if self.tok_at(1) == Some(&Tok::For) => Err(self.old_comprehension()),
             Tok::LBracket if self.at_comprehension() => self.comprehension(),
             Tok::LBracket => {
@@ -4349,7 +4361,7 @@ impl Parser {
                 let mut items: Vec<(bool, Expr)> = Vec::new();
                 while *self.peek() != Tok::RBracket {
                     let spread = self.eat(&Tok::Ellipsis);
-                    // `[port: 4000]` is `[(:port, 4000)]`.
+                    // `[port: 4000]` is `[(#port, 4000)]`.
                     if !spread {
                         if let Some(key) = self.keyword_key()? {
                             let value = self.expr()?;
@@ -4540,7 +4552,7 @@ impl Parser {
 }
 
 /// A map key as written before `:`: a bare name is an atom (`{tea: 3}` is
-/// `{:tea: 3}`), `[expr]` is the value of `expr` (`{[tea]: 3}`), literals stay.
+/// `{#tea: 3}`), `[expr]` is the value of `expr` (`{[tea]: 3}`), literals stay.
 fn map_key(e: Expr) -> Result<Expr> {
     let span = e.span;
     match e.kind {
@@ -4588,7 +4600,7 @@ mod tests {
     #[test]
     fn parses_conditionals() {
         let cases = [
-            ("n > 100 ? :big : :small", "((n > 100) ? :big : :small)"),
+            ("n > 100 ? #big : #small", "((n > 100) ? #big : #small)"),
             // Right-associative, below `||`.
             ("a ? x : b ? y : z", "(a ? x : (b ? y : z))"),
             ("a || b ? 1 : 2", "((a || b) ? 1 : 2)"),
@@ -4677,7 +4689,7 @@ mod tests {
             ExprKind::ExternCall(c) => {
                 format!("{}:{}({})", c.module, c.function, c.args.iter().map(show).collect::<Vec<_>>().join(", "))
             }
-            ExprKind::Atom(a) => format!(":{a}"),
+            ExprKind::Atom(a) => format!("#{a}"),
             ExprKind::Str(s) => format!("{s:?}"),
             ExprKind::Regex(p, f) => format!("r\"{p}\"{f}"),
             ExprKind::List(items) => format!("[{}]", items.iter().map(show).collect::<Vec<_>>().join(", ")),
@@ -4728,26 +4740,26 @@ mod tests {
 
     #[test]
     fn tuples_and_maps() {
-        assert_eq!(show(&parse_expr("(:ok, 5)")), "(:ok, 5)");
+        assert_eq!(show(&parse_expr("(#ok, 5)")), "(#ok, 5)");
         assert_eq!(show(&parse_expr("(a,)")), "(a,)");
         assert_eq!(show(&parse_expr("(a)")), "a");
         assert_eq!(show(&parse_expr("((int) x, (1, 2),)")), "(((int) x), (1, 2))");
-        for bad in ["{:ok, 5}", "{1}", "()", "{status, 5}", "{name, count + 1}"] {
+        for bad in ["{#ok, 5}", "{1}", "()", "{status, 5}", "{name, count + 1}"] {
             let mut p = Parser::new(lex(bad).unwrap(), false);
             let err = p.expr().unwrap_err().message;
             assert!(err.contains("tuple"), "{bad}: {err}");
         }
         assert_eq!(show(&parse_expr("{}")), "%{}");
-        assert_eq!(show(&parse_expr("{tea: 3, :cake: 4, \"x\": 1, 2: 2, [k]: 5, [[1, 2]]: 6, -1: 7}")),
-            "%{:tea => 3, :cake => 4, \"x\" => 1, 2 => 2, k => 5, [1, 2] => 6, (-1) => 7}");
+        assert_eq!(show(&parse_expr("{tea: 3, #cake: 4, \"x\": 1, 2: 2, [k]: 5, [[1, 2]]: 6, -1: 7}")),
+            "%{#tea => 3, #cake => 4, \"x\" => 1, 2 => 2, k => 5, [1, 2] => 6, (-1) => 7}");
         // No space after `:` is still a key and a value, not an atom.
-        assert_eq!(show(&parse_expr("{tea:ok}")), "%{:tea => ok}");
+        assert_eq!(show(&parse_expr("{tea:ok}")), "%{#tea => ok}");
         assert_eq!(show(&parse_expr("([tea], 3)")), "([tea], 3)");
-        assert_eq!(show(&parse_expr("{tea}")), "%{:tea => tea}");
-        assert_eq!(show(&parse_expr("{module: 1, if: 2, :let: 3, true: 4}")), "%{:module => 1, :if => 2, :let => 3, :true => 4}");
+        assert_eq!(show(&parse_expr("{tea}")), "%{#tea => tea}");
+        assert_eq!(show(&parse_expr("{module: 1, if: 2, #let: 3, true: 4}")), "%{#module => 1, #if => 2, #let => 3, #true => 4}");
         assert_eq!(show(&parse_expr("m.module.if")), "m.module.if");
-        assert_eq!(show(&parse_expr("{tea, coffee: 5, cake,}")), "%{:tea => tea, :coffee => 5, :cake => cake}");
-        assert_eq!(show(&parse_expr("{...m, tea: 4,}")), "%{m | :tea => 4}");
+        assert_eq!(show(&parse_expr("{tea, coffee: 5, cake,}")), "%{#tea => tea, #coffee => 5, #cake => cake}");
+        assert_eq!(show(&parse_expr("{...m, tea: 4,}")), "%{m | #tea => 4}");
         assert_eq!(show(&parse_expr("{...m}")), "m");
         assert_eq!(show(&parse_expr("[0, ...xs]")), "[0 | xs]");
         assert_eq!(show(&parse_expr("[...xs, 4]")), "(xs ++ [4])");
@@ -4759,10 +4771,10 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert!(matches!(&**rest, Pattern::Name(n, _) if n == "rest"));
         assert!(parse(lex("module M { function f() { let [...a, b] = g(); } }").unwrap()).unwrap_err().message.contains("goes last"));
-        assert_eq!(show(&parse_expr("{a: 1, ...m, b: 2, ...n}")), "merge(%{merge(%{:a => 1}, m) | :b => 2}, n)");
+        assert_eq!(show(&parse_expr("{a: 1, ...m, b: 2, ...n}")), "merge(%{merge(%{#a => 1}, m) | #b => 2}, n)");
         let mut p = Parser::new(lex("{m | tea: 4}").unwrap(), false);
         assert!(p.expr().unwrap_err().message.contains("{...m, key: value}"));
-        assert_eq!(show(&parse_expr("{a: {b: 1}}")), "%{:a => %{:b => 1}}");
+        assert_eq!(show(&parse_expr("{a: {b: 1}}")), "%{#a => %{#b => 1}}");
         assert_eq!(show(&parse_expr("m[\"a\"][k].b.c + 1")), "(m[\"a\"][k].b.c + 1)");
         assert_eq!(show(&parse_expr("f().x")), "f().x");
         assert_eq!(show(&parse_expr("System.Math.f(1).y")), "System.Math.f(1).y");
@@ -4779,7 +4791,7 @@ mod tests {
         let Stmt::LetPattern { pattern, .. } = &m2.functions[0].body[0] else { panic!() };
         let names: Vec<&str> = pattern.names().into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["tea", "a", "y", "z", "w"]);
-        assert_eq!(pattern.keys().into_iter().map(show).collect::<Vec<_>>(), [":tea", ":coffee", "\"x\"", ":y", "k", ":module"]);
+        assert_eq!(pattern.keys().into_iter().map(show).collect::<Vec<_>>(), ["#tea", "#coffee", "\"x\"", "#y", "k", "#module"]);
         for bad in ["module M { function f(t: {atom, int}) { } }", "module M { function f(t: (int)) { } }", "module M { function f() { let {} = g(); } }"] {
             let err = parse(lex(bad).unwrap()).unwrap_err().message;
             assert!(err.contains("tuple") || err.contains("parentheses") || err.contains("map pattern"), "{bad}: {err}");
@@ -4806,9 +4818,9 @@ mod tests {
 
     #[test]
     fn literals() {
-        assert_eq!(show(&parse_expr(r#"[1, x + 2, :ok, :"a b", "hi"]"#)), r#"[1, (x + 2), :ok, :a b, "hi"]"#);
+        assert_eq!(show(&parse_expr(r#"[1, x + 2, #ok, #"a b", "hi"]"#)), r#"[1, (x + 2), #ok, #a b, "hi"]"#);
         assert_eq!(show(&parse_expr("[[], [1,],]")), "[[], [1]]");
-        assert_eq!(show(&parse_expr(":ok == :true")), "(:ok == :true)");
+        assert_eq!(show(&parse_expr("#ok == #true")), "(#ok == #true)");
     }
 
     #[test]
@@ -4915,10 +4927,10 @@ mod tests {
 
     #[test]
     fn unions_match_and_try() {
-        let m = parse(lex("module M { type R = (:ok, int) | :none; function f(x: R | string): int | :none { return 1; } }").unwrap()).unwrap();
-        assert_eq!(m.types[0].ty.to_string(), "(:ok, int) | :none");
-        assert_eq!(m.functions[0].params[0].ty.to_string(), "(:ok, int) | :none | string");
-        assert_eq!(m.functions[0].ret.to_string(), ":none | int");
+        let m = parse(lex("module M { type R = (#ok, int) | #none; function f(x: R | string): int | #none { return 1; } }").unwrap()).unwrap();
+        assert_eq!(m.types[0].ty.to_string(), "(#ok, int) | #none");
+        assert_eq!(m.functions[0].params[0].ty.to_string(), "(#ok, int) | #none | string");
+        assert_eq!(m.functions[0].ret.to_string(), "#none | int");
         let e = parse_expr("match (x) { 0 -> 1, 1..9 if x > 2 -> 2, \"a:\" + rest -> 3, n: int -> { return 4; } {tea, ...others} -> 5, _ -> 6 }");
         let ExprKind::Match(_, arms) = &e.kind else { panic!() };
         assert_eq!(arms.len(), 6);
@@ -4929,7 +4941,7 @@ mod tests {
         assert_eq!(show(&parse_expr("load(find(id)?)?")), "load(find(id)?)?");
         assert_eq!(show(&parse_expr("user?.name")), "user?.name");
         assert_eq!(show(&parse_expr("binary.match(s, p)")), "binary.match(s, p)");
-        let m = parse(lex("module M { function f((a, b): (int, int)) { let (:ok, u) = g() else { return; }; match (a) { _ -> 1 } } }").unwrap()).unwrap();
+        let m = parse(lex("module M { function f((a, b): (int, int)) { let (#ok, u) = g() else { return; }; match (a) { _ -> 1 } } }").unwrap()).unwrap();
         let body = &m.functions[0].body;
         assert_eq!(m.functions[0].params[0].name, "arg@1");
         assert!(matches!(&body[0], Stmt::LetPattern { pattern: Pattern::Tuple(..), .. }));
@@ -4948,13 +4960,13 @@ mod tests {
     #[test]
     fn generics() {
         let m = parse(lex("extern module lists { function reverse<T>(xs: list<T>): list<T>; } \
-            module M { type Pair<A> = (A, A); function f<K, V>(m: map<K, V>, k: K): Option<Pair<V>> { return :none; } }").unwrap()).unwrap();
+            module M { type Pair<A> = (A, A); function f<K, V>(m: map<K, V>, k: K): Option<Pair<V>> { return #none; } }").unwrap()).unwrap();
         assert_eq!(m.types[0].params, ["A"]);
         assert_eq!(m.types[0].ty.to_string(), "(A, A)");
         let f = &m.functions[0];
         assert_eq!(f.type_params, ["K", "V"]);
         assert_eq!(f.params[0].ty, Type::map(Type::Var("K".into()), Type::Var("V".into())));
-        assert_eq!(f.ret.to_string(), "(:ok, (V, V)) | :none");
+        assert_eq!(f.ret.to_string(), "(#ok, (V, V)) | #none");
         assert_eq!(m.externs[0].functions[0].type_params, ["T"]);
         assert_eq!(m.externs[0].functions[0].ret, Type::list(Type::Var("T".into())));
     }
@@ -4976,8 +4988,8 @@ mod tests {
         assert!(lib("module Core { export native function self<T>(): pid<T> receives T; }").is_ok());
         // `native` stays an ordinary name; a module of the program named
         // `Core` keeps the built-in types.
-        let m = parse(lex("module Core { function f(native: int): Option<int> { let type = native; return (:ok, type); } }").unwrap()).unwrap();
-        assert_eq!(m.functions[0].ret.to_string(), "(:ok, int) | :none");
+        let m = parse(lex("module Core { function f(native: int): Option<int> { let type = native; return (#ok, type); } }").unwrap()).unwrap();
+        assert_eq!(m.functions[0].ret.to_string(), "(#ok, int) | #none");
     }
 }
 

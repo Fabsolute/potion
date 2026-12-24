@@ -4,7 +4,7 @@
 //! Rust type of their own, written once per crate, with an `Encoder` and a
 //! `Decoder` that read and write the BEAM term:
 //!
-//! - `atom` is `rustler::Atom`; an atom literal type (`:ok`) is a unit struct
+//! - `atom` is `rustler::Atom`; an atom literal type (`#ok`) is a unit struct
 //!   `L<n>`;
 //! - a tuple is a tuple struct `T<n>(A, B)`;
 //! - a union is an enum `U<n>` with a variant `V<i>` per member, in the
@@ -18,7 +18,7 @@
 //! Each has `Same` (`=:=`, with its hash) and `View` (the BEAM's term order,
 //! for sorting).
 //!
-//! A value converts between types that fit each other with [`conv`] (`:ok`
+//! A value converts between types that fit each other with [`conv`] (`#ok`
 //! into `atom`, a member into its union, a union into a larger one, and back
 //! where the code has checked the member).
 
@@ -275,7 +275,7 @@ pub fn rust_type(t: &Type) -> String {
             let mut checks = vec![format!("let Ok(ts) = rustler::types::tuple::get_tuple(t) else {{ return false }}; ts.len() == {}", ts.len())];
             for (i, et) in ts.iter().enumerate() {
                 // (Nested values too, when looking cannot recurse: a union of
-                // `(E, (:a, X)) | (E, (:b, X))` reads `E` once.)
+                // `(E, (#a, X)) | (E, (#b, X))` reads `E` once.)
                 if !has_rec(et, &mut Vec::new()) {
                     checks.push(format!("<{}>::shape(ts[{i}])", rust_type(et)));
                 }

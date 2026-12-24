@@ -31,19 +31,19 @@ module ByteCases {
     // The size comes from a variable outside the pattern.
     export function take(b: bytes, n: int): Option<bytes> {
         const bytes[bytes(head, n), ..._] = b else {
-            return :none;
+            return #none;
         };
-        return (:ok, head);
+        return (#ok, head);
     }
 
     export function numbers(n: int, c: int): bytes {
         return bytes[i16(n), u24le(c), f32(1), f64le(2.5), bytes(String.to_bytes("ab"))];
     }
 
-    export function read(b: bytes): (int, int, float, float) | :none {
+    export function read(b: bytes): (int, int, float, float) | #none {
         return match (b) {
             bytes[i16(a), u24le(c), f32(x), f64le(y), ..._] -> (a, c, x, y),
-            _ -> :none,
+            _ -> #none,
         };
     }
 
@@ -94,37 +94,37 @@ module ByteCases {
     // Computed sizes.
     export function framed(p: bytes): Option<bytes> {
         return match (p) {
-            bytes[u16(len), bytes(body, len - 2), ..._] -> (:ok, body),
-            _ -> :none,
+            bytes[u16(len), bytes(body, len - 2), ..._] -> (#ok, body),
+            _ -> #none,
         };
     }
 
     export function after_prefix(p: bytes, prefix: bytes): Option<bytes> {
         const bytes[bytes(_, Bytes.size(prefix)), ...rest] = p else {
-            return :none;
+            return #none;
         };
-        return (:ok, rest);
+        return (#ok, rest);
     }
 
     export function by_map(p: bytes, m: map<atom, int>): Option<bytes> {
         return match (p) {
-            bytes[bytes(x, m.size), ..._] -> (:ok, x),
-            _ -> :none,
+            bytes[bytes(x, m.size), ..._] -> (#ok, x),
+            _ -> #none,
         };
     }
 
     export function divided(p: bytes, d: int): Option<bytes> {
         return match (p) {
-            bytes[bytes(x, 4 / d), ..._] -> (:ok, x),
-            _ -> :none,
+            bytes[bytes(x, 4 / d), ..._] -> (#ok, x),
+            _ -> #none,
         };
     }
 
     // The segment's `n` wins over the parameter `n`.
     export function inner_name(p: bytes, n: int): Option<bytes> {
         return match (p) {
-            bytes[u8(n), bytes(x, n * 2), ..._] -> (:ok, x),
-            _ -> :none,
+            bytes[u8(n), bytes(x, n * 2), ..._] -> (#ok, x),
+            _ -> #none,
         };
     }
 

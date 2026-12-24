@@ -151,7 +151,7 @@ read_map([{K, X} | Rest], D, Env, Path, Acc) ->
         Error -> Error
     end.
 
-%% A missing or `null` Option field is `:none`; a missing field with a
+%% A missing or `null` Option field is `#none`; a missing field with a
 %% default takes the default; extra keys are left out.
 read_fields([], _, _, _, Acc) -> {ok, Acc};
 read_fields([{Key, Field, D, Default} | Rest], Object, Env, Path, Acc) ->

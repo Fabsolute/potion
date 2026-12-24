@@ -4,13 +4,13 @@
 // Run: potion run examples/For.potion demo
 
 module Loops {
-    export type Order = (:paid, string, int) | (:open, string);
+    export type Order = (#paid, string, int) | (#open, string);
 
-    function ping(to: pid<:ping>) {
-        send(to, :ping);
+    function ping(to: pid<#ping>) {
+        send(to, #ping);
     }
 
-    export function demo(): (list<int>, list<int>, map<string, int>, list<string>, list<(int, string)>, int) receives :ping {
+    export function demo(): (list<int>, list<int>, map<string, int>, list<string>, list<(int, string)>, int) receives #ping {
         const xs = [5, 120, 7, 300];
         const doubled = [n in xs -> n * 2];
         const big = [n in xs if n > 100 -> n];
@@ -19,8 +19,8 @@ module Loops {
         const prices = {(name, price) in {"tea": 3, "coffee": 5} -> [name]: price * 2};
 
         // Only the paid orders match the pattern.
-        const orders: list<Order> = [(:paid, "ada", 30), (:open, "bob"), (:paid, "cy", 12)];
-        const paid = [(:paid, who, _) in orders -> who];
+        const orders: list<Order> = [(#paid, "ada", 30), (#open, "bob"), (#paid, "cy", 12)];
+        const paid = [(#paid, who, _) in orders -> who];
 
         // Several sources: the later ones run for every element of the earlier.
         const seats = [row in 1..2, seat in ["a", "b"] if row != 2 || seat == "a" -> (row, seat)];
@@ -30,7 +30,7 @@ module Loops {
         for (const n in 1..3) {
             ping(me);
         }
-        const heard = List.length([n in 1..3 -> receive { :ping -> n }]);
+        const heard = List.length([n in 1..3 -> receive { #ping -> n }]);
         return (doubled, big, prices, paid, seats, heard);
     }
 

@@ -18,30 +18,30 @@ extern module erlang {
 
 /// Lists. Positions count from 0.
 module List {
-    /// The first element, or `:none` for an empty list.
+    /// The first element, or `#none` for an empty list.
     export portable function first<T>(xs: list<T>): Option<T>;
-    function first([]) -> :none;
-    function first([x, ..._]) -> (:ok, x);
+    function first([]) -> #none;
+    function first([x, ..._]) -> (#ok, x);
 
-    /// The last element, or `:none` for an empty list.
+    /// The last element, or `#none` for an empty list.
     export portable function last<T>(xs: list<T>): Option<T> {
-        let found: Option<T> = :none;
+        let found: Option<T> = #none;
         for (const x in xs) {
-            found = (:ok, x);
+            found = (#ok, x);
         }
         return found;
     }
 
-    /// The element at `index` (0 is the first), or `:none` if there is none.
+    /// The element at `index` (0 is the first), or `#none` if there is none.
     export portable function nth<T>(xs: list<T>, index: int): Option<T> {
         let i = index;
         for (const x in xs) {
             if (i == 0) {
-                return (:ok, x);
+                return (#ok, x);
             }
             i -= 1;
         }
-        return :none;
+        return #none;
     }
 
     /// The number of elements.
@@ -89,15 +89,15 @@ module List {
         return lists.all(test, xs);
     }
 
-    /// The first element for which `test` is true, or `:none`.
+    /// The first element for which `test` is true, or `#none`.
     export function find<T>(xs: list<T>, test: (T) => bool): Option<T> {
         match (xs) {
             [] -> {
-                return :none;
+                return #none;
             }
             [x, ...rest] -> {
                 if (test(x)) {
-                    return (:ok, x);
+                    return (#ok, x);
                 }
                 return find(rest, test);
             }

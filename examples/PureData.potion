@@ -6,32 +6,32 @@
 struct Vec2(x: float, y: float);
 
 module PureData {
-    type Shape = (:circle, float) | (:rect, float, float) | :empty;
+    type Shape = (#circle, float) | (#rect, float, float) | #empty;
 
     export pure function area(s: Shape): float {
         return match (s) {
-            (:circle, r) -> 3.0 * r * r,
-            (:rect, w, h) -> w * h,
-            :empty -> 0.0,
+            (#circle, r) -> 3.0 * r * r,
+            (#rect, w, h) -> w * h,
+            #empty -> 0.0,
         };
     }
 
     export pure function divide(a: int, b: int): Result<int, atom> {
         if (b == 0) {
-            return (:error, :division_by_zero);
+            return (#error, #division_by_zero);
         }
-        return (:ok, a / b);
+        return (#ok, a / b);
     }
 
     // `?` returns the error; the rest goes on with the value.
     export pure function ratio(a: int, b: int, c: int): Result<int, atom> {
         const x = divide(a, b)?;
         const y = divide(x, c)?;
-        return (:ok, x + y);
+        return (#ok, x + y);
     }
 
     export pure function first_or_zero(o: Option<int>): int {
-        const (:ok, v) = o else {
+        const (#ok, v) = o else {
             return 0;
         };
         return v;
@@ -46,9 +46,9 @@ module PureData {
 
     export pure function quadrant(p: Vec2): atom {
         return match (p) {
-            Vec2(x: 0.0, y: _) | Vec2(x: _, y: 0.0) -> :axis,
-            Vec2(x, y) if x > 0.0 && y > 0.0 -> :first,
-            _ -> :other,
+            Vec2(x: 0.0, y: _) | Vec2(x: _, y: 0.0) -> #axis,
+            Vec2(x, y) if x > 0.0 && y > 0.0 -> #first,
+            _ -> #other,
         };
     }
 
@@ -61,14 +61,14 @@ module PureData {
 
     export function demo(): (float, Result<int, atom>, Result<int, atom>, int, int, Vec2, atom, int) {
         return (
-            area((:rect, 2.0, 3.0)),
+            area((#rect, 2.0, 3.0)),
             ratio(100, 5, 2),
             ratio(1, 0, 2),
-            first_or_zero((:ok, 7)),
-            Option.unwrap_or(:none, 3),
+            first_or_zero((#ok, 7)),
+            Option.unwrap_or(#none, 3),
             step(Vec2(1.0, y: -1.0), 0.5),
             quadrant(Vec2(2.0, y: 3.0)),
-            first_or_zero(:none),
+            first_or_zero(#none),
         );
     }
 }

@@ -2,7 +2,7 @@ extern module erlang {
     unchecked function integer_to_binary(n: int): string;
 }
 extern module string {
-    unchecked function to_integer(s: string): (int, string) | (:error, atom);
+    unchecked function to_integer(s: string): (int, string) | (#error, atom);
 }
 
 /// Integers.
@@ -13,11 +13,11 @@ module Int {
     }
 
     /// The integer `s` spells: an optional `+` or `-`, then digits, and
-    /// nothing else (no spaces). Otherwise `:none`.
+    /// nothing else (no spaces). Otherwise `#none`.
     export portable function parse(s: string): Option<int> {
         return match (string.to_integer(s)) {
-            (n: int, "") -> (:ok, n),
-            _ -> :none,
+            (n: int, "") -> (#ok, n),
+            _ -> #none,
         };
     }
 

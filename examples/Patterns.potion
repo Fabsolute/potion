@@ -1,36 +1,36 @@
 // `==id` matches a value equal to an existing variable; `pattern as name`
 // also binds the whole matched value; `p1 | p2` matches either.
 module Patterns {
-    export function who(id: int, message: (:user, int)): string {
+    export function who(id: int, message: (#user, int)): string {
         return match (message) {
-            (:user, ==id) -> "me",
-            (:user, _) -> "someone else",
+            (#user, ==id) -> "me",
+            (#user, _) -> "someone else",
         };
     }
 
     // In `let ... else`: the `else` block runs when the value differs.
-    export function greet(id: int, message: (:user, int)): string {
-        let (:user, ==id) = message else {
+    export function greet(id: int, message: (#user, int)): string {
+        let (#user, ==id) = message else {
             return "not me";
         };
         return "hello, me";
     }
 
-    // `whole` is the matched value with its narrowed type, `(:ok, int)`.
+    // `whole` is the matched value with its narrowed type, `(#ok, int)`.
     export function keep_positive(result: Result<int, string>): Result<int, string> {
         return match (result) {
-            (:ok, n) as whole if n > 0 -> whole,
-            (:ok, _) -> (:error, "not positive"),
-            (:error, _) as failure -> failure,
+            (#ok, n) as whole if n > 0 -> whole,
+            (#ok, _) -> (#error, "not positive"),
+            (#error, _) as failure -> failure,
         };
     }
 
     // Several patterns in one arm; they bind the same names.
-    export function day_off(day: (:holiday, string) | (:vacation, string) | :sat | :sun | :work): string {
+    export function day_off(day: (#holiday, string) | (#vacation, string) | #sat | #sun | #work): string {
         return match (day) {
-            :sat | :sun -> "weekend",
-            (:holiday, name) | (:vacation, name) -> name,
-            :work -> "no",
+            #sat | #sun -> "weekend",
+            (#holiday, name) | (#vacation, name) -> name,
+            #work -> "no",
         };
     }
 

@@ -13,8 +13,8 @@ module A {
     export function arm(r: Option<int>): int {
         let x = 0;
         match (r) {
-            (:ok, n) -> { x = n; }
-            :none -> {}
+            (#ok, n) -> { x = n; }
+            #none -> {}
         }
         return x;
     }
@@ -45,12 +45,12 @@ module A {
     }
     export function iflet(xs: list<Option<int>>): int {
         let t = 0;
-        for (const o in xs) { if (const (:ok, v) = o) { t = t + v; continue; } t = t + 1000; }
+        for (const o in xs) { if (const (#ok, v) = o) { t = t + v; continue; } t = t + 1000; }
         return t;
     }
     export function skip(xs: list<Option<int>>): int {
         let t = 0;
-        for (const (:ok, v) in xs) { t = t + v; }
+        for (const (#ok, v) in xs) { t = t + v; }
         return t;
     }
     export function big(): int {
@@ -79,11 +79,11 @@ module A {
             return x;
         };
         match (r) {
-            (:ok, x) -> {
+            (#ok, x) -> {
                 if (c) { }
                 return (x, h(5));
             }
-            :none -> {}
+            #none -> {}
         }
         return (x, h(5));
     }

@@ -7,7 +7,7 @@ module Json {
     /// Any JSON value, for JSON of no fixed shape: `Json.decode<Json>(text)`.
     /// A number with a fraction or an exponent is a `float`, any other an
     /// `int`.
-    export type Json = :null | bool | int | float | string | list<Json> | map<string, Json>;
+    export type Json = #null | bool | int | float | string | list<Json> | map<string, Json>;
 
     /// The value of type `T` that `text` holds, or an error naming the
     /// place, as `[2].age: expected int, found string`.

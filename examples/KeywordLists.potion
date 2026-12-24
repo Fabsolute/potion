@@ -1,6 +1,6 @@
-// Keyword lists: `[port: 4000, :inet]` is the list `[(:port, 4000), :inet]`,
+// Keyword lists: `[port: 4000, #inet]` is the list `[(#port, 4000), #inet]`,
 // the options and settings lists of Erlang and Elixir. The type is written
-// the same way: `[port: int, :inet]` is `list<(:port, int) | :inet>`.
+// the same way: `[port: int, #inet]` is `list<(#port, int) | #inet>`.
 // `Keyword` reads them, with the type the key has in the list's type.
 // Run: potion run examples/KeywordLists.potion demo
 
@@ -12,34 +12,34 @@ extern module proplists {
 
 module KeywordLists {
     // Every key is optional, may come more than once, and the order stays.
-    export type Options = [port: int, name: string, "x-request-id": string, :inet, :verbose];
+    export type Options = [port: int, name: string, "x-request-id": string, #inet, #verbose];
 
     // Patterns take the same form: `[port: p, ...rest]` matches a list
-    // whose first entry is `(:port, p)`.
+    // whose first entry is `(#port, p)`.
     function describe(options: Options): string {
         return match (options) {
             [] -> "no options",
             [port: p, ...rest] -> "port ${p} first, then ${List.length(rest)} more",
-            [:inet, ..._] -> "IPv4 first",
+            [#inet, ..._] -> "IPv4 first",
             _ -> "something else first",
         };
     }
 
     // A spread mixes in other entries; a key in brackets is computed.
     function with_name(options: Options, verbose: bool): Options {
-        const key = :name;
-        return [[key]: "web", ...options, ...(verbose ? [:verbose] : [])];
+        const key = #name;
+        return [[key]: "web", ...options, ...(verbose ? [#verbose] : [])];
     }
 
-    // `Keyword.get(options, :port)` is an `Option<int>`: the first one.
+    // `Keyword.get(options, #port)` is an `Option<int>`: the first one.
     function port(options: Options): int {
-        return Keyword.get(options, :port) |> Option.unwrap_or(80);
+        return Keyword.get(options, #port) |> Option.unwrap_or(80);
     }
 
     export function demo(): (string, Options, bool, list<atom | string>, (int, int, bool)) {
-        const options: Options = [port: 4000, :inet, "x-request-id": "a1", port: 4001];
+        const options: Options = [port: 4000, #inet, "x-request-id": "a1", port: 4001];
         const named = with_name(options, true);
-        const read = (port(options), List.length(Keyword.get_all(options, :port)), Keyword.has(options, :inet));
-        return (describe(options), named, proplists.get_bool(:verbose, named), proplists.get_keys(named), read);
+        const read = (port(options), List.length(Keyword.get_all(options, #port)), Keyword.has(options, #inet));
+        return (describe(options), named, proplists.get_bool(#verbose, named), proplists.get_keys(named), read);
     }
 }

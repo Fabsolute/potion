@@ -7,7 +7,7 @@ partial module Bank {
     }
 
     test "refuses a negative amount" {
-        assert const (:error, (_, text)) = try withdraw(100, -5);
+        assert const (#error, (_, text)) = try withdraw(100, -5);
         assert text == "amount can't be negative";
     }
 }

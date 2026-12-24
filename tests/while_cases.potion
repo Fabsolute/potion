@@ -61,9 +61,9 @@ module W {
             t = t + parse(s)?;
             rest = more;
         }
-        return (:ok, t);
+        return (#ok, t);
     }
     function parse(s: string): Result<int, string> {
-        return match (Int.parse(s)) { (:ok, n) -> (:ok, n), :none -> (:error, s) };
+        return match (Int.parse(s)) { (#ok, n) -> (#ok, n), #none -> (#error, s) };
     }
 }

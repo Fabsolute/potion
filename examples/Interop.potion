@@ -35,9 +35,9 @@ module Interop {
 
     export function status(ok: bool): atom {
         if (ok) {
-            return :ok;
+            return #ok;
         }
-        return :"not ok";
+        return #"not ok";
     }
 
     export function name_size(a: atom): int {

@@ -11,11 +11,11 @@
 //! module PotionRepl7 {
 //!     type ...;                // the prompt's types and functions
 //!     function ...
-//!     export function run(p0: T0, p1: T1): (:ok, V, T0, T1, N) {
+//!     export function run(p0: T0, p1: T1): (#ok, V, T0, T1, N) {
 //!         let a = p0;          // the prompt's variables (`const` stays `const`)
 //!         const b = p1;
 //!         <the input>          // its last expression: `const potion_repl_value = ...`
-//!         return (:ok, potion_repl_value, a, b, n);
+//!         return (#ok, potion_repl_value, a, b, n);
 //!     }
 //! }
 //! ```
@@ -186,7 +186,7 @@ const NEXT: &str = "potion_repl_next_";
 
 /// The input with each of `names` written `NEXT` + name after the `let` or
 /// `const` that declares it again (not where it is a field's name, after a
-/// `.` or before a `:` in a struct or call, nor in an atom, `:n`).
+/// `.` or before a `:` in a struct or call, nor in an atom, `#n`).
 fn rename_redeclared(text: &str, names: &[String]) -> String {
     use crate::lexer::{Tok, TemplatePart, Token};
     fn flatten<'a>(tokens: &'a [Token], out: &mut Vec<&'a Token>) {
@@ -222,13 +222,10 @@ fn rename_redeclared(text: &str, names: &[String]) -> String {
             }
             end += 1;
         }
-        // A value ends at such a token: a `:` after it is not an atom's.
-        let ends = |t: &Tok| matches!(t, Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::True | Tok::False | Tok::RParen | Tok::RBracket | Tok::RBrace);
         for i in end..all.len() {
             let before = &all[i - 1].tok;
             let named = all.get(i + 1).is_some_and(|n| n.tok == Tok::Colon) && matches!(before, Tok::LParen | Tok::Comma | Tok::LBrace);
-            let atom = *before == Tok::Colon && (i < 2 || !ends(&all[i - 2].tok));
-            let field = *before == Tok::Dot || named || atom;
+            let field = *before == Tok::Dot || named;
             if ident(all[i]) && !field {
                 at.push((all[i].span.line, all[i].span.col, name.as_str()));
             }
@@ -461,7 +458,7 @@ impl Session {
         for d in decls.iter().filter(|d| d.place == Place::Inside) {
             g.part(&d.text);
         }
-        let (text, vars, tail) = body.unwrap_or(("", &[], "return (:ok,);"));
+        let (text, vars, tail) = body.unwrap_or(("", &[], "return (#ok,);"));
         let params: Vec<String> = (0..vars.len()).map(|i| format!("p{i}: int")).collect();
         g.push(&format!("    export function run({}): atom {{", params.join(", ")));
         for (i, v) in vars.iter().enumerate() {
@@ -633,7 +630,7 @@ impl Session {
         for (i, n) in new.iter().enumerate() {
             tail.push_str(&format!("        const potion_repl_keep{i} = {n};\n"));
         }
-        tail.push_str("        return :ok;");
+        tail.push_str("        return #ok;");
         let files = self.generate(&self.decls, Some((text, &self.vars, &tail)));
         let outputs = self.compile(&files, self.prompt_types(&self.vars, None), true)?;
         let module = self.module_name();
@@ -744,7 +741,7 @@ impl Session {
         for ((n, c), t) in new.iter().zip(&constant).zip(&types) {
             after.push((Var { name: shown(n), ty: t.clone(), constant: *c }, n.clone()));
         }
-        let mut returned = vec!["(:ok".to_string()];
+        let mut returned = vec!["(#ok".to_string()];
         let mut ret = vec![Type::AtomLit("ok".into())];
         if let Some(v) = &value {
             returned.push(shown_name.clone().unwrap_or_else(|| VALUE.into()));
@@ -887,7 +884,7 @@ impl Session {
                 continue;
             }
             self.count += 1;
-            let files = self.generate(&self.decls, Some(("", std::slice::from_ref(&v), "        return (:ok,);")));
+            let files = self.generate(&self.decls, Some(("", std::slice::from_ref(&v), "        return (#ok,);")));
             match self.compile(&files, self.prompt_types(std::slice::from_ref(&v), Some(Type::Tuple(vec![Type::AtomLit("ok".into())]))), false) {
                 Ok(_) => keep.push(v),
                 Err(_) => said.push(format!("dropped `{}`: its type `{}` changed", v.name, v.ty)),

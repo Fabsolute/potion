@@ -145,15 +145,15 @@ supervisor Store {
 module Config {
     export function port(): int {
         return match (Env.get("PORT")) {
-            (:ok, text) -> Option.unwrap_or(Int.parse(text), 8080),
-            :none -> 8080,
+            (#ok, text) -> Option.unwrap_or(Int.parse(text), 8080),
+            #none -> 8080,
         };
     }
 }
 ```
 
-- `Env.get(name)` is `:none` when the variable is not set. A variable set to
-  nothing (`PORT=`) is set: `(:ok, "")`.
+- `Env.get(name)` is `#none` when the variable is not set. A variable set to
+  nothing (`PORT=`) is set: `(#ok, "")`.
 - `Env.require(name)` gives the value, or stops with the error
   `{missing_env, <<"DB_PASSWORD">>}`. In a supervisor's entry, that stops
   the supervisor from starting, so an application does not start without
@@ -201,7 +201,7 @@ environment (`application:get_env`). A `config` block sets them:
 ```potion
 // file: src/Config.potion
 config {
-    logger: [level: :info],
+    logger: [level: #info],
     my_dep: [url: Env.require("DB_URL"), pool_size: 5],
 }
 ```

@@ -263,8 +263,8 @@ atom(A) ->
         _ -> false
     end,
     case Plain of
-        true -> [$: | Text];
-        false -> [$:, string(unicode:characters_to_binary(Text))]
+        true -> [$# | Text];
+        false -> [$#, string(unicode:characters_to_binary(Text))]
     end.
 
 string(B) ->

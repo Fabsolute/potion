@@ -1335,7 +1335,7 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
         &[clause(l, &[s.clone(), t.clone()], &[remote(l, "gen_server", "start_link", &[me.clone(), idle_init.clone(), nil.clone()])])],
     ));
     // Every reply calls 'idle@'(), which with an idle time set starts the
-    // idle timer anew (its own message, so that a user's `:timeout` is an
+    // idle timer anew (its own message, so that a user's `#timeout` is an
     // ordinary message); the gen_server timeout is never used:
     //   'idle@'() -> case erlang:get('idle@') of
     //       undefined -> infinity;

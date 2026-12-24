@@ -25,7 +25,7 @@ server Cart(user_id: int, limit: int = 10, items: list<string> = []) {
         return {...state, limit: state.limit / (state.limit - state.limit)};
     }
 
-    receive(state: Cart, message: :clear): Cart {
+    receive(state: Cart, message: #clear): Cart {
         return {...state, items: []};
     }
 }
@@ -69,8 +69,8 @@ module Carts {
 
         // `manual`: nothing is opened on first use.
         const entered = match (App.Room.start("Lund", 3)) {
-            (:ok, room) -> room.enter(),
-            (:error, :already_started) -> "taken",
+            (#ok, room) -> room.enter(),
+            (#error, #already_started) -> "taken",
         };
         return (guest, App.Cart(42).items(), open, entered);
     }
@@ -78,8 +78,8 @@ module Carts {
     // `find` does not open: `none` for a key that is not open.
     export function find(user: int): bool {
         return match (App.Cart.find(user)) {
-            (:ok, _) -> true,
-            :none -> false,
+            (#ok, _) -> true,
+            #none -> false,
         };
     }
 

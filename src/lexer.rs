@@ -15,6 +15,8 @@ pub enum Tok {
     /// A string with values in it, `"Hello ${name}"`: its text parts
     /// (escapes resolved) and the tokens of each `${...}` (ending in `Eof`).
     Template(Vec<TemplatePart>),
+    /// An atom: `#ok`, `#module`, `#"two words"` (its name).
+    Atom(String),
     // keywords
     Module,
     Export,
@@ -87,13 +89,14 @@ impl Tok {
             Tok::Int(s) | Tok::Float(s) => format!("number `{s}`"),
             Tok::Str(_) | Tok::Template(_) => "string literal".to_string(),
             Tok::Regex(..) => "regex literal".to_string(),
+            Tok::Atom(a) => format!("atom `#{}`", crate::ast::atom_text(a)),
             Tok::Eof => "end of file".to_string(),
             other => format!("`{}`", other.symbol()),
         }
     }
 
     /// The text of a keyword token (`module`, `if`, ...), which can still be
-    /// an atom (`:module`), a map key (`{module: 1}`) or a field (`m.module`).
+    /// a map key (`{module: 1}`) or a field (`m.module`).
     pub fn keyword(&self) -> Option<&'static str> {
         match self {
             Tok::Module | Tok::Export | Tok::Pure | Tok::Function | Tok::Return | Tok::Let | Tok::If | Tok::Else
@@ -155,7 +158,7 @@ impl Tok {
             Tok::FatArrow => "=>",
             Tok::PipeGt => "|>",
             Tok::Question => "?",
-            Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Regex(..) | Tok::Eof => "?",
+            Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Regex(..) | Tok::Atom(_) | Tok::Eof => "?",
         }
     }
 }
@@ -250,6 +253,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
     let mut out = Vec::new();
     // `///` lines, by the index of the token they come before.
     let mut docs: Vec<(usize, Span, Vec<String>)> = Vec::new();
+    // Set by `#"`: the string that follows is an atom's name.
+    let mut atom_at: Option<Span> = None;
 
     macro_rules! bump {
         () => {{
@@ -326,6 +331,26 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                 flags.push(f);
             }
             out.push(Token { tok: Tok::Regex(pattern, flags), span, doc: None });
+            continue;
+        }
+        // `#ok`, `#module`, `#"two words"`: an atom.
+        if c == '#' {
+            bump!();
+            match chars.get(i) {
+                Some(&n) if n.is_ascii_alphabetic() || n == '_' => {
+                    let mut s = String::new();
+                    while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                        s.push(bump!());
+                    }
+                    // `#valid?`, as Elixir names them.
+                    if i < chars.len() && (chars[i] == '?' || (chars[i] == '!' && chars.get(i + 1) != Some(&'='))) {
+                        s.push(bump!());
+                    }
+                    out.push(Token { tok: Tok::Atom(s), span, doc: None });
+                }
+                Some('"') => atom_at = Some(span),
+                _ => return Err(CompileError::new("`#` starts an atom, with its name right after it: `#ok`, `#\"two words\"`", span)),
+            }
             continue;
         }
         if c.is_ascii_alphabetic() || c == '_' {
@@ -486,7 +511,12 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                     other => s.push(other),
                 }
             }
-            if parts.is_empty() {
+            if let Some(at) = atom_at.take() {
+                if !parts.is_empty() {
+                    return Err(CompileError::new("an atom's name is fixed: `#\"...\"` cannot hold `${...}`", at));
+                }
+                out.push(Token { tok: Tok::Atom(s), span: at, doc: None });
+            } else if parts.is_empty() {
                 out.push(Token { tok: Tok::Str(s), span, doc: None });
             } else {
                 parts.push(TemplatePart::Text(s));
@@ -566,11 +596,26 @@ mod tests {
 
     #[test]
     fn lexes_strings_and_brackets() {
-        let toks: Vec<Tok> = lex(r#"["a\"b\n", :ok]"#).unwrap().into_iter().map(|t| t.tok).collect();
+        let toks: Vec<Tok> = lex(r#"["a\"b\n", #ok, #"two words", #module, #valid?]"#).unwrap().into_iter().map(|t| t.tok).collect();
         assert_eq!(
             toks,
-            [Tok::LBracket, Tok::Str("a\"b\n".into()), Tok::Comma, Tok::Colon, Tok::Ident("ok".into()), Tok::RBracket, Tok::Eof]
+            [
+                Tok::LBracket,
+                Tok::Str("a\"b\n".into()),
+                Tok::Comma,
+                Tok::Atom("ok".into()),
+                Tok::Comma,
+                Tok::Atom("two words".into()),
+                Tok::Comma,
+                Tok::Atom("module".into()),
+                Tok::Comma,
+                Tok::Atom("valid?".into()),
+                Tok::RBracket,
+                Tok::Eof
+            ]
         );
+        assert!(lex("# ok").unwrap_err().message.contains("`#` starts an atom"));
+        assert!(lex(r#"#"a ${b}""#).unwrap_err().message.contains("cannot hold `${...}`"));
         assert!(lex("\"abc").unwrap_err().message.contains("unterminated"));
         assert!(lex(r#""\q""#).unwrap_err().message.contains("unknown escape"));
     }

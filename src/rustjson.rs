@@ -260,7 +260,7 @@ fn kinds(s: &Spec) -> Vec<u8> {
 }
 
 /// The members of a union type, paired with its description's: atom
-/// literals (but `:null`) are one member, the others follow in order.
+/// literals (but `#null`) are one member, the others follow in order.
 fn union_members(ds: &[Spec], t: &Type) -> Vec<(Spec, Type)> {
     let ms = members(t);
     let others: Vec<Type> = ms.iter().filter(|m| !matches!(m, Type::AtomLit(a) if a != "null")).cloned().collect();
@@ -298,7 +298,7 @@ fn none(t: &Type) -> String {
     conv(&rust_type(&n), &n, t)
 }
 
-/// Is a field of this type an `Option` (missing is `:none`)?
+/// Is a field of this type an `Option` (missing is `#none`)?
 fn is_option(t: &Type) -> bool {
     let t = if matches!(t, Type::Rec(..)) { unfold(t) } else { t.clone() };
     let ms = members(&t);

@@ -1,19 +1,37 @@
-// The lib's Atom helpers: an atom's text, and the atom of a text.
+// Atoms: how they are written, and the lib's Atom helpers (an atom's
+// text, and the atom of a text).
 // Run: potion run examples/Atoms.potion demo
 
 module Atoms {
+    // `#` and the name. A name that is not a plain name goes in quotes, and
+    // keywords are names too.
+    export function spelled(): list<atom> {
+        return [#ok, #not_found, #valid?, #"two words", #module];
+    }
+
+    // The same in types, map keys and map access: `{#tea: 3}` is
+    // `{tea: 3}`, and `m[#tea]` is `m.tea`.
+    export function stock(want: atom): (int, int | #none) {
+        const m: map<atom, int> = {#tea: 3, coffee: 4};
+        const left = match (Map.get(m, want)) {
+            (#ok, n) -> n,
+            #none -> #none,
+        };
+        return (m[#tea] + m.coffee, left);
+    }
+
     // "guest"
     export function name(): string {
-        return Atom.to_string(:guest);
+        return Atom.to_string(#guest);
     }
 
     // A status read from text from outside: only atoms the program knows
-    // (`:active`, `:closed`) come back, other text makes no new atom.
+    // (`#active`, `#closed`) come back, other text makes no new atom.
     export function status(text: string): atom {
         return match (Atom.to_existing_atom(text)) {
-            (:ok, :active) -> :active,
-            (:ok, :closed) -> :closed,
-            _ -> :unknown,
+            (#ok, #active) -> #active,
+            (#ok, #closed) -> #closed,
+            _ -> #unknown,
         };
     }
 

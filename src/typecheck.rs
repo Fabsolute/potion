@@ -458,7 +458,7 @@ fn check_server(module: &Module) -> Result<Option<Type>> {
                 let reason_ok = f.params.get(1).is_some_and(|p| {
                     let mut got: Vec<String> = p.ty.members().iter().map(|m| m.to_string()).collect();
                     got.sort();
-                    got == [":normal", ":noproc", ":shutdown", "(:crash, string)"].iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
+                    got == ["#normal", "#noproc", "#shutdown", "(#crash, string)"].iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
                 });
                 if f.params.len() != 2 || !takes_state || !reason_ok || f.ret != Type::Void || f.visibility == Visibility::Export {
                     return shape("`terminate` runs when the server ends, with its last state and why: `function terminate(state: S, reason: ExitReason)` (not exported, no return value)");
@@ -538,7 +538,7 @@ fn example_of(t: &Type) -> &'static str {
         Type::Float => "1.5",
         Type::String => "\"ada\"",
         Type::Bool => "true",
-        Type::Atom | Type::AtomLit(_) => ":a",
+        Type::Atom | Type::AtomLit(_) => "#a",
         _ => "...",
     }
 }
@@ -1396,8 +1396,8 @@ pub fn file_warnings(module: &Module, siblings: &[&Module]) -> Vec<Warning> {
     out
 }
 
-/// A topic whose crash can stop its supervisor: under `:one_for_one` (also
-/// the default), or under `:rest_for_one` after other children, the
+/// A topic whose crash can stop its supervisor: under `#one_for_one` (also
+/// the default), or under `#rest_for_one` after other children, the
 /// members end with the topic and each one counts as a restart.
 fn topic_warnings(module: &Module, out: &mut Vec<Warning>) {
     let Some(sup) = &module.supervisor else { return };
@@ -1412,13 +1412,13 @@ fn topic_warnings(module: &Module, out: &mut Vec<Warning>) {
             continue;
         }
         let why = if sup.strategy == "one_for_one" {
-            "restarts its children one by one (`:one_for_one`, also the default)".to_string()
+            "restarts its children one by one (`#one_for_one`, also the default)".to_string()
         } else {
-            "lists children before it, which `:rest_for_one` restarts one by one".to_string()
+            "lists children before it, which `#rest_for_one` restarts one by one".to_string()
         };
         out.push(Warning::new(
             format!(
-                "topic `{}`: supervisor `{}` {why}. When the topic ends, its members end too, and each one counts as a restart: more than {} stop `{}`. List the topic first and write `supervisor {}(strategy: :rest_for_one)`",
+                "topic `{}`: supervisor `{}` {why}. When the topic ends, its members end too, and each one counts as a restart: more than {} stop `{}`. List the topic first and write `supervisor {}(strategy: #rest_for_one)`",
                 c.name, module.name, sup.max_restarts, module.name, module.name
             ),
             c.span,
@@ -1743,7 +1743,7 @@ pub fn needs_hidden(b: &Bound, others: &Interfaces) -> bool {
         })
 }
 
-/// The argument that says what `T` is: `0`, `0.0` or `:int64` for a number,
+/// The argument that says what `T` is: `0`, `0.0` or `#int64` for a number,
 /// the `__struct__` of a struct.
 fn hidden_value(e: ExprKind, span: Span) -> Expr {
     let mut e = Expr::new(e, span);
@@ -1794,7 +1794,7 @@ fn implemented(s: &str, args: &[Type], iface: &str) -> Option<Vec<Type>> {
 }
 
 /// Recursive types and structs need a value that can be built without
-/// another one of them inside (`| :none`, a list): an error for `module` (a
+/// another one of them inside (`| #none`, a list): an error for `module` (a
 /// struct) or one of its `type`s that has none.
 fn buildable(module: &Module) -> Result<()> {
     use std::collections::HashSet;
@@ -1833,7 +1833,7 @@ fn buildable(module: &Module) -> Result<()> {
         return Err(CompileError::new(
             format!(
                 "struct `{short}` can never be built: every value would need another `{short}` inside; \
-                 let a field also be something else (`next: {short} | :none = :none`) or hold a list (`list<{short}>`)"
+                 let a field also be something else (`next: {short} | #none = #none`) or hold a list (`list<{short}>`)"
             ),
             module.span,
         ));
@@ -1844,7 +1844,7 @@ fn buildable(module: &Module) -> Result<()> {
             return Err(CompileError::new(
                 format!(
                     "type `{}` has no values: every value would need another one inside; \
-                     add a case without it (`| :none`) or hold a list (`list<{}>`)",
+                     add a case without it (`| #none`) or hold a list (`list<{}>`)",
                     d.name, d.name
                 ),
                 d.span,
@@ -2272,7 +2272,7 @@ impl FnCtx<'_> {
                         let t = self.expr(value, scopes)?;
                         if t != Type::Bool {
                             return Err(CompileError::new(
-                                format!("`assert` takes a bool, as in `assert total == 31;` (or a pattern: `assert const (:ok, n) = value;`); found `{t}`"),
+                                format!("`assert` takes a bool, as in `assert total == 31;` (or a pattern: `assert const (#ok, n) = value;`); found `{t}`"),
                                 value.span,
                             ));
                         }
@@ -2516,7 +2516,7 @@ impl FnCtx<'_> {
                         // Native code knows an atom's text only from its type.
                         if self.pure && t.members().contains(&Type::Atom) {
                             return Err(CompileError::new(
-                                format!("cannot put an `atom` into a string in a pure function yet (`${{...}}` takes atom literals such as `:ok`, and unions of them); found `{t}`"),
+                                format!("cannot put an `atom` into a string in a pure function yet (`${{...}}` takes atom literals such as `#ok`, and unions of them); found `{t}`"),
                                 v.span,
                             ));
                         }
@@ -2662,7 +2662,7 @@ impl FnCtx<'_> {
                     }
                     // A server as it is (a pid, a registered name, a key):
                     // the run time watches the process there now, or sends
-                    // `:noproc` at once.
+                    // `#noproc` at once.
                     let pt = self.expr(&mut args[0], scopes)?;
                     if !matches!(pt, Type::Pid(_) | Type::Server(_)) {
                         return Err(CompileError::new(format!("`monitor` watches a process, a `pid<T>` or a server; found `{pt}`"), args[0].span));
@@ -2724,7 +2724,7 @@ impl FnCtx<'_> {
                     Type::Void
                 } else if name == "demonitor" {
                     if args.len() != 1 {
-                        return Err(CompileError::new("`demonitor` takes the `ref<:monitor>` that `monitor` gave", span));
+                        return Err(CompileError::new("`demonitor` takes the `ref<#monitor>` that `monitor` gave", span));
                     }
                     let t = self.expr(&mut args[0], scopes)?;
                     coerce(&tagged_ref("monitor"), &mut args[0], &t)?;
@@ -2733,7 +2733,7 @@ impl FnCtx<'_> {
                     Type::Void
                 } else if name == "cancel_timer" {
                     if args.len() != 1 {
-                        return Err(CompileError::new("`cancel_timer` takes the `ref<:timer>` that `send_after` gave", span));
+                        return Err(CompileError::new("`cancel_timer` takes the `ref<#timer>` that `send_after` gave", span));
                     }
                     let t = self.expr(&mut args[0], scopes)?;
                     coerce(&tagged_ref("timer"), &mut args[0], &t)?;
@@ -2968,7 +2968,7 @@ impl FnCtx<'_> {
                     Type::Map(kt, vt) if !has_unknown(&tt) && (**kt == Type::Atom || list_widens(&Type::Atom, kt)) => (**vt).clone(),
                     Type::Map(kt, _) if !has_unknown(&tt) => {
                         return Err(CompileError::new(
-                            format!("`.{field}` reads the atom key `:{field}`, but this map has `{kt}` keys: write `[\"{field}\"]` for a string key"),
+                            format!("`.{field}` reads the atom key `#{field}`, but this map has `{kt}` keys: write `[\"{field}\"]` for a string key"),
                             span,
                         ))
                     }
@@ -3254,7 +3254,7 @@ impl FnCtx<'_> {
                     rt = if literal_to_int64(r)? { Type::Int64 } else { Type::Int };
                     lt = rt.clone();
                 }
-                // `xs == []`, `t == (:a, 1)`: a literal list, tuple or map takes
+                // `xs == []`, `t == (#a, 1)`: a literal list, tuple or map takes
                 // the other side's type (an empty one, or numbers that convert).
                 let literal = |e: &Expr| matches!(e.kind, ExprKind::List(_) | ExprKind::Tuple(_) | ExprKind::Map(_));
                 if matches!(op, BinOp::Eq | BinOp::Ne) && lt != rt {
@@ -3336,7 +3336,7 @@ impl FnCtx<'_> {
                         span,
                     ));
                 }
-                // `Keyword.get(options, :port)`: the result's type comes from
+                // `Keyword.get(options, #port)`: the result's type comes from
                 // the key.
                 if sig.lib && m == "Keyword" && matches!(func.as_str(), "get" | "get_all" | "has") && args.len() == 2 {
                     let t = self.keyword_call(func, args, scopes, span)?;
@@ -3350,7 +3350,7 @@ impl FnCtx<'_> {
                     e.ty = Some(t.clone());
                     return Ok(t);
                 }
-                // `Task.await_within` of a `task<void>`: `:ok | :none`.
+                // `Task.await_within` of a `task<void>`: `#ok | #none`.
                 if sig.lib && m == "Task" && func == "await_within" && args.len() == 2 {
                     if let Type::Native(n, ts) = self.expr(&mut args[0].clone(), scopes)? {
                         if n == "task" && ts[0] == Type::Void {
@@ -4324,7 +4324,7 @@ impl FnCtx<'_> {
         Ok(t)
     }
 
-    /// `value?`: the `T` of an `(:ok, T)` member (`void` for `:ok`); the other
+    /// `value?`: the `T` of an `(#ok, T)` member (`void` for `#ok`); the other
     /// members are returned from the function, so its return type must take them.
     fn try_expr(&self, inner: &mut Expr, scopes: &Scopes, span: Span) -> Result<Type> {
         if self.infer.is_some() {
@@ -4358,13 +4358,13 @@ impl FnCtx<'_> {
         let (ok, errors) = try_split(&t);
         if ok.is_empty() {
             return Err(CompileError::new(
-                format!("`?` needs a value with an `(:ok, value)` or `:ok` member, found `{t}`"),
+                format!("`?` needs a value with an `(#ok, value)` or `#ok` member, found `{t}`"),
                 inner.span,
             ));
         }
         let atom_ok = ok.iter().any(|t| *t == Type::Void);
         if atom_ok && ok.len() > 1 {
-            return Err(CompileError::new(format!("`?` cannot take apart `{t}`: it has both `:ok` and `(:ok, value)`; use `match`"), span));
+            return Err(CompileError::new(format!("`?` cannot take apart `{t}`: it has both `#ok` and `(#ok, value)`; use `match`"), span));
         }
         if self.ret == Type::Void && !errors.is_empty() {
             return Err(CompileError::new(
@@ -4903,7 +4903,7 @@ impl FnCtx<'_> {
             return Err(CompileError::new(format!("the condition of `c ? a : b` must be a `bool`, found `{ct}`"), c.span));
         }
         let mut types: Vec<(usize, Type)> = Vec::new();
-        // `c ? :big :small` reads `small` as a variable.
+        // `c ? #big :small`, written as atoms were, reads `small` as a variable.
         let atom_then = matches!(a.kind, ExprKind::Atom(_));
         for (i, side) in [&mut **a, &mut **b].into_iter().enumerate() {
             if matches!(side.kind, ExprKind::Raise(_)) {
@@ -4916,7 +4916,7 @@ impl FnCtx<'_> {
             let t = t.map_err(|mut err| {
                 if let (true, 1, ExprKind::Var(name)) = (atom_then, i, &side.kind) {
                     if err.message.starts_with("unknown variable") {
-                        err.message = format!("unknown variable `{name}` (for the atom, write `: :{name}`: the first `:` separates the two values)");
+                        err.message = format!("unknown variable `{name}` (for the atom, write `#{name}`)");
                     }
                 }
                 err
@@ -5436,11 +5436,11 @@ impl FnCtx<'_> {
     fn keyword_call(&self, func: &str, args: &mut [Expr], scopes: &Scopes, span: Span) -> Result<Type> {
         let lt = self.expr(&mut args[0], scopes)?;
         let Type::List(elem) = &lt else {
-            return Err(CompileError::new(format!("`Keyword.{func}` reads a keyword list, as in `[port: 4000, :inet]`, found `{lt}`"), args[0].span));
+            return Err(CompileError::new(format!("`Keyword.{func}` reads a keyword list, as in `[port: 4000, #inet]`, found `{lt}`"), args[0].span));
         };
         let ExprKind::Atom(key) = &args[1].kind else {
             return Err(CompileError::new(
-                format!("the key of `Keyword.{func}` is written as an atom, as in `Keyword.{func}(options, :port)`: the type of the result comes from it"),
+                format!("the key of `Keyword.{func}` is written as an atom, as in `Keyword.{func}(options, #port)`: the type of the result comes from it"),
                 args[1].span,
             ));
         };
@@ -5461,18 +5461,18 @@ impl FnCtx<'_> {
             for m in elem.members() {
                 match m {
                     Type::Tuple(ts) if ts.len() == 2 => match &ts[0] {
-                        Type::AtomLit(k) => keys.push(format!("`:{k}`")),
+                        Type::AtomLit(k) => keys.push(format!("`#{k}`")),
                         Type::String => keys.push("string keys".into()),
                         _ => {}
                     },
-                    Type::AtomLit(a) if func == "has" => keys.push(format!("`:{a}`")),
+                    Type::AtomLit(a) if func == "has" => keys.push(format!("`#{a}`")),
                     _ => {}
                 }
             }
             keys.dedup();
             let has = if keys.is_empty() { format!("it has no {}", if func == "has" { "keys or atoms" } else { "keys" }) } else { format!("it has {}", keys.join(", ")) };
-            let what = if func == "has" { format!("holds neither `:{key}` nor `(:{key}, ...)`") } else { format!("has no key `:{key}`") };
-            let hint = if bare { format!(" (`:{key}` is there as an atom: `Keyword.has(options, :{key})` tells if it is)") } else { String::new() };
+            let what = if func == "has" { format!("holds neither `#{key}` nor `(#{key}, ...)`") } else { format!("has no key `#{key}`") };
+            let hint = if bare { format!(" (`#{key}` is there as an atom: `Keyword.has(options, #{key})` tells if it is)") } else { String::new() };
             return Err(CompileError::new(format!("a `{lt}` {what}: {has}{hint}"), span));
         }
         let value = common_type(&values);
@@ -5514,7 +5514,7 @@ impl FnCtx<'_> {
                 e.ty = Some(t.clone());
                 Ok(t)
             }
-            // `[:inet, ...(on ? [port: 1] : [])]` where a list type is
+            // `[#inet, ...(on ? [port: 1] : [])]` where a list type is
             // expected: the spread parts and the values are checked against
             // it.
             ExprKind::ListCons(..) | ExprKind::ListConcat(..) if matches!(expected, Some(Type::List(elem)) if !has_unknown(elem)) => {
@@ -5992,7 +5992,7 @@ impl FnCtx<'_> {
                     span,
                 ))
             }
-            Type::Atom => return none("reading one would create atoms: use atom literals, as in `:open | :closed`"),
+            Type::Atom => return none("reading one would create atoms: use atom literals, as in `#open | #closed`"),
             Type::Tuple(_) => return none("use a struct, whose fields have names"),
             Type::Interface(..) => return none("its structs differ, and reading it could not tell which one: read or write a struct"),
             _ => return none(""),
@@ -6260,7 +6260,7 @@ fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut HashMap<String, V
             ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
             collect_vars(pr, ar, vars, out);
         }
-        // `Option<T>` against `(:ok, int)`: each member of the argument lines
+        // `Option<T>` against `(#ok, int)`: each member of the argument lines
         // up with the parameter member it can belong to.
         (Type::Union(pm), a) => {
             // An argument that fits no member (an error, reported later)
@@ -6702,8 +6702,8 @@ fn atom_lits(t: &Type, out: &mut Vec<String>) {
     }
 }
 
-/// `ref<:tag>`: the reference that `monitor` (`:monitor`) or `send_after`
-/// (`:timer`) gives.
+/// `ref<#tag>`: the reference that `monitor` (`#monitor`) or `send_after`
+/// (`#timer`) gives.
 fn tagged_ref(tag: &str) -> Type {
     Type::Native("ref".into(), vec![Type::AtomLit(tag.into())])
 }
@@ -6742,7 +6742,7 @@ fn shorthand_hint(mut err: CompileError, entries: &[(Expr, Expr)]) -> CompileErr
 /// Converts `items` (of types `types`) to one common type and returns it:
 /// their common type (numbers mix to float), else the union of their types if
 /// it is allowed. With `widen_first`, atom literal types count as `atom` first
-/// (`[:a, :b]` is a `list<atom>`).
+/// (`[#a, #b]` is a `list<atom>`).
 /// The kinds of JSON value a type is written as, for telling the members
 /// of a union apart (`int` and `float` count as different).
 fn json_kinds(t: &Type) -> Vec<&'static str> {
@@ -6900,7 +6900,7 @@ fn join(items: &mut [&mut Expr], types: &[Type], widen_first: bool) -> Result<Ty
     Err(first_err.unwrap())
 }
 
-/// For `value?` on type `t`: the types `?` gives (`void` for `:ok`) and the
+/// For `value?` on type `t`: the types `?` gives (`void` for `#ok`) and the
 /// members it returns.
 fn try_split(t: &Type) -> (Vec<Type>, Vec<Type>) {
     let mut ok = Vec::new();
@@ -7102,7 +7102,7 @@ impl std::fmt::Display for W {
             W::Lit(k) => match &k[..2] {
                 "s:" => write!(f, "{:?}", &k[2..]),
                 "a:" if &k[2..] == "true" || &k[2..] == "false" => f.write_str(&k[2..]),
-                "a:" => write!(f, ":{}", atom_text(&k[2..])),
+                "a:" => write!(f, "#{}", atom_text(&k[2..])),
                 _ => f.write_str(&k[2..]),
             },
             W::Tuple(items) if items.len() == 1 => write!(f, "({},)", items[0]),
@@ -7635,8 +7635,8 @@ fn coerce_value(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
     } else if let (Type::Tuple(_), ExprKind::Map(entries)) = (expected, &e.kind) {
         Err(shorthand_hint(expect_type(expected, found, e.span).unwrap_err(), entries))
     } else if let Type::Union(members) = expected {
-        // A value that needs converting to fit a member (`(:ok, 1)` where a
-        // member is `(:ok, float)`): the first member it fits.
+        // A value that needs converting to fit a member (`(#ok, 1)` where a
+        // member is `(#ok, float)`): the first member it fits.
         for m in members {
             let mut probe = e.clone();
             if coerce(m, &mut probe, found).is_ok() {
@@ -7696,7 +7696,7 @@ fn keyword_error(expected: &Type, found: &Type, span: Span) -> Option<CompileErr
                 Type::String => keys.push("string keys".to_string()),
                 _ => return None,
             },
-            Type::AtomLit(a) => atoms.push(format!("`:{a}`")),
+            Type::AtomLit(a) => atoms.push(format!("`#{a}`")),
             _ => return None,
         }
     }
@@ -7804,7 +7804,7 @@ fn var_name(e: &Expr) -> &str {
 }
 
 /// `==` needs types that share values: one fits the other, possibly after
-/// atom literal types count as `atom` (`status == :error`).
+/// atom literal types count as `atom` (`status == #error`).
 fn comparable(lt: &Type, rt: &Type) -> bool {
     let fits = |a: &Type, b: &Type| a == b || list_widens(a, b);
     fits(lt, rt) || fits(rt, lt) || fits(&lt.widen(), &rt.widen()) || fits(&rt.widen(), &lt.widen())
@@ -8004,18 +8004,18 @@ mod tests {
 
     #[test]
     fn atoms_strings_lists() {
-        check_src(r#"module M { function f(): atom { return :ok; } function g(): string { return "hi"; }
+        check_src(r#"module M { function f(): atom { return #ok; } function g(): string { return "hi"; }
             function h(): list<int> { return [1, 2, 3]; } function e(): list<string> { return []; }
             function n(): list<list<float>> { return [[1, 2.5], []]; }
-            function c(xs: list<int>, a: atom): bool { return xs == [] && a != :error && "a" == "b"; }
+            function c(xs: list<int>, a: atom): bool { return xs == [] && a != #error && "a" == "b"; }
             function w(xs: list<int64>): list<int> { return xs; } }"#)
         .unwrap();
         let cases = [
-            ("module M { function f(): list<int> { return [1, :a]; } }", "expected `int`, found `:a`"),
+            ("module M { function f(): list<int> { return [1, #a]; } }", "expected `int`, found `#a`"),
             ("module M { function f() { let x = []; } }", "cannot infer the type of this empty list or map"),
             ("module M { function f(): atom { return \"ok\"; } }", "expected `atom`, found `string`"),
             ("module M { function f(x: list<int>): list<float> { return x; } }", "expected `list<float>`, found `list<int>`"),
-            ("module M { function f(): bool { return :a < :b; } }", "cannot be applied"),
+            ("module M { function f(): bool { return #a < #b; } }", "cannot be applied"),
             ("module M { pure function f(s: map<string, int>) { } }", "cannot use `map<string, int>` in a pure function yet"),
             ("module M { pure function f(a: atom): string { return \"${a}\"; } }", "cannot put an `atom` into a string in a pure function yet"),
             ("module M { pure function f(b: bytes): int { return match (b) { bytes[u8(x), ...r] -> x, _ -> 0 }; } }", "cannot take `bytes[...]` apart in a pure function yet"),
@@ -8185,19 +8185,19 @@ mod tests {
             let e = check_src(&src).expect_err(&src);
             assert!(e.contains(want), "{src}: {e}");
         };
-        ok("export function f(): (atom, int) { return (:ok, 5); }");
+        ok("export function f(): (atom, int) { return (#ok, 5); }");
         ok("export function f(): (float, list<int>) { return (1, []); }");
-        ok("export function f(): int { let (a, _, (b, c)) = (1, :x, (2, 3)); return a + b + c; }");
+        ok("export function f(): int { let (a, _, (b, c)) = (1, #x, (2, 3)); return a + b + c; }");
         ok("export function f(): map<string, float> { return {\"a\": 1, \"b\": 2.5}; }");
         ok("export function f(): map<float, int> { let m: map<float, int> = {1: 1}; return {...m, 2: 2}; }");
         ok("export function f(): map<atom, float> { let a = {x: 1.5}; let b = {y: 2.5}; return {z: 1, ...a, w: 0, ...b}; }");
         err("export function f(): map<atom, int> { let a = {x: 1}; return {...a, ...{\"y\": 2}}; }", "cannot merge");
         err("export function f(): map<atom, int> { return {...5, a: 1}; }", "needs a map");
         ok("export function f(): float { let m: map<float, float> = {1: 1}; return m[1]; }");
-        ok("export function f(): int { let m = {tea: 1}; return m.tea + m[:tea]; }");
+        ok("export function f(): int { let m = {tea: 1}; return m.tea + m[#tea]; }");
         ok("export function f(): bool { return {} == {a: 1} && (1, 2) != (2, 1); }");
-        ok("export function f(): bool { let t = (:tea, 2.5); return t == (:tea, 2) && [] == [1.5] && {a: 1.5} != {a: 1}; }");
-        ok("export function f(): int { let m = {module: 1, if: 2}; return m.module + m[:if]; }");
+        ok("export function f(): bool { let t = (#tea, 2.5); return t == (#tea, 2) && [] == [1.5] && {a: 1.5} != {a: 1}; }");
+        ok("export function f(): int { let m = {module: 1, if: 2}; return m.module + m[#if]; }");
         ok("export function f(): map<atom, int> { let a = 1; return {a, b: 2}; }");
         ok("export function f(x: int64): (int,) { return (x,); }");
         ok("export function f(): map<(int, int), list<int>> { return {[(1, 2)]: [3], [(0, 0)]: []}; }");
@@ -8223,7 +8223,7 @@ mod tests {
         err("export function f(xs: list<int>): int { return xs[0]; }", "let [first, ...rest] = xs;");
         err("export function f(xs: list<int>): list<int> { return [...xs, \"a\"]; }", "type mismatch: expected `int`, found `string`");
         err("export function f(): int { let [a] = (1,); return a; }", "needs a list");
-        err("export function f(): int { let m = {\"tea\": 1}; let {tea} = m; return tea; }", "expected `string`, found `:tea`");
+        err("export function f(): int { let m = {\"tea\": 1}; let {tea} = m; return tea; }", "expected `string`, found `#tea`");
         err("export function f(): int { let {a} = 5; return a; }", "needs a map, found `int`");
         ok("export pure function f(): int64 { let t = (1, 2); return 1; }");
         err("export function f(): int { return Math.pi; }", "write `Math.pi()`");
@@ -8232,7 +8232,7 @@ mod tests {
     #[test]
     fn unions_and_match() {
         let run = |body: &str| -> Result<(), String> {
-            let src = format!("module M {{ type R = (:ok, int) | (:error, string); {body} }}");
+            let src = format!("module M {{ type R = (#ok, int) | (#error, string); {body} }}");
             let mut m = parse(lex(&src).map_err(|e| e.message)?).map_err(|e| e.message)?;
             super::check(&mut m).map_err(|e| e.message)
         };
@@ -8242,11 +8242,11 @@ mod tests {
             assert!(e.contains(want), "{body}: {e}");
         };
         // Unions and atom literal types.
-        ok("function f(b: bool): R { if (b) { return (:error, \"no\"); } return (:ok, 1); }");
-        err("function f(): R { return (:okk, 1); }", "expected `(:error, string) | (:ok, int)`, found `(:okk, int)`");
-        ok("function f(): R { let r = (:ok, 5); return r; }");
-        ok("function f(x: int): int | :none { if (x > 0) { return x; } return :none; }");
-        ok("function f(): (:ok, float) | :none { return (:ok, 1); }");
+        ok("function f(b: bool): R { if (b) { return (#error, \"no\"); } return (#ok, 1); }");
+        err("function f(): R { return (#okk, 1); }", "expected `(#error, string) | (#ok, int)`, found `(#okk, int)`");
+        ok("function f(): R { let r = (#ok, 5); return r; }");
+        ok("function f(x: int): int | #none { if (x > 0) { return x; } return #none; }");
+        ok("function f(): (#ok, float) | #none { return (#ok, 1); }");
         err("function f(x: int | int64) { }", "cannot be told apart");
         err("function f(x: list<int> | list<string>) { }", "cannot be told apart");
         err("function f(x: bool | atom) { }", "cannot be told apart");
@@ -8254,29 +8254,29 @@ mod tests {
         ok("type T = list<T>; function f(x: T) { }");
         err("type T = T | int; function f(x: T) { }", "refers to itself with nothing in between");
         err("function f(x: Unknown) { }", "unknown type `Unknown`");
-        ok("pure function f(x: int64 | :none): int64 { return 1; }");
+        ok("pure function f(x: int64 | #none): int64 { return 1; }");
         err("pure function f(x: map<string, int>): int64 { return 1; }", "cannot use `map<string, int>` in a pure function yet");
         ok("pure function f(x: string, b: bytes): string { return \"${x}!\"; }");
-        ok("function f(s: atom): bool { return s == :error; }");
+        ok("function f(s: atom): bool { return s == #error; }");
         // match: exhaustiveness and unreachable arms.
-        ok("function f(r: R): string { return match (r) { (:ok, 0) -> \"zero\", (:ok, n) if n > 100 -> \"big\", (:ok, _) -> \"small\", (:error, reason) -> reason, }; }");
-        err("function f(r: R): string { return match (r) { (:ok, _) -> \"ok\" }; }", "does not cover `(:error, _)`");
-        err("function f(r: R): string { return match (r) { (:ok, n) if n > 0 -> \"pos\", (:error, _) -> \"e\" }; }", "does not cover `(:ok, _)`");
+        ok("function f(r: R): string { return match (r) { (#ok, 0) -> \"zero\", (#ok, n) if n > 100 -> \"big\", (#ok, _) -> \"small\", (#error, reason) -> reason, }; }");
+        err("function f(r: R): string { return match (r) { (#ok, _) -> \"ok\" }; }", "does not cover `(#error, _)`");
+        err("function f(r: R): string { return match (r) { (#ok, n) if n > 0 -> \"pos\", (#error, _) -> \"e\" }; }", "does not cover `(#ok, _)`");
         err("function f(x: int): int { return match (x) { 0 -> 1, 1 -> 2 }; }", "does not cover every `int`");
         err("function f(xs: list<int>): int { return match (xs) { [x, ..._] -> x }; }", "does not cover `[]`");
         err("function f(b: bool): int { return match (b) { true -> 1 }; }", "does not cover `false`");
         ok("function f(b: bool): int { return match (b) { true -> 1, false -> 0 }; }");
         err("function f(x: int): int { return match (x) { _ -> 1, 0 -> 2 }; }", "can never run");
-        err("function f(r: R): int { return match (r) { (:ok, n) -> n, (:error, _) -> 0, (:ok, 5) -> 1 }; }", "can never run");
-        err("function f(x: int | :none): int { return match (x) { s: string -> 1, _ -> 0 }; }", "can never match");
-        err("function f(x: int | :none): int { return match (x) { n: int -> n }; }", "does not cover `:none`");
+        err("function f(r: R): int { return match (r) { (#ok, n) -> n, (#error, _) -> 0, (#ok, 5) -> 1 }; }", "can never run");
+        err("function f(x: int | #none): int { return match (x) { s: string -> 1, _ -> 0 }; }", "can never match");
+        err("function f(x: int | #none): int { return match (x) { n: int -> n }; }", "does not cover `#none`");
         err("function f(x: int | string): int { return match (x) { n: int -> n }; }", "does not cover `_: string`");
         err("function f(x: int): int { return match (x) { n: int64 -> 1 }; }", "cannot be checked against `int`");
         err("function f(m: map<atom, int>): int { return match (m) { {tea: int} -> 1, _ -> 0 }; }", "is a type, not a name");
         ok("function f(m: map<atom, int>): int { return match (m) { {tea: (t: int)} -> t, {coffee: 3} -> 3, _ -> 0 }; }");
         // Arms' types.
-        ok("function f(x: int): :zero | :many { return match (x) { 0 -> :zero, _ -> :many }; }");
-        ok("function f(x: int): atom { let s = match (x) { 0 -> :zero, _ -> :many }; return s; }");
+        ok("function f(x: int): #zero | #many { return match (x) { 0 -> #zero, _ -> #many }; }");
+        ok("function f(x: int): atom { let s = match (x) { 0 -> #zero, _ -> #many }; return s; }");
         ok("function f(x: int): float { return match (x) { 0 -> 1, _ -> 2.5 }; }");
         err("function f(x: int): int { let y = match (x) { 0 -> [1], _ -> [\"a\"] }; return 1; }", "cannot be told apart");
         // Guards and block arms.
@@ -8289,21 +8289,21 @@ mod tests {
         ok("pure function f(x: int64): int64 { return match (x) { _ -> 1 }; }");
         err("function f(x: int): int { return match (x) { 9..1 -> 1, _ -> 0 }; }", "range is empty");
         // let: patterns must fit the whole type, unless there is an `else`.
-        err("function f(r: R): int { let (:ok, n) = r; return n; }", "add `else");
-        ok("function f(r: R): int { let (:ok, n) = r else { return 0; }; return n; }");
+        err("function f(r: R): int { let (#ok, n) = r; return n; }", "add `else");
+        ok("function f(r: R): int { let (#ok, n) = r else { return 0; }; return n; }");
         err("function f(r: R): int { let (s, n) = r else { return 0; }; return 1; }", "always matches");
-        err("function f(r: R): int { let (:ok, n) = r else { let x = 1; }; return n; }", "must leave the function");
+        err("function f(r: R): int { let (#ok, n) = r else { let x = 1; }; return n; }", "must leave the function");
         err("function f(x: int): int { let y = x else { return 0; }; return y; }", "needs a pattern");
         ok("function f((a, (b, _)): (int, (int, string))): int { return a + b; }");
-        err("function f((:ok, n): R): int { return n; }", "add `else");
+        err("function f((#ok, n): R): int { return n; }", "add `else");
         // `?`
-        ok("function g(): R { return (:ok, 1); } function f(): R { let x = g()?; return (:ok, x + 1); }");
-        ok("function g(): :ok | (:error, string) { return :ok; } function f(): R { g()?; return (:ok, 1); }");
-        err("function g(): R { return (:ok, 1); } function f() { let x = g()?; }", "returns nothing (`void`)");
-        err("function g(): R { return (:ok, 1); } function f(): (:ok, int) | :none { let x = g()?; return :none; }", "but `f` returns");
-        err("function f(x: int): R { let y = x?; return (:ok, y); }", "needs a value with an `(:ok, value)`");
-        err("function g(): R { return (:ok, 1); } function f(b: bool): R { let x = b && g()? == 1; return (:ok, 1); }", "cannot be used here");
-        err("function g(): R { return (:ok, 1); } function f(x: int): R { return match (x) { _ -> (:ok, g()?) }; }", "cannot be used here");
+        ok("function g(): R { return (#ok, 1); } function f(): R { let x = g()?; return (#ok, x + 1); }");
+        ok("function g(): #ok | (#error, string) { return #ok; } function f(): R { g()?; return (#ok, 1); }");
+        err("function g(): R { return (#ok, 1); } function f() { let x = g()?; }", "returns nothing (`void`)");
+        err("function g(): R { return (#ok, 1); } function f(): (#ok, int) | #none { let x = g()?; return #none; }", "but `f` returns");
+        err("function f(x: int): R { let y = x?; return (#ok, y); }", "needs a value with an `(#ok, value)`");
+        err("function g(): R { return (#ok, 1); } function f(b: bool): R { let x = b && g()? == 1; return (#ok, 1); }", "cannot be used here");
+        err("function g(): R { return (#ok, 1); } function f(x: int): R { return match (x) { _ -> (#ok, g()?) }; }", "cannot be used here");
     }
 
     #[test]
@@ -8314,16 +8314,16 @@ mod tests {
             super::check(&mut m).map_err(|e| e.message)
         };
         // `[k]: m` on a list that also has string keys.
-        run("function f(xs: [a: int, b: int, \"y\": int]): int { const k = :b; return match (xs) { [a: n, [k]: m, \"y\": z, ...rest] -> n + m + z, _ -> 0 }; }").unwrap();
+        run("function f(xs: [a: int, b: int, \"y\": int]): int { const k = #b; return match (xs) { [a: n, [k]: m, \"y\": z, ...rest] -> n + m + z, _ -> 0 }; }").unwrap();
         // `[k]` matches some values: the `_` after it can run, and without it `[]` is missing.
-        run("function f(xs: [a: int, b: int]): int { const k = :b; return match (xs) { [a: n, [k]: m, ...rest] -> n + m, _ -> 0 }; }").unwrap();
-        let e = run("function f(xs: [a: int, b: int]): int { const k = :b; return match (xs) { [a: n, [k]: m, ...rest] -> n + m }; }").unwrap_err();
+        run("function f(xs: [a: int, b: int]): int { const k = #b; return match (xs) { [a: n, [k]: m, ...rest] -> n + m, _ -> 0 }; }").unwrap();
+        let e = run("function f(xs: [a: int, b: int]): int { const k = #b; return match (xs) { [a: n, [k]: m, ...rest] -> n + m }; }").unwrap_err();
         assert!(e.contains("does not cover `[]`"), "{e}");
         let e = run("function f(xs: (int, int)): int { const k = (1, 2); return match (xs) { ==k -> 1 }; }").unwrap_err();
         assert!(e.contains("does not cover"), "{e}");
         run("function f(xs: (int, int)): int { const k = (1, 2); return match (xs) { ==k -> 1, _ -> 0 }; }").unwrap();
         // A value that fits no member is still an error.
-        let e = run("function f(x: string): int { const k = :b; return match (x) { ==k -> 1, _ -> 0 }; }").unwrap_err();
+        let e = run("function f(x: string): int { const k = #b; return match (x) { ==k -> 1, _ -> 0 }; }").unwrap_err();
         assert!(e.contains("it can never equal a value of type `string`"), "{e}");
     }
 
@@ -8342,24 +8342,24 @@ mod tests {
             let e = run(&src).expect_err(&src);
             assert!(e.contains(want), "{src}: {e}");
         };
-        let first = "function first<T>(xs: list<T>): Option<T> { return match (xs) { [] -> :none, [x, ..._] -> (:ok, x) }; }";
+        let first = "function first<T>(xs: list<T>): Option<T> { return match (xs) { [] -> #none, [x, ..._] -> (#ok, x) }; }";
         ok(first);
         ok(&format!("{first} function f(): Option<int> {{ return first([1]); }}"));
-        ok(&format!("{first} function f(): (:ok, float) | :none {{ return first([1, 2.5]); }}"));
-        err(&format!("{first} function f(): Option<string> {{ return first([1]); }}"), "expected `(:ok, string) | :none`, found `(:ok, int) | :none`");
+        ok(&format!("{first} function f(): (#ok, float) | #none {{ return first([1, 2.5]); }}"));
+        err(&format!("{first} function f(): Option<string> {{ return first([1]); }}"), "expected `(#ok, string) | #none`, found `(#ok, int) | #none`");
         err(&format!("{first} function f(): int {{ return first([]); }}"), "cannot tell what `T` is");
         ok(&format!("{first} function f<U>(xs: list<U>): Option<U> {{ return first(xs); }}"));
         ok(&format!("{first} function f(xss: list<list<int>>): Option<int> {{ let xs = first(xss)?; return first(xs); }}"));
         ok("function len<T>(xs: list<T>): int { return match (xs) { [] -> 0, [_, ...r] -> 1 + len(r) }; }");
         ok("function e<T>(): list<T> { return []; } function f(): list<int> { let xs: list<int> = e(); return xs; }");
         ok("function same<T>(a: T, b: T): bool { return a == b; } function f(): bool { return same(1, 2.5); }");
-        ok("function get<K, V>(m: map<K, V>, k: K): Option<V> { let {[k]: v} = m else { return :none; }; return (:ok, v); }");
+        ok("function get<K, V>(m: map<K, V>, k: K): Option<V> { let {[k]: v} = m else { return #none; }; return (#ok, v); }");
         ok("type Pair<A> = (A, A); function f(): Pair<float> { return (1, 2.5); }");
-        ok("function f(): Result<int, string> { return (:error, \"x\"); }");
+        ok("function f(): Result<int, string> { return (#error, \"x\"); }");
         ok("type Result = int; function f(): Result { return 1; }");
         err("function f<T>(x: T): T { return x + x; }", "cannot be applied to `T` and `T`");
         err("function f<T>(x: T, y: int): bool { return x == y; }", "cannot be applied to `T` and `int`");
-        err("function f<T>(x: T): T | :none { return x; }", "may stand for any type");
+        err("function f<T>(x: T): T | #none { return x; }", "may stand for any type");
         err("type Either<A, B> = A | B; function f() { }", "may stand for any type");
         err("pure function f<T>(x: T): T { return x; }", "cannot be generic");
         err("function f<T>(x: int): int { return x; }", "not used in its parameters");

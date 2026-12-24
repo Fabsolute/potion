@@ -89,7 +89,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Inventory.potion](examples/Inventory.potion) | tuples and maps |
 | [examples/Results.potion](examples/Results.potion) | union types, `match`, `?` and `let ... else` |
 | [examples/Generics.potion](examples/Generics.potion) | generic functions and types, `Result` and `Option` |
-| [examples/Patterns.potion](examples/Patterns.potion) | `==id` and `as` patterns, alternatives (`:sat \| :sun`), `if (const ...)` |
+| [examples/Patterns.potion](examples/Patterns.potion) | `==id` and `as` patterns, alternatives (`#sat \| #sun`), `if (const ...)` |
 | [examples/Processes.potion](examples/Processes.potion) | `spawn` (a function or a block), `send`, `receive` and `after` |
 | [examples/Assign.potion](examples/Assign.potion) | `let` and `const`, assignment through `if`/`for`, `break`/`continue`/`return`/`?` in loops, labels, `n as const` |
 | [examples/While.potion](examples/While.potion) | `while (...)`, `while (const ...)`, `while (true)` with `return`, a labelled `break` |
@@ -99,7 +99,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Interpolation.potion](examples/Interpolation.potion) | `"Hello ${name}"`: numbers, atoms, `?` and calls inside, a struct's own `to_string`, `Option.unwrap_or` first, `\${` |
 | [examples/Recursive.potion](examples/Recursive.potion) | Recursive types: a JSON value, a generic tree, `pid<Msg>` inside `Msg`, a folder of items |
 | [examples/Arguments.potion](examples/Arguments.potion) | default parameter values (`greeting: string = "Hello"`) and named arguments (`greet("Ada", punctuation: "?")`), in pipes, as function values, on structs and servers |
-| [examples/Clauses.potion](examples/Clauses.potion) | functions as clauses: a signature `function classify(n: int): atom;` then `function classify(0) -> :zero;`, guards, in structs and servers; typed clauses (`double(n: int): int` and `double(x: float): float`); `-> value;` bodies |
+| [examples/Clauses.potion](examples/Clauses.potion) | functions as clauses: a signature `function classify(n: int): atom;` then `function classify(0) -> #zero;`, guards, in structs and servers; typed clauses (`double(n: int): int` and `double(x: float): float`); `-> value;` bodies |
 | [examples/Dates.potion](examples/Dates.potion) | `Date`, `DateTime` and `Duration`: parsing, adding days and durations, offsets, comparing |
 | [examples/Interfaces.potion](examples/Interfaces.potion) | Interfaces: `interface Shape for T { ... }`, structs that implement them (`struct Circle(...): Shape`), default bodies, `list<Shape>`, `Shape.describe` as a value, `match` on struct types, generic `Bag<Item>` |
 | [examples/Constraints.potion](examples/Constraints.potion) | Constraints on type parameters: `<T: number>` arithmetic and casts, `<T: Money>` with `T.empty()` and `m.add(x)`, `<T: Money & Named>` |
@@ -111,7 +111,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Updates.potion](examples/Updates.potion) | assigning fields and keys (`user.age += 1`, `order.user.age = 37`, `prices["tea"] = 3`), copies left unchanged, server state |
 | [examples/Counting.potion](examples/Counting.potion) | `for (let i = 0; i < n; i++)`, `for (let x in xs)`, `while (let ...)` and `if (let ...)` with assignable names, `+=`/`-=`/`*=`/`/=`/`++`/`--`, `continue` running the step |
 | [examples/For.potion](examples/For.potion) | comprehensions (`[x in xs -> v]`, `{x in xs -> k: v}`) and `for (const ...)`: lists, maps and ranges, filters, patterns, several sources; a range in a `for` statement makes no list |
-| [examples/Timers.potion](examples/Timers.potion) | `send_after` gives a `ref<:timer>`; `cancel_timer`, before and after it fires |
+| [examples/Timers.potion](examples/Timers.potion) | `send_after` gives a `ref<#timer>`; `cancel_timer`, before and after it fires |
 | [examples/Topics.potion](examples/Topics.potion) | `Topic<K, M>`: `join`, `publish`, `leave`, `members` for many processes |
 | [examples/Monitors.potion](examples/Monitors.potion) | `monitor` and `demonitor`: `Down<K>` messages, `ExitReason` |
 | [examples/Lambdas.potion](examples/Lambdas.potion) | lambdas, function types, closures, `List.map` / `filter` / `reduce` |
@@ -124,7 +124,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Carts.potion](examples/Carts.potion) | servers a supervisor opens per key: `Cart(user_id: _)`, `App.Cart(42)`, `find`, `keys`, `start`, `stop`, `manual` |
 | [examples/upgrade](examples/upgrade) | `migrate 0.1 to 0.2 { upgrade ...; downgrade ... }`: how a running server's state becomes the new version's, and back (the blocks in a part of their own, `cart.migrate.potion`); `potion start --watch` loads each saved change into the running application, `bin/upgrade update` a new release |
 | [examples/geo_tools](examples/geo_tools) | a package (`[package]`, `namespace GeoTools;`) with `///` documentation; `potion doc` writes HTML pages with search, `potion package` its Hex package, `potion publish --dry-run` the tarball |
-| [examples/KeywordLists.potion](examples/KeywordLists.potion) | keyword lists: `[port: 4000, :inet]` values and `[port: int, :inet]` types, string and computed keys, spreads, `[port: p, ...rest]` patterns, passed to Erlang's `proplists` |
+| [examples/KeywordLists.potion](examples/KeywordLists.potion) | keyword lists: `[port: 4000, #inet]` values and `[port: int, #inet]` types, string and computed keys, spreads, `[port: p, ...rest]` patterns, passed to Erlang's `proplists` |
 | [examples/repl/session.txt](examples/repl/session.txt) | inputs for the prompt, `potion repl`: values with their types, a declaration, a `let` declared again that reads the old value, `/type` |
 | [examples/geo_app](examples/geo_app) | a project that uses the `geo_tools` package from a folder (`{ path = "../geo_tools" }`), with no `extern` |
 | [examples/testing](examples/testing) | tests: `test` blocks and `assert` in `bank.test.potion` next to `bank.potion`, tests of a server, a `test/` folder; `potion test` |
@@ -134,7 +134,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/config](examples/config) | settings of applications: a `config { }` block, run as the program starts (after `.env`, before the dependencies), and a sys.config file (`[application] sys_config`); `potion start --watch` starts it again when the block changes |
 | [examples/Structs.potion](examples/Structs.potion) | structs: named arguments, `value.f()`, `ada.with_title` as a function value, struct patterns and unions |
 | [examples/RustBodies.potion](examples/RustBodies.potion) | `extern rust` functions with Potion bodies, for `--no-nif`, a Rust module that is not found, and the BEAM copy |
-| [examples/Atoms.potion](examples/Atoms.potion) | lib `Atom` helpers: `Atom.to_string`, `Atom.to_atom`, and `Atom.to_existing_atom` for text from outside |
+| [examples/Atoms.potion](examples/Atoms.potion) | atoms written `#ok`, `#"two words"`, `#module`, in types (`int \| #none`), map keys and access (`{#tea: 3}`, `m[#tea]`); lib `Atom` helpers: `Atom.to_string`, `Atom.to_atom`, and `Atom.to_existing_atom` for text from outside |
 | [examples/Collections.potion](examples/Collections.potion) | lib helpers: `List.sort` / `flat_map` / `drop`, `Map.map` / `filter`, `Option` and `Result` |
 | [examples/Interop.potion](examples/Interop.potion) | calling Erlang and Elixir with `extern` |
 | [examples/lists.potion](examples/lists.potion) | a file of shared extern declarations |

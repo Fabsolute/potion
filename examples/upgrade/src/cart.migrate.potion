@@ -14,7 +14,7 @@ partial server Cart {
         // A new field's value, from no field of 0.1: a 0.1 state then has
         // an `owner` for the 0.2 to 0.3 block.
         upgrade owner(): atom {
-            return :guest;
+            return #guest;
         }
     }
 
@@ -23,7 +23,7 @@ partial server Cart {
             return Atom.to_string(owner);
         }
         downgrade owner(owner: string): atom {
-            return :guest;
+            return #guest;
         }
     }
 }

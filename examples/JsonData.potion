@@ -8,7 +8,7 @@ struct Address(city: string, zip: Option<string>) {}
 struct Customer(
     name: string,
     email: Option<string>,
-    tier: :free | :pro = :free,
+    tier: #free | #pro = #free,
     since: Date,
     addresses: list<Address> = [],
     tags: map<string, int> = {},
@@ -20,19 +20,19 @@ module JsonData {
     // The names of the customers in `text`, or the error.
     export function names(text: string): Result<list<string>, string> {
         const customers = Json.decode<list<Customer>>(text)?;
-        return (:ok, List.map(customers, (c) => c.name));
+        return (#ok, List.map(customers, (c) => c.name));
     }
 
     // JSON of no fixed shape: `Json`.
     export function count_keys(text: string): int {
         return match (Json.decode<Json>(text)) {
-            (:ok, value: map<string, Json>) -> Map.size(value),
+            (#ok, value: map<string, Json>) -> Map.size(value),
             _ -> 0,
         };
     }
 
     export function demo(): (Result<list<string>, string>, string, Result<list<string>, string>, string, int, Option<int>) {
-        const bo = Customer(name: "Bo", email: :none, since: Date(2025, 1, 15));
+        const bo = Customer(name: "Bo", email: #none, since: Date(2025, 1, 15));
         return (
             names(sample()),
             Json.encode(bo),

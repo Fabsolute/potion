@@ -9,26 +9,26 @@ struct Order(id: int, items: list<string>, total: float) {
 }
 
 module Interpolation {
-    function day(n: int): :weekday | :weekend {
+    function day(n: int): #weekday | #weekend {
         return match (n % 7) {
-            5 | 6 -> :weekend,
-            _ -> :weekday,
+            5 | 6 -> #weekend,
+            _ -> #weekday,
         };
     }
 
     function discount(code: string): Result<int, string> {
         return match (code) {
-            "WINTER" -> (:ok, 10),
-            _ -> (:error, "unknown code: ${code}"),
+            "WINTER" -> (#ok, 10),
+            _ -> (#error, "unknown code: ${code}"),
         };
     }
 
     // `?` works inside `${...}` too.
     export function receipt(order: Order, code: string): Result<string, string> {
-        return (:ok, "${order.to_string()}, ${discount(code)?}% off");
+        return (#ok, "${order.to_string()}, ${discount(code)?}% off");
     }
 
-    // An `Option` is taken apart first: it could be `:none`.
+    // An `Option` is taken apart first: it could be `#none`.
     export function greeting(name: Option<string>, visits: int): string {
         const who = Option.unwrap_or(name, "guest");
         return "Hello ${String.upper(who)}! Visit ${visits + 1}, a ${day(visits)}, costs $5 (\${not a value})";
@@ -36,6 +36,6 @@ module Interpolation {
 
     export function demo(): (string, Result<string, string>, Result<string, string>, string) {
         const order = Order(7, ["tea", "cake"], 12.5);
-        return (greeting((:ok, "ada"), 5), receipt(order, "WINTER"), receipt(order, "SUMMER"), greeting(:none, 0));
+        return (greeting((#ok, "ada"), 5), receipt(order, "WINTER"), receipt(order, "SUMMER"), greeting(#none, 0));
     }
 }

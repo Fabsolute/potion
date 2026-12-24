@@ -69,7 +69,7 @@ demonitor(Ref) ->
     end;
 'down@'(Msg) -> Msg.
 
-%% ExitReason = :normal | :shutdown | :noproc | (:crash, string); also what
+%% ExitReason = #normal | #shutdown | #noproc | (#crash, string); also what
 %% a server's `terminate` gets.
 'reason@'(Reason) -> reason(Reason).
 

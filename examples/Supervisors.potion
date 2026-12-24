@@ -40,11 +40,11 @@ server Gateway(ledger: server<Ledger>, fee: int = 1) {
 // Children start top to bottom and stop in reverse. A child is a server
 // with its initial state (built again at each restart) or another
 // supervisor, `Payments()`. Inside a supervisor, `Ledger` is the `Ledger`
-// listed above, in the same copy. `strategy` is `:one_for_one` (the
-// default: only the crashed child restarts), `:one_for_all` or
-// `:rest_for_one`; more than `max_restarts` restarts in `max_seconds` stop
+// listed above, in the same copy. `strategy` is `#one_for_one` (the
+// default: only the crashed child restarts), `#one_for_all` or
+// `#rest_for_one`; more than `max_restarts` restarts in `max_seconds` stop
 // the supervisor too.
-supervisor Payments(strategy: :one_for_all) {
+supervisor Payments(strategy: #one_for_all) {
     Ledger();
     Gateway(ledger: Ledger);
 }
@@ -52,7 +52,7 @@ supervisor Payments(strategy: :one_for_all) {
 // `as` names a copy. Paths start at the supervisor that was started: an
 // unnamed supervisor's children are its parent's (`App.Ledger`), a named
 // one adds its name (`App.PaymentsEu.Ledger`).
-supervisor App(strategy: :one_for_one, max_restarts: 3, max_seconds: 5) {
+supervisor App(strategy: #one_for_one, max_restarts: 3, max_seconds: 5) {
     Counter(count: 100) as Clicks;
     Counter() as Errors;
     Payments();

@@ -14,13 +14,13 @@ module Files {
         defer File.delete(temp);
         File.write(temp, String.join(lines, "\n"))?;
         File.copy(temp, path)?;
-        return (:ok, List.length(lines));
+        return (#ok, List.length(lines));
     }
 
     function raised(line: string, percent: int): string {
         const parts = String.split(line, ": ");
         if (const [name, price] = parts) {
-            if (const (:ok, n) = Int.parse(price)) {
+            if (const (#ok, n) = Int.parse(price)) {
                 return "${name}: ${n + n * percent / 100}";
             }
         }
@@ -30,16 +30,16 @@ module Files {
     // The text files in a folder, by name.
     export function text_files(dir: string): Result<list<string>, FileError> {
         const names = File.list(dir)?;
-        return (:ok, [n in names if Path.extension(n) == ".txt" -> n]);
+        return (#ok, [n in names if Path.extension(n) == ".txt" -> n]);
     }
 
-    // Errors are values: a missing file is `:not_found`.
+    // Errors are values: a missing file is `#not_found`.
     export function describe(path: string): string {
         return match (File.read(path)) {
-            (:ok, text) -> "${String.length(text)} characters",
-            (:error, :not_found) -> "no such file",
-            (:error, :not_text) -> "not text",
-            (:error, _) -> "cannot read it",
+            (#ok, text) -> "${String.length(text)} characters",
+            (#error, #not_found) -> "no such file",
+            (#error, #not_text) -> "not text",
+            (#error, _) -> "cannot read it",
         };
     }
 
@@ -52,6 +52,6 @@ module Files {
         const n = raise_prices(prices, 10)?;
         const after = File.read(prices)?;
         const texts = text_files(dir)?;
-        return (:ok, (n, after, texts, describe(Path.join(dir, "missing.txt")), File.exists(Path.join(dir, ".prices.txt.new"))));
+        return (#ok, (n, after, texts, describe(Path.join(dir, "missing.txt")), File.exists(Path.join(dir, ".prices.txt.new"))));
     }
 }

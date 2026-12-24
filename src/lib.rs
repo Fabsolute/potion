@@ -1908,11 +1908,11 @@ mod tests {
     fn check_file_sees_lib_and_exported_types() {
         let dir = std::env::temp_dir().join(format!("potion-check-types-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("Shop.potion"), "module Shop { export type Price = (:eur, float); export type Box<T> = (T,); }").unwrap();
+        std::fs::write(dir.join("Shop.potion"), "module Shop { export type Price = (#eur, float); export type Box<T> = (T,); }").unwrap();
         let path = dir.join("Till.potion");
         let source = "module Till { export function f(p: Shop.Price, o: Option<int>, c: Core.Result<int, string>): Shop.Box<int> { return (1,); } }";
         let m = super::check_file(&path, source, &[]).unwrap();
-        assert_eq!(m.functions[0].params[0].ty.to_string(), "(:eur, float)");
+        assert_eq!(m.functions[0].params[0].ty.to_string(), "(#eur, float)");
         assert_eq!(m.functions[0].ret.to_string(), "(int,)");
         let bad = "module Till { function f(p: Shop.Nope) { } }";
         let err = super::check_file(&path, bad, &[]).unwrap_err();

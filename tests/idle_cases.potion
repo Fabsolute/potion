@@ -10,13 +10,13 @@ server Quick(id: int, n: int = 0) {
     }
 }
 
-// `:timeout` is an ordinary message, not the idle timer.
+// `#timeout` is an ordinary message, not the idle timer.
 server Bell(id: int, rings: int = 0) {
     export call rings(state: Bell): int {
         return state.rings;
     }
 
-    receive(state: Bell, message: :timeout | :ring): Bell {
+    receive(state: Bell, message: #timeout | #ring): Bell {
         return {...state, rings: state.rings + 1};
     }
 }
@@ -51,7 +51,7 @@ module IdleUse {
         return Hotel.Mute(n);
     }
 
-    export function opened(n: int): Result<server<Room>, :already_started> {
+    export function opened(n: int): Result<server<Room>, #already_started> {
         return Hotel.Room.start(n);
     }
 }

@@ -14,12 +14,12 @@ extern module lists {
 
 /// Maps.
 module Map {
-    /// The value for `key`, or `:none` if the map has no such key.
+    /// The value for `key`, or `#none` if the map has no such key.
     export function get<K, V>(m: map<K, V>, key: K): Option<V> {
         const {[key]: value} = m else {
-            return :none;
+            return #none;
         };
-        return (:ok, value);
+        return (#ok, value);
     }
 
     /// The value for `key`, or `default` if the map has no such key.

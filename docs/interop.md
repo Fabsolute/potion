@@ -46,7 +46,7 @@ module Interop {
   For lists and maps every element is checked (for maps every key and
   value), nested ones too, so the cost grows with their size. Tuples are
   checked for their size and each element; a union is checked member by
-  member, and an atom literal type (`:ok`) by comparing the atom.
+  member, and an atom literal type (`#ok`) by comparing the atom.
 - A generic extern function (`function reverse<T>(xs: list<T>): list<T>;`)
   is checked against the type at the call, with each type parameter replaced
   by what it was inferred as: `lists.reverse(["a"])` checks for a
@@ -225,10 +225,10 @@ Supervisor.start_link(children, strategy: :one_for_one)
 | `(T1, T2)` | tuple `{A, B}` | tuple `{a, b}` |
 | `map<K, V>` | map | map |
 | struct `User` | map with `'__struct__' => 'Elixir.Potion.User'` | `%Potion.User{}` |
-| `ref<T>` | reference (`ref<:monitor>` from `erlang:monitor/2`, `ref<:timer>` from `erlang:send_after/3`) | reference |
+| `ref<T>` | reference (`ref<#monitor>` from `erlang:monitor/2`, `ref<#timer>` from `erlang:send_after/3`) | reference |
 | `Topic<K, M>` | the atom it is registered under (`'Potion.App.Chat'`) | atom |
 | `server<Cache>` | pid, registered name (atom), or `{via, 'Potion.keyed@', {Pool, Key}}` for a server opened per key | pid, atom or `{:via, :"Potion.keyed@", {pool, key}}` |
-| `:ok` | the atom `ok` | `:ok` |
+| `#ok` | the atom `ok` | `:ok` |
 | `A \| B` | either (a union in the spec) | either |
 | `T` (type parameter) | any term (a type variable in the spec) | any term |
 | `pid<T>` | pid (`pid()` in the spec) | pid |

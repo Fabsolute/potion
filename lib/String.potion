@@ -44,7 +44,7 @@ module String {
         if (separator == "") {
             return [s];
         }
-        return binary.split(s, separator, [:global]);
+        return binary.split(s, separator, [#global]);
     }
 
     /// The parts with the separator between them.

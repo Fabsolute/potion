@@ -168,9 +168,9 @@ mod tests {
         // What the type checker implements.
         assert_eq!(sig("send"), "send<T>(to: pid<T>, message: T): void");
         assert_eq!(sig("self"), "self<T>(): pid<T> receives T");
-        assert_eq!(sig("send_after"), "send_after<T>(to: pid<T>, message: T, ms: int): ref<:timer>");
-        assert_eq!(sig("cancel_timer"), "cancel_timer<>(timer: ref<:timer>): bool");
-        assert_eq!(sig("monitor"), "monitor<T, K>(target: pid<T>, key: K): ref<:monitor>");
+        assert_eq!(sig("send_after"), "send_after<T>(to: pid<T>, message: T, ms: int): ref<#timer>");
+        assert_eq!(sig("cancel_timer"), "cancel_timer<>(timer: ref<#timer>): bool");
+        assert_eq!(sig("monitor"), "monitor<T, K>(target: pid<T>, key: K): ref<#monitor>");
         for (name, arity) in crate::parser::NATIVE_TYPES {
             let d = core.types.iter().find(|d| d.name == name).unwrap_or_else(|| panic!("lib/Core.potion lacks `native type {name}`"));
             assert!(d.native && d.export && d.params.len() == arity, "{name}");

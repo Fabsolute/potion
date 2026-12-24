@@ -9,14 +9,14 @@ supervisor App {
 }
 
 module Rooms {
-    export type ChatMsg = (:said, string, string);
+    export type ChatMsg = (#said, string, string);
 
     // A member that repeats what it hears to `to`, and ends at "bye".
     function echo(to: pid<ChatMsg | Down<string>>) receives ChatMsg {
         receive {
-            (:said, who, "bye") -> {}
-            (:said, who, text) -> {
-                send(to, (:said, "echo", text));
+            (#said, who, "bye") -> {}
+            (#said, who, text) -> {
+                send(to, (#said, "echo", text));
                 echo(to);
             }
         }
@@ -24,8 +24,8 @@ module Rooms {
 
     function heard(): string receives ChatMsg | Down<string> {
         return receive {
-            (:said, who, text) -> String.join([who, text], ": "),
-            (:down, who, reason) -> String.join([who, "left"], " "),
+            (#said, who, text) -> String.join([who, text], ": "),
+            (#down, who, reason) -> String.join([who, "left"], " "),
         };
     }
 
@@ -38,13 +38,13 @@ module Rooms {
         const before = List.length(App.Chat.members("lund"));
 
         // Both members hear it, the sender too: it joined.
-        App.Chat.publish("lund", (:said, "ada", "hello"));
-        App.Chat.publish("oslo", (:said, "bob", "nobody is here"));
+        App.Chat.publish("lund", (#said, "ada", "hello"));
+        App.Chat.publish("oslo", (#said, "bob", "nobody is here"));
         const first = List.sort([heard(), heard()]);
 
         // A member that ends leaves the topic by itself.
         monitor(repeater, "echo");
-        App.Chat.publish("lund", (:said, "ada", "bye"));
+        App.Chat.publish("lund", (#said, "ada", "bye"));
         const mine = heard();
         const gone = heard();
         App.Chat.leave("lund", me);

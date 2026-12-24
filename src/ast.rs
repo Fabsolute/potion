@@ -12,7 +12,7 @@ pub enum Type {
     Bool,
     /// No value. On the BEAM a void function returns the atom `ok`.
     Void,
-    /// An Erlang atom: `:ok`, `:"hello world"`.
+    /// An Erlang atom: `#ok`, `#"hello world"`.
     Atom,
     /// UTF-8 text, an Erlang binary (an Elixir string): `"hello"`.
     String,
@@ -21,14 +21,14 @@ pub enum Type {
     Bytes,
     /// A list of values of one type: `[1, 2, 3]`.
     List(Box<Type>),
-    /// A tuple: `(atom, int)`, value `(:ok, 5)`; `{ok, 5}` on the BEAM.
+    /// A tuple: `(atom, int)`, value `(#ok, 5)`; `{ok, 5}` on the BEAM.
     Tuple(Vec<Type>),
     /// A map from keys of one type to values of one type: `map<string, int>`,
     /// value `{"tea": 3}`.
     Map(Box<Type>, Box<Type>),
-    /// An atom literal type: `:ok` accepts only the atom `ok`.
+    /// An atom literal type: `#ok` accepts only the atom `ok`.
     AtomLit(String),
-    /// `int | :none`: one of the members, which can be told apart at run time.
+    /// `int | #none`: one of the members, which can be told apart at run time.
     /// Always built by [`Type::union`]: flat, sorted, without duplicates.
     Union(Vec<Type>),
     /// A `type` name with its type arguments (`Result<int, string>`); the
@@ -46,7 +46,7 @@ pub enum Type {
     /// `(int, string) => bool`: a function value (a lambda or a named function).
     Fn(Vec<Type>, Box<Type>),
     /// A type that lib/Core.potion declares `native` with a capitalised
-    /// name, known by it, with its type arguments: `ref<:monitor>` (an Erlang
+    /// name, known by it, with its type arguments: `ref<#monitor>` (an Erlang
     /// reference), `Topic<K, M>` (the atom it is registered under).
     Native(String, Vec<Type>),
     /// A `struct` by its full name, with its type arguments (`Page<int>`).
@@ -250,7 +250,7 @@ impl Type {
                     out.push(m);
                 }
             }
-            out.sort_by_key(|t| t.to_string());
+            out.sort_by_key(union_order);
             return Ok(if out.len() == 1 { out.pop().unwrap() } else { Type::Union(out) });
         }
         let mut out: Vec<Type> = Vec::new();
@@ -269,7 +269,7 @@ impl Type {
                         let hint = if matches!(other, Type::Var(_)) {
                             String::new()
                         } else {
-                            format!(" (for \"a value or nothing\" use `Option<{v}>`, which is `(:ok, {v}) | :none`)")
+                            format!(" (for \"a value or nothing\" use `Option<{v}>`, which is `(#ok, {v}) | #none`)")
                         };
                         return Err(format!(
                             "type parameter `{v}` may stand for any type, `{other}` too, so they cannot form a union{hint}"
@@ -279,7 +279,7 @@ impl Type {
                 }
             }
         }
-        out.sort_by_key(|t| t.to_string());
+        out.sort_by_key(union_order);
         Ok(if out.len() == 1 { out.pop().unwrap() } else { Type::Union(out) })
     }
 
@@ -316,7 +316,7 @@ impl Type {
         None
     }
 
-    /// The type with atom literal types widened to `atom` (`(:ok, int)` is
+    /// The type with atom literal types widened to `atom` (`(#ok, int)` is
     /// `(atom, int)`). A union whose widened members would overlap stays.
     pub fn widen(&self) -> Type {
         match self {
@@ -429,7 +429,7 @@ impl std::fmt::Display for Type {
             }
             Type::Map(k, _) if **k == Type::Void => return f.write_str("map<?, ?>"),
             Type::Map(k, v) => return write!(f, "map<{k}, {v}>"),
-            Type::AtomLit(a) => return write!(f, ":{}", atom_text(a)),
+            Type::AtomLit(a) => return write!(f, "#{}", atom_text(a)),
             Type::Named(n, args) | Type::Struct(n, args) | Type::Interface(n, args) | Type::Rec(n, args) if args.is_empty() => return f.write_str(n),
             Type::Named(n, args) | Type::Struct(n, args) | Type::Interface(n, args) | Type::Rec(n, args) => {
                 let args: Vec<String> = args.iter().map(|t| t.to_string()).collect();
@@ -442,7 +442,7 @@ impl std::fmt::Display for Type {
                 return write!(f, "{n}<{}>", args.join(", "));
             }
             Type::Union(ms) => {
-                // A function type in a union is grouped: `((int) => int) | :none`.
+                // A function type in a union is grouped: `((int) => int) | #none`.
                 let ms: Vec<String> =
                     ms.iter().map(|t| if matches!(t, Type::Fn(..)) { format!("({t})") } else { t.to_string() }).collect();
                 return f.write_str(&ms.join(" | "));
@@ -457,14 +457,22 @@ impl std::fmt::Display for Type {
     }
 }
 
-/// How an atom is written after `:`: `ok`, or `"hello world"` quoted.
+/// The order of a union's members: by how they are written, with atoms
+/// after tuples as when they were written `:ok`, so that `Option<T>` reads
+/// `(#ok, T) | #none`. (The text itself settles any tie.)
+fn union_order(t: &Type) -> (String, String) {
+    let text = t.to_string();
+    (text.replace('#', ":"), text)
+}
+
+/// How an atom is written after `#`: `ok`, or `"hello world"` quoted.
 pub fn atom_text(a: &str) -> String {
     let plain = a.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && a.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if plain { a.to_string() } else { format!("{a:?}") }
 }
 
-/// `type Result = (:ok, int) | (:error, string);` inside a module.
+/// `type Result = (#ok, int) | (#error, string);` inside a module.
 #[derive(Debug, Clone)]
 pub struct TypeDecl {
     pub name: String,
@@ -526,7 +534,7 @@ pub struct Module {
     /// `server Cache(...) { ... }`: a struct (its fields are the state) that
     /// also runs as a `gen_server`.
     pub server: bool,
-    /// `supervisor App(strategy: :one_for_one) { child ...; }`.
+    /// `supervisor App(strategy: #one_for_one) { child ...; }`.
     pub supervisor: Option<Supervisor>,
     /// `partial module Shop`: one part of a declaration split over files
     /// (see `crate::partial`). After merging, the merged declaration.
@@ -1005,7 +1013,7 @@ pub enum Stmt {
         else_body: Option<Vec<Stmt>>,
         span: Span,
     },
-    /// `if (const (:ok, x) = value) { ... } else { ... }`: the first block
+    /// `if (const (#ok, x) = value) { ... } else { ... }`: the first block
     /// runs (with the pattern's names) if the value matches, else the `else`
     /// block, if any; the function goes on after it either way. With `let`
     /// the names may be assigned. The type checker turns it into a `match`
@@ -1093,7 +1101,7 @@ pub enum Pattern {
     /// `[a, b]` (exactly two elements) or `[first, ...rest]`; a list of
     /// another length raises `{badmatch, List}`.
     List(Vec<Pattern>, Option<Box<Pattern>>, Span),
-    /// `0`, `-1.5`, `"tea"`, `:ok`, `true`.
+    /// `0`, `-1.5`, `"tea"`, `#ok`, `true`.
     Literal(Expr),
     /// `n: int`, `_: string`: a value of that type (the inner pattern is a
     /// name or `_`).
@@ -1106,7 +1114,7 @@ pub enum Pattern {
     /// `bytes[u8(version), u16(size), bytes(body, size), ...rest]`: binary
     /// data, segment by segment.
     Bytes(Vec<Segment<Pattern>>, Span),
-    /// `(:ok, n) as result`: the inner pattern, and the whole value bound to
+    /// `(#ok, n) as result`: the inner pattern, and the whole value bound to
     /// the name (the span is the name's).
     As(Box<Pattern>, String, Span),
     /// `==id`: a value equal (as `==`) to the variable, a `Var` expression
@@ -1115,7 +1123,7 @@ pub enum Pattern {
     /// The `after <time> -> ...` arm of a `receive`: taken when no message
     /// came in time.
     After(Span),
-    /// `:sat | :sun`: any of the alternatives (two or more), which bind the
+    /// `#sat | #sun`: any of the alternatives (two or more), which bind the
     /// same names.
     Or(Vec<Pattern>, Span),
     /// `User(name, active: true)`: a value of that struct whose fields match;
@@ -1204,7 +1212,7 @@ impl Pattern {
     }
 
     /// The patterns without `|` that together match what this one matches:
-    /// `(:a | :b, x)` is `(:a, x)` and `(:b, x)`.
+    /// `(#a | #b, x)` is `(#a, x)` and `(#b, x)`.
     pub fn alternatives(&self) -> Vec<Pattern> {
         fn product(parts: Vec<Vec<Pattern>>) -> Vec<Vec<Pattern>> {
             parts.into_iter().fold(vec![vec![]], |acc, alts| {
@@ -1424,7 +1432,7 @@ pub enum ExprKind {
     /// A call to a function of an `extern module`; the type checker turns a
     /// `RemoteCall` naming an extern module into this.
     ExternCall(ExternCall),
-    /// `:ok`, `:"hello world"`
+    /// `#ok`, `#"hello world"`
     Atom(String),
     /// `"text"` (escapes already resolved)
     Str(String),
@@ -1447,7 +1455,7 @@ pub enum ExprKind {
     MapMerge(Box<Expr>, Box<Expr>),
     /// `prices["tea"]`: raises `{badkey, Key}` if the key is missing.
     Index(Box<Expr>, Box<Expr>),
-    /// `prices.tea`: the same as `prices[:tea]`.
+    /// `prices.tea`: the same as `prices[#tea]`.
     Field(Box<Expr>, String),
     /// Implicit `int` -> `float` conversion, inserted by the type checker where a
     /// `float` is expected and an `int` is given (`Geometry.area(3, 4)`).
@@ -1465,11 +1473,11 @@ pub enum ExprKind {
     Match(Box<Expr>, Vec<MatchArm>),
     /// `c ? a : b`: `a` when `c` is true, otherwise `b`.
     Cond(Box<Expr>, Box<Expr>, Box<Expr>),
-    /// `value?`: the `T` of `(:ok, T)` (or `ok` for `:ok`); any other value is
+    /// `value?`: the `T` of `(#ok, T)` (or `ok` for `#ok`); any other value is
     /// returned from the function.
     Try(Box<Expr>),
-    /// `try f(x)`: `(:ok, value)`, or `(:error, Failure)` when it raised
-    /// (`:ok` for a `void` call).
+    /// `try f(x)`: `(#ok, value)`, or `(#error, Failure)` when it raised
+    /// (`#ok` for a `void` call).
     TryCatch(Box<Expr>),
     /// `"Hello ${name}"`: text with values in it, in order.
     Template(Vec<TemplatePiece>),

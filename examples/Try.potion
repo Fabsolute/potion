@@ -1,6 +1,6 @@
 // `raise` and `try`: `raise "text"` stops the function with an error, for
 // things that should never happen; `try f(x)` turns an error into a value,
-// `(:error, (class, text))`. Failures a caller should handle belong in
+// `(#error, (class, text))`. Failures a caller should handle belong in
 // `Result` and `Option`, which show in the type; `raise` does not.
 // Run: potion run examples/Try.potion demo
 
@@ -36,7 +36,7 @@ module Try {
         for (const p in plans) {
             sum = sum + try price(p)?;
         }
-        return (:ok, sum);
+        return (#ok, sum);
     }
 
     function divide(a: int, b: int): int {

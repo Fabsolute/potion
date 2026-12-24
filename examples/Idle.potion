@@ -24,7 +24,7 @@ server Cart(user_id: int, items: list<string> = []) {
         return state.items;
     }
 
-    // Fails on purpose: `terminate` gets `(:crash, ...)`.
+    // Fails on purpose: `terminate` gets `(#crash, ...)`.
     export cast crash(state: Cart): Cart {
         const zero = List.length(state.items) - List.length(state.items);
         return {...state, user_id: state.user_id / zero};
@@ -61,7 +61,7 @@ module Idle {
         App.Store.put(user_id, items, reason);
     }
 
-    export function demo(): (list<int>, list<int>, list<string>, list<ExitReason>) receives :wake {
+    export function demo(): (list<int>, list<int>, list<string>, list<ExitReason>) receives #wake {
         App.start();
         const cart = App.Cart(1001);
         cart.add("tea");
@@ -76,7 +76,7 @@ module Idle {
         return (open, closed, items, App.Store.reasons());
     }
 
-    function sleep(ms: int) receives :wake {
+    function sleep(ms: int) receives #wake {
         receive {
             _ -> {},
             after ms -> {},

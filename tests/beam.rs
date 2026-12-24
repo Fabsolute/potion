@@ -328,7 +328,7 @@ fn pure_text_native_and_beam_agree() {
         return;
     }
     let extra = r#"module Text2 {
-    export pure function show(n: int, x: float, b: bool, t: :on | :off, s: string): string {
+    export pure function show(n: int, x: float, b: bool, t: #on | #off, s: string): string {
         return "${n}/${x}/${b}/${t}/${s}";
     }
 
@@ -357,9 +357,9 @@ fn pure_text_native_and_beam_agree() {
     export pure function route(s: string): (atom, string) {
         return match (s) {
             "" -> raise "empty request",
-            "GET " + path -> (:get, path),
-            "GET" -> (:get, "/"),
-            "PUT " + path if path != "/" -> (:put, path),
+            "GET " + path -> (#get, path),
+            "GET" -> (#get, "/"),
+            "PUT " + path if path != "/" -> (#put, path),
             other -> raise "bad request: ${other}",
         };
     }
@@ -374,17 +374,17 @@ fn pure_text_native_and_beam_agree() {
         return ("<${s}>", bytes[1, ...b]);
     }
 
-    type Tree = (:node, Tree, string, Tree) | :leaf;
+    type Tree = (#node, Tree, string, Tree) | #leaf;
 
     export pure function walk(t: Tree, o: Option<string>): string {
         const first = match (o) {
-            (:ok, "GET " + rest) -> rest,
-            (:ok, s) -> s,
-            :none -> "",
+            (#ok, "GET " + rest) -> rest,
+            (#ok, s) -> s,
+            #none -> "",
         };
         return match (t) {
-            :leaf -> first,
-            (:node, l, s, r) -> "${walk(l, :none)}${s}${walk(r, o)}",
+            #leaf -> first,
+            (#node, l, s, r) -> "${walk(l, #none)}${s}${walk(r, o)}",
         };
     }
 
@@ -469,7 +469,7 @@ fn pure_json_native_and_beam_agree() {
     }
     let extra = r#"struct Point(x: float, y: float = 0.0, label: Option<string>) {}
 
-struct Row(id: int64, kind: :a | :b = :a, size: int, tags: list<string> = [], at: Option<Point>) {}
+struct Row(id: int64, kind: #a | #b = #a, size: int, tags: list<string> = [], at: Option<Point>) {}
 
 struct Pick(x: string | Json2.Mix, y: Option<Json2.Mix>, z: list<Json2.Mix> = []) {}
 
@@ -479,8 +479,8 @@ module Json2 {
 
     export pure function mix(text: string): string {
         return match (Json.decode<Mix>(text)) {
-            (:ok, m) -> Json.encode(m),
-            (:error, e) -> e,
+            (#ok, m) -> Json.encode(m),
+            (#error, e) -> e,
         };
     }
 
@@ -494,8 +494,8 @@ module Json2 {
         return Json.decode<Tree>(text);
     }
 
-    export pure function values(text: string): Result<list<int | float | string | bool | :null>, string> {
-        return Json.decode<list<int | float | string | bool | :null>>(text);
+    export pure function values(text: string): Result<list<int | float | string | bool | #null>, string> {
+        return Json.decode<list<int | float | string | bool | #null>>(text);
     }
 
     export pure function floats(text: string): Result<list<float>, string> {
@@ -606,7 +606,7 @@ module Json2 {
     }
     // A struct inside itself through a recursive type is fine (the type is
     // the box), and so is a type of one's own named `Json`.
-    let fine = "struct Link(v: int, more: U.Chain) {}\nmodule U { export type Chain = :end | (Link, Chain); type Json = int | list<Json>; export pure function f(c: Chain): int -> 0; export pure function g(t: string): Result<Json, string> -> Json.decode<Json>(t); }";
+    let fine = "struct Link(v: int, more: U.Chain) {}\nmodule U { export type Chain = #end | (Link, Chain); type Json = int | list<Json>; export pure function f(c: Chain): int -> 0; export pure function g(t: string): Result<Json, string> -> Json.decode<Json>(t); }";
     potion::compile_sources_with(vec![(PathBuf::from("U.potion"), fine.to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
     for mode in ALL_MODES {
         let dir = out_dir(&format!("pure-json-{mode:?}"));
@@ -637,29 +637,29 @@ fn pure_lists_native_and_beam_agree() {
     let extra = r#"module Lists2 {
     // Reading `{{A, times, 1}, times, 1}` looks at each member's tag
     // first: no value is read twice.
-    type Ex = int64 | (Ex, :plus, Ex) | (Ex, :times, Ex);
+    type Ex = int64 | (Ex, #plus, Ex) | (Ex, #times, Ex);
 
     export pure function eval(e: Ex): int64 {
         return match (e) {
             n: int64 -> n,
-            (a, :plus, b) -> eval(a) + eval(b),
-            (a, :times, b) -> eval(a) * eval(b),
+            (a, #plus, b) -> eval(a) + eval(b),
+            (a, #times, b) -> eval(a) * eval(b),
         };
     }
 
     // The members differ inside a nested tuple (looked at first) or only
     // inside a recursive value (reading stops after a budget, and the BEAM
     // copy computes): no part is read again and again.
-    type E2 = int64 | (E2, (:a, int64)) | (E2, (:b, int64));
-    type G = :x | (:g, G);
-    type H = :y | (:h, H);
+    type E2 = int64 | (E2, (#a, int64)) | (E2, (#b, int64));
+    type G = #x | (#g, G);
+    type H = #y | (#h, H);
     type F = int64 | (F, G) | (F, H);
 
     export pure function sum2(e: E2): int64 {
         return match (e) {
             n: int64 -> n,
-            (x, (:a, k)) -> sum2(x) + k,
-            (x, (:b, k)) -> sum2(x) - k,
+            (x, (#a, k)) -> sum2(x) + k,
+            (x, (#b, k)) -> sum2(x) - k,
         };
     }
 
@@ -706,7 +706,7 @@ fn pure_lists_native_and_beam_agree() {
     }
 
     export pure function eq(xs: list<Option<float>>, ys: list<Option<float>>): (bool, bool, list<atom>) {
-        return (xs == ys, List.contains(xs, :none), List.unique([:a, :b, :a]));
+        return (xs == ys, List.contains(xs, #none), List.unique([#a, #b, #a]));
     }
 
     export pure function nested(xs: list<list<int64>>): list<int64> {
@@ -782,13 +782,13 @@ fn pure_data_native_and_beam_agree() {
         return;
     }
     let extra = r#"pure module Data2 {
-    type Shape = (:circle, float) | (:rect, float, float) | :empty;
+    type Shape = (#circle, float) | (#rect, float, float) | #empty;
 
     export function area(s: Shape): float {
         return match (s) {
-            (:circle, r) -> 3.0 * r * r,
-            (:rect, w, h) -> w * h,
-            :empty -> 0.0,
+            (#circle, r) -> 3.0 * r * r,
+            (#rect, w, h) -> w * h,
+            #empty -> 0.0,
         };
     }
 
@@ -799,19 +799,19 @@ fn pure_data_native_and_beam_agree() {
 
     export function safe_div(a: int64, b: int64): Result<int64, atom> {
         if (b == 0) {
-            return (:error, :zero);
+            return (#error, #zero);
         }
-        return (:ok, a / b);
+        return (#ok, a / b);
     }
 
     export function sum3(a: int64, b: int64, c: int64): Result<int64, atom> {
         const x = safe_div(a, b)?;
         const y = safe_div(x, c)?;
-        return (:ok, x + y);
+        return (#ok, x + y);
     }
 
     export function first_ok(o: Option<int>): int {
-        const (:ok, v) = o else {
+        const (#ok, v) = o else {
             return -1;
         };
         return v;
@@ -840,14 +840,14 @@ fn pure_data_native_and_beam_agree() {
 
     export function kind(a: atom): int {
         return match (a) {
-            :ok -> 1,
-            :error -> 2,
+            #ok -> 1,
+            #error -> 2,
             _ -> 3,
         };
     }
 
     export function same(a: atom, b: atom): bool {
-        return a == b && a != :none;
+        return a == b && a != #none;
     }
 
     export function get(o: Option<int>, d: int): int {
@@ -859,7 +859,7 @@ fn pure_data_native_and_beam_agree() {
     }
 
     export function wrap(n: int): Option<int> {
-        return n > 0 ? (:ok, n * 1_000_000_000_000) : :none;
+        return n > 0 ? (#ok, n * 1_000_000_000_000) : #none;
     }
 
     export function which(p: Pt): int {
@@ -870,26 +870,26 @@ fn pure_data_native_and_beam_agree() {
         };
     }
 
-    export function either(v: (:a, int) | (:b, int) | :c): int {
+    export function either(v: (#a, int) | (#b, int) | #c): int {
         return match (v) {
             (_, n) -> n,
-            :c -> 0,
+            #c -> 0,
         };
     }
 
     // A bignum inside a tuple: the BEAM copy.
-    export function inc(t: (:ok, int)): int {
-        const (:ok, n) = t;
+    export function inc(t: (#ok, int)): int {
+        const (#ok, n) = t;
         return n + 1;
     }
 
     // A loop whose state holds a union; it leaves 64 bits on the way.
     export function grow(n: int): Option<int> {
-        let best: Option<int> = :none;
+        let best: Option<int> = #none;
         let x = 1;
         for (const i in 1..n) {
             x *= 3;
-            best = x % 2 == 1 ? (:ok, x) : best;
+            best = x % 2 == 1 ? (#ok, x) : best;
         }
         return best;
     }
@@ -1502,7 +1502,7 @@ fn dotted_elixir_names_become_elixir_atoms() {
     let src = "extern elixir module Date.Range as DateRange { unchecked function size(r: atom): int; }
                extern elixir module Calendar.ISO { unchecked function leap_year(y: int): bool; }
                module Dotted {
-                   export function a(): int { return DateRange.size(:x); }
+                   export function a(): int { return DateRange.size(#x); }
                    export function b(): bool { return ISO.leap_year(2024); }
                }";
     let dir = out_dir("dotted");
@@ -1778,9 +1778,9 @@ extern module maps {
 }
 module Checked {
     export function pair(): (int, int) { return erlang.list_to_tuple([1, 2]); }
-    export function too_long(): (atom, atom) { return erlang.make_tuple(3, :x); }
-    export function good_map(): map<atom, int> { return maps.put(:b, 2, {a: 1}); }
-    export function bad_values(): map<atom, float> { return maps.from_list([(:a, 1)]); }
+    export function too_long(): (atom, atom) { return erlang.make_tuple(3, #x); }
+    export function good_map(): map<atom, int> { return maps.put(#b, 2, {a: 1}); }
+    export function bad_values(): map<atom, float> { return maps.from_list([(#a, 1)]); }
     export function missing_in_pattern(): int { let {nope} = good_map(); return nope; }
     export function spreads(xs: list<int>): list<int> { return [0, ...xs, 9, ...xs]; }
     export function computed_key(k: atom): int { let {[k]: v} = good_map(); return v; }
@@ -1842,26 +1842,26 @@ fn unions_and_match() {
     );
     // Extern results of union and atom literal types are checked; `binary:match/2`
     // is reachable although `match` is a keyword; computed keys, guards reading
-    // maps, `:ok` with `?`, evaluation order around `?`.
+    // maps, `#ok` with `?`, evaluation order around `?`.
     let src = r#"
 extern module erlang {
-    function binary_to_atom(s: string): :ok | (:error, string);
-    function list_to_tuple(xs: list<int>): (:ok, int) | :none;
+    function binary_to_atom(s: string): #ok | (#error, string);
+    function list_to_tuple(xs: list<int>): (#ok, int) | #none;
 }
 extern module binary {
-    function match(subject: string, pattern: string): (int, int) | :nomatch;
+    function match(subject: string, pattern: string): (int, int) | #nomatch;
 }
 extern module lists {
     function reverse(xs: list<int>): list<int>;
 }
 module Checked {
-    export function good(): :ok | (:error, string) { return erlang.binary_to_atom("ok"); }
-    export function bad(): :ok | (:error, string) { return erlang.binary_to_atom("nope"); }
-    export function bad_tuple(): (:ok, int) | :none { return erlang.list_to_tuple([1, 2]); }
+    export function good(): #ok | (#error, string) { return erlang.binary_to_atom("ok"); }
+    export function bad(): #ok | (#error, string) { return erlang.binary_to_atom("nope"); }
+    export function bad_tuple(): (#ok, int) | #none { return erlang.list_to_tuple([1, 2]); }
     export function find(s: string): int {
         return match (binary.match(s, "b")) {
             (at, _) -> at,
-            :nomatch -> -1,
+            #nomatch -> -1,
         };
     }
     export function by_key(m: map<string, int>, k: string): int {
@@ -1870,20 +1870,20 @@ module Checked {
             _ -> 0,
         };
     }
-    function save(ok: bool): :ok | (:error, string) {
-        if (ok) { return :ok; }
-        return (:error, "not saved");
+    function save(ok: bool): #ok | (#error, string) {
+        if (ok) { return #ok; }
+        return (#error, "not saved");
     }
-    export function save_both(a: bool, b: bool): (:ok, int) | (:error, string) {
+    export function save_both(a: bool, b: bool): (#ok, int) | (#error, string) {
         save(a)?;
         save(b)?;
-        return (:ok, 2);
+        return (#ok, 2);
     }
-    function step(xs: list<int>, x: int): (:ok, list<int>) | (:error, string) { return (:ok, [x, ...xs]); }
-    export function order(): (:ok, list<int>) | (:error, string) {
+    function step(xs: list<int>, x: int): (#ok, list<int>) | (#error, string) { return (#ok, [x, ...xs]); }
+    export function order(): (#ok, list<int>) | (#error, string) {
         // The first argument runs before the `?` in the second.
         let [a, b] = [lists.reverse([3, 4]), step(step([], 1)?, 2)?];
-        return (:ok, [...a, ...b]);
+        return (#ok, [...a, ...b]);
     }
 }
 "#;
@@ -1892,8 +1892,8 @@ module Checked {
         &dir,
         &[
             "'Potion.Checked':good() =:= ok",
-            "try 'Potion.Checked':bad() of _ -> false catch error:{bad_return_type, {erlang, binary_to_atom, 1}, <<\"(:error, string) | :ok\">>, nope} -> true end",
-            "try 'Potion.Checked':bad_tuple() of _ -> false catch error:{bad_return_type, _, <<\"(:ok, int) | :none\">>, {1, 2}} -> true end",
+            "try 'Potion.Checked':bad() of _ -> false catch error:{bad_return_type, {erlang, binary_to_atom, 1}, <<\"(#error, string) | #ok\">>, nope} -> true end",
+            "try 'Potion.Checked':bad_tuple() of _ -> false catch error:{bad_return_type, _, <<\"(#ok, int) | #none\">>, {1, 2}} -> true end",
             "'Potion.Checked':find(<<\"abc\">>) =:= 1",
             "'Potion.Checked':find(<<\"xyz\">>) =:= -1",
             "'Potion.Checked':by_key(#{<<\"a\">> => 5, <<\"min\">> => 1}, <<\"a\">>) =:= 5",
@@ -1914,7 +1914,7 @@ fn match_corner_cases() {
     let dir = out_dir("match_corners");
     let src = r#"
 module Corners {
-    type R = (:ok, int) | (:error, string);
+    type R = (#ok, int) | (#error, string);
     function g(x: int): int { return x * 10; }
     export function rest(m: map<atom, int>): (int, map<atom, int>) {
         let {tea, ...others} = m;
@@ -1945,8 +1945,8 @@ module Corners {
             n: int -> "int",
             "café:" + rest -> rest,
             s: string -> s,
-            e: (:error, string) -> "error",
-            (:ok, _) -> "ok",
+            e: (#error, string) -> "error",
+            (#ok, _) -> "ok",
         };
     }
 }
@@ -2019,7 +2019,7 @@ module UseGenerics {
         return Generics.or_default(Generics.first([1, 2.5]), 0);
     }
     export function names(): list<string> { return lists.reverse(["a", "b"]); }
-    export function second(): atom { return lists.nth(2, [:x, :y]); }
+    export function second(): atom { return lists.nth(2, [#x, #y]); }
     export function pair(xs: list<int>): (int, int) { return erlang.list_to_tuple(xs); }
     export function empty(): list<int> {
         let xs: list<int> = lists.reverse([]);
@@ -2078,10 +2078,10 @@ fn exported_types_and_lib() {
     let shop = r#"
 namespace Store;
 module Shop {
-    export type Price = (:eur, float) | (:usd, float);
+    export type Price = (#eur, float) | (#usd, float);
     export type Tagged<T> = (string, T);
     type Secret = int;
-    export function cheap(): Price { return (:eur, 1); }
+    export function cheap(): Price { return (#eur, 1); }
 }
 "#;
     let till = r#"
@@ -2091,12 +2091,12 @@ module Till {
     export function line(): Line { return ("tea", Shop.cheap()); }
     export function amount(p: Store.Shop.Price): float {
         return match (p) {
-            (:eur, a) -> a,
-            (:usd, a) -> a * 0.9,
+            (#eur, a) -> a,
+            (#usd, a) -> a * 0.9,
         };
     }
     export function first<T>(xs: list<T>): Core.Option<T> {
-        return match (xs) { [] -> :none, [x, ..._] -> (:ok, x) };
+        return match (xs) { [] -> #none, [x, ..._] -> (#ok, x) };
     }
     export function twice(): (int, int) { return Twice.twice(4); }
 }
@@ -2137,7 +2137,7 @@ module Twice {
         ("function f(x: Shop.Nope) { }", "module `Store.Shop` has no type `Nope`"),
         ("function f(x: Nowhere.T) { }", "unknown module `Nowhere` in type `Nowhere.T`"),
         ("function f(x: Shop.Tagged) { }", "takes 1 type argument(s)"),
-        ("function f(x: Shop.Price): int { return x; }", "expected `int`, found `(:eur, float) | (:usd, float)`"),
+        ("function f(x: Shop.Price): int { return x; }", "expected `int`, found `(#eur, float) | (#usd, float)`"),
         ("function f(x: Price) { }", "unknown type `Price`"),
         ("function f(x: Price) { }", "looked for in `Price.potion` next to this file, or in any file of a `potion.toml` project"),
     ] {
@@ -2168,7 +2168,7 @@ module UsesLib {
     export function map_get(m: map<atom, int>, k: atom): Option<int> { return Map.get(m, k); }
     export function map_misc(): (int, list<atom>, list<int>, map<atom, int>, int, bool, bool) {
         let m = {c: 3, a: 1, b: 2};
-        return (Map.get_or(m, :z, 0), Map.keys(m), Map.values(m), Map.remove(m, :a), Map.size(m), Map.has_key(m, :a), Map.has_key(m, :z));
+        return (Map.get_or(m, #z, 0), Map.keys(m), Map.values(m), Map.remove(m, #a), Map.size(m), Map.has_key(m, #a), Map.has_key(m, #z));
     }
     export function strings(): (int, string, string, string, list<string>, list<string>, string, bool, bool, bool) {
         return (String.length("héllo"), String.upper("abc"), String.lower("ABC"), String.trim(" \t a b \n"),
@@ -2190,10 +2190,10 @@ module UsesLib {
     }
     export function more_maps(): (map<atom, int>, map<atom, int>) {
         let m = {tea: 3, cake: 1};
-        return (Map.map(m, (n) => n * 2), Map.filter(m, (k, v) => k == :cake || v > 5));
+        return (Map.map(m, (n) => n * 2), Map.filter(m, (k, v) => k == #cake || v > 5));
     }
     export function options(s: string): (Option<int>, Result<int, string>, Result<int, int>, int) {
-        let r: Result<int, string> = match (Int.parse(s)) { (:ok, n) -> (:ok, n), :none -> (:error, s) };
+        let r: Result<int, string> = match (Int.parse(s)) { (#ok, n) -> (#ok, n), #none -> (#error, s) };
         return (Option.map(Int.parse(s), (n) => n + 1), Result.map(r, (n) => n * 10),
             Result.map_error(r, String.length), Result.unwrap_or(r, -1));
     }
@@ -2260,16 +2260,16 @@ fn as_equal_and_guard_calls() {
 module Pats {
     export function positive(r: Result<int, string>): Result<int, string> {
         return match (r) {
-            (:ok, n) as whole if n > 0 -> whole,
-            (:ok, _) -> (:ok, 0),
-            (:error, _) as e -> e,
+            (#ok, n) as whole if n > 0 -> whole,
+            (#ok, _) -> (#ok, 0),
+            (#error, _) as e -> e,
         };
     }
-    export function narrowed(r: (:ok, int) | :none | (:error, string)): (:ok, int) | :none {
+    export function narrowed(r: (#ok, int) | #none | (#error, string)): (#ok, int) | #none {
         match (r) {
-            (:ok, _) as ok -> { return ok; }
-            :none as n -> { return n; }
-            _ -> { return :none; }
+            (#ok, _) as ok -> { return ok; }
+            #none as n -> { return n; }
+            _ -> { return #none; }
         }
     }
     export function nested(xs: list<(int, int)>): (int, (int, int), list<(int, int)>) {
@@ -2278,13 +2278,13 @@ module Pats {
     }
     export function who(message: (atom, int), id: int): string {
         return match (message) {
-            (:user, ==id) -> "me",
-            (:user, _) -> "someone else",
+            (#user, ==id) -> "me",
+            (#user, _) -> "someone else",
             _ -> "?",
         };
     }
-    export function same(a: (:ok, int) | :none, want: int): bool {
-        let (:ok, ==want) = a else { return false; };
+    export function same(a: (#ok, int) | #none, want: int): bool {
+        let (#ok, ==want) = a else { return false; };
         return true;
     }
     export function keyed(m: map<string, int>, k: string): int {
@@ -2293,7 +2293,7 @@ module Pats {
     export function guards(m: map<atom, list<int>>): int {
         return match (m) {
             {a: xs} if List.length(xs) > 2 && Map.size(m) == 1 -> 1,
-            {a: [x, ..._]} if Map.has_key(m, :b) && Int.abs(x) > Int.max(1, Int.min(2, 3)) -> 2,
+            {a: [x, ..._]} if Map.has_key(m, #b) && Int.abs(x) > Int.max(1, Int.min(2, 3)) -> 2,
             _ -> 0,
         };
     }
@@ -2301,7 +2301,7 @@ module Pats {
         return match (x) { _ if Float.abs(x) > 1.0 -> true, _ -> false };
     }
     export function zero(n: int, d: int): atom {
-        return match (n) { _ if n / d > 1 -> :big, _ -> :other };
+        return match (n) { _ if n / d > 1 -> #big, _ -> #other };
     }
 }
 "#;
@@ -2339,13 +2339,13 @@ module Pats {
     let err = |src: &str| compile_error(&[("Bad.potion", src)], &potion::Options::default());
     let e = err("module Bad { function h(xs: list<int>): int { return 1; }\n export function f(xs: list<int>): int { return match (xs) { [x, ..._] if h(xs) > 0 -> x, _ -> 0 }; } }");
     assert!(e.contains("a guard can only call the built-in functions"), "{e}");
-    let e = err("module Bad { export function f(xs: list<int>): int { return match (xs) { [x, ..._] if List.first(xs) == (:ok, 1) -> x, _ -> 0 }; } }");
+    let e = err("module Bad { export function f(xs: list<int>): int { return match (xs) { [x, ..._] if List.first(xs) == (#ok, 1) -> x, _ -> 0 }; } }");
     assert!(e.contains("a guard can only call the built-in functions"), "{e}");
     let e = err("module Bad { export function f(xs: list<int>, x: float): int { return match (xs) { [==x] -> 1, _ -> 0 }; } }");
     assert!(e.contains("can never equal a value of type `int`"), "{e}");
     let e = err("module Bad { export function f(xs: list<int>): int { return match (xs) { [==nope] -> 1, _ -> 0 }; } }");
     assert!(e.contains("unknown variable `nope`"), "{e}");
-    let e = err("module Bad { export function f(r: Result<int, string>): int { return match (r) { (:ok, n) as n -> 1, _ -> 0 }; } }");
+    let e = err("module Bad { export function f(r: Result<int, string>): int { return match (r) { (#ok, n) as n -> 1, _ -> 0 }; } }");
     assert!(e.contains("`n` appears twice"), "{e}");
     let e = err("module Bad { export function f(x: int, y: int): int { let ==y = x; return 1; } }");
     assert!(e.contains("else"), "{e}");
@@ -2386,14 +2386,14 @@ fn patterns_example() {
 module Alts {
     export function nested(p: (atom, int)): int {
         return match (p) {
-            (:a | :b, n) if n > 0 -> n,
+            (#a | #b, n) if n > 0 -> n,
             (_, 0 | 1) as whole -> 100,
             _ -> -1,
         };
     }
-    export function mixed(v: (:i, int) | (:f, float)): float {
+    export function mixed(v: (#i, int) | (#f, float)): float {
         return match (v) {
-            (:i, x) | (:f, x) -> match (x) { n: int -> (float) n, f: float -> f },
+            (#i, x) | (#f, x) -> match (x) { n: int -> (float) n, f: float -> f },
         };
     }
     export function lists(xs: list<int>): string {
@@ -2405,30 +2405,30 @@ module Alts {
     }
     function find(id: int): Option<string> {
         if (id == 1) {
-            return (:ok, "ann");
+            return (#ok, "ann");
         }
-        return :none;
+        return #none;
     }
-    export function if_let(id: int, xs: list<int>, d: :sat | :sun | :mon): (string, int, string) {
+    export function if_let(id: int, xs: list<int>, d: #sat | #sun | #mon): (string, int, string) {
         let who = "nobody";
         let n = 0;
         let kind = "work";
-        if (const (:ok, name) = find(id)) {
+        if (const (#ok, name) = find(id)) {
             return (name, 0, kind);
         } else if (const [_, second, ..._] = xs) {
             return (who, second, kind);
         } else if (List.length(xs) == 1) {
             return (who, 1, kind);
         }
-        if (const :sat | :sun = d) {
+        if (const #sat | #sun = d) {
             return (who, n, "weekend");
         }
         return (who, n, kind);
     }
-    export function msg(): string receives :ping | :pong | :stop {
+    export function msg(): string receives #ping | #pong | #stop {
         return receive {
-            :ping | :pong -> "game",
-            :stop -> "stop",
+            #ping | #pong -> "game",
+            #stop -> "stop",
             after 0 -> "none",
         };
     }
@@ -2460,12 +2460,12 @@ module Alts {
 
     let err = |src: &str| compile_error(&[("Bad.potion", src)], &potion::Options::default());
     for (src, want) in [
-        ("module Bad { export function f(d: :a | :b | :c): int { return match (d) { :a | :b -> 1 }; } }", "does not cover `:c`"),
-        ("module Bad { export function f(p: (atom, int)): int { return match (p) { (:a, n) | (:b, m) -> 1, _ -> 0 }; } }", "must bind the same names"),
-        ("module Bad { export function f(p: (atom, int)): int { let (:a, n) | (:b, n) = p; return n; } }", "not in `let`"),
-        ("module Bad { export function f(d: :a | :b): int { return match (d) { :a | :b -> 1, :a -> 2 }; } }", "can never run"),
+        ("module Bad { export function f(d: #a | #b | #c): int { return match (d) { #a | #b -> 1 }; } }", "does not cover `#c`"),
+        ("module Bad { export function f(p: (atom, int)): int { return match (p) { (#a, n) | (#b, m) -> 1, _ -> 0 }; } }", "must bind the same names"),
+        ("module Bad { export function f(p: (atom, int)): int { let (#a, n) | (#b, n) = p; return n; } }", "not in `let`"),
+        ("module Bad { export function f(d: #a | #b): int { return match (d) { #a | #b -> 1, #a -> 2 }; } }", "can never run"),
         ("module Bad { export function f(x: (int, int)): int { if (const (a, b) = x) { return a; } return 0; } }", "matches every value"),
-        ("module Bad { export function f(o: Option<int>): int { if (const (:ok, n) = o) { return n; } return n; } }", "unknown variable `n`"),
+        ("module Bad { export function f(o: Option<int>): int { if (const (#ok, n) = o) { return n; } return n; } }", "unknown variable `n`"),
     ] {
         let e = err(src);
         assert!(e.contains(want), "{src}: {e}");
@@ -2500,7 +2500,7 @@ fn processes() {
     let src = r#"
 module Waits {
     export function wait(): Option<int> receives int {
-        return receive { n -> (:ok, n), after 200 -> :none };
+        return receive { n -> (#ok, n), after 200 -> #none };
     }
     export function two(): (int, int) receives int {
         let a = receive { n -> n, after 50 -> 0 };
@@ -2540,7 +2540,7 @@ module Waits {
         ("module Bad { function f(): pid<int> { return self(); } }", "write `receives T`"),
         ("module Bad { function f(p: pid<int>) { send(p, \"x\"); } }", "this process takes `int` messages"),
         ("module Bad { function f(p: pid<void>) { send(p, 1); } }", "takes no messages"),
-        ("module Bad { type M = :a | :b; function f() receives M { receive { :a -> {} } } }", "this `receive` does not cover `:b`"),
+        ("module Bad { type M = #a | #b; function f() receives M { receive { #a -> {} } } }", "this `receive` does not cover `#b`"),
         ("module Bad { function f<T>(x: T) receives T {} }", "`receives` needs a concrete type"),
         ("module Bad { function f(a: pid<int> | pid<atom>) {} }", "cannot be told apart"),
         ("module Bad { function f() receives int { receive { n -> {}, after \"x\" -> {} } } }", "the time of `after` is an `int`"),
@@ -2587,9 +2587,9 @@ module Fns {
         let add2 = add(2);
         return add2(3);
     }
-    export function maybe_fn(f: ((int) => int) | :none): int {
+    export function maybe_fn(f: ((int) => int) | #none): int {
         return match (f) {
-            :none -> 0,
+            #none -> 0,
             g: (int) => int -> g(1),
         };
     }
@@ -2717,7 +2717,7 @@ module Order {
     export function lambda_block(s: string): Option<int> {
         return s |> (t): Option<int> => {
             let n = Int.parse(t)?;
-            return (:ok, n * 2);
+            return (#ok, n * 2);
         };
     }
     export function lambda_typed(): float {
@@ -2969,16 +2969,16 @@ extern module erlang {
 }
 module Main {
     function log(n: int): int {
-        let old = erlang.get(:log);
-        erlang.put(:log, [n, ...old]);
+        let old = erlang.get(#log);
+        erlang.put(#log, [n, ...old]);
         return n;
     }
     export function run(): (int, list<int>, int) {
-        erlang.put(:log, []);
+        erlang.put(#log, []);
         let x = 100;
         let r = Util.twice_then(log(1), (y) => y + log(2) + x);
         Util.shout();
-        return (r, erlang.get(:log), x);
+        return (r, erlang.get(#log), x);
     }
 }
 "#;
@@ -3279,11 +3279,11 @@ module Main {
     let cache = "server Cache(items: map<string, string> = {}) { \
                  export call get(state: Cache, key: string): Option<string> { return Map.get(state.items, key); } \
                  export cast put(state: Cache, key: string, value: string): Cache { return {...state, items: {...state.items, [key]: value}}; } \
-                 receive(state: Cache, message: :clean): Cache { return Cache(); } }";
+                 receive(state: Cache, message: #clean): Cache { return Cache(); } }";
     for (body, want) in [
         ("export function f(): int { let c = Cache.start(); return c.get(1); }", "expected `string`"),
         ("export function f() { let c = Cache.start(); c.nope(); }", "server `Cache` has no `call` or `cast` named `nope` (it has: `get`, `put`)"),
-        ("export function f() { let c = Cache.start(); send(c, :other); }", "this process takes `:clean` messages"),
+        ("export function f() { let c = Cache.start(); send(c, #other); }", "this process takes `#clean` messages"),
         ("export function f(): Option<string> { return Cache.get(Cache(), \"a\"); }", "`get` is a `call` of server `Cache`: call it on a running server"),
         ("export function f(): Option<string> { return Cache().get(\"a\"); }", "it runs on a running server (`server<Cache>`), not on its state"),
         ("export function f() { let c = Cache.start(items: 3); }", "expected `map<string, string>`"),
@@ -3387,7 +3387,7 @@ fn supervisors() {
     );
     let server = "server C(n: int = 0) { export call get(state: C): int { return state.n; } }\n";
     for (src, want) in [
-        ("supervisor App(strategy: :all) { A(); }", "a strategy: `:one_for_one`, `:one_for_all` or `:rest_for_one`"),
+        ("supervisor App(strategy: #all) { A(); }", "a strategy: `#one_for_one`, `#one_for_all` or `#rest_for_one`"),
         ("supervisor App(speed: 3) { A(); }", "a supervisor has no option `speed`"),
         ("supervisor App { }", "a supervisor has at least one child: `Cache();`"),
         ("supervisor App { 3; }", "a child is a server with its initial state"),
@@ -3451,14 +3451,14 @@ fn map_values_after_arrows() {
     let src = r#"
 struct S(items: map<string, int>, n: int = 0);
 module Arms {
-    export function f(m: :clean | :reset | :stop | (:add, string)): (S, map<string, int>, map<atom, int>, map<atom, int>, map<string, int>) {
+    export function f(m: #clean | #reset | #stop | (#add, string)): (S, map<string, int>, map<atom, int>, map<atom, int>, map<string, int>) {
         let s = S({"q": 1}, n: 2);
         let tea = 3;
         let t = match (m) {
-            :clean -> {...s, items: {}},
-            :reset -> ({...s, n: 0}),
-            (:add, k) -> {...s, items: {...s.items, [k]: 1}},
-            :stop -> { return (s, {}, {}, {}, {}); },
+            #clean -> {...s, items: {}},
+            #reset -> ({...s, n: 0}),
+            (#add, k) -> {...s, items: {...s.items, [k]: 1}},
+            #stop -> { return (s, {}, {}, {}, {}); },
         };
         let a = match (t.n) { 0 -> {"x": 1}, _ -> {[String.join(["a", "b"], "")]: 2} };
         let b = match (t.n) { 0 -> {tea}, _ -> {tea, coffee: 4} };
@@ -3520,13 +3520,13 @@ fn servers_as_pids() {
     // `native type server<T>: pid<T.receive>;`: a server is a pid of its
     // `receive` messages; a supervisor child becomes the pid running now.
     let counter = "server Counter(count: int = 0) { export call get(state: Counter): int { return state.count; } \
-                   receive(state: Counter, message: :tick): Counter { return {...state, count: state.count + 1}; } }";
+                   receive(state: Counter, message: #tick): Counter { return {...state, count: state.count + 1}; } }";
     let app = "supervisor App { Counter() as C; }";
     let user = r#"module Use {
-        export function bump(s: server<Counter>): int { let p: pid<:tick> = s; tick(p); tick(s); return s.get(); }
-        export function child(): (pid<:tick>, list<pid<:tick>>) { return (App.C, [App.C]); }
-        export function named() { send(App.C, :tick); }
-        function tick(p: pid<:tick>) { send(p, :tick); }
+        export function bump(s: server<Counter>): int { let p: pid<#tick> = s; tick(p); tick(s); return s.get(); }
+        export function child(): (pid<#tick>, list<pid<#tick>>) { return (App.C, [App.C]); }
+        export function named() { send(App.C, #tick); }
+        function tick(p: pid<#tick>) { send(p, #tick); }
     }"#;
     let dir = out_dir("servers_as_pids");
     build_files(&[("Use.potion", user), ("App.potion", app), ("Counter.potion", counter)], &potion::Options::default(), &dir);
@@ -3541,16 +3541,16 @@ fn servers_as_pids() {
         ],
     );
     for (src, want) in [
-        ("module M { export function f(s: server<Counter>) { let p: pid<:tock> = s; } }", "(a `server<Counter>` converts only to `pid<:tick>`)"),
-        ("module M { export function f(p: pid<:tick>): server<Counter> { return p; } }", "expected `server<Counter>`, found `pid<:tick>`"),
-        ("module M { export function f(s: list<server<Counter>>): list<pid<:tick>> { return s; } }", "expected `list<pid<:tick>>`"),
+        ("module M { export function f(s: server<Counter>) { let p: pid<#tock> = s; } }", "(a `server<Counter>` converts only to `pid<#tick>`)"),
+        ("module M { export function f(p: pid<#tick>): server<Counter> { return p; } }", "expected `server<Counter>`, found `pid<#tick>`"),
+        ("module M { export function f(s: list<server<Counter>>): list<pid<#tick>> { return s; } }", "expected `list<pid<#tick>>`"),
     ] {
         let err = compile_error(&[("M.potion", src), ("Counter.potion", counter)], &potion::Options::default());
         assert!(err.contains(want), "{src}: {err}");
     }
     // A server without `receive` is a `pid<void>`: nothing can be sent.
     let quiet = "server Quiet() { export call hi(state: Quiet): int { return 1; } }";
-    let err = compile_error(&[("M.potion", "module M { export function f(q: server<Quiet>) { send(q, :x); } }"), ("Quiet.potion", quiet)], &potion::Options::default());
+    let err = compile_error(&[("M.potion", "module M { export function f(q: server<Quiet>) { send(q, #x); } }"), ("Quiet.potion", quiet)], &potion::Options::default());
     assert!(err.contains("this process takes no messages"), "{err}");
 }
 
@@ -3568,8 +3568,8 @@ fn default_type_arguments() {
         &["'Potion.Defaults':demo() =:= {{ok, 42}, {error, 404}, {1, 2}, #{'__struct__' => 'Elixir.Potion.Page', items => [<<\"a\">>, <<\"b\">>], meta => <<\"first\">>}}"],
     );
     // From another module, and a default that is a struct of its module.
-    let shop = "struct Item(n: int); module Shop { export type Box<T, W = Item> = (T, W); export type R<T, E = string> = (:ok, T) | (:error, E); }";
-    let user = "module U { export function f(): (Shop.Box<int>, Shop.R<int>) { return ((1, Item(2)), (:error, \"no\")); } }";
+    let shop = "struct Item(n: int); module Shop { export type Box<T, W = Item> = (T, W); export type R<T, E = string> = (#ok, T) | (#error, E); }";
+    let user = "module U { export function f(): (Shop.Box<int>, Shop.R<int>) { return ((1, Item(2)), (#error, \"no\")); } }";
     let dir2 = out_dir("defaults_remote");
     build_files(&[("U.potion", user), ("Shop.potion", shop)], &potion::Options::default(), &dir2);
     assert_erlang(&dir2, &["'Potion.U':f() =:= {{1, #{'__struct__' => 'Elixir.Potion.Item', n => 2}}, {error, <<\"no\">>}}"]);
@@ -3645,12 +3645,12 @@ fn supervisor_paths_across_files() {
     let files = [
         ("Ledger.potion", "server Ledger(total: int = 0) { \
             export call add(state: Ledger, n: int): (int, Ledger) { return (state.total + n, {...state, total: state.total + n}); } \
-            receive(state: Ledger, message: :reset): Ledger { return {...state, total: 0}; } }"),
+            receive(state: Ledger, message: #reset): Ledger { return {...state, total: 0}; } }"),
         ("Gateway.potion", "server Gateway(ledger: server<Ledger>) { export call pay(state: Gateway, n: int): int { return state.ledger.add(n); } }"),
         ("Payments.potion", "supervisor Payments { Ledger(); Gateway(ledger: Ledger); }"),
         ("App.potion", "supervisor App { Payments() as PaymentsEu; }"),
         ("Use.potion", "module Use { export function f(): int { App.PaymentsEu.Ledger.add(1); let l = App.PaymentsEu.Ledger; \
-            send(App.PaymentsEu.Ledger, :reset); return App.PaymentsEu.Gateway.pay(2) + l.add(0); } }"),
+            send(App.PaymentsEu.Ledger, #reset); return App.PaymentsEu.Gateway.pay(2) + l.add(0); } }"),
     ];
     let mut plain = PathBuf::new();
     for project in [false, true] {
@@ -3696,10 +3696,10 @@ fn servers_opened_per_key() {
                  export call get(state: Bad): int { return state.id; } }\n\
                  supervisor Other { Bad(id: _); }\n\
                  module KeyedUse {\n\
-        export function clear(u: int): list<string> { App.Cart(u).add(\"x\"); send(App.Cart(u), :clear); return App.Cart(u).items(); }\n\
-        export function by_pid(u: int): list<string> { App.Cart(u).add(\"x\"); let p: pid<:clear> = App.Cart(u); send(p, :clear); return App.Cart(u).items(); }\n\
+        export function clear(u: int): list<string> { App.Cart(u).add(\"x\"); send(App.Cart(u), #clear); return App.Cart(u).items(); }\n\
+        export function by_pid(u: int): list<string> { App.Cart(u).add(\"x\"); let p: pid<#clear> = App.Cart(u); send(p, #clear); return App.Cart(u).items(); }\n\
         export function held(u: int): server<Cart> { return App.Cart(u); }\n\
-        export function later(u: int): list<string> { App.Cart(u).add(\"x\"); send_after(App.Cart(u), :clear, 20); return App.Cart(u).items(); }\n\
+        export function later(u: int): list<string> { App.Cart(u).add(\"x\"); send_after(App.Cart(u), #clear, 20); return App.Cart(u).items(); }\n\
         export function cast_closed(): bool { App.Room(\"Kiev\", 9).leave(); return true; }\n\
         export function is_server(x: server<Cart> | (int, int)): bool { return match (x) { (a, b) -> false, s -> true }; }\n\
     }\n";
@@ -3836,29 +3836,29 @@ fn monitors() {
         supervisor App { Cache(); Cart(id: _); }\n\
         module Watch {\n\
         function wait(): int { return 1; }\n\
-        function sleeper() receives :go { receive { :go -> {} } }\n\
-        function next(): Option<(atom, ExitReason)> receives :tick | Down<atom> {\n\
-            return receive { :tick -> next(), (:down, k, r) -> (:ok, (k, r)), after 1000 -> :none };\n\
+        function sleeper() receives #go { receive { #go -> {} } }\n\
+        function next(): Option<(atom, ExitReason)> receives #tick | Down<atom> {\n\
+            return receive { #tick -> next(), (#down, k, r) -> (#ok, (k, r)), after 1000 -> #none };\n\
         }\n\
-        // A process already gone: `:noproc` at once.\n\
-        export function gone(): Option<(atom, ExitReason)> receives :tick | Down<atom> {\n\
-            let p = spawn wait(); let w = monitor(p, :warm); next(); monitor(p, :gone); send(self(), :tick); return next();\n\
+        // A process already gone: `#noproc` at once.\n\
+        export function gone(): Option<(atom, ExitReason)> receives #tick | Down<atom> {\n\
+            let p = spawn wait(); let w = monitor(p, #warm); next(); monitor(p, #gone); send(self(), #tick); return next();\n\
         }\n\
         // `demonitor` drops a message already waiting.\n\
-        export function dropped(): Option<(atom, ExitReason)> receives :tick | Down<atom> {\n\
-            let p = spawn wait(); let w = monitor(p, :first); next(); let m = monitor(p, :again); demonitor(m); return next();\n\
+        export function dropped(): Option<(atom, ExitReason)> receives #tick | Down<atom> {\n\
+            let p = spawn wait(); let w = monitor(p, #first); next(); let m = monitor(p, #again); demonitor(m); return next();\n\
         }\n\
-        export function normal(): Option<(atom, ExitReason)> receives :tick | Down<atom> {\n\
-            let p = spawn sleeper(); monitor(p, :s); send(p, :go); return next();\n\
+        export function normal(): Option<(atom, ExitReason)> receives #tick | Down<atom> {\n\
+            let p = spawn sleeper(); monitor(p, #s); send(p, #go); return next();\n\
         }\n\
         // A supervisor's child: the process running now.\n\
-        export function cache(): ref<:monitor> receives :tick | Down<atom> { return monitor(App.Cache, :cache); }\n\
-        export function cart(): Option<(atom, ExitReason)> receives :tick | Down<atom> {\n\
-            App.Cart(42).id(); monitor(App.Cart(42), :cart); App.Cart.stop(42); return next();\n\
+        export function cache(): ref<#monitor> receives #tick | Down<atom> { return monitor(App.Cache, #cache); }\n\
+        export function cart(): Option<(atom, ExitReason)> receives #tick | Down<atom> {\n\
+            App.Cart(42).id(); monitor(App.Cart(42), #cart); App.Cart.stop(42); return next();\n\
         }\n\
-        export function waiting(): Option<(atom, ExitReason)> receives :tick | Down<atom> { return next(); }\n\
-        export function not_running(): Option<(atom, ExitReason)> receives :tick | Down<atom> { monitor(App.Cache, :nr); return next(); }\n\
-        export function stopped(): Option<(atom, ExitReason)> receives :tick | Down<atom> { let h = App.Cart(7); App.Cart.stop(7); monitor(h, :st); return next(); }\n\
+        export function waiting(): Option<(atom, ExitReason)> receives #tick | Down<atom> { return next(); }\n\
+        export function not_running(): Option<(atom, ExitReason)> receives #tick | Down<atom> { monitor(App.Cache, #nr); return next(); }\n\
+        export function stopped(): Option<(atom, ExitReason)> receives #tick | Down<atom> { let h = App.Cart(7); App.Cart.stop(7); monitor(h, #st); return next(); }\n\
         export function shadowed(): int { let monitor = (x: int) => x; return monitor(1); }\n\
         }\n";
     let dir = out_dir("monitors");
@@ -3873,7 +3873,7 @@ fn monitors() {
             "'Potion.Watch':dropped() =:= none",
             "'Potion.Watch':normal() =:= {ok, {s, normal}}",
             "'Potion.Watch':shadowed() =:= 1",
-            // A server that is not running: `:noproc` at once.
+            // A server that is not running: `#noproc` at once.
             "'Potion.Watch':not_running() =:= {ok, {nr, noproc}}",
             "begin ok = 'Potion.App':start(), true = is_reference('Potion.Watch':cache()), Old = whereis('Potion.App.Cache'), exit(Old, kill), \
              {ok, {cache, {crash, <<\"killed\">>}}} = 'Potion.Watch':waiting(), \
@@ -3892,14 +3892,14 @@ fn monitors() {
     );
     assert_erlang(&dir, &["'Potion.Own':f() =:= <<\"mine\">>"]);
     let cases: &[(&str, &str)] = &[
-        ("module U { function w() {} export function f() { monitor(spawn w(), :k); } }", "`monitor` sends `Down<:k>` to this process when the other one ends, and `f` takes no messages: write `receives Down<:k>`"),
-        ("module U { function w() {} export function f() receives :tick { monitor(spawn w(), :k); } }", "and it takes `:tick`: add `| Down<:k>` to the messages it takes"),
+        ("module U { function w() {} export function f() { monitor(spawn w(), #k); } }", "`monitor` sends `Down<#k>` to this process when the other one ends, and `f` takes no messages: write `receives Down<#k>`"),
+        ("module U { function w() {} export function f() receives #tick { monitor(spawn w(), #k); } }", "and it takes `#tick`: add `| Down<#k>` to the messages it takes"),
         ("module U { function w() {} export function f() receives Down<string> { monitor(spawn w(), 5); } }", "add `| Down<int>`"),
         ("module U { export function f() receives Down<string> { monitor(5, \"x\"); } }", "`monitor` watches a process, a `pid<T>` or a server; found `int`"),
-        ("module U { export function f() { demonitor(5); } }", "expected `ref<:monitor>`"),
-        ("module U { function w() {} export function f() receives (:down, string, int) { monitor(spawn w(), \"x\"); } }", "add `| Down<string>`"),
+        ("module U { export function f() { demonitor(5); } }", "expected `ref<#monitor>`"),
+        ("module U { function w() {} export function f() receives (#down, string, int) { monitor(spawn w(), \"x\"); } }", "add `| Down<string>`"),
         ("module U { function w() {} export function f() receives Down<string> { let g = () => monitor(spawn w(), \"x\"); } }", "`monitor` cannot be used inside a lambda"),
-        ("server S(n: int = 0) { export cast c(state: S, p: pid<int>): S { monitor(p, 1); return state; } receive(state: S, message: :x): S { return state; } }", "add `| Down<int>`"),
+        ("server S(n: int = 0) { export cast c(state: S, p: pid<int>): S { monitor(p, 1); return state; } receive(state: S, message: #x): S { return state; } }", "add `| Down<int>`"),
     ];
     for (src, expected) in cases {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
@@ -3919,16 +3919,16 @@ fn topics() {
             export call seen(state: Board): int { return state.seen; }\n\
             receive(state: Board, message: Rooms.ChatMsg): Board { return {...state, seen: state.seen + 1}; }\n\
         }\n\
-        supervisor Site(strategy: :rest_for_one) { Topic<string, Rooms.ChatMsg>() as Chat; Board(chat: Chat); }\n\
+        supervisor Site(strategy: #rest_for_one) { Topic<string, Rooms.ChatMsg>() as Chat; Board(chat: Chat); }\n\
         supervisor Two { Site() as Eu; Site() as Us; Topic<int, string>(); }\n\
         module T {\n\
             function quiet() receives string { receive { s -> {} } }\n\
             function gone() receives string {}\n\
             export function boards(): (int, int, int) {\n\
                 Two.start();\n\
-                Two.Eu.Chat.publish(\"lund\", (:said, \"ada\", \"hi\"));\n\
-                Two.Eu.Chat.publish(\"lund\", (:said, \"ada\", \"again\"));\n\
-                Two.Us.Chat.publish(\"lund\", (:said, \"bob\", \"hi\"));\n\
+                Two.Eu.Chat.publish(\"lund\", (#said, \"ada\", \"hi\"));\n\
+                Two.Eu.Chat.publish(\"lund\", (#said, \"ada\", \"again\"));\n\
+                Two.Us.Chat.publish(\"lund\", (#said, \"bob\", \"hi\"));\n\
                 return (Two.Eu.Board.seen(), Two.Us.Board.seen(), List.length(Two.Topic.members(1)));\n\
             }\n\
             export function twice(): int { let q = spawn quiet(); Two.Topic.join(1, q); Two.Topic.join(1, q); return List.length(Two.Topic.members(1)); }\n\
@@ -3964,9 +3964,9 @@ fn topics() {
         ],
     );
     let cases: &[(&str, &str)] = &[
-        ("module U { export function f() { App.Chat.publish(\"lund\", \"hi\"); } }", "the topic sends `(:said, string, string)` messages"),
-        ("module U { export function f() { App.Chat.publish(1, (:said, \"a\", \"b\")); } }", "the topic's keys are `string`"),
-        ("module U { function q() receives int { receive { n -> {} } } export function f() { App.Chat.join(\"lund\", spawn q()); } }", "the topic sends `(:said, string, string)` messages, and this process takes `int`: it cannot join"),
+        ("module U { export function f() { App.Chat.publish(\"lund\", \"hi\"); } }", "the topic sends `(#said, string, string)` messages"),
+        ("module U { export function f() { App.Chat.publish(1, (#said, \"a\", \"b\")); } }", "the topic's keys are `string`"),
+        ("module U { function q() receives int { receive { n -> {} } } export function f() { App.Chat.join(\"lund\", spawn q()); } }", "the topic sends `(#said, string, string)` messages, and this process takes `int`: it cannot join"),
         ("module U { export function f() { App.Chat.send(\"lund\"); } }", "a topic has `join(key, pid)`"),
         ("module U { export function f() { App.Chat.members(); } }", "`members` takes 1 argument(s): `members(key)`, found 0"),
         ("module U { export pure function f(): int64 { App.Chat.members(\"x\"); return 1; } }", "a topic can never be used in a pure function"),
@@ -3978,7 +3978,7 @@ fn topics() {
     let message = compile_error(&[("S.potion", "supervisor S { Topic<string>(); }")], &potion::Options::default());
     assert!(message.contains("`,` and the message type"), "{message}");
     // A topic whose crash can stop its supervisor is warned about, also in
-    // the editor's check; one alone, or first under `:rest_for_one`, not.
+    // the editor's check; one alone, or first under `#rest_for_one`, not.
     let board = "server B(n: int = 0) { export call n(state: B): int { return state.n; } }\n";
     let warned = |sup: &str| -> Vec<String> {
         let source = format!("{board}{sup}");
@@ -3996,23 +3996,23 @@ fn topics() {
     };
     let w = warned("supervisor S { Topic<string, int>() as Chat; B(); }");
     assert!(
-        w.len() == 1 && w[0].contains("topic `Chat`: supervisor `S` restarts its children one by one (`:one_for_one`, also the default). When the topic ends, its members end too, and each one counts as a restart: more than 3 stop `S`. List the topic first and write `supervisor S(strategy: :rest_for_one)`"),
+        w.len() == 1 && w[0].contains("topic `Chat`: supervisor `S` restarts its children one by one (`#one_for_one`, also the default). When the topic ends, its members end too, and each one counts as a restart: more than 3 stop `S`. List the topic first and write `supervisor S(strategy: #rest_for_one)`"),
         "{w:?}"
     );
-    assert_eq!(warned("supervisor S(strategy: :rest_for_one) { B(); Topic<string, int>(); }").len(), 1);
+    assert_eq!(warned("supervisor S(strategy: #rest_for_one) { B(); Topic<string, int>(); }").len(), 1);
     assert!(warned("supervisor S { Topic<string, int>(); }").is_empty());
-    assert!(warned("supervisor S(strategy: :rest_for_one) { Topic<string, int>(); B(); }").is_empty());
-    assert!(warned("supervisor S(strategy: :one_for_all) { B(); Topic<string, int>(); }").is_empty());
+    assert!(warned("supervisor S(strategy: #rest_for_one) { Topic<string, int>(); B(); }").is_empty());
+    assert!(warned("supervisor S(strategy: #one_for_all) { B(); Topic<string, int>(); }").is_empty());
     let message = compile_error(&[("S.potion", "supervisor S { manual Topic<string, int>(); }")], &potion::Options::default());
     assert!(message.contains("`manual` is for servers opened per key, not topics"), "{message}");
     // Checked as the editor does: the supervisor, the message type's module
     // and the user in separate files; a named copy; a `use`d namespace.
     let plain = out_dir("topics_plain");
     std::fs::create_dir_all(plain.join("Shop")).unwrap();
-    std::fs::write(plain.join("Rooms.potion"), "module Rooms { export type Msg = (:said, string); }").unwrap();
+    std::fs::write(plain.join("Rooms.potion"), "module Rooms { export type Msg = (#said, string); }").unwrap();
     std::fs::write(plain.join("Two.potion"), "supervisor Site { Topic<string, Rooms.Msg>() as Chat; }\nsupervisor Two { Site() as Eu; }").unwrap();
     std::fs::write(plain.join("Shop/News.potion"), "namespace Shop;\nsupervisor News { Topic<int, string>(); }").unwrap();
-    let user = "use Shop;\nmodule Use { export function f(): int { Two.Eu.Chat.publish(\"lund\", (:said, \"hi\")); News.Topic.publish(1, \"x\"); \
+    let user = "use Shop;\nmodule Use { export function f(): int { Two.Eu.Chat.publish(\"lund\", (#said, \"hi\")); News.Topic.publish(1, \"x\"); \
                 return List.length(Two.Eu.Chat.members(\"lund\")) + List.length(News.Topic.members(1)); } }";
     std::fs::write(plain.join("Use.potion"), user).unwrap();
     potion::check_file(&plain.join("Use.potion"), user, &[]).unwrap_or_else(|e| panic!("editor check: {}", e.message));
@@ -4079,9 +4079,9 @@ fn timers_and_refs() {
         return;
     }
     let example = read_example("Timers.potion");
-    let extra = "extern module erlang { unchecked function make_ref(): ref<:mine>; unchecked function whereis(name: atom): pid<int> | :undefined; }\n\
-        module R { export function mine(): ref<:mine> { return erlang.make_ref(); } \
-        export function nobody(): bool { return erlang.whereis(:nobody_here) == :undefined; } }";
+    let extra = "extern module erlang { unchecked function make_ref(): ref<#mine>; unchecked function whereis(name: atom): pid<int> | #undefined; }\n\
+        module R { export function mine(): ref<#mine> { return erlang.make_ref(); } \
+        export function nobody(): bool { return erlang.whereis(#nobody_here) == #undefined; } }";
     let dir = out_dir("timers");
     build_files(&[("Timers.potion", &example), ("R.potion", extra)], &potion::Options::default(), &dir);
     assert_erlang(
@@ -4089,15 +4089,15 @@ fn timers_and_refs() {
         &["'Potion.Timers':demo() =:= {true, soon, late, false, none}", "is_reference('Potion.R':mine())", "'Potion.R':nobody()"],
     );
     let cases: &[(&str, &str)] = &[
-        ("module U { export function f() receives :t { let t = send_after(self(), :t, 10); demonitor(t); } }", "expected `ref<:monitor>`, found `ref<:timer>`"),
-        ("module U { export function f(r: ref<:monitor>): bool { return cancel_timer(r); } }", "expected `ref<:timer>`, found `ref<:monitor>`"),
-        ("module U { export function f(r: ref<:monitor> | ref<:timer>) {} }", "ref<:monitor>"),
+        ("module U { export function f() receives #t { let t = send_after(self(), #t, 10); demonitor(t); } }", "expected `ref<#monitor>`, found `ref<#timer>`"),
+        ("module U { export function f(r: ref<#monitor>): bool { return cancel_timer(r); } }", "expected `ref<#timer>`, found `ref<#monitor>`"),
+        ("module U { export function f(r: ref<#monitor> | ref<#timer>) {} }", "ref<#monitor>"),
         ("module U { export function f(r: ref<void>) {} }", "not `void`"),
         ("module U { export pure function f(): int64 { cancel_timer(5); return 1; } }", "`cancel_timer` can never be used in a pure function"),
         // A run-time check cannot see a ref's tag or a process's messages.
-        ("extern module erlang { function make_ref(): ref<:mine>; } module U {}", "`make_ref` gives a `ref<:mine>`: at run time only \"is a reference\" can be checked, not what made it. Declare it `unchecked function make_ref(...)` to trust it"),
-        ("extern module erlang { function f(): (:ok, list<ref<:a>>); } module U {}", "`f` gives a `ref<:a>`"),
-        ("extern module erlang { function whereis(n: atom): pid<int> | :undefined; } module U {}", "`whereis` gives a `pid<int>`: at run time only \"is a process\" can be checked, not the messages it takes"),
+        ("extern module erlang { function make_ref(): ref<#mine>; } module U {}", "`make_ref` gives a `ref<#mine>`: at run time only \"is a reference\" can be checked, not what made it. Declare it `unchecked function make_ref(...)` to trust it"),
+        ("extern module erlang { function f(): (#ok, list<ref<#a>>); } module U {}", "`f` gives a `ref<#a>`"),
+        ("extern module erlang { function whereis(n: atom): pid<int> | #undefined; } module U {}", "`whereis` gives a `pid<int>`: at run time only \"is a process\" can be checked, not the messages it takes"),
         ("module U { type P = map<string, pid<int>>; } extern module erlang { function f(): map<string, pid<int>>; }", "`f` gives a `pid<int>`"),
     ];
     for (src, expected) in cases {
@@ -4155,7 +4155,7 @@ fn streams() {
         // Built twice: run twice.
         const twice = Stream.to_list(Stream.take(s, 2)) == Stream.to_list(Stream.take(s, 2));
         const n8 = heard(0);
-        return [n1, n2, n3, n4, n5, n6, n7, n8, List.length(a), b == (:ok, 1) ? 1 : 0, c == (:ok, 5) ? 1 : 0, List.length(d), List.length(e), List.length(f), g, twice ? 1 : 0];
+        return [n1, n2, n3, n4, n5, n6, n7, n8, List.length(a), b == (#ok, 1) ? 1 : 0, c == (#ok, 5) ? 1 : 0, List.length(d), List.length(e), List.length(f), g, twice ? 1 : 0];
     }
 
     export function shapes(): (list<int>, list<int>, list<int>, list<int>, list<int>, list<int>, list<int>, list<list<int>>) {
@@ -4197,10 +4197,10 @@ fn streams() {
 
     export function bad_chunk(): Result<stream<list<int>>, Failure> -> try Stream.chunk(Stream.range(1, 3), 0);
 
-    export function total_of(x: stream<int> | :none): int {
+    export function total_of(x: stream<int> | #none): int {
         return match (x) {
             s: stream<int> -> Stream.reduce(s, 0, (a, b) => a + b),
-            :none -> 0,
+            #none -> 0,
         };
     }
 
@@ -4227,7 +4227,7 @@ fn streams() {
             found += x;
         }
         let matched: list<int> = [];
-        for (const (:ok, v) in Stream.from([(:ok, 1), :none, (:ok, 3)]) if v != 3) {
+        for (const (#ok, v) in Stream.from([(#ok, 1), #none, (#ok, 3)]) if v != 3) {
             matched = [...matched, v];
         }
         return (pairs, [x in Stream.range(1, 3), y in Stream.from([x, 0]) -> x + y], {x in Stream.range(1, 3) -> [x]: x * x}, found);
@@ -4246,11 +4246,11 @@ fn streams() {
     export function stopped(): Result<int, string> {
         for (const x in Stream.iterate(0, (n) => n + 1)) {
             if (x == 5) {
-                const r: Result<int, string> = (:error, "five");
+                const r: Result<int, string> = (#error, "five");
                 r?;
             }
         }
-        return (:ok, 0);
+        return (#ok, 0);
     }
 }
 "#;
@@ -4298,23 +4298,23 @@ fn spawn_blocks() {
     }
     let example = read_example("Processes.potion");
     let extra = r#"module T {
-    type Msg = (:add, int) | (:total, pid<int>);
+    type Msg = (#add, int) | (#total, pid<int>);
 
     function adder(sum: int): void receives Msg {
         receive {
-            (:add, n) -> adder(sum + n),
-            (:total, to) -> send(to, sum),
+            (#add, n) -> adder(sum + n),
+            (#total, to) -> send(to, sum),
         }
     }
 
     function twice(n: int): int -> n * 2;
 
-    export function basic(id: int): int receives (:loaded, int) {
+    export function basic(id: int): int receives (#loaded, int) {
         const me = self();
         spawn {
-            send(me, (:loaded, twice(id)));
+            send(me, (#loaded, twice(id)));
         }
-        return receive { (:loaded, n) -> n };
+        return receive { (#loaded, n) -> n };
     }
 
     // `self()` in the block is the new process; a function with the same
@@ -4323,17 +4323,17 @@ fn spawn_blocks() {
         const me = self();
         const w = spawn receives Msg {
             const own: pid<Msg> = self();
-            send(own, (:add, 100));
+            send(own, (#add, 100));
             send(me, 0);
             receive {
-                (:add, n) -> adder(n),
-                (:total, to) -> send(to, 0),
+                (#add, n) -> adder(n),
+                (#total, to) -> send(to, 0),
             }
         };
         receive { _ -> {} }
-        send(w, (:add, 1));
-        send(w, (:add, 2));
-        send(w, (:total, me));
+        send(w, (#add, 1));
+        send(w, (#add, 2));
+        send(w, (#total, me));
         return receive { n -> n };
     }
 
@@ -4419,7 +4419,7 @@ fn spawn_blocks() {
         ("module U { export function f(): void { let n = 1; spawn { n = 2; } } }", "a `spawn` block cannot assign `n`"),
         ("module U { struct P(x: int) {} export function f(): void { let p = P(1); spawn { p.x = 2; } } }", "a `spawn` block cannot assign `p`"),
         ("module U { export function f(): void { let n = 1; n = 3; spawn { const m = n; } } }", "this `spawn` block must say which value it reads: `n as const`"),
-        ("module U { export function f(): Result<int, string> { spawn { const x = g()?; } return (:ok, 1); } function g(): Result<int, string> -> (:ok, 1); }", "`?` cannot be used in a `spawn` block"),
+        ("module U { export function f(): Result<int, string> { spawn { const x = g()?; } return (#ok, 1); } function g(): Result<int, string> -> (#ok, 1); }", "`?` cannot be used in a `spawn` block"),
         ("module U { export function f(): void { for (const i in [1]) { spawn { break; } } } }", "`break` cannot leave a `spawn` block"),
         ("module U { export function f(): void { spawn { return 1; } } }", "a `spawn` block gives no value"),
         ("module U { export pure function f(): int { spawn { }; return 1; } }", "`spawn` can never be used in a pure function"),
@@ -4447,7 +4447,7 @@ fn tasks() {
     }
     let example = read_example("Tasks.potion");
     let extra = r#"extern module timer {
-    function sleep(ms: int): :ok;
+    function sleep(ms: int): #ok;
 }
 
 module T {
@@ -4512,12 +4512,12 @@ module T {
         return (try Task.await(running), try Task.await(finished));
     }
 
-    export function nothing(): :ok {
+    export function nothing(): #ok {
         const t = Task.start(() => {
             timer.sleep(1);
         });
         Task.await(t);
-        return :ok;
+        return #ok;
     }
 
     export function start(ms: int): task<int> -> Task.start(() => later(ms, ms));
@@ -4569,7 +4569,7 @@ module T {
         ("extern module m { function g(s: task<int>): int; }\nmodule U { export function f(): int { return 1; } }", "cannot use a `task` in an `extern` declaration yet"),
         ("module U { export pure function f(a: task<int>): int64 { return 1; } }", "`task<int>` can never be used in a pure function"),
         ("module U { export function f(): string { return Json.encode(Task.start(() => 1)); } }", "has no JSON form"),
-        ("module U { export function f(): string { const t = Task.start(() => {}); return Task.await_within(t, 1); } }", "found `:ok | :none`"),
+        ("module U { export function f(): string { const t = Task.start(() => {}); return Task.await_within(t, 1); } }", "found `#ok | #none`"),
         ("extern module \"Potion.task@\" as R { function start(): int; }\nmodule U { export function f(): int { return 1; } }", "an extern module is named by its name, not a string"),
     ];
     for (src, expected) in cases {
@@ -4661,7 +4661,7 @@ fn potion_test() {
     }
 
     test "no match" {
-        assert const (:ok, _) = try fail();
+        assert const (#ok, _) = try fail();
     }
 
     test "raises" {
@@ -4727,7 +4727,7 @@ extern module io {
         "{stdout}"
     );
     assert!(stdout.contains("PASS  Counter: starts App again\n"), "{stdout}");
-    assert!(stdout.contains("FAIL  Counter: no match\n") && stdout.contains("  the pattern does not match: (:error, (:error, \"boom\"))\n"), "{stdout}");
+    assert!(stdout.contains("FAIL  Counter: no match\n") && stdout.contains("  the pattern does not match: (#error, (#error, \"boom\"))\n"), "{stdout}");
     assert!(stdout.contains("FAIL  Counter: raises\n  --> src/counter.test.potion:64\n") && stdout.contains("  error: boom\n"), "{stdout}");
     assert!(stdout.contains("FAIL  Counter: linked crash\n  --> src/counter.test.potion:22:5\n") && stdout.contains("  a linked process ended: boom\n"), "{stdout}");
     assert!(stdout.contains("PASS  Counter: starts App once more\n"), "{stdout}");
@@ -4831,7 +4831,7 @@ fn links() {
     }
     let example = read_example("Links.potion");
     let extra = r#"extern module timer {
-    function sleep(ms: int): :ok;
+    function sleep(ms: int): #ok;
 }
 
 server Keeper(log: pid<string>, count: int = 0) {
@@ -4852,7 +4852,7 @@ server Keeper(log: pid<string>, count: int = 0) {
 
     function terminate(state: Keeper, reason: ExitReason) {
         send(state.log, match (reason) {
-            (:crash, text) -> "crash: ${text}",
+            (#crash, text) -> "crash: ${text}",
             _ -> "other",
         });
     }
@@ -5087,8 +5087,8 @@ fn for_loops() {
         ],
     );
     let cases: &[(&str, &str)] = &[
-        ("module U { function g(): Result<int, string> { return (:ok, 1); } export function f(): Result<list<int>, string> { return (:ok, [x in [1] -> g()?]); } }", "`?` cannot be used in the head of a `for` or `while`, or in a comprehension"),
-        ("module U { function g(): Result<list<int>, string> { return (:ok, [1]); } export function f(): Result<int, string> { for (const x in g()?) {} return (:ok, 1); } }", "`?` cannot be used in the head of a `for`"),
+        ("module U { function g(): Result<int, string> { return (#ok, 1); } export function f(): Result<list<int>, string> { return (#ok, [x in [1] -> g()?]); } }", "`?` cannot be used in the head of a `for` or `while`, or in a comprehension"),
+        ("module U { function g(): Result<list<int>, string> { return (#ok, [1]); } export function f(): Result<int, string> { for (const x in g()?) {} return (#ok, 1); } }", "`?` cannot be used in the head of a `for`"),
         ("module U { export function f() { break; } }", "`break` is only for a `for` statement, and there is none around it"),
         ("module U { export function f() { for (const x in [1]) { let g = () => { continue; }; } } }", "`continue` cannot leave a loop from inside a lambda"),
         ("module U { export function f() { for (const x in [1]) { break nope; } } }", "no loop around this `break` is labelled `nope`"),
@@ -5098,7 +5098,7 @@ fn for_loops() {
         ("module U { export function f(): int { return [x in 5 -> x]; } }", "a `for` goes over a list, a map, a stream or a range of numbers (`1..10`), not `int`"),
         ("module U { export function f(): list<int> { return [x in 1..\"a\" -> x]; } }", "a range goes over numbers (`int`), found `string`"),
         ("module U { export function f(): list<int> { return [x in [1] if x -> x]; } }", "expected `bool`"),
-        ("module U { export function f(): list<int> { return [(:ok, x) in [1] -> x]; } }", "this pattern can never match a `int`"),
+        ("module U { export function f(): list<int> { return [(#ok, x) in [1] -> x]; } }", "this pattern can never match a `int`"),
         ("module U { export function f() { let xs = for x in [1] => x; } }", "expected an expression"),
         ("module U { export function f(): list<int> { return [for x in [1] => x]; } }", "a comprehension is written without `for`, with `->` before what it makes: `[x in xs if x > 0 -> x * 2]`"),
         ("module U { export pure function f(): int64 { let m = {x in [1] -> [x]: x}; return 1; } }", "cannot use `{x in xs -> [key]: value}` in a pure function yet"),
@@ -5153,7 +5153,7 @@ fn assignment_and_loop_control() {
         ("module U { export function f(): int { const (a, b) = (1, 2); b = 3; return a; } }", "`b` is a `const`"),
         ("module U { export function f(): int { a = 5; return 1; } }", "unknown variable `a`"),
         ("module U { export function f(xs: list<int>): int { for (const x in xs) { x = 1; } return 0; } }", "`x` is a `const` and cannot be assigned"),
-        ("module U { export function f(): atom { let s = :idle; s = :busy; return s; } }", "`s` holds `:idle` (the type of its first value), and this is a `:busy`: write the type when declaring it, as in `let s: :idle | :busy = ...;`"),
+        ("module U { export function f(): atom { let s = #idle; s = #busy; return s; } }", "`s` holds `#idle` (the type of its first value), and this is a `#busy`: write the type when declaring it, as in `let s: #idle | #busy = ...;`"),
         ("module U { export function f(): int { let a = 1; a = \"x\"; return a; } }", "`a` holds `int` values, and this is a `string`"),
         ("module U { export function f(): int { let n = 1; let g = () => n; n = 2; return g(); } }", "`n` is assigned, so this lambda must say which value it reads: `n as const`"),
         ("module U { export function f(): int { let n = 1; let g = () => { n = 3; return 1; }; return g(); } }", "a lambda cannot assign `n`, a variable from outside it"),
@@ -5199,8 +5199,8 @@ fn while_loops() {
     );
     let errors: &[(&str, &str)] = &[
         ("module U { export function f(n: int) { while (n) { } } }", "expected `bool`"),
-        ("module U { function g(): Result<bool, string> { return (:ok, true); } export function f(): Result<int, string> { while (g()?) { } return (:ok, 1); } }", "`?` cannot be used in the head of a `for` or `while`"),
-        ("module U { export function f(x: Option<int>) { while (const (:ok, a) | (:ok, a) = x) { } } }", "`|` alternatives cannot be used in `while (const ...)`"),
+        ("module U { function g(): Result<bool, string> { return (#ok, true); } export function f(): Result<int, string> { while (g()?) { } return (#ok, 1); } }", "`?` cannot be used in the head of a `for` or `while`"),
+        ("module U { export function f(x: Option<int>) { while (const (#ok, a) | (#ok, a) = x) { } } }", "`|` alternatives cannot be used in `while (const ...)`"),
         ("module U { export function f(n: int) { a: while (n > 0) { a: while (n > 1) { } } } }", "a loop around this one is already labelled `a`"),
         // Only `while true` without a way out counts as never ending.
         ("module U { export function f(n: int): int { while (n > 0) { n = n - 1; } } }", "must return"),
@@ -5225,7 +5225,7 @@ fn while_loops() {
         let t = 0;\n\
         outer: for (const row in xs) { inner: for (const x in row) { if (x < 0) { continue outer; } t = t + x; } }\n\
         again: while (t > 100) { t = t - 1; }\n\
-        each: while (const (:ok, v) = o) { break; }\n\
+        each: while (const (#ok, v) = o) { break; }\n\
         used: while (t > 50) { if (t == 60) { break used; } t = t - 1; }\n\
         same: for (const row in xs) { same2: for (const x in row) { break same; } }\n\
         return t; } }";
@@ -5264,8 +5264,8 @@ fn idle_timeout_and_terminate() {
     assert_erlang(
         &dir,
         &[
-            // Closes when idle (`terminate` gets :normal), opens again on
-            // use (`init` loads), `stop` gives :shutdown.
+            // Closes when idle (`terminate` gets #normal), opens again on
+            // use (`init` loads), `stop` gives #shutdown.
             "'Potion.Idle':demo() =:= {[1001], [], [<<\"milk\">>, <<\"tea\">>], [shutdown, normal]}",
             // An error in the server's own code: `terminate` gets the crash
             // and the last good state; the server starts again.
@@ -5299,14 +5299,14 @@ fn idle_timeout_and_terminate() {
             "begin ok = 'Potion.Hotel':start(), Q = 'Potion.IdleUse':quick(1), \
              Ns = [begin timer:sleep(I rem 6), 'Potion.Quick':bump(Q) end || I <- lists:seq(1, 300)], \
              300 =:= length([N || N <- Ns, is_integer(N)]) end",
-            // A user's `:timeout` is an ordinary message: `receive` takes it
+            // A user's `#timeout` is an ordinary message: `receive` takes it
             // and the server stays open; one without `receive` drops it.
             // Both still close when idle.
             &format!(
                 "begin {}, B5 = 'Potion.IdleUse':bell(1), 0 = 'Potion.Bell':rings(B5),                  P5 = 'Potion.keyed@':'lookup@'({{'Potion.Hotel.Bell', 1}}), P5 ! timeout, timer:sleep(20),                  true = is_process_alive(P5), 1 = 'Potion.Bell':rings(B5),                  M5 = 'Potion.IdleUse':mute(1), 1 = 'Potion.Mute':ping(M5), PM5 = 'Potion.keyed@':'lookup@'({{'Potion.Hotel.Mute', 1}}),                  PM5 ! timeout, timer:sleep(20), true = is_process_alive(PM5),                  ok = Wait5(fun() -> not is_process_alive(P5) andalso not is_process_alive(PM5) end, 100), true end",
                 wait(5)
             ),
-            // The idle timer running out with messages waiting (`:timeout`
+            // The idle timer running out with messages waiting (`#timeout`
             // among them) loses none of them.
             "begin B6 = 'Potion.IdleUse':bell(2), 0 = 'Potion.Bell':rings(B6), \
              P6 = 'Potion.keyed@':'lookup@'({'Potion.Hotel.Bell', 2}), erlang:suspend_process(P6), \
@@ -5348,15 +5348,15 @@ fn try_and_raise() {
     let extra = "extern module erlang { unchecked function throw(x: string): int; }\n\
     module TryUse {\n\
         function boom() { raise \"boom\"; }\n\
-        export function nothing(): :ok | (:error, Failure) { return try boom(); }\n\
+        export function nothing(): #ok | (#error, Failure) { return try boom(); }\n\
         export function fine(): Result<int, Failure> { return try List.length([1]); }\n\
         export function thrown(): Result<int, Failure> { return try erlang.throw(\"x\"); }\n\
         export function down(): Option<ExitReason> receives Down<string> {\n\
             monitor(spawn boom(), \"b\");\n\
-            return receive { (:down, _, reason) -> (:ok, reason), after 1000 -> :none };\n\
+            return receive { (#down, _, reason) -> (#ok, reason), after 1000 -> #none };\n\
         }\n\
         export function in_lambda(): Result<int, Failure> { let f = (n: int) => try Try.withdraw(1, n); return f(-1); }\n\
-        export function head(): int { let n = 0; while (try Try.withdraw(1, n) != (:ok, -2)) { n = n + 1; } return n; }\n\
+        export function head(): int { let n = 0; while (try Try.withdraw(1, n) != (#ok, -2)) { n = n + 1; } return n; }\n\
     }\n";
     let dir = out_dir("try");
     build_files(&[("Try.potion", &example), ("TryUse.potion", extra)], &potion::Options::default(), &dir);
@@ -5377,7 +5377,7 @@ fn try_and_raise() {
         ],
     );
     let errors: &[(&str, &str)] = &[
-        ("module U { function g(): Result<int, string> { return (:ok, 1); } export function f(): Result<int, Failure> { return try (g()? + 1); } }", "`?` cannot be used inside `try`"),
+        ("module U { function g(): Result<int, string> { return (#ok, 1); } export function f(): Result<int, Failure> { return try (g()? + 1); } }", "`?` cannot be used inside `try`"),
         ("module U { export function f() { raise 5; } }", "`raise` takes a `string`, the error's text; found `int`"),
         ("module U { export function f(): int { let x = 1 + raise \"a\"; return x; } }", "`raise` is a statement"),
         ("module U { export pure function f(n: int64): int64 { let r = try n; return n; } }", "cannot use `try` in a pure function yet"),
@@ -5477,26 +5477,26 @@ fn recursive_struct_coverage() {
         eprintln!("skipping: erl not found");
         return;
     }
-    let src = "struct Node(value: int, next: Node | :none = :none);\n\
+    let src = "struct Node(value: int, next: Node | #none = #none);\n\
     module Chain {\n\
-        export function first(at: Node | :none): int { return match (at) { :none -> 0, n: Node -> n.value }; }\n\
+        export function first(at: Node | #none): int { return match (at) { #none -> 0, n: Node -> n.value }; }\n\
         export function two(at: Node): int {\n\
             return match (at) {\n\
-                Node(value: v, next: Node(value: w, next: :none)) -> v + w,\n\
-                Node(next: :none) -> 1,\n\
+                Node(value: v, next: Node(value: w, next: #none)) -> v + w,\n\
+                Node(next: #none) -> 1,\n\
                 Node(next: Node(next: _)) -> 2,\n\
             };\n\
         }\n\
         export function demo(): (int, int, int, int, int) {\n\
             let one = Node(1);\n\
-            return (first(:none), first(one), two(Node(1, next: Node(2))), two(one), two(Node(1, next: Node(2, next: one))));\n\
+            return (first(#none), first(one), two(Node(1, next: Node(2))), two(one), two(Node(1, next: Node(2, next: one))));\n\
         }\n\
     }\n";
     let dir = out_dir("recursive_struct");
     build_files(&[("Chain.potion", src)], &potion::Options::default(), &dir);
     assert_erlang(&dir, &["'Potion.Chain':demo() =:= {0, 1, 3, 1, 2}"]);
-    let missing = "struct Node(value: int, next: Node | :none = :none);\n\
-    module U { export function f(at: Node): int { return match (at) { Node(next: :none) -> 1, Node(next: Node(next: :none)) -> 2 }; } }";
+    let missing = "struct Node(value: int, next: Node | #none = #none);\n\
+    module U { export function f(at: Node): int { return match (at) { Node(next: #none) -> 1, Node(next: Node(next: #none)) -> 2 }; } }";
     let message = compile_error(&[("U.potion", missing)], &potion::Options::default());
     assert!(message.contains("does not cover `Node(_, Node(_, Node(_, _)))`"), "{message}");
 }
@@ -5509,12 +5509,12 @@ fn values_in_strings() {
     }
     let example = read_example("Interpolation.potion");
     let cases = "module Strs {\n\
-        function day(): :sat | :sun { return :sun; }\n\
-        function half(n: int): Result<int, string> { if (n % 2 == 1) { return (:error, \"odd\"); } return (:ok, n / 2); }\n\
+        function day(): #sat | #sun { return #sun; }\n\
+        function half(n: int): Result<int, string> { if (n % 2 == 1) { return (#error, \"odd\"); } return (#ok, n / 2); }\n\
         export function kinds(name: string, n: int, big: int64, x: float): string {\n\
-            return \"${name}|${n + 1}|${big}|${x}|${n > 2}|${:ok}|${day()}|${\"in${\"ner\"}\"}|$5|\\${no}|${String.upper(name) |> String.lower()}|é${n}\";\n\
+            return \"${name}|${n + 1}|${big}|${x}|${n > 2}|${#ok}|${day()}|${\"in${\"ner\"}\"}|$5|\\${no}|${String.upper(name) |> String.lower()}|é${n}\";\n\
         }\n\
-        export function q(n: int): Result<string, string> { return (:ok, \"half: ${half(n)?}\"); }\n\
+        export function q(n: int): Result<string, string> { return (#ok, \"half: ${half(n)?}\"); }\n\
         export function t(n: int): Result<string, Failure> { return try \"x${n / 0}\"; }\n\
         export function order(log: pid<int>): string { return \"${send_and(log, 1)}${send_and(log, 2)}\"; }\n\
         function send_and(log: pid<int>, n: int): int { send(log, n); return n; }\n\
@@ -5539,7 +5539,7 @@ fn values_in_strings() {
         ("module U { export function f(): string { return \"a ${1 + \"; } }", "`${` is not closed with `}` on this line"),
         ("module U { export function f(s: string): string { return \"${s 1}\"; } }", "`}` to end the value in `${...}`"),
         ("module U { export function f(o: Option<int>): string { return \"${o}\"; } }", "`${Option.unwrap_or(x, 0)}`"),
-        ("module U { export function f(o: int | :none): string { return \"${o}\"; } }", "use `match` to pick a text for each case"),
+        ("module U { export function f(o: int | #none): string { return \"${o}\"; } }", "use `match` to pick a text for each case"),
         ("struct P(x: int);\nmodule U { export function f(p: P): string { return \"${p}\"; } }", "write `${value.to_string()}`"),
         ("module U { export function f(xs: list<int>): string { return \"${xs}\"; } }", "cannot put a `list<int>` into a string"),
         ("module U { export function f<T>(x: T): string { return \"${x}\"; } }", "cannot put a `T` into a string"),
@@ -5549,7 +5549,7 @@ fn values_in_strings() {
         ("module U { export function f(s: string): int { return match (s) { \"a${s}\" -> 1, _ -> 0 }; } }", "a pattern cannot hold `${...}`"),
         ("module U { export function f(s: string): int { return match (s) { x if x == \"a${s}\" -> 1, _ -> 0 }; } }", "a guard cannot use `${...}`"),
         ("module U { export pure function f(a: atom): int64 { let s = \"${a}\"; return 1; } }", "cannot put an `atom` into a string in a pure function yet"),
-        ("module U { export function f(s: string): atom { return :\"a ${s}\"; } }", "an atom's name is fixed"),
+        ("module U { export function f(s: string): atom { return #\"a ${s}\"; } }", "an atom's name is fixed"),
         ("module U { export function f(s: string): map<string, int> { return {\"a ${s}\": 1}; } }", "a quoted map key cannot hold `${...}`"),
         ("module U { export function f(s: string): bytes { return bytes[\"a ${s}\"]; } }", "a string in `bytes[...]` cannot hold `${...}`"),
     ];
@@ -5559,7 +5559,7 @@ fn values_in_strings() {
     }
     // `examples/Defaults.potion` meant it: "not a number: ${text}".
     let dir2 = out_dir("interpolation_defaults");
-    build_files(&[("V.potion", "module V { export function f(text: string): Result<int, string> { return match (Int.parse(text)) { (:ok, n) -> (:ok, n), :none -> (:error, \"not a number: ${text}\") }; } }")], &potion::Options::default(), &dir2);
+    build_files(&[("V.potion", "module V { export function f(text: string): Result<int, string> { return match (Int.parse(text)) { (#ok, n) -> (#ok, n), #none -> (#error, \"not a number: ${text}\") }; } }")], &potion::Options::default(), &dir2);
     assert_erlang(&dir2, &["'Potion.V':f(<<\"x\">>) =:= {error, <<\"not a number: x\">>}"]);
 }
 
@@ -5572,12 +5572,12 @@ fn recursive_types() {
     let example = read_example("Recursive.potion");
     // Types of two modules that refer to each other.
     let x = r#"module X {
-        export type Expr = (:num, int) | (:add, Y.Expr2, Y.Expr2);
-        type L1 = (int, L1) | :end;
-        type L2 = (int, L2) | :end;
+        export type Expr = (#num, int) | (#add, Y.Expr2, Y.Expr2);
+        type L1 = (int, L1) | #end;
+        type L2 = (int, L2) | #end;
         type Deep = list<Deep>;
         export function eval(e: Expr): int {
-            return match (e) { (:num, n) -> n, (:add, a, b) -> Y.eval2(a) + Y.eval2(b) };
+            return match (e) { (#num, n) -> n, (#add, a, b) -> Y.eval2(a) + Y.eval2(b) };
         }
         // Two recursive types of the same shape are the same type.
         export function same(a: L1): L2 { return a; }
@@ -5587,24 +5587,24 @@ fn recursive_types() {
             return best + 1;
         }
         export function first(t: Option<Recursive.Tree<int>>): int {
-            return match (t) { (:ok, (:node, _, v, _)) -> v, (:ok, :leaf) -> -1, :none -> 0 };
+            return match (t) { (#ok, (#node, _, v, _)) -> v, (#ok, #leaf) -> -1, #none -> 0 };
         }
         export function demo(): (int, L2, int, int, int, int) {
-            let e: Expr = (:add, (:neg, (:num, 2)), (:num, 5));
+            let e: Expr = (#add, (#neg, (#num, 2)), (#num, 5));
             let leaf: Deep = [];
             let d: Deep = [leaf, [leaf, [[]]]];
-            let t = Recursive.insert(:leaf, 4);
-            return (eval(e), same((1, (2, :end))), depth(d), first((:ok, t)), first((:ok, :leaf)), Recursive.to_list(t) |> List.length());
+            let t = Recursive.insert(#leaf, 4);
+            return (eval(e), same((1, (2, #end))), depth(d), first((#ok, t)), first((#ok, #leaf)), Recursive.to_list(t) |> List.length());
         }
     }"#;
     let y = r#"module Y {
-        export type Expr2 = (:neg, X.Expr) | X.Expr;
+        export type Expr2 = (#neg, X.Expr) | X.Expr;
         export function eval2(e: Expr2): int {
-            return match (e) { (:neg, x) -> 0 - X.eval(x), (:num, n) -> n, (:add, _, _) as whole -> X.eval(whole) };
+            return match (e) { (#neg, x) -> 0 - X.eval(x), (#num, n) -> n, (#add, _, _) as whole -> X.eval(whole) };
         }
     }"#;
     // Struct fields may refer to the struct with other type arguments.
-    let nest = "struct Nest<T>(value: T, next: Nest<(T, T)> | :none = :none);\n\
+    let nest = "struct Nest<T>(value: T, next: Nest<(T, T)> | #none = #none);\n\
         module N { export function n(): Nest<int> { return Nest(1, next: Nest((2, 3))); } }\n";
     // What an extern function returns is checked all the way down.
     let ext = r#"extern module erlang {
@@ -5612,12 +5612,12 @@ fn recursive_types() {
         function term_to_binary(t: Z.Tree): string;
     }
     module Z {
-        export type Tree = (:node, Tree, int, Tree) | :leaf;
+        export type Tree = (#node, Tree, int, Tree) | #leaf;
         export function sum(t: Tree): int {
-            return match (t) { :leaf -> 0, (:node, l, v, r) -> sum(l) + v + sum(r) };
+            return match (t) { #leaf -> 0, (#node, l, v, r) -> sum(l) + v + sum(r) };
         }
         export function read(b: string): int { return sum(erlang.binary_to_term(b)); }
-        export function round(): int { return read(erlang.term_to_binary((:node, :leaf, 4, (:node, :leaf, 5, :leaf)))); }
+        export function round(): int { return read(erlang.term_to_binary((#node, #leaf, 4, (#node, #leaf, 5, #leaf)))); }
     }"#;
     let dir = out_dir("recursive_types");
     build_files(
@@ -5638,18 +5638,18 @@ fn recursive_types() {
     );
     let errors: &[(&str, &str)] = &[
         ("module U { type Rose<T> = (T, list<Rose<int>>); export function f(r: Rose<int>): int { return 1; } }", "`Rose` must refer to itself as `Rose<T>`"),
-        ("module U { type Nest<T> = (T, Nest<(T, T)>) | :none; export function f(n: Nest<int>): int { return 1; } }", "`Nest` must refer to itself as `Nest<T>`"),
-        ("module U { type P<A, B> = (A, P<B, A>) | :none; export function f(p: P<int, string>): int { return 1; } }", "`P` must refer to itself as `P<A, B>`"),
-        ("module U { type X<T> = (T, Y<T>) | :none; type Y<U> = (U, X<int>); export function f(x: X<int>): int { return 1; } }", "`X` must refer to itself as `X<T>`"),
+        ("module U { type Nest<T> = (T, Nest<(T, T)>) | #none; export function f(n: Nest<int>): int { return 1; } }", "`Nest` must refer to itself as `Nest<T>`"),
+        ("module U { type P<A, B> = (A, P<B, A>) | #none; export function f(p: P<int, string>): int { return 1; } }", "`P` must refer to itself as `P<A, B>`"),
+        ("module U { type X<T> = (T, Y<T>) | #none; type Y<U> = (U, X<int>); export function f(x: X<int>): int { return 1; } }", "`X` must refer to itself as `X<T>`"),
         ("module U { type A = A | int; export function f(a: A): int { return 1; } }", "type `A` refers to itself with nothing in between"),
-        ("module U { type A = B | int; type B = A | :x; export function f(a: A): int { return 1; } }", "refers to itself with nothing in between"),
+        ("module U { type A = B | int; type B = A | #x; export function f(a: A): int { return 1; } }", "refers to itself with nothing in between"),
         ("module U { type Bad = (int, Bad); export function f(b: Bad): int { return 1; } }", "type `Bad` has no values"),
         ("struct Bad(next: Bad);\nmodule U { export function f(b: Bad): int { return 1; } }", "struct `Bad` can never be built"),
-        ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export function f(t: Tree): int { return match (t) { (:node, _, v, _) -> v }; } }", "does not cover `:leaf`"),
-        ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export function f(): Tree { let t: Tree = (:node, :leaf, \"x\", :leaf); return t; } }", "expected `U.Tree`, found `(:node, :leaf, string, :leaf)`"),
-        ("module U { type Tree = (:node, Tree, map<string, int>, Tree) | :leaf; export pure function f(t: Tree): int64 { return 1; } }", "cannot use `map<string, int>` in a pure function yet"),
+        ("module U { type Tree = (#node, Tree, int, Tree) | #leaf; export function f(t: Tree): int { return match (t) { (#node, _, v, _) -> v }; } }", "does not cover `#leaf`"),
+        ("module U { type Tree = (#node, Tree, int, Tree) | #leaf; export function f(): Tree { let t: Tree = (#node, #leaf, \"x\", #leaf); return t; } }", "expected `U.Tree`, found `(#node, #leaf, string, #leaf)`"),
+        ("module U { type Tree = (#node, Tree, map<string, int>, Tree) | #leaf; export pure function f(t: Tree): int64 { return 1; } }", "cannot use `map<string, int>` in a pure function yet"),
         // The message names the types the call gives (not `void`).
-        ("struct Round<T>(rest: U.Bracket<(T, T)>);\nmodule U { export type Bracket<T> = (:final, T, T) | Round<T>; export function f(): Round<string> { return Round((:final, (\"a\", \"b\"), 3)); } }", "expected `(:final, (string, string), (string, string)) | Round<(string, string)>`"),
+        ("struct Round<T>(rest: U.Bracket<(T, T)>);\nmodule U { export type Bracket<T> = (#final, T, T) | Round<T>; export function f(): Round<string> { return Round((#final, (\"a\", \"b\"), 3)); } }", "expected `(#final, (string, string), (string, string)) | Round<(string, string)>`"),
     ];
     for (src, expected) in errors {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
@@ -5658,22 +5658,22 @@ fn recursive_types() {
     // Generic types of two modules that refer to each other, and literals
     // checked against the recursive type they are given as.
     let a = "module A {\n\
-        export type L<T> = (T, B.M<T>) | :none;\n\
+        export type L<T> = (T, B.M<T>) | #none;\n\
         export type Json = int | string | list<Json> | map<string, Json>;\n\
         type Deep = list<Deep>;\n\
         function count(j: Json): int { return match (j) { xs: list<Json> -> List.reduce(xs, 1, (n, x) => n + count(x)), m: map<string, Json> -> List.reduce(Map.values(m), 1, (n, x) => n + count(x)), _ -> 1 }; }\n\
         function make(): Deep { return [[], [[]]]; }\n\
-        export function f(l: L<int>): int { return match (l) { (n, (m, _)) -> n + m, :none -> 0 }; }\n\
-        export function g(): (int, int, int) { let n = 0; for (const x in make()) { n = n + 1; } return (f((1, (2, :none))), count([[1], [\"a\", {[\"k\"]: [2]}]]), n); }\n\
+        export function f(l: L<int>): int { return match (l) { (n, (m, _)) -> n + m, #none -> 0 }; }\n\
+        export function g(): (int, int, int) { let n = 0; for (const x in make()) { n = n + 1; } return (f((1, (2, #none))), count([[1], [\"a\", {[\"k\"]: [2]}]]), n); }\n\
     }\n";
     let b = "module B { export type M<U> = (U, A.L<U>); }\n";
     let dir2 = out_dir("recursive_types_generic");
     build_files(&[("A.potion", a), ("B.potion", b)], &potion::Options::default(), &dir2);
     assert_erlang(&dir2, &["'Potion.A':g() =:= {3, 8, 2}"]);
     let pairs: &[(&str, &str, &str)] = &[
-        ("module A { export type L<T> = (T, B.M<T>) | :none; export function f(l: L<int>): int { return 1; } }", "module B { export type M<U> = (U, A.L<int>); }", "`A.L` must refer to itself as `A.L<T>`"),
+        ("module A { export type L<T> = (T, B.M<T>) | #none; export function f(l: L<int>): int { return 1; } }", "module B { export type M<U> = (U, A.L<int>); }", "`A.L` must refer to itself as `A.L<T>`"),
         ("module A { export type L = (int, B.M); export function f(l: L): int { return 1; } }", "module B { export type M = (int, A.L); }", "type `L` has no values"),
-        ("module A { export type E = (:num, int) | (:add, B.E2, B.E2); export function f(): E { let e: E = (:mul, 1); return e; } }", "module B { export type E2 = (:neg, A.E) | A.E; }", "expected `A.E`, found `(:mul, int)`"),
+        ("module A { export type E = (#num, int) | (#add, B.E2, B.E2); export function f(): E { let e: E = (#mul, 1); return e; } }", "module B { export type E2 = (#neg, A.E) | A.E; }", "expected `A.E`, found `(#mul, int)`"),
     ];
     for (a, b, expected) in pairs {
         let message = compile_error(&[("A.potion", a), ("B.potion", b)], &potion::Options::default());
@@ -6181,7 +6181,7 @@ fn start_watch_loads_changes() {
     assert_eq!(probe("is_pid(rpc:call(N, erlang, whereis, ['Potion.App.Second']))"), "true");
 
     // A field whose type changed without a block: the server restarts.
-    let app4 = app3.replace("label: string = \"x\"", "label: atom = :x").replace("label(c: Counter): string", "label(c: Counter): atom");
+    let app4 = app3.replace("label: string = \"x\"", "label: atom = #x").replace("label(c: Counter): string", "label(c: Counter): atom");
     std::fs::write(d.join("src/app.potion"), &app4).unwrap();
     wait_for("updated:", 3);
     assert!(read().contains("restarted 2 server(s) from the initial state (field `label`: its type changed from `string` to `atom`"), "{}", read());
@@ -6243,7 +6243,7 @@ fn migrate_block_params_come_from_the_older_state() {
     assert!(lines[1].contains("{missing_field,owner}"), "{out}");
     // The block of the version that added the field gives its value with no
     // parameters: the later block takes it.
-    let out = script(&build("with", "upgrade owner(): atom { return :guest; }"));
+    let out = script(&build("with", "upgrade owner(): atom { return #guest; }"));
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines.first().copied(), Some("ok"), "{out}");
     assert!(lines[1].starts_with("{ok,") && lines[1].contains("owner => <<\"guest\">>"), "{out}");
@@ -6451,7 +6451,7 @@ fn counting_loops() {
             }\n\
         }\n\
         export function else_if(o: Option<int>, xs: list<int>): int {\n\
-            if (const (:ok, n) = o) { return n; } else if (let [a, ..._] = xs) { a -= 1; return a; } else if (List.length(xs) == 0) { return -1; }\n\
+            if (const (#ok, n) = o) { return n; } else if (let [a, ..._] = xs) { a -= 1; return a; } else if (List.length(xs) == 0) { return -1; }\n\
             return -2;\n\
         }\n\
         export function tuple_match(a: int, b: int): int { return match (a, b) { (0, y) -> y, (x, _) -> x }; }\n\
@@ -6486,7 +6486,7 @@ fn counting_loops() {
             let (a, b) = t;\n\
             let (c, d) = t;\n\
             c = 2;\n\
-            if (let (:ok, n) = o) { return n; }\n\
+            if (let (#ok, n) = o) { return n; }\n\
             while (let [x, ...more] = xs) { return x; }\n\
             for (let y in xs) { return y; }\n\
             for (let i = 0; i < 2; i++) { }\n\
@@ -6513,7 +6513,7 @@ fn counting_loops() {
     let cases: &[(&str, &str)] = &[
         ("if x > 0 { }", "the condition of `if` goes in parentheses: `if (x > 0) { ... }`"),
         ("if (x > 0) { } else if x < 0 { }", "the condition of `if` goes in parentheses"),
-        ("if let (:ok, a) = o { }", "the pattern of `if` goes in parentheses: `if (const (:ok, x) = value) { ... }`"),
+        ("if let (#ok, a) = o { }", "the pattern of `if` goes in parentheses: `if (const (#ok, x) = value) { ... }`"),
         ("while x > 0 { }", "the condition of `while` goes in parentheses: `while (x > 0) { ... }`"),
         ("while let [a, ..._] = xs { }", "the pattern of `while` goes in parentheses"),
         ("if (x > 0) || (x < -5) { }", "`{` after `if (...)`: the parentheses hold the whole head"),
@@ -6539,11 +6539,11 @@ fn counting_loops() {
         ("f(x--);", "`x--` gives no value"),
         ("const c = 1; c += 1;", "`c` is a `const` and cannot be assigned"),
         ("let s = \"a\"; s *= 2;", "operator `*`"),
-        ("match (o) { (:ok, v) -> { v = 1; }, _ -> {} }", "`v` is bound by a pattern and cannot be assigned"),
+        ("match (o) { (#ok, v) -> { v = 1; }, _ -> {} }", "`v` is bound by a pattern and cannot be assigned"),
     ];
     for (body, expected) in cases {
         let src = format!(
-            "struct Point(x: int) {{ }}\nmodule U {{ function f(x: int, xs: list<int>, o: Option<int>) {{ }} function g(): Result<bool, string> {{ return (:ok, true); }}\n export function h(x: int, xs: list<int>, o: Option<int>): Result<int, string> {{ {body} return (:ok, 1); }} }}"
+            "struct Point(x: int) {{ }}\nmodule U {{ function f(x: int, xs: list<int>, o: Option<int>) {{ }} function g(): Result<bool, string> {{ return (#ok, true); }}\n export function h(x: int, xs: list<int>, o: Option<int>): Result<int, string> {{ {body} return (#ok, 1); }} }}"
         );
         let message = compile_error(&[("U.potion", &src)], &potion::Options::default());
         assert!(message.contains(expected), "{body}: {message}");
@@ -6577,13 +6577,13 @@ fn field_and_key_assignment() {
         }\n\
         struct P(n: int, m: map<string, int>) { }\n\
         module C {\n\
-        function tick(k: string): string { erlang.put(:ticks, erlang.get(:ticks) + 1); return k; }\n\
+        function tick(k: string): string { erlang.put(#ticks, erlang.get(#ticks) + 1); return k; }\n\
         export function once(): (map<string, int>, int) {\n\
-            erlang.put(:ticks, 0);\n\
+            erlang.put(#ticks, 0);\n\
             let m = {\"a\": 1};\n\
             m[tick(\"a\")] += 10;\n\
             m[tick(\"b\")] = 5;\n\
-            return (m, erlang.get(:ticks));\n\
+            return (m, erlang.get(#ticks));\n\
         }\n\
         export function missing(): map<string, int> { let m = {\"a\": 1}; m[\"b\"] += 1; return m; }\n\
         export function missing_mid(): map<string, map<string, int>> { let m = {\"x\": {\"y\": 1}}; m[\"a\"][\"b\"] = 1; return m; }\n\
@@ -6676,7 +6676,7 @@ fn field_and_key_assignment() {
         ("let u = User(age: 1); const f = () => u.age; u.age = 3;", "`u` is assigned, so this lambda must say which value it reads: `u as const`"),
         ("let u = User(age: 1); const a = u.age++;", "`u.age++` gives no value: write it as a statement of its own, `u.age++;`"),
         ("let m = {\"a\": 1}; f(m[\"a\"] += 1);", "`+=` gives no value"),
-        ("match (o) { (:ok, u) -> { u.age = 1; }, _ -> {} }", "`u` is bound by a pattern and cannot be assigned"),
+        ("match (o) { (#ok, u) -> { u.age = 1; }, _ -> {} }", "`u` is bound by a pattern and cannot be assigned"),
         ("for (const u in [User(age: 1)]) { u.age = 1; }", "`u` is a `const` and cannot be assigned"),
         ("for (let i = 0; i < 3; find().age++) { }", "the part assigned must be reached from a variable"),
     ];
@@ -6709,19 +6709,19 @@ fn defer_cleanup() {
             function put(k: atom, v: list<string>): void;\n\
             function get(k: atom): list<string>;\n\
         }\n\
-        server Box(owner: pid<:cleaned>, n: int = 0) {\n\
+        server Box(owner: pid<#cleaned>, n: int = 0) {\n\
             export call bump(state: Box): (int, Box) {\n\
                 const owner = state.owner;\n\
-                defer send(owner, :cleaned);\n\
+                defer send(owner, #cleaned);\n\
                 state.n++;\n\
                 return (state.n, state);\n\
             }\n\
         }\n\
         module C {\n\
-        function log(s: string) { erlang.put(:log, [...erlang.get(:log), s]); }\n\
-        function logged(): list<string> { const l = erlang.get(:log); erlang.put(:log, []); return l; }\n\
+        function log(s: string) { erlang.put(#log, [...erlang.get(#log), s]); }\n\
+        function logged(): list<string> { const l = erlang.get(#log); erlang.put(#log, []); return l; }\n\
         export function loops(): (int, list<string>) {\n\
-            erlang.put(:log, []);\n\
+            erlang.put(#log, []);\n\
             let total = 0;\n\
             outer: for (const row in [[1, 2, 3], [4, 5], [6]]) {\n\
                 defer log(\"row\");\n\
@@ -6737,7 +6737,7 @@ fn defer_cleanup() {
             return (total, logged());\n\
         }\n\
         export function counting(): (int, list<string>) {\n\
-            erlang.put(:log, []);\n\
+            erlang.put(#log, []);\n\
             let sum = 0;\n\
             for (let i = 0; i < 5; i++) {\n\
                 defer log(\"end ${i}\");\n\
@@ -6753,7 +6753,7 @@ fn defer_cleanup() {
             return (sum + k, logged());\n\
         }\n\
         export function out_of_block(c: bool): (int, list<string>) {\n\
-            erlang.put(:log, []);\n\
+            erlang.put(#log, []);\n\
             let t = 0;\n\
             if (c) {\n\
                 defer log(\"if\");\n\
@@ -6765,7 +6765,7 @@ fn defer_cleanup() {
             return (t, logged());\n\
         }\n\
         export function value(): (int, list<string>) {\n\
-            erlang.put(:log, []);\n\
+            erlang.put(#log, []);\n\
             const v = compute();\n\
             return (v, logged());\n\
         }\n\
@@ -6776,9 +6776,9 @@ fn defer_cleanup() {
             return n + 1;\n\
         }\n\
         export function raises(): list<string> {\n\
-            erlang.put(:log, []);\n\
+            erlang.put(#log, []);\n\
             const r = try boom();\n\
-            const tag = match (r) { (:error, (_, text)) -> text, _ -> \"none\" };\n\
+            const tag = match (r) { (#error, (_, text)) -> text, _ -> \"none\" };\n\
             return [...logged(), tag];\n\
         }\n\
         function boom(): int {\n\
@@ -6787,7 +6787,7 @@ fn defer_cleanup() {
             raise \"first\";\n\
         }\n\
         export function in_lambda(): (int, list<string>) {\n\
-            erlang.put(:log, []);\n\
+            erlang.put(#log, []);\n\
             const f = (x: int) => { defer log(\"lambda\"); return x * 2; };\n\
             const v = f(4);\n\
             log(\"after\");\n\
@@ -6797,11 +6797,11 @@ fn defer_cleanup() {
             defer log(\"void\");\n\
             log(\"body\");\n\
         }\n\
-        export function server(): (int, bool) receives :cleaned {\n\
+        export function server(): (int, bool) receives #cleaned {\n\
             const b = Box.start(owner: self());\n\
             const n = b.bump();\n\
             // The cleanup ran before the reply was sent.\n\
-            const first = receive { :cleaned -> true, after 0 -> false };\n\
+            const first = receive { #cleaned -> true, after 0 -> false };\n\
             return (n, first);\n\
         }\n\
         export function many(n: int): int {\n\
@@ -6846,7 +6846,7 @@ fn defer_cleanup() {
     ];
     for (body, expected) in cases {
         let src = format!(
-            "struct U(a: int);\nmodule Q {{ function f(x: int) {{ }} function g(): Result<int, string> {{ return (:ok, 1); }}\n export function h(x: int) {{ {body} }} }}"
+            "struct U(a: int);\nmodule Q {{ function f(x: int) {{ }} function g(): Result<int, string> {{ return (#ok, 1); }}\n export function h(x: int) {{ {body} }} }}"
         );
         let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
         assert!(message.contains(expected), "{body}: {message}");
@@ -6893,13 +6893,13 @@ fn dates_and_times() {
     let src = r#"module M {
     function text(t: Option<DateTime>): string {
         return match (t) {
-            (:ok, v) -> v.to_string(),
-            :none -> "none",
+            (#ok, v) -> v.to_string(),
+            #none -> "none",
         };
     }
     export function all(): list<bool> {
         const d = Date(2024, 2, 28);
-        const (:ok, t) = DateTime.parse("2026-12-23T04:44:30.5+03:00") else {
+        const (#ok, t) = DateTime.parse("2026-12-23T04:44:30.5+03:00") else {
             return [false];
         };
         return [
@@ -6911,18 +6911,18 @@ fn dates_and_times() {
             text(DateTime.parse("2026-12-23 01:44:30z")) == "2026-12-23T01:44:30.000Z",
             text(DateTime.parse("2026-12-23t03:44:30.123456+0200")) == "2026-12-23T01:44:30.123Z",
             text(DateTime.parse("2026-12-23T03:44:30-02")) == "2026-12-23T05:44:30.000Z",
-            DateTime.parse("2026-13-01T00:00:00Z") == :none, DateTime.parse("2026-02-29T00:00:00Z") == :none,
-            DateTime.parse("2026-12-23T24:00:00Z") == :none, DateTime.parse("2026-12-23T01:44:30") == :none,
-            DateTime.parse("2026-12-23T01:44:30+03:75") == :none, DateTime.parse("yesterday") == :none,
-            DateTime.from(Date(2026, 2, 29), 0, 0, 0) == :none, DateTime.from(Date(2026, 1, 1), 0, 60, 0) == :none,
+            DateTime.parse("2026-13-01T00:00:00Z") == #none, DateTime.parse("2026-02-29T00:00:00Z") == #none,
+            DateTime.parse("2026-12-23T24:00:00Z") == #none, DateTime.parse("2026-12-23T01:44:30") == #none,
+            DateTime.parse("2026-12-23T01:44:30+03:75") == #none, DateTime.parse("yesterday") == #none,
+            DateTime.from(Date(2026, 2, 29), 0, 0, 0) == #none, DateTime.from(Date(2026, 1, 1), 0, 60, 0) == #none,
             text(DateTime.from(Date(2026, 1, 1), 23, 59, 59)) == "2026-01-01T23:59:59.000Z",
             DateTime(0).is_before(DateTime(1)), DateTime(1).is_after(DateTime(0)), !DateTime(1).is_after(DateTime(1)),
             DateTime.now().is_after(t), DateTime.now().local_offset() % 15 == 0,
             d.add_days(1) == Date(2024, 2, 29), d.add_days(2) == Date(2024, 3, 1), d.add_days(-59) == Date(2023, 12, 31),
             Date(2026, 1, 1).diff_days(d) == 673, d.diff_days(Date(2026, 1, 1)) == -673,
             Date(2026, 12, 24).day_of_week() == 4, Date(2026, 12, 27).day_of_week() == 7,
-            Date.parse("2026-02-29") == :none, Date.parse("2026-02-28") == (:ok, Date(2026, 2, 28)), Date.parse("2026-2-28") == :none,
-            Date.new(2024, 2, 29) == (:ok, Date(2024, 2, 29)), Date.new(2026, 0, 1) == :none,
+            Date.parse("2026-02-29") == #none, Date.parse("2026-02-28") == (#ok, Date(2026, 2, 28)), Date.parse("2026-2-28") == #none,
+            Date.new(2024, 2, 29) == (#ok, Date(2024, 2, 29)), Date.new(2026, 0, 1) == #none,
             Date(5, 1, 2).to_string() == "0005-01-02", Date(2026, 1, 2).is_after(Date(2026, 1, 1)), Date(2025, 12, 31).is_before(Date(2026, 1, 1)),
             Date.today() == DateTime.now().date(),
             Duration(days: 1, hours: 1, minutes: 1, seconds: 1, ms: 1).to_ms() == 90061001, Duration().to_ms() == 0, Duration(minutes: -1).to_ms() == -60000,
@@ -6958,7 +6958,7 @@ fn json_and_type_arguments() {
         &dir,
         &["'Potion.JsonData':demo() =:= {{ok, [<<\"Ada\">>, <<\"Bo\">>]}, <<\"{\\\"name\\\":\\\"Bo\\\",\\\"email\\\":null,\\\"tier\\\":\\\"free\\\",\\\"since\\\":\\\"2025-01-15\\\",\\\"addresses\\\":[],\\\"tags\\\":{}}\">>, {error, <<\"[0].since: expected a date (\\\"2026-12-24\\\"), found \\\"2025-02-30\\\"\">>}, <<\"[1.5,2.0]\">>, 2, none}"],
     );
-    let src = r#"struct P(x: float, n: int64 = 1, kind: :a | :b | :null = :null, at: Option<DateTime>) {}
+    let src = r#"struct P(x: float, n: int64 = 1, kind: #a | #b | #null = #null, at: Option<DateTime>) {}
 struct Tree(label: string, kids: list<Tree> = []) {}
 struct Page<T>(items: list<T>, next: Option<int>) {}
 struct Box<T>(item: T) {
@@ -6966,8 +6966,8 @@ struct Box<T>(item: T) {
 }
 module M {
     function err<T>(r: Result<T, string>): string;
-    function err((:ok, _)) -> "ok";
-    function err((:error, e)) -> e;
+    function err((#ok, _)) -> "ok";
+    function err((#error, e)) -> e;
 
     function empty<T>(): list<T> -> [];
 
@@ -6977,14 +6977,14 @@ module M {
         const page = Json.decode<Page<int | string>>("{\"items\": [1, \"two\"], \"next\": 2}");
         const free = Json.decode<Json>(" [1, 2.5, 1e2, null, true, \"s\", {\"k\": {}}] ");
         return [
-            p == (:ok, P(x: 3.0, n: 1, kind: :b, at: (:ok, DateTime(1798102800000)))),
-            Json.encode(P(x: 1.5, at: :none)) == "{\"x\":1.5,\"n\":1,\"kind\":null,\"at\":null}",
-            Json.encode(P(x: 1.0, kind: :a, at: (:ok, DateTime(0)))) == "{\"x\":1.0,\"n\":1,\"kind\":\"a\",\"at\":\"1970-01-01T00:00:00.000Z\"}",
-            t == (:ok, Tree(label: "a", kids: [Tree(label: "b")])),
-            page == (:ok, Page(items: [1, "two"], next: (:ok, 2))),
-            free == (:ok, [1, 2.5, 100.0, :null, true, "s", {"k": {}}]),
-            Json.decode<map<string, int>>("{\"a\": 1, \"a\": 2}") == (:ok, {"a": 2}),
-            Json.decode<float>("3") == (:ok, 3.0),
+            p == (#ok, P(x: 3.0, n: 1, kind: #b, at: (#ok, DateTime(1798102800000)))),
+            Json.encode(P(x: 1.5, at: #none)) == "{\"x\":1.5,\"n\":1,\"kind\":null,\"at\":null}",
+            Json.encode(P(x: 1.0, kind: #a, at: (#ok, DateTime(0)))) == "{\"x\":1.0,\"n\":1,\"kind\":\"a\",\"at\":\"1970-01-01T00:00:00.000Z\"}",
+            t == (#ok, Tree(label: "a", kids: [Tree(label: "b")])),
+            page == (#ok, Page(items: [1, "two"], next: (#ok, 2))),
+            free == (#ok, [1, 2.5, 100.0, #null, true, "s", {"k": {}}]),
+            Json.decode<map<string, int>>("{\"a\": 1, \"a\": 2}") == (#ok, {"a": 2}),
+            Json.decode<float>("3") == (#ok, 3.0),
             err(Json.decode<int>("3.0")) == "expected int, found float",
             err(Json.decode<int64>("9223372036854775808")) == "expected int64, found a number out of its range",
             err(Json.decode<list<P>>("[{\"x\": 1}, {\"x\": \"no\"}]")) == "[1].x: expected float, found string",
@@ -6995,11 +6995,11 @@ module M {
             err(Json.decode<int>("1 2")) == "invalid JSON: text after the value",
             err(Json.decode<int>("{x}")) == "invalid JSON: unexpected `x`",
             err(Json.decode<Date>("\"2026-02-29\"")) == "expected a date (\"2026-12-24\"), found \"2026-02-29\"",
-            Json.decode<Option<int>>("null") == (:ok, :none), Json.decode<int | string>("\"a\"") == (:ok, "a"),
+            Json.decode<Option<int>>("null") == (#ok, #none), Json.decode<int | string>("\"a\"") == (#ok, "a"),
             Json.encode({"b": [1, 2], "a": []}) == "{\"a\":[],\"b\":[1,2]}" || Json.encode({"b": [1, 2], "a": []}) == "{\"b\":[1,2],\"a\":[]}",
             Json.encode("ç\n\"") == "\"ç\\n\\\"\"", Json.encode(Date(2026, 1, 2)) == "\"2026-01-02\"",
-            ("{\"x\": 2}" |> Json.decode<P>()) == (:ok, P(x: 2.0, at: :none)), [1] |> List.first<int>() == (:ok, 1),
-            List.first<int>([]) == :none, empty<string>() == [], Box(item: 4).get<int>() == 4, List.map<int, float>([1], (n) => n * 1.5) == [1.5],
+            ("{\"x\": 2}" |> Json.decode<P>()) == (#ok, P(x: 2.0, at: #none)), [1] |> List.first<int>() == (#ok, 1),
+            List.first<int>([]) == #none, empty<string>() == [], Box(item: 4).get<int>() == 4, List.map<int, float>([1], (n) => n * 1.5) == [1.5],
         ];
     }
 }
@@ -7015,14 +7015,14 @@ module M {
         ("function f(x: Duration): string -> Json.encode(x);", "`d.to_ms()`"),
         ("function f(x: map<int, int>): string -> Json.encode(x);", "keys are strings"),
         ("function f(x: Option<Option<int>>): string -> Json.encode(x);", "`null` would mean two things"),
-        ("function f(x: :open | string): string -> Json.encode(x);", "look alike in JSON (both strings)"),
+        ("function f(x: #open | string): string -> Json.encode(x);", "look alike in JSON (both strings)"),
         ("function f(x: (int) => int): string -> Json.encode(x);", "has no JSON form"),
         ("function f(x: regex): string -> Json.encode(x);", "has no JSON form"),
         ("function f<T>(x: T): string -> Json.encode(x);", "not the type parameter `T`"),
-        ("function f(): bool -> Json.decode(\"1\") == (:ok, 1);", "give it by hand, as in `Json.decode<...>(...)`"),
+        ("function f(): bool -> Json.decode(\"1\") == (#ok, 1);", "give it by hand, as in `Json.decode<...>(...)`"),
         ("function f(): int -> List.length<int, int>([]);", "takes 1 type argument(s), `<T>`, and 2 were given"),
         ("function f(): int -> Int.abs<int>(1);", "is not generic"),
-        ("function f(): bool -> List.first<string>([1]) == :none;", "type mismatch"),
+        ("function f(): bool -> List.first<string>([1]) == #none;", "type mismatch"),
     ];
     for (body, expected) in errors {
         let src = format!("module Q {{ {body}\n export function z(): int {{ return 0; }} }}");
@@ -7281,7 +7281,7 @@ fn server_interfaces() {
         server Cart(user_id: int, n: int = 0): Counter {\n\
             export call bump(state: Cart, by: int): (int, Cart) -> (state.n + by * 10, {...state, n: state.n + by * 10});\n\
         }\n\
-        supervisor App(strategy: :one_for_one) {\n\
+        supervisor App(strategy: #one_for_one) {\n\
             Tally();\n\
             Cart(user_id: _);\n\
         }\n\
@@ -7305,9 +7305,9 @@ fn server_interfaces() {
     let errors = [
         ("struct X(a: int): Store { }\nmodule Q { export function f(): int -> 0; }", "`Store` is an interface `for server`: only a server implements it, and `X` is a struct"),
         ("interface Money for T { function empty(): T; }\nserver X(a: int): Money { export call empty(state: X): X -> state; }\nmodule Q { export function f(): int -> 0; }", "a server implements `Money` only if each of its functions takes the `T` first and only there"),
-        ("server X(a: int): Store { export call get(state: X, key: string): Option<string> -> :none; export cast put(state: X, key: string, value: string): X -> state; }\nmodule Q { export function f(): int -> 0; }", "`X` implements `Store`, so it writes `export call size(state: X): int`"),
+        ("server X(a: int): Store { export call get(state: X, key: string): Option<string> -> #none; export cast put(state: X, key: string, value: string): X -> state; }\nmodule Q { export function f(): int -> 0; }", "`X` implements `Store`, so it writes `export call size(state: X): int`"),
         ("server X(a: int): Store { export call get(state: X, key: string): string -> \"\"; export cast put(state: X, key: string, value: string): X -> state; export call size(state: X): int -> 0; }\nmodule Q { export function f(): int -> 0; }", "`get` implements `Store`, so it is `export call get(state: X, key: string): "),
-        ("server X(a: int): Store { export call get(state: X, key: string): Option<string> -> :none; export call put(state: X, key: string, value: string): X -> state; export call size(state: X): int -> 0; }\nmodule Q { export function f(): int -> 0; }", "`put` implements `Store`, so it is `export cast put(state: X, key: string, value: string): X`"),
+        ("server X(a: int): Store { export call get(state: X, key: string): Option<string> -> #none; export call put(state: X, key: string, value: string): X -> state; export call size(state: X): int -> 0; }\nmodule Q { export function f(): int -> 0; }", "`put` implements `Store`, so it is `export cast put(state: X, key: string, value: string): X`"),
         ("server X(a: int): Describe { export cast describe(state: X): X -> state; }\nmodule Q { export function f(): int -> 0; }", "`describe` implements `Describe`, so it is `export call describe(state: X): string`"),
         ("server X(a: int): Describe { call describe(state: X): string -> \"\"; }\nmodule Q { export function f(): int -> 0; }", "`describe` implements `Describe`, so it is exported"),
         ("interface B for server { function f(): int; }\nmodule Q { export function f(): int -> 0; }", "expected `call` or `cast`"),
@@ -7369,7 +7369,7 @@ module M {
     export function all(): list<bool> {
         const date = r"(\d{4})-(\d{2})(x)?";
         const quoted = r"say \"hi\"";
-        const (:ok, p) = Regex.parse("ğ+", "i") else {
+        const (#ok, p) = Regex.parse("ğ+", "i") else {
             return [false];
         };
         const rule = Rule(name: "digits");
@@ -7377,17 +7377,17 @@ module M {
             Regex.matches("Hello", r"^hello"i), !Regex.matches("Hello", r"^hello"),
             Regex.matches("a\nb", r"^b$"m), !Regex.matches("a\nb", r"^b$"),
             Regex.matches("a\nb", r"a.b"s), !Regex.matches("a\nb", r"a.b"),
-            Regex.find("a 12 b 345", r"\d+") == (:ok, "12"), Regex.find("ab", r"\d") == :none,
+            Regex.find("a 12 b 345", r"\d+") == (#ok, "12"), Regex.find("ab", r"\d") == #none,
             Regex.find_all("a 12 b 345", r"\d+") == ["12", "345"], Regex.find_all("ab", r"\d") == [],
             Regex.replace("a 12 b & 3", r"(\d)(\d*)", "<$2$1|$0|$$|\\|$x>") == "a <21|12|$|\\|$x> b & <3|3|$|\\|$x>",
             Regex.split("a, b,,c", r",\s*") == ["a", "b", "", "c"], Regex.split("a1b", r"(\d)") == ["a", "b"],
             Regex.split("abc", r"x") == ["abc"],
-            Regex.captures("on 2024-05!", date) == (:ok, ["2024", "05", ""]), Regex.captures("none", date) == :none,
-            Regex.captures("abc", r"b") == (:ok, []),
+            Regex.captures("on 2024-05!", date) == (#ok, ["2024", "05", ""]), Regex.captures("none", date) == #none,
+            Regex.captures("abc", r"b") == (#ok, []),
             Regex.matches("say \"hi\"", quoted),
-            Regex.find("aĞğb", p) == (:ok, "Ğğ"), Regex.find_all("çay ÇAY", r"\w+") == ["çay", "ÇAY"],
-            Regex.parse("a(") == :none, Regex.parse("a", "ix") == :none, Regex.parse("a", "ii") == :none,
-            Regex.parse("a", "ims") != :none,
+            Regex.find("aĞğb", p) == (#ok, "Ğğ"), Regex.find_all("çay ÇAY", r"\w+") == ["çay", "ÇAY"],
+            Regex.parse("a(") == #none, Regex.parse("a", "ix") == #none, Regex.parse("a", "ii") == #none,
+            Regex.parse("a", "ims") != #none,
             Regex.matches("2024", rule.pattern), !Regex.matches("20x", rule.pattern),
             Regex.matches("x", r"(?i)X"),
         ];
@@ -7509,9 +7509,9 @@ fn clauses() {
     // `inline`, `void`, `receives`, a server's `receive`, a typed pattern, assigning a clause's name, `?` and `raise` after `->`,
     // `-> match`, typed clauses with several parameters and a union.
     let src = r#"server Ticker(n: int = 0) {
-    receive(state: Ticker, message: :tick | :reset): Ticker;
-    receive(state, :tick) -> {...state, n: state.n + 1};
-    receive(state, :reset) -> {...state, n: 0};
+    receive(state: Ticker, message: #tick | #reset): Ticker;
+    receive(state, #tick) -> {...state, n: state.n + 1};
+    receive(state, #reset) -> {...state, n: 0};
 
     export call count(state: Ticker): (int, Ticker) -> (state.n, state);
 }
@@ -7537,14 +7537,14 @@ module M {
     }
 
     function parse(text: string): Option<int>;
-    function parse("") -> :none;
-    function parse(text) -> (:ok, Int.parse(text)? * 10);
+    function parse("") -> #none;
+    function parse(text) -> (#ok, Int.parse(text)? * 10);
 
     function must(x: Option<int>): int;
-    function must((:ok, n)) -> n;
-    function must(:none) -> raise "missing";
+    function must((#ok, n)) -> n;
+    function must(#none) -> raise "missing";
 
-    function sign(n: int): atom -> match (n) { 0 -> :zero, _ -> n > 0 ? :plus : :minus };
+    function sign(n: int): atom -> match (n) { 0 -> #zero, _ -> n > 0 ? #plus : #minus };
 
     function join(a: int, b: int): string -> "ints";
     function join(a: string, b: string): string -> "${a}${b}";
@@ -7564,15 +7564,15 @@ module M {
         tell(3);
         const got = [receive { m -> m }, receive { m -> m }];
         const t = Ticker.start();
-        send(t, :tick);
-        send(t, :tick);
-        send(t, :reset);
-        send(t, :tick);
+        send(t, #tick);
+        send(t, #tick);
+        send(t, #reset);
+        send(t, #tick);
         const v: int | float = got == [] ? 1 : 2.5;
         const w: int | float = wide(v);
         return (
             double(4), [pick(1, 7), pick(7, 1), pick(2, 3)], got, bump(1),
-            [parse(""), parse("4"), parse("x")], must((:ok, 2)), [sign(0), sign(5), sign(-5)],
+            [parse(""), parse("4"), parse("x")], must((#ok, 2)), [sign(0), sign(5), sign(-5)],
             t.count(), join("a", "b") == "ab" && join(1, 2) == "ints" && join("a", 3) == 3 && size(1) == 1,
             half(3),
         );
@@ -7697,13 +7697,13 @@ fn file_and_path() {
             const read_dir = File.read(dir);\n\
             const del = File.delete(p);\n\
             const del_again = File.delete(p);\n\
-            return [made == :ok, again == :ok, w == :ok, a == :ok, text == (:ok, \"merhaba ğ\\nikinci\"),\n\
-                names == (:ok, [\"ä b.txt\"]), missing == (:error, :not_found), dir_del == (:error, :is_directory),\n\
-                c == :ok, r == :ok, names2 == (:ok, [\"b.txt\", \"ä b.txt\"]), wb == :ok, not_text == (:error, :not_text),\n\
-                rb == (:ok, bytes[0xff, 0xfe]), no_dir == (:error, :not_found), over_file == (:error, :exists),\n\
-                not_dir == (:error, :not_directory), read_dir == (:error, :is_directory), del == :ok,\n\
-                del_again == (:error, :not_found), !File.exists(p), File.exists(dir),\n\
-                File.list(Path.join(root, \"none\")) == (:error, :not_found)];\n\
+            return [made == #ok, again == #ok, w == #ok, a == #ok, text == (#ok, \"merhaba ğ\\nikinci\"),\n\
+                names == (#ok, [\"ä b.txt\"]), missing == (#error, #not_found), dir_del == (#error, #is_directory),\n\
+                c == #ok, r == #ok, names2 == (#ok, [\"b.txt\", \"ä b.txt\"]), wb == #ok, not_text == (#error, #not_text),\n\
+                rb == (#ok, bytes[0xff, 0xfe]), no_dir == (#error, #not_found), over_file == (#error, #exists),\n\
+                not_dir == (#error, #not_directory), read_dir == (#error, #is_directory), del == #ok,\n\
+                del_again == (#error, #not_found), !File.exists(p), File.exists(dir),\n\
+                File.list(Path.join(root, \"none\")) == (#error, #not_found)];\n\
         }\n\
         export function paths(): list<bool> {\n\
             return [Path.join(\"docs\", \"a.txt\") == \"docs/a.txt\", Path.join(\"docs\", \"/tmp\") == \"/tmp\",\n\
@@ -7776,14 +7776,14 @@ fn conditional_example() {
     );
     let err = |body: &str| {
         let src = format!(
-            "module Bad {{\n  function find(x: int): Result<int, string> {{ return (:ok, x); }}\n  function hi(): void {{ }}\n  \
-             export function f(c: bool, x: int): Result<int, string> {{\n    {body}\n    return (:ok, 0);\n  }}\n}}\n"
+            "module Bad {{\n  function find(x: int): Result<int, string> {{ return (#ok, x); }}\n  function hi(): void {{ }}\n  \
+             export function f(c: bool, x: int): Result<int, string> {{\n    {body}\n    return (#ok, 0);\n  }}\n}}\n"
         );
         compile_error(&[("Bad.potion", &src)], &potion::Options::default())
     };
     for (body, want) in [
         ("let a = x ? 1 : 2;", "the condition of `c ? a : b` must be a `bool`, found `int`"),
-        ("let a = c ? :big :small;", "unknown variable `small` (for the atom, write `: :small`"),
+        ("let a = c ? #big :small;", "unknown variable `small` (for the atom, write `#small`)"),
         ("let a = c ? hi() : 1;", "this side of `c ? a : b` gives no value (`void`)"),
         ("let a = c ? find(x)? : 0;", "in a side of `c ? a : b`"),
         ("let a = c ? 1 : \"one\"; let b: int = a;", "expected `int`"),
@@ -7820,8 +7820,42 @@ fn atoms_example() {
             "element(1, 'Potion.Long':made(binary:copy(<<\"a\">>, 256))) =:= error",
             "'Potion.Long':existing(binary:copy(<<\"a\">>, 256)) =:= none",
             "'Potion.Long':existing(<<\"ok\">>) =:= {ok, ok}",
+            "'Potion.Atoms':spelled() =:= [ok, not_found, 'valid?', 'two words', module]",
+            "'Potion.Atoms':stock(coffee) =:= {7, 4} andalso 'Potion.Atoms':stock(cake) =:= {7, none}",
         ],
     );
+}
+
+#[test]
+fn atom_spelling() {
+    // `#ok`; written as atoms were before, `:ok`, it says how.
+    let src = "module M {\n  export function f(m: map<atom, int>): (list<atom>, int, int | #none, map<atom, int>) {\n    \
+               return ([#ok, #\"two words\", #module, #true, #valid?], m[#tea] + m.tea, #none, {#tea: 1, coffee: 2});\n  }\n}\n";
+    potion::compile_sources(vec![(PathBuf::from("M.potion"), src.to_string())], &[]).unwrap_or_else(|e| panic!("{}", e.render()));
+    let err = |body: &str| {
+        let src = format!("module Bad {{\n  struct User(email: atom) {{}}\n  export function f(c: bool, m: map<atom, int>): atom {{\n    {body}\n  }}\n}}\n");
+        compile_error(&[("Bad.potion", &src)], &potion::Options::default())
+    };
+    for (body, want) in [
+        ("return :ok;", "atoms are written with `#`: `#ok`, not `:ok`"),
+        ("return :\"two words\";", "atoms are written with `#`: `#\"two words\"`, not `:\"two words\"`"),
+        ("return :module;", "`#module`, not `:module`"),
+        ("let x: int | :none = 1; return #ok;", "`#none`, not `:none`"),
+        ("return match (m) { :none -> #a, _ -> #b };", "`#none`, not `:none`"),
+        ("let n = {:tea: 3}; return #ok;", "`#tea`, not `:tea`"),
+        ("let n = m[:tea]; return #ok;", "`#tea`, not `:tea`"),
+        ("let u = User(email: :none); return #ok;", "`#none`, not `:none`"),
+        ("let o = [port: 1, :inet]; return #ok;", "`#inet`, not `:inet`"),
+        ("return c ? :big : :small;", "`#big`, not `:big`"),
+        ("return c ? #big :small;", "unknown variable `small` (for the atom, write `#small`)"),
+        ("return # ok;", "`#` starts an atom, with its name right after it"),
+        ("return #\"a ${c}\";", "an atom's name is fixed: `#\"...\"` cannot hold `${...}`"),
+    ] {
+        let e = err(body);
+        assert!(e.contains(want), "{body}: {e}");
+    }
+    let sup = compile_error(&[("App.potion", "supervisor App(strategy: :one_for_one) { }\n")], &potion::Options::default());
+    assert!(sup.contains("`#one_for_one`, not `:one_for_one`"), "{sup}");
 }
 
 #[test]
@@ -8126,7 +8160,7 @@ fn potion_doc() {
     // stray `///` is a warning; test files are left out; `-o`.
     std::fs::write(
         root.join("src/notes.potion"),
-        "namespace GeoTools;\n\n/// Notes, first part.\npartial module Notes {\n    /// Says what `n` is.\n    export function kind(n: int): atom;\n    function kind(0) -> :zero;\n    function kind(_) -> :other;\n}\n",
+        "namespace GeoTools;\n\n/// Notes, first part.\npartial module Notes {\n    /// Says what `n` is.\n    export function kind(n: int): atom;\n    function kind(0) -> #zero;\n    function kind(_) -> #other;\n}\n",
     )
     .unwrap();
     std::fs::write(
@@ -8134,7 +8168,7 @@ fn potion_doc() {
         "namespace GeoTools;\n\n/// Second part.\npartial module Notes {\n    /// The text.\n    export function text(): string {\n        /// stray\n        return \"notes\";\n    }\n}\n",
     )
     .unwrap();
-    std::fs::write(root.join("src/notes.test.potion"), "namespace GeoTools;\n\npartial module Notes {\n    test \"kinds\" {\n        assert kind(0) == :zero;\n    }\n}\n").unwrap();
+    std::fs::write(root.join("src/notes.test.potion"), "namespace GeoTools;\n\npartial module Notes {\n    test \"kinds\" {\n        assert kind(0) == #zero;\n    }\n}\n").unwrap();
     let (code, stdout, stderr) = potion(&["doc", "-o", "pages"]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
     assert!(stderr.contains("warning: `///` documents the module, struct, server, supervisor, interface, function or `type` right below it, and there is none here") && stderr.contains("notes.more.potion:7:9"), "{stderr}");
@@ -8495,9 +8529,9 @@ n + 2
 let n = n + 1; let m = n * 2; (n, m)
 let m = m + 1; m > 0 ? m : 0
 let ok = 1
-let ok = ok + 1; (:ok, ok)
+let ok = ok + 1; (#ok, ok)
 let n = "now a string ${n}"
-const c = (1, [:ok, :"hi there"], {"tea": 3})
+const c = (1, [#ok, #"hi there"], {"tea": 3})
 c = c
 n
 function sq(x: int): int -> x * x;
@@ -8540,9 +8574,9 @@ Task.await(t)
         "42 : int",
         "(41, 82) : (int, int)",
         "83 : int",
-        "(:ok, 2) : (:ok, int)",
+        "(#ok, 2) : (#ok, int)",
         "\"now a string 41\" : string",
-        "(1, [:ok, :\"hi there\"], {\"tea\": 3}) : (int, list<atom>, map<string, int>)",
+        "(1, [#ok, #\"hi there\"], {\"tea\": 3}) : (int, list<atom>, map<string, int>)",
         "\"now a string 41\" : string",
         "49 : int",
         "8 : int",
@@ -8634,7 +8668,7 @@ Task.await(t)
     assert_eq!(out, "120 : int\n");
 }
 
-/// Keyword lists: `[port: 4000, :inet]` and the type `[port: int, :inet]`,
+/// Keyword lists: `[port: 4000, #inet]` and the type `[port: int, #inet]`,
 /// keys as in maps, patterns, spreads that take the expected type, and the
 /// errors.
 #[test]
@@ -8657,22 +8691,22 @@ fn keyword_lists() {
         String::from_utf8_lossy(&out.stderr)
     );
     let options = potion::Options::default();
-    let module = |body: &str| format!("module K {{\n    type Opts = [port: int, startup_log: bool, :inet];\n{body}\n}}\n");
+    let module = |body: &str| format!("module K {{\n    type Opts = [port: int, startup_log: bool, #inet];\n{body}\n}}\n");
     let same = module(
-        "    export function a(on: bool): list<(:port, int) | (:startup_log, bool) | :inet> {\n        const o: Opts = [:inet, ...(on ? [port: 1] : []), ...(on ? [(:port, 2)] : [])];\n        return o;\n    }",
+        "    export function a(on: bool): list<(#port, int) | (#startup_log, bool) | #inet> {\n        const o: Opts = [#inet, ...(on ? [port: 1] : []), ...(on ? [(#port, 2)] : [])];\n        return o;\n    }",
     );
     potion::compile_sources_with(vec![(PathBuf::from("K.potion"), same)], &[], &options).unwrap_or_else(|e| panic!("{}", e.render()));
     for (body, error) in [
-        ("    export function a(): Opts { return [prot: 1]; }", "`prot` is not a key of this keyword list: its keys are `port`, `startup_log`, and the atom `:inet`"),
-        ("    export function a(): Opts { return [port: \"x\"]; }", "found `(:port, string)`"),
-        ("    export function a(): Opts { return [:inet, ...[port: true]]; }", "found `(:port, bool)`"),
+        ("    export function a(): Opts { return [prot: 1]; }", "`prot` is not a key of this keyword list: its keys are `port`, `startup_log`, and the atom `#inet`"),
+        ("    export function a(): Opts { return [port: \"x\"]; }", "found `(#port, string)`"),
+        ("    export function a(): Opts { return [#inet, ...[port: true]]; }", "found `(#port, bool)`"),
         ("    export function a(o: Opts): int { return match (o) { [port: int] -> 1, _ -> 0 }; }", "in a list pattern `x: int` is a keyword entry: to check the type of an element write `(x: int)`"),
         ("    export function a(): list<int> { return []; }\n    type Bad = [];", "a keyword list type names its entries"),
-        ("    export function a(o: Opts): int { return Keyword.get(o, :prot) |> Option.unwrap_or(1); }", "a `list<(:port, int) | (:startup_log, bool) | :inet>` has no key `:prot`: it has `:port`, `:startup_log`"),
-        ("    export function a(o: Opts): bool { return Keyword.has(o, :x); }", "holds neither `:x` nor `(:x, ...)`: it has `:port`, `:startup_log`, `:inet`"),
-        ("    export function a(o: Opts): int { const k = :port; return Keyword.get(o, k) |> Option.unwrap_or(1); }", "the key of `Keyword.get` is written as an atom"),
-        ("    export function a(o: Opts): bool { return Keyword.get(o, :inet) == :none; }", "`:inet` is there as an atom: `Keyword.has(options, :inet)` tells if it is"),
-        ("    export function a(o: Opts): string { return Keyword.get(o, :port) |> Option.unwrap_or(\"x\"); }", "mismatch"),
+        ("    export function a(o: Opts): int { return Keyword.get(o, #prot) |> Option.unwrap_or(1); }", "a `list<(#port, int) | (#startup_log, bool) | #inet>` has no key `#prot`: it has `#port`, `#startup_log`"),
+        ("    export function a(o: Opts): bool { return Keyword.has(o, #x); }", "holds neither `#x` nor `(#x, ...)`: it has `#port`, `#startup_log`, `#inet`"),
+        ("    export function a(o: Opts): int { const k = #port; return Keyword.get(o, k) |> Option.unwrap_or(1); }", "the key of `Keyword.get` is written as an atom"),
+        ("    export function a(o: Opts): bool { return Keyword.get(o, #inet) == #none; }", "`#inet` is there as an atom: `Keyword.has(options, #inet)` tells if it is"),
+        ("    export function a(o: Opts): string { return Keyword.get(o, #port) |> Option.unwrap_or(\"x\"); }", "mismatch"),
     ] {
         let e = compile_error(&[("K.potion", &module(body))], &options);
         assert!(e.contains(error), "{body}: {e}");
@@ -8682,7 +8716,7 @@ fn keyword_lists() {
     build_files(
         &[(
             "P.potion",
-            "module P {\n    export function f(xs: [a: int, b: int, \"y\": int]): int {\n        const k = :b;\n        return match (xs) {\n            [a: n, [k]: m, \"y\": z, ...rest] -> n + m + z + List.length(rest),\n            _ -> 0,\n        };\n    }\n}\n",
+            "module P {\n    export function f(xs: [a: int, b: int, \"y\": int]): int {\n        const k = #b;\n        return match (xs) {\n            [a: n, [k]: m, \"y\": z, ...rest] -> n + m + z + List.length(rest),\n            _ -> 0,\n        };\n    }\n}\n",
         )],
         &options,
         &pins,
@@ -8724,7 +8758,7 @@ fn config_block() {
     std::fs::create_dir_all(root.join("test")).unwrap();
     std::fs::write(
         root.join("test/settings.test.potion"),
-        "module SettingsTest {\n    test \"reads the config\" {\n        assert Shop.setting(:pool_size) == 5;\n    }\n}\n",
+        "module SettingsTest {\n    test \"reads the config\" {\n        assert Shop.setting(#pool_size) == 5;\n    }\n}\n",
     )
     .unwrap();
     let (ok, out, err) = potion(&root, &["test"], &[]);
@@ -8772,10 +8806,10 @@ fn config_block() {
     for d in [&lib_dir, &app] {
         let _ = std::fs::remove_dir_all(d.join("_build"));
     }
-    std::fs::write(lib_dir.join("src/config.potion"), "config {\n    geo_tools: [from: :package],\n}\n").unwrap();
+    std::fs::write(lib_dir.join("src/config.potion"), "config {\n    geo_tools: [from: #package],\n}\n").unwrap();
     std::fs::write(
         app.join("src/config.potion"),
-        "extern module application {\n    unchecked function get_env(app: atom, key: atom): Option<atom>;\n}\n\nconfig {\n    geo_tools: [from: :program],\n}\n\nmodule Settings {\n    export function from(): Option<atom> -> application.get_env(:geo_tools, :from);\n}\n",
+        "extern module application {\n    unchecked function get_env(app: atom, key: atom): Option<atom>;\n}\n\nconfig {\n    geo_tools: [from: #program],\n}\n\nmodule Settings {\n    export function from(): Option<atom> -> application.get_env(#geo_tools, #from);\n}\n",
     )
     .unwrap();
     let (ok, out, err) = potion(&app, &["run", "Settings", "from"], &[]);

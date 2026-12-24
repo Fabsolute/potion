@@ -1,5 +1,5 @@
 // 0.1: Cart(total_cents: int, lines: list<Line>)
-// 0.2: Cart(total: float, lines: list<Line>, owner: atom = :guest)
+// 0.2: Cart(total: float, lines: list<Line>, owner: atom = #guest)
 //      the total in euros; `owner` is new.
 // 0.3: Cart(total: float, lines: list<Line>, owner: string = "guest", discount: float = 0.0)
 //      `owner` became a string, which needs its own upgrade (it gets the

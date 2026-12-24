@@ -3,9 +3,9 @@
 // Run: potion run examples/Conditional.potion demo
 
 module Conditional {
-    // The type is what both sides fit in: here `:big | :small`.
+    // The type is what both sides fit in: here `#big | #small`.
     export function size(n: int): atom {
-        const size = n > 100 ? :big : :small;
+        const size = n > 100 ? #big : #small;
         return size;
     }
 
@@ -28,14 +28,14 @@ module Conditional {
     // is the number, and `parse(text)? - 1` subtracts.
     function parse(text: string): Result<int, string> {
         return match (Int.parse(text)) {
-            (:ok, n) -> (:ok, n),
-            _ -> (:error, "not a number: ${text}"),
+            (#ok, n) -> (#ok, n),
+            _ -> (#error, "not a number: ${text}"),
         };
     }
 
     export function sign(text: string): Result<string, string> {
         const word = parse(text)? > 0 ? "positive" : "not positive";
-        return (:ok, word);
+        return (#ok, word);
     }
 
     // In a lambda's body, and in `${...}`.

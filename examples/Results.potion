@@ -1,55 +1,55 @@
 // Union types, `match`, `?` and `let ... else`.
 module Results {
-    // `Result<int, string>` is the built-in union `(:ok, int) | (:error, string)`:
-    // one of the members, told apart at run time. `:ok` is a type that only
+    // `Result<int, string>` is the built-in union `(#ok, int) | (#error, string)`:
+    // one of the members, told apart at run time. `#ok` is a type that only
     // the atom `ok` has.
     export function divide(a: int, b: int): Result<int, string> {
         if (b == 0) {
-            return (:error, "division by zero");
+            return (#error, "division by zero");
         }
-        return (:ok, a / b);
+        return (#ok, a / b);
     }
 
     // `match` picks the first arm whose pattern (and `if` guard) fits.
     export function describe(a: int, b: int): string {
         return match (divide(a, b)) {
-            (:ok, 0) -> "zero",
-            (:ok, n) if n > 100 -> "big",
-            (:ok, _) -> "small",
-            (:error, reason) -> reason,
+            (#ok, 0) -> "zero",
+            (#ok, n) if n > 100 -> "big",
+            (#ok, _) -> "small",
+            (#error, reason) -> reason,
         };
     }
 
-    // `int | :none` instead of null; typed patterns pick a member.
-    export function find(xs: list<int>, wanted: int): int | :none {
+    // `int | #none` instead of null; typed patterns pick a member.
+    export function find(xs: list<int>, wanted: int): int | #none {
         return match (xs) {
-            [] -> :none,
+            [] -> #none,
             [x, ..._] if x == wanted -> x,
             [_, ...rest] -> find(rest, wanted),
         };
     }
 
-    export function or_zero(value: int | :none): int {
+    export function or_zero(value: int | #none): int {
         return match (value) {
             n: int -> n,
-            :none -> 0,
+            #none -> 0,
         };
     }
 
     // Literals, ranges (both ends included) and string prefixes.
     export function classify(n: int): atom {
         return match (n) {
-            0 -> :zero,
-            1..9 -> :digit,
-            -9..-1 -> :negative_digit,
-            _ -> :other,
+            0 -> #zero,
+            1..9 -> #digit,
+            -9..-1 -> #negative_digit,
+            _ -> #other,
         };
     }
 
-    export function user_id(key: string): string | :none {
+    export function user_id(key: string): string | #none {
         return match (key) {
             "user:" + id -> id,
-            _ -> :none,
+            _ -> #none,
         };
     }
 
@@ -72,11 +72,11 @@ module Results {
         };
     }
 
-    // `?` takes the value out of `(:ok, value)`; anything else is returned.
+    // `?` takes the value out of `(#ok, value)`; anything else is returned.
     export function sum_quotients(a: int, b: int, c: int): Result<int, string> {
         const x = divide(a, c)?;
         const y = divide(b, c)?;
-        return (:ok, x + y);
+        return (#ok, x + y);
     }
 
     export function nested(a: int, b: int, c: int): Result<int, string> {
@@ -85,7 +85,7 @@ module Results {
 
     // `let ... else`: a pattern that may not match, with a way out.
     export function first_ok(results: list<Result<int, string>>): int {
-        const [(:ok, n), ..._] = results else {
+        const [(#ok, n), ..._] = results else {
             return -1;
         };
         return n;

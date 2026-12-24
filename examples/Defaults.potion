@@ -6,7 +6,7 @@ struct Page<T, Meta = string>(items: list<T>, meta: Meta);
 
 module Defaults {
     // `Response<int>` is `Response<int, string>`.
-    export type Response<T, E = string> = (:ok, T) | (:error, E);
+    export type Response<T, E = string> = (#ok, T) | (#error, E);
     // A default may name the parameters before it: `Pair<int>` is `(int, int)`.
     export type Pair<A, B = A> = (A, B);
 
@@ -16,15 +16,15 @@ module Defaults {
 
     function parse(text: string): Response<int> {
         return match (Int.parse(text)) {
-            (:ok, n) -> (:ok, n),
-            :none -> (:error, "not a number: ${text}"),
+            (#ok, n) -> (#ok, n),
+            #none -> (#error, "not a number: ${text}"),
         };
     }
 
     function status(code: int): Response<int, int> {
         if (code < 400) {
-            return (:ok, code);
+            return (#ok, code);
         }
-        return (:error, code);
+        return (#error, code);
     }
 }

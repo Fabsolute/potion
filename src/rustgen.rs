@@ -2010,7 +2010,7 @@ fn may_match(p: &Pattern, t: &Type) -> bool {
 }
 
 /// The type a name bound by `p` on a value of type `t` has: the members of
-/// `t` it can match (`(:ok, _) as r` on an `Option<int>` is a `(:ok, int)`).
+/// `t` it can match (`(#ok, _) as r` on an `Option<int>` is a `(#ok, int)`).
 fn narrowed(p: &Pattern, t: &Type) -> Type {
     let ms: Vec<Type> = crate::rusttypes::members(t).into_iter().filter(|m| may_match(p, m)).collect();
     Type::union(ms).unwrap_or_else(|_| t.clone())
@@ -2338,7 +2338,7 @@ fn for_code(s: &mut String, cx: &Ctx, f: &For, inner_body: ForInner, lvl: usize)
     writeln!(s, "{i}}}").unwrap();
 }
 
-/// A pattern statement as Rust: `let (a, b) = ...;`, `let (:ok, n) = ... else
+/// A pattern statement as Rust: `let (a, b) = ...;`, `let (#ok, n) = ... else
 /// { ... }`. The names are bound in the enclosing block.
 fn let_pattern(s: &mut String, cx: &Ctx, pattern: &Pattern, value: &Expr, else_body: Option<&[Stmt]>, lvl: usize) {
     let i = "    ".repeat(lvl);
@@ -2536,7 +2536,7 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             write!(s, "{x} }}").unwrap();
             s
         }
-        // `x?`: the value of `(:ok, value)`; anything else is the result.
+        // `x?`: the value of `(#ok, value)`; anything else is the result.
         ExprKind::Try(inner) => {
             let it = inner.ty.clone().expect("typed");
             let ms = crate::rusttypes::members(&it);
@@ -2849,7 +2849,7 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                     ret()
                 ),
                 ("erlang", "integer_to_binary") => format!("Str::from_vec({}.to_string().into_bytes())", a[0]),
-                // (Lib code passes `[:short]`.)
+                // (Lib code passes `[#short]`.)
                 ("erlang", "float_to_binary") => format!("Str::from_vec(erl_float({}).into_bytes())", a[0]),
                 ("binary", "encode_hex") => {
                     let digits = match &c.args[1].kind {
@@ -2892,8 +2892,8 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                     let bad = conv(&format!("{}({}, {})", rust_type(&err_t), rust_type(&Type::AtomLit("error".into())), crate::rusttypes::atom(err)), &err_t, &rt);
                     format!("match {} {{ Some(n) => {ok}, None => {bad} }}", f.replace("{}", &a[0]))
                 }
-                // The text, or where it stops being UTF-8: `(:error, good, rest)`,
-                // `(:incomplete, good, rest)` when it ends inside a character.
+                // The text, or where it stops being UTF-8: `(#error, good, rest)`,
+                // `(#incomplete, good, rest)` when it ends inside a character.
                 ("unicode", "characters_to_binary") => {
                     let rt = e.ty.clone().expect("typed");
                     let tail = |tag: &str| {

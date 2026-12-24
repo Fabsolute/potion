@@ -1,18 +1,18 @@
-/// `Option<T>` values: `(:ok, value)` or `:none`.
+/// `Option<T>` values: `(#ok, value)` or `#none`.
 module Option {
-    /// The value, or `default` for `:none`.
+    /// The value, or `default` for `#none`.
     export portable function unwrap_or<T>(o: Option<T>, default: T): T {
         return match (o) {
-            (:ok, value) -> value,
-            :none -> default,
+            (#ok, value) -> value,
+            #none -> default,
         };
     }
 
-    /// `(:ok, f(value))`, or `:none` for `:none`.
+    /// `(#ok, f(value))`, or `#none` for `#none`.
     export function map<T, U>(o: Option<T>, f: (T) => U): Option<U> {
         return match (o) {
-            (:ok, value) -> (:ok, f(value)),
-            :none -> :none,
+            (#ok, value) -> (#ok, f(value)),
+            #none -> #none,
         };
     }
 }

@@ -9,18 +9,18 @@ extern module calendar {
 /// zone. `Date(2026, 12, 22)` builds one as given (`Date(2026, 2, 31)` too);
 /// `Date.new` and `Date.parse` check that the day exists.
 struct Date(year: int, month: int, day: int) {
-    /// The date if the day exists: `new(2026, 2, 29)` is `:none`.
+    /// The date if the day exists: `new(2026, 2, 29)` is `#none`.
     export function new(year: int, month: int, day: int): Option<Date> {
         if (year < 0 || !calendar.valid_date(year, month, day)) {
-            return :none;
+            return #none;
         }
-        return (:ok, Date(year, month, day));
+        return (#ok, Date(year, month, day));
     }
 
     /// `"2026-12-22"` (four digits for the year, two for month and day).
     export function parse(text: string): Option<Date> {
         const [y, m, d] = Regex.captures(text, r"^(\d{4})-(\d{2})-(\d{2})$")? else {
-            return :none;
+            return #none;
         };
         return new(Int.parse(y)?, Int.parse(m)?, Int.parse(d)?);
     }

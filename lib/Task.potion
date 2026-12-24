@@ -20,7 +20,7 @@ extern module "Potion.task@" as Run {
 /// nobody awaited is logged then. The result waits in the task until it is
 /// asked for, so nothing comes to the starter's mailbox: no `receives` is
 /// needed. A result is taken once: awaiting again, or after `stop`, raises
-/// an `:exit` with "noproc". Any process may await a task.
+/// an `#exit` with "noproc". Any process may await a task.
 ///
 /// Awaiting blocks the process: in a server, which then answers nothing
 /// else, use `spawn { ... send(me, ...) }` instead.
@@ -31,9 +31,9 @@ module Task {
     /// Waits for the result, with no time limit.
     export function await<T>(t: task<T>): T -> Run.await(t);
 
-    /// Waits at most `ms` milliseconds: `:none` when the time is up; the
-    /// task goes on and can be awaited again. For a `task<void>`, `:ok` or
-    /// `:none`.
+    /// Waits at most `ms` milliseconds: `#none` when the time is up; the
+    /// task goes on and can be awaited again. For a `task<void>`, `#ok` or
+    /// `#none`.
     export function await_within<T>(t: task<T>, ms: int): Option<T> -> Run.await_within(t, ms);
 
     /// Stops the task (a finished one too); awaiting it then raises.
@@ -47,6 +47,6 @@ module Task {
     export function map<T, U>(xs: list<T>, f: (T) => U): list<U> -> Run.map(xs, f);
 
     /// As `map`, with at most `limit` running at once; `limit < 1` raises
-    /// `:badarg`.
+    /// `#badarg`.
     export function map_limit<T, U>(xs: list<T>, limit: int, f: (T) => U): list<U> -> Run.map_limit(xs, limit, f);
 }

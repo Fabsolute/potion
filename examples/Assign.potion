@@ -15,10 +15,10 @@ module Assign {
     }
 
     // The first value decides a variable's type: write it to allow others.
-    export function status(busy: bool): :idle | :busy {
-        let state: :idle | :busy = :idle;
+    export function status(busy: bool): #idle | #busy {
+        let state: #idle | #busy = #idle;
         if (busy) {
-            state = :busy;
+            state = #busy;
         }
         return state;
     }
@@ -29,13 +29,13 @@ module Assign {
             // `?` leaves the function from inside the loop.
             sum = sum + parse(t)?;
         }
-        return (:ok, sum);
+        return (#ok, sum);
     }
 
     function parse(t: string): Result<int, string> {
         return match (Int.parse(t)) {
-            (:ok, n) -> (:ok, n),
-            :none -> (:error, t),
+            (#ok, n) -> (#ok, n),
+            #none -> (#error, t),
         };
     }
 
@@ -68,7 +68,7 @@ module Assign {
         return (first(), n);
     }
 
-    export function demo(): (int, :idle | :busy, Result<int, string>, Result<int, string>, (int, int), (int, int)) {
+    export function demo(): (int, #idle | #busy, Result<int, string>, Result<int, string>, (int, int), (int, int)) {
         return (total([10, 20]), status(true), parse_all(["1", "2"]), parse_all(["1", "x"]), scan([[1, 2], [0, 9], [3, -1, 5]]), snapshot());
     }
 }

@@ -181,13 +181,13 @@ escape(C) when C >= 16#10000 ->
     [io_lib:format("\\u~4.16.0b", [16#D800 + (D bsr 10)]), io_lib:format("\\u~4.16.0b", [16#DC00 + (D band 16#3FF)])];
 escape(C) -> [C].
 
-%% A value as Potion writes it: `"text"`, `:ok`, `(1, "a")`, `[1, 2]`,
+%% A value as Potion writes it: `"text"`, `#ok`, `(1, "a")`, `[1, 2]`,
 %% `User(name: "Ada")`.
 show(V) -> unicode:characters_to_binary(text(V)).
 
 text(true) -> "true";
 text(false) -> "false";
-text(A) when is_atom(A) -> [$: | atom_to_list(A)];
+text(A) when is_atom(A) -> [$# | atom_to_list(A)];
 text(N) when is_integer(N) -> integer_to_list(N);
 text(F) when is_float(F) -> float_to_list(F, [short]);
 text(B) when is_binary(B) ->

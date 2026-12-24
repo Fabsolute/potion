@@ -6,7 +6,7 @@ extern module erlang {
 
 /// Atoms and their text.
 module Atom {
-    /// The atom's name: `to_string(:guest)` is `"guest"`.
+    /// The atom's name: `to_string(#guest)` is `"guest"`.
     export inline function to_string(value: atom): string {
         return erlang.atom_to_binary(value);
     }
@@ -20,11 +20,11 @@ module Atom {
     }
 
     /// The atom named `text` if it exists already (a program that uses
-    /// `:guest` has it), or `:none`. It makes no atom.
+    /// `#guest` has it), or `#none`. It makes no atom.
     export function to_existing_atom(text: string): Option<atom> {
         return match (try erlang.binary_to_existing_atom(text)) {
-            (:ok, a) -> (:ok, a),
-            (:error, _) -> :none,
+            (#ok, a) -> (#ok, a),
+            (#error, _) -> #none,
         };
     }
 }
