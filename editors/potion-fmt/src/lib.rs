@@ -399,7 +399,7 @@ fn after_cast(tokens: &[Token], idx: usize) -> bool {
 /// an atom token, `c ? 1 :x` read as `c ? 1 : x`). Like the compiler, a `?`
 /// is a conditional when a `:` of its own follows (before the end of the
 /// expression), else the postfix `?`.
-fn conditionals(tokens: &[Token]) -> (std::collections::HashSet<usize>, std::collections::HashSet<usize>) {
+pub fn conditionals(tokens: &[Token]) -> (std::collections::HashSet<usize>, std::collections::HashSet<usize>) {
     let code: Vec<usize> = (0..tokens.len()).filter(|&i| tokens[i].kind != Kind::Comment).collect();
     let mut qs = std::collections::HashSet::new();
     let mut seps = std::collections::HashSet::new();

@@ -2761,6 +2761,21 @@ mod tests {
     }
 
     #[test]
+    fn conditional_sides_are_values() {
+        // `c ? user : ahmet`: `user` before the `:` is the variable, not a map key.
+        let src = "module M {\n    function f(user: string, low: int, ahmet: string): string {\n        let a = low > 0 ? user : ahmet;\n        let b = low>0?user:ahmet;\n        return a;\n    }\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        for line in [2, 3] {
+            let l = src.lines().nth(line).unwrap();
+            for name in ["low", "user", "ahmet"] {
+                let k = r.token_at(line, l.find(name).unwrap()).unwrap();
+                let sym = r.refs.get(&k).copied();
+                assert!(sym.is_some_and(|s| r.symbols[s].name == name), "{name} on line {line}");
+            }
+        }
+    }
+
+    #[test]
     fn every_function_of_an_extern_block() {
         let src = "extern module erlang {\n    function round(x: float): int;\n    function atom_to_binary(a: atom): string;\n}\n\nserver Cart(owner: atom = :guest) {\n    export call name(cart: Cart): string {\n        return erlang.atom_to_binary(cart.owner);\n    }\n}\n";
         let r = resolve::resolve(src).unwrap();

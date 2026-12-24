@@ -865,6 +865,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             tokens.push(t);
         }
     }
+    // The `:` of each `c ? a : b` (not a map key's).
+    let cond_seps = potion_fmt::conditionals(&tokens).1;
     // `partial struct User`: one declaration over several files; read here
     // like the others (the other parts come from `main.rs`).
     let partial_at: Vec<usize> = (0..tokens.len())
@@ -1661,7 +1663,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     continue;
                 }
                 // A map key (`{tea: 1}`) or a field read (`m.tea`, `f().tea`).
-                _ if is_ident(t) && (txt(j + 1) == ":" || (j > 0 && txt(j - 1) == ".")) => {}
+                _ if is_ident(t) && ((txt(j + 1) == ":" && !cond_seps.contains(&(j + 1))) || (j > 0 && txt(j - 1) == ".")) => {}
                 _ if is_ident(t)
                     && txt(j + 1) == "."
                     && !is_call_path(&tokens, j)
