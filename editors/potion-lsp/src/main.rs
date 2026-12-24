@@ -340,7 +340,8 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     .or_else(|| remote_completions(text, tdp))
                     .or_else(|| after_dot.then(Vec::new))
                     .unwrap_or_else(|| {
-                    let mut items = ctor_completions(text, here.as_deref(), tdp).unwrap_or_default();
+                    let mut items = named_argument_completions(docs, tdp);
+                    items.extend(ctor_completions(text, here.as_deref(), tdp).unwrap_or_default());
                     items.extend(completions(text));
                     extern_body_completions(text, tdp.position, &mut items);
                     if let Some(here) = &here {
@@ -366,6 +367,10 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
         }
         HoverRequest::METHOD => serde_json::from_value::<HoverParams>(req.params).ok().map(|p| {
             let tdp = p.text_document_position_params;
+            if let Some(param) = named_argument(docs, &tdp) {
+                let value = format!("```potion\n{}\n```\nparameter of `{}`", param.text, param.function);
+                return serde_json::to_value(Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range: None }).unwrap();
+            }
             let text = docs.get(&tdp.text_document.uri.to_string()).map(String::as_str).unwrap_or("");
             let path = uri_to_path(&tdp.text_document.uri);
             let line0 = tdp.position.line as usize;
@@ -375,6 +380,10 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
         GotoDefinition::METHOD => {
             serde_json::from_value::<GotoDefinitionParams>(req.params).ok().map(|p| {
                 let tdp = p.text_document_position_params;
+                // `greet(greeting: "Hi")`: the parameter.
+                if let Some(param) = named_argument(docs, &tdp) {
+                    return serde_json::to_value(GotoDefinitionResponse::Scalar(param.location)).unwrap();
+                }
                 if let Some(mut locs) = remote_definition(docs, &tdp) {
                     // A partial declaration: all its parts, the main file's first.
                     let main = uri_to_path(&locs[0].uri).map(|p| potion::partial::main_file(&p)).and_then(|p| path_to_uri(&p));
@@ -1675,6 +1684,203 @@ fn module_exports(target: &Path) -> Option<Vec<CompletionItem>> {
 }
 
 /// An open document's text, else the file on disk.
+/// A parameter of a function, as found from a call.
+struct Param {
+    name: String,
+    /// `greeting: string = "Hello"`
+    text: String,
+    location: Location,
+}
+
+struct NamedArgument {
+    location: Location,
+    text: String,
+    function: String,
+}
+
+/// The call around `(line0, col)` (a 0-based char column), when it calls a
+/// function by name (`greet(`, `counter.add(`, `lists.seq(`): the callee's
+/// token, and the arguments already written as (name or `None`) before the
+/// cursor and after it.
+fn call_at(tokens: &[potion_fmt::Token], line0: usize, col: usize) -> Option<(usize, usize)> {
+    let here = (line0 + 1, col);
+    let before = tokens.iter().rposition(|t| (t.line, t.col) < here)?;
+    let mut d = 0i32;
+    let mut k = before;
+    loop {
+        match tokens[k].text.as_str() {
+            ")" | "]" | "}" => d += 1,
+            "[" | "{" if d == 0 => return None,
+            "(" if d == 0 => break,
+            "(" | "[" | "{" => d -= 1,
+            ";" if d == 0 => return None,
+            _ => {}
+        }
+        k = k.checked_sub(1)?;
+    }
+    let callee = k.checked_sub(1)?;
+    let t = &tokens[callee];
+    // (`User(` is a construction: its fields, elsewhere)
+    if t.kind != potion_fmt::Kind::Word || t.text.starts_with(|c: char| c.is_ascii_uppercase()) || KEYWORDS.contains(&t.text.as_str()) {
+        return None;
+    }
+    Some((callee, k))
+}
+
+/// The parameters of the function whose name is at `loc` (a definition).
+fn params_at(docs: &Docs, loc: &Location) -> Option<Vec<Param>> {
+    let path = uri_to_path(&loc.uri)?;
+    let text = file_text(docs, &path)?;
+    let tokens: Vec<potion_fmt::Token> = potion_fmt::tokenize(&text).ok()?.into_iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
+    let lines: Vec<&str> = text.lines().collect();
+    let line = lines.get(loc.range.start.line as usize)?;
+    let col = utf16_to_char_col(line, loc.range.start.character as usize);
+    let name = tokens.iter().position(|t| t.line == loc.range.start.line as usize + 1 && t.col == col)?;
+    // Past `<T>` to the `(`.
+    let open = (name + 1..tokens.len()).find(|&k| tokens[k].text == "(" || tokens[k].text == "{" || tokens[k].text == ";")?;
+    if tokens[open].text != "(" {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut d = 0i32;
+    let mut start = open + 1;
+    for k in open..tokens.len() {
+        let s = tokens[k].text.as_str();
+        match s {
+            "(" | "[" | "{" | "<" => d += 1,
+            ")" | "]" | "}" | ">" => d -= 1,
+            _ => {}
+        }
+        let end = (s == "," && d == 1) || d == 0;
+        if end {
+            if k > start && tokens[start].kind == potion_fmt::Kind::Word && tokens.get(start + 1).is_some_and(|t| t.text == ":") {
+                let (a, b) = (&tokens[start], &tokens[k - 1]);
+                let text = if a.line == b.line {
+                    lines[a.line - 1].chars().skip(a.col).take(b.col + b.text.chars().count() - a.col).collect()
+                } else {
+                    tokens[start..k].iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" ")
+                };
+                let l = lines[a.line - 1];
+                let c = l.chars().take(a.col).map(char::len_utf16).sum::<usize>() as u32;
+                let range = Range::new(Position::new(a.line as u32 - 1, c), Position::new(a.line as u32 - 1, c + a.text.chars().map(char::len_utf16).sum::<usize>() as u32));
+                out.push(Param { name: a.text.clone(), text, location: Location { uri: loc.uri.clone(), range } });
+            }
+            start = k + 1;
+        }
+        if d == 0 {
+            break;
+        }
+    }
+    Some(out)
+}
+
+/// Where the function called at `callee` is declared (through the usual
+/// go to definition).
+fn callee_definition(docs: &Docs, uri: &Uri, text: &str, callee: &potion_fmt::Token) -> Option<Location> {
+    let line = text.lines().nth(callee.line - 1)?;
+    let character = line.chars().take(callee.col).map(char::len_utf16).sum::<usize>() as u32;
+    let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(callee.line as u32 - 1, character) };
+    let params = serde_json::to_value(GotoDefinitionParams { text_document_position_params: tdp, work_done_progress_params: Default::default(), partial_result_params: Default::default() }).ok()?;
+    let resp = handle_request(docs, Request { id: 0.into(), method: GotoDefinition::METHOD.into(), params });
+    match serde_json::from_value::<GotoDefinitionResponse>(resp.result?).ok()? {
+        GotoDefinitionResponse::Scalar(l) => Some(l),
+        GotoDefinitionResponse::Array(ls) => ls.into_iter().next(),
+        _ => None,
+    }
+}
+
+/// On the name of a named argument (`greet(greeting: "Hi")`): its parameter.
+fn named_argument(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<NamedArgument> {
+    let text = docs.get(&tdp.text_document.uri.to_string())?;
+    let tokens: Vec<potion_fmt::Token> = potion_fmt::tokenize(text).ok()?.into_iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
+    let line0 = tdp.position.line as usize;
+    let col = utf16_to_char_col(text.lines().nth(line0)?, tdp.position.character as usize);
+    let k = tokens.iter().position(|t| t.line == line0 + 1 && t.col <= col && col <= t.col + t.text.chars().count() && t.kind == potion_fmt::Kind::Word)?;
+    if !(tokens.get(k + 1).is_some_and(|t| t.text == ":") && k > 0 && matches!(tokens[k - 1].text.as_str(), "(" | ",")) {
+        return None;
+    }
+    let (callee, _) = call_at(&tokens, line0, tokens[k].col)?;
+    let def = callee_definition(docs, &tdp.text_document.uri, text, &tokens[callee])?;
+    let p = params_at(docs, &def)?.into_iter().find(|p| p.name == tokens[k].text)?;
+    Some(NamedArgument { location: p.location, text: p.text, function: tokens[callee].text.clone() })
+}
+
+/// At the start of an argument in a call to a named function: the
+/// parameters not given yet, as `name: `.
+fn named_argument_completions(docs: &Docs, tdp: &TextDocumentPositionParams) -> Vec<CompletionItem> {
+    let Some(text) = docs.get(&tdp.text_document.uri.to_string()) else { return Vec::new() };
+    let line0 = tdp.position.line as usize;
+    let Some(line) = text.lines().nth(line0) else { return Vec::new() };
+    let col = utf16_to_char_col(line, tdp.position.character as usize);
+    let before: String = line.chars().take(col).collect();
+    let word = before.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').count();
+    if !before[..before.len() - word].trim_end().ends_with(['(', ',']) {
+        return Vec::new();
+    }
+    let Ok(tokens) = potion_fmt::tokenize(text) else { return Vec::new() };
+    let tokens: Vec<potion_fmt::Token> = tokens.into_iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
+    let Some((callee, open)) = call_at(&tokens, line0, col - word) else { return Vec::new() };
+    let Some(def) = callee_definition(docs, &tdp.text_document.uri, text, &tokens[callee]) else { return Vec::new() };
+    let Some(params) = params_at(docs, &def) else { return Vec::new() };
+    // The arguments written: positional ones fill the first parameters.
+    let close = {
+        let mut d = 0i32;
+        (open..tokens.len()).find(|&k| {
+            match tokens[k].text.as_str() {
+                "(" | "[" | "{" => d += 1,
+                ")" | "]" | "}" => d -= 1,
+                _ => {}
+            }
+            d == 0
+        }).unwrap_or(tokens.len())
+    };
+    let here = (line0 + 1, col - word);
+    let mut named: Vec<String> = Vec::new();
+    let mut positional = 0;
+    let mut d = 0i32;
+    let mut arg_start = open + 1;
+    for k in open + 1..=close.min(tokens.len().saturating_sub(1)) {
+        let s = tokens[k].text.as_str();
+        let at_end = k == close || (s == "," && d == 0);
+        match s {
+            "(" | "[" | "{" => d += 1,
+            ")" | "]" | "}" if k != close => d -= 1,
+            _ => {}
+        }
+        if at_end {
+            let arg = &tokens[arg_start..k];
+            // (the argument being typed is not one of them)
+            let is_here = arg.first().is_none_or(|t| (t.line, t.col) >= here);
+            if !is_here {
+                if arg.len() >= 2 && arg[1].text == ":" && arg[0].kind == potion_fmt::Kind::Word {
+                    named.push(arg[0].text.clone());
+                } else if (arg[0].line, arg[0].col) < here {
+                    positional += 1;
+                }
+            }
+            arg_start = k + 1;
+        }
+    }
+    // A method call (`counter.add(`, `p.moved(`): the receiver fills the first.
+    let method = callee >= 2 && tokens[callee - 1].text == "." && !tokens[callee - 2].text.starts_with(|c: char| c.is_ascii_uppercase())
+        && params.first().is_some_and(|p| p.text.split(':').nth(1).is_some_and(|t| t.trim().starts_with(|c: char| c.is_ascii_uppercase())));
+    // `x |> greet(...)`: the pipe fills the first, unless an argument is `_`.
+    let piped = callee >= 1 && tokens[callee - 1].text == "|>" && !tokens[open..close.min(tokens.len())].iter().any(|t| t.text == "_");
+    params
+        .iter()
+        .skip(positional + method as usize + piped as usize)
+        .filter(|p| !named.contains(&p.name))
+        .map(|p| CompletionItem {
+            label: format!("{}:", p.name),
+            kind: Some(CompletionItemKind::FIELD),
+            detail: Some(p.text.clone()),
+            insert_text: Some(format!("{}: ", p.name)),
+            sort_text: Some(format!("0{}", p.name)),
+            ..Default::default()
+        })
+        .collect()
+}
+
 fn file_text(docs: &Docs, path: &Path) -> Option<String> {
     let uri = path_to_uri(path)?;
     docs.get(&uri.to_string()).cloned().or_else(|| std::fs::read_to_string(path).ok())
@@ -2889,6 +3095,34 @@ mod tests {
         // not offered as members
         let labels: Vec<String> = struct_members(src, "Cart", false, false).unwrap().into_iter().map(|i| i.label).collect();
         assert!(!labels.iter().any(|l| l.contains("upgrade") || l.contains("migrate")), "{labels:?}");
+    }
+
+    #[test]
+    fn named_arguments() {
+        let src = "module M {\n    export function greet(name: string, greeting: string = \"Hello\", mark: string = \"!\"): string {\n        return greet(\"Ada\", mark: \"?\");\n    }\n}\n";
+        // (in a folder of its own: a file at `/` would make the lookups scan the disk)
+        let dir = std::env::temp_dir().join(format!("potion-lsp-named-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("M.potion"), src).unwrap();
+        let uri = path_to_uri(&dir.join("M.potion")).unwrap();
+        let docs = Docs::from([(uri.to_string(), src.to_string())]);
+        let tdp = |line: u32, character: u32| TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(line, character) };
+        let col = src.lines().nth(2).unwrap().find("mark").unwrap() as u32;
+        let a = named_argument(&docs, &tdp(2, col + 1)).unwrap();
+        assert_eq!(a.text, "mark: string = \"!\"");
+        assert_eq!(a.location.range.start, Position::new(1, src.lines().nth(1).unwrap().find("mark").unwrap() as u32));
+        // after `"Ada", `: the parameters not given yet (`mark` is the one
+        // being written here)
+        let col = src.lines().nth(2).unwrap().find("mark").unwrap() as u32;
+        let labels: Vec<String> = named_argument_completions(&docs, &tdp(2, col)).into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["greeting:", "mark:"]);
+        // after `mark: "?"`: only `greeting`
+        let line = src.lines().nth(2).unwrap();
+        let docs2 = Docs::from([(uri.to_string(), src.replace("mark: \"?\")", "mark: \"?\", )"))]);
+        let col = line.find("\"?\")").unwrap() as u32 + 5;
+        let labels: Vec<String> = named_argument_completions(&docs2, &tdp(2, col)).into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["greeting:"]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
