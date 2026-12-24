@@ -4945,3 +4945,87 @@ module S {
                 (identifier))))
           (return_statement
             (integer)))))))
+
+================================================================================
+Spawn blocks
+================================================================================
+
+module P {
+    function f(me: pid<int>): pid<Msg> {
+        spawn {
+            send(me, 1);
+        }
+        spawn {
+            send(me, 2);
+        };
+        const x = spawn receives(1);
+        const y = spawn(2);
+        return spawn receives Msg {
+            receive {
+                :stop -> {}
+            }
+        };
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))))))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier))))
+        (block
+          (spawn_block
+            (block
+              (expression_statement
+                (call_expression
+                  (identifier)
+                  (argument_list
+                    (identifier)
+                    (integer))))))
+          (expression_statement
+            (spawn_block
+              (block
+                (expression_statement
+                  (call_expression
+                    (identifier)
+                    (argument_list
+                      (identifier)
+                      (integer)))))))
+          (let_statement
+            (identifier)
+            (spawn_expression
+              (call_expression
+                (identifier)
+                (argument_list
+                  (integer)))))
+          (let_statement
+            (identifier)
+            (call_expression
+              (identifier)
+              (argument_list
+                (integer))))
+          (return_statement
+            (spawn_block
+              (type
+                (identifier))
+              (block
+                (receive_expression
+                  (match_arm
+                    (atom)
+                    (map)))))))))))

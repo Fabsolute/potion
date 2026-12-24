@@ -339,6 +339,25 @@ fn is_keyword(tokens: &[Token], idx: usize) -> bool {
     if next.is_some_and(|n| n.text == ":" && n.kind == Kind::Punct) && prev.is_some_and(|p| matches!(p.text.as_str(), "{" | ",")) {
         return false;
     }
+    // `spawn receives(x)` calls a function named `receives`; only
+    // `spawn receives T {` (or `spawn receives (..) | .. {`) is a block.
+    if t.text == "receives" && prev.is_some_and(|p| p.text == "spawn") && next.is_some_and(|n| n.text == "(") {
+        let mut depth = 0;
+        for (j, tok) in tokens.iter().enumerate().skip(idx + 1) {
+            match tok.text.as_str() {
+                "(" if tok.kind == Kind::Punct => depth += 1,
+                ")" if tok.kind == Kind::Punct => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let after = tokens[j + 1..].iter().find(|t| t.kind != Kind::Comment);
+                        return after.is_some_and(|a| matches!(a.text.as_str(), "{" | "|"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        return false;
+    }
     // `m.try`, `x.match(...)`: a field or function named like a keyword.
     !(prev.is_some_and(|p| p.text == ".") || (t.text == "match" && prev.is_some_and(|p| p.text == "function")))
 }
@@ -1204,6 +1223,16 @@ module I {
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn spawn_blocks() {
+        // One-line blocks open up like lambda blocks; `spawn receives(1)`
+        // calls a function named `receives` and stays tight.
+        let src = "module P {\nfunction f(xs:list<int>):int receives int {\nconst me=self();\nspawn { send(me, 1); };\nconst w=spawn receives (:say,string) {\nreceive {\n(:say,s)->send(me,s),\n}\n};\nconst v = spawn receives Msg { receive { :stop -> {} } };\nconst x = spawn receives(1);\nlet c=spawn counter(0);\nreturn 0;\n}\n}\n";
+        let want = "module P {\n    function f(xs: list<int>): int receives int {\n        const me = self();\n        spawn {\n            send(me, 1);\n        };\n        const w = spawn receives (:say, string) {\n            receive {\n                (:say, s) -> send(me, s),\n            }\n        };\n        const v = spawn receives Msg {\n            receive {\n                :stop -> {}\n            }\n        };\n        const x = spawn receives(1);\n        let c = spawn counter(0);\n        return 0;\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
     }
 
     #[test]
