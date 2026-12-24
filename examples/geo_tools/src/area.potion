@@ -1,0 +1,36 @@
+namespace GeoTools;
+
+/// Areas of plane figures, from their sizes.
+///
+/// Every function takes sizes in the same unit and gives the area in that
+/// unit squared. For shapes as values, see `Shapes.Circle`.
+module Area {
+    /// The area of a square with sides of `side`: `square(4)` is `16`.
+    export function square(side: int): int {
+        return side * side;
+    }
+
+    /// The area of a `width` by `height` rectangle.
+    export function rectangle(width: float, height: float): float {
+        return width * height;
+    }
+
+    /// The area of a triangle, from its `base` and `height`.
+    export function triangle(base: float, height: float): float {
+        return half(base * height);
+    }
+
+    /// A size: `(width, height)`.
+    export type Size = (float, float);
+
+    /// The area of a rectangle of `size`, as `rectangle` gives it.
+    export function of_size(size: Size): float {
+        const (w, h) = size;
+        return rectangle(w, h);
+    }
+
+    // Not exported: only in the editor's hover, never on the pages.
+    function half(x: float): float {
+        return x / 2.0;
+    }
+}

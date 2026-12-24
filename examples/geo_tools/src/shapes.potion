@@ -1,0 +1,30 @@
+namespace GeoTools.Shapes;
+
+/// A plane figure that knows its area.
+///
+/// `Circle` and `Rect` implement it.
+interface Shape for T {
+    /// The area of the shape.
+    function area(s: T): float;
+
+    /// A word for the shape.
+    function name(s: T): string;
+
+    /// The name and the area, in a sentence.
+    function describe(s: T): string -> "${s.name()} of area ${s.area()}";
+}
+
+/// A circle, by its radius.
+struct Circle(radius: float): Shape {
+    /// `π r²`.
+    export function area(c: Circle): float -> 3.14159 * c.radius * c.radius;
+
+    export function name(c: Circle): string -> "circle";
+}
+
+/// A rectangle; see also `GeoTools.Area.rectangle`.
+struct Rect(width: float, height: float): Shape {
+    export function area(r: Rect): float -> r.width * r.height;
+
+    export function name(r: Rect): string -> "rectangle";
+}

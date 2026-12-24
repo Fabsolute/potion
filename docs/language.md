@@ -2862,6 +2862,56 @@ partial module Fees {
 The [testing example](../examples/testing) has test files of a module and
 a server, and a `test/` folder.
 
+## Documentation comments
+
+```potion
+/// Areas of plane figures, from their sizes.
+///
+/// Every function gives the area in the unit of the sizes, squared.
+module Area {
+    /// The area of a square with sides of `side`: `square(4)` is `16`.
+    export function square(side: int): int {
+        return side * side;
+    }
+
+    /// A size: `(width, height)`.
+    export type Size = (float, float);
+
+    /// Not on the pages (not exported), but in the editor's hover.
+    function half(x: float): float {
+        return x / 2.0;
+    }
+
+    export function of_size(size: Size): float {
+        const (w, h) = size;
+        return half(w * h) * 2.0;
+    }
+}
+```
+
+- `///` lines right above a module, struct, server, supervisor,
+  interface, function, `call`, `cast` or `type` are its documentation, in
+  Markdown. `//` lines are never documentation.
+- A function written as clauses has it above the first line (the
+  signature). The parts of a `partial` declaration may each have some
+  above their own line: the texts are joined, the main file's first.
+- `///` above anything else (a statement, a field, an `extern` block, the
+  end of the file) is a warning.
+- `potion doc` writes HTML pages of the exported declarations: their
+  signatures, and their documentation if they have some (see
+  [the command line](cli.md#documentation)). The documentation of a
+  function that is not exported shows only in the editor.
+
+```potion
+module Notes {
+    export function f(): int {
+        /// one
+        // warning: `///` documents the module, struct, server, supervisor, interface, function or `type` right below it, and there is none here
+        return 1;
+    }
+}
+```
+
 ## Calling other modules
 
 ```potion

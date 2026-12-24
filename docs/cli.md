@@ -5,6 +5,7 @@ potion build [<file.potion>...] [-o <dir>] [-I <dir>] [--emit-erl] [--keep-abstr
 potion check [<file.potion>...] [-I <dir>]
 potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] [-I <dir>]
 potion test  [<file.potion>[:<line>]...] [-o <dir>] [-I <dir>]
+potion doc   [<file.potion>...] [-o <dir>] [-I <dir>]
 potion deps  [update]
 ```
 
@@ -30,6 +31,8 @@ potion deps  [update]
   a namespace. Outside a project it is a file, and the file's module runs.
 - `test` builds the tests into `<output>/test` and runs them (see
   [tests](#tests)).
+- `doc` writes HTML pages of the exported declarations (see
+  [documentation](#documentation)).
 - `deps` fetches and compiles the project's Hex packages; `deps update` moves
   them to the newest versions the requirements allow, and lets the next build
   do the same for the Rust crates.
@@ -71,6 +74,35 @@ FAIL  Bank: takes the fee too
   stopped). What the tests print appears as they run.
 - The exit code is 1 when a test fails or a file does not compile. With no
   tests to run, it says so and exits with 0.
+
+## Documentation
+
+`potion doc` checks the project (or the given files and the modules they
+call) and writes HTML pages of its declarations to `doc/` next to
+`potion.toml` (`doc/` in the current directory outside a project, or
+`-o <dir>`):
+
+```bash
+cd examples/geo_tools && potion doc   # wrote .../doc/index.html (6 declarations)
+```
+
+- `index.html` is the front page: the project's `README.md`, then every
+  declaration with the first sentence of its documentation.
+- Each module, struct, server, supervisor and interface has a page
+  (`GeoTools.Area.html`): how it is declared (a supervisor with its
+  children), its documentation, and its exported types, `call`s, `cast`s
+  and functions, each with its signature in Potion and its documentation.
+  Items without documentation are listed too; private ones never are, nor
+  the lib's modules, nor test files.
+- The documentation is Markdown (see
+  [documentation comments](language.md#documentation-comments)). A name in
+  backticks that has a page or an item, `` `Area` ``, `` `Area.square` ``
+  (the end of the full name is enough when it is the only match) or an
+  item of the same page, `` `square` ``, is a link; so are the names of
+  documented declarations and types in signatures.
+- Every page has a search box (`/` focuses it): it looks through the names
+  and the first sentences. The pages need no server: open
+  `doc/index.html`.
 
 ## Options
 

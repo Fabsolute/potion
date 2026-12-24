@@ -1429,6 +1429,12 @@ fn topic_warnings(module: &Module, out: &mut Vec<Warning>) {
 /// The warnings of one declaration: unused functions and unused struct results.
 pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
     let mut out: Vec<Warning> = module.lints.clone();
+    for &span in &module.docs.stray {
+        out.push(Warning::new(
+            "`///` documents the module, struct, server, supervisor, interface, function or `type` right below it, and there is none here: write `//` for a comment",
+            span,
+        ));
+    }
     topic_warnings(module, &mut out);
     // Functions only the (left out) test files call.
     let for_tests = reached_from(module, &module.tests.used);

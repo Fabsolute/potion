@@ -7,6 +7,9 @@ Potion compiler v0.1 — compiles .potion files to BEAM modules
 USAGE:
     potion build [<file.potion>...] [-o <dir>] [-I <dir>] [--emit-erl] [--keep-abstr] [--no-nif] [--beam-fallback]
     potion check [<file.potion>...] [-I <dir>]
+    potion doc   [<file.potion>...] [-o <dir>]
+                              write HTML pages of the exported declarations and
+                              their `///` documentation (default: doc/)
     potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] [-I <dir>]
     potion test  [<file.potion>[:<line>]...]
                               build the tests into <output>/test and run them
@@ -181,7 +184,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         println!("dependencies ready: {} (versions in {})", names.join(", "), potion::deps::LOCK_FILE);
         return Ok(());
     }
-    if !matches!(cmd, "build" | "run" | "check" | "start" | "release" | "test") {
+    if !matches!(cmd, "build" | "run" | "check" | "start" | "release" | "test" | "doc") {
         return Err(format!("error: unknown command `{cmd}`\n\n{USAGE}"));
     }
     if cmd != "test" && opts.lines.iter().any(Option::is_some) {
@@ -215,6 +218,8 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     if project.is_none() && opts.files.is_empty() {
         return Err(format!("error: missing input file (or a {} in this directory or above)\n\n{USAGE}", potion::project::FILE));
     }
+    // `potion doc` writes its pages to `-o`, or `doc/` (next to potion.toml).
+    let doc_dir = opts.out_dir.clone().unwrap_or_else(|| project.as_ref().map(|p| p.root.join("doc")).unwrap_or_else(|| PathBuf::from("doc")));
     let out_dir = opts
         .out_dir
         .clone()
@@ -232,7 +237,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         Some(p) => p.rust_setup().map_err(|e| format!("error: {e}"))?,
         None => potion::RustSetup::default(),
     };
-    let options = potion::Options { beam_fallback: fallback || opts.no_nif, no_nif: opts.no_nif, rust, tests, ..Default::default() };
+    let options = potion::Options { beam_fallback: fallback || opts.no_nif, no_nif: opts.no_nif, rust, tests, keep_ast: cmd == "doc", ..Default::default() };
     let mut outputs = match &project {
         Some(p) => potion::compile_project(p, &options).map_err(|e| e.render())?,
         None => potion::compile_files_with(&opts.files, &opts.search, &options).map_err(|e| e.render())?,
@@ -307,6 +312,15 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         }
     }
 
+    if cmd == "doc" {
+        let pages = potion::doc::pages(&outputs);
+        let readme_dir = project.as_ref().map(|p| p.root.clone()).unwrap_or_else(|| PathBuf::from("."));
+        let readme = std::fs::read_to_string(readme_dir.join("README.md")).ok();
+        let title = project.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| "Documentation".into());
+        potion::doc::write(&title, readme.as_deref(), &pages, &doc_dir).map_err(|e| format!("error: {}: {e}", doc_dir.display()))?;
+        println!("wrote {} ({} declarations)", doc_dir.join("index.html").display(), pages.len());
+        return Ok(());
+    }
     if cmd == "check" {
         for out in outputs.iter().filter(|o| o.kind != "runtime" && o.kind != "native") {
             if out.extern_only {

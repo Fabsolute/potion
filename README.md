@@ -122,6 +122,7 @@ cd ../testing && potion test                 # runs the tests: 6 tests, all pass
 | [examples/Supervisors.potion](examples/Supervisors.potion) | supervisors: children, copies with `as`, paths (`App.PaymentsEu.Ledger`), siblings, strategies, restarts |
 | [examples/Carts.potion](examples/Carts.potion) | servers a supervisor opens per key: `Cart(user_id: _)`, `App.Cart(42)`, `find`, `keys`, `start`, `stop`, `manual` |
 | [examples/upgrade](examples/upgrade) | `migrate 0.1 to 0.2 { upgrade ...; downgrade ... }`: how a running server's state becomes the new version's, and back (the blocks in a part of their own, `cart.migrate.potion`); `potion start --watch` loads each saved change into the running application, `bin/upgrade update` a new release |
+| [examples/geo_tools](examples/geo_tools) | `///` documentation comments, and `potion doc` writing HTML pages with search; signatures, links between names |
 | [examples/testing](examples/testing) | tests: `test` blocks and `assert` in `bank.test.potion` next to `bank.potion`, tests of a server, a `test/` folder; `potion test` |
 | [examples/partial](examples/partial) | one declaration over several files: `partial struct User` in `user.potion` and `user.text.potion`, a `partial server` |
 | [examples/application](examples/application) | an OTP application: `[application] supervisor = "App"` in potion.toml, `potion start` |

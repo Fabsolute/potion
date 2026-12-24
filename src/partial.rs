@@ -307,6 +307,16 @@ pub fn parse_group_in(files: &[(PathBuf, String)], prelude: &[TypeDecl], in_test
             } else {
                 all_pure &= part.pure;
             }
+            // The documentation of each part: the part's own goes to the
+            // declaration (not a test part's).
+            for (span, text) in part.docs.items {
+                if span != part.span {
+                    main.docs.items.push((span, text));
+                } else if !is_test_file(&files[k].0) {
+                    main.docs.items.push((main.span, text));
+                }
+            }
+            main.docs.stray.extend(part.docs.stray);
             for m in part.migrations {
                 if let Some(prev) = main.migrations.iter().find(|p| p.from == m.from && p.to == m.to) {
                     return Err(CompileError::new(format!("`migrate {} to {}` is also in {}: a pair of versions has one block", m.from, m.to, place(files, prev.span)), m.span));

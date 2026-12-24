@@ -5,6 +5,7 @@ pub mod ast;
 pub mod builtin;
 pub mod codegen;
 pub mod deps;
+pub mod doc;
 pub mod dotenv;
 pub mod error;
 pub mod externs;
@@ -53,6 +54,9 @@ pub struct Options {
     pub version: Option<String>,
     /// What happens to tests (test files, `test` blocks, a project's `test/` folder).
     pub tests: Tests,
+    /// Keep each declaration's checked syntax tree in [`CompileOutput::ast`]
+    /// (for `potion doc`).
+    pub keep_ast: bool,
 }
 
 /// What a compilation does with tests.
@@ -147,6 +151,11 @@ pub struct CompileOutput {
     /// With [`Tests::Run`]: the module's tests (exported functions of no
     /// parameters), in the order of their files.
     pub tests: Vec<TestInfo>,
+    /// A module of `lib/`, compiled because something calls it.
+    pub lib: bool,
+    /// With [`Options::keep_ast`]: the declaration, checked (a project's own
+    /// declarations only).
+    pub ast: Option<Box<ast::Module>>,
 }
 
 impl CompileOutput {
@@ -744,6 +753,8 @@ fn compile_units(
         nif: None,
         bodies: Vec::new(),
         tests: Vec::new(),
+        lib: false,
+        ast: None,
     };
     let outputs: Vec<CompileOutput> = units
         .iter()
@@ -767,6 +778,8 @@ fn compile_units(
                     nif: None,
                     bodies: Vec::new(),
                     tests: Vec::new(),
+                    lib: false,
+                    ast: None,
                 }];
             }
             let plan = rustgen::plan(&u.module, &program, options.beam_fallback, options.no_nif);
@@ -801,6 +814,8 @@ fn compile_units(
                 nif: None,
                 bodies: Vec::new(),
                 tests: Vec::new(),
+                lib: u.lib,
+                ast: None,
             });
             let main = CompileOutput {
                 module: u.module.name.clone(),
@@ -830,6 +845,8 @@ fn compile_units(
                         col: t.span.col,
                     })
                     .collect(),
+                lib: u.lib,
+                ast: (options.keep_ast && !u.lib).then(|| Box::new(u.module.clone())),
             };
             std::iter::once(main).chain(native_output).collect()
         })

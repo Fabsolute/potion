@@ -27,6 +27,10 @@ Potion is young. Things that do not exist yet:
 - `i++`, `i--`, `+=`, `-=`, `*=` and `/=` are statements: they give no value.
 - A `for (let i = 0; ...; ...)` declares one counter; its step is one
   assignment.
+- `///` documents declarations, functions and `type`s only: not a
+  struct's fields, a function's parameters or an `extern` function. Code
+  in the documentation is not run as a test, and `potion doc` writes one
+  set of pages, without versions.
 - Tests run one at a time, each in a process of its own: there is no
   `setup` block (call a private function), no `assert_raise` (take the
   error from `try`), no way to run tests in parallel, and a test's time

@@ -556,6 +556,27 @@ pub struct Module {
     pub implements: Vec<(Type, crate::error::Span)>,
     /// Tests: the `test` blocks, and where test code may be (see [`Tests`]).
     pub tests: Tests,
+    /// The `///` documentation of the declaration and its items.
+    pub docs: Docs,
+}
+
+/// `///` lines: the documentation of the declaration right below them.
+#[derive(Debug, Clone, Default)]
+pub struct Docs {
+    /// By the span of what they document: the declaration (its `span`; one
+    /// entry for each part of a `partial` one), a function or a `type`.
+    pub items: Vec<(crate::error::Span, String)>,
+    /// `///` lines above nothing that can be documented.
+    pub stray: Vec<crate::error::Span>,
+}
+
+impl Module {
+    /// The documentation of the declaration (`span` its own) or of one of its
+    /// items, the texts of several parts joined.
+    pub fn doc(&self, span: crate::error::Span) -> Option<String> {
+        let texts: Vec<&str> = self.docs.items.iter().filter(|(s, _)| *s == span).map(|(_, t)| t.as_str()).collect();
+        (!texts.is_empty()).then(|| texts.join("\n\n"))
+    }
 }
 
 /// What a declaration has to do with tests: its `test` blocks (each a

@@ -4058,8 +4058,12 @@ fn editor_check_accepts_every_example() {
     for entry in std::fs::read_dir("lib").unwrap().flatten() {
         let path = entry.path();
         let source = std::fs::read_to_string(&path).unwrap();
-        if let Err(e) = potion::check_lib_file(&source) {
-            failures.push(format!("{}: {}", path.display(), e.message));
+        match potion::check_lib_file(&source) {
+            Err(e) => failures.push(format!("{}: {}", path.display(), e.message)),
+            // Its documentation is all above declarations.
+            Ok(m) => failures.extend(
+                potion::typecheck::warnings(&m).into_iter().filter(|w| w.message.starts_with("`///`")).map(|w| format!("{}:{}: {}", path.display(), w.span.line, w.message)),
+            ),
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -8071,4 +8075,73 @@ fn release_update() {
     assert_eq!(call("rpc:call(N, 'Potion.Trial', tag, [])"), "{<<118,50>>,<<118,50>>}");
     // 0.2's potion.toml, with its `[env]`.
     assert_eq!(call("rpc:call(N, 'Potion.Trial', setting, [])"), "{ok,<<116,119,111>>}");
+}
+
+/// `///` documentation and `potion doc`.
+#[test]
+fn potion_doc() {
+    let root = out_dir("potion-doc");
+    copy_dir(Path::new("examples/geo_tools"), &root);
+    let _ = std::fs::remove_dir_all(root.join("doc"));
+    let potion = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(&root).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let (code, stdout, stderr) = potion(&["doc"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("doc/index.html (6 declarations)"), "{stdout}");
+    assert!(!stderr.contains("warning"), "{stderr}");
+    let read = |f: &str| std::fs::read_to_string(root.join("doc").join(f)).unwrap();
+    // The README is the front page, with every declaration and its summary.
+    let index = read("index.html");
+    assert!(index.contains("<h1>GeoTools</h1>") && index.contains("Areas and distances of simple shapes"), "{index}");
+    assert!(index.contains("<a href=\"GeoTools.Area.html\"><code>GeoTools.Area</code></a>"), "{index}");
+    assert!(index.contains("<a href=\"GeoTools.Shapes.Rect.html\">GeoTools.Shapes.Rect</a> <span class=\"kind\">struct</span></dt><dd>A rectangle; see also GeoTools.Area.rectangle.</dd>"), "{index}");
+    // A page: signatures in Potion, the exported items only, links.
+    let area = read("GeoTools.Area.html");
+    assert!(area.contains("<span class=\"k\">function</span> square(side: int): int"), "{area}");
+    assert!(area.contains("The area of a square with sides of <code>side</code>: <code>square(4)</code> is <code>16</code>."), "{area}");
+    assert!(area.contains("of_size(size: <a href=\"GeoTools.Area.html#type.Size\">Size</a>): float"), "{area}");
+    assert!(area.contains("<a href=\"GeoTools.Shapes.Circle.html\"><code>Shapes.Circle</code></a>"), "{area}");
+    assert!(area.contains("as <a href=\"#rectangle\"><code>rectangle</code></a> gives it"), "{area}");
+    assert!(!area.contains("half") && !area.contains("Not exported"), "{area}");
+    let ruler = read("GeoTools.Ruler.html");
+    assert!(ruler.contains("<span class=\"k\">server</span> <span class=\"t\">Ruler</span>(longest: float = 0.0)"), "{ruler}");
+    assert!(ruler.contains("<span class=\"k\">cast</span> reset(r: <span class=\"t\">Ruler</span>): <span class=\"t\">Ruler</span>"), "{ruler}");
+    let tools = read("GeoTools.Tools.html");
+    assert!(tools.contains("<span class=\"k\">supervisor</span> <span class=\"t\">Tools</span> {\n    <a href=\"GeoTools.Ruler.html\">Ruler</a>();\n}"), "{tools}");
+    let shape = read("GeoTools.Shapes.Shape.html");
+    assert!(shape.contains("<span class=\"k\">function</span> describe(s: <span class=\"t\">T</span>): string"), "{shape}");
+    let search = read("search-index.js");
+    assert!(search.contains(r#"{"k":"function","n":"GeoTools.Area.square","s":"The area of a square with sides of side: square(4) is 16.","u":"GeoTools.Area.html#square"}"#), "{search}");
+
+    // Partial parts' texts are joined; clauses: above the first one; a
+    // stray `///` is a warning; test files are left out; `-o`.
+    std::fs::write(
+        root.join("src/notes.potion"),
+        "namespace GeoTools;\n\n/// Notes, first part.\npartial module Notes {\n    /// Says what `n` is.\n    export function kind(n: int): atom;\n    function kind(0) -> :zero;\n    function kind(_) -> :other;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/notes.more.potion"),
+        "namespace GeoTools;\n\n/// Second part.\npartial module Notes {\n    /// The text.\n    export function text(): string {\n        /// stray\n        return \"notes\";\n    }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("src/notes.test.potion"), "namespace GeoTools;\n\npartial module Notes {\n    test \"kinds\" {\n        assert kind(0) == :zero;\n    }\n}\n").unwrap();
+    let (code, stdout, stderr) = potion(&["doc", "-o", "pages"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stderr.contains("warning: `///` documents the module, struct, server, supervisor, interface, function or `type` right below it, and there is none here") && stderr.contains("notes.more.potion:7:9"), "{stderr}");
+    let notes = std::fs::read_to_string(root.join("pages/GeoTools.Notes.html")).unwrap();
+    assert!(notes.contains("<p>Notes, first part.</p>\n<p>Second part.</p>"), "{notes}");
+    assert!(notes.contains("<span class=\"k\">function</span> kind(n: int): atom</code>"), "{notes}");
+    assert!(notes.contains("Says what <code>n</code> is.") && notes.contains("The text."), "{notes}");
+    assert!(!notes.contains("kinds"), "{notes}");
+    // The editor's check keeps the documentation.
+    let path = root.join("src/area.potion");
+    let m = potion::check_file(&path, &std::fs::read_to_string(&path).unwrap(), &[]).unwrap();
+    let half = m.functions.iter().find(|f| f.name == "half").unwrap();
+    assert_eq!(m.doc(half.span), None);
+    let square = m.functions.iter().find(|f| f.name == "square").unwrap();
+    assert_eq!(m.doc(square.span).as_deref(), Some("The area of a square with sides of `side`: `square(4)` is `16`."));
+    assert!(m.doc(m.span).unwrap().starts_with("Areas of plane figures, from their sizes.\n\nEvery function"));
 }

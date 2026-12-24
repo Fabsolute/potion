@@ -1,0 +1,29 @@
+namespace GeoTools;
+
+/// Keeps the longest distance measured so far.
+server Ruler(longest: float = 0.0) {
+    /// Measures from `(0, 0)` to `(x, y)`, and keeps it if it is the longest.
+    export call measure(r: Ruler, x: float, y: float): (float, Ruler) {
+        const d = math.sqrt(x * x + y * y);
+        return (d, {...r, longest: d > r.longest ? d : r.longest});
+    }
+
+    /// The longest distance measured.
+    export call longest(r: Ruler): float {
+        return r.longest;
+    }
+
+    /// Forgets the distances.
+    export cast reset(r: Ruler): Ruler {
+        return {...r, longest: 0.0};
+    }
+}
+
+/// Starts the `Ruler`.
+supervisor Tools {
+    Ruler();
+}
+
+extern module math {
+    function sqrt(x: float): float;
+}

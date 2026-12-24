@@ -1,0 +1,5 @@
+# Documentation: `///` comments, and `potion doc` writing doc/index.html.
+# Run: cd examples/geo_tools && potion doc
+
+[project]
+name = "geo_tools"

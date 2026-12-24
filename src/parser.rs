@@ -195,7 +195,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(),
+            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(),
         };
         return Ok(module);
     }
@@ -278,9 +278,11 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         externs.push(p.extern_module()?);
     }
     p.expect(Tok::Eof)?;
+    let stray = attach_docs(&p.tokens, &mut decls);
     // The file's module comes first; it holds the file's extern declarations.
     let main = decls.iter().position(|m| m.is_module()).unwrap_or(0);
     let mut module = decls.remove(main);
+    module.docs.stray = stray;
     // Every declaration can call the file's extern modules.
     for d in decls.iter_mut() {
         d.externs = externs.clone();
@@ -288,6 +290,29 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     module.externs = externs;
     module.structs = decls;
     Ok(module)
+}
+
+/// Gives the `///` lines of `tokens` to the declarations, functions and
+/// `type`s that start on the line below them. Returns where the others are.
+fn attach_docs(tokens: &[Token], decls: &mut [Module]) -> Vec<Span> {
+    let mut stray = Vec::new();
+    for t in tokens {
+        let Some((at, text)) = &t.doc else { continue };
+        let line = t.span.line;
+        let target = decls.iter_mut().find_map(|d| {
+            let span = if d.span.line == line {
+                Some(d.span)
+            } else {
+                d.functions.iter().chain(&d.natives).map(|f| f.span).chain(d.types.iter().map(|t| t.span)).find(|s| s.line == line)
+            };
+            span.map(|s| (d, s))
+        });
+        match target {
+            Some((d, span)) => d.docs.items.push((span, text.clone())),
+            None => stray.push(*at),
+        }
+    }
+    stray
 }
 
 /// `type Pair<A = B, B = int>`: a default names a parameter at or after its own.
@@ -775,7 +800,7 @@ impl Parser {
         let extra = n.len() - base.len();
         self.tokens[self.pos].tok = Tok::Ident(base);
         for _ in 0..extra {
-            self.tokens.insert(self.pos + 1, Token { tok: Tok::Question, span: q });
+            self.tokens.insert(self.pos + 1, Token { tok: Tok::Question, span: q, doc: None });
         }
         let at = self.pos;
         let memo = std::mem::take(&mut self.cond_memo);
@@ -1417,7 +1442,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(),
+            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(),
         })
     }
 
@@ -1590,7 +1615,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations,
-            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Tests { blocks: tests, ..Default::default() },
+            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(),
         })
     }
 

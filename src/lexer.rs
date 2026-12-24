@@ -172,6 +172,10 @@ pub enum TemplatePart {
 pub struct Token {
     pub tok: Tok,
     pub span: Span,
+    /// The `///` lines right above the token, without the slashes (and one
+    /// space after them), and where the first one is: the documentation of
+    /// the declaration the token starts.
+    pub doc: Option<(Span, String)>,
 }
 
 /// The index of the `}` that ends a `${` whose code starts at `i`: braces
@@ -214,6 +218,9 @@ pub fn lex_in(src: &str, file: u32) -> Result<Vec<Token>> {
     fn all(tokens: &mut [Token], stamp: &dyn Fn(Span) -> Span) {
         for t in tokens {
             t.span = stamp(t.span);
+            if let Some((span, _)) = &mut t.doc {
+                *span = stamp(*span);
+            }
             if let Tok::Template(parts) = &mut t.tok {
                 for p in parts {
                     if let TemplatePart::Code(code) = p {
@@ -241,6 +248,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
     let mut line = 1;
     let mut col = 1;
     let mut out = Vec::new();
+    // `///` lines, by the index of the token they come before.
+    let mut docs: Vec<(usize, Span, Vec<String>)> = Vec::new();
 
     macro_rules! bump {
         () => {{
@@ -265,8 +274,18 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             continue;
         }
         if c == '/' && chars.get(i + 1) == Some(&'/') {
+            let start = i;
             while i < chars.len() && chars[i] != '\n' {
                 bump!();
+            }
+            // `/// text`: documentation, for the next token (`////` is not).
+            let text: String = chars[start..i].iter().collect();
+            if let Some(doc) = text.strip_prefix("///").filter(|t| !t.starts_with('/')) {
+                let doc = doc.strip_prefix(' ').unwrap_or(doc).trim_end().to_string();
+                match docs.last_mut() {
+                    Some((at, _, lines)) if *at == out.len() => lines.push(doc),
+                    _ => docs.push((out.len(), span, vec![doc])),
+                }
             }
             continue;
         }
@@ -306,7 +325,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                 }
                 flags.push(f);
             }
-            out.push(Token { tok: Tok::Regex(pattern, flags), span });
+            out.push(Token { tok: Tok::Regex(pattern, flags), span, doc: None });
             continue;
         }
         if c.is_ascii_alphabetic() || c == '_' {
@@ -340,7 +359,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                 "const" => Tok::Const,
                 _ => Tok::Ident(s),
             };
-            out.push(Token { tok, span });
+            out.push(Token { tok, span, doc: None });
             continue;
         }
         // `0xFF`, `0x1_0000`: a hex number (the token holds its decimal digits).
@@ -360,7 +379,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                 col += 1;
             }
             let n = u128::from_str_radix(&hex, 16).map_err(|_| CompileError::new("this hex number is too big", span))?;
-            out.push(Token { tok: Tok::Int(n.to_string()), span });
+            out.push(Token { tok: Tok::Int(n.to_string()), span, doc: None });
             if i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
                 return Err(CompileError::new("a hex number has the digits 0-9 and a-f", span));
             }
@@ -400,9 +419,9 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                     }
                     col += digits(&mut i, &mut s)?;
                 }
-                out.push(Token { tok: Tok::Float(s), span });
+                out.push(Token { tok: Tok::Float(s), span, doc: None });
             } else {
-                out.push(Token { tok: Tok::Int(s), span });
+                out.push(Token { tok: Tok::Int(s), span, doc: None });
             }
             if i < chars.len() && (chars[i].is_ascii_alphabetic() || chars[i] == '_') {
                 return Err(CompileError::new("identifiers cannot start with a digit", span));
@@ -468,11 +487,11 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                 }
             }
             if parts.is_empty() {
-                out.push(Token { tok: Tok::Str(s), span });
+                out.push(Token { tok: Tok::Str(s), span, doc: None });
             } else {
                 parts.push(TemplatePart::Text(s));
                 parts.retain(|p| !matches!(p, TemplatePart::Text(t) if t.is_empty()));
-                out.push(Token { tok: Tok::Template(parts), span });
+                out.push(Token { tok: Tok::Template(parts), span, doc: None });
             }
             continue;
         }
@@ -517,10 +536,13 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
         for _ in 0..len {
             bump!();
         }
-        out.push(Token { tok, span });
+        out.push(Token { tok, span, doc: None });
     }
 
-    out.push(Token { tok: Tok::Eof, span: Span::new(line, col) });
+    out.push(Token { tok: Tok::Eof, span: Span::new(line, col), doc: None });
+    for (at, span, lines) in docs {
+        out[at].doc = Some((span, lines.join("\n")));
+    }
     Ok(out)
 }
 

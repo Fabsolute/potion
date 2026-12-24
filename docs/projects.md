@@ -57,6 +57,9 @@ potion run ShoppingCart total 3 9.99
   `target` are skipped.
 - Modules removed from the project have their `.beam`, `.so` and bridge files
   deleted from the output directory on the next build.
+- `potion doc` writes the project's documentation pages to `doc/`, next
+  to `potion.toml`, with `README.md` as the front page (see
+  [documentation](cli.md#documentation)).
 - Test files (`bank.test.potion`) and the `test/` folder next to
   `potion.toml` are left out of `build`, `run`, `start` and `release`;
   `potion check` checks them and `potion test` builds them into
