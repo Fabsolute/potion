@@ -40,7 +40,7 @@ use crate::codegen::{dirty_nif_name, native_entries, nif_name, FALLBACK, NATIVE_
 pub const MAX_DEPTH: u32 = 1_000;
 pub const FUEL: u64 = 100_000;
 /// How deep values of recursive types nest in native code at most.
-pub const REC_DEPTH: u32 = 1_000;
+pub const REC_DEPTH: u32 = 400;
 pub const DIRTY_MAX_DEPTH: u32 = 100_000;
 /// Stack of the thread that runs a call retried on a dirty scheduler.
 pub const DIRTY_STACK_BYTES: usize = 512 << 20;
@@ -585,6 +585,31 @@ impl Same for () {{
     fn same(&self, o: &Self) -> bool {{ true }}
 }}
 
+/// A quick look at a term: can it be a value of this type? (A union reads
+/// only the members whose look fits, so a nested value is not read again
+/// and again.)
+trait Shape {{
+    fn shape(t: Term) -> bool;
+}}
+impl Shape for i64 {{
+    fn shape(t: Term) -> bool {{ t.get_type() == TermType::Integer }}
+}}
+impl Shape for f64 {{
+    fn shape(t: Term) -> bool {{ t.get_type() == TermType::Float }}
+}}
+impl Shape for bool {{
+    fn shape(t: Term) -> bool {{ t.decode::<bool>().is_ok() }}
+}}
+impl Shape for () {{
+    fn shape(t: Term) -> bool {{ false }}
+}}
+impl Shape for rustler::Atom {{
+    fn shape(t: Term) -> bool {{ t.get_type() == TermType::Atom }}
+}}
+impl<T> Shape for List<T> {{
+    fn shape(t: Term) -> bool {{ t.get_type() == TermType::List }}
+}}
+
 /// How deep values of recursive types nest (see `REC_DEPTH`).
 trait Depth {{
     fn rdepth(&self) -> u32 {{ 0 }}
@@ -805,6 +830,8 @@ trait Plain {{
     type P;
     fn plain(&self) -> Self::P;
     fn unplain(p: Self::P) -> Self;
+    /// No infinite or NaN float in it (the BEAM has neither).
+    fn finite(&self) -> bool {{ true }}
 }}
 impl Plain for i64 {{
     type P = i64;
@@ -815,6 +842,7 @@ impl Plain for f64 {{
     type P = f64;
     fn plain(&self) -> f64 {{ *self }}
     fn unplain(p: f64) -> Self {{ p }}
+    fn finite(&self) -> bool {{ self.is_finite() }}
 }}
 impl Plain for bool {{
     type P = bool;
@@ -825,6 +853,12 @@ impl<T: Plain> Plain for List<T> {{
     type P = Vec<T::P>;
     fn plain(&self) -> Vec<T::P> {{ self.iter().map(Plain::plain).collect() }}
     fn unplain(p: Vec<T::P>) -> Self {{ List::from_vec(p.into_iter().map(T::unplain).collect()) }}
+    fn finite(&self) -> bool {{ self.iter().all(Plain::finite) }}
+}}
+
+/// A Rust function's result, if it has no infinite or NaN float.
+fn finite<T: Plain>(x: T) -> R<T> {{
+    if x.finite() {{ Ok(x) }} else {{ Err(Fb::BadArith) }}
 }}
 
 #[inline(always)]
@@ -1012,7 +1046,7 @@ fn potion_native() -> bool {{
         let params: Vec<String> = (0..c.args.len()).map(|i| format!(", a{i}: {}", rust_type(c.args[i].ty.as_ref().expect("typed")))).collect();
         let args: Vec<String> = (0..c.args.len()).map(|i| format!("a{i}")).collect();
         let call = format!("ext(|| {}({}))", shim_name(path, function), args.join(", "));
-        let call = if ret == Type::Float { format!("{call}.and_then(fin)") } else { call };
+        let call = if has_float(&ret) { format!("{call}.and_then(finite)") } else { call };
         writeln!(out, "\n#[rustler::nif(name = \"{}\")]", rust_nif_name(path, function)).unwrap();
         writeln!(out, "fn nif_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", shim_name(path, function), params.concat()).unwrap();
         writeln!(out, "    match {call} {{").unwrap();
@@ -1364,6 +1398,15 @@ fn function(module: &str, f: &Function, recursive: bool, rounds: Option<&Rounds>
     }
     s.push_str("}\n");
     s
+}
+
+/// Does the type hold a `float` (a Rust function's result: a list of them)?
+fn has_float(t: &Type) -> bool {
+    match t {
+        Type::Float => true,
+        Type::List(e) => has_float(e),
+        _ => false,
+    }
 }
 
 /// The name a function calls itself by: an instance of a generic function
@@ -2177,11 +2220,11 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             if let Some(r) = &l.ret {
                 unify(r, &ret, &mut subst);
             }
+            // (A type parameter no value tells, as in `List.reverse([])`: any
+            // type will do.)
             let mut body = l.body.clone();
-            if !subst.is_empty() {
-                let map = |v: &str| subst.iter().find(|(k, _)| k == v).map(|(_, t)| t.clone());
-                subst_stmts(&mut body, &|t: &Type| t.subst(&map).unwrap_or_else(|_| t.clone()));
-            }
+            let map = |v: &str| Some(subst.iter().find(|(k, _)| k == v).map(|(_, t)| t.clone()).unwrap_or(Type::Int));
+            subst_stmts(&mut body, &|t: &Type| t.subst(&map).unwrap_or_else(|_| t.clone()));
             let inner = Ctx::new(cx.module, cx.func, false, ret.clone());
             writeln!(s, "(|cx: &mut Cx| -> R<{}> {{", rust_type(&ret)).unwrap();
             for (i, ((name, _, _), a)) in l.params.iter().zip(args).enumerate() {
@@ -2341,8 +2384,8 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             }
             let call = format!("ext(|| {}({}))?", shim_name(&c.module, &c.function), names.join(", "));
             // A Rust float may be infinite or NaN; the BEAM has neither.
-            if e.ty == Some(Type::Float) {
-                write!(s, "fin({call})? }}").unwrap();
+            if e.ty.as_ref().is_some_and(has_float) {
+                write!(s, "finite({call})? }}").unwrap();
             } else {
                 write!(s, "{call} }}").unwrap();
             }

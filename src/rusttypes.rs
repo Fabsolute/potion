@@ -246,6 +246,29 @@ pub fn rust_type(t: &Type) -> String {
         _ => unreachable!(),
     };
     writeln!(d, "impl Depth for {name} {{\n    fn rdepth(&self) -> u32 {{ {depth} }}\n}}").unwrap();
+    // The quick look: a tuple's arity and its elements that are atoms or
+    // numbers (not its nested values), a struct's `__struct__`.
+    let shape = match t {
+        Type::AtomLit(a) => format!("t.decode::<rustler::Atom>().is_ok_and(|x| x == {})", atom(a)),
+        Type::Tuple(ts) => {
+            let mut checks = vec![format!("let Ok(ts) = rustler::types::tuple::get_tuple(t) else {{ return false }}; ts.len() == {}", ts.len())];
+            for (i, et) in ts.iter().enumerate() {
+                if matches!(et, Type::AtomLit(_) | Type::Atom | Type::Int | Type::Int64 | Type::Float | Type::Bool) {
+                    checks.push(format!("<{}>::shape(ts[{i}])", rust_type(et)));
+                }
+            }
+            format!("{{ {} }}", checks.join(" && "))
+        }
+        Type::Union(ms) => ms.iter().map(|m| format!("<{}>::shape(t)", rust_type(m))).collect::<Vec<_>>().join(" || "),
+        Type::Struct(s, _) => format!(
+            "t.map_get({}).and_then(|x| x.decode::<rustler::Atom>()).is_ok_and(|x| x == {})",
+            atom("__struct__"),
+            atom(&crate::codegen::struct_atom(s))
+        ),
+        Type::Rec(..) => format!("<{}>::shape(t)", rust_type(&unfold(t))),
+        _ => unreachable!(),
+    };
+    writeln!(d, "impl Shape for {name} {{\n    fn shape(t: Term) -> bool {{ {shape} }}\n}}").unwrap();
     writeln!(d, "impl PartialEq for {name} {{\n    fn eq(&self, o: &Self) -> bool {{ self.same(o) }}\n}}").unwrap();
     match t {
         Type::AtomLit(a) => {
@@ -277,7 +300,11 @@ pub fn rust_type(t: &Type) -> String {
             writeln!(d, "{derive}\nenum {name} {{ {} }}", variants.join(", ")).unwrap();
             let enc: String = (0..ms.len()).map(|i| format!("{name}::V{i}(x) => x.encode(env), ")).collect();
             writeln!(d, "impl Encoder for {name} {{\n    fn encode<'a>(&self, env: Env<'a>) -> Term<'a> {{ match self {{ {enc}}} }}\n}}").unwrap();
-            let dec: String = ms.iter().enumerate().map(|(i, m)| format!("        if let Ok(x) = t.decode::<{}>() {{ return Ok({name}::V{i}(x)); }}\n", rust_type(m))).collect();
+            let dec: String = ms
+                .iter()
+                .enumerate()
+                .map(|(i, m)| format!("        if <{0}>::shape(t) {{ if let Ok(x) = t.decode::<{0}>() {{ return Ok({name}::V{i}(x)); }} }}\n", rust_type(m)))
+                .collect();
             writeln!(d, "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{\n{dec}        Err(rustler::Error::BadArg)\n    }}\n}}").unwrap();
         }
         Type::Struct(s, _) => {
@@ -356,7 +383,7 @@ pub fn fits(from: &Type, to: &Type) -> bool {
     match (from, to) {
         (Type::AtomLit(_), Type::Atom) => true,
         (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| fits(x, y)),
-        (Type::List(a), Type::List(b)) => **a == Type::Void || fits(a, b),
+        (Type::List(a), Type::List(b)) => **a == Type::Void || **b == Type::Void || fits(a, b),
         (Type::Rec(..), _) => fits(&unfold(from), to),
         (_, Type::Rec(..)) => fits(from, &unfold(to)),
         (Type::Union(fs), _) => fs.iter().any(|f| fits(f, to)),
@@ -378,7 +405,8 @@ pub fn conv(code: &str, from: &Type, to: &Type) -> String {
     match (from, to) {
         (Type::Rec(..), _) => conv(&format!("(*({code}).0).clone()"), &unfold(from), to),
         (_, Type::Rec(..)) => format!("{}::new({})?", rust_type(to), conv(code, from, &unfold(to))),
-        (Type::List(a), Type::List(_)) if **a == Type::Void => format!("{{ let _ = {code}; List::nil() }}"),
+        // A `list<?>` is empty.
+        (Type::List(a), Type::List(b)) if **a == Type::Void || **b == Type::Void => format!("{{ let _ = {code}; <{}>::nil() }}", rust_type(to)),
         (Type::List(a), Type::List(b)) => {
             let x = format!("x{}", fresh());
             format!("({code}).try_map(|{x}: &{}| Ok({}))?", rust_type(a), conv(&format!("{x}.clone()"), a, b))

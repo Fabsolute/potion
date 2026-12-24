@@ -106,7 +106,7 @@ module Impure {
   sort lists whose elements hold `atom` values in a pure function yet (an
   atom literal type such as `:ok` is fine). `List.contains` and
   `List.unique` compare with `=:=`, so `1` and `1.0` differ.
-- A value of a recursive type nests at most 1000 levels deep in the NIF:
+- A value of a recursive type nests at most 400 levels deep in the NIF:
   a deeper one, given or built, makes the BEAM copy compute (a function
   that uses a recursive type always has one, as for `int`).
 - A lib function marked `export portable function` (or `export portable

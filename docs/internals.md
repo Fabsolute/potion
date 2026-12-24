@@ -116,7 +116,7 @@ into one crate per module under `_build/native/<Module>/`:
 - A list is the header's `List<T>`, a chain of `Arc` cells (a copy and the
   rest of a list are free; `Drop` walks the chain without recursing). A
   recursive type is `R<n>(Arc<..>, depth)`: building or reading one deeper
-  than `REC_DEPTH` (1000) is an `Fb::Overflow`, so the BEAM copy computes,
+  than `REC_DEPTH` (400) is an `Fb::Overflow`, so the BEAM copy computes,
   and the code that encodes, compares and drops values never recurses
   deeper. `View` gives a value in the BEAM's term order (for `List.sort`),
   `Same` is `=:=` with a matching hash (`List.unique`). The Erlang calls a

@@ -328,6 +328,22 @@ fn pure_lists_native_and_beam_agree() {
         return;
     }
     let extra = r#"module Lists2 {
+    // Reading `{{A, times, 1}, times, 1}` looks at each member's tag
+    // first: no value is read twice.
+    type Ex = int64 | (Ex, :plus, Ex) | (Ex, :times, Ex);
+
+    export pure function eval(e: Ex): int64 {
+        return match (e) {
+            n: int64 -> n,
+            (a, :plus, b) -> eval(a) + eval(b),
+            (a, :times, b) -> eval(a) * eval(b),
+        };
+    }
+
+    export pure function empty(): list<int64> {
+        return List.reverse([]);
+    }
+
     export pure function sum(xs: list<int64>): int64 {
         let total: int64 = 0;
         for (const x in xs) {
@@ -385,6 +401,9 @@ fn pure_lists_native_and_beam_agree() {
         "length('Potion.PureLists':tree_sort(lists:seq(1500, 1, -1))) =:= 1500",
         "length('Potion.PureLists':in_order(lists:foldl(fun(X, T) -> {node, T, X, leaf} end, leaf, lists:seq(1, 1500)))) =:= 1500",
         "{'Potion.Lists2':sum([1, 2, 3]), 'Potion.Lists2':sum([])} =:= {6, 0}",
+        "'Potion.Lists2':eval(lists:foldl(fun(_, A) -> {A, times, 2} end, 1, lists:seq(1, 40))) =:= 1099511627776",
+        "'Potion.Lists2':eval(lists:foldl(fun(_, A) -> {A, plus, 1} end, 1, lists:seq(1, 2000))) =:= 2001",
+        "'Potion.Lists2':empty() =:= []",
         "'Potion.Lists2':sum(lists:seq(1, 300000)) =:= 45000150000",
         "'Potion.Lists2':pairs(3) =:= [{1,1},{1,2},{1,3},{2,2},{2,3},{3,3}]",
         "{'Potion.Lists2':second([1, 2, 3, 4]), 'Potion.Lists2':second([1])} =:= {4, -1}",
