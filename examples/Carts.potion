@@ -4,10 +4,10 @@
 
 server Cart(user_id: int, limit: int = 10, items: list<string> = []) {
     export call add(state: Cart, item: string): (int, Cart) {
-        if List.length(state.items) >= state.limit {
+        if (List.length(state.items) >= state.limit) {
             return (List.length(state.items), state);
         }
-        let items = [item, ...state.items];
+        const items = [item, ...state.items];
         return (List.length(items), {...state, items: items});
     }
 
@@ -61,14 +61,14 @@ module Carts {
         App.Cart(42).add("tea");
         App.Cart(42).add("milk");
         App.Cart(7).add("bread");
-        let guest = App.Guests(42).add("water");
+        const guest = App.Guests(42).add("water");
 
         // A closed key stays closed until it is used again.
         App.Cart.stop(7);
-        let open = App.Cart.keys();
+        const open = App.Cart.keys();
 
         // `manual`: nothing is opened on first use.
-        let entered = match App.Room.start("Lund", 3) {
+        const entered = match (App.Room.start("Lund", 3)) {
             (:ok, room) -> room.enter(),
             (:error, :already_started) -> "taken",
         };
@@ -77,7 +77,7 @@ module Carts {
 
     // `find` does not open: `none` for a key that is not open.
     export function find(user: int): bool {
-        return match App.Cart.find(user) {
+        return match (App.Cart.find(user)) {
             (:ok, _) -> true,
             :none -> false,
         };

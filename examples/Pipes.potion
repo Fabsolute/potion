@@ -24,7 +24,7 @@ module Pipes {
 
     // `?` after a piped call applies to that call's result.
     export function parse_plus_one(text: string): Option<int> {
-        let n = text |> String.trim() |> Int.parse()?;
+        const n = text |> String.trim() |> Int.parse()?;
         return (:ok, n + 1);
     }
 
@@ -32,8 +32,8 @@ module Pipes {
     // inside another pipe. Its body reaches as far right as any lambda's,
     // so the last `|>` here belongs to it.
     export function named(total: int, prices: list<int>): (int, list<int>) {
-        let squared = total + 1 |> (t) => t * t;
-        let above = total |> (limit) => prices |> List.filter((p) => p > limit) |> List.reverse();
+        const squared = total + 1 |> (t) => t * t;
+        const above = total |> (limit) => prices |> List.filter((p) => p > limit) |> List.reverse();
         return (squared, above);
     }
 

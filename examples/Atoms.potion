@@ -10,7 +10,7 @@ module Atoms {
     // A status read from text from outside: only atoms the program knows
     // (`:active`, `:closed`) come back, other text makes no new atom.
     export function status(text: string): atom {
-        return match Atom.to_existing_atom(text) {
+        return match (Atom.to_existing_atom(text)) {
             (:ok, :active) -> :active,
             (:ok, :closed) -> :closed,
             _ -> :unknown,

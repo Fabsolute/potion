@@ -14,7 +14,7 @@ server Room(members: map<string, pid<Monitors.ChatMsg>> = {}) {
     }
 
     receive(state: Room, message: Down<string>): Room {
-        let (:down, name, reason) = message;
+        const (:down, name, reason) = message;
         return {...state, members: Map.remove(state.members, name)};
     }
 }
@@ -45,18 +45,18 @@ module Monitors {
     }
 
     export function demo(): (list<string>, list<string>, Option<(string, ExitReason)>) receives Down<string> {
-        let room = Room.start();
-        let ada = spawn client();
-        let bob = spawn client();
+        const room = Room.start();
+        const ada = spawn client();
+        const bob = spawn client();
         room.join("ada", ada);
         room.join("bob", bob);
-        let before = room.members();
+        const before = room.members();
 
         // Watch `ada` here too, to know when she is gone.
         monitor(ada, "ada");
         send(ada, :leave);
         down();
-        let after = room.members();
+        const after = room.members();
 
         // A crash: the reason says why.
         monitor(spawn divide(0), "divide");
@@ -65,7 +65,7 @@ module Monitors {
 
     // A watch stopped with `demonitor` sends nothing.
     export function quiet(): Option<(string, ExitReason)> receives Down<string> {
-        let m = monitor(spawn divide(1), "quiet");
+        const m = monitor(spawn divide(1), "quiet");
         demonitor(m);
         return down();
     }

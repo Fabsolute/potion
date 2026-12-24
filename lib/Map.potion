@@ -16,7 +16,7 @@ extern module lists {
 module Map {
     // The value for `key`, or `:none` if the map has no such key.
     export function get<K, V>(m: map<K, V>, key: K): Option<V> {
-        let {[key]: value} = m else {
+        const {[key]: value} = m else {
             return :none;
         };
         return (:ok, value);
@@ -24,7 +24,7 @@ module Map {
 
     // The value for `key`, or `default` if the map has no such key.
     export function get_or<K, V>(m: map<K, V>, key: K, default: V): V {
-        let {[key]: value} = m else {
+        const {[key]: value} = m else {
             return default;
         };
         return value;

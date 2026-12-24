@@ -12,7 +12,7 @@ module Packet {
     }
 
     export function decode(packet: bytes): Result<(int, bytes, bytes), :bad_packet> {
-        return match packet {
+        return match (packet) {
             bytes[u8(version), u16(size), bytes(body, size), ...rest] -> (:ok, (version, body, rest)),
             _ -> (:error, :bad_packet),
         };
@@ -25,7 +25,7 @@ module Packet {
     }
 
     export function unframe(data: bytes): Option<(bytes, bytes)> {
-        return match data {
+        return match (data) {
             bytes[u16(length), bytes(body, length - 2), ...rest] -> (:ok, (body, rest)),
             _ -> :none,
         };
@@ -36,8 +36,8 @@ module Packet {
     export function all(stream: bytes): list<(int, string)> {
         let found: list<(int, string)> = [];
         let left = stream;
-        while let (:ok, (version, body, rest)) = decode(left) {
-            let text = match Bytes.to_string(body) {
+        while (const (:ok, (version, body, rest)) = decode(left)) {
+            const text = match (Bytes.to_string(body)) {
                 (:ok, t) -> t,
                 :none -> Bytes.to_hex(body),
             };
@@ -49,10 +49,10 @@ module Packet {
 
     // What a file is, by its first bytes.
     export function kind(data: bytes): atom {
-        if let bytes[0x89, "PNG", ..._] = data {
+        if (const bytes[0x89, "PNG", ..._] = data) {
             return :png;
         }
-        return match data {
+        return match (data) {
             bytes["GIF8", ..._] -> :gif,
             bytes[0xFF, 0xD8, ..._] -> :jpeg,
             _ -> :unknown,
@@ -65,18 +65,18 @@ module Packet {
     }
 
     export function read_header(h: bytes): (int, int, int, float) | :none {
-        let bytes[u4(high), u4(low), u32le(count), f32(scale)] = h else {
+        const bytes[u4(high), u4(low), u32le(count), f32(scale)] = h else {
             return :none;
         };
         return (high, low, count, scale);
     }
 
     export function demo(): (bytes, list<(int, string)>, list<atom>, (int, int, int, float) | :none, Result<bytes, Failure>) {
-        let hello = encode(1, String.to_bytes("hello"));
-        let stream = Bytes.concat([hello, encode(2, bytes[0xCA, 0xFE]), bytes[9]]);
-        let kinds = [kind(bytes[0x89, "PNG", 13, 10]), kind(String.to_bytes("GIF89a")), kind(bytes[])];
+        const hello = encode(1, String.to_bytes("hello"));
+        const stream = Bytes.concat([hello, encode(2, bytes[0xCA, 0xFE]), bytes[9]]);
+        const kinds = [kind(bytes[0x89, "PNG", 13, 10]), kind(String.to_bytes("GIF89a")), kind(bytes[])];
         // A number that does not fit its segment raises.
-        let too_big = try encode(256, bytes[]);
+        const too_big = try encode(256, bytes[]);
         return (hello, all(stream), kinds, read_header(header(1, 15, 1000, 0.5)), too_big);
     }
 }

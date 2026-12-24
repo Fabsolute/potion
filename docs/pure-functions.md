@@ -12,7 +12,7 @@ module Pure {
     }
 
     export pure function sum_to(n: int64): int64 {
-        if n == 0 {
+        if (n == 0) {
             return 0;
         }
         return n + sum_to(n - 1);
@@ -20,7 +20,7 @@ module Pure {
 
     // A self tail call: becomes a loop in Rust.
     export pure function sum_acc(n: int64, acc: int64): int64 {
-        if n == 0 {
+        if (n == 0) {
             return acc;
         }
         return sum_acc(n - 1, acc + n);
@@ -219,7 +219,7 @@ extern rust module f64 as F64 {
 
 module Roots {
     export pure function newton(x: float, guess: float, steps: int64): float {
-        if steps == 0 {
+        if (steps == 0) {
             return guess;
         }
         return newton(x, (guess + x / guess) / 2.0, steps - 1);

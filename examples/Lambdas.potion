@@ -15,13 +15,13 @@ module Lambdas {
     }
 
     export function basics(): (int, int, int, int, string) {
-        let double = (x: int) => x * 2;
-        let n = double(4);                 // 8
-        let m = twice(double, 3);          // 12
-        let k = twice(add_one, 3);         // a named function as a value: 5
-        let triple = multiply_by(3);
-        let describe = (x: int) => {
-            if x > 0 {
+        const double = (x: int) => x * 2;
+        const n = double(4);                 // 8
+        const m = twice(double, 3);          // 12
+        const k = twice(add_one, 3);         // a named function as a value: 5
+        const triple = multiply_by(3);
+        const describe = (x: int) => {
+            if (x > 0) {
                 return "positive";         // leaves the lambda, not `basics`
             }
             return "other";
@@ -32,20 +32,20 @@ module Lambdas {
     // Parameter types come from the expected type: `List.filter` wants a
     // `(int) => bool` here.
     export function prices(prices: list<int>): (list<int>, int, list<string>, Option<int>, list<Option<int>>) {
-        let big = List.filter(prices, (p) => p > 100);
-        let total = List.reduce(prices, 0, (sum, p) => sum + p);
-        let labels = List.map(prices, Int.to_string);
+        const big = List.filter(prices, (p) => p > 100);
+        const total = List.reduce(prices, 0, (sum, p) => sum + p);
+        const labels = List.map(prices, Int.to_string);
         // A generic function as a value: `List.first` is used as a
         // `(list<int>) => Option<int>` here.
-        let heads = List.map([prices, [7]], List.first);
-        let first_big = List.find(prices, (p) => p > 100);
+        const heads = List.map([prices, [7]], List.first);
+        const first_big = List.find(prices, (p) => p > 100);
         return (big, total, labels, first_big, heads);
     }
 
     // With a written return type a lambda can use `?`, which leaves the lambda.
     export function parse_all(texts: list<string>): list<Result<int, string>> {
         return List.map(texts, (t): Result<int, string> => {
-            let (:ok, n) = Int.parse(t) else {
+            const (:ok, n) = Int.parse(t) else {
                 return (:error, t);
             };
             return (:ok, n * 10);

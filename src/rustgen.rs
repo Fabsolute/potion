@@ -625,7 +625,8 @@ fn block(s: &mut String, cx: &Ctx, stmts: &[Stmt], lvl: usize) {
             Stmt::Return { value: Some(v), .. } => writeln!(s, "{i}return Ok({});", expr(m, v)).unwrap(),
             Stmt::Return { value: None, .. } => writeln!(s, "{i}return Ok(());").unwrap(),
             Stmt::LetPattern { .. } => unreachable!("the type checker keeps tuples and maps out of pure functions"),
-            Stmt::IfLet { .. } => unreachable!("the type checker makes `if let` a `match`"),
+            Stmt::IfLet { .. } => unreachable!("the type checker makes `if (const ...)` a `match`"),
+            Stmt::FieldAssign { .. } => unreachable!("the type checker refuses field assignments"),
             Stmt::Expr { expr: e, .. } => writeln!(s, "{i}let _ = {};", expr(m, e)).unwrap(),
             Stmt::If { cond, then_body, else_body, .. } => {
                 writeln!(s, "{i}if {} {{", expr(m, cond)).unwrap();
@@ -754,7 +755,7 @@ mod tests {
     #[test]
     fn only_recursive_functions_tick() {
         let src = "module M { export pure function f(n: int64): int64 { return g(n) + h(n); } \
-                   pure function g(n: int64): int64 { if n < 1 { return 0; } return 1 + g(n - 1); } \
+                   pure function g(n: int64): int64 { if (n < 1) { return 0; } return 1 + g(n - 1); } \
                    pure function h(n: int64): int64 { return n * 2; } \
                    export pure function k(n: int64): int64 { return h(n) + 1; } }";
         let out = compile_to_forms(src).unwrap();
@@ -784,7 +785,7 @@ mod tests {
         // `helper` is neither exported nor called from BEAM code: it is a plain
         // Rust function with no NIF entry and no BEAM wrapper.
         let src = "module M { export pure function f(x: int64): int64 { return helper(x); } \
-                   pure function helper(x: int64): int64 { if x > 100 { return x; } return helper(x * 2); } }";
+                   pure function helper(x: int64): int64 { if (x > 100) { return x; } return helper(x * 2); } }";
         let out = compile_to_forms(src).unwrap();
         let rust = out.rust.unwrap();
         assert!(rust.contains("fn p_M__helper("), "{rust}");

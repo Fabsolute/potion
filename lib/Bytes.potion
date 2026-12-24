@@ -23,7 +23,7 @@ module Bytes {
     // part past the end is left out: `slice(bytes[1, 2, 3], 1, 5)` is
     // `bytes[2, 3]`.
     export function slice(b: bytes, start: int, length: int): bytes {
-        let size = erlang.byte_size(b);
+        const size = erlang.byte_size(b);
         if (start < 0 || length <= 0 || start >= size) {
             return bytes[];
         }
@@ -46,7 +46,7 @@ module Bytes {
     // The bytes of a hex string (either case), or `:none` when it has an odd
     // number of digits or something else than 0-9 and a-f.
     export function from_hex(s: string): Option<bytes> {
-        return match try binary.decode_hex(s) {
+        return match (try binary.decode_hex(s)) {
             (:ok, b) -> (:ok, b),
             (:error, _) -> :none,
         };
@@ -54,7 +54,7 @@ module Bytes {
 
     // The text, or `:none` when the bytes are not valid UTF-8.
     export function to_string(b: bytes): Option<string> {
-        return match unicode.characters_to_binary(b) {
+        return match (unicode.characters_to_binary(b)) {
             (_, _, _) -> :none,
             s: string -> (:ok, s),
         };

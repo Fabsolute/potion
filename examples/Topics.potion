@@ -31,22 +31,22 @@ module Rooms {
 
     export function demo(): (list<string>, int, int, string) receives ChatMsg | Down<string> {
         App.start();
-        let me = self();
+        const me = self();
         App.Chat.join("lund", me);
-        let repeater = spawn echo(me);
+        const repeater = spawn echo(me);
         App.Chat.join("lund", repeater);
-        let before = List.length(App.Chat.members("lund"));
+        const before = List.length(App.Chat.members("lund"));
 
         // Both members hear it, the sender too: it joined.
         App.Chat.publish("lund", (:said, "ada", "hello"));
         App.Chat.publish("oslo", (:said, "bob", "nobody is here"));
-        let first = List.sort([heard(), heard()]);
+        const first = List.sort([heard(), heard()]);
 
         // A member that ends leaves the topic by itself.
         monitor(repeater, "echo");
         App.Chat.publish("lund", (:said, "ada", "bye"));
-        let mine = heard();
-        let gone = heard();
+        const mine = heard();
+        const gone = heard();
         App.Chat.leave("lund", me);
         return (first, before, List.length(App.Chat.members("lund")), gone);
     }

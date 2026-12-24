@@ -178,7 +178,7 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            notes: Vec::new(),
+            notes: Vec::new(), lints: Vec::new(),
         };
         return Ok(module);
     }
@@ -627,9 +627,6 @@ struct Parser {
     pos: usize,
     /// Inside a `server`: `call`, `cast` and `receive(` start handlers.
     in_server: bool,
-    /// In the head of `[for ... => v]`: the position of its `=>`, which
-    /// does not make the `(...)` before it a lambda.
-    for_arrow: Option<usize>,
     /// Parsing a `partial struct` or `partial server`: another part may
     /// leave out the parentheses.
     partial_struct: bool,
@@ -677,7 +674,7 @@ fn body_calls(body: &mut [Stmt], block: &str, own: &[String]) -> Result<()> {
 
 impl Parser {
     fn new(tokens: Vec<Token>, in_server: bool) -> Parser {
-        Parser { tokens, pos: 0, in_server, for_arrow: None, partial_struct: false, cond_memo: std::collections::HashMap::new() }
+        Parser { tokens, pos: 0, in_server, partial_struct: false, cond_memo: std::collections::HashMap::new() }
     }
 
     /// `user?` as a value: the lexer keeps a `?` right after a name in the
@@ -694,9 +691,6 @@ impl Parser {
             self.tokens.insert(self.pos + 1, Token { tok: Tok::Question, span: q });
         }
         let at = self.pos;
-        if let Some(a) = self.for_arrow.as_mut().filter(|a| **a > at) {
-            *a += extra;
-        }
         let memo = std::mem::take(&mut self.cond_memo);
         self.cond_memo = memo
             .into_iter()
@@ -1117,7 +1111,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            notes: Vec::new(),
+            notes: Vec::new(), lints: Vec::new(),
         })
     }
 
@@ -1248,7 +1242,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations,
-            notes: Vec::new(),
+            notes: Vec::new(), lints: Vec::new(),
         })
     }
 
@@ -1913,11 +1907,7 @@ impl Parser {
             Tok::If => self.if_stmt(),
             // A `for` statement needs no `;` after its `}`; `outer: for ...`
             // names it.
-            Tok::For => {
-                let expr = self.for_expr(None, None)?;
-                self.eat(&Tok::Semi);
-                Ok(Stmt::Expr { expr, span })
-            }
+            Tok::For => self.for_stmt(None, span),
             Tok::While => self.while_stmt(None),
             Tok::Ident(label) if self.tok_at(1) == Some(&Tok::Colon) && matches!(self.tok_at(2), Some(Tok::For | Tok::While)) => {
                 let label = label.clone();
@@ -1934,9 +1924,7 @@ impl Parser {
                     }
                     return Ok(stmt);
                 }
-                let expr = self.for_expr(None, Some(label))?;
-                self.eat(&Tok::Semi);
-                Ok(Stmt::Expr { expr, span })
+                self.for_stmt(Some(label), span)
             }
             Tok::Ident(w) if (w == "break" || w == "continue") && matches!(self.tok_at(1), Some(Tok::Semi | Tok::Ident(_) | Tok::Int(_))) => {
                 let w = w.clone();
@@ -1957,14 +1945,11 @@ impl Parser {
                 self.expect(Tok::Semi)?;
                 Ok(if w == "break" { Stmt::Break { label, span } } else { Stmt::Continue { label, span } })
             }
-            // `total = total + n;`
-            Tok::Ident(name) if self.tok_at(1) == Some(&Tok::Assign) => {
-                let name = name.clone();
-                self.advance();
-                self.advance();
-                let value = self.expr()?;
+            // `total = total + n;`, `total += n;`, `i++;`
+            Tok::Ident(_) if self.tok_at(1) == Some(&Tok::Assign) || self.compound_at(1).is_some() => {
+                let stmt = self.assignment()?;
                 self.expect(Tok::Semi)?;
-                Ok(Stmt::Assign { name, value, span })
+                Ok(stmt)
             }
             Tok::Match => {
                 // A `match` statement needs no `;` after its `}`.
@@ -1978,9 +1963,12 @@ impl Parser {
             }
             _ => {
                 let expr = self.expr()?;
+                if *self.peek() == Tok::Assign || self.compound_at(0).is_some() {
+                    return self.assign_to(expr, span);
+                }
                 if matches!(expr.kind, ExprKind::Cond(..)) {
                     return Err(CompileError::new(
-                        "`c ? a : b` gives a value, and this one is not used: for statements, write `if c { ... } else { ... }`",
+                        "`c ? a : b` gives a value, and this one is not used: for statements, write `if (c) { ... } else { ... }`",
                         expr.span,
                     ));
                 }
@@ -1992,6 +1980,79 @@ impl Parser {
                 }
                 Ok(Stmt::Expr { expr, span })
             }
+        }
+    }
+
+    /// `+=`, `-=`, `*=` or `/=` (true: a value follows), or `++` / `--`
+    /// (false), starting `k` tokens ahead.
+    fn compound_at(&self, k: usize) -> Option<(BinOp, bool)> {
+        let op = match self.tok_at(k)? {
+            Tok::Plus => BinOp::Add,
+            Tok::Minus => BinOp::Sub,
+            Tok::Star => BinOp::Mul,
+            Tok::Slash => BinOp::Div,
+            _ => return None,
+        };
+        match (self.tok_at(k + 1)?, op) {
+            (Tok::Assign, _) => Some((op, true)),
+            (Tok::Plus, BinOp::Add) | (Tok::Minus, BinOp::Sub) if matches!(self.tok_at(k + 2), Some(Tok::Semi | Tok::RParen)) => Some((op, false)),
+            _ => None,
+        }
+    }
+
+    /// `x = value`, `x += value` (`x = x + value`), `x++` (`x = x + 1`),
+    /// without the `;`.
+    fn assignment(&mut self) -> Result<Stmt> {
+        let span = self.span();
+        let (name, at) = self.ident()?;
+        if self.eat(&Tok::Assign) {
+            let value = self.expr()?;
+            return Ok(Stmt::Assign { name, value, span });
+        }
+        let Some((op, takes)) = self.compound_at(0) else {
+            return Err(self.unexpected(&format!("`=` after `{name}`")));
+        };
+        self.advance();
+        self.advance();
+        let rhs = if takes { self.expr()? } else { Expr::new(ExprKind::Int("1".into()), at) };
+        let value = Expr::new(ExprKind::Binary(op, Box::new(Expr::new(ExprKind::Var(name.clone()), at)), Box::new(rhs)), at);
+        Ok(Stmt::Assign { name, value, span })
+    }
+
+    /// An assignment to something that is not a variable (`user.age = 37;`).
+    fn assign_to(&mut self, target: Expr, span: Span) -> Result<Stmt> {
+        match &target.kind {
+            ExprKind::Field(..) => {
+                let value = match self.compound_at(0) {
+                    Some((_, false)) => {
+                        self.advance();
+                        self.advance();
+                        Expr::new(ExprKind::Int("1".into()), span)
+                    }
+                    Some((_, true)) => {
+                        self.advance();
+                        self.advance();
+                        self.expr()?
+                    }
+                    None => {
+                        self.advance();
+                        self.expr()?
+                    }
+                };
+                self.expect(Tok::Semi)?;
+                Ok(Stmt::FieldAssign { target, value, span })
+            }
+            ExprKind::Index(m, _) => {
+                let m = match &m.kind {
+                    ExprKind::Var(n) => n.clone(),
+                    _ => "m".to_string(),
+                };
+                Err(CompileError::new(
+                    format!("an element of a map or list cannot be assigned: make a copy, as in `{m} = {{...{m}, [key]: value}};`"),
+                    span,
+                ))
+            }
+            _ => Err(CompileError::new("only a variable can be assigned, as in `total = total + n;`", span)),
         }
     }
 
@@ -2212,8 +2273,15 @@ impl Parser {
     /// `match (value) { pattern if guard -> result, pattern -> { ... } }`
     fn match_expr(&mut self) -> Result<Expr> {
         let span = self.expect(Tok::Match)?;
-        let value = self.expr()?;
-        self.expect(Tok::LBrace).map_err(|_| self.unexpected("`{` after the value of `match`"))?;
+        if *self.peek() != Tok::LParen {
+            return Err(CompileError::new("the value of `match` goes in parentheses: `match (x) { ... }`", self.span()));
+        }
+        // `match (a, b)` matches the tuple.
+        let value = self.primary()?;
+        if *self.peek() != Tok::LBrace {
+            return Err(self.unexpected("`{` after `match (...)`: the parentheses hold the whole value, as in `match (a + b) { ... }`"));
+        }
+        self.advance();
         self.arms(value, span, false)
     }
 
@@ -2241,7 +2309,7 @@ impl Parser {
                 value.kind = ExprKind::Receive(Some(Box::new(time)));
                 self.expect(Tok::Arrow).map_err(|_| self.unexpected("`->` after the time of `after`"))?;
                 let body = if self.at_block() { ArmBody::Block(self.block()?) } else { ArmBody::Expr(self.expr()?) };
-                arms.push(MatchArm { pattern: Pattern::After(aspan), guard: None, body, span: aspan });
+                arms.push(MatchArm { pattern: Pattern::After(aspan), assignable: false, guard: None, body, span: aspan });
                 self.eat(&Tok::Comma);
                 if *self.peek() != Tok::RBrace {
                     return Err(self.unexpected("`}`: the `after` arm comes last"));
@@ -2253,11 +2321,11 @@ impl Parser {
             self.expect(Tok::Arrow).map_err(|_| self.unexpected("`->` after the pattern of a `match` arm"))?;
             if self.at_block() {
                 let body = self.block()?;
-                arms.push(MatchArm { pattern, guard, body: ArmBody::Block(body), span: aspan });
+                arms.push(MatchArm { pattern, assignable: false, guard, body: ArmBody::Block(body), span: aspan });
                 self.eat(&Tok::Comma);
             } else {
                 let e = self.expr()?;
-                arms.push(MatchArm { pattern, guard, body: ArmBody::Expr(e), span: aspan });
+                arms.push(MatchArm { pattern, assignable: false, guard, body: ArmBody::Expr(e), span: aspan });
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
@@ -2270,18 +2338,56 @@ impl Parser {
         Ok(Expr::new(ExprKind::Match(Box::new(value), arms), span))
     }
 
+    /// The `(` of a head, with an error naming the right spelling.
+    fn head_open(&mut self, word: &str) -> Result<()> {
+        if self.eat(&Tok::LParen) {
+            return Ok(());
+        }
+        let message = match word {
+            "for" => "the head of `for` goes in parentheses: `for (const x in xs) { ... }` (or `for (let i = 0; i < 10; i++) { ... }`)".to_string(),
+            _ if matches!(self.peek(), Tok::Let | Tok::Const) => {
+                format!("the pattern of `{word}` goes in parentheses: `{word} (const (:ok, x) = value) {{ ... }}` (`let` instead of `const` makes the names assignable)")
+            }
+            _ => format!("the condition of `{word}` goes in parentheses: `{word} (x > 0) {{ ... }}`"),
+        };
+        Err(CompileError::new(message, self.span()))
+    }
+
+    /// The `)` of a head and the `{` after it.
+    fn head_close(&mut self, word: &str) -> Result<()> {
+        self.expect(Tok::RParen).map_err(|_| self.unexpected(&format!("`)` at the end of the head of `{word}`")))?;
+        if *self.peek() != Tok::LBrace {
+            return Err(self.unexpected(&format!("`{{` after `{word} (...)`: the parentheses hold the whole head, as in `{word} (a && b) {{ ... }}`")));
+        }
+        Ok(())
+    }
+
+    /// `const` or `let` before a pattern in a head.
+    fn binding(&mut self) -> Option<Binding> {
+        let b = match self.peek() {
+            Tok::Const => Binding::Const,
+            Tok::Let => Binding::Let,
+            _ => return None,
+        };
+        self.advance();
+        Some(b)
+    }
+
     fn if_stmt(&mut self) -> Result<Stmt> {
         let span = self.expect(Tok::If)?;
-        if self.eat(&Tok::Let) {
-            // `if let pattern = value { ... } else ...`
+        self.head_open("if")?;
+        if let Some(binding) = self.binding() {
+            // `if (const pattern = value) { ... } else ...`
             let pattern = self.pattern()?;
-            self.expect(Tok::Assign).map_err(|_| self.unexpected("`=` after the pattern of `if let`"))?;
+            self.expect(Tok::Assign).map_err(|_| self.unexpected("`=` after the pattern of `if (const ...)`"))?;
             let value = self.expr()?;
+            self.head_close("if")?;
             let then_body = self.block()?;
             let else_body = self.else_part()?;
-            return Ok(Stmt::IfLet { pattern, value, then_body, else_body, span });
+            return Ok(Stmt::IfLet { binding, pattern, value, then_body, else_body, span });
         }
         let cond = self.expr()?;
+        self.head_close("if")?;
         let then_body = self.block()?;
         let else_body = self.else_part()?;
         Ok(Stmt::If { cond, then_body, else_body, span })
@@ -2363,24 +2469,27 @@ impl Parser {
         Ok(segs)
     }
 
-    /// `while cond { ... }` or `while let pattern = value { ... }`.
+    /// `while (cond) { ... }` or `while (const pattern = value) { ... }`.
     fn while_stmt(&mut self, label: Option<String>) -> Result<Stmt> {
         let span = self.expect(Tok::While)?;
-        let pattern = if self.eat(&Tok::Let) {
-            let p = self.pattern()?;
-            self.expect(Tok::Assign).map_err(|_| self.unexpected("`=` after the pattern of `while let`"))?;
-            Some(p)
-        } else {
-            None
+        self.head_open("while")?;
+        let (binding, pattern) = match self.binding() {
+            Some(b) => {
+                let p = self.pattern()?;
+                self.expect(Tok::Assign).map_err(|_| self.unexpected("`=` after the pattern of `while (const ...)`"))?;
+                (b, Some(p))
+            }
+            None => (Binding::Pattern, None),
         };
         let cond = self.expr()?;
+        self.head_close("while")?;
         let body = self.block()?;
         self.eat(&Tok::Semi);
-        Ok(Stmt::While { label, pattern, cond, body, span })
+        Ok(Stmt::While { label, binding, pattern, cond, body, init: Vec::new(), step: Vec::new(), span })
     }
 
-    /// `else { ... }`, `else if ...` or `else if let ...` (a block holding
-    /// that statement), or nothing.
+    /// `else { ... }`, `else if (...)` or `else if (const ...)` (a block
+    /// holding that statement), or nothing.
     fn else_part(&mut self) -> Result<Option<Vec<Stmt>>> {
         if !self.eat(&Tok::Else) {
             return Ok(None);
@@ -2480,6 +2589,25 @@ impl Parser {
             let Some((op, prec)) = Self::binop(self.peek()) else { break };
             if prec < min_prec {
                 break;
+            }
+            if let Some((_, takes)) = self.compound_at(0) {
+                // `user.age += 1;`: the statement reports it.
+                if matches!(lhs.kind, ExprKind::Field(..) | ExprKind::Index(..)) {
+                    break;
+                }
+                let shown = match &lhs.kind {
+                    ExprKind::Var(n) => n.clone(),
+                    _ => "x".to_string(),
+                };
+                let (form, example) = match (takes, op) {
+                    (true, _) => (format!("`{op}=`"), format!("`{shown} {op}= ...;`")),
+                    (false, BinOp::Add) => (format!("`{shown}++`"), format!("`{shown}++;`")),
+                    (false, _) => (format!("`{shown}--`"), format!("`{shown}--;`")),
+                };
+                return Err(CompileError::new(
+                    format!("{form} gives no value: write it as a statement of its own, {example}, and use `{shown}` after it"),
+                    self.span(),
+                ));
             }
             self.advance();
             let rhs = self.binary(prec + 1)?;
@@ -2592,9 +2720,6 @@ impl Parser {
                 Tok::RParen | Tok::RBracket | Tok::RBrace => {
                     depth -= 1;
                     if depth == 0 {
-                        if self.for_arrow == Some(k + 1) {
-                            return false;
-                        }
                         return match self.tokens.get(k + 1).map(|t| &t.tok) {
                             Some(Tok::FatArrow) => true,
                             // `(x): int => ...`, but not `c ? (a) : b`.
@@ -2726,73 +2851,150 @@ impl Parser {
     /// `for pattern in source (, pattern in source)* (if filter)?` and then
     /// `=> value` (`close` is `]`), `=> key: value` (`}`), or a block (a
     /// statement, `close` is `None`).
-    fn for_expr(&mut self, close: Option<Tok>, label: Option<String>) -> Result<Expr> {
-        let span = self.expect(Tok::For)?;
-        // The `=>` of `[for ... => v]`: the first one outside brackets.
-        let arrow = close.as_ref().and_then(|_| {
-            let mut depth = 0usize;
-            let mut k = self.pos;
-            loop {
-                match self.tokens.get(k).map(|t| &t.tok)? {
-                    Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
-                    Tok::RParen | Tok::RBracket | Tok::RBrace if depth == 0 => return None,
-                    Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
-                    Tok::FatArrow if depth == 0 => return Some(k),
-                    Tok::Eof => return None,
-                    _ => {}
-                }
-                k += 1;
-            }
-        });
-        let was = std::mem::replace(&mut self.for_arrow, arrow);
-        let head = (|| -> Result<(Vec<ForSource>, Option<Expr>)> {
-            let mut sources = Vec::new();
-            loop {
-                let sspan = self.span();
-                let pattern = self.pattern()?;
-                if !self.word("in") {
-                    return Err(self.unexpected("`in` after the pattern of a `for`: `for x in xs`"));
-                }
-                self.advance();
-                let from = self.expr()?;
-                let to = if self.eat(&Tok::DotDot) { Some(self.expr()?) } else { None };
-                sources.push(ForSource { pattern, from, to, span: sspan });
-                if !self.eat(&Tok::Comma) {
-                    break;
-                }
-            }
-            let filter = if self.eat(&Tok::If) { Some(self.expr()?) } else { None };
-            Ok((sources, filter))
-        })();
-        self.for_arrow = was;
-        let (sources, filter) = head?;
-        let body = match close {
-            None => {
-                if *self.peek() == Tok::FatArrow {
-                    return Err(CompileError::new("`for ... => value` makes a list or a map: write it in `[ ]` or `{ }`, as in `[for x in xs => x * 2]`", self.span()));
-                }
-                ForBody::Each(self.block()?)
-            }
-            Some(close) => {
-                self.expect(Tok::FatArrow).map_err(|_| self.unexpected("`=>` and what the `for` makes, as in `[for x in xs => x * 2]`"))?;
-                if close == Tok::RBracket {
-                    ForBody::List(self.expr()?)
-                } else {
-                    let k = map_key(self.key_or_expr()?)?;
-                    self.expect(Tok::Colon).map_err(|_| self.unexpected("`:` after the key: `{for (k, v) in m => [k]: v}`"))?;
-                    ForBody::Map(k, self.expr()?)
-                }
-            }
+    /// A `for` statement: `for (const x in xs if c) { ... }` (an
+    /// `ExprKind::For`), or `for (let i = 0; i < n; i++) { ... }` (a
+    /// `Stmt::While` with `init` and `step`).
+    fn for_stmt(&mut self, label: Option<String>, span: Span) -> Result<Stmt> {
+        let at = self.expect(Tok::For)?;
+        self.head_open("for")?;
+        if *self.peek() == Tok::Semi {
+            return Err(CompileError::new("a `for` of three parts needs all three, as in `for (let i = 0; i < 10; i++)`; for a loop without an end, write `while (true) { ... }`", self.span()));
+        }
+        let Some(binding) = self.binding() else {
+            let shown = match self.peek() {
+                Tok::Ident(n) => n.clone(),
+                _ => "x".to_string(),
+            };
+            return Err(CompileError::new(
+                format!("`for` declares its names with `const` (or `let`, to assign them in the body): `for (const {shown} in ...)`"),
+                self.span(),
+            ));
         };
-        Ok(Expr::new(ExprKind::For(Box::new(For { label, sources, filter, body })), span))
+        // `for (let i = 0; ...; ...)`
+        if matches!(self.peek(), Tok::Ident(_)) && matches!(self.tok_at(1), Some(Tok::Assign | Tok::Colon)) && !self.word_at(1, "in") {
+            let lspan = self.span();
+            let (name, _) = self.ident()?;
+            if binding == Binding::Const {
+                return Err(CompileError::new(format!("the counter of `for (...; ...; ...)` changes, so it is declared with `let`: `for (let {name} = ...; ...)`"), lspan));
+            }
+            let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
+            self.expect(Tok::Assign)?;
+            let value = self.expr()?;
+            let missing = || "a `for` of three parts needs all three, as in `for (let i = 0; i < 10; i++)`; for a loop without an end, write `while (true) { ... }`";
+            self.expect(Tok::Semi).map_err(|_| self.unexpected("`;` after the start of the counter: `for (let i = 0; i < 10; i++)`"))?;
+            if matches!(self.peek(), Tok::Semi | Tok::RParen) {
+                return Err(CompileError::new(missing(), self.span()));
+            }
+            let cond = self.expr()?;
+            self.expect(Tok::Semi).map_err(|_| self.unexpected("`;` after the condition: `for (let i = 0; i < 10; i++)`"))?;
+            if *self.peek() == Tok::RParen {
+                return Err(CompileError::new(missing(), self.span()));
+            }
+            let sspan = self.span();
+            if !matches!(self.peek(), Tok::Ident(_)) || !(self.tok_at(1) == Some(&Tok::Assign) || self.compound_at(1).is_some()) {
+                return Err(CompileError::new("the step of `for` assigns a variable, as in `i++`, `i += 2` or `i = i * 2`", sspan));
+            }
+            let step = self.assignment()?;
+            self.head_close("for")?;
+            let body = self.block()?;
+            self.eat(&Tok::Semi);
+            let init = Stmt::Let { name, ty, value, constant: false, span: lspan };
+            return Ok(Stmt::While { label, binding, pattern: None, cond, body, init: vec![init], step: vec![step], span });
+        }
+        let (sources, filter) = self.for_sources(true)?;
+        self.head_close("for")?;
+        let body = ForBody::Each(self.block()?);
+        self.eat(&Tok::Semi);
+        let expr = Expr::new(ExprKind::For(Box::new(For { label, binding, sources, filter, body })), at);
+        Ok(Stmt::Expr { expr, span })
+    }
+
+    /// `x in xs, y in 1..9 if x != y`: the sources and the filter of a `for`
+    /// or a comprehension, after its `const`/`let` (`head`) or `[`.
+    fn for_sources(&mut self, head: bool) -> Result<(Vec<ForSource>, Option<Expr>)> {
+        let mut sources = Vec::new();
+        loop {
+            let sspan = self.span();
+            if matches!(self.peek(), Tok::Let | Tok::Const) {
+                return Err(CompileError::new(
+                    if head {
+                        "one `const` or `let` covers all the sources: `for (const x in xs, y in ys)`"
+                    } else {
+                        "a comprehension declares its names without `const` or `let`: `[x in xs -> x * 2]`"
+                    },
+                    sspan,
+                ));
+            }
+            let pattern = self.pattern()?;
+            if !self.word("in") {
+                let example = if head { "`for (const x in xs)`" } else { "`[x in xs -> x * 2]`" };
+                return Err(self.unexpected(&format!("`in` after the pattern: {example}")));
+            }
+            self.advance();
+            let from = self.expr()?;
+            let to = if self.eat(&Tok::DotDot) { Some(self.expr()?) } else { None };
+            sources.push(ForSource { pattern, from, to, span: sspan });
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        let filter = if self.eat(&Tok::If) { Some(self.expr()?) } else { None };
+        Ok((sources, filter))
+    }
+
+    /// Whether the `[` or `{` here starts a comprehension: a `->` before its
+    /// closing bracket, outside other brackets.
+    fn at_comprehension(&self) -> bool {
+        let mut depth = 0usize;
+        let mut k = self.pos + 1;
+        loop {
+            match self.tokens.get(k).map(|t| &t.tok) {
+                None | Some(Tok::Eof) => return false,
+                Some(Tok::LParen | Tok::LBracket | Tok::LBrace) => depth += 1,
+                Some(Tok::RParen | Tok::RBracket | Tok::RBrace) if depth == 0 => return false,
+                Some(Tok::RParen | Tok::RBracket | Tok::RBrace) => depth -= 1,
+                Some(Tok::Arrow) if depth == 0 => return true,
+                Some(Tok::Semi) => return false,
+                _ => {}
+            }
+            k += 1;
+        }
+    }
+
+    /// `[x in xs if c -> value]` or `{x in xs -> [key]: value}`, at its
+    /// bracket.
+    fn comprehension(&mut self) -> Result<Expr> {
+        let span = self.span();
+        let list = self.advance().tok == Tok::LBracket;
+        let (sources, filter) = self.for_sources(false)?;
+        let example = if list { "`[x in xs -> x * 2]`" } else { "`{(k, v) in m -> [k]: v * 2}`" };
+        self.expect(Tok::Arrow).map_err(|_| self.unexpected(&format!("`->` and what the comprehension makes: {example}")))?;
+        let body = if list {
+            let value = self.expr()?;
+            self.expect(Tok::RBracket).map_err(|_| self.unexpected("`]` after what the comprehension makes"))?;
+            ForBody::List(value)
+        } else {
+            let k = map_key(self.key_or_expr()?)?;
+            self.expect(Tok::Colon).map_err(|_| self.unexpected("`:` after the key: `{(k, v) in m -> [k]: v}`"))?;
+            let value = self.expr()?;
+            self.expect(Tok::RBrace).map_err(|_| self.unexpected("`}` after what the comprehension makes"))?;
+            ForBody::Map(k, value)
+        };
+        Ok(Expr::new(ExprKind::For(Box::new(For { label: None, binding: Binding::Pattern, sources, filter, body })), span))
+    }
+
+    /// `[for ...]` or `{for ...}`: written without `for` now.
+    fn old_comprehension(&self) -> CompileError {
+        let example = if self.tokens[self.pos].tok == Tok::LBracket { "`[x in xs if x > 0 -> x * 2]`" } else { "`{(k, v) in m -> [k]: v * 2}`" };
+        CompileError::new(format!("a comprehension is written without `for`, with `->` before what it makes: {example}"), self.span())
     }
 
     fn brace(&mut self) -> Result<Expr> {
         if self.tok_at(1) == Some(&Tok::For) {
-            self.advance();
-            let e = self.for_expr(Some(Tok::RBrace), None)?;
-            self.expect(Tok::RBrace).map_err(|_| self.unexpected("`}` after what a map `for` makes"))?;
-            return Ok(e);
+            return Err(self.old_comprehension());
+        }
+        if self.at_comprehension() {
+            return self.comprehension();
         }
         enum Item {
             Pair(Expr, Expr),
@@ -2946,12 +3148,8 @@ impl Parser {
                     _ => Err(self.unexpected("an atom name after `:` (`:ok`, `:\"two words\"`)")),
                 }
             }
-            Tok::LBracket if self.tok_at(1) == Some(&Tok::For) => {
-                self.advance();
-                let e = self.for_expr(Some(Tok::RBracket), None)?;
-                self.expect(Tok::RBracket).map_err(|_| self.unexpected("`]` after what a list `for` makes"))?;
-                Ok(e)
-            }
+            Tok::LBracket if self.tok_at(1) == Some(&Tok::For) => Err(self.old_comprehension()),
+            Tok::LBracket if self.at_comprehension() => self.comprehension(),
             Tok::LBracket => {
                 // `[a, b]`, with spreads: `[0, ...xs]` (cons cells, `xs` is not
                 // copied), `[...xs, 4]`, `[...a, ...b]` (`++`).
@@ -3173,7 +3371,7 @@ mod tests {
         for (src, want) in [
             ("let a = c ? 1;", "expected `:` (between the two values of `c ? a : b`), found `;`"),
             ("let a = c ? 1 2;", "expected `:` (between the two values of `c ? a : b`), found number `2`"),
-            ("c ? 1 : 2;", "for statements, write `if c { ... } else { ... }`"),
+            ("c ? 1 : 2;", "for statements, write `if (c) { ... } else { ... }`"),
             ("raise c ? \"a\" : \"b\";", "`raise (c ? \"a\" : \"b\")`"),
         ] {
             let mut p = Parser::new(lex(src).unwrap(), false);
@@ -3193,7 +3391,7 @@ mod tests {
     #[test]
     fn parses_bytes() {
         assert_eq!(show(&parse_expr("bytes[u8(a), 0x89, ...b]")), "bytes[a, 137, b]");
-        let m = parse(lex("module M { function f(d: bytes): int { return match d { bytes[u16le(n), bytes(x, n), ..._] -> n, _ -> 0 }; } }").unwrap()).unwrap();
+        let m = parse(lex("module M { function f(d: bytes): int { return match (d) { bytes[u16le(n), bytes(x, n), ..._] -> n, _ -> 0 }; } }").unwrap()).unwrap();
         let Stmt::Return { value: Some(e), .. } = &m.functions[0].body[0] else { panic!() };
         let ExprKind::Match(_, arms) = &e.kind else { panic!() };
         let Pattern::Bytes(segs, _) = &arms[0].pattern else { panic!() };
@@ -3546,3 +3744,4 @@ mod migrate_tests {
         }
     }
 }
+

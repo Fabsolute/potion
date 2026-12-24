@@ -22,7 +22,7 @@ module Atom {
     // The atom named `text` if it exists already (a program that uses
     // `:guest` has it), or `:none`. It makes no atom.
     export function to_existing_atom(text: string): Option<atom> {
-        return match try erlang.binary_to_existing_atom(text) {
+        return match (try erlang.binary_to_existing_atom(text)) {
             (:ok, a) -> (:ok, a),
             (:error, _) -> :none,
         };

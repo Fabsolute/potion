@@ -1,6 +1,7 @@
-// `while` loops: `while cond { ... }` runs while the condition holds,
-// `while let pattern = value { ... }` while the value matches. They take
-// `break`, `continue`, `return`, `?` and labels, like a `for` statement.
+// `while` loops: `while (cond) { ... }` runs while the condition holds,
+// `while (const pattern = value) { ... }` while the value matches. They
+// take `break`, `continue`, `return`, `?` and labels, like a `for`
+// statement.
 // Run: potion run examples/While.potion demo
 
 module While {
@@ -8,8 +9,8 @@ module While {
     export function collatz(start: int): int {
         let n = start;
         let steps = 0;
-        while n != 1 {
-            n = match n % 2 {
+        while (n != 1) {
+            n = match (n % 2) {
                 0 -> n / 2,
                 _ -> 3 * n + 1,
             };
@@ -22,7 +23,7 @@ module While {
     export function drain(queue: list<int>): int {
         let rest = queue;
         let total = 0;
-        while let [first, ...more] = rest {
+        while (const [first, ...more] = rest) {
             total = total + first;
             rest = more;
         }
@@ -33,8 +34,8 @@ module While {
     // needed after it.
     export function first_square_above(limit: int): int {
         let k = 1;
-        while true {
-            if k * k > limit {
+        while (true) {
+            if (k * k > limit) {
                 return k * k;
             }
             k = k + 1;
@@ -46,9 +47,9 @@ module While {
         let found = -1;
         let i = 0;
         let rest = rows;
-        search: while let [row, ...more] = rest {
-            for cell in row {
-                if cell == wanted {
+        search: while (const [row, ...more] = rest) {
+            for (const cell in row) {
+                if (cell == wanted) {
                     found = i;
                     break search;
                 }

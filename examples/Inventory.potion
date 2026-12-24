@@ -18,7 +18,7 @@ module Inventory {
 
     // `{...m, key: value}` adds a key or replaces its value; later entries win.
     export function restock(item: atom, amount: int): map<atom, int> {
-        let current = stock();
+        const current = stock();
         return {...current, [item]: current[item] + amount};
     }
 
@@ -30,18 +30,18 @@ module Inventory {
     // Maps are taken apart like tuples: `{tea}` binds `tea` to the value of
     // `:tea`, `coffee: c` binds it to `c`. Other keys may exist.
     export function counts(): (int, int) {
-        let {tea, coffee: c} = stock();
+        const {tea, coffee: c} = stock();
         return (tea, c);
     }
 
     export function minimum_for_tea(): int {
-        let {minimum: {tea}} = shop();
+        const {minimum: {tea}} = shop();
         return tea;
     }
 
     // Three ways to read: `m.tea` and `m[:tea]` for atom keys, `m[key]` for any key.
     export function tea_and_coffee(): int {
-        let s = stock();
+        const s = stock();
         return s.tea + s[:coffee];
     }
 
@@ -52,15 +52,15 @@ module Inventory {
     // A tuple, taken apart with `let (...) = ...;` (`_` skips an element).
     // On the BEAM it is an ordinary tuple: `{tea, 2, 6.0}`.
     export function order(item: atom, count: int): (atom, int, float) {
-        let p = prices();
-        if item == :tea {
+        const p = prices();
+        if (item == :tea) {
             return (:tea, count, p["tea"] * count);
         }
         return (item, count, 0);
     }
 
     export function order_total(item: atom, count: int): float {
-        let (_, _, total) = order(item, count);
+        const (_, _, total) = order(item, count);
         return total;
     }
 
@@ -97,24 +97,24 @@ module Inventory {
         if (counts == []) {
             return 0;
         }
-        let [first, ...rest] = counts;
+        const [first, ...rest] = counts;
         return first + total(rest);
     }
 
     export function stock_total(): int {
-        let s = stock();
+        const s = stock();
         return total([s.tea, s.coffee, ...[s.cake]]);
     }
 
     // `let [a, b] = xs;` needs exactly two elements; any other length raises
     // `{badmatch, List}`.
     export function first_two(xs: list<int>): (int, int) {
-        let [a, b, ..._] = xs;
+        const [a, b, ..._] = xs;
         return (a, b);
     }
 
     export function exactly_two(xs: list<int>): int {
-        let [a, b] = xs;
+        const [a, b] = xs;
         return a + b;
     }
 

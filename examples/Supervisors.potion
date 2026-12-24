@@ -65,7 +65,7 @@ module Supervisors {
         // `App.Clicks` is a `server<Counter>`, found by the name the
         // supervisor registered it under: it keeps working after a restart.
         App.Clicks.add(5);
-        let errors = App.Errors;
+        const errors = App.Errors;
         errors.add(1);
         App.Gateway.pay(10);
         App.PaymentsEu.Gateway.pay(50);

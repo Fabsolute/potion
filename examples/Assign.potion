@@ -8,7 +8,7 @@ module Assign {
     export function total(prices: list<int>): int {
         const tax = 2;
         let sum = 0;
-        for p in prices {
+        for (const p in prices) {
             sum = sum + p + tax;
         }
         return sum;
@@ -17,7 +17,7 @@ module Assign {
     // The first value decides a variable's type: write it to allow others.
     export function status(busy: bool): :idle | :busy {
         let state: :idle | :busy = :idle;
-        if busy {
+        if (busy) {
             state = :busy;
         }
         return state;
@@ -25,7 +25,7 @@ module Assign {
 
     export function parse_all(texts: list<string>): Result<int, string> {
         let sum = 0;
-        for t in texts {
+        for (const t in texts) {
             // `?` leaves the function from inside the loop.
             sum = sum + parse(t)?;
         }
@@ -33,7 +33,7 @@ module Assign {
     }
 
     function parse(t: string): Result<int, string> {
-        return match Int.parse(t) {
+        return match (Int.parse(t)) {
             (:ok, n) -> (:ok, n),
             :none -> (:error, t),
         };
@@ -44,12 +44,12 @@ module Assign {
     export function scan(rows: list<list<int>>): (int, int) {
         let seen = 0;
         let found = -1;
-        outer: for row in rows {
-            for cell in row {
-                if cell == 0 {
+        outer: for (const row in rows) {
+            for (const cell in row) {
+                if (cell == 0) {
                     continue outer;
                 }
-                if cell < 0 {
+                if (cell < 0) {
                     found = cell;
                     break outer;
                 }
@@ -63,7 +63,7 @@ module Assign {
     // the lambda is made.
     export function snapshot(): (int, int) {
         let n = 1;
-        let first = () => n as const;
+        const first = () => n as const;
         n = 10;
         return (first(), n);
     }

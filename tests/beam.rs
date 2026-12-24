@@ -154,9 +154,9 @@ fn if_fallthrough_respects_block_scope() {
 module Scope {
     export function f(x: int): int {
         let y = 1;
-        if x > 0 {
+        if (x > 0) {
             let y = 10;
-            if y > x { return y; }
+            if (y > x) { return y; }
         }
         f2(x);
         return y + x;
@@ -1282,7 +1282,7 @@ module UsesLib {
         return (Map.map(m, (n) => n * 2), Map.filter(m, (k, v) => k == :cake || v > 5));
     }
     export function options(s: string): (Option<int>, Result<int, string>, Result<int, int>, int) {
-        let r: Result<int, string> = match Int.parse(s) { (:ok, n) -> (:ok, n), :none -> (:error, s) };
+        let r: Result<int, string> = match (Int.parse(s)) { (:ok, n) -> (:ok, n), :none -> (:error, s) };
         return (Option.map(Int.parse(s), (n) => n + 1), Result.map(r, (n) => n * 10),
             Result.map_error(r, String.length), Result.unwrap_or(r, -1));
     }
@@ -1348,14 +1348,14 @@ fn as_equal_and_guard_calls() {
     let src = r#"
 module Pats {
     export function positive(r: Result<int, string>): Result<int, string> {
-        return match r {
+        return match (r) {
             (:ok, n) as whole if n > 0 -> whole,
             (:ok, _) -> (:ok, 0),
             (:error, _) as e -> e,
         };
     }
     export function narrowed(r: (:ok, int) | :none | (:error, string)): (:ok, int) | :none {
-        match r {
+        match (r) {
             (:ok, _) as ok -> { return ok; }
             :none as n -> { return n; }
             _ -> { return :none; }
@@ -1366,7 +1366,7 @@ module Pats {
         return (a, first, all);
     }
     export function who(message: (atom, int), id: int): string {
-        return match message {
+        return match (message) {
             (:user, ==id) -> "me",
             (:user, _) -> "someone else",
             _ -> "?",
@@ -1377,20 +1377,20 @@ module Pats {
         return true;
     }
     export function keyed(m: map<string, int>, k: string): int {
-        return match m { {[k]: n} as whole if Map.size(whole) == 1 -> n, _ -> 0 };
+        return match (m) { {[k]: n} as whole if Map.size(whole) == 1 -> n, _ -> 0 };
     }
     export function guards(m: map<atom, list<int>>): int {
-        return match m {
+        return match (m) {
             {a: xs} if List.length(xs) > 2 && Map.size(m) == 1 -> 1,
             {a: [x, ..._]} if Map.has_key(m, :b) && Int.abs(x) > Int.max(1, Int.min(2, 3)) -> 2,
             _ -> 0,
         };
     }
     export function fabs(x: float): bool {
-        return match x { _ if Float.abs(x) > 1.0 -> true, _ -> false };
+        return match (x) { _ if Float.abs(x) > 1.0 -> true, _ -> false };
     }
     export function zero(n: int, d: int): atom {
-        return match n { _ if n / d > 1 -> :big, _ -> :other };
+        return match (n) { _ if n / d > 1 -> :big, _ -> :other };
     }
 }
 "#;
@@ -1426,19 +1426,19 @@ module Pats {
         ],
     );
     let err = |src: &str| compile_error(&[("Bad.potion", src)], &potion::Options::default());
-    let e = err("module Bad { function h(xs: list<int>): int { return 1; }\n export function f(xs: list<int>): int { return match xs { [x, ..._] if h(xs) > 0 -> x, _ -> 0 }; } }");
+    let e = err("module Bad { function h(xs: list<int>): int { return 1; }\n export function f(xs: list<int>): int { return match (xs) { [x, ..._] if h(xs) > 0 -> x, _ -> 0 }; } }");
     assert!(e.contains("a guard can only call the built-in functions"), "{e}");
-    let e = err("module Bad { export function f(xs: list<int>): int { return match xs { [x, ..._] if List.first(xs) == (:ok, 1) -> x, _ -> 0 }; } }");
+    let e = err("module Bad { export function f(xs: list<int>): int { return match (xs) { [x, ..._] if List.first(xs) == (:ok, 1) -> x, _ -> 0 }; } }");
     assert!(e.contains("a guard can only call the built-in functions"), "{e}");
-    let e = err("module Bad { export function f(xs: list<int>, x: float): int { return match xs { [==x] -> 1, _ -> 0 }; } }");
+    let e = err("module Bad { export function f(xs: list<int>, x: float): int { return match (xs) { [==x] -> 1, _ -> 0 }; } }");
     assert!(e.contains("can never equal a value of type `int`"), "{e}");
-    let e = err("module Bad { export function f(xs: list<int>): int { return match xs { [==nope] -> 1, _ -> 0 }; } }");
+    let e = err("module Bad { export function f(xs: list<int>): int { return match (xs) { [==nope] -> 1, _ -> 0 }; } }");
     assert!(e.contains("unknown variable `nope`"), "{e}");
-    let e = err("module Bad { export function f(r: Result<int, string>): int { return match r { (:ok, n) as n -> 1, _ -> 0 }; } }");
+    let e = err("module Bad { export function f(r: Result<int, string>): int { return match (r) { (:ok, n) as n -> 1, _ -> 0 }; } }");
     assert!(e.contains("`n` appears twice"), "{e}");
     let e = err("module Bad { export function f(x: int, y: int): int { let ==y = x; return 1; } }");
     assert!(e.contains("else"), "{e}");
-    let e = err("module Bad { export function f(x: int, y: int): int { return match x { ==y -> 1 }; } }");
+    let e = err("module Bad { export function f(x: int, y: int): int { return match (x) { ==y -> 1 }; } }");
     assert!(e.contains("does not cover"), "{e}");
 }
 
@@ -1474,26 +1474,26 @@ fn patterns_example() {
     let src = r#"
 module Alts {
     export function nested(p: (atom, int)): int {
-        return match p {
+        return match (p) {
             (:a | :b, n) if n > 0 -> n,
             (_, 0 | 1) as whole -> 100,
             _ -> -1,
         };
     }
     export function mixed(v: (:i, int) | (:f, float)): float {
-        return match v {
-            (:i, x) | (:f, x) -> match x { n: int -> (float) n, f: float -> f },
+        return match (v) {
+            (:i, x) | (:f, x) -> match (x) { n: int -> (float) n, f: float -> f },
         };
     }
     export function lists(xs: list<int>): string {
-        return match xs {
+        return match (xs) {
             [] | [_] -> "short",
             [1, ..._] | [_, 1, ..._] -> "has a 1 early",
             _ -> "long",
         };
     }
     function find(id: int): Option<string> {
-        if id == 1 {
+        if (id == 1) {
             return (:ok, "ann");
         }
         return :none;
@@ -1502,14 +1502,14 @@ module Alts {
         let who = "nobody";
         let n = 0;
         let kind = "work";
-        if let (:ok, name) = find(id) {
+        if (const (:ok, name) = find(id)) {
             return (name, 0, kind);
-        } else if let [_, second, ..._] = xs {
+        } else if (const [_, second, ..._] = xs) {
             return (who, second, kind);
-        } else if List.length(xs) == 1 {
+        } else if (List.length(xs) == 1) {
             return (who, 1, kind);
         }
-        if let :sat | :sun = d {
+        if (const :sat | :sun = d) {
             return (who, n, "weekend");
         }
         return (who, n, kind);
@@ -1549,13 +1549,13 @@ module Alts {
 
     let err = |src: &str| compile_error(&[("Bad.potion", src)], &potion::Options::default());
     for (src, want) in [
-        ("module Bad { export function f(d: :a | :b | :c): int { return match d { :a | :b -> 1 }; } }", "does not cover `:c`"),
-        ("module Bad { export function f(p: (atom, int)): int { return match p { (:a, n) | (:b, m) -> 1, _ -> 0 }; } }", "must bind the same names"),
+        ("module Bad { export function f(d: :a | :b | :c): int { return match (d) { :a | :b -> 1 }; } }", "does not cover `:c`"),
+        ("module Bad { export function f(p: (atom, int)): int { return match (p) { (:a, n) | (:b, m) -> 1, _ -> 0 }; } }", "must bind the same names"),
         ("module Bad { export function f(p: (atom, int)): int { let (:a, n) | (:b, n) = p; return n; } }", "not in `let`"),
-        ("module Bad { export function f(d: :a | :b): int { return match d { :a | :b -> 1, :a -> 2 }; } }", "can never run"),
-        ("module Bad { export function f(x: (int, int)): int { if let (a, b) = x { return a; } return 0; } }", "matches every value"),
-        ("module Bad { export function f(o: Option<int>): int { if let (:ok, n) = o { return n; } return n; } }", "unknown variable `n`"),
-        ("module Bad { export pure function f(x: int64): int64 { if let 1 = x { return 1; } return 0; } }", "cannot use `if let`"),
+        ("module Bad { export function f(d: :a | :b): int { return match (d) { :a | :b -> 1, :a -> 2 }; } }", "can never run"),
+        ("module Bad { export function f(x: (int, int)): int { if (const (a, b) = x) { return a; } return 0; } }", "matches every value"),
+        ("module Bad { export function f(o: Option<int>): int { if (const (:ok, n) = o) { return n; } return n; } }", "unknown variable `n`"),
+        ("module Bad { export pure function f(x: int64): int64 { if (const 1 = x) { return 1; } return 0; } }", "cannot use `if (const ...)`"),
     ] {
         let e = err(src);
         assert!(e.contains(want), "{src}: {e}");
@@ -1597,7 +1597,7 @@ module Waits {
         return (a, receive { n -> n + 1, after 50 -> -1 });
     }
     export function nested(): int receives int {
-        return match 1 {
+        return match (1) {
             1 -> receive { n if n > 10 -> n, n -> receive { m -> m + n, after 50 -> n } },
             _ -> 0,
         };
@@ -1678,7 +1678,7 @@ module Fns {
         return add2(3);
     }
     export function maybe_fn(f: ((int) => int) | :none): int {
-        return match f {
+        return match (f) {
             :none -> 0,
             g: (int) => int -> g(1),
         };
@@ -1726,9 +1726,9 @@ module Fns {
         ("module Bad { function id<T>(x: T): T { return x; } function f(): int { let g = id; return 1; } }", "cannot tell what type parameter `T` of `id`"),
         ("module Bad { function f(): int { let g = (s: string) => Int.parse(s)?; return 1; } }", "needs the lambda's return type"),
         ("module Bad { function f(x: int): int { return x(1); } }", "`x` is a `int`, not a function"),
-        ("module Bad { function f(): int { let g = (x: int) => { if x > 0 { return [1]; } return [\"a\"]; }; return 1; } }", "cannot be told apart"),
+        ("module Bad { function f(): int { let g = (x: int) => { if (x > 0) { return [1]; } return [\"a\"]; }; return 1; } }", "cannot be told apart"),
         ("module Bad { function f(g: ((int) => int) | ((string) => int)) {} }", "cannot be told apart"),
-        ("module Bad { function f(xs: list<int>): int { return match xs { [x, ..._] if List.any(xs, (y) => y > x) -> 1, _ -> 0 }; } }", "a guard"),
+        ("module Bad { function f(xs: list<int>): int { return match (xs) { [x, ..._] if List.any(xs, (y) => y > x) -> 1, _ -> 0 }; } }", "a guard"),
     ] {
         let e = err(src);
         assert!(e.contains(want), "{src}: {e}");
@@ -1818,7 +1818,7 @@ module Order {
         return x |> f() |> Int.max(10, _);
     }
     export function in_guard(xs: list<int>): int {
-        return match xs {
+        return match (xs) {
             [x, ..._] if xs |> List.length() > 1 -> x,
             [x, ..._] if List.length(xs) |> Int.max(List.length(xs)) > 5 -> x + 1,
             _ -> 0,
@@ -2159,18 +2159,18 @@ struct Box(xs: list<int>) {
     export function tag<T>(b: Box, x: T): (list<int>, T) { return (b.xs, x); }
     export function Make(n: int): Box { return Box([n, n + 1]); }
     export function twice(b: Box): list<int> {
-        let flip = (x: int) => x;
+        const flip = (x: int) => x;
         return b.flip().flip().xs;
     }
 }
 module Edge {
     export function main(): (list<int>, list<(list<int>, string)>, list<int>, list<int>, list<int>) {
-        let b = Box.Make(1);
-        let lists = b;
-        let (piped, _) = "x" |> Box([7]).tag();
+        const b = Box.Make(1);
+        const lists = b;
+        const (piped, _) = "x" |> Box([7]).tag();
         return (b.flip().xs, List.map(["a"], b.tag), lists.flip().xs, piped, b.twice());
     }
-    export function other(): list<int> { let lists = 3; return lists.reverse([1, lists]); }
+    export function other(): list<int> { const lists = 3; return lists.reverse([1, lists]); }
 }"#;
     let dir3 = out_dir("structs_edge");
     let outs = potion::compile_sources_with(vec![(PathBuf::from("Edge.potion"), src.to_string())], &[], &potion::Options::default())
@@ -2203,7 +2203,7 @@ module Shop {
     function total(cart: Cart): int { return List.reduce(cart.items, 0, (acc, i) => acc + i.price); }
     export function main(): int {
         let cart = Cart([Item("book", price: 10).discounted(), Item.cheap()]);
-        return match cart.items {
+        return match (cart.items) {
             [Item(_, price: 9), ..._] -> total(cart),
             _ -> 0,
         };
@@ -2248,7 +2248,7 @@ module Shop {
         ("export pure function f(u: User): int64 { return 1; }", "pure function `f` cannot use `User` yet"),
         ("type T = User | map<string, int>; export function f(t: T): int { return 1; }", "cannot be told apart at run time"),
         ("export function f(u: Usr): int { return 1; }", "unknown type `Usr`"),
-        ("export function f(u: User): string { return match u { User(name, active: true) -> name }; }", "does not cover `User(_, _, false)`"),
+        ("export function f(u: User): string { return match (u) { User(name, active: true) -> name }; }", "does not cover `User(_, _, false)`"),
     ] {
         let src = format!("module M {{ {body} }}");
         let err = compile_error(&[("M.potion", &src), ("User.potion", user)], &potion::Options::default());
@@ -2539,14 +2539,14 @@ module Arms {
     export function f(m: :clean | :reset | :stop | (:add, string)): (S, map<string, int>, map<atom, int>, map<atom, int>, map<string, int>) {
         let s = S({"q": 1}, n: 2);
         let tea = 3;
-        let t = match m {
+        let t = match (m) {
             :clean -> {...s, items: {}},
             :reset -> ({...s, n: 0}),
             (:add, k) -> {...s, items: {...s.items, [k]: 1}},
             :stop -> { return (s, {}, {}, {}, {}); },
         };
-        let a = match t.n { 0 -> {"x": 1}, _ -> {[String.join(["a", "b"], "")]: 2} };
-        let b = match t.n { 0 -> {tea}, _ -> {tea, coffee: 4} };
+        let a = match (t.n) { 0 -> {"x": 1}, _ -> {[String.join(["a", "b"], "")]: 2} };
+        let b = match (t.n) { 0 -> {tea}, _ -> {tea, coffee: 4} };
         let g = (x: int) => {module: x, status: 0};
         let h = (x: int) => { return {...t.items, ["z"]: x}; };
         let none = () => {};
@@ -2565,7 +2565,7 @@ module Arms {
         ],
     );
     let err = compile_error(
-        &[("B.potion", "struct S(n: int); module B { export function f(s: S): S { return match s.n { _ -> {n: 1} }; } }")],
+        &[("B.potion", "struct S(n: int); module B { export function f(s: S): S { return match (s.n) { _ -> {n: 1} }; } }")],
         &potion::Options::default(),
     );
     assert!(err.contains("a map is not a struct: build one with `S(...)`"), "{err}");
@@ -2578,7 +2578,7 @@ fn digit_separators() {
         return;
     }
     let src = "module Digits { export function f(n: int): (int, float, float, bool) { \
-               let big = match n { 1_000 -> 2_305_843_009_213_693_951, _ -> 0 }; \
+               let big = match (n) { 1_000 -> 2_305_843_009_213_693_951, _ -> 0 }; \
                return (big, 1_000.5, 1.5e1_0, 60_000 == 60000); } }";
     let dir = out_dir("digits");
     build_files(&[("Digits.potion", src)], &potion::Options::default(), &dir);
@@ -2786,7 +2786,7 @@ fn servers_opened_per_key() {
         export function held(u: int): server<Cart> { return App.Cart(u); }\n\
         export function later(u: int): list<string> { App.Cart(u).add(\"x\"); send_after(App.Cart(u), :clear, 20); return App.Cart(u).items(); }\n\
         export function cast_closed(): bool { App.Room(\"Kiev\", 9).leave(); return true; }\n\
-        export function is_server(x: server<Cart> | (int, int)): bool { return match x { (a, b) -> false, s -> true }; }\n\
+        export function is_server(x: server<Cart> | (int, int)): bool { return match (x) { (a, b) -> false, s -> true }; }\n\
     }\n";
     let dir = out_dir("keyed");
     let modules = build_files(&[("Carts.potion", &example), ("KeyedUse.potion", extra)], &potion::Options::default(), &dir);
@@ -3192,12 +3192,12 @@ fn for_loops() {
     }
     let example = read_example("For.potion");
     let extra = "module G {\n\
-        export function ranges(): (list<int>, list<int>, int) { return ([for n in 3..1 => n], [for n in 2..2 => n], List.length([for n in 1..0 => n])); }\n\
-        export function dup(): map<int, string> { return {for (k, v) in [(1, \"a\"), (1, \"b\")] => [k]: v}; }\n\
-        export function nested(): list<list<int>> { return [for xs in [[1, 2], [3]] => [for x in xs => x * 10]]; }\n\
-        export function lambdas(): list<list<int>> { return [for f in [(x: int) => x + 1] => List.map([1, 2], (y) => f(y))]; }\n\
-        export function typed(): list<int> { let xs: list<int | string> = [1, \"a\", 2]; return [for n: int in xs => n]; }\n\
-        export function names(): list<string> { return [for {name} in [{name: \"ada\"}, {name: \"bob\"}] => name]; }\n\
+        export function ranges(): (list<int>, list<int>, int) { return ([n in 3..1 -> n], [n in 2..2 -> n], List.length([n in 1..0 -> n])); }\n\
+        export function dup(): map<int, string> { return {(k, v) in [(1, \"a\"), (1, \"b\")] -> [k]: v}; }\n\
+        export function nested(): list<list<int>> { return [xs in [[1, 2], [3]] -> [x in xs -> x * 10]]; }\n\
+        export function lambdas(): list<list<int>> { return [f in [(x: int) => x + 1] -> List.map([1, 2], (y) => f(y))]; }\n\
+        export function typed(): list<int> { let xs: list<int | string> = [1, \"a\", 2]; return [n: int in xs -> n]; }\n\
+        export function names(): list<string> { return [{name} in [{name: \"ada\"}, {name: \"bob\"}] -> name]; }\n\
     }\n";
     let dir = out_dir("for_loops");
     build_files(&[("For.potion", &example), ("G.potion", extra)], &potion::Options::default(), &dir);
@@ -3216,22 +3216,22 @@ fn for_loops() {
         ],
     );
     let cases: &[(&str, &str)] = &[
-        ("module U { function g(): Result<int, string> { return (:ok, 1); } export function f(): Result<list<int>, string> { return (:ok, [for x in [1] => g()?]); } }", "`?` cannot be used in the head of a `for` or `while`, or in `[for ...]`"),
-        ("module U { function g(): Result<list<int>, string> { return (:ok, [1]); } export function f(): Result<int, string> { for x in g()? {} return (:ok, 1); } }", "`?` cannot be used in the head of a `for`"),
+        ("module U { function g(): Result<int, string> { return (:ok, 1); } export function f(): Result<list<int>, string> { return (:ok, [x in [1] -> g()?]); } }", "`?` cannot be used in the head of a `for` or `while`, or in a comprehension"),
+        ("module U { function g(): Result<list<int>, string> { return (:ok, [1]); } export function f(): Result<int, string> { for (const x in g()?) {} return (:ok, 1); } }", "`?` cannot be used in the head of a `for`"),
         ("module U { export function f() { break; } }", "`break` is only for a `for` statement, and there is none around it"),
-        ("module U { export function f() { for x in [1] { let g = () => { continue; }; } } }", "`continue` cannot leave a loop from inside a lambda"),
-        ("module U { export function f() { for x in [1] { break nope; } } }", "no loop around this `break` is labelled `nope`"),
-        ("module U { export function f() { a: for x in [1] { a: for y in [1] {} } } }", "a loop around this one is already labelled `a`"),
-        ("module U { export function f() { for x in [1] { for y in [1] { break 2; } } } }", "`break` takes a loop's label, not a number"),
-        ("module U { export function f(): list<int> { return a: [for x in [1] => x]; } }", "expected"),
-        ("module U { export function f(): int { return [for x in 5 => x]; } }", "a `for` goes over a list, a map or a range of numbers (`1..10`), not `int`"),
-        ("module U { export function f(): list<int> { return [for x in 1..\"a\" => x]; } }", "a range goes over numbers (`int`), found `string`"),
-        ("module U { export function f(): list<int> { return [for x in [1] if x => x]; } }", "expected `bool`"),
-        ("module U { export function f(): list<int> { return [for (:ok, x) in [1] => x]; } }", "this pattern can never match a `int`"),
+        ("module U { export function f() { for (const x in [1]) { let g = () => { continue; }; } } }", "`continue` cannot leave a loop from inside a lambda"),
+        ("module U { export function f() { for (const x in [1]) { break nope; } } }", "no loop around this `break` is labelled `nope`"),
+        ("module U { export function f() { a: for (const x in [1]) { a: for (const y in [1]) {} } } }", "a loop around this one is already labelled `a`"),
+        ("module U { export function f() { for (const x in [1]) { for (const y in [1]) { break 2; } } } }", "`break` takes a loop's label, not a number"),
+        ("module U { export function f(): list<int> { return a: [x in [1] -> x]; } }", "expected"),
+        ("module U { export function f(): int { return [x in 5 -> x]; } }", "a `for` goes over a list, a map or a range of numbers (`1..10`), not `int`"),
+        ("module U { export function f(): list<int> { return [x in 1..\"a\" -> x]; } }", "a range goes over numbers (`int`), found `string`"),
+        ("module U { export function f(): list<int> { return [x in [1] if x -> x]; } }", "expected `bool`"),
+        ("module U { export function f(): list<int> { return [(:ok, x) in [1] -> x]; } }", "this pattern can never match a `int`"),
         ("module U { export function f() { let xs = for x in [1] => x; } }", "expected an expression"),
-        ("module U { export function f() { for x in [1] => x; } }", "makes a list or a map: write it in `[ ]` or `{ }`"),
-        ("module U { export pure function f(): int64 { let xs = [for x in [1] => x]; return 1; } }", "pure function `f` cannot use `for` yet"),
-        ("module U { export function f(): list<int> { return [for x in [1] => x] ; } export function g(): int { return x; } }", "unknown"),
+        ("module U { export function f(): list<int> { return [for x in [1] => x]; } }", "a comprehension is written without `for`, with `->` before what it makes: `[x in xs if x > 0 -> x * 2]`"),
+        ("module U { export pure function f(): int64 { let xs = [x in [1] -> x]; return 1; } }", "pure function `f` cannot use `for` yet"),
+        ("module U { export function f(): list<int> { return [x in [1] -> x] ; } export function g(): int { return x; } }", "unknown"),
     ];
     for (src, expected) in cases {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
@@ -3281,7 +3281,7 @@ fn assignment_and_loop_control() {
         ("module U { export function f(): int { const a = 4; a = 5; return a; } }", "`a` is a `const` and cannot be assigned"),
         ("module U { export function f(): int { const (a, b) = (1, 2); b = 3; return a; } }", "`b` is a `const`"),
         ("module U { export function f(): int { a = 5; return 1; } }", "unknown variable `a`"),
-        ("module U { export function f(xs: list<int>): int { for x in xs { x = 1; } return 0; } }", "`x` is bound by a pattern and cannot be assigned"),
+        ("module U { export function f(xs: list<int>): int { for (const x in xs) { x = 1; } return 0; } }", "`x` is a `const` and cannot be assigned"),
         ("module U { export function f(): atom { let s = :idle; s = :busy; return s; } }", "`s` holds `:idle` (the type of its first value), and this is a `:busy`: write the type when declaring it, as in `let s: :idle | :busy = ...;`"),
         ("module U { export function f(): int { let a = 1; a = \"x\"; return a; } }", "`a` holds `int` values, and this is a `string`"),
         ("module U { export function f(): int { let n = 1; let g = () => n; n = 2; return g(); } }", "`n` is assigned, so this lambda must say which value it reads: `n as const`"),
@@ -3327,14 +3327,14 @@ fn while_loops() {
         ],
     );
     let errors: &[(&str, &str)] = &[
-        ("module U { export function f(n: int) { while n { } } }", "expected `bool`"),
-        ("module U { function g(): Result<bool, string> { return (:ok, true); } export function f(): Result<int, string> { while g()? { } return (:ok, 1); } }", "`?` cannot be used in the head of a `for` or `while`"),
-        ("module U { export function f(x: Option<int>) { while let (:ok, a) | (:ok, a) = x { } } }", "`|` alternatives cannot be used in `while let`"),
-        ("module U { export function f(n: int) { a: while n > 0 { a: while n > 1 { } } } }", "a loop around this one is already labelled `a`"),
-        ("module U { export pure function f(n: int64): int64 { while n > 0 { } return n; } }", "cannot use `while` yet"),
+        ("module U { export function f(n: int) { while (n) { } } }", "expected `bool`"),
+        ("module U { function g(): Result<bool, string> { return (:ok, true); } export function f(): Result<int, string> { while (g()?) { } return (:ok, 1); } }", "`?` cannot be used in the head of a `for` or `while`"),
+        ("module U { export function f(x: Option<int>) { while (const (:ok, a) | (:ok, a) = x) { } } }", "`|` alternatives cannot be used in `while (const ...)`"),
+        ("module U { export function f(n: int) { a: while (n > 0) { a: while (n > 1) { } } } }", "a loop around this one is already labelled `a`"),
+        ("module U { export pure function f(n: int64): int64 { while (n > 0) { } return n; } }", "cannot use `while` yet"),
         // Only `while true` without a way out counts as never ending.
-        ("module U { export function f(n: int): int { while n > 0 { n = n - 1; } } }", "must return"),
-        ("module U { export function f(): int { while true { break; } } }", "must return"),
+        ("module U { export function f(n: int): int { while (n > 0) { n = n - 1; } } }", "must return"),
+        ("module U { export function f(): int { while (true) { break; } } }", "must return"),
     ];
     for (src, expected) in errors {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
@@ -3344,7 +3344,7 @@ fn while_loops() {
         let module = potion::check_file(std::path::Path::new("U.potion"), src, &[]).unwrap_or_else(|e| panic!("{}", e.message));
         potion::typecheck::warnings(&module).into_iter().map(|w| w.message).collect()
     };
-    let w = warned("module U { export function f(n: int): int { while n > 0 { let x = 1; } return n; } }");
+    let w = warned("module U { export function f(n: int): int { while (n > 0) { let x = 1; } return n; } }");
     assert!(w.iter().any(|m| m.contains("this loop may never end: its condition reads only `n`")), "{w:?}");
     // Labels that no `break` or `continue` names.
     let labels = |src: &str| -> Vec<(String, usize, usize)> {
@@ -3353,26 +3353,26 @@ fn while_loops() {
     };
     let src = "module U { export function f(xs: list<list<int>>, o: Option<int>): int {\n\
         let t = 0;\n\
-        outer: for row in xs { inner: for x in row { if x < 0 { continue outer; } t = t + x; } }\n\
-        again: while t > 100 { t = t - 1; }\n\
-        each: while let (:ok, v) = o { break; }\n\
-        used: while t > 50 { if t == 60 { break used; } t = t - 1; }\n\
-        same: for row in xs { same2: for x in row { break same; } }\n\
+        outer: for (const row in xs) { inner: for (const x in row) { if (x < 0) { continue outer; } t = t + x; } }\n\
+        again: while (t > 100) { t = t - 1; }\n\
+        each: while (const (:ok, v) = o) { break; }\n\
+        used: while (t > 50) { if (t == 60) { break used; } t = t - 1; }\n\
+        same: for (const row in xs) { same2: for (const x in row) { break same; } }\n\
         return t; } }";
     assert_eq!(
         labels(src),
         [
-            ("label `inner` is never used (no `break inner` or `continue inner` in this loop)".to_string(), 3, 24),
+            ("label `inner` is never used (no `break inner` or `continue inner` in this loop)".to_string(), 3, 32),
             ("label `again` is never used (no `break again` or `continue again` in this loop)".to_string(), 4, 1),
             ("label `each` is never used (no `break each` or `continue each` in this loop)".to_string(), 5, 1),
-            ("label `same2` is never used (no `break same2` or `continue same2` in this loop)".to_string(), 7, 23),
+            ("label `same2` is never used (no `break same2` or `continue same2` in this loop)".to_string(), 7, 31),
         ]
     );
     for quiet in [
-        "module U { export function f(n: int): int { while n > 0 { n = n - 1; } return n; } }",
-        "module U { export function f(n: int): int { while n > 0 { break; } return n; } }",
-        "module U { export function f(n: int): int { while true { if n > 0 { return 1; } } } }",
-        "module U { function g(): bool { return false; } export function f(): int { while g() { } return 1; } }",
+        "module U { export function f(n: int): int { while (n > 0) { n = n - 1; } return n; } }",
+        "module U { export function f(n: int): int { while (n > 0) { break; } return n; } }",
+        "module U { export function f(n: int): int { while (true) { if (n > 0) { return 1; } } } }",
+        "module U { function g(): bool { return false; } export function f(): int { while (g()) { } return 1; } }",
     ] {
         let w = warned(quiet);
         assert!(!w.iter().any(|m| m.contains("never end")), "{quiet}: {w:?}");
@@ -3486,7 +3486,7 @@ fn try_and_raise() {
             return receive { (:down, _, reason) -> (:ok, reason), after 1000 -> :none };\n\
         }\n\
         export function in_lambda(): Result<int, Failure> { let f = (n: int) => try Try.withdraw(1, n); return f(-1); }\n\
-        export function head(): int { let n = 0; while try Try.withdraw(1, n) != (:ok, -2) { n = n + 1; } return n; }\n\
+        export function head(): int { let n = 0; while (try Try.withdraw(1, n) != (:ok, -2)) { n = n + 1; } return n; }\n\
     }\n";
     let dir = out_dir("try");
     build_files(&[("Try.potion", &example), ("TryUse.potion", extra)], &potion::Options::default(), &dir);
@@ -3510,7 +3510,7 @@ fn try_and_raise() {
         ("module U { function g(): Result<int, string> { return (:ok, 1); } export function f(): Result<int, Failure> { return try (g()? + 1); } }", "`?` cannot be used inside `try`"),
         ("module U { export function f() { raise 5; } }", "`raise` takes a `string`, the error's text; found `int`"),
         ("module U { export function f(): int { let x = 1 + raise \"a\"; return x; } }", "`raise` is a statement"),
-        ("module U { export pure function f(n: int64): int64 { if n < 0 { raise \"neg\"; } return n; } }", "cannot use `raise` yet"),
+        ("module U { export pure function f(n: int64): int64 { if (n < 0) { raise \"neg\"; } return n; } }", "cannot use `raise` yet"),
         ("module U { export pure function f(n: int64): int64 { let r = try n; return n; } }", "cannot use `try` yet"),
     ];
     for (src, expected) in errors {
@@ -3519,7 +3519,7 @@ fn try_and_raise() {
     }
     // A function ending in `raise` needs no `return`.
     let dir2 = out_dir("try_ok");
-    build_files(&[("V.potion", "module V { export function f(n: int): int { if n > 0 { return n; } raise \"not positive\"; } }")], &potion::Options::default(), &dir2);
+    build_files(&[("V.potion", "module V { export function f(n: int): int { if (n > 0) { return n; } raise \"not positive\"; } }")], &potion::Options::default(), &dir2);
     assert_erlang(&dir2, &["'Potion.V':f(2) =:= 2"]);
 }
 
@@ -3572,10 +3572,10 @@ fn binary_data() {
         ],
     );
     let errors: &[(&str, &str)] = &[
-        ("module U { export function f(b: bytes): int { return match b { bytes[u8(x), ..._] -> x }; } }", "does not cover every `bytes`"),
+        ("module U { export function f(b: bytes): int { return match (b) { bytes[u8(x), ..._] -> x }; } }", "does not cover every `bytes`"),
         ("module U { export function f(a: int): bytes { return bytes[u4(a)]; } }", "holds whole bytes, and these segments make 4 bits"),
-        ("module U { export function f(b: bytes): int { return match b { bytes[..._, u8(x)] -> x, _ -> 0 }; } }", "`...rest` stands at the end"),
-        ("module U { export function f(b: bytes): int { return match b { bytes[u4(x), ..._] -> x, _ -> 0 }; } }", "`...rest` starts on a whole byte"),
+        ("module U { export function f(b: bytes): int { return match (b) { bytes[..._, u8(x)] -> x, _ -> 0 }; } }", "`...rest` stands at the end"),
+        ("module U { export function f(b: bytes): int { return match (b) { bytes[u4(x), ..._] -> x, _ -> 0 }; } }", "`...rest` starts on a whole byte"),
         ("module U { export function f(): bytes { return bytes[u8(256)]; } }", "256 does not fit in `u8`, which holds 0 to 255"),
         ("module U { export function f(): bytes { return bytes[0x100]; } }", "a byte is a number from 0 to 255"),
         ("module U { export function f(x: string | bytes): int { return 1; } }", "`string` and `bytes` cannot be told apart"),
@@ -3583,16 +3583,16 @@ fn binary_data() {
         ("module U { export pure function f(b: bytes): int64 { return 1; } }", "cannot use `bytes` yet"),
         ("module U { export function f(a: int): bytes { return bytes[u7le(a), u1(0)]; } }", "little-endian takes whole bytes"),
         ("module U { export function f(a: int): bytes { return bytes[w8(a)]; } }", "`w8` is no segment of `bytes[...]`"),
-        ("module U { export function f(b: bytes): int { return match b { bytes[u8(x), bytes(y, z)] -> x, _ -> 0 }; } }", "unknown variable `z`"),
-        ("module U { export function f(p: (int, bytes)): int { return match p { (n, bytes[bytes(x, n)]) -> 1, _ -> 0 }; } }", "unknown variable `n`: the number of bytes comes from an earlier segment"),
-        ("module U { export function f(b: bytes): int { return match b { bytes[bytes(x, -1)] -> 1, _ -> 0 }; } }", "the number of bytes cannot be negative"),
+        ("module U { export function f(b: bytes): int { return match (b) { bytes[u8(x), bytes(y, z)] -> x, _ -> 0 }; } }", "unknown variable `z`"),
+        ("module U { export function f(p: (int, bytes)): int { return match (p) { (n, bytes[bytes(x, n)]) -> 1, _ -> 0 }; } }", "unknown variable `n`: the number of bytes comes from an earlier segment"),
+        ("module U { export function f(b: bytes): int { return match (b) { bytes[bytes(x, -1)] -> 1, _ -> 0 }; } }", "the number of bytes cannot be negative"),
         ("module U { export function f(b: bytes): bytes { return bytes[bytes(b, -1)]; } }", "the number of bytes cannot be negative"),
-        ("module U { function two(): int { return 2; } export function f(b: bytes): int { return match b { bytes[bytes(x, two())] -> 1, _ -> 0 }; } }", "the number of bytes in a pattern is computed like a guard, which can only call"),
-        ("module U { export function f(b: bytes): int { return match b { bytes[bytes(x, \"a\")] -> 1, _ -> 0 }; } }", "the number of bytes is an `int`, found `string`"),
-        ("module U { export function f(b: bytes): int { return match b { bytes[u8(x), bytes(y)] -> x, _ -> 0 }; } }", "says how many bytes"),
+        ("module U { function two(): int { return 2; } export function f(b: bytes): int { return match (b) { bytes[bytes(x, two())] -> 1, _ -> 0 }; } }", "the number of bytes in a pattern is computed like a guard, which can only call"),
+        ("module U { export function f(b: bytes): int { return match (b) { bytes[bytes(x, \"a\")] -> 1, _ -> 0 }; } }", "the number of bytes is an `int`, found `string`"),
+        ("module U { export function f(b: bytes): int { return match (b) { bytes[u8(x), bytes(y)] -> x, _ -> 0 }; } }", "says how many bytes"),
         ("module U { export function f(b: bytes): int { let bytes[u8(n), ..._] = b; return n; } }", "does not match every `bytes`"),
-        ("module U { export function f(b: bytes): int { return match b { bytes[f32(1.5)] -> 1, bytes[u8((x, y))] -> 2, _ -> 0 }; } }", "holds a name, `_` or an integer"),
-        ("module U { export function f(b: bytes, n: int): int { return match n { x if b == bytes[u8(x)] -> 1, _ -> 0 }; } }", "a guard cannot use an integer segment"),
+        ("module U { export function f(b: bytes): int { return match (b) { bytes[f32(1.5)] -> 1, bytes[u8((x, y))] -> 2, _ -> 0 }; } }", "holds a name, `_` or an integer"),
+        ("module U { export function f(b: bytes, n: int): int { return match (n) { x if b == bytes[u8(x)] -> 1, _ -> 0 }; } }", "a guard cannot use an integer segment"),
         ("module U { export function f(): bytes { return bytes[u128(-1)]; } }", "-1 does not fit in `u128`"),
     ];
     for (src, expected) in errors {
@@ -3610,9 +3610,9 @@ fn recursive_struct_coverage() {
     }
     let src = "struct Node(value: int, next: Node | :none = :none);\n\
     module Chain {\n\
-        export function first(at: Node | :none): int { return match at { :none -> 0, n: Node -> n.value }; }\n\
+        export function first(at: Node | :none): int { return match (at) { :none -> 0, n: Node -> n.value }; }\n\
         export function two(at: Node): int {\n\
-            return match at {\n\
+            return match (at) {\n\
                 Node(value: v, next: Node(value: w, next: :none)) -> v + w,\n\
                 Node(next: :none) -> 1,\n\
                 Node(next: Node(next: _)) -> 2,\n\
@@ -3627,7 +3627,7 @@ fn recursive_struct_coverage() {
     build_files(&[("Chain.potion", src)], &potion::Options::default(), &dir);
     assert_erlang(&dir, &["'Potion.Chain':demo() =:= {0, 1, 3, 1, 2}"]);
     let missing = "struct Node(value: int, next: Node | :none = :none);\n\
-    module U { export function f(at: Node): int { return match at { Node(next: :none) -> 1, Node(next: Node(next: :none)) -> 2 }; } }";
+    module U { export function f(at: Node): int { return match (at) { Node(next: :none) -> 1, Node(next: Node(next: :none)) -> 2 }; } }";
     let message = compile_error(&[("U.potion", missing)], &potion::Options::default());
     assert!(message.contains("does not cover `Node(_, Node(_, Node(_, _)))`"), "{message}");
 }
@@ -3641,7 +3641,7 @@ fn values_in_strings() {
     let example = read_example("Interpolation.potion");
     let cases = "module Strs {\n\
         function day(): :sat | :sun { return :sun; }\n\
-        function half(n: int): Result<int, string> { if n % 2 == 1 { return (:error, \"odd\"); } return (:ok, n / 2); }\n\
+        function half(n: int): Result<int, string> { if (n % 2 == 1) { return (:error, \"odd\"); } return (:ok, n / 2); }\n\
         export function kinds(name: string, n: int, big: int64, x: float): string {\n\
             return \"${name}|${n + 1}|${big}|${x}|${n > 2}|${:ok}|${day()}|${\"in${\"ner\"}\"}|$5|\\${no}|${String.upper(name) |> String.lower()}|é${n}\";\n\
         }\n\
@@ -3677,8 +3677,8 @@ fn values_in_strings() {
         ("module U { export function f(b: bytes): string { return \"${b}\"; } }", "cannot put a `bytes` into a string"),
         ("module U { function g() { } export function f(): string { return \"${g()}\"; } }", "cannot put a `void` into a string"),
         ("module U { export function f(t: (int, int)): string { return \"${t}\"; } }", "cannot put a `(int, int)` into a string"),
-        ("module U { export function f(s: string): int { return match s { \"a${s}\" -> 1, _ -> 0 }; } }", "a pattern cannot hold `${...}`"),
-        ("module U { export function f(s: string): int { return match s { x if x == \"a${s}\" -> 1, _ -> 0 }; } }", "a guard cannot use `${...}`"),
+        ("module U { export function f(s: string): int { return match (s) { \"a${s}\" -> 1, _ -> 0 }; } }", "a pattern cannot hold `${...}`"),
+        ("module U { export function f(s: string): int { return match (s) { x if x == \"a${s}\" -> 1, _ -> 0 }; } }", "a guard cannot use `${...}`"),
         ("module U { export pure function f(n: int64): int64 { let s = \"${n}\"; return n; } }", "cannot use `${...}` in strings yet"),
         ("module U { export function f(s: string): atom { return :\"a ${s}\"; } }", "an atom's name is fixed"),
         ("module U { export function f(s: string): map<string, int> { return {\"a ${s}\": 1}; } }", "a quoted map key cannot hold `${...}`"),
@@ -3690,7 +3690,7 @@ fn values_in_strings() {
     }
     // `examples/Defaults.potion` meant it: "not a number: ${text}".
     let dir2 = out_dir("interpolation_defaults");
-    build_files(&[("V.potion", "module V { export function f(text: string): Result<int, string> { return match Int.parse(text) { (:ok, n) -> (:ok, n), :none -> (:error, \"not a number: ${text}\") }; } }")], &potion::Options::default(), &dir2);
+    build_files(&[("V.potion", "module V { export function f(text: string): Result<int, string> { return match (Int.parse(text)) { (:ok, n) -> (:ok, n), :none -> (:error, \"not a number: ${text}\") }; } }")], &potion::Options::default(), &dir2);
     assert_erlang(&dir2, &["'Potion.V':f(<<\"x\">>) =:= {error, <<\"not a number: x\">>}"]);
 }
 
@@ -3708,17 +3708,17 @@ fn recursive_types() {
         type L2 = (int, L2) | :end;
         type Deep = list<Deep>;
         export function eval(e: Expr): int {
-            return match e { (:num, n) -> n, (:add, a, b) -> Y.eval2(a) + Y.eval2(b) };
+            return match (e) { (:num, n) -> n, (:add, a, b) -> Y.eval2(a) + Y.eval2(b) };
         }
         // Two recursive types of the same shape are the same type.
         export function same(a: L1): L2 { return a; }
         export function depth(d: Deep): int {
             let best = 0;
-            for x in d { best = Int.max(best, depth(x)); }
+            for (const x in d) { best = Int.max(best, depth(x)); }
             return best + 1;
         }
         export function first(t: Option<Recursive.Tree<int>>): int {
-            return match t { (:ok, (:node, _, v, _)) -> v, (:ok, :leaf) -> -1, :none -> 0 };
+            return match (t) { (:ok, (:node, _, v, _)) -> v, (:ok, :leaf) -> -1, :none -> 0 };
         }
         export function demo(): (int, L2, int, int, int, int) {
             let e: Expr = (:add, (:neg, (:num, 2)), (:num, 5));
@@ -3731,7 +3731,7 @@ fn recursive_types() {
     let y = r#"module Y {
         export type Expr2 = (:neg, X.Expr) | X.Expr;
         export function eval2(e: Expr2): int {
-            return match e { (:neg, x) -> 0 - X.eval(x), (:num, n) -> n, (:add, _, _) as whole -> X.eval(whole) };
+            return match (e) { (:neg, x) -> 0 - X.eval(x), (:num, n) -> n, (:add, _, _) as whole -> X.eval(whole) };
         }
     }"#;
     // Struct fields may refer to the struct with other type arguments.
@@ -3745,7 +3745,7 @@ fn recursive_types() {
     module Z {
         export type Tree = (:node, Tree, int, Tree) | :leaf;
         export function sum(t: Tree): int {
-            return match t { :leaf -> 0, (:node, l, v, r) -> sum(l) + v + sum(r) };
+            return match (t) { :leaf -> 0, (:node, l, v, r) -> sum(l) + v + sum(r) };
         }
         export function read(b: string): int { return sum(erlang.binary_to_term(b)); }
         export function round(): int { return read(erlang.term_to_binary((:node, :leaf, 4, (:node, :leaf, 5, :leaf)))); }
@@ -3776,7 +3776,7 @@ fn recursive_types() {
         ("module U { type A = B | int; type B = A | :x; export function f(a: A): int { return 1; } }", "refers to itself with nothing in between"),
         ("module U { type Bad = (int, Bad); export function f(b: Bad): int { return 1; } }", "type `Bad` has no values"),
         ("struct Bad(next: Bad);\nmodule U { export function f(b: Bad): int { return 1; } }", "struct `Bad` can never be built"),
-        ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export function f(t: Tree): int { return match t { (:node, _, v, _) -> v }; } }", "does not cover `:leaf`"),
+        ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export function f(t: Tree): int { return match (t) { (:node, _, v, _) -> v }; } }", "does not cover `:leaf`"),
         ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export function f(): Tree { let t: Tree = (:node, :leaf, \"x\", :leaf); return t; } }", "expected `U.Tree`, found `(:node, :leaf, string, :leaf)`"),
         ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export pure function f(t: Tree): int64 { return 1; } }", "pure function `f` cannot use `U.Tree` yet"),
         // The message names the types the call gives (not `void`).
@@ -3792,10 +3792,10 @@ fn recursive_types() {
         export type L<T> = (T, B.M<T>) | :none;\n\
         export type Json = int | string | list<Json> | map<string, Json>;\n\
         type Deep = list<Deep>;\n\
-        function count(j: Json): int { return match j { xs: list<Json> -> List.reduce(xs, 1, (n, x) => n + count(x)), m: map<string, Json> -> List.reduce(Map.values(m), 1, (n, x) => n + count(x)), _ -> 1 }; }\n\
+        function count(j: Json): int { return match (j) { xs: list<Json> -> List.reduce(xs, 1, (n, x) => n + count(x)), m: map<string, Json> -> List.reduce(Map.values(m), 1, (n, x) => n + count(x)), _ -> 1 }; }\n\
         function make(): Deep { return [[], [[]]]; }\n\
-        export function f(l: L<int>): int { return match l { (n, (m, _)) -> n + m, :none -> 0 }; }\n\
-        export function g(): (int, int, int) { let n = 0; for x in make() { n = n + 1; } return (f((1, (2, :none))), count([[1], [\"a\", {[\"k\"]: [2]}]]), n); }\n\
+        export function f(l: L<int>): int { return match (l) { (n, (m, _)) -> n + m, :none -> 0 }; }\n\
+        export function g(): (int, int, int) { let n = 0; for (const x in make()) { n = n + 1; } return (f((1, (2, :none))), count([[1], [\"a\", {[\"k\"]: [2]}]]), n); }\n\
     }\n";
     let b = "module B { export type M<U> = (U, A.L<U>); }\n";
     let dir2 = out_dir("recursive_types_generic");
@@ -4521,6 +4521,171 @@ fn rust_bodies() {
 }
 
 #[test]
+fn counting_loops() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("counting");
+    let outs = build_bodies(&[("Counting.potion", &read_example("Counting.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &["'Potion.Counting':demo() =:= {[1,3,6,10], [1,3,7,9], [{1,0},{2,0},{2,1}], 12, [3,7,5], 299, [3,2,1], [10,20,30]}"],
+    );
+    // Assignments to `let` names in nested blocks and inner loops; an outer
+    // name of the same spelling is left alone; the counter's scope ends with
+    // its loop; `while (let ...)` names come fresh each round.
+    let cases = "module C {\n\
+        export function nested(xs: list<int>): list<int> {\n\
+            let out: list<int> = [];\n\
+            for (let n in xs) {\n\
+                if (n < 0) { n = 0; }\n\
+                for (const k in [1, 2]) { if (k == 2) { n += 1; } }\n\
+                out = [...out, n];\n\
+            }\n\
+            return out;\n\
+        }\n\
+        export function shadowed(): (int, int) {\n\
+            let n = 100;\n\
+            let i = 7;\n\
+            let seen = 0;\n\
+            for (let n in [1, 2]) { n *= 10; seen += n; }\n\
+            for (let i = 0; i < 3; i++) { seen += i; }\n\
+            i++;\n\
+            n--;\n\
+            return (n + i, seen);\n\
+        }\n\
+        export function rounds(): list<int> {\n\
+            let rest = [1, 2, 3];\n\
+            let out: list<int> = [];\n\
+            while (let [x, ...more] = rest) {\n\
+                x += 10;\n\
+                if (x == 12) { x = 0; }\n\
+                out = [...out, x];\n\
+                rest = more;\n\
+            }\n\
+            return out;\n\
+        }\n\
+        export function counter_body(): list<int> {\n\
+            let out: list<int> = [];\n\
+            for (let i = 0; i < 10; i++) {\n\
+                out = [...out, i];\n\
+                i += 2;\n\
+                if (i > 6) { break; }\n\
+            }\n\
+            return out;\n\
+        }\n\
+        export function counter_return(): int {\n\
+            for (let i = 1; true; i *= 2) {\n\
+                if (i > 50) { return i; }\n\
+            }\n\
+        }\n\
+        export function else_if(o: Option<int>, xs: list<int>): int {\n\
+            if (const (:ok, n) = o) { return n; } else if (let [a, ..._] = xs) { a -= 1; return a; } else if (List.length(xs) == 0) { return -1; }\n\
+            return -2;\n\
+        }\n\
+        export function tuple_match(a: int, b: int): int { return match (a, b) { (0, y) -> y, (x, _) -> x }; }\n\
+    }\n";
+    let dir2 = out_dir("counting_cases");
+    let outs = build_bodies(&[("C.potion", cases)], &potion::Options::default(), &dir2);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir2,
+        &[
+            "'Potion.C':nested([3, -4]) =:= [4, 1]",
+            "'Potion.C':shadowed() =:= {107, 33}",
+            "'Potion.C':rounds() =:= [11, 0, 13]",
+            "'Potion.C':counter_body() =:= [0, 3, 6]",
+            "'Potion.C':counter_return() =:= 64",
+            "'Potion.C':else_if({ok, 5}, []) =:= 5",
+            "'Potion.C':else_if(none, [3]) =:= 2",
+            "'Potion.C':else_if(none, []) =:= -1",
+            "'Potion.C':tuple_match(0, 9) =:= 9",
+            "'Potion.C':tuple_match(4, 9) =:= 4",
+        ],
+    );
+
+    // The warning for a `let` never assigned.
+    let warned = |src: &str| -> Vec<String> {
+        let module = potion::check_file(std::path::Path::new("U.potion"), src, &[]).unwrap_or_else(|e| panic!("{}", e.message));
+        potion::typecheck::warnings(&module).into_iter().map(|w| w.message).filter(|m| m.contains("reassigned")).collect()
+    };
+    let w = warned(
+        "module U { export function f(t: (int, int), o: Option<int>, xs: list<int>): int {\n\
+            let file = 1;\n\
+            let (a, b) = t;\n\
+            let (c, d) = t;\n\
+            c = 2;\n\
+            if (let (:ok, n) = o) { return n; }\n\
+            while (let [x, ...more] = xs) { return x; }\n\
+            for (let y in xs) { return y; }\n\
+            for (let i = 0; i < 2; i++) { }\n\
+            let g = (p: int) => { let q = p; return q; };\n\
+            return file + a + b + c + d + g(1);\n\
+        } }",
+    );
+    assert_eq!(
+        w,
+        [
+            "`file` is never reassigned, use `const`",
+            "none of `a`, `b` is ever reassigned, use `const`",
+            "`n` is never reassigned, use `const`",
+            "none of `x`, `more` is ever reassigned, use `const`",
+            "`y` is never reassigned, use `const`",
+            "`q` is never reassigned, use `const`",
+            "`g` is never reassigned, use `const`",
+        ]
+    );
+    // Parameters, and `let`s that are assigned, give none.
+    assert!(warned("module U { export function f(n: int, (a, b): (int, int)): int { let m = 0; m += n; return m + a + b; } }").is_empty());
+
+    // Errors.
+    let cases: &[(&str, &str)] = &[
+        ("if x > 0 { }", "the condition of `if` goes in parentheses: `if (x > 0) { ... }`"),
+        ("if (x > 0) { } else if x < 0 { }", "the condition of `if` goes in parentheses"),
+        ("if let (:ok, a) = o { }", "the pattern of `if` goes in parentheses: `if (const (:ok, x) = value) { ... }`"),
+        ("while x > 0 { }", "the condition of `while` goes in parentheses: `while (x > 0) { ... }`"),
+        ("while let [a, ..._] = xs { }", "the pattern of `while` goes in parentheses"),
+        ("if (x > 0) || (x < -5) { }", "`{` after `if (...)`: the parentheses hold the whole head"),
+        ("let y = match x { _ -> 1 };", "the value of `match` goes in parentheses: `match (x) { ... }`"),
+        ("let y = match (x) + 1 { _ -> 1 };", "`{` after `match (...)`"),
+        ("for n in xs { }", "the head of `for` goes in parentheses: `for (const x in xs) { ... }`"),
+        ("for (n in xs) { }", "`for` declares its names with `const` (or `let`, to assign them in the body): `for (const n in ...)`"),
+        ("for (const n in xs, let m in xs) { }", "one `const` or `let` covers all the sources"),
+        ("for (const n in xs) { n = 1; }", "`n` is a `const` and cannot be assigned"),
+        ("for (;;) { }", "a `for` of three parts needs all three"),
+        ("for (let i = 0; ; i++) { }", "a `for` of three parts needs all three"),
+        ("for (let i = 0; i < 3; ) { }", "a `for` of three parts needs all three"),
+        ("for (const i = 0; i < 3; i++) { }", "the counter of `for (...; ...; ...)` changes, so it is declared with `let`"),
+        ("for (let i = 0; i < 3; f(i)) { }", "the step of `for` assigns a variable"),
+        ("for (let i = 0; i < 3; i++) { } x = i;", "unknown variable `i`"),
+        ("for (let i = 0; g()?; i++) { }", "`?` cannot be used in the head of a `for` or `while`"),
+        ("let ys = [for n in xs => n];", "a comprehension is written without `for`, with `->` before what it makes"),
+        ("let m = {for n in xs => [n]: 1};", "`{(k, v) in m -> [k]: v * 2}`"),
+        ("let ys = [const n in xs -> n];", "a comprehension declares its names without `const` or `let`"),
+        ("let ys = [n in xs -> n]; for (const z in [n2 in ys -> n2]) { z = 1; }", "`z` is a `const`"),
+        ("let a = x++;", "`x++` gives no value: write it as a statement of its own, `x++;`"),
+        ("let a = x += 1;", "`+=` gives no value"),
+        ("f(x--);", "`x--` gives no value"),
+        ("const c = 1; c += 1;", "`c` is a `const` and cannot be assigned"),
+        ("let s = \"a\"; s *= 2;", "operator `*`"),
+        ("let u = Point(x: 1); u.x = 2;", "`x` is a field of a `Point` and cannot be assigned: make a copy, as in `u = {...u, x: u.x + 1};`"),
+        ("let u = Point(x: 1); u.x += 2;", "`x` is a field of a `Point` and cannot be assigned"),
+        ("let u = Point(x: 1); u.x++;", "`x` is a field of a `Point` and cannot be assigned"),
+        ("let m = {a: 1}; m[:a] = 2;", "an element of a map or list cannot be assigned: make a copy, as in `m = {...m, [key]: value};`"),
+        ("match (o) { (:ok, v) -> { v = 1; }, _ -> {} }", "`v` is bound by a pattern and cannot be assigned"),
+    ];
+    for (body, expected) in cases {
+        let src = format!(
+            "struct Point(x: int) {{ }}\nmodule U {{ function f(x: int, xs: list<int>, o: Option<int>) {{ }} function g(): Result<bool, string> {{ return (:ok, true); }}\n export function h(x: int, xs: list<int>, o: Option<int>): Result<int, string> {{ {body} return (:ok, 1); }} }}"
+        );
+        let message = compile_error(&[("U.potion", &src)], &potion::Options::default());
+        assert!(message.contains(expected), "{body}: {message}");
+    }
+}
+
+#[test]
 fn conditional_example() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
@@ -4552,7 +4717,7 @@ fn conditional_example() {
                      export function pick(c: bool): int { return c ? 1 : boom(); }\n\
                      export function mixed(c: bool): float { let v = c ? 1 : 2.5; return v; }\n\
                      export function nested(c: bool, x: int): int {\n\
-                         return c ? match x { n -> n } : match x { n -> n + 1 };\n\
+                         return c ? match (x) { n -> n } : match (x) { n -> n + 1 };\n\
                      }\n\
                  }\n";
     build_files(&[("Lazy.potion", extra)], &potion::Options::default(), &dir);
@@ -4578,8 +4743,8 @@ fn conditional_example() {
         ("let a = c ? hi() : 1;", "this side of `c ? a : b` gives no value (`void`)"),
         ("let a = c ? find(x)? : 0;", "in a side of `c ? a : b`"),
         ("let a = c ? 1 : \"one\"; let b: int = a;", "expected `int`"),
-        ("let a = match x { n if (n > 0 ? true : false) -> 1, _ -> 2 };", "a guard cannot use `c ? a : b`"),
-        ("c ? 1 : 2;", "write `if c { ... } else { ... }`"),
+        ("let a = match (x) { n if (n > 0 ? true : false) -> 1, _ -> 2 };", "a guard cannot use `c ? a : b`"),
+        ("c ? 1 : 2;", "write `if (c) { ... } else { ... }`"),
     ] {
         let e = err(body);
         assert!(e.contains(want), "{body}: {e}");

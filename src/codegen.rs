@@ -1743,6 +1743,7 @@ struct FnGen {
 /// (all elements done, or `break`), `{exit, Tag, A...}` (`break` or
 /// `continue` of an outer loop: tag `2 * id` or `2 * id + 1`) or
 /// `{ret, Value}` (`return`, `?`).
+#[derive(Clone)]
 struct Loop {
     id: u32,
     label: Option<String>,
@@ -1751,6 +1752,9 @@ struct Loop {
     tail: Option<String>,
     /// The carried variables, by the name of their declaration (see `bind`).
     carried: Vec<String>,
+    /// `for (let i = 0; ...; i++)`: the step's variable and value, and the
+    /// environment at the start of a round (what the step sees).
+    step: Option<(String, Expr, Env)>,
 }
 
 /// Parts of a pattern compiled for a `case` clause (`match`, `let ... else`).
@@ -1839,8 +1843,8 @@ impl FnGen {
             // here (the type checker guarantees it); it returns `ok`.
             let Some((last, outer)) = conts.split_last() else {
                 // The end of a loop's body: the next element.
-                if let Some(lp) = self.loops.last() {
-                    return vec![self.next_element(lp, &env, l)];
+                if let Some(lp) = self.loops.last().cloned() {
+                    return vec![self.next_element(&lp, &env, l)];
                 }
                 return vec![void(l)];
             };
@@ -1864,7 +1868,8 @@ impl FnGen {
             return code;
         }
         match first {
-            Stmt::IfLet { .. } => unreachable!("the type checker makes `if let` a `match`"),
+            Stmt::IfLet { .. } => unreachable!("the type checker makes `if (const ...)` a `match`"),
+            Stmt::FieldAssign { .. } => unreachable!("the type checker refuses field assignments"),
             Stmt::Return { value: Some(value), .. } => {
                 let code = self.expr(value, &env);
                 vec![self.ret(line, code)]
@@ -1872,7 +1877,7 @@ impl FnGen {
             Stmt::Return { value: None, .. } => vec![self.ret(line, void(line))],
             Stmt::Break { label, .. } | Stmt::Continue { label, .. } => {
                 let brk = matches!(first, Stmt::Break { .. });
-                let inner = self.loops.last().expect("the type checker allows these only in a loop");
+                let inner = self.loops.last().cloned().expect("the type checker allows these only in a loop");
                 let target = match label {
                     Some(name) => self.loops.iter().rposition(|lp| lp.label.as_deref() == Some(name.as_str())).expect("checked"),
                     None => self.loops.len() - 1,
@@ -1884,7 +1889,7 @@ impl FnGen {
                         items.extend(values);
                         vec![format!("{{tuple,{line},[{}]}}", items.join(","))]
                     } else {
-                        vec![self.next_element(inner, &env, line)]
+                        vec![self.next_element(&inner, &env, line)]
                     }
                 } else {
                     let tag = 2 * self.loops[target].id + u32::from(!brk);
@@ -1902,7 +1907,9 @@ impl FnGen {
                 body.extend(self.seq(rest, env2, conts, line));
                 body
             }
-            Stmt::While { label, pattern, cond, body, .. } => self.while_stmt(line, label, pattern.as_ref(), cond, body, rest, env, conts),
+            Stmt::While { label, pattern, cond, body, init, step, .. } => {
+                self.while_stmt(line, label, pattern.as_ref(), cond, body, (init, step), rest, env, conts)
+            }
             Stmt::Expr { expr: Expr { kind: ExprKind::For(f), .. }, .. } if matches!(f.body, ForBody::Each(_)) => {
                 self.for_stmt(line, f, rest, env, conts)
             }
@@ -2113,10 +2120,27 @@ impl FnGen {
 
     /// The call of the loop's fun for its next element, with the carried
     /// variables' values now.
-    fn next_element(&self, lp: &Loop, env: &Env, l: usize) -> String {
+    /// The next round of `lp` (the next element of a `for`), after the step
+    /// of a `for (...; ...; step)`.
+    fn next_element(&mut self, lp: &Loop, env: &Env, l: usize) -> String {
+        let mut env = env.clone();
+        let mut code = Vec::new();
+        if let Some((name, value, base)) = &lp.step {
+            // The step sees the round's start, with what the round assigned.
+            env = merge(base, &env);
+            let val = self.expr(value, &env);
+            let v = self.fresh_var(name);
+            code.push(format!("{{match,{l},{},{val}}}", var(l, &v)));
+            assign(&mut env, name, &v);
+        }
         let mut args: Vec<String> = lp.tail.iter().map(|t| var(l, t)).collect();
         args.extend(lp.carried.iter().map(|o| var(l, &env[&format!("@{o}")])));
-        format!("{{call,{l},{},[{}]}}", var(l, &lp.fun), args.join(","))
+        let call = format!("{{call,{l},{},[{}]}}", var(l, &lp.fun), args.join(","));
+        if code.is_empty() {
+            return call;
+        }
+        code.push(call);
+        format!("{{block,{l},[{}]}}", code.join(","))
     }
 
     /// A `for` statement:
@@ -2181,8 +2205,8 @@ impl FnGen {
             .iter()
             .map(|n| {
                 let v = self.fresh_var(n);
-                // Bound by a pattern: not assignable.
-                shadow(&mut benv, n, &v);
+                // Assignable with `for (let ...)`, for the round.
+                bind(&mut benv, n, &v);
                 var(l, &v)
             })
             .collect();
@@ -2193,7 +2217,8 @@ impl FnGen {
         let mut code = self.seq(body, benv.clone(), &[], l);
         if let Some(g) = &f.filter {
             let test = format!("{{block,{l},[{}]}}", self.expr(g, &benv));
-            let skip = self.next_element(self.loops.last().unwrap(), &benv, l);
+            let lp = self.loops.last().cloned().unwrap();
+            let skip = self.next_element(&lp, &benv, l);
             code = vec![if_bool(l, test, &code, &[skip])];
         }
         self.loops.pop();
@@ -2222,14 +2247,33 @@ impl FnGen {
         pattern: Option<&Pattern>,
         cond: &Expr,
         body: &'a [Stmt],
+        (init, step): (&'a [Stmt], &'a [Stmt]),
         rest: &'a [Stmt],
         env: Env,
         conts: &[Cont<'a>],
     ) -> Vec<String> {
-        let carried = carried_vars(body, &env);
-        let lp = self.new_loop(label.clone(), false, carried.clone());
+        // `for (let i = 0; ...)`: `i` is not seen after the loop.
+        let outer = env.clone();
+        let mut env = env;
+        let mut start = Vec::new();
+        if let Some(Stmt::Let { name, value, .. }) = init.first() {
+            let val = self.expr(value, &env);
+            let v = self.fresh_var(name);
+            start.push(format!("{{match,{l},{},{val}}}", var(l, &v)));
+            bind(&mut env, name, &v);
+        }
+        let mut carried = carried_vars(body, &env);
+        for o in carried_vars(step, &env) {
+            if !carried.contains(&o) {
+                carried.push(o);
+            }
+        }
+        let mut lp = self.new_loop(label.clone(), false, carried.clone());
         let fun = lp.fun.clone();
         let (params, benv) = self.fresh_carried(l, &carried, &env);
+        if let Some(Stmt::Assign { name, value, .. }) = step.first() {
+            lp.step = Some((name.clone(), value.clone(), benv.clone()));
+        }
         // The condition is evaluated in the fun, for each round.
         self.loops.push(lp);
         let value = self.expr(cond, &benv);
@@ -2256,7 +2300,8 @@ impl FnGen {
         let fun_code = format!("{{named_fun,{l},{},[{clause}]}}", atom(&fun));
         let args: Vec<String> = carried.iter().map(|o| var(l, &env[&format!("@{o}")])).collect();
         let call = format!("{{call,{l},{fun_code},[{}]}}", args.join(","));
-        self.after_loop(l, call, &carried, rest, env, conts)
+        start.extend(self.after_loop(l, call, &carried, rest, outer, conts));
+        start
     }
 
     /// A new loop's id, fun and elements' variable.
@@ -2264,7 +2309,7 @@ impl FnGen {
         self.loop_count += 1;
         let fun = self.fresh("Loop");
         let tail = elements.then(|| self.fresh("Rest"));
-        Loop { id: self.loop_count, label, fun, tail, carried }
+        Loop { id: self.loop_count, label, fun, tail, carried, step: None }
     }
 
     /// Fresh variables for the carried variables, and `env` with them as
@@ -2296,11 +2341,11 @@ impl FnGen {
         if !self.loops.is_empty() {
             // `break` or `continue` of a loop around this one.
             let tagv = var(l, &self.fresh_tmp());
-            let outer = self.loops.last().unwrap();
+            let outer = self.loops.last().cloned().unwrap();
             let mut exit_p = vec![format!("{{atom,{l},exit}}"), tagv.clone()];
             exit_p.extend(after_vals);
             let outer_vals: Vec<String> = outer.carried.iter().map(|o| var(l, &after_env[&format!("@{o}")])).collect();
-            let cont = self.next_element(outer, &after_env, l);
+            let cont = self.next_element(&outer, &after_env, l);
             let mut pass = vec![format!("{{atom,{l},exit}}"), tagv.clone()];
             pass.extend(outer_vals.clone());
             let dispatch = format!(
@@ -2323,7 +2368,7 @@ impl FnGen {
             Pattern::Skip => format!("{{var,{l},'_'}}"),
             Pattern::Name(name, _) => {
                 let v = self.fresh_var(name);
-                shadow(env, &name, &v);
+                bind(env, name, &v);
                 var(l, &v)
             }
             Pattern::Tuple(items, _) => {
@@ -2363,7 +2408,7 @@ impl FnGen {
             Pattern::As(inner, name, _) => {
                 let p = self.pattern(l, inner, key_env, env, post);
                 let v = self.fresh_var(name);
-                shadow(env, &name, &v);
+                bind(env, name, &v);
                 format!("{{match,{l},{p},{}}}", var(l, &v))
             }
             Pattern::Range(..) | Pattern::Prefix(..) | Pattern::Equal(_) | Pattern::After(_) => {
@@ -2395,7 +2440,7 @@ impl FnGen {
             Pattern::Skip => format!("{{var,{l},'_'}}"),
             Pattern::Name(name, _) => {
                 let v = self.fresh_var(name);
-                shadow(env, &name, &v);
+                bind(env, name, &v);
                 var(l, &v)
             }
             Pattern::Literal(e) => self.expr(e, key_env),
@@ -2403,14 +2448,14 @@ impl FnGen {
             Pattern::As(inner, name, _) => {
                 let p = self.mpattern(l, inner, key_env, env, c);
                 let v = self.fresh_var(name);
-                shadow(env, &name, &v);
+                bind(env, name, &v);
                 format!("{{match,{l},{p},{}}}", var(l, &v))
             }
             Pattern::Typed(inner, ty, _) => {
                 let v = match &**inner {
                     Pattern::Name(name, _) => {
                         let v = self.fresh_var(name);
-                        shadow(env, &name, &v);
+                        bind(env, name, &v);
                         v
                     }
                     _ => self.fresh_tmp(),
@@ -3227,7 +3272,7 @@ mod tests {
 
     #[test]
     fn void_function_returns_ok() {
-        let src = "module M { export function f(x: int) { if x > 0 { return; } g(); } function g() { } }";
+        let src = "module M { export function f(x: int) { if (x > 0) { return; } g(); } function g() { } }";
         let forms = compile_to_forms(src).unwrap().forms;
         assert!(forms.contains("{function,1,'g',0,[{clause,1,[],[],[{atom,1,ok}]}]}"), "{forms}");
         assert!(forms.contains("{attribute,1,spec,{{'f',1},[{type,1,'fun',[{type,1,product,[{type,1,integer,[]}]},{atom,1,ok}]}]}}"), "{forms}");

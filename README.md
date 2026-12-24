@@ -12,7 +12,7 @@ module Greeter {
     }
 
     export function describe(n: int): string {
-        if n < 0 {
+        if (n < 0) {
             return "negative";
         }
         return "not negative";
@@ -78,16 +78,17 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/Inventory.potion](examples/Inventory.potion) | tuples and maps |
 | [examples/Results.potion](examples/Results.potion) | union types, `match`, `?` and `let ... else` |
 | [examples/Generics.potion](examples/Generics.potion) | generic functions and types, `Result` and `Option` |
-| [examples/Patterns.potion](examples/Patterns.potion) | `==id` and `as` patterns, alternatives (`:sat \| :sun`), `if let` |
+| [examples/Patterns.potion](examples/Patterns.potion) | `==id` and `as` patterns, alternatives (`:sat \| :sun`), `if (const ...)` |
 | [examples/Processes.potion](examples/Processes.potion) | `spawn`, `send`, `receive` and `after` |
 | [examples/Assign.potion](examples/Assign.potion) | `let` and `const`, assignment through `if`/`for`, `break`/`continue`/`return`/`?` in loops, labels, `n as const` |
-| [examples/While.potion](examples/While.potion) | `while`, `while let`, `while true` with `return`, a labelled `break` |
+| [examples/While.potion](examples/While.potion) | `while (...)`, `while (const ...)`, `while (true)` with `return`, a labelled `break` |
 | [examples/Idle.potion](examples/Idle.potion) | `idle_timeout` on servers opened per key, `terminate`, a kept handle opening the server again |
 | [examples/Try.potion](examples/Try.potion) | `raise` and `try`, `try ...?`, a failed server call caught |
-| [examples/Bytes.potion](examples/Bytes.potion) | `bytes[...]`: building and reading packets, sizes from earlier segments (computed too), `while let` over a stream, file kinds by their first bytes, `u4`/`u32le`/`f32` |
+| [examples/Bytes.potion](examples/Bytes.potion) | `bytes[...]`: building and reading packets, sizes from earlier segments (computed too), `while (const ...)` over a stream, file kinds by their first bytes, `u4`/`u32le`/`f32` |
 | [examples/Interpolation.potion](examples/Interpolation.potion) | `"Hello ${name}"`: numbers, atoms, `?` and calls inside, a struct's own `to_string`, `Option.unwrap_or` first, `\${` |
 | [examples/Recursive.potion](examples/Recursive.potion) | Recursive types: a JSON value, a generic tree, `pid<Msg>` inside `Msg`, a folder of items |
-| [examples/For.potion](examples/For.potion) | `for`: lists, maps and ranges, filters, patterns, several sources; list, map and statement forms |
+| [examples/Counting.potion](examples/Counting.potion) | `for (let i = 0; i < n; i++)`, `for (let x in xs)`, `while (let ...)` and `if (let ...)` with assignable names, `+=`/`-=`/`*=`/`/=`/`++`/`--`, `continue` running the step |
+| [examples/For.potion](examples/For.potion) | comprehensions (`[x in xs -> v]`, `{x in xs -> k: v}`) and `for (const ...)`: lists, maps and ranges, filters, patterns, several sources |
 | [examples/Timers.potion](examples/Timers.potion) | `send_after` gives a `ref<:timer>`; `cancel_timer`, before and after it fires |
 | [examples/Topics.potion](examples/Topics.potion) | `Topic<K, M>`: `join`, `publish`, `leave`, `members` for many processes |
 | [examples/Monitors.potion](examples/Monitors.potion) | `monitor` and `demonitor`: `Down<K>` messages, `ExitReason` |

@@ -34,7 +34,7 @@ module Interop {
     }
 
     export function status(ok: bool): atom {
-        if ok {
+        if (ok) {
             return :ok;
         }
         return :"not ok";

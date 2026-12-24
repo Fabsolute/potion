@@ -15,11 +15,17 @@ Potion is young. Things that do not exist yet:
   operators; the rest is the [lib](language.md#the-lib) (`List`, `Map`,
   `String`, `Bytes`, ...) or Erlang and Elixir functions through `extern`.
 - Lists cannot be indexed with `xs[i]` (use `List.nth`); only maps can.
-- `if` is a statement, not an expression: `let x = if ... { } else { };`
+- `if` is a statement, not an expression: `let x = if (...) { } else { };`
   does not exist (use `c ? a : b`, or `match`).
 - `for` and `while` loops, `break`, `continue` and assignment exist, but not
   in pure functions (self tail calls in pure functions become loops in
   Rust).
+- Only variables can be assigned: a struct's field (`user.age = 37;`, also
+  with `+=` or `++`) or a map's element is changed by making a copy,
+  `user = {...user, age: 37};`.
+- `i++`, `i--`, `+=`, `-=`, `*=` and `/=` are statements: they give no value.
+- A `for (let i = 0; ...; ...)` declares one counter; its step is one
+  assignment.
 - Processes have `spawn`, `send`, `receive`, monitors, timers, servers,
   supervisors, servers opened per key and topics: no separate links,
   supervisors only start the children they list (or open per key), and

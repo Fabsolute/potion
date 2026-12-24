@@ -1,7 +1,7 @@
 module Shop {
     // Callers see one `User` and one `Counter`.
     export function demo(): (string, int) {
-        let counter = Counter.start();
+        const counter = Counter.start();
         counter.add(5);
         counter.add(-9);
         counter.add(2);

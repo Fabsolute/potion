@@ -527,6 +527,9 @@ pub struct Module {
     /// Warnings found while checking it that the module's code alone does
     /// not show (a Rust module that is not found).
     pub notes: Vec<crate::error::Warning>,
+    /// Warnings of the type checker (a `let` that is never reassigned),
+    /// replaced by each check.
+    pub lints: Vec<crate::error::Warning>,
 }
 
 /// `migrate 0.1 to 0.2 { upgrade total(total: int): int { ... } }`: how
@@ -811,6 +814,13 @@ pub enum Stmt {
         value: Expr,
         span: Span,
     },
+    /// `user.age = 37;` (or `+=`, `++`, ...): refused by the type checker,
+    /// which knows the struct (`target` is the field read).
+    FieldAssign {
+        target: Expr,
+        value: Expr,
+        span: Span,
+    },
     /// `break;`, `break outer;`: leaves the innermost `for` statement, or
     /// the one with that label.
     Break {
@@ -843,25 +853,33 @@ pub enum Stmt {
         else_body: Option<Vec<Stmt>>,
         span: Span,
     },
-    /// `if let (:ok, x) = value { ... } else { ... }`: the first block runs
-    /// (with the pattern's names) if the value matches, else the `else`
-    /// block, if any; the function goes on after it either way. The type
-    /// checker turns it into a `match` statement.
+    /// `if (const (:ok, x) = value) { ... } else { ... }`: the first block
+    /// runs (with the pattern's names) if the value matches, else the `else`
+    /// block, if any; the function goes on after it either way. With `let`
+    /// the names may be assigned. The type checker turns it into a `match`
+    /// statement.
     IfLet {
+        binding: Binding,
         pattern: Pattern,
         value: Expr,
         then_body: Vec<Stmt>,
         else_body: Option<Vec<Stmt>>,
         span: Span,
     },
-    /// `while cond { ... }`, or `while let pattern = value { ... }` (with
-    /// `pattern`) which ends when the value does not match; `label` names it
-    /// for `break` and `continue` (`outer: while ...`).
+    /// `while (cond) { ... }`, or `while (const pattern = value) { ... }`
+    /// (with `pattern`; `let` makes its names assignable for the round) which
+    /// ends when the value does not match; `label` names it for `break` and
+    /// `continue` (`outer: while ...`). `for (let i = 0; i < n; i++)` is one
+    /// too: `init` holds its `let` (seen only by the loop), `step` its
+    /// assignment, which runs after each round (also on `continue`).
     While {
         label: Option<String>,
+        binding: Binding,
         pattern: Option<Pattern>,
         cond: Expr,
         body: Vec<Stmt>,
+        init: Vec<Stmt>,
+        step: Vec<Stmt>,
         span: Span,
     },
     Expr {
@@ -879,12 +897,25 @@ impl Stmt {
             | Stmt::If { span, .. }
             | Stmt::IfLet { span, .. }
             | Stmt::Assign { span, .. }
+            | Stmt::FieldAssign { span, .. }
             | Stmt::Break { span, .. }
             | Stmt::Continue { span, .. }
             | Stmt::While { span, .. }
             | Stmt::Expr { span, .. } => *span,
         }
     }
+}
+
+/// How the names of a pattern in `if (...)`, `while (...)` or `for (...)`
+/// are declared.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Binding {
+    /// `const`: they cannot be assigned.
+    Const,
+    /// `let`: they can, for that block (in a loop: for that round).
+    Let,
+    /// No keyword (`[x in xs -> ...]`, `match` arms): they cannot.
+    Pattern,
 }
 
 /// A pattern in `let (a, _, (b, c)) = ...;` or `let {tea, "x": y} = ...;`.
@@ -1328,6 +1359,8 @@ pub enum ExprKind {
 pub struct For {
     /// `outer: for ...`: the name `break outer;` and `continue outer;` use.
     pub label: Option<String>,
+    /// `for (const ...)` or `for (let ...)`; `Pattern` in `[x in xs -> ...]`.
+    pub binding: Binding,
     pub sources: Vec<ForSource>,
     pub filter: Option<Expr>,
     pub body: ForBody,
@@ -1346,11 +1379,11 @@ pub struct ForSource {
 
 #[derive(Debug, Clone)]
 pub enum ForBody {
-    /// `[for ... => value]`: a list.
+    /// `[x in xs -> value]`: a list.
     List(Expr),
-    /// `{for ... => [key]: value}`: a map.
+    /// `{x in xs -> [key]: value}`: a map.
     Map(Expr, Expr),
-    /// `for ... { statements }`: a statement.
+    /// `for (const x in xs) { statements }`: a statement.
     Each(Vec<Stmt>),
 }
 
@@ -1394,6 +1427,8 @@ impl For {
 #[derive(Debug, Clone)]
 pub struct MatchArm {
     pub pattern: Pattern,
+    /// The pattern's names can be assigned (from `if (let ...)`).
+    pub assignable: bool,
     pub guard: Option<Expr>,
     pub body: ArmBody,
     pub span: Span,
@@ -1607,6 +1642,7 @@ impl Stmt {
             Stmt::While { pattern, cond, .. } => std::iter::once(cond).chain(pattern.iter().flat_map(|p| p.keys())).collect(),
             Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
+            Stmt::FieldAssign { target, value, .. } => vec![target, value],
             Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => vec![],
         }
     }
@@ -1619,7 +1655,7 @@ impl Stmt {
                 std::iter::once(then_body.as_slice()).chain(else_body.as_deref()).collect()
             }
             Stmt::LetPattern { else_body: Some(b), .. } => vec![b.as_slice()],
-            Stmt::While { body, .. } => vec![body.as_slice()],
+            Stmt::While { body, init, step, .. } => vec![init.as_slice(), body.as_slice(), step.as_slice()],
             _ => vec![],
         };
         let mut out = own;
@@ -1637,6 +1673,7 @@ impl Stmt {
             Stmt::While { pattern, cond, .. } => std::iter::once(cond).chain(pattern.iter_mut().flat_map(|p| p.keys_mut())).collect(),
             Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
+            Stmt::FieldAssign { target, value, .. } => vec![target, value],
             Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => vec![],
         }
     }
@@ -1662,14 +1699,16 @@ impl Stmt {
                     out.push(b);
                 }
             }
-            Stmt::While { pattern, cond, body, .. } => {
+            Stmt::While { pattern, cond, body, init, step, .. } => {
                 expr_blocks_mut(cond, &mut out);
                 for p in pattern.iter_mut() {
                     for k in p.keys_mut() {
                         expr_blocks_mut(k, &mut out);
                     }
                 }
+                out.push(init);
                 out.push(body);
+                out.push(step);
             }
             Stmt::IfLet { pattern, value, then_body, else_body, .. } => {
                 expr_blocks_mut(value, &mut out);
@@ -1683,6 +1722,10 @@ impl Stmt {
             }
             Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => {
                 expr_blocks_mut(e, &mut out)
+            }
+            Stmt::FieldAssign { target, value, .. } => {
+                expr_blocks_mut(target, &mut out);
+                expr_blocks_mut(value, &mut out);
             }
             Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }

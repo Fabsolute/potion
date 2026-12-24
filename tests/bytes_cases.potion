@@ -2,7 +2,7 @@ module ByteCases {
     export function sum(b: bytes): int {
         let total = 0;
         let left = b;
-        while let bytes[u8(x), ...rest] = left {
+        while (const bytes[u8(x), ...rest] = left) {
             total = total + x;
             left = rest;
         }
@@ -11,14 +11,14 @@ module ByteCases {
 
     export function firsts(xs: list<bytes>): list<int> {
         let out: list<int> = [];
-        for bytes[u8(x), ..._] in xs {
+        for (const bytes[u8(x), ..._] in xs) {
             out = [x, ...out];
         }
         return out;
     }
 
     export function tag(b: bytes): int {
-        return match b {
+        return match (b) {
             bytes[1, ...r] | bytes[2, ...r] -> Bytes.size(r),
             bytes["GET ", ...path] -> 100 + Bytes.size(path),
             bytes[i8(-1)] -> -1,
@@ -30,7 +30,7 @@ module ByteCases {
 
     // The size comes from a variable outside the pattern.
     export function take(b: bytes, n: int): Option<bytes> {
-        let bytes[bytes(head, n), ..._] = b else {
+        const bytes[bytes(head, n), ..._] = b else {
             return :none;
         };
         return (:ok, head);
@@ -41,7 +41,7 @@ module ByteCases {
     }
 
     export function read(b: bytes): (int, int, float, float) | :none {
-        return match b {
+        return match (b) {
             bytes[i16(a), u24le(c), f32(x), f64le(y), ..._] -> (a, c, x, y),
             _ -> :none,
         };
@@ -52,7 +52,7 @@ module ByteCases {
     }
 
     export function lib(): (int, bytes, bytes, bytes, string, Option<bytes>, Option<bytes>, Option<bytes>, Option<string>, Option<string>, bytes, bytes) {
-        let b = bytes[1, 2, 3];
+        const b = bytes[1, 2, 3];
         return (
             Bytes.size(b), Bytes.slice(b, 1, 5), Bytes.slice(b, 3, 1), Bytes.slice(b, -1, 2),
             Bytes.to_hex(bytes[0xCA, 0xFE]), Bytes.from_hex("CAfe"), Bytes.from_hex("abc"), Bytes.from_hex("zz"),
@@ -69,22 +69,22 @@ module ByteCases {
     export function wide_numbers(x: int): bytes {
         let n = 1;
         n = n + 1;
-        let w = bytes[u128(x)];
-        let bytes[bytes(head, n), ..._] = w else {
+        const w = bytes[u128(x)];
+        const bytes[bytes(head, n), ..._] = w else {
             return bytes[];
         };
         return head;
     }
 
     export function guarded(b: bytes, n: int): int {
-        return match n {
+        return match (n) {
             x if b == bytes[u8(5), "a"] -> x,
             _ -> 0,
         };
     }
 
     export function either(v: bytes | int): int {
-        return match v {
+        return match (v) {
             bytes[1] -> 1,
             n: int -> n,
             _ -> 3,
@@ -93,28 +93,28 @@ module ByteCases {
 
     // Computed sizes.
     export function framed(p: bytes): Option<bytes> {
-        return match p {
+        return match (p) {
             bytes[u16(len), bytes(body, len - 2), ..._] -> (:ok, body),
             _ -> :none,
         };
     }
 
     export function after_prefix(p: bytes, prefix: bytes): Option<bytes> {
-        let bytes[bytes(_, Bytes.size(prefix)), ...rest] = p else {
+        const bytes[bytes(_, Bytes.size(prefix)), ...rest] = p else {
             return :none;
         };
         return (:ok, rest);
     }
 
     export function by_map(p: bytes, m: map<atom, int>): Option<bytes> {
-        return match p {
+        return match (p) {
             bytes[bytes(x, m.size), ..._] -> (:ok, x),
             _ -> :none,
         };
     }
 
     export function divided(p: bytes, d: int): Option<bytes> {
-        return match p {
+        return match (p) {
             bytes[bytes(x, 4 / d), ..._] -> (:ok, x),
             _ -> :none,
         };
@@ -122,14 +122,14 @@ module ByteCases {
 
     // The segment's `n` wins over the parameter `n`.
     export function inner_name(p: bytes, n: int): Option<bytes> {
-        return match p {
+        return match (p) {
             bytes[u8(n), bytes(x, n * 2), ..._] -> (:ok, x),
             _ -> :none,
         };
     }
 
     export function long(b: bytes): bool {
-        return match b {
+        return match (b) {
             x if Bytes.size(x) > 2 -> true,
             _ -> false,
         };

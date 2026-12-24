@@ -19,7 +19,7 @@ module Generics {
     }
 
     export function get<K, V>(m: map<K, V>, key: K): Option<V> {
-        let {[key]: value} = m else {
+        const {[key]: value} = m else {
             return :none;
         };
         return (:ok, value);
@@ -41,7 +41,7 @@ module Generics {
     }
 
     export function swap<A, B>(pair: (A, B)): (B, A) {
-        let (a, b) = pair;
+        const (a, b) = pair;
         return (b, a);
     }
 
@@ -51,7 +51,7 @@ module Generics {
 
     // `?` works on `Option` and `Result`.
     export function first_of_first<T>(xss: list<list<T>>): Option<T> {
-        let xs = first(xss)?;
+        const xs = first(xss)?;
         return first(xs);
     }
 
@@ -67,8 +67,8 @@ module Generics {
     }
 
     export function demo(): (string, int) {
-        let price = or_default(get({tea: 3, coffee: 5}, :tea), 0);
-        let name = or_default(first(["ada", "grace"]), "nobody");
+        const price = or_default(get({tea: 3, coffee: 5}, :tea), 0);
+        const name = or_default(first(["ada", "grace"]), "nobody");
         return swap((price + count([1, 2, 1], 1), name));
     }
 }

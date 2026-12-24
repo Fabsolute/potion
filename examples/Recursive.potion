@@ -19,7 +19,7 @@ module Recursive {
     export type Item = (:file, string, int) | Folder;
 
     export function size(j: Json): int {
-        return match j {
+        return match (j) {
             items: list<Json> -> List.reduce(items, 1, (n, item) => n + size(item)),
             fields: map<string, Json> -> List.reduce(Map.values(fields), 1, (n, v) => n + size(v)),
             _ -> 1,
@@ -27,7 +27,7 @@ module Recursive {
     }
 
     export function insert(t: Tree<int>, x: int): Tree<int> {
-        return match t {
+        return match (t) {
             :leaf -> (:node, :leaf, x, :leaf),
             (:node, l, v, r) if x < v -> (:node, insert(l, x), v, r),
             (:node, l, v, r) -> (:node, l, v, insert(r, x)),
@@ -35,7 +35,7 @@ module Recursive {
     }
 
     export function to_list<T>(t: Tree<T>): list<T> {
-        return match t {
+        return match (t) {
             :leaf -> [],
             (:node, l, v, r) -> [...to_list(l), v, ...to_list(r)],
         };
@@ -43,7 +43,7 @@ module Recursive {
 
     export function from_list(xs: list<int>): Tree<int> {
         let t: Tree<int> = :leaf;
-        for x in xs {
+        for (const x in xs) {
             t = insert(t, x);
         }
         return t;
@@ -64,7 +64,7 @@ module Recursive {
     }
 
     export function total(item: Item): int {
-        return match item {
+        return match (item) {
             (:file, _, size) -> size,
             f: Folder -> List.reduce(f.items, 0, (n, i) => n + total(i)),
         };
@@ -72,9 +72,9 @@ module Recursive {
 
     export function demo(): (int, list<int>, Msg, int) receives Msg {
         // The expected type decides: this list is a `Json`.
-        let doc: Json = [1, 2.5, "three", {["ok"]: true, ["none"]: :null}];
-        let docs = Folder("docs", items: [(:file, "a.txt", 10), (:file, "b.txt", 20)]);
-        let root = Folder("root", items: [docs, (:file, "c.txt", 5)]);
+        const doc: Json = [1, 2.5, "three", {["ok"]: true, ["none"]: :null}];
+        const docs = Folder("docs", items: [(:file, "a.txt", 10), (:file, "b.txt", 20)]);
+        const root = Folder("root", items: [docs, (:file, "c.txt", 5)]);
         return (size(doc), to_list(from_list([5, 2, 8, 1, 9])), ping(), total(root));
     }
 }

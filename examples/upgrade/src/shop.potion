@@ -1,6 +1,6 @@
 module Shop {
     export function demo(): float {
-        let cart = Cart.start();
+        const cart = Cart.start();
         cart.add(Line(name: "tea", euros: 2.5, count: 2));
         cart.add(Line(name: "cake", euros: 3.0));
         return cart.total();

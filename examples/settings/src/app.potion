@@ -13,14 +13,14 @@ supervisor App {
 module Settings {
     // Values are strings: `Int.parse` turns one into a number.
     export function port(): int {
-        return match Env.get("PORT") {
+        return match (Env.get("PORT")) {
             (:ok, text) -> Option.unwrap_or(Int.parse(text), 8080),
             :none -> 8080,
         };
     }
 
     export function greeting(): string {
-        let suffix = Option.unwrap_or(Env.get("SUFFIX"), "!");
+        const suffix = Option.unwrap_or(Env.get("SUFFIX"), "!");
         return "${Option.unwrap_or(Env.get("GREETING"), "Welcome")}${suffix}";
     }
 

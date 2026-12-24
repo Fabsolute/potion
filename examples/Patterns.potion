@@ -27,18 +27,18 @@ module Patterns {
 
     // Several patterns in one arm; they bind the same names.
     export function day_off(day: (:holiday, string) | (:vacation, string) | :sat | :sun | :work): string {
-        return match day {
+        return match (day) {
             :sat | :sun -> "weekend",
             (:holiday, name) | (:vacation, name) -> name,
             :work -> "no",
         };
     }
 
-    // `if let`: the block runs if the value matches; the function goes on
-    // after it either way.
+    // `if (const ...)`: the block runs if the value matches; the function
+    // goes on after it either way.
     export function first_big(prices: list<int>): string {
-        if let [first, ..._] = prices {
-            if first > 100 {
+        if (const [first, ..._] = prices) {
+            if (first > 100) {
                 return "big";
             }
         } else {
@@ -50,7 +50,7 @@ module Patterns {
     // `as` nests; a list pattern in `let` needs a list of the right length
     // (here at least one element), or it raises.
     export function first_pair(pairs: list<(int, int)>): (int, (int, int), list<(int, int)>) {
-        let [(a, _) as first, ...rest] = pairs;
+        const [(a, _) as first, ...rest] = pairs;
         return (a, first, rest);
     }
 }

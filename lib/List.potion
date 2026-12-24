@@ -97,7 +97,7 @@ module List {
                 return :none;
             }
             [x, ...rest] -> {
-                if test(x) {
+                if (test(x)) {
                     return (:ok, x);
                 }
                 return find(rest, test);
@@ -114,9 +114,9 @@ module List {
     // The elements in increasing order of `key(x)`; elements with equal keys
     // keep their order: `sort_by(words, String.length)`.
     export function sort_by<T, K>(xs: list<T>, key: (T) => K): list<T> {
-        let keyed = lists.keysort(1, lists.map((x) => (key(x), x), xs));
+        const keyed = lists.keysort(1, lists.map((x) => (key(x), x), xs));
         return lists.map((pair: (K, T)) => {
-            let (_, x) = pair;
+            const (_, x) = pair;
             return x;
         }, keyed);
     }

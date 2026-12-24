@@ -6,12 +6,12 @@
 pure module Crypto {
     // a * b mod m without overflowing 64 bits (a, b < m < 2^62): double-and-add.
     export function mulmod(a: int64, b: int64, m: int64): int64 {
-        if b == 0 {
+        if (b == 0) {
             return 0;
         }
-        let half = mulmod(a, b / 2, m);
-        let twice = (half + half) % m;
-        if b % 2 == 1 {
+        const half = mulmod(a, b / 2, m);
+        const twice = (half + half) % m;
+        if (b % 2 == 1) {
             return (twice + a) % m;
         }
         return twice;
@@ -19,19 +19,19 @@ pure module Crypto {
 
     // base^exp mod m: square-and-multiply.
     export function powmod(base: int64, exp: int64, m: int64): int64 {
-        if exp == 0 {
+        if (exp == 0) {
             return 1 % m;
         }
-        let half = powmod(base, exp / 2, m);
-        let sq = mulmod(half, half, m);
-        if exp % 2 == 1 {
+        const half = powmod(base, exp / 2, m);
+        const sq = mulmod(half, half, m);
+        if (exp % 2 == 1) {
             return mulmod(sq, base % m, m);
         }
         return sq;
     }
 
     export function gcd(a: int64, b: int64): int64 {
-        if b == 0 {
+        if (b == 0) {
             return a;
         }
         return gcd(b, a % b);
@@ -39,31 +39,31 @@ pure module Crypto {
 
     // Modular inverse via the extended Euclidean algorithm (0 if none exists).
     export function modinv(a: int64, m: int64): int64 {
-        if gcd(a, m) != 1 {
+        if (gcd(a, m) != 1) {
             return 0;
         }
-        let s = egcd(a % m, m, 1, 0);
+        const s = egcd(a % m, m, 1, 0);
         return (s % m + m) % m;
     }
 
     function egcd(r0: int64, r1: int64, s0: int64, s1: int64): int64 {
-        if r1 == 0 {
+        if (r1 == 0) {
             return s0;
         }
-        let q = r0 / r1;
+        const q = r0 / r1;
         return egcd(r1, r0 - q * r1, s1, s0 - q * s1);
     }
 
     // n - 1 = d * 2^s with d odd; returns d (s comes from `twos`).
     function odd_part(d: int64): int64 {
-        if d % 2 == 0 {
+        if (d % 2 == 0) {
             return odd_part(d / 2);
         }
         return d;
     }
 
     function twos(d: int64): int64 {
-        if d % 2 == 0 {
+        if (d % 2 == 0) {
             return 1 + twos(d / 2);
         }
         return 0;
@@ -71,24 +71,24 @@ pure module Crypto {
 
     // One Miller-Rabin round: is n a strong probable prime to base a?
     function strong_probable_prime(n: int64, a: int64): bool {
-        let base = a % n;
-        if base == 0 {
+        const base = a % n;
+        if (base == 0) {
             return true;
         }
-        let d = odd_part(n - 1);
-        let x = powmod(base, d, n);
-        if x == 1 || x == n - 1 {
+        const d = odd_part(n - 1);
+        const x = powmod(base, d, n);
+        if (x == 1 || x == n - 1) {
             return true;
         }
         return square_until(x, twos(n - 1) - 1, n);
     }
 
     function square_until(x: int64, rounds: int64, n: int64): bool {
-        if rounds == 0 {
+        if (rounds == 0) {
             return false;
         }
-        let y = mulmod(x, x, n);
-        if y == n - 1 {
+        const y = mulmod(x, x, n);
+        if (y == n - 1) {
             return true;
         }
         return square_until(y, rounds - 1, n);
@@ -96,13 +96,13 @@ pure module Crypto {
 
     // Deterministic for every n < 2^64 (bases from Jim Sinclair).
     export function is_prime(n: int64): bool {
-        if n < 2 {
+        if (n < 2) {
             return false;
         }
-        if n < 4 {
+        if (n < 4) {
             return true;
         }
-        if n % 2 == 0 {
+        if (n % 2 == 0) {
             return false;
         }
         return strong_probable_prime(n, 2)
@@ -115,7 +115,7 @@ pure module Crypto {
     }
 
     export function next_prime(n: int64): int64 {
-        if is_prime(n) {
+        if (is_prime(n)) {
             return n;
         }
         return next_prime(n + 1);

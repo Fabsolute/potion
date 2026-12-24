@@ -17,10 +17,10 @@ module Inline {
 
     // Several statements and early returns are fine.
     export inline function clamp(x: int, low: int, high: int): int {
-        if x < low {
+        if (x < low) {
             return low;
         }
-        if x > high {
+        if (x > high) {
             return high;
         }
         return x;
@@ -28,7 +28,7 @@ module Inline {
 
     // `?` leaves the inlined body with the error, not the caller.
     export inline function next_id(last: Result<int, string>): Result<int, string> {
-        let id = last?;
+        const id = last?;
         return (:ok, id + 1);
     }
 
@@ -38,7 +38,7 @@ module Inline {
     }
 
     export function demo(): (list<int>, int, int, Result<int, string>, Result<int, string>, list<list<int>>) {
-        let x = 4;
+        const x = 4;
         return (
             backwards([1, 2, 3]),
             clamp(square(x), 0, 10),

@@ -56,14 +56,14 @@ module Structs {
     }
 
     export function average_age(users: list<User>): int {
-        let t = List.reduce(users, Tally(), (acc, u) => acc.add(u.age));
+        const t = List.reduce(users, Tally(), (acc, u) => acc.add(u.age));
         return t.total / t.count;
     }
 
     function describe(pet: Pet): string {
         // A pattern takes the fields like a construction: positional
         // ones in field order, then named ones; the rest are ignored.
-        return match pet {
+        return match (pet) {
             Cat(name, lives: 9) -> String.join([name, "(a young cat)"], " "),
             Cat(name) -> name,
             d: Dog -> String.join([d.name, "(a dog)"], " "),
@@ -71,7 +71,7 @@ module Structs {
     }
 
     function status(user: User): string {
-        return match user {
+        return match (user) {
             User(name, active: false) -> String.join([name, "is away"], " "),
             User(name, age: 0) -> String.join([name, "is new"], " "),
             User(name) -> name,
@@ -80,15 +80,15 @@ module Structs {
 
     export function demo(): (string, int, list<string>, list<string>, string, int) {
         // Positional fields in order, then named ones; `active` has a default.
-        let ada = User("Ada", age: 36).birthday();
+        const ada = User("Ada", age: 36).birthday();
         // Without parentheses, `ada.with_title` is a function value with
         // `ada` filled in: `(title) => ada.with_title(title)`.
-        let titled = List.map(["Dr.", "Prof."], ada.with_title);
+        const titled = List.map(["Dr.", "Prof."], ada.with_title);
         // The struct's functions also work as plain functions and in pipes.
-        let older = List.map([ada, User.guest()], User.birthday);
-        let names = List.map(older, (u) => status(u));
-        let pets: list<Pet> = [Cat("Tom"), Dog("Rex"), Cat("Old Tom", lives: 1)];
-        let page = Page(["a", "b", "c"], next: 3);
+        const older = List.map([ada, User.guest()], User.birthday);
+        const names = List.map(older, (u) => status(u));
+        const pets: list<Pet> = [Cat("Tom"), Dog("Rex"), Cat("Old Tom", lives: 1)];
+        const page = Page(["a", "b", "c"], next: 3);
         return (
             ada |> User.with_title("Ms.") |> status(),
             ada.age,

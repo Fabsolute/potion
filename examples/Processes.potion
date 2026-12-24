@@ -27,17 +27,17 @@ module Processes {
     }
 
     function increment(c: pid<CounterMessage>, times: int) {
-        if times > 0 {
+        if (times > 0) {
             send(c, :increment);
             increment(c, times - 1);
         }
     }
 
     export function count_to(n: int): Option<int> receives int {
-        let c = spawn counter(0);      // pid<CounterMessage>
+        const c = spawn counter(0);      // pid<CounterMessage>
         increment(c, n);
         send(c, (:get, self()));
-        let total = wait_for_number(1000);
+        const total = wait_for_number(1000);
         send(c, :stop);
         return total;
     }

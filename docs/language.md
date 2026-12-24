@@ -56,14 +56,14 @@ result is a `string`.
 ```potion
 module Greet {
     function day(n: int): :weekday | :weekend {
-        return match n % 7 {
+        return match (n % 7) {
             5 | 6 -> :weekend,
             _ -> :weekday,
         };
     }
 
     export function greet(name: string, visits: int, rate: float, nick: Option<string>): string {
-        let shown = Option.unwrap_or(nick, name);
+        const shown = Option.unwrap_or(nick, name);
         return "Hello ${shown}! Visit ${visits + 1} on a ${day(visits)}, ${rate * 100.0}% done, ${visits > 3}";
     }
 }
@@ -92,23 +92,23 @@ module Greet {
 ```potion
 module Tuples {
     export function divide(a: int, b: int): (atom, int) {
-        if b == 0 {
+        if (b == 0) {
             return (:error, 0);
         }
         return (:ok, a / b);
     }
 
     export function quotient(a: int, b: int): int {
-        let (status, value) = divide(a, b);   // take a tuple apart
-        if status == :ok {
+        const (status, value) = divide(a, b);   // take a tuple apart
+        if (status == :ok) {
             return value;
         }
-        let (_, zero) = divide(a, b);         // `_` skips an element
+        const (_, zero) = divide(a, b);         // `_` skips an element
         return zero;
     }
 
     export function nested(): int {
-        let (a, (b, c)) = (1, (2, 3));
+        const (a, (b, c)) = (1, (2, 3));
         return a + b + c;
     }
 
@@ -136,18 +136,18 @@ module Lists {
         if (xs == []) {
             return 0;
         }
-        let [first, ...rest] = xs;            // first element and the rest
+        const [first, ...rest] = xs;            // first element and the rest
         return first + sum(rest);
     }
 
     export function build(xs: list<int>): list<int> {
-        let more = [0, ...xs];                // in front: no copy of `xs`
+        const more = [0, ...xs];                // in front: no copy of `xs`
         return [...more, 4, ...[5, 6]];       // `++`: copies the left side
     }
 
     export function pair(xs: list<int>): int {
-        let [a, b] = xs;                      // exactly two elements
-        let [c, _, ..._] = xs;                // two or more
+        const [a, b] = xs;                      // exactly two elements
+        const [c, _, ..._] = xs;                // two or more
         return a + b + c;
     }
 }
@@ -179,7 +179,7 @@ module Maps {
     }
 
     export function read(): int {
-        let s = stock();
+        const s = stock();
         return s.tea + s[:coffee];            // `s.tea` is `s[:tea]`
     }
 
@@ -188,7 +188,7 @@ module Maps {
     }
 
     export function restock(item: atom, amount: int): map<atom, int> {
-        let s = stock();
+        const s = stock();
         return {...s, [item]: s[item] + amount, cake: 1};   // add or replace keys
     }
 
@@ -197,18 +197,18 @@ module Maps {
     }
 
     export function take_apart(): int {
-        let {tea, coffee: c} = stock();       // other keys may exist
+        const {tea, coffee: c} = stock();       // other keys may exist
         return tea + c;
     }
 
     export function shorthand(): map<atom, string> {
-        let tea = "green";
-        let coffee = "black";
+        const tea = "green";
+        const coffee = "black";
         return {tea, coffee};                 // `{tea: tea, coffee: coffee}`
     }
 
     export function nested(): int {
-        let shop = {stock: stock(), minimum: {tea: 5}};
+        const shop = {stock: stock(), minimum: {tea: 5}};
         return shop.minimum.tea;
     }
 }
@@ -305,21 +305,21 @@ module Shapes {
     type Msg = (:hello, pid<Msg>) | :bye;
 
     export function count(j: Json): int {
-        return match j {
+        return match (j) {
             items: list<Json> -> List.reduce(items, 1, (n, item) => n + count(item)),
             _ -> 1,
         };
     }
 
     export function size<T>(t: Tree<T>): int {
-        return match t {
+        return match (t) {
             :leaf -> 0,
             (:node, l, _, r) -> size(l) + 1 + size(r),
         };
     }
 
     export function demo(): int {
-        let doc: Json = [1, ["a", true], {["k"]: :null}];
+        const doc: Json = [1, ["a", true], {["k"]: :null}];
         return count(doc) + size((:node, :leaf, "x", :leaf));
     }
 }
@@ -381,7 +381,7 @@ module Matching {
     }
 
     export function halve(n: int): int {
-        let half = match (n % 2) {
+        const half = match (n % 2) {
             0 -> n / 2,
             _ -> {
                 return -1;                    // leaves `halve`
@@ -425,6 +425,10 @@ module Matching {
 - `match (value) { pattern -> result, ... }` is an expression. The first arm
   whose pattern matches (and whose `if` guard is true) runs. It compiles to
   an Erlang `case`.
+- The value goes in parentheses; without them it is an error that shows
+  them. `match (a, b) { ... }` matches the tuple `(a, b)`. An arm's guard
+  (`n if n > 100 ->`) takes no parentheses. The names an arm binds cannot
+  be assigned.
 - Patterns:
 
   | Pattern | Matches |
@@ -511,13 +515,13 @@ module Orders {
     }
 
     export function order(id: int): Result<int, string> {
-        let user = find_user(id)?;            // the int, or return the error
+        const user = find_user(id)?;            // the int, or return the error
         save(user)?;                          // `:ok`, or return the error
         return (:ok, user + 1);
     }
 
     export function order_or_zero(id: int): int {
-        let (:ok, user) = find_user(id) else {
+        const (:ok, user) = find_user(id) else {
             return 0;
         };
         return user;
@@ -556,14 +560,14 @@ module Orders {
 ```potion
 module Bank {
     export function withdraw(balance: int, amount: int): int {
-        if amount < 0 {
+        if (amount < 0) {
             raise "amount can't be negative";
         }
         return balance - amount;
     }
 
     export function price(plan: string): int {
-        return match plan {
+        return match (plan) {
             "basic" -> 10,
             "pro" -> 25,
             _ -> raise "unknown plan",
@@ -577,7 +581,7 @@ module Bank {
 
     export function total(plans: list<string>): Result<int, Failure> {
         let sum = 0;
-        for p in plans {
+        for (const p in plans) {
             sum = sum + try price(p)?;
         }
         return (:ok, sum);
@@ -627,14 +631,14 @@ module Wire {
     }
 
     export function decode(packet: bytes): Result<(int, bytes, bytes), :bad_packet> {
-        return match packet {
+        return match (packet) {
             bytes[u8(version), u16(size), bytes(body, size), ...rest] -> (:ok, (version, body, rest)),
             _ -> (:error, :bad_packet),
         };
     }
 
     export function is_png(data: bytes): bool {
-        if let bytes[0x89, "PNG", ..._] = data {
+        if (const bytes[0x89, "PNG", ..._] = data) {
             return true;
         }
         return false;
@@ -678,7 +682,7 @@ module Wire {
 - The whole is a number of full bytes: `bytes[u4(a), u4(b)]` is fine,
   `bytes[u4(a)]` alone is an error, and `...rest` starts on a whole byte.
 - `bytes[...]` patterns work wherever patterns do: `match`, `let ... else`,
-  `if let`, `while let` and `for`. A `match` on `bytes` needs a `_` arm.
+  `if (const ...)`, `while (const ...)` and `for`. A `match` on `bytes` needs a `_` arm.
 - `u8`, `u16` and the rest mean something only inside `bytes[...]`. Pure
   functions cannot use `bytes` yet.
 - `==` compares bytes by value.
@@ -708,7 +712,7 @@ module Boxes {
     }
 
     export function swap<A, B>(pair: (A, B)): (B, A) {
-        let (a, b) = pair;
+        const (a, b) = pair;
         return (b, a);
     }
 
@@ -755,7 +759,7 @@ module Boxes {
 
       // `Response<int>` is `Response<int, string>`, `Pair<int>` is `(int, int)`.
       export function first(p: Pair<int>): Response<int> {
-          let (a, _) = p;
+          const (a, _) = p;
           return (:ok, a);
       }
   }
@@ -795,9 +799,9 @@ module Ping {
     }
 
     export function ping(): atom receives atom {
-        let s = spawn server(0);              // pid<Message>
+        const s = spawn server(0);              // pid<Message>
         send(s, (:ping, self()));
-        let answer = receive {
+        const answer = receive {
             :pong -> :pong,
             _ -> :other,
             after 1000 -> :timeout,           // milliseconds
@@ -858,8 +862,8 @@ module Watch {
     }
 
     export function run(n: int): Option<ExitReason> receives :tick | Down<string> {
-        let m = monitor(spawn work(n), "work");
-        let result = receive {
+        const m = monitor(spawn work(n), "work");
+        const result = receive {
             (:down, _, reason) -> (:ok, reason),
             :tick -> :none,
             after 1000 -> :none,
@@ -895,7 +899,7 @@ module Watch {
 ```potion
 module Remind {
     export function run(): bool receives :ping {
-        let timer = send_after(self(), :ping, 5_000);
+        const timer = send_after(self(), :ping, 5_000);
         return cancel_timer(timer);
     }
 }
@@ -920,7 +924,7 @@ module Remind {
 module Functions {
     // Without a return type a function returns `void` (`ok` on the BEAM).
     export function log_twice(n: int) {
-        if n < 0 {
+        if (n < 0) {
             return;
         }
         twice(n);
@@ -931,7 +935,7 @@ module Functions {
     }
 
     export function factorial(n: int): int {
-        if n <= 1 {
+        if (n <= 1) {
             return 1;
         }
         return n * factorial(n - 1);
@@ -961,10 +965,10 @@ module Wrappers {
     }
 
     export inline function clamp(x: int, low: int, high: int): int {
-        if x < low {
+        if (x < low) {
             return low;
         }
-        if x > high {
+        if (x > high) {
             return high;
         }
         return x;
@@ -998,7 +1002,7 @@ module Wrappers {
 // error: inline function `count` calls itself
 module Loop {
     export inline function count(n: int): int {
-        if n == 0 {
+        if (n == 0) {
             return 0;
         }
         return count(n - 1);
@@ -1025,17 +1029,17 @@ module Lambdas {
     }
 
     export function demo(prices: list<int>): (int, int, int, list<int>, int, list<string>) {
-        let double = (x: int) => x * 2;
-        let big = List.filter(prices, (p) => p > 100);
-        let total = List.reduce(prices, 0, (sum, p) => sum + p);
-        let labels = List.map(prices, Int.to_string);
-        let triple = multiply_by(3);
+        const double = (x: int) => x * 2;
+        const big = List.filter(prices, (p) => p > 100);
+        const total = List.reduce(prices, 0, (sum, p) => sum + p);
+        const labels = List.map(prices, Int.to_string);
+        const triple = multiply_by(3);
         return (double(4), twice(double, 3), twice(add_one, 3), big, total + triple(1), labels);
     }
 
     export function sign(x: int): string {
-        let describe = (n: int) => {
-            if n > 0 {
+        const describe = (n: int) => {
+            if (n > 0) {
                 return "positive";      // leaves the lambda, not `sign`
             }
             return "other";
@@ -1044,7 +1048,7 @@ module Lambdas {
     }
 
     export function tea(): map<atom, int> {
-        let make = () => {tea: 3};      // a map, not a block
+        const make = () => {tea: 3};      // a map, not a block
         return make();
     }
 }
@@ -1072,7 +1076,7 @@ module Lambdas {
   module Snap {
       export function demo(): (int, int) {
           let n = 1;
-          let first = () => n as const;   // 1, the value now
+          const first = () => n as const;   // 1, the value now
           n = 10;
           return (first(), n);            // (1, 10)
       }
@@ -1108,12 +1112,13 @@ module Lambdas {
 module Statements {
     export function classify(score: int): atom {
         const limit = 50;               // the type is inferred
-        let bonus: int = 5;             // or written
+        const bonus: int = 5;           // or written
         let total = score + bonus;
         total = total * 2;              // a `let` can be assigned
-        if total >= limit * 2 {
+        total += 1;                     // `total = total + 1;`
+        if (total >= limit * 2) {
             return :high;
-        } else if total >= limit {
+        } else if (total >= limit) {
             return :medium;
         } else {
             return :low;
@@ -1126,7 +1131,19 @@ module Statements {
   `name = expr;` (a statement). `const name = expr;` declares one that
   cannot. Both take patterns: `let (a, b) = pair;`, `const (:ok, x) = r
   else { ... };`. Parameters can be assigned like `let`s; names bound by a
-  `match`, `if let` or `for` pattern cannot.
+  `match` arm, a comprehension, or a `const` pattern cannot.
+- `let` means "can be assigned" and `const` "cannot", everywhere: also in
+  `if (...)`, `while (...)` and `for (...)` (below). A `let` that is never
+  assigned gets a warning: ``total` is never reassigned, use `const``. A
+  pattern (`let (a, b) = t;`) warns only when none of its names is
+  assigned. Parameters are not warned about.
+- `x += e`, `x -= e`, `x *= e` and `x /= e` mean `x = x + e` (and so on),
+  with the same type rules; `x++` and `x--` mean `x += 1` and `x -= 1`.
+  They are statements (or the step of a `for`, below) and give no value:
+  `let a = i++;` is an error.
+- Only variables are assigned. `user.age = 37;` (or `user.age += 1;`) is an
+  error that shows the copy to make instead: `user = {...user, age: 37};`.
+  An element of a map or list (`m[k] = v;`) cannot be assigned either.
 - A variable keeps the type it was declared with. Without a written type
   it is the first value's: after `let state = :idle;`, `state = :busy;` is
   an error that shows the fix, `let state: :idle | :busy = :idle;`.
@@ -1134,32 +1151,36 @@ module Statements {
   parameters count as its top block): `let a = 4; let a = 5;` is an error
   that suggests `a = 5;`. A block inside may declare its own variable with
   an outer name; it ends with the block.
-- An assignment inside an `if`, `if let`, `match` or `for` block changes
-  the variable outside it: after `if c { total = 0; }`, `total` is 0 when
-  `c` was true.
-- `if cond { ... } else if cond { ... } else { ... }`. Conditions must be
-  `bool`. Variables declared in a block are only visible in it.
+- An assignment inside an `if`, `match` or loop block changes the variable
+  outside it: after `if (c) { total = 0; }`, `total` is 0 when `c` was
+  true.
+- `if (cond) { ... } else if (cond) { ... } else { ... }`. The condition
+  goes in parentheses (without them it is an error that shows them), and
+  must be a `bool`. Variables declared in a block are only visible in it.
 - `return expr;` and, in `void` functions, `return;`.
 
-### `if let`
+### `if (const ...)`
 
 ```potion
-module IfLet {
+module IfConst {
     function find_user(id: int): Option<string> {
-        if id == 1 {
+        if (id == 1) {
             return (:ok, "ann");
         }
         return :none;
     }
 
     export function greet(id: int, prices: list<int>): (string, int) {
-        let note = "first price";
-        if let (:ok, user) = find_user(id) {
+        const note = "first price";
+        if (const (:ok, user) = find_user(id)) {
             return (user, 0);
-        } else if let [_, second, ..._] = prices {
+        } else if (const [_, second, ..._] = prices) {
             return ("second price", second);
         }
-        if let (:ok, first) = List.first(prices) {
+        if (let (:ok, first) = List.first(prices)) {
+            if (first < 0) {
+                first = 0;                      // `let`: assignable in the block
+            }
             return (note, first);
         }
         return ("nobody", -1);
@@ -1167,45 +1188,59 @@ module IfLet {
 }
 ```
 
-- `if let pattern = value { ... }` runs the block, with the pattern's
+- `if (const pattern = value) { ... }` runs the block, with the pattern's
   names, if the value matches; otherwise the `else` block, if there is one.
   Either way the function goes on after it, unlike `let ... else`.
-- The names are only visible inside the first block. `else if` and
-  `else if let` chain.
+- With `let` instead of `const`, the names can be assigned in the block
+  (and the "never reassigned" warning applies to them).
+- The names are only visible inside the first block. `else if (...)` and
+  `else if (const ...)` chain.
 - It takes the same patterns as `match` arms, `|` groups included; there
   is no extra condition after the pattern. A pattern that matches every
-  value is an error (use `let`). Not in pure functions.
+  value is an error (use `const` or `let`). Not in pure functions.
 
 ### `for`
 
 ```potion
 module Loops {
-    export function demo(orders: list<(:paid, string, int) | (:open, string)>): (list<int>, map<string, int>, list<string>) {
-        let xs = [5, 120, 7];
-        let doubled = [for n in xs => n * 2];                    // a list
-        let big = [for n in xs if n > 100 => n];                 // with a filter
-        let prices = {for (name, price) in {"tea": 3} => [name]: price * 2};   // a map
-        let paid = [for (:paid, who, _) in orders => who];       // other orders are skipped
-        for n in 1..3 {                                          // a statement
-            List.length(xs);
+    export function demo(orders: list<(:paid, string, int) | (:open, string)>): (list<int>, map<string, int>, list<string>, int) {
+        const xs = [5, 120, 7];
+        const doubled = [n in xs -> n * 2];                    // a list
+        const big = [n in xs if n > 100 -> n];                 // with a filter
+        const prices = {(name, price) in {"tea": 3} -> [name]: price * 2};   // a map
+        const paid = [(:paid, who, _) in orders -> who];       // other orders are skipped
+        let total = 0;
+        for (const n in big) {                                 // a statement
+            total += n;
         }
-        return (doubled, prices, paid);
+        for (let i = 0; i < 3; i++) {                          // a counter
+            total += i;
+        }
+        return (doubled, prices, paid, total);
     }
 }
 ```
 
-- `[for ... => value]` makes a list, `{for ... => key: value}` a map (the
-  key written as in a map literal: `[name]: v`, `tea: v`), and `for ... {
-  ... }` on its own is a statement, with no value.
+- `[x in xs -> value]` makes a list and `{x in xs -> key: value}` a map
+  (the key written as in a map literal: `[name]: v`, `tea: v`). Their
+  names take no `const` or `let`, and cannot be assigned. `=>` is only for
+  lambdas: `[for x in xs => v]` is an error that shows the spelling.
+- `for (const x in xs) { ... }` is a statement, with no value. `const` or
+  `let` is required: with `const` the names cannot be assigned; with `let`
+  they can, for that round (the next element comes fresh). `for (x in xs)`
+  is an error that shows `for (const x in xs)`.
 - Sources: a list, a map (its elements are `(key, value)`), or a range of
   numbers `lo..hi`, both ends included; a range whose end is below its
   start is empty. Ranges exist only as a `for` source.
-- `for x in xs, y in ys`: the later sources run for every element of the
-  earlier ones, and see their names.
-- Each source has a pattern, as in `match`; an element that does not match
-  is skipped, in all three forms. `|` is not allowed in a `for` pattern.
+- `x in xs, y in ys`: the later sources run for every element of the
+  earlier ones, and see their names. In a statement one `const` or `let`
+  covers them all: `for (let x in xs, y in ys)`.
+- Each source has a pattern, as in `match`: `for (const (a, b) in pairs)`;
+  an element that does not match is skipped, in all three forms. `|` is
+  not allowed in a `for` pattern.
 - `if` takes any `bool` expression (not only what a guard allows), and sees
-  every source's names.
+  every source's names. In a statement it stays inside the parentheses:
+  `for (const n in xs if n > 100)`.
 - In the map form, a key made twice keeps the last value.
 - The body is not a lambda: it runs in the same process and function, so
   `self()`, `send`, `monitor` and `receive` work in it as outside.
@@ -1219,15 +1254,15 @@ module Loops {
   module Grid {
       export function scan(rows: list<list<int>>): int {
           let seen = 0;
-          outer: for row in rows {
-              for cell in row {
-                  if cell == 0 {
+          outer: for (const row in rows) {
+              for (const cell in row) {
+                  if (cell == 0) {
                       continue outer;   // the next row
                   }
-                  if cell < 0 {
+                  if (cell < 0) {
                       break outer;      // leaves both loops
                   }
-                  seen = seen + 1;
+                  seen++;
               }
           }
           return seen;
@@ -1240,14 +1275,43 @@ module Loops {
   `break 2`. They cannot leave a loop from inside a lambda. A label that no
   `break` or `continue` inside the loop names gets a warning (``label
   `outer` is never used``); removing the label is the only way to silence it.
-- `break`, `continue`, `return` and `?` are not allowed in `[for ...]`
-  and `{for ...}`, nor `?` in a `for` head. Not in pure functions yet.
+- `break`, `continue`, `return` and `?` are not allowed in a comprehension,
+  nor `?` in a `for` head. Not in pure functions yet.
 - A `for` statement's elements are taken before its body runs; the `if`
   filter is tested for each element when its turn comes, so it sees the
   values the body assigned. Each round runs in constant stack space.
-- `[for]` and `{for}` compile to Erlang list and map comprehensions; a
-  `for` statement to a recursive fun that carries the variables its body
+- Comprehensions compile to Erlang list and map comprehensions; a `for`
+  statement to a recursive fun that carries the variables its body
   assigns.
+
+#### `for (let i = 0; i < n; i++)`
+
+```potion
+module Counting {
+    export function evens_below(n: int): list<int> {
+        let out: list<int> = [];
+        for (let i = 0; i < n; i += 2) {
+            out = [...out, i];
+        }
+        return out;
+    }
+}
+```
+
+- The three parts are a `let` (only `let`: the counter changes), a `bool`
+  condition, and a step that assigns a variable (`i++`, `i += 2`,
+  `i = i * 2`). All three are required: `for (;;)` is an error that
+  suggests `while (true)`.
+- The counter is visible only in the loop. An assignment to it in the body
+  carries over to the next round. After each round, also after
+  `continue` (and a `continue outer` from an inner loop), the step runs,
+  then the condition.
+- `break`, `return`, `?` and labels work as in the other loops; `?` cannot
+  be used in the head.
+- A lambda made in the body reads the counter's value of that round, as
+  `i as const` would.
+- The "may never end" warning of `while` (below) covers it too, counting
+  the step's assignment. Each round runs in constant stack space.
 
 ### `while`
 
@@ -1256,12 +1320,12 @@ module Loops {
     export function collatz(start: int): int {
         let n = start;
         let steps = 0;
-        while n != 1 {
-            n = match n % 2 {
+        while (n != 1) {
+            n = match (n % 2) {
                 0 -> n / 2,
                 _ -> 3 * n + 1,
             };
-            steps = steps + 1;
+            steps++;
         }
         return steps;
     }
@@ -1269,8 +1333,8 @@ module Loops {
     export function drain(queue: list<int>): int {
         let rest = queue;
         let total = 0;
-        while let [first, ...more] = rest {
-            total = total + first;
+        while (const [first, ...more] = rest) {
+            total += first;
             rest = more;
         }
         return total;
@@ -1278,27 +1342,30 @@ module Loops {
 
     export function first_square_above(limit: int): int {
         let k = 1;
-        while true {
-            if k * k > limit {
+        while (true) {
+            if (k * k > limit) {
                 return k * k;
             }
-            k = k + 1;
+            k++;
         }
     }
 }
 ```
 
-- `while cond { ... }` runs the body while the condition (a `bool`, with
-  no parentheses) holds. `while let pattern = value { ... }` runs it while
+- `while (cond) { ... }` runs the body while the condition (a `bool`, in
+  parentheses) holds. `while (const pattern = value) { ... }` runs it while
   the value matches the pattern, with the pattern's names; the first value
   that does not match ends the loop. The condition or value is evaluated
   again before every round and sees what the body assigned.
+- With `while (let pattern = value)` the names can be assigned in the
+  body; an assignment lasts for that round only, since the names come
+  fresh from the value each round.
 - A statement with no value. `break`, `continue`, `return`, `?`,
   assignment to outer variables and labels (`outer: while ...`) work as in
   a `for` statement; `?` cannot be used in the condition. There is no
-  `do ... while` and no `[while ...]`. `|` is not allowed in a `while let`
-  pattern.
-- `while true { ... }` that no `break` leaves never ends, so a function
+  `do ... while` and no comprehension form. `|` is not allowed in a
+  `while (const ...)` pattern.
+- `while (true) { ... }` that no `break` leaves never ends, so a function
   needs no `return` after it.
 - A warning when a loop may never end: its condition reads only variables
   (no call or `receive`), the body assigns none of them, and nothing in it
@@ -1330,7 +1397,7 @@ list patterns.
 ```potion
 module Shipping {
     export function size(n: int): atom {
-        let size = n > 100 ? :big : :small;        // :big | :small
+        const size = n > 100 ? :big : :small;        // :big | :small
         return size;
     }
 
@@ -1368,7 +1435,7 @@ module Shipping {
 - `:` before a name starts an atom, so the second atom needs its own `:`:
   `c ? :big : :small`. In `c ? :big :small`, `small` is a variable.
 - A `{` on a side is a map, never a block. It works inside `${...}` and in
-  pure functions, not in guards or patterns; there is no `if let` form.
+  pure functions, not in guards or patterns; there is no form with a pattern.
 
 ### The pipe `|>`
 
@@ -1383,12 +1450,12 @@ module Pipes {
     }
 
     export function report(prices: list<int>, text: string): Option<(string, list<int>, int)> {
-        let big = prices
+        const big = prices
             |> List.filter((p) => p > 100)
             |> List.map(Int.to_string)
             |> String.join(", ");
-        let doubled = prices |> List.reverse() |> lists.map(double, _);
-        let n = text |> String.trim() |> Int.parse()?;
+        const doubled = prices |> List.reverse() |> lists.map(double, _);
+        const n = text |> String.trim() |> Int.parse()?;
         return (:ok, (big, doubled, n));
     }
 }
@@ -1487,9 +1554,9 @@ struct User(
 
 module Accounts {
     export function main(): string {
-        let ada = User("Ada", age: 36).birthday();
-        let titled = List.map(["Dr.", "Prof."], ada.with_title);
-        return match User.guest() {
+        const ada = User("Ada", age: 36).birthday();
+        const titled = List.map(["Dr.", "Prof."], ada.with_title);
+        return match (User.guest()) {
             User(name, active: false) -> name,
             User(name) -> String.join([name, ada.name], " and "),
         };
@@ -1532,7 +1599,7 @@ module Pets {
     type Pet = Cat | Dog;
 
     export function describe(pet: Pet): string {
-        return match pet {
+        return match (pet) {
             Cat(name, lives: 9) -> String.join([name, "(young)"], " "),
             Cat(name) -> name,
             d: Dog -> d.name,
@@ -1589,7 +1656,7 @@ module Shop {
     struct Item(name: string, price: int);
 
     export function total(prices: list<int>): int {
-        let items = List.map(prices, (p) => Item("thing", price: p));
+        const items = List.map(prices, (p) => Item("thing", price: p));
         return List.reduce(items, 0, (acc, i) => acc + i.price);
     }
 }
@@ -1630,7 +1697,7 @@ server Cache(items: map<string, string> = {}) {
 
     // `(reply, state)`: the reply and the new state.
     export call reload(state: Cache): (int, Cache) timeout 30_000 {
-        let items = {"tea": "green"};
+        const items = {"tea": "green"};
         return (Map.size(items), {...state, items: items});
     }
 
@@ -1639,7 +1706,7 @@ server Cache(items: map<string, string> = {}) {
     }
 
     receive(state: Cache, message: :clean | (:drop, string)): Cache {
-        return match message {
+        return match (message) {
             :clean -> {...state, items: {}},
             (:drop, key) -> {...state, items: Map.filter(state.items, (k, _) => k != key)},
         };
@@ -1648,7 +1715,7 @@ server Cache(items: map<string, string> = {}) {
 
 module Shop {
     export function demo(): Option<string> {
-        let cache = Cache.start();
+        const cache = Cache.start();
         cache.put("tea", "green");
         return cache.get("tea");
     }
@@ -1754,7 +1821,7 @@ module Site {
     export function demo(): int {
         App.start();
         App.Counter.add(1);
-        let errors = App.Errors;
+        const errors = App.Errors;
         errors.add(1);
         App.Gateway.pay(10);
         App.PaymentsEu.Ledger.add(100);
@@ -1801,7 +1868,7 @@ key.
 ```potion
 server Cart(user_id: int, limit: int = 10, items: list<string> = []) {
     export call add(state: Cart, item: string): (int, Cart) {
-        let items = [item, ...state.items];
+        const items = [item, ...state.items];
         return (List.length(items), {...state, items: items});
     }
 }
@@ -1822,8 +1889,8 @@ module Store {
     export function demo(): (int, list<int>, bool) {
         Shop.start();
         Shop.Cart(42).add("tea");
-        let n = Shop.Cart(42).add("milk");
-        let open = match Shop.Room.find("Lund", 3) {
+        const n = Shop.Cart(42).add("milk");
+        const open = match (Shop.Room.find("Lund", 3)) {
             (:ok, _) -> true,
             :none -> false,
         };
@@ -2176,8 +2243,8 @@ compiler and available to every program, with nothing to declare or import:
 ```potion
 module LibTour {
     export function tour(): (Option<int>, int, list<atom>, list<string>, Option<int>) {
-        let prices = {tea: 3, coffee: 5};
-        let words = String.split("a,b,c", ",");
+        const prices = {tea: 3, coffee: 5};
+        const words = String.split("a,b,c", ",");
         return (List.first([4, 5]), Map.get_or(prices, :cake, 0), Map.keys(prices),
             List.reverse(words), Int.parse("42"));
     }

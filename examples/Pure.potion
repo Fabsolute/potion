@@ -6,7 +6,7 @@ module Pure {
     }
 
     export pure function fact(n: int64): int64 {
-        if n <= 1 {
+        if (n <= 1) {
             return 1;
         }
         return n * fact(n - 1);
@@ -17,7 +17,7 @@ module Pure {
     }
 
     pure function sum_loop(n: int64, acc: int64): int64 {
-        if n == 0 {
+        if (n == 0) {
             return acc;
         }
         return sum_loop(n - 1, acc + n);
@@ -25,7 +25,7 @@ module Pure {
 
     // Not a tail call: uses stack depth.
     export pure function depth(n: int64): int64 {
-        if n == 0 {
+        if (n == 0) {
             return 0;
         }
         return 1 + depth(n - 1);
@@ -44,7 +44,7 @@ module Pure {
     }
 
     export pure function nothing(x: int64) {
-        if x > 0 {
+        if (x > 0) {
             return;
         }
     }

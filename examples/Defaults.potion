@@ -15,14 +15,14 @@ module Defaults {
     }
 
     function parse(text: string): Response<int> {
-        return match Int.parse(text) {
+        return match (Int.parse(text)) {
             (:ok, n) -> (:ok, n),
             :none -> (:error, "not a number: ${text}"),
         };
     }
 
     function status(code: int): Response<int, int> {
-        if code < 400 {
+        if (code < 400) {
             return (:ok, code);
         }
         return (:error, code);

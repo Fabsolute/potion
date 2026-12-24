@@ -3,7 +3,7 @@
 // int_overflow if the value does not fit. Pure functions use int64, not int.
 module Big {
     export function fact(n: int): int {
-        if n <= 1 {
+        if (n <= 1) {
             return 1;
         }
         return n * fact(n - 1);
@@ -14,14 +14,14 @@ module Big {
     }
 
     function fib_loop(n: int, a: int, b: int): int {
-        if n == 0 {
+        if (n == 0) {
             return a;
         }
         return fib_loop(n - 1, b, a + b);
     }
 
     export function pow2(n: int): int {
-        if n == 0 {
+        if (n == 0) {
             return 1;
         }
         return 2 * pow2(n - 1);
@@ -42,7 +42,7 @@ module Big {
     }
 
     function digits(x: int): int {
-        if x < 10 {
+        if (x < 10) {
             return 1;
         }
         return 1 + digits(x / 10);

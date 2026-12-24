@@ -1,0 +1,102 @@
+// Counting loops and assignment shorthands: `for (let i = 0; i < n; i++)`,
+// `for (let x in xs)`, `while (let ...)` and `if (let ...)` (whose names can
+// be assigned), and `+=`, `-=`, `*=`, `/=`, `++`, `--`.
+// Run: potion run examples/Counting.potion demo
+
+module Counting {
+    // The first `n` triangular numbers: 1, 3, 6, ...
+    export function triangles(n: int): list<int> {
+        let out: list<int> = [];
+        let sum = 0;
+        for (let i = 1; i <= n; i++) {
+            sum += i;
+            out = [...out, sum];
+        }
+        return out;
+    }
+
+    // `continue` runs the step too: the odd numbers below `n`, without 5.
+    export function odds(n: int): list<int> {
+        let out: list<int> = [];
+        for (let i = 1; i < n; i += 2) {
+            if (i == 5) {
+                continue;
+            }
+            out = [...out, i];
+        }
+        return out;
+    }
+
+    // The pairs `(i, j)` with `j < i`: `continue outer` runs the outer step.
+    export function pairs(n: int): list<(int, int)> {
+        let out: list<(int, int)> = [];
+        outer: for (let i = 0; i < n; i++) {
+            for (let j = 0; j < n; j++) {
+                if (j >= i) {
+                    continue outer;
+                }
+                out = [...out, (i, j)];
+            }
+        }
+        return out;
+    }
+
+    // Negative prices count as 0: `p` can be assigned, for its round.
+    export function total(prices: list<int>): int {
+        let sum = 0;
+        for (let p in prices) {
+            if (p < 0) {
+                p = 0;
+            }
+            sum += p;
+        }
+        return sum;
+    }
+
+    // Each number without its factors of 2: `n` comes fresh each round.
+    export function odd_parts(xs: list<int>): list<int> {
+        let rest = xs;
+        let out: list<int> = [];
+        while (let [n, ...more] = rest) {
+            while (n % 2 == 0) {
+                n /= 2;
+            }
+            out = [...out, n];
+            rest = more;
+        }
+        return out;
+    }
+
+    // `if (let ...)`: the name can be changed in the block.
+    export function first_scaled(xs: list<int>): int {
+        if (let [first, ..._] = xs) {
+            first *= 100;
+            first -= 1;
+            return first;
+        }
+        return 0;
+    }
+
+    export function countdown(from: int): list<int> {
+        let out: list<int> = [];
+        let n = from;
+        while (n > 0) {
+            out = [...out, n];
+            n--;
+        }
+        return out;
+    }
+
+    // A lambda made in the loop reads that round's counter.
+    export function multipliers(): list<int> {
+        let fs: list<(int) => int> = [];
+        for (let i = 1; i <= 3; i++) {
+            fs = [...fs, (x: int) => x * i];
+        }
+        return [f in fs -> f(10)];
+    }
+
+    export function demo(): (list<int>, list<int>, list<(int, int)>, int, list<int>, int, list<int>, list<int>) {
+        return (triangles(4), odds(10), pairs(3), total([5, -2, 7]), odd_parts([12, 7, 40]), first_scaled([3, 4]), countdown(3), multipliers());
+    }
+}

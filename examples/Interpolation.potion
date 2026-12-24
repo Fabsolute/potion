@@ -10,14 +10,14 @@ struct Order(id: int, items: list<string>, total: float) {
 
 module Interpolation {
     function day(n: int): :weekday | :weekend {
-        return match n % 7 {
+        return match (n % 7) {
             5 | 6 -> :weekend,
             _ -> :weekday,
         };
     }
 
     function discount(code: string): Result<int, string> {
-        return match code {
+        return match (code) {
             "WINTER" -> (:ok, 10),
             _ -> (:error, "unknown code: ${code}"),
         };
@@ -30,12 +30,12 @@ module Interpolation {
 
     // An `Option` is taken apart first: it could be `:none`.
     export function greeting(name: Option<string>, visits: int): string {
-        let who = Option.unwrap_or(name, "guest");
+        const who = Option.unwrap_or(name, "guest");
         return "Hello ${String.upper(who)}! Visit ${visits + 1}, a ${day(visits)}, costs $5 (\${not a value})";
     }
 
     export function demo(): (string, Result<string, string>, Result<string, string>, string) {
-        let order = Order(7, ["tea", "cake"], 12.5);
+        const order = Order(7, ["tea", "cake"], 12.5);
         return (greeting((:ok, "ada"), 5), receipt(order, "WINTER"), receipt(order, "SUMMER"), greeting(:none, 0));
     }
 }

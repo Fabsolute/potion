@@ -36,7 +36,7 @@ server Cache(items: map<string, string> = {}, reads: int = 0) {
     // Plain messages, from `send` and `send_after`. Messages of another
     // type are logged and dropped.
     receive(state: Cache, message: :clean | (:expire, string)): Cache {
-        return match message {
+        return match (message) {
             :clean -> after_clean(state),
             // A map update is a value after `->`.
             (:expire, key) -> {...state, items: Map.filter(state.items, (k, _) => k != key)},
@@ -58,16 +58,16 @@ module Servers {
     export function demo(): (Option<string>, Option<string>, Option<string>, int, Option<string>) {
         // `start` takes the fields like a construction and links the server
         // to the caller; `start_detached` does not link it.
-        let cache = Cache.start(items: {"tea": "green"});
+        const cache = Cache.start(items: {"tea": "green"});
         cache.put("coffee", "black");
-        let tea = cache.get("tea");
-        let taken = cache.take("coffee");
-        let gone = cache.get("coffee");
+        const tea = cache.get("tea");
+        const taken = cache.take("coffee");
+        const gone = cache.get("coffee");
         send(cache, (:expire, "tea"));
         // A `server<Cache>` is also a `pid<Cache.receive>`: here a
         // `pid<:clean | (:expire, string)>`.
         expire_later(cache, "milk");
-        let other = Cache.start_detached();
+        const other = Cache.start_detached();
         other.put("milk", "white");
         return (tea, taken, gone, cache.reads(), other.get("milk"));
     }
