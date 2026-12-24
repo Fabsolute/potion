@@ -2023,6 +2023,10 @@ struct FnGen {
     /// `split_for`): the id of its outermost part (none for that one), and
     /// how many parts are inside it.
     split: Option<(Option<u32>, usize)>,
+    /// The element variables of the outer parts of split `for`s around the
+    /// code: an inner part does not carry them (each round of an outer
+    /// part gives them fresh).
+    split_owned: Vec<String>,
 }
 
 /// A `for` statement being compiled: a recursive fun over its elements that
@@ -2483,7 +2487,10 @@ impl FnGen {
         if part.is_none() && f.sources.len() > 1 && f.sources.iter().any(|s| is_stream(&s.from)) {
             return self.split_for(l, f, rest, env, conts);
         }
-        let carried = carried_vars(body, &env);
+        let mut carried = carried_vars(body, &env);
+        if part.is_some_and(|(g, _)| g.is_some()) {
+            carried.retain(|o| !self.split_owned.contains(o));
+        }
         // A stream as the (only) source: `Gen(F)` asks `F` for an element.
         let stream = f.sources.len() == 1 && is_stream(&f.sources[0].from);
         // A first source `lo..hi` whose later sources cannot be seen being
@@ -2574,10 +2581,12 @@ impl FnGen {
         params0.extend(end_params.iter().cloned());
         let clause0 = format!("{{clause,{l},[{}],[],[{}]}}", params0.join(","), done_tuple(l, &end_params));
         let (carried_params, mut benv) = self.fresh_carried(l, &carried, &env);
+        let mut owned = Vec::new();
         let elem_vars: Vec<String> = names
             .iter()
             .map(|n| {
                 let v = self.fresh_var(n);
+                owned.push(v.clone());
                 // Assignable with `for (let ...)`, for the round.
                 bind(&mut benv, n, &v);
                 var(l, &v)
@@ -2588,7 +2597,12 @@ impl FnGen {
         let fun = lp.fun.clone();
         self.loops.push(lp);
         self.split = inner_part;
+        let before = self.split_owned.len();
+        if inner_part.is_some() {
+            self.split_owned.extend(owned);
+        }
         let mut code = self.seq(body, benv.clone(), &[], l);
+        self.split_owned.truncate(before);
         self.split = None;
         if let Some(g) = &f.filter {
             let test = format!("{{block,{l},[{}]}}", self.expr(g, &benv));

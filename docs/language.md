@@ -1670,9 +1670,10 @@ module Loops {
   `let` is required: with `const` the names cannot be assigned; with `let`
   they can, for that round (the next element comes fresh). `for (x in xs)`
   is an error that shows `for (const x in xs)`.
-- Sources: a list, a map (its elements are `(key, value)`), or a range of
-  numbers `lo..hi`, both ends included; a range whose end is below its
-  start is empty. Ranges exist only as a `for` source.
+- Sources: a list, a map (its elements are `(key, value)`), a
+  [stream](#streams), or a range of numbers `lo..hi`, both ends included;
+  a range whose end is below its start is empty. Ranges exist only as a
+  `for` source.
 - `x in xs, y in ys`: the later sources run for every element of the
   earlier ones, and see their names. In a statement one `const` or `let`
   covers them all: `for (let x in xs, y in ys)`.
@@ -1720,7 +1721,8 @@ module Loops {
   nor `?` in a `for` head. In pure functions, `for` works over ranges of
   numbers and in its three-part form; over lists and as a comprehension
   not yet.
-- A `for` statement's elements are taken before its body runs; the `if`
+- A `for` statement's elements are taken before its body runs (but for a
+  stream's, see [streams](#streams), and a range's, below); the `if`
   filter is tested for each element when its turn comes, so it sees the
   values the body assigned. Each round runs in constant stack space.
 - A range as the first source of a `for` statement makes no list: both

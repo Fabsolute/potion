@@ -112,14 +112,6 @@ fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             ));
         }
     }
-    // How a stream works at run time is the lib's own business yet.
-    if !lib {
-        for f in module.externs.iter().flat_map(|e| &e.functions) {
-            if f.params.iter().map(|p| &p.ty).chain(std::iter::once(&f.ret)).any(holds_stream) {
-                return Err(CompileError::new(format!("cannot use a `stream` in an `extern` declaration yet (`{}`)", f.name), f.span));
-            }
-        }
-    }
     for d in module.types.iter().filter(|d| d.native) {
         if !lib || module.name != "Core" {
             return Err(CompileError::new(
@@ -132,7 +124,7 @@ fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
 }
 
 /// Whether `t` has a `stream<T>` in it.
-fn holds_stream(t: &Type) -> bool {
+pub fn holds_stream(t: &Type) -> bool {
     match t {
         Type::Native(n, ts) => n == "stream" || ts.iter().any(holds_stream),
         Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) | Type::Rec(_, ts) => ts.iter().any(holds_stream),

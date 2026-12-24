@@ -471,7 +471,7 @@ fn pure_json_native_and_beam_agree() {
 
 struct Row(id: int64, kind: :a | :b = :a, size: int, tags: list<string> = [], at: Option<Point>) {}
 
-struct Pick(x: string | Json2.Mix) {}
+struct Pick(x: string | Json2.Mix, y: Option<Json2.Mix>, z: list<Json2.Mix> = []) {}
 
 module Json2 {
     // A union member that is the type being defined: `Mix` in `Pick`.
@@ -520,10 +520,14 @@ module Json2 {
 }
 "#;
     let mixes = [
-        (r#"[1,{"x":5},{"x":"s"},{"x":[2,{"x":{"x":3}}]}]"#, r#"[1,{"x":5},{"x":"s"},{"x":[2,{"x":{"x":3}}]}]"#),
+        (r#"[1,{"x":5},{"x":"s"},{"x":[2,{"x":{"x":3}}]}]"#, r#"[1,{"x":5,"y":null,"z":[]},{"x":"s","y":null,"z":[]},{"x":[2,{"x":{"x":3,"y":null,"z":[]},"y":null,"z":[]}],"y":null,"z":[]}]"#),
         (r#"{"x":true}"#, "x: expected object or int or array or string, found bool"),
         (r#"[{"x":null}]"#, "[0].x: expected object or int or array or string, found null"),
         (r#"{"y":1}"#, "x: expected object or int or array or string, found nothing (the field is missing)"),
+        // The type being defined, inside an `Option` and a list.
+        (r#"{"x":1,"y":true}"#, "y: expected object or int or array or null, found bool"),
+        (r#"{"x":1,"z":[true]}"#, "z[0]: expected object or int or array, found bool"),
+        (r#"{"x":1,"y":{"x":2},"z":[[3]]}"#, r#"{"x":1,"y":{"x":2,"y":null,"z":[]},"z":[[3]]}"#),
     ];
     let row = |fields: &str| format!("#{{'__struct__' => 'Elixir.Potion.Row', {fields}}}");
     let checks = vec![
@@ -4222,6 +4226,16 @@ fn streams() {
         return (pairs, [x in Stream.range(1, 3), y in Stream.from([x, 0]) -> x + y], {x in Stream.range(1, 3) -> [x]: x * x}, found);
     }
 
+    // `let` names come fresh with each element, also with several sources.
+    export function fresh(): list<int> {
+        let out: list<int> = [];
+        for (let a in Stream.range(1, 2), b in Stream.range(1, 3)) {
+            a = a * 10;
+            out = [...out, a];
+        }
+        return out;
+    }
+
     export function stopped(): Result<int, string> {
         for (const x in Stream.iterate(0, (n) => n + 1)) {
             if (x == 5) {
@@ -4248,6 +4262,7 @@ fn streams() {
             "'Potion.T':total_of('Potion.Stream':range(1, 4)) =:= 10 andalso 'Potion.T':total_of(none) =:= 0",
             "'Potion.T':sources() =:= {[{1, 1}, {2, 1}, {3, 1}, {3, 3}, {3, 4}], [2, 1, 4, 2, 6, 3], #{1 => 1, 2 => 4, 3 => 9}, 3}",
             "'Potion.T':stopped() =:= {error, <<\"five\">>}",
+            "'Potion.T':fresh() =:= [10, 10, 10, 20, 20, 20]",
         ],
     );
     let cases: &[(&str, &str)] = &[
@@ -4255,6 +4270,7 @@ fn streams() {
         ("module U { export function f(a: stream<int> | (() => int)): int { return 1; } }", "cannot be told apart at run time"),
         ("module U { export pure function f(a: stream<int>): int64 { return 1; } }", "cannot use `stream<int>` in a pure function yet"),
         ("extern module m { function g(s: stream<int>): int; }\nmodule U { export function f(): int { return 1; } }", "cannot use a `stream` in an `extern` declaration yet"),
+        ("extern module m { unchecked function g(s: U.S): int; }\nmodule U { export type S = stream<int>; export function f(): int { return 1; } }", "cannot use a `stream` in an `extern` declaration yet"),
         ("module U { export function f(): string { return Json.encode(Stream.range(1, 2)); } }", "has no JSON form"),
         ("module U { export function f(): stream<void> { return Stream.from([]); } }", "a stream cannot give `void`"),
     ];

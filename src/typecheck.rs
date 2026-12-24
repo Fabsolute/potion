@@ -381,6 +381,11 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
                 }
             }
             generic_signature(&f.type_params, &f.params, &f.ret, false, &f.name, f.span)?;
+            // How a stream works at run time is the lib's own business yet.
+            let lib = crate::builtin::FILES.iter().any(|(file, _)| file.strip_suffix(".potion") == Some(module.name.as_str()));
+            if !lib && f.params.iter().map(|p| &p.ty).chain(std::iter::once(&f.ret)).any(crate::parser::holds_stream) {
+                return Err(CompileError::new(format!("cannot use a `stream` in an `extern` declaration yet (`{}`)", f.name), f.span));
+            }
             // A run-time check sees a reference, not its tag.
             if !ext.rust && !f.unchecked {
                 if let Some(r) = untestable_in(&f.ret) {

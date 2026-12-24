@@ -71,25 +71,25 @@ found(V) when is_binary(V) -> "string";
 found(V) when is_list(V) -> "array";
 found(V) when is_map(V) -> "object".
 
-expected(int) -> "int";
-expected(int64) -> "int64";
-expected(float) -> "float";
-expected(bool) -> "bool";
-expected(string) -> "string";
-expected(null) -> "null";
-expected(json) -> "JSON";
-expected(date) -> "a date (\"2026-12-24\")";
-expected(datetime) -> "a date and time (\"2026-12-24T09:30:00Z\")";
-expected({list, _}) -> "array";
-expected({map, _}) -> "object";
-expected({struct, _, _}) -> "object";
-expected({option, D}) -> [expected(D), " or null"];
-expected({atoms, Pairs}) -> lists:join(" or ", [json:encode(T) || {T, _} <- Pairs]);
-expected({union, Ds}) -> lists:join(" or ", [expected(D) || D <- Ds]);
-expected({rec, _, D}) -> expected(D);
-expected({ref, _}) -> "a value".
+expected(int, _) -> "int";
+expected(int64, _) -> "int64";
+expected(float, _) -> "float";
+expected(bool, _) -> "bool";
+expected(string, _) -> "string";
+expected(null, _) -> "null";
+expected(json, _) -> "JSON";
+expected(date, _) -> "a date (\"2026-12-24\")";
+expected(datetime, _) -> "a date and time (\"2026-12-24T09:30:00Z\")";
+expected({list, _}, _) -> "array";
+expected({map, _}, _) -> "object";
+expected({struct, _, _}, _) -> "object";
+expected({option, D}, Env) -> [expected(D, Env), " or null"];
+expected({atoms, Pairs}, _) -> lists:join(" or ", [json:encode(T) || {T, _} <- Pairs]);
+expected({union, Ds}, Env) -> lists:join(" or ", [expected(D, Env) || D <- Ds]);
+expected({rec, _, D}, Env) -> expected(D, Env);
+expected({ref, Id}, Env) -> expected(maps:get(Id, Env), Env).
 
-fail(V, D, Path) -> {error, Path, expected(D), found(V)}.
+fail(V, D, Env, Path) -> {error, Path, expected(D, Env), found(V)}.
 
 read(V, int, _, _) when is_integer(V) -> {ok, V};
 read(V, int64, _, Path) when is_integer(V) ->
@@ -105,12 +105,12 @@ read(V, json, _, _) -> {ok, V};
 read(V, date, _, Path) when is_binary(V) ->
     case parse_date(V) of
         {ok, Date} -> {ok, Date};
-        error -> {error, Path, expected(date), ["\"", V, "\""]}
+        error -> {error, Path, expected(date, #{}), ["\"", V, "\""]}
     end;
 read(V, datetime, _, Path) when is_binary(V) ->
     case parse_datetime(V) of
         {ok, Ms} -> {ok, #{'__struct__' => 'Elixir.Potion.DateTime', unix_ms => Ms}};
-        error -> {error, Path, expected(datetime), ["\"", V, "\""]}
+        error -> {error, Path, expected(datetime, #{}), ["\"", V, "\""]}
     end;
 read(V, {list, D}, Env, Path) when is_list(V) -> read_list(V, D, Env, Path, 0, []);
 read(V, {map, D}, Env, Path) when is_map(V) -> read_map(maps:to_list(V), D, Env, Path, #{});
@@ -118,24 +118,24 @@ read(null, {option, _}, _, _) -> {ok, none};
 read(V, {option, D}, Env, Path) ->
     case read(V, D, Env, Path) of
         {ok, X} -> {ok, {ok, X}};
-        {error, P, _, F} when P =:= Path -> {error, P, expected(looked_up({option, D}, Env)), F};
+        {error, P, _, F} when P =:= Path -> {error, P, expected({option, D}, Env), F};
         Error -> Error
     end;
 read(V, {atoms, Pairs}, _, Path) when is_binary(V) ->
     case lists:keyfind(V, 1, Pairs) of
         {_, Atom} -> {ok, Atom};
-        false -> {error, Path, expected({atoms, Pairs}), ["\"", V, "\""]}
+        false -> {error, Path, expected({atoms, Pairs}, #{}), ["\"", V, "\""]}
     end;
 read(V, {struct, Name, Fields}, Env, Path) when is_map(V) -> read_fields(Fields, V, Env, Path, #{'__struct__' => Name});
 read(V, {union, _} = U, Env, Path) ->
     {union, Ds} = looked_up(U, Env),
     case pick(V, Ds) of
         {ok, D} -> read(V, D, Env, Path);
-        error -> fail(V, {union, Ds}, Path)
+        error -> fail(V, {union, Ds}, Env, Path)
     end;
 read(V, {rec, Id, D}, Env, Path) -> read(V, D, Env#{Id => D}, Path);
 read(V, {ref, Id}, Env, Path) -> read(V, maps:get(Id, Env), Env, Path);
-read(V, D, _, Path) -> fail(V, D, Path).
+read(V, D, Env, Path) -> fail(V, D, Env, Path).
 
 read_list([], _, _, _, _, Acc) -> {ok, lists:reverse(Acc)};
 read_list([X | Xs], D, Env, Path, I, Acc) ->
@@ -161,7 +161,7 @@ read_fields([{Key, Field, D, Default} | Rest], Object, Env, Path, Acc) ->
             case {Default, option(D, Env)} of
                 {{default, Value}, _} -> {ok, Value};
                 {required, true} -> {ok, none};
-                {required, false} -> {error, [Key | Path], expected(looked_up(D, Env)), "nothing (the field is missing)"}
+                {required, false} -> {error, [Key | Path], expected(D, Env), "nothing (the field is missing)"}
             end
     end,
     case Got of
@@ -170,10 +170,8 @@ read_fields([{Key, Field, D, Default} | Rest], Object, Env, Path, Acc) ->
     end.
 
 %% A union member that is the type being defined (`struct Cell(v: int |
-%% Cell)`) looked up, so it has a kind and a name.
-looked_up({union, Ds}, Env) -> {union, [case D of {ref, Id} -> maps:get(Id, Env); _ -> D end || D <- Ds]};
-looked_up({option, D}, Env) -> {option, looked_up(D, Env)};
-looked_up(D, _) -> D.
+%% Cell)`) looked up, so it has a kind.
+looked_up({union, Ds}, Env) -> {union, [case D of {ref, Id} -> maps:get(Id, Env); _ -> D end || D <- Ds]}.
 
 option({option, _}, _) -> true;
 option({ref, Id}, Env) -> option(maps:get(Id, Env), Env);
