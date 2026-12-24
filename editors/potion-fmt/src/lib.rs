@@ -1261,6 +1261,15 @@ module I {
     }
 
     #[test]
+    fn doc_comments() {
+        // `///` text stays as written (markdown: spaces, lists, code), only indented.
+        let src = "///  Areas,  spaced.\n///\n/// - a list\n///     code block\nmodule Area {\n//// Not a doc.\n        /// The area.\n    export function square(side: int): int -> side * side;\n}\n";
+        let want = "///  Areas,  spaced.\n///\n/// - a list\n///     code block\nmodule Area {\n    //// Not a doc.\n    /// The area.\n    export function square(side: int): int -> side * side;\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
     fn receive_and_spawn() {
         let src = "module P {\nfunction counter(count:int) receives int {\nreceive {\nn -> { counter(count+n); }\n:stop -> {}\n}\n}\nfunction w(t:int):Option<int> receives int {\nlet c=spawn counter(0);\nsend(c,self());\nreturn receive {\nn -> (:ok, n),\nafter t -> :none,\n};\n}\n}\n";
         let want = "module P {\n    function counter(count: int) receives int {\n        receive {\n            n -> {\n                counter(count + n);\n            }\n            :stop -> {}\n        }\n    }\n    function w(t: int): Option<int> receives int {\n        let c = spawn counter(0);\n        send(c, self());\n        return receive {\n            n -> (:ok, n),\n            after t -> :none,\n        };\n    }\n}\n";

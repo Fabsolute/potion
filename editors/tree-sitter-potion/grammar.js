@@ -22,7 +22,7 @@ const PREC = {
 module.exports = grammar({
   name: 'potion',
 
-  extras: $ => [/\s/, $.comment],
+  extras: $ => [/\s/, $.comment, $.doc_comment],
 
   word: $ => $.identifier,
 
@@ -1130,7 +1130,11 @@ module.exports = grammar({
       ']',
     ),
 
-    comment: _ => token(seq('//', /[^\n]*/)),
+    // (`//`, `// text`, `//// text`: not `/// text`, a doc_comment)
+    comment: _ => token(choice(seq('//', optional(/[^\/\n][^\n]*/)), seq('////', /[^\n]*/))),
+
+    // `/// text`: the documentation of what comes below (`////` is not).
+    doc_comment: _ => token(seq('///', optional(/[^\/\n][^\n]*/))),
   },
 });
 

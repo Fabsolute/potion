@@ -5258,3 +5258,40 @@ partial module Bank {
             (binary_expression
               (identifier)
               (integer))))))))
+
+================================================================================
+Doc comments
+================================================================================
+
+/// Areas.
+///
+module Area {
+    //// Not a doc.
+    /// The area of a square.
+    export function square(side: int): int -> side * side;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (doc_comment)
+  (doc_comment)
+  (module_declaration
+    (identifier)
+    (module_body
+      (comment)
+      (doc_comment)
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (arrow_body
+          (binary_expression
+            (identifier)
+            (identifier)))))))
