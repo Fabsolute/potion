@@ -49,7 +49,7 @@ impl std::fmt::Display for FormatError {
 impl std::error::Error for FormatError {}
 
 const TWO_CHAR_OPS: [&str; 10] = ["==", "!=", "<=", ">=", "&&", "||", "|>", "->", "=>", ".."];
-const ONE_CHAR_PUNCT: &str = "+-*/%=<>!(){}:;,.[]|&?";
+const ONE_CHAR_PUNCT: &str = "+-*/%=<>!(){}:;,.[]|&?#";
 
 pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
     let chars: Vec<char> = src.chars().collect();

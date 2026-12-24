@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
         document_symbol_provider: Some(OneOf::Left(true)),
         // `.` asks for completions by itself (`App.`, `user.`): editors only
         // ask on their own while a word is being typed.
-        completion_provider: Some(CompletionOptions { trigger_characters: Some(vec![".".into()]), ..Default::default() }),
+        completion_provider: Some(CompletionOptions { trigger_characters: Some(vec![".".into(), "#".into()]), ..Default::default() }),
         definition_provider: Some(OneOf::Left(true)),
         references_provider: Some(OneOf::Left(true)),
         document_highlight_provider: Some(OneOf::Left(true)),
@@ -346,7 +346,9 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
     let result = match req.method.as_str() {
         CodeActionRequest::METHOD => serde_json::from_value::<CodeActionParams>(req.params).ok().map(|p| {
             let text = docs.get(&p.text_document.uri.to_string()).map(String::as_str).unwrap_or("");
-            serde_json::to_value(const_actions(text, &p.text_document.uri, &p.context.diagnostics)).unwrap()
+            let mut actions = const_actions(text, &p.text_document.uri, &p.context.diagnostics);
+            actions.extend(atom_actions(text, &p.text_document.uri, &p.context.diagnostics));
+            serde_json::to_value(actions).unwrap()
         }),
         Formatting::METHOD => {
             serde_json::from_value::<DocumentFormattingParams>(req.params).ok().map(|p| {
@@ -387,6 +389,8 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     })
                     .or_else(|| remote_completions(text, tdp).map(|items| if in_pure_function(text, tdp.position) { pure_remote_items(text, tdp, items) } else { items }))
                     .or_else(|| after_dot.then(Vec::new))
+                    // `#`: the atoms this file uses
+                    .or_else(|| file_atom_items(text, tdp))
                     .unwrap_or_else(|| {
                     let mut items = named_argument_completions(docs, tdp);
                     items.extend(local_completions(text, here.as_deref(), tdp.position));
@@ -1629,7 +1633,7 @@ fn keyword_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositi
     // the word being typed (`po`, `:in`)
     // (the typed word's start: an atom's `:` too)
     let mut word_start = col;
-    if (matches!(toks[k].kind, potion_fmt::Kind::Word | potion_fmt::Kind::Atom) || toks[k].text == ":") && (toks[k].line, toks[k].col + toks[k].text.chars().count()) == (line0 + 1, col) {
+    if (matches!(toks[k].kind, potion_fmt::Kind::Word | potion_fmt::Kind::Atom) || toks[k].text == "#") && (toks[k].line, toks[k].col + toks[k].text.chars().count()) == (line0 + 1, col) {
         word_start = toks[k].col;
         k = k.checked_sub(1)?;
     }
@@ -1641,7 +1645,7 @@ fn keyword_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositi
         while st > 0 && (chars[st - 1].is_alphanumeric() || chars[st - 1] == '_') {
             st -= 1;
         }
-        if st > 0 && chars[st - 1] == ':' && !(st > 1 && (chars[st - 2].is_alphanumeric() || chars[st - 2] == '_')) {
+        if st > 0 && chars[st - 1] == '#' {
             st -= 1;
         }
         word_start = word_start.min(st);
@@ -1667,7 +1671,7 @@ fn keyword_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositi
         let items: Vec<CompletionItem> = keyword_entries(text, path, &ty, 0)?
             .into_iter()
             .filter_map(|(key, ty)| match ty {
-                Some(ty) if !key.starts_with('"') => Some(CompletionItem { text_edit: edit(format!(":{key}")), label: format!(":{key}"), detail: Some(ty), kind: Some(CompletionItemKind::ENUM_MEMBER), ..Default::default() }),
+                Some(ty) if !key.starts_with('"') => Some(CompletionItem { text_edit: edit(format!("#{key}")), label: format!("#{key}"), detail: Some(ty), kind: Some(CompletionItemKind::ENUM_MEMBER), ..Default::default() }),
                 None if has => Some(CompletionItem { text_edit: edit(key.clone()), label: key, kind: Some(CompletionItemKind::ENUM_MEMBER), ..Default::default() }),
                 _ => None,
             })
@@ -1842,7 +1846,7 @@ fn keyword_entries(text: &str, path: Option<&Path>, ty: &str, depth: usize) -> O
     let mut out = Vec::new();
     if let Some(inner) = ty.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
         for e in split(inner, ',') {
-            if e.starts_with(':') {
+            if e.starts_with('#') {
                 out.push((e, None));
             } else if let Some(at) = key_colon(&e) {
                 out.push((e[..at].trim().to_string(), Some(e[at + 1..].trim().to_string())));
@@ -1852,12 +1856,12 @@ fn keyword_entries(text: &str, path: Option<&Path>, ty: &str, depth: usize) -> O
     }
     if let Some(inner) = ty.strip_prefix("list<").and_then(|t| t.strip_suffix('>')) {
         for m in split(inner, '|') {
-            if m.starts_with(':') {
+            if m.starts_with('#') {
                 out.push((m, None));
             } else if let Some(tuple) = m.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
                 let parts = split(tuple, ',');
                 if let [k, v] = parts.as_slice() {
-                    if let Some(atom) = k.strip_prefix(':') {
+                    if let Some(atom) = k.strip_prefix('#') {
                         out.push((atom.to_string(), Some(v.clone())));
                     }
                 }
@@ -1907,7 +1911,7 @@ fn match_case_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPos
     let col = utf16_to_char_col(line, tdp.position.character as usize);
     // The word being typed (`:le`), left out so that the file parses.
     let before: String = line.chars().take(col).collect();
-    let word = before.chars().rev().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '(')).count();
+    let word = before.chars().rev().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '#' | '?' | '!' | '(')).count();
     let mut start = col - word;
     let r = resolve::resolve(text)?;
     let tk = |i: usize| r.tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
@@ -4284,6 +4288,76 @@ fn const_actions(text: &str, uri: &Uri, diagnostics: &[Diagnostic]) -> Vec<CodeA
     out
 }
 
+/// After `#` (or in `#lo`): the atoms used in the file, but the one being typed.
+fn file_atom_items(text: &str, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
+    let line0 = tdp.position.line as usize;
+    let line = text.lines().nth(line0)?;
+    let col = utf16_to_char_col(line, tdp.position.character as usize);
+    let chars: Vec<char> = line.chars().collect();
+    let mut st = col.min(chars.len());
+    while st > 0 && (chars[st - 1].is_alphanumeric() || chars[st - 1] == '_') {
+        st -= 1;
+    }
+    if st == 0 || chars[st - 1] != '#' {
+        return None;
+    }
+    let st = st - 1;
+    let typed: String = chars[st..col].iter().collect();
+    let utf16 = |c: usize| chars.iter().take(c).map(|c| c.len_utf16()).sum::<usize>() as u32;
+    let range = Range::new(Position::new(line0 as u32, utf16(st)), Position::new(line0 as u32, utf16(col)));
+    let tokens = potion_fmt::tokenize(text).ok()?;
+    let mut seen = std::collections::HashSet::new();
+    let items: Vec<CompletionItem> = tokens
+        .iter()
+        .filter(|t| t.kind == potion_fmt::Kind::Atom && t.text != typed && seen.insert(t.text.clone()))
+        .map(|t| CompletionItem {
+            label: t.text.clone(),
+            kind: Some(CompletionItemKind::ENUM_MEMBER),
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text: t.text.clone() })),
+            ..Default::default()
+        })
+        .collect();
+    Some(items)
+}
+
+/// On "atoms are written with `#`": every old `:ok` atom of the file as `#ok`
+/// (potion-fmt reads them, so only their `:` changes).
+fn atom_actions(text: &str, uri: &Uri, diagnostics: &[Diagnostic]) -> Vec<CodeActionOrCommand> {
+    let Some(d) = diagnostics.iter().find(|d| d.message.starts_with("atoms are written with `#`")) else { return Vec::new() };
+    let edits = old_atom_edits(text);
+    if edits.is_empty() {
+        return Vec::new();
+    }
+    #[allow(clippy::mutable_key_type)]
+    let changes = HashMap::from([(uri.clone(), edits)]);
+    vec![CodeActionOrCommand::CodeAction(CodeAction {
+        title: "Write atoms with `#` (`:ok` → `#ok`) in this file".into(),
+        kind: Some(CodeActionKind::QUICKFIX),
+        diagnostics: Some(vec![d.clone()]),
+        edit: Some(WorkspaceEdit { changes: Some(changes), ..Default::default() }),
+        is_preferred: Some(true),
+        ..Default::default()
+    })]
+}
+
+/// The `:` of each old-style atom, replaced by `#`.
+fn old_atom_edits(text: &str) -> Vec<TextEdit> {
+    let Ok(tokens) = potion_fmt::tokenize(text) else { return Vec::new() };
+    let lines: Vec<&str> = text.lines().collect();
+    tokens
+        .iter()
+        .filter(|t| t.kind == potion_fmt::Kind::Atom)
+        .filter_map(|t| {
+            let l = lines.get(t.line - 1)?;
+            (l.chars().nth(t.col)? == ':').then(|| {
+                let start = l.chars().take(t.col).map(char::len_utf16).sum::<usize>() as u32;
+                let line = t.line as u32 - 1;
+                TextEdit { range: Range::new(Position::new(line, start), Position::new(line, start + 1)), new_text: "#".into() }
+            })
+        })
+        .collect()
+}
+
 fn completions(text: &str) -> Vec<CompletionItem> {
     let mut items: Vec<CompletionItem> = KEYWORDS
         .iter()
@@ -4751,13 +4825,13 @@ mod tests {
 
     #[test]
     fn spawn_blocks() {
-        let src = "module P {\n    type Msg = (:print, string) | :stop;\n\n    export function f(id: int): pid<Msg> receives (:loaded, int) {\n        const me = self();\n        spawn {\n            send(me, (:loaded, id));\n            const inner = self();\n        }\n        const worker = spawn receives Msg {\n            const mine = self();\n            receive {\n                (:print, text) -> send(me, (:loaded, String.length(text))),\n                :stop -> {}\n            }\n        };\n        return worker;\n    }\n}\n";
+        let src = "module P {\n    type Msg = (#print, string) | #stop;\n\n    export function f(id: int): pid<Msg> receives (#loaded, int) {\n        const me = self();\n        spawn {\n            send(me, (#loaded, id));\n            const inner = self();\n        }\n        const worker = spawn receives Msg {\n            const mine = self();\n            receive {\n                (#print, text) -> send(me, (#loaded, String.length(text))),\n                #stop -> {}\n            }\n        };\n        return worker;\n    }\n}\n";
         // `self()`: the function's process, a block's, a receiving block's
-        assert!(hover_text(src, 4, 20).unwrap().starts_with("self(): pid<(:loaded, int)>"));
+        assert!(hover_text(src, 4, 20).unwrap().starts_with("self(): pid<(#loaded, int)>"));
         assert!(hover_text(src, 7, 28).unwrap().starts_with("self(): pid<void>"));
         assert!(hover_text(src, 10, 25).unwrap().starts_with("self(): pid<Msg>"));
         assert_eq!(hover_text(src, 7, 19).as_deref(), Some("inner: pid<void>"));
-        assert_eq!(hover_text(src, 9, 15).as_deref(), Some("worker: pid<(:print, string) | :stop>"));
+        assert_eq!(hover_text(src, 9, 15).as_deref(), Some("worker: pid<(#print, string) | #stop>"));
         assert_eq!(hover_text(src, 12, 26).as_deref(), Some("text: string"));
         // outer names inside the block
         let r = resolve::resolve(src).unwrap();
@@ -4907,7 +4981,7 @@ mod tests {
 
     #[test]
     fn keyword_lists() {
-        let src = "module KC {\n    export type Options = [port: int, \"x-id\": string, :inet];\n\n    export function f(o: Options): int {\n        const a: Options = [port: 1, ];\n        const p = Keyword.get(a, :port);\n        return match (o) {\n            [port: n, ...rest] -> n,\n            _ -> 0,\n        };\n    }\n}\n";
+        let src = "module KC {\n    export type Options = [port: int, \"x-id\": string, #inet];\n\n    export function f(o: Options): int {\n        const a: Options = [port: 1, ];\n        const p = Keyword.get(a, #port);\n        return match (o) {\n            [port: n, ...rest] -> n,\n            _ -> 0,\n        };\n    }\n}\n";
         let dir = std::env::temp_dir().join(format!("potion-lsp-keywords-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("KC.potion"), src).unwrap();
@@ -4918,23 +4992,23 @@ mod tests {
         let labels = |(l, c): (u32, u32)| keyword_completions(src, Some(&path), &tdp(l, c)).unwrap_or_default().into_iter().map(|i| (i.label, i.detail.unwrap_or_default())).collect::<Vec<_>>();
         let s = |a: &str, b: &str| (a.to_string(), b.to_string());
         // the keys of the expected type
-        assert_eq!(labels(at(4, "1, ", 3)), [s("port", "int"), s("\"x-id\"", "string"), s(":inet", "")]);
+        assert_eq!(labels(at(4, "1, ", 3)), [s("port", "int"), s("\"x-id\"", "string"), s("#inet", "")]);
         // `Keyword.get(a, :`: its atom keys
-        assert_eq!(labels(at(5, ":port", 3)), [s(":port", "int")]);
+        assert_eq!(labels(at(5, "#port", 3)), [s("#port", "int")]);
         // the type as written; a keyword pattern binds its value
         let shown = |line: usize, needle: &str, off: usize| match hover(&Docs::new(), Some(&path), src, line, src.lines().nth(line).unwrap().find(needle).unwrap() + off + 1).map(|h| h.contents) {
             Some(HoverContents::Markup(m)) => m.value,
             _ => String::new(),
         };
-        assert!(shown(1, "Options", 0).contains("export type Options = [port: int, \"x-id\": string, :inet]"));
+        assert!(shown(1, "Options", 0).contains("export type Options = [port: int, \"x-id\": string, #inet]"));
         assert!(shown(7, "n,", 0).contains("n: int"), "{}", shown(7, "n,", 0));
-        assert!(shown(5, "p =", 0).contains("p: (:ok, int) | :none"), "{}", shown(5, "p =", 0));
+        assert!(shown(5, "p =", 0).contains("p: (#ok, int) | #none"), "{}", shown(5, "p =", 0));
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn config_blocks() {
-        let src = "config {\n    shop: [currency: :eur, db_url: Env.require(\"DB_URL\")],\n    logger: [level: :info],\n}\nmodule M {\n    export function config(config: int): int -> config;\n}\n";
+        let src = "config {\n    shop: [currency: #eur, db_url: Env.require(\"DB_URL\")],\n    logger: [level: #info],\n}\nmodule M {\n    export function config(config: int): int -> config;\n}\n";
         let syms = document_symbols(src);
         let names: Vec<(String, Vec<String>)> = syms.iter().map(|s| (s.name.clone(), s.children.iter().flatten().map(|c| c.name.clone()).collect())).collect();
         assert_eq!(names[0], ("config".to_string(), vec!["shop".to_string(), "logger".to_string()]));
@@ -4943,6 +5017,22 @@ mod tests {
         let col = src.lines().nth(1).unwrap().find("require").unwrap() + 1;
         assert!(hover_text_full(src, 1, col).contains("function require(name: string): string"), "{}", hover_text_full(src, 1, col));
         assert!(!completions(src).iter().any(|i| i.label.contains('@') || i.label.contains("PotionConfig")));
+    }
+
+    #[test]
+    fn hash_atoms() {
+        // the quick fix: every old `:ok` atom of the file, not strings or comments
+        let src = "module Q {\n    // :keep\n    export function f(x: int): atom {\n        const s = \":keep\";\n        return x > 0 ? :big : :\"two words\";\n    }\n}\n";
+        let edits = old_atom_edits(src);
+        assert_eq!(edits.iter().map(|e| (e.range.start.line, e.range.start.character)).collect::<Vec<_>>(), [(4, 23), (4, 30)]);
+        let uri: Uri = "file:///Q.potion".parse().unwrap();
+        let d = Diagnostic { message: "atoms are written with `#`: `#big`, not `:big`".into(), ..Default::default() };
+        assert_eq!(atom_actions(src, &uri, &[d]).len(), 1);
+        // after `#`: the file's atoms
+        let src = "module H {\n    export function f(): atom {\n        const a = #ok;\n        return #;\n    }\n}\n";
+        let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri }, position: Position::new(3, 16) };
+        let labels: Vec<String> = file_atom_items(src, &tdp).unwrap().into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["#ok"]);
     }
 
     #[test]
@@ -4974,7 +5064,7 @@ mod tests {
 
     #[test]
     fn clauses() {
-        let src = "module M {\n    export type Tree = (:node, Tree, Tree) | :leaf;\n    export function size(t: Tree, extra: int): int;\n    function size(:leaf, e) -> e;\n    function size((:node, l, r), e) if (e > 0) -> size(l, e) + size(r, e);\n    function size(_, _) -> 0;\n    export function one(t: Tree): int;\n    function one(\n    export function double(n: int): int -> n * 2;\n    export function double(x: float): float -> x * 2.0;\n    function g(): float -> double(1.5);\n}\n";
+        let src = "module M {\n    export type Tree = (#node, Tree, Tree) | #leaf;\n    export function size(t: Tree, extra: int): int;\n    function size(#leaf, e) -> e;\n    function size((#node, l, r), e) if (e > 0) -> size(l, e) + size(r, e);\n    function size(_, _) -> 0;\n    export function one(t: Tree): int;\n    function one(\n    export function double(n: int): int -> n * 2;\n    export function double(x: float): float -> x * 2.0;\n    function g(): float -> double(1.5);\n}\n";
         let r = resolve::resolve(src).unwrap();
         let line = |n: usize| src.lines().nth(n).unwrap();
         let tok = |n: usize, needle: &str, off: usize| r.token_at(n, line(n).find(needle).unwrap() + off).unwrap();
@@ -5003,12 +5093,12 @@ mod tests {
             position: Position::new(7, 17),
         };
         let labels: Vec<String> = match_case_completions(src, None, &tdp).unwrap().into_iter().map(|i| i.label).collect();
-        assert_eq!(labels, ["(:node, _, _)", ":leaf"]);
+        assert_eq!(labels, ["(#node, _, _)", "#leaf"]);
     }
 
     #[test]
     fn const_bindings_and_defer_have_types() {
-        let src = "module H {\n    function g(): Result<string, string> {\n        return (:ok, \"f\");\n    }\n\n    function close(f: string) {\n    }\n\n    export function f(): Result<int, string> {\n        const file = g()?;\n        defer close(file);\n        defer {\n            close(file);\n        }\n        return (:ok, 1);\n    }\n}\n";
+        let src = "module H {\n    function g(): Result<string, string> {\n        return (#ok, \"f\");\n    }\n\n    function close(f: string) {\n    }\n\n    export function f(): Result<int, string> {\n        const file = g()?;\n        defer close(file);\n        defer {\n            close(file);\n        }\n        return (#ok, 1);\n    }\n}\n";
         for (line, col) in [(10, 20), (12, 19)] {
             let h = hover(&Docs::new(), None, src, line, col).unwrap();
             let HoverContents::Markup(m) = h.contents else { panic!() };
@@ -5088,7 +5178,7 @@ mod tests {
 
     #[test]
     fn every_function_of_an_extern_block() {
-        let src = "extern module erlang {\n    function round(x: float): int;\n    function atom_to_binary(a: atom): string;\n}\n\nserver Cart(owner: atom = :guest) {\n    export call name(cart: Cart): string {\n        return erlang.atom_to_binary(cart.owner);\n    }\n}\n";
+        let src = "extern module erlang {\n    function round(x: float): int;\n    function atom_to_binary(a: atom): string;\n}\n\nserver Cart(owner: atom = #guest) {\n    export call name(cart: Cart): string {\n        return erlang.atom_to_binary(cart.owner);\n    }\n}\n";
         let r = resolve::resolve(src).unwrap();
         let line = src.lines().nth(7).unwrap();
         let call = r.symbol_at(7, line.find("atom_to_binary").unwrap()).unwrap();
@@ -5099,19 +5189,19 @@ mod tests {
 
     #[test]
     fn recursive_types() {
-        let src = "module M {\n    export type Tree<T> = (:node, Tree<T>, T, Tree<T>) | :leaf;\n    export function size(t: Tree<int>): int {\n        return match (t) {\n            :le\n        };\n    }\n}\n";
+        let src = "module M {\n    export type Tree<T> = (#node, Tree<T>, T, Tree<T>) | #leaf;\n    export function size(t: Tree<int>): int {\n        return match (t) {\n            #le\n        };\n    }\n}\n";
         let tdp = TextDocumentPositionParams {
             text_document: TextDocumentIdentifier { uri: "file:///M.potion".parse().unwrap() },
             position: Position::new(4, 15),
         };
         let labels: Vec<String> = match_case_completions(src, None, &tdp).unwrap().into_iter().map(|i| i.label).collect();
-        assert_eq!(labels, ["(:node, _, _, _)", ":leaf"]);
+        assert_eq!(labels, ["(#node, _, _, _)", "#leaf"]);
         // the hover names the type, then what it stands for
-        let src = src.replace(":le\n", ":leaf -> 0,\n            (:node, l, _, r) -> size(l) + size(r),\n");
+        let src = src.replace("#le\n", "#leaf -> 0,\n            (#node, l, _, r) -> size(l) + size(r),\n");
         let h = hover(&Docs::new(), None, &src, 2, 25).unwrap();
         let HoverContents::Markup(m) = h.contents else { panic!() };
         assert!(m.value.contains("t: M.Tree<int>"), "{}", m.value);
-        assert!(m.value.contains("is `(:node, M.Tree<int>, int, M.Tree<int>) | :leaf`"), "{}", m.value);
+        assert!(m.value.contains("is `(#node, M.Tree<int>, int, M.Tree<int>) | #leaf`"), "{}", m.value);
     }
 
     #[test]
@@ -5168,7 +5258,7 @@ mod tests {
 
     #[test]
     fn servers_and_supervisors() {
-        let src = "server Counter(count: int = 0) {\n    export call get(state: Counter): int {\n        return state.count;\n    }\n    export cast add(state: Counter, n: int): Counter {\n        return {...state, count: state.count + n};\n    }\n}\nsupervisor Pay {\n    Counter() as Ledger;\n}\nsupervisor App(strategy: :one_for_one) {\n    Counter(count: 100) as Clicks;\n    Pay();\n    Pay() as Eu;\n}\nmodule M {\n    export function f(c: server<Counter>): int {\n        App.Clicks.add(5);\n        let e = App.Eu.Ledger;\n        return c.get() + e.get() + App.Ledger.get();\n    }\n}\n";
+        let src = "server Counter(count: int = 0) {\n    export call get(state: Counter): int {\n        return state.count;\n    }\n    export cast add(state: Counter, n: int): Counter {\n        return {...state, count: state.count + n};\n    }\n}\nsupervisor Pay {\n    Counter() as Ledger;\n}\nsupervisor App(strategy: #one_for_one) {\n    Counter(count: 100) as Clicks;\n    Pay();\n    Pay() as Eu;\n}\nmodule M {\n    export function f(c: server<Counter>): int {\n        App.Clicks.add(5);\n        let e = App.Eu.Ledger;\n        return c.get() + e.get() + App.Ledger.get();\n    }\n}\n";
         let r = resolve_typed(None, src).unwrap();
         let at = |l: usize, c: usize| r.symbol_at(l, c);
         let counter = &r.structs["Counter"];
@@ -5187,7 +5277,7 @@ mod tests {
         assert_eq!(at(20, 48), Some(get));
         assert_eq!(hover_text(src, 18, 19).as_deref(), Some("export cast add(state: Counter, n: int): Counter"));
         assert_eq!(hover_text(src, 18, 12).as_deref(), Some("App.Clicks: server<Counter>"));
-        assert_eq!(hover_text(src, 18, 8).as_deref(), Some("supervisor App(strategy: :one_for_one)"));
+        assert_eq!(hover_text(src, 18, 8).as_deref(), Some("supervisor App(strategy: #one_for_one)"));
         assert_eq!(hover_text(src, 12, 6).as_deref(), Some("server Counter(count: int = 0)"));
         let labels: Vec<String> = struct_members(src, "App", false, false).unwrap().into_iter().map(|c| c.label).collect();
         assert_eq!(labels, ["Clicks", "Ledger", "Eu", "start"]);
@@ -5210,23 +5300,23 @@ mod tests {
         let outline = document_symbols(topic);
         let app = outline.iter().find(|s| s.name == "App").unwrap();
         assert_eq!(app.children.as_ref().unwrap()[0].detail.as_deref(), Some("Topic<string, int>"));
-        let defaults = "module M {\n    export type R<T, E = string> = (:ok, T) | (:error, E);\n    export type P<A, B = A> = (A, B);\n    export function f(r: R<int>): P<int> {\n        return (1, 2);\n    }\n}\n";
+        let defaults = "module M {\n    export type R<T, E = string> = (#ok, T) | (#error, E);\n    export type P<A, B = A> = (A, B);\n    export function f(r: R<int>): P<int> {\n        return (1, 2);\n    }\n}\n";
         let r = resolve::resolve(defaults).unwrap();
         // `B = A` uses the `A` before it; `E` is one parameter, `string` none.
         assert_eq!(r.symbol_at(2, 25), r.symbol_at(2, 18));
         assert_eq!(r.symbol_at(1, 26), None);
         assert!(r.symbol_at(1, 21).is_some());
-        assert_eq!(hover_text(defaults, 3, 25).as_deref(), Some("export type R<T, E = string> = (:ok, T) | (:error, E)"));
+        assert_eq!(hover_text(defaults, 3, 25).as_deref(), Some("export type R<T, E = string> = (#ok, T) | (#error, E)"));
     }
 
     #[test]
     fn hover_shows_types() {
-        let src = "module M {\n    type R = (:ok, int) | (:error, string);\n    export function f(r: R, (w, h): (int, float)): int {\n        let x = w + 1;\n        let n = match (r) {\n            (:ok, v) -> v,\n            (:error, msg) -> 0,\n        };\n        let [first, ...rest] = [1, 2];\n        return x + n + first + g(h);\n    }\n    function g(y: float): int {\n        return 1;\n    }\n}\n";
+        let src = "module M {\n    type R = (#ok, int) | (#error, string);\n    export function f(r: R, (w, h): (int, float)): int {\n        let x = w + 1;\n        let n = match (r) {\n            (#ok, v) -> v,\n            (#error, msg) -> 0,\n        };\n        let [first, ...rest] = [1, 2];\n        return x + n + first + g(h);\n    }\n    function g(y: float): int {\n        return 1;\n    }\n}\n";
         // a `let`, at its definition and at a use
         assert_eq!(hover_text(src, 3, 13).as_deref(), Some("x: int"));
         assert_eq!(hover_text(src, 9, 16).as_deref(), Some("x: int"));
         // parameters, also from a pattern parameter
-        assert_eq!(hover_text(src, 2, 22).as_deref(), Some("r: (:error, string) | (:ok, int)"));
+        assert_eq!(hover_text(src, 2, 22).as_deref(), Some("r: (#error, string) | (#ok, int)"));
         assert_eq!(hover_text(src, 2, 33).as_deref(), Some("h: float"));
         // match arm bindings are narrowed
         assert_eq!(hover_text(src, 5, 19).as_deref(), Some("v: int"));
@@ -5235,7 +5325,7 @@ mod tests {
         assert_eq!(hover_text(src, 8, 25).as_deref(), Some("rest: list<int>"));
         // a function and a type
         assert_eq!(hover_text(src, 9, 31).as_deref(), Some("function g(y: float): int"));
-        assert_eq!(hover_text(src, 1, 9).as_deref(), Some("type R = (:ok, int) | (:error, string)"));
+        assert_eq!(hover_text(src, 1, 9).as_deref(), Some("type R = (#ok, int) | (#error, string)"));
     }
 
     #[test]
@@ -5249,15 +5339,15 @@ mod tests {
 
     #[test]
     fn hover_exported_and_lib_types() {
-        let src = "module M {\n    export type Price = int;\n    export function f(p: Price, o: Option<int>): Result<int, string> {\n        return (:ok, p);\n    }\n}\n";
+        let src = "module M {\n    export type Price = int;\n    export function f(p: Price, o: Option<int>): Result<int, string> {\n        return (#ok, p);\n    }\n}\n";
         assert_eq!(hover_text(src, 1, 17).as_deref(), Some("export type Price = int"));
         assert_eq!(hover_text(src, 2, 26).as_deref(), Some("export type Price = int"));
-        assert_eq!(hover_text(src, 2, 35).as_deref(), Some("export type Option<T> = (:ok, T) | :none"));
+        assert_eq!(hover_text(src, 2, 35).as_deref(), Some("export type Option<T> = (#ok, T) | #none"));
         let full = |line0, col| match hover(&Docs::new(), None, src, line0, col).unwrap().contents {
             HoverContents::Markup(m) => m.value,
             _ => String::new(),
         };
-        assert_eq!(full(2, 37), "```potion\nexport type Option<T> = (:ok, T) | :none\n```\n\nA value, or nothing. `:ok` rather than `:some`, so that `?` works on it.");
+        assert_eq!(full(2, 37), "```potion\nexport type Option<T> = (#ok, T) | #none\n```\n\nA value, or nothing. `#ok` rather than `#some`, so that `?` works on it.");
         let n = "module M {\n    export function f(n: int, xs: list<float>): int {\n        return n;\n    }\n}\n";
         let full_n = |line0, col| match hover(&Docs::new(), None, n, line0, col).unwrap().contents {
             HoverContents::Markup(m) => m.value,
@@ -5265,7 +5355,7 @@ mod tests {
         };
         assert_eq!(full_n(1, 26), "```potion\nexport native type int\n```\n\nIntegers of any size (Erlang integers).");
         assert!(full_n(1, 36).starts_with("```potion\nexport native type list<T>\n```\n\nA list"));
-        assert_eq!(hover_text(src, 2, 50).as_deref(), Some("export type Result<T, E> = (:ok, T) | (:error, E)"));
+        assert_eq!(hover_text(src, 2, 50).as_deref(), Some("export type Result<T, E> = (#ok, T) | (#error, E)"));
     }
 
     #[test]
@@ -5280,9 +5370,9 @@ mod tests {
 
     #[test]
     fn outline_type_declarations() {
-        let syms = document_symbols("module M {\n    type R = (:ok, int) | :none;\n    function f(): R {\n        return :none;\n    }\n}\n");
+        let syms = document_symbols("module M {\n    type R = (#ok, int) | #none;\n    function f(): R {\n        return #none;\n    }\n}\n");
         let c = syms[0].children.as_ref().unwrap();
-        assert_eq!((c[0].name.as_str(), c[0].detail.as_deref()), ("R", Some("(:ok, int) | :none")));
+        assert_eq!((c[0].name.as_str(), c[0].detail.as_deref()), ("R", Some("(#ok, int) | #none")));
         assert_eq!(c[1].name, "f");
     }
 
