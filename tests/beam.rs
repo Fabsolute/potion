@@ -5009,6 +5009,80 @@ fn defer_cleanup() {
 }
 
 #[test]
+fn file_and_path() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("files");
+    let outs = build_bodies(&[("Files.potion", &read_example("Files.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    let cwd = format!("ok =:= file:set_cwd(\"{}\")", dir.display());
+    assert_erlang(
+        &dir,
+        &[
+            &cwd,
+            "'Potion.Files':demo() =:= {ok, {3, <<\"tea: 110\\ncake: 275\\nnotes\">>, [<<\"prices.txt\">>], <<\"no such file\">>, false}}",
+        ],
+    );
+    // Names with letters beyond ASCII and spaces, every function and error.
+    let cases = "module C {\n\
+        export function all(root: string): list<bool> {\n\
+            const dir = Path.join(root, \"ğü ş/alt klasör\");\n\
+            const made = File.make_dir(dir);\n\
+            const again = File.make_dir(dir);\n\
+            const p = Path.join(dir, \"ä b.txt\");\n\
+            const w = File.write(p, \"merhaba ğ\\n\");\n\
+            const a = File.append(p, \"ikinci\");\n\
+            const text = File.read(p);\n\
+            const names = File.list(dir);\n\
+            const missing = File.read(Path.join(dir, \"yok.txt\"));\n\
+            const dir_del = File.delete(dir);\n\
+            const c = File.copy(p, Path.join(dir, \"kopya.txt\"));\n\
+            const r = File.rename(Path.join(dir, \"kopya.txt\"), Path.join(dir, \"b.txt\"));\n\
+            const names2 = File.list(dir);\n\
+            const wb = File.write_bytes(Path.join(dir, \"x.bin\"), bytes[0xff, 0xfe]);\n\
+            const not_text = File.read(Path.join(dir, \"x.bin\"));\n\
+            const rb = File.read_bytes(Path.join(dir, \"x.bin\"));\n\
+            const no_dir = File.write(Path.join(root, \"nope/a.txt\"), \"x\");\n\
+            const over_file = File.make_dir(p);\n\
+            const not_dir = File.list(p);\n\
+            const read_dir = File.read(dir);\n\
+            const del = File.delete(p);\n\
+            const del_again = File.delete(p);\n\
+            return [made == :ok, again == :ok, w == :ok, a == :ok, text == (:ok, \"merhaba ğ\\nikinci\"),\n\
+                names == (:ok, [\"ä b.txt\"]), missing == (:error, :not_found), dir_del == (:error, :is_directory),\n\
+                c == :ok, r == :ok, names2 == (:ok, [\"b.txt\", \"ä b.txt\"]), wb == :ok, not_text == (:error, :not_text),\n\
+                rb == (:ok, bytes[0xff, 0xfe]), no_dir == (:error, :not_found), over_file == (:error, :exists),\n\
+                not_dir == (:error, :not_directory), read_dir == (:error, :is_directory), del == :ok,\n\
+                del_again == (:error, :not_found), !File.exists(p), File.exists(dir),\n\
+                File.list(Path.join(root, \"none\")) == (:error, :not_found)];\n\
+        }\n\
+        export function paths(): list<bool> {\n\
+            return [Path.join(\"docs\", \"a.txt\") == \"docs/a.txt\", Path.join(\"docs\", \"/tmp\") == \"/tmp\",\n\
+                Path.name(\"docs/ğ ü.txt\") == \"ğ ü.txt\", Path.extension(\"a/b.tar.gz\") == \".gz\", Path.extension(\"Makefile\") == \"\",\n\
+                Path.extension(\".bashrc\") == \"\", Path.parent(\"docs/a.txt\") == \"docs\", Path.parent(\"a.txt\") == \".\",\n\
+                \"docs\" |> Path.join(\"a.txt\") |> Path.extension() == \".txt\"];\n\
+        }\n\
+    }\n";
+    let dir2 = out_dir("files_cases");
+    let outs = build_bodies(&[("C.potion", cases)], &potion::Options::default(), &dir2);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    let root = format!("lists:all(fun(X) -> X end, 'Potion.C':all(<<\"{}\">>))", dir2.join("root").display());
+    assert_erlang(&dir2, &[&root, "lists:all(fun(X) -> X end, 'Potion.C':paths())"]);
+    // A program's own `File` and `Path` replace the lib's.
+    let own = "module File { export function read(path: string): string { return \"mine ${path}\"; } }";
+    let user = "module U { export function demo(): (string, string) { return (File.read(\"x\"), Path.name(\"a/b.txt\")); } }";
+    let dir3 = out_dir("files_own");
+    build_bodies(&[("File.potion", own), ("U.potion", user)], &potion::Options::default(), &dir3);
+    assert_erlang(&dir3, &["'Potion.U':demo() =:= {<<\"mine x\">>, <<\"b.txt\">>}"]);
+    // Not in pure functions.
+    let src = "module Q { pure function p(x: int64): bool { return File.exists(\"a\"); } }";
+    let message = compile_error(&[("Q.potion", src)], &potion::Options::default());
+    assert!(message.contains("pure function `p`"), "{message}");
+}
+
+#[test]
 fn conditional_example() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

@@ -18,11 +18,13 @@ pub const FILES: &[(&str, &str)] = &[
     ("Atom.potion", include_str!("../lib/Atom.potion")),
     ("Bytes.potion", include_str!("../lib/Bytes.potion")),
     ("Env.potion", include_str!("../lib/Env.potion")),
+    ("File.potion", include_str!("../lib/File.potion")),
     ("Float.potion", include_str!("../lib/Float.potion")),
     ("Int.potion", include_str!("../lib/Int.potion")),
     ("List.potion", include_str!("../lib/List.potion")),
     ("Map.potion", include_str!("../lib/Map.potion")),
     ("Option.potion", include_str!("../lib/Option.potion")),
+    ("Path.potion", include_str!("../lib/Path.potion")),
     ("Result.potion", include_str!("../lib/Result.potion")),
     ("String.potion", include_str!("../lib/String.potion")),
 ];
@@ -119,7 +121,7 @@ mod tests {
         assert_eq!(on_disk, listed, "add new lib files to builtin::FILES");
         assert_eq!(super::modules().len(), super::FILES.len());
         let names: Vec<&str> = super::prelude().iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["Failure", "ExitReason", "Down", "Topic", "Result", "Option"]);
+        assert_eq!(names, ["Failure", "ExitReason", "Down", "Topic", "Result", "Option", "FileError"]);
         assert_eq!(super::source_of("Core").map(|(f, _)| f), Some("Core.potion"));
         // Core declares every type the compiler implements.
         let core = &super::modules()[0];

@@ -1,0 +1,33 @@
+// File paths as strings, taken apart and put together with `/`. Nothing
+// here looks at the disk (see `File`).
+extern module filename {
+    unchecked function join(a: string, b: string): string;
+    unchecked function basename(p: string): string;
+    unchecked function extension(p: string): string;
+    unchecked function dirname(p: string): string;
+}
+
+module Path {
+    // `join("docs", "a.txt")` is `"docs/a.txt"`; a `b` that starts with `/`
+    // is a whole path: `join("docs", "/tmp")` is `"/tmp"`.
+    export inline function join(a: string, b: string): string {
+        return filename.join(a, b);
+    }
+
+    // The last part: `name("docs/a.txt")` is `"a.txt"`.
+    export inline function name(p: string): string {
+        return filename.basename(p);
+    }
+
+    // The extension with its dot: `".txt"`, or `""` if there is none (also
+    // for `".bashrc"`).
+    export inline function extension(p: string): string {
+        return filename.extension(p);
+    }
+
+    // The folder the path is in: `parent("docs/a.txt")` is `"docs"`, and
+    // `parent("a.txt")` is `"."`.
+    export inline function parent(p: string): string {
+        return filename.dirname(p);
+    }
+}

@@ -2380,6 +2380,8 @@ module LibTour {
 | `Int` | `to_string(n)`, `parse(s)`: `Option<int>`; `abs(n)`, `min(a, b)`, `max(a, b)` |
 | `Float` | `to_string(x)`, `parse(s)`: `Option<float>`; `abs(x)`, `min(a, b)`, `max(a, b)` |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
+| `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `:ok \| (:error, FileError)`; `exists(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
+| `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)` |
 | `Option` | `unwrap_or(o, default)`, `map(o, f)` |
 | `Result` | `map(r, f)`, `map_error(r, f)`, `unwrap_or(r, default)` |
 
@@ -2420,6 +2422,51 @@ module LibTour {
   valid UTF-8. `Bytes.slice` counts from 0 and leaves out what is past the
   end. `Bytes.to_hex` writes lowercase; `Bytes.from_hex` reads either case
   and gives `:none` for an odd number of digits or another character.
+
+### Files and paths
+
+```potion
+module Notes {
+    export function add(dir: string, note: string): Result<int, FileError> {
+        File.make_dir(dir)?;                              // with the folders above it
+        const path = Path.join(dir, "notes.txt");
+        File.append(path, "${note}\n")?;                 // made if missing
+        const text = File.read(path)?;
+        return (:ok, List.length(String.split(text, "\n")) - 1);
+    }
+
+    export function backup(path: string): :ok | (:error, FileError) {
+        if (!File.exists(path)) {
+            return (:error, :not_found);
+        }
+        return File.copy(path, "${path}.bak");
+    }
+}
+```
+
+- `File` reads and writes whole files; paths are strings, absolute or
+  relative to the folder the program runs in. Failures are values of the
+  exported type `FileError`, used by its bare name: `:not_found`,
+  `:no_access`, `:exists`, `:not_text` (`File.read` of bytes that are not
+  UTF-8), `:is_directory`, `:not_directory`, `:no_space`, or `(:other,
+  reason)` with Erlang's reason (`"eloop"`).
+- `write` and `write_bytes` replace the whole file and make no missing
+  folders; `append` adds at the end and makes a missing file. `make_dir`
+  makes the folders above too, and is `:ok` when the folder is there
+  already (`:exists` when a file is). `delete` deletes files only
+  (`:is_directory` for a folder); there is no recursive delete. `copy`
+  replaces `to`; `rename` moves files and folders.
+- `exists` is true for files and folders. `list` gives the names in a
+  folder (not their paths), sorted.
+- File names may have any letters and spaces: they are UTF-8 strings,
+  in paths and in what `list` gives.
+- `Path` only works on the strings, with `/`: `join("docs", "a.txt")` is
+  `"docs/a.txt"` (a second path starting with `/` wins), `name` is the
+  last part, `extension` is `".txt"` (`""` when there is none, also for
+  `".bashrc"`; for `"a.tar.gz"` it is `".gz"`), and `parent` is the folder
+  part (`"."` for a bare name).
+- Reading a big file in parts (line by line) is not there yet. Pure
+  functions cannot use `File` or `Path`.
 
 `lib/Core.potion` also declares the types the compiler implements itself,
 as `export native type int;`, `export native type list<T>;` and so on, so

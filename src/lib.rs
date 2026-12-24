@@ -1194,6 +1194,32 @@ pub fn write_forms(out: &CompileOutput, out_dir: &Path) -> std::io::Result<PathB
     Ok(path)
 }
 
+/// The oldest Erlang/OTP release Potion supports: the lib uses functions
+/// that came with it.
+pub const MIN_OTP: u32 = 27;
+
+/// Whether the Erlang that `erl` (or `$ERL`) runs is OTP [`MIN_OTP`] or
+/// newer; asked once per process. When `erl` cannot be run the check is
+/// left to the command that needs it, which reports that Erlang is missing.
+pub fn otp_version_ok() -> Result<(), String> {
+    static CHECKED: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    CHECKED
+        .get_or_init(|| {
+            let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
+            let Ok(out) = Command::new(&erl).args(["-noshell", "-eval", "io:put_chars(erlang:system_info(otp_release)), halt()."]).output() else {
+                return Ok(());
+            };
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            match text.parse::<u32>() {
+                Ok(v) if v < MIN_OTP => Err(format!(
+                    "Potion needs Erlang/OTP {MIN_OTP} or newer, and `{erl}` is OTP {v}: install a newer Erlang (or point $ERL and $ERLC to one)"
+                )),
+                _ => Ok(()),
+            }
+        })
+        .clone()
+}
+
 /// Runs `erlc` on a `.abstr` file, producing `<out_dir>/<Module>.beam` with
 /// `debug_info` (so the debugger, `cover`, `xref` and Dialyzer can use it).
 ///
@@ -1201,6 +1227,7 @@ pub fn write_forms(out: &CompileOutput, out_dir: &Path) -> std::io::Result<PathB
 /// functions had a module of their own per build (`Module@nif<hash>`, whose
 /// library [`build_nif`] writes next to it).
 pub fn erlc(forms_path: &Path, out_dir: &Path) -> Result<PathBuf, String> {
+    otp_version_ok()?;
     let stem = forms_path.file_stem().unwrap().to_string_lossy().to_string();
     let nif_ext = if cfg!(windows) { "dll" } else { "so" };
     if !stem.contains("@nif") {

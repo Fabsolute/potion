@@ -1,0 +1,125 @@
+// Files and folders: reading and writing whole files, and what is in a
+// folder. Paths are strings; `Path` takes them apart. Nothing here can be
+// used in pure functions.
+extern module file {
+    unchecked function read_file(path: string): (:ok, bytes) | (:error, atom);
+    unchecked function write_file(path: string, data: bytes, modes: list<atom>): :ok | (:error, atom);
+    unchecked function delete(path: string): :ok | (:error, atom);
+    unchecked function copy(from: string, to: string): (:ok, int) | (:error, atom);
+    unchecked function rename(from: string, to: string): :ok | (:error, atom);
+    unchecked function list_dir(path: string): (:ok, list<list<int>>) | (:error, atom);
+}
+extern module filelib {
+    unchecked function is_file(path: string): bool;
+    unchecked function is_dir(path: string): bool;
+    unchecked function ensure_path(path: string): :ok | (:error, atom);
+}
+extern module unicode {
+    unchecked function characters_to_binary(cs: list<int>): string;
+}
+extern module lists {
+    unchecked function sort(xs: list<string>): list<string>;
+}
+
+module File {
+    // Why a file operation failed. `(:other, reason)` holds Erlang's reason,
+    // as in `(:other, "eloop")`.
+    export type FileError = :not_found | :no_access | :exists | :not_text | :is_directory | :not_directory | :no_space | (:other, string);
+
+    // The whole file as text; `:not_text` if it is not UTF-8.
+    export function read(path: string): Result<string, FileError> {
+        const data = read_bytes(path)?;
+        return match (Bytes.to_string(data)) {
+            (:ok, text) -> (:ok, text),
+            :none -> (:error, :not_text),
+        };
+    }
+
+    // The whole file as bytes.
+    export function read_bytes(path: string): Result<bytes, FileError> {
+        return match (file.read_file(path)) {
+            (:ok, data) -> (:ok, data),
+            (:error, reason) -> (:error, error_of(reason)),
+        };
+    }
+
+    // Writes the text as the whole file: it replaces a file that is there,
+    // and does not make missing folders (see `make_dir`).
+    export function write(path: string, text: string): :ok | (:error, FileError) {
+        return done(file.write_file(path, String.to_bytes(text), []));
+    }
+
+    export function write_bytes(path: string, data: bytes): :ok | (:error, FileError) {
+        return done(file.write_file(path, data, []));
+    }
+
+    // Adds the text at the end of the file, which is made if it is missing.
+    export function append(path: string, text: string): :ok | (:error, FileError) {
+        return done(file.write_file(path, String.to_bytes(text), [:append]));
+    }
+
+    // Deletes a file (not a folder: `:is_directory`).
+    export function delete(path: string): :ok | (:error, FileError) {
+        if (filelib.is_dir(path)) {
+            return (:error, :is_directory);
+        }
+        return done(file.delete(path));
+    }
+
+    // Makes the folder and the folders above it that are missing; `:ok` if
+    // it is there already.
+    export function make_dir(path: string): :ok | (:error, FileError) {
+        if (filelib.is_dir(path)) {
+            return :ok;
+        }
+        if (filelib.is_file(path)) {
+            return (:error, :exists);
+        }
+        return done(filelib.ensure_path(path));
+    }
+
+    // Copies a file, replacing `to` if it is there.
+    export function copy(from: string, to: string): :ok | (:error, FileError) {
+        return match (file.copy(from, to)) {
+            (:ok, _) -> :ok,
+            (:error, reason) -> (:error, error_of(reason)),
+        };
+    }
+
+    // Moves or renames a file or a folder.
+    export function rename(from: string, to: string): :ok | (:error, FileError) {
+        return done(file.rename(from, to));
+    }
+
+    // Whether there is a file or a folder at `path`.
+    export function exists(path: string): bool {
+        return filelib.is_file(path);
+    }
+
+    // The names in a folder (not their paths), sorted.
+    export function list(path: string): Result<list<string>, FileError> {
+        return match (file.list_dir(path)) {
+            (:ok, names) -> (:ok, lists.sort(List.map(names, (n) => unicode.characters_to_binary(n)))),
+            (:error, reason) -> (:error, error_of(reason)),
+        };
+    }
+
+    function done(result: :ok | (:error, atom)): :ok | (:error, FileError) {
+        return match (result) {
+            :ok -> :ok,
+            (:error, reason) -> (:error, error_of(reason)),
+        };
+    }
+
+    function error_of(reason: atom): FileError {
+        return match (reason) {
+            :enoent -> :not_found,
+            :eacces | :eperm -> :no_access,
+            :eexist -> :exists,
+            :eisdir -> :is_directory,
+            :enotdir -> :not_directory,
+            :enospc -> :no_space,
+            _ -> (:other, Atom.to_string(reason)),
+        };
+    }
+}

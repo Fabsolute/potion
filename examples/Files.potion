@@ -1,0 +1,57 @@
+// Files and paths: `File` reads and writes whole files, `Path` takes paths
+// apart. Errors are values (`FileError`), so `?` passes them on.
+// Run: potion run examples/Files.potion demo
+
+module Files {
+    // Reads a list of prices, one `name: price` a line, raises them by
+    // `percent` and writes the file back. The new text goes to a temporary
+    // file first, which `defer` removes however the function ends; only a
+    // complete file replaces the old one.
+    export function raise_prices(path: string, percent: int): Result<int, FileError> {
+        const text = File.read(path)?;
+        const lines = [line in String.split(text, "\n") -> raised(line, percent)];
+        const temp = Path.join(Path.parent(path), ".${Path.name(path)}.new");
+        defer File.delete(temp);
+        File.write(temp, String.join(lines, "\n"))?;
+        File.copy(temp, path)?;
+        return (:ok, List.length(lines));
+    }
+
+    function raised(line: string, percent: int): string {
+        const parts = String.split(line, ": ");
+        if (const [name, price] = parts) {
+            if (const (:ok, n) = Int.parse(price)) {
+                return "${name}: ${n + n * percent / 100}";
+            }
+        }
+        return line;
+    }
+
+    // The text files in a folder, by name.
+    export function text_files(dir: string): Result<list<string>, FileError> {
+        const names = File.list(dir)?;
+        return (:ok, [n in names if Path.extension(n) == ".txt" -> n]);
+    }
+
+    // Errors are values: a missing file is `:not_found`.
+    export function describe(path: string): string {
+        return match (File.read(path)) {
+            (:ok, text) -> "${String.length(text)} characters",
+            (:error, :not_found) -> "no such file",
+            (:error, :not_text) -> "not text",
+            (:error, _) -> "cannot read it",
+        };
+    }
+
+    export function demo(): Result<(int, string, list<string>, string, bool), FileError> {
+        const dir = Path.join("_build", "files demo");
+        File.make_dir(dir)?;
+        const prices = Path.join(dir, "prices.txt");
+        File.write(prices, "tea: 100\ncake: 250\nnotes")?;
+        File.write(Path.join(dir, "readme.md"), "# Prices")?;
+        const n = raise_prices(prices, 10)?;
+        const after = File.read(prices)?;
+        const texts = text_files(dir)?;
+        return (:ok, (n, after, texts, describe(Path.join(dir, "missing.txt")), File.exists(Path.join(dir, ".prices.txt.new"))));
+    }
+}
