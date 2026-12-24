@@ -1,0 +1,329 @@
+//! Rust types for the values of pure functions (see [`crate::rustgen`]).
+//!
+//! Numbers and booleans are Rust numbers and booleans. The other types get a
+//! Rust type of their own, written once per crate, with an `Encoder` and a
+//! `Decoder` that read and write the BEAM term:
+//!
+//! - `atom` is `rustler::Atom`; an atom literal type (`:ok`) is a unit struct
+//!   `L<n>`;
+//! - a tuple is a tuple struct `T<n>(A, B)`;
+//! - a union is an enum `U<n>` with a variant `V<i>` per member, in the
+//!   order of [`Type::Union`];
+//! - a struct is `S<n>` with a field `f_<name>` per field (on the BEAM a map
+//!   with `__struct__`, like an Elixir struct).
+//!
+//! A value converts between types that fit each other with [`conv`] (`:ok`
+//! into `atom`, a member into its union, a union into a larger one, and back
+//! where the code has checked the member).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fmt::Write;
+
+use crate::ast::{Function, Module, StructField, Type};
+
+#[derive(Default)]
+struct Reg {
+    names: HashMap<String, String>,
+    defs: String,
+    atoms: Vec<String>,
+    atom_ids: HashMap<String, usize>,
+    structs: HashMap<String, (Vec<String>, Vec<StructField>)>,
+    fns: HashMap<(String, String), Function>,
+    mono: Vec<(String, String, Vec<(String, Type)>)>,
+    mono_ids: HashMap<String, usize>,
+    counter: usize,
+}
+
+thread_local! {
+    static REG: RefCell<Reg> = RefCell::new(Reg::default());
+}
+
+/// Starts a crate: the structs and functions of the program, for their types.
+pub fn reset(program: &[&Module]) {
+    REG.with(|r| {
+        let mut r = r.borrow_mut();
+        *r = Reg::default();
+        for m in program {
+            if let Some(fields) = &m.fields {
+                r.structs.insert(m.name.clone(), (m.type_params.clone(), fields.clone()));
+            }
+            for f in &m.functions {
+                r.fns.insert((m.name.clone(), f.name.clone()), f.clone());
+            }
+        }
+    });
+}
+
+/// A function of the program.
+pub fn function(module: &str, name: &str) -> Option<Function> {
+    REG.with(|r| r.borrow().fns.get(&(module.to_string(), name.to_string())).cloned())
+}
+
+/// The definitions written so far (types and their encoders).
+pub fn take_defs() -> String {
+    REG.with(|r| std::mem::take(&mut r.borrow_mut().defs))
+}
+
+/// `a0 = "ok", a1 = "error", ...` for `rustler::atoms!`.
+pub fn atom_list() -> String {
+    REG.with(|r| r.borrow().atoms.iter().enumerate().map(|(i, a)| format!(", a{i} = {a:?}")).collect())
+}
+
+/// A fresh number, for names in generated code.
+pub fn fresh() -> usize {
+    REG.with(|r| {
+        let mut r = r.borrow_mut();
+        r.counter += 1;
+        r.counter
+    })
+}
+
+/// The Rust expression of the atom `name`.
+pub fn atom(name: &str) -> String {
+    REG.with(|r| {
+        let mut r = r.borrow_mut();
+        let n = r.atoms.len();
+        let id = *r.atom_ids.entry(name.to_string()).or_insert(n);
+        if id == n {
+            r.atoms.push(name.to_string());
+        }
+        format!("atoms::a{id}()")
+    })
+}
+
+/// The instance of a generic function for the type arguments `subst`: its
+/// number (the Rust function is `<name>__m<n>`) and whether it is new.
+pub fn mono(module: &str, name: &str, subst: Vec<(String, Type)>) -> usize {
+    let key = format!("{module}.{name}{subst:?}");
+    REG.with(|r| {
+        let mut r = r.borrow_mut();
+        if let Some(n) = r.mono_ids.get(&key) {
+            return *n;
+        }
+        let n = r.mono.len();
+        r.mono.push((module.to_string(), name.to_string(), subst));
+        r.mono_ids.insert(key, n);
+        n
+    })
+}
+
+/// Instance `n` of a generic function, if there is one.
+pub fn mono_at(n: usize) -> Option<(String, String, Vec<(String, Type)>)> {
+    REG.with(|r| r.borrow().mono.get(n).cloned())
+}
+
+/// `int64` and `int` are both `i64`.
+fn norm(t: &Type) -> Type {
+    match t {
+        Type::Int64 => Type::Int,
+        Type::Tuple(ts) => Type::Tuple(ts.iter().map(norm).collect()),
+        Type::Union(ts) => Type::Union(ts.iter().map(norm).collect()),
+        Type::Struct(n, ts) => Type::Struct(n.clone(), ts.iter().map(norm).collect()),
+        t => t.clone(),
+    }
+}
+
+/// Same Rust type.
+pub fn same(a: &Type, b: &Type) -> bool {
+    norm(a) == norm(b)
+}
+
+/// The fields of a struct type, with its type arguments in place.
+pub fn fields(t: &Type) -> Vec<(String, Type)> {
+    let Type::Struct(name, args) = t else { return Vec::new() };
+    let (params, fields) = REG.with(|r| r.borrow().structs.get(name).cloned()).expect("a known struct");
+    fields
+        .iter()
+        .map(|f| {
+            let ty = f.ty.subst(&|v| params.iter().position(|p| p == v).and_then(|i| args.get(i).cloned())).unwrap_or_else(|_| f.ty.clone());
+            (f.name.clone(), ty)
+        })
+        .collect()
+}
+
+/// Rust copies values of this type without `.clone()`.
+pub fn is_copy(t: &Type) -> bool {
+    match t {
+        Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Void | Type::Atom | Type::AtomLit(_) => true,
+        Type::Tuple(ts) | Type::Union(ts) => ts.iter().all(is_copy),
+        Type::Struct(..) => fields(t).iter().all(|(_, t)| is_copy(t)),
+        _ => false,
+    }
+}
+
+/// The Rust type of values of type `t`.
+pub fn rust_type(t: &Type) -> String {
+    match t {
+        Type::Int | Type::Int64 => return "i64".into(),
+        Type::Float => return "f64".into(),
+        Type::Bool => return "bool".into(),
+        Type::Void => return "()".into(),
+        Type::Atom => return "rustler::Atom".into(),
+        _ => {}
+    }
+    let key = format!("{:?}", norm(t));
+    if let Some(n) = REG.with(|r| r.borrow().names.get(&key).cloned()) {
+        return n;
+    }
+    let n = REG.with(|r| r.borrow().names.len());
+    let name = match t {
+        Type::AtomLit(_) => format!("L{n}"),
+        Type::Tuple(_) => format!("T{n}"),
+        Type::Union(_) => format!("U{n}"),
+        Type::Struct(..) => format!("S{n}"),
+        _ => unreachable!("the type checker keeps `{t}` out of pure functions"),
+    };
+    // Named before its parts, so a type that contains itself would end.
+    REG.with(|r| r.borrow_mut().names.insert(key, name.clone()));
+    let derive = if is_copy(t) { "#[derive(Clone, Copy, PartialEq)]" } else { "#[derive(Clone, PartialEq)]" };
+    let mut d = String::new();
+    match t {
+        Type::AtomLit(a) => {
+            let atom = atom(a);
+            writeln!(d, "{derive}\nstruct {name};").unwrap();
+            writeln!(d, "impl Encoder for {name} {{\n    fn encode<'a>(&self, env: Env<'a>) -> Term<'a> {{ {atom}.encode(env) }}\n}}").unwrap();
+            writeln!(
+                d,
+                "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{ if t.decode::<rustler::Atom>()? == {atom} {{ Ok({name}) }} else {{ Err(rustler::Error::BadArg) }} }}\n}}"
+            )
+            .unwrap();
+        }
+        Type::Tuple(ts) => {
+            let items: Vec<String> = ts.iter().map(rust_type).collect();
+            writeln!(d, "{derive}\nstruct {name}({});", items.join(", ")).unwrap();
+            let enc: Vec<String> = (0..ts.len()).map(|i| format!("self.{i}.encode(env)")).collect();
+            writeln!(d, "impl Encoder for {name} {{\n    fn encode<'a>(&self, env: Env<'a>) -> Term<'a> {{ rustler::types::tuple::make_tuple(env, &[{}]) }}\n}}", enc.join(", ")).unwrap();
+            let dec: Vec<String> = (0..ts.len()).map(|i| format!("ts[{i}].decode()?")).collect();
+            writeln!(
+                d,
+                "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{\n        let ts = rustler::types::tuple::get_tuple(t)?;\n        if ts.len() != {} {{ return Err(rustler::Error::BadArg); }}\n        Ok({name}({}))\n    }}\n}}",
+                ts.len(),
+                dec.join(", ")
+            )
+            .unwrap();
+        }
+        Type::Union(ms) => {
+            let variants: Vec<String> = ms.iter().enumerate().map(|(i, m)| format!("V{i}({})", rust_type(m))).collect();
+            writeln!(d, "{derive}\nenum {name} {{ {} }}", variants.join(", ")).unwrap();
+            let enc: String = (0..ms.len()).map(|i| format!("{name}::V{i}(x) => x.encode(env), ")).collect();
+            writeln!(d, "impl Encoder for {name} {{\n    fn encode<'a>(&self, env: Env<'a>) -> Term<'a> {{ match self {{ {enc}}} }}\n}}").unwrap();
+            let dec: String = ms.iter().enumerate().map(|(i, m)| format!("        if let Ok(x) = t.decode::<{}>() {{ return Ok({name}::V{i}(x)); }}\n", rust_type(m))).collect();
+            writeln!(d, "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{\n{dec}        Err(rustler::Error::BadArg)\n    }}\n}}").unwrap();
+        }
+        Type::Struct(s, _) => {
+            let fs = fields(t);
+            let items: Vec<String> = fs.iter().map(|(f, ty)| format!("f_{f}: {}", rust_type(ty))).collect();
+            writeln!(d, "{derive}\nstruct {name} {{ {} }}", items.join(", ")).unwrap();
+            let key = atom("__struct__");
+            let tag = atom(&crate::codegen::struct_atom(s));
+            let mut keys = vec![format!("{key}.encode(env)")];
+            let mut values = vec![format!("{tag}.encode(env)")];
+            for (f, _) in &fs {
+                keys.push(format!("{}.encode(env)", atom(f)));
+                values.push(format!("self.f_{f}.encode(env)"));
+            }
+            writeln!(
+                d,
+                "impl Encoder for {name} {{\n    fn encode<'a>(&self, env: Env<'a>) -> Term<'a> {{ Term::map_from_arrays(env, &[{}], &[{}]).unwrap() }}\n}}",
+                keys.join(", "),
+                values.join(", ")
+            )
+            .unwrap();
+            let dec: Vec<String> = fs.iter().map(|(f, _)| format!("f_{f}: t.map_get({})?.decode()?", atom(f))).collect();
+            writeln!(
+                d,
+                "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{\n        if t.map_get({key})?.decode::<rustler::Atom>()? != {tag} {{ return Err(rustler::Error::BadArg); }}\n        Ok({name} {{ {} }})\n    }}\n}}",
+                dec.join(", ")
+            )
+            .unwrap();
+        }
+        _ => unreachable!(),
+    }
+    REG.with(|r| {
+        let mut r = r.borrow_mut();
+        r.defs.push('\n');
+        r.defs.push_str(&d);
+    });
+    name
+}
+
+/// The members of a type (a union's, or the type itself).
+pub fn members(t: &Type) -> Vec<Type> {
+    match t {
+        Type::Union(ms) => ms.clone(),
+        t => vec![t.clone()],
+    }
+}
+
+/// `U3::V1`: the variant of member `i` of the union `t`.
+pub fn variant(t: &Type, i: usize) -> String {
+    format!("{}::V{i}", rust_type(t))
+}
+
+/// A value of type `from` can become one of type `to` (for a union to a
+/// type, if the value is the right member).
+pub fn fits(from: &Type, to: &Type) -> bool {
+    if same(from, to) || *from == Type::Void {
+        return true;
+    }
+    match (from, to) {
+        (Type::AtomLit(_), Type::Atom) => true,
+        (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| fits(x, y)),
+        (Type::Union(fs), _) => fs.iter().any(|f| fits(f, to)),
+        (_, Type::Union(ms)) => ms.iter().any(|m| fits(from, m)),
+        _ => false,
+    }
+}
+
+/// The member of `to` a value of type `from` (not a union) becomes.
+fn member_for(from: &Type, ms: &[Type]) -> Option<usize> {
+    ms.iter().position(|m| same(from, m)).or_else(|| ms.iter().position(|m| fits(from, m)))
+}
+
+/// `code`, a value of type `from`, as a value of type `to`.
+pub fn conv(code: &str, from: &Type, to: &Type) -> String {
+    if same(from, to) || *from == Type::Void {
+        return code.to_string();
+    }
+    match (from, to) {
+        (Type::AtomLit(_), Type::Atom) => format!("{{ let _ = {code}; {} }}", atom(match from {
+            Type::AtomLit(a) => a,
+            _ => unreachable!(),
+        })),
+        (Type::Union(fs), _) => {
+            let x = format!("x{}", fresh());
+            let mut arms = String::new();
+            for (i, f) in fs.iter().enumerate() {
+                if fits(f, to) {
+                    write!(arms, "{}({x}) => {}, ", variant(from, i), conv(&x, f, to)).unwrap();
+                }
+            }
+            if arms.matches("=>").count() < fs.len() {
+                arms.push_str("_ => unreachable!(), ");
+            }
+            format!("(match {code} {{ {arms}}})")
+        }
+        (_, Type::Union(ms)) => {
+            let i = member_for(from, ms).unwrap_or_else(|| panic!("`{from}` does not fit `{to}`"));
+            format!("{}({})", variant(to, i), conv(code, from, &ms[i]))
+        }
+        (Type::Tuple(a), Type::Tuple(b)) => {
+            let x = format!("x{}", fresh());
+            let items: Vec<String> = a.iter().zip(b).enumerate().map(|(i, (f, t))| conv(&format!("{x}.{i}"), f, t)).collect();
+            format!("{{ let {x} = {code}; {}({}) }}", rust_type(to), items.join(", "))
+        }
+        _ => panic!("`{from}` does not fit `{to}`"),
+    }
+}
+
+/// A type both `a` and `b` fit (for `==`).
+pub fn common(a: &Type, b: &Type) -> Type {
+    if fits(b, a) && !matches!(b, Type::Union(_)) || same(a, b) {
+        a.clone()
+    } else if fits(a, b) && !matches!(a, Type::Union(_)) {
+        b.clone()
+    } else {
+        Type::union(vec![a.clone(), b.clone()]).unwrap_or_else(|_| a.clone())
+    }
+}

@@ -1100,8 +1100,10 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
 
     let module = &mut *module;
     let mut lints = Vec::new();
+    let module_name = module.name.clone();
+    let struct_fields = |n: &str| (if n == module_name { Some(&sigs) } else { others.get(n) }).and_then(|i| i.get(STRUCT)).and_then(|s| s.fields.clone());
     for f in &mut module.functions {
-        generic_signature(&f.type_params, &f.params, &f.ret, f.pure || f.portable, &f.name, f.span)?;
+        generic_signature(&f.type_params, &f.params, &f.ret, f.pure, &f.name, f.span)?;
         check_bounds(f)?;
         BOUNDS.with(|b| *b.borrow_mut() = f.bounds.clone());
         let mut scopes = Scopes::new();
@@ -1113,7 +1115,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 return Err(CompileError::new(format!("parameter `{}` cannot have type `void`", p.name), p.span));
             }
             if f.pure || f.portable {
-                pure_type(&f.name, &p.ty, p.span)?;
+                pure_type(&f.name, &p.ty, p.span, &struct_fields)?;
             }
             scopes.stack[0].insert(p.name.clone(), p.ty.clone());
             scopes.kinds[0].insert(p.name.clone(), Kind::Var(next_binding()));
@@ -1122,7 +1124,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             }
         }
         if f.pure || f.portable {
-            pure_type(&f.name, &f.ret, f.span)?;
+            pure_type(&f.name, &f.ret, f.span, &struct_fields)?;
         }
         if let Some(t) = &f.receives {
             if f.pure || f.portable {
@@ -2314,8 +2316,14 @@ impl FnCtx<'_> {
     /// `raise text`: the text is a `string`.
     fn raise(&self, e: &mut Expr, scopes: &Scopes) -> Result<()> {
         let ExprKind::Raise(text) = &mut e.kind else { unreachable!() };
+        // In a pure function, for now, a fixed text.
         if self.pure {
-            return Err(CompileError::new("cannot use `raise` in a pure function yet", e.span));
+            if !matches!(text.kind, ExprKind::Str(_)) {
+                return Err(CompileError::new("cannot use a computed text in `raise` in a pure function yet (a fixed text, `raise \"no stock\";`, works)", text.span));
+            }
+            text.ty = Some(Type::String);
+            e.ty = Some(Type::Void);
+            return Ok(());
         }
         let t = self.expr(text, scopes)?;
         if t != Type::String {
@@ -3213,7 +3221,7 @@ impl FnCtx<'_> {
             }
         }
         if self.pure {
-            pure_type(self.name, &ty, span)?;
+            pure_type(self.name, &ty, span, &|n| self.struct_sig(n).and_then(|s| s.fields.clone()))?;
         }
         // A recursive type that is a list, tuple, ... is used as one (a
         // union stays: `match` opens it).
@@ -3321,9 +3329,6 @@ impl FnCtx<'_> {
         let span = e.span;
         let ExprKind::Call(name, args) = &mut e.kind else { unreachable!() };
         let name = name.clone();
-        if self.pure {
-            return Err(CompileError::new("cannot use structs in a pure function yet", span));
-        }
         self.check_private(&name, span)?;
         let sig = self.struct_sig(&name).cloned().unwrap();
         let fields = sig.fields.clone().unwrap();
@@ -3369,7 +3374,8 @@ impl FnCtx<'_> {
                 d
             }))
             .collect();
-        let ctor = Sig { fields: None, ..sig.clone() };
+        // (Building a struct value has no side effects.)
+        let ctor = Sig { fields: None, pure: true, ..sig.clone() };
         let ty = self.call(&name, &ctor, &mut values, scopes, span)?;
         e.kind = ExprKind::StructLit(name, fields.iter().map(|f| f.name.clone()).zip(values).collect());
         e.ty = Some(ty.clone());
@@ -4126,12 +4132,6 @@ impl FnCtx<'_> {
         if self.infer.is_some() {
             return Err(CompileError::new(
                 "`?` in a lambda needs the lambda's return type: write it, as in `(s: string): Result<int, string> => ...`",
-                span,
-            ));
-        }
-        if self.pure {
-            return Err(CompileError::new(
-                "cannot use `?` in a pure function yet".to_string(),
                 span,
             ));
         }
@@ -7045,15 +7045,32 @@ fn has_unknown(t: &Type) -> bool {
 }
 
 /// Pure functions run natively: only `int`, `int64`, `float`, `bool` and `void`.
-fn pure_type(name: &str, t: &Type, span: Span) -> Result<()> {
-    match t {
-        Type::Pid(_) | Type::Server(_) => Err(CompileError::new(format!("`{t}` can never be used in a pure function: it has side effects"), span)),
-        Type::Native(n, _) if n != "regex" => Err(CompileError::new(format!("`{t}` can never be used in a pure function: it has side effects"), span)),
-        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::Bytes | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) | Type::Fn(..) | Type::Struct(..) | Type::Interface(..) | Type::Native(..) | Type::Rec(..) => Err(CompileError::new(
-            format!("cannot use `{t}` in a pure function yet (in `{name}`; pure functions take int, int64, float and bool)"),
+/// Whether pure functions can use values of type `t`. `fields` gives a
+/// struct's fields. (A type parameter only occurs in a generic `portable`
+/// lib function: user pure functions cannot be generic.)
+fn pure_type(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Option<Vec<StructField>>) -> Result<()> {
+    let never = |t: &Type| Err(CompileError::new(format!("`{t}` can never be used in a pure function: it has side effects"), span));
+    let not_yet = |t: &Type| {
+        Err(CompileError::new(
+            format!("cannot use `{t}` in a pure function yet (in `{name}`; see \"What works in pure functions\" in docs/pure-functions.md)"),
             span,
-        )),
-        _ => Ok(()),
+        ))
+    };
+    match t {
+        Type::Pid(_) | Type::Server(_) => never(t),
+        Type::Native(n, _) if n != "regex" => never(t),
+        Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Void | Type::Atom | Type::AtomLit(_) | Type::Var(_) => Ok(()),
+        Type::Tuple(ts) | Type::Union(ts) => ts.iter().try_for_each(|m| pure_type(name, m, span, fields)),
+        Type::Struct(s, args) => {
+            args.iter().try_for_each(|a| pure_type(name, a, span, fields))?;
+            for f in fields(s).unwrap_or_default() {
+                if let Err(e) = pure_type(name, &f.ty, span, fields) {
+                    return Err(CompileError::new(format!("{} (the field `{}` of `{t}`)", e.message, f.name), span));
+                }
+            }
+            Ok(())
+        }
+        Type::String | Type::Bytes | Type::List(_) | Type::Map(..) | Type::Fn(..) | Type::Interface(..) | Type::Native(..) | Type::Rec(..) | Type::Named(..) => not_yet(t),
     }
 }
 
@@ -7693,7 +7710,7 @@ mod tests {
         err("export function f(): int { let [a] = (1,); return a; }", "needs a list");
         err("export function f(): int { let m = {\"tea\": 1}; let {tea} = m; return tea; }", "expected `string`, found `:tea`");
         err("export function f(): int { let {a} = 5; return a; }", "needs a map, found `int`");
-        err("export pure function f(): int64 { let t = (1, 2); return 1; }", "cannot use `(int, int)`");
+        ok("export pure function f(): int64 { let t = (1, 2); return 1; }");
         err("export function f(): int { return Math.pi; }", "write `Math.pi()`");
     }
 
@@ -7722,7 +7739,8 @@ mod tests {
         ok("type T = list<T>; function f(x: T) { }");
         err("type T = T | int; function f(x: T) { }", "refers to itself with nothing in between");
         err("function f(x: Unknown) { }", "unknown type `Unknown`");
-        err("pure function f(x: int64 | :none): int64 { return 1; }", "cannot use");
+        ok("pure function f(x: int64 | :none): int64 { return 1; }");
+        err("pure function f(x: string): int64 { return 1; }", "cannot use `string` in a pure function yet");
         ok("function f(s: atom): bool { return s == :error; }");
         // match: exhaustiveness and unreachable arms.
         ok("function f(r: R): string { return match (r) { (:ok, 0) -> \"zero\", (:ok, n) if n > 100 -> \"big\", (:ok, _) -> \"small\", (:error, reason) -> reason, }; }");

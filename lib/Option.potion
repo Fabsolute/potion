@@ -1,7 +1,7 @@
 // `Option<T>` values: `(:ok, value)` or `:none`.
 module Option {
     // The value, or `default` for `:none`.
-    export function unwrap_or<T>(o: Option<T>, default: T): T {
+    export portable function unwrap_or<T>(o: Option<T>, default: T): T {
         return match (o) {
             (:ok, value) -> value,
             :none -> default,

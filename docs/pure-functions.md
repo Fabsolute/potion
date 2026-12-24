@@ -74,19 +74,27 @@ module Impure {
 
 | | Supported | Not yet | Never |
 |---|---|---|---|
-| Types | `int`, `int64`, `float`, `bool` | `atom`, `string`, `bytes`, lists, tuples, maps, atom literal types, unions, structs, `Option`, `Result`, interfaces, `Json`, `Regex`, `Date`, `DateTime`, `Duration` | `pid`, `server<S>`, `ref<T>`, `Topic<K, M>`, extern types |
-| Statements | `let`, `const`, assignment (`=`, `+=`, `++`, ...), `if`, `return`, `while`, `for (let i = 0; ...; ...)`, `for (const n in 1..9)`, `break`, `continue`, labels | `raise`, `try`, `defer`, `let ... else`, `for` over a list | `receive`, `send`, `spawn`, `receives` |
-| Expressions | arithmetic, comparisons, `&&`, `!`, `c ? a : b`, casts, `match` and `if (const ...)` on numbers and bools, calls of pure functions, default parameters, named arguments | `?`, lambdas, `[x in xs -> ...]`, `"${...}"`, generic pure functions | server calls, topics, timers (`cancel_timer`), extern functions of BEAM modules |
+| Types | `int`, `int64`, `float`, `bool`, `atom`, atom literal types (`:ok`), tuples, unions, structs (with fields of these types), `Option`, `Result` | `string`, `bytes`, lists, maps, recursive types, interfaces, `Json`, `Regex`, `Date`, `DateTime`, `Duration` | `pid`, `server<S>`, `ref<T>`, `Topic<K, M>`, extern types |
+| Statements | `let`, `const`, assignment (`=`, `+=`, `++`, `p.x += 1.0`, ...), `if`, `return`, `while`, `for (let i = 0; ...; ...)`, `for (const n in 1..9)`, `break`, `continue`, labels, `const (a, b) = t;`, `let ... else`, `raise` with a fixed text | `raise` with a computed text, `try`, `defer`, `for` over a list | `receive`, `send`, `spawn`, `receives` |
+| Expressions | arithmetic, comparisons, `==` on any of these types, `&&`, `!`, `c ? a : b` (also with `raise` on a side), casts, `match` and `if (const ...)` with any pattern on these types, `?`, building structs, fields, calls of pure functions, default parameters, named arguments | lambdas, `[x in xs -> ...]`, `"${...}"`, generic pure functions | server calls, topics, timers (`cancel_timer`), extern functions of BEAM modules |
 | Lib `Int` | `abs`, `min`, `max` | `parse`, `to_string` | |
 | Lib `Float` | `abs`, `min`, `max` | `parse`, `to_string` | |
-| Lib, other | | `Option`, `Result`, `List`, `Map`, `String`, `Bytes`, `Atom`, `Json`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `DateTime.now`, `Date.today` |
+| Lib `Option` | `unwrap_or` | `map` | |
+| Lib `Result` | `unwrap_or` | `map`, `map_error` | |
+| Lib, other | | `List`, `Map`, `String`, `Bytes`, `Atom`, `Json`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `DateTime.now`, `Date.today` |
 
 - Loops count their rounds like calls (see below), so a long loop moves to
   a dirty scheduler and does not block the normal ones. It has no time
   limit; when the process that called it dies, it stops.
-- `match` in a pure function takes literals, ranges (`1..9`), `|`, names,
-  `_` and guards (`n if n < 0 -> ...`). `0.0` does not match `-0.0`, as on
-  the BEAM.
+- `match` in a pure function takes every pattern of these types: literals,
+  ranges (`1..9`), tuples, struct patterns, `|`, `as`, typed names
+  (`n: int`), names, `_` and guards (`n if n < 0 -> ...`). `0.0` does not
+  match `-0.0`, as on the BEAM.
+- Tuples, unions and structs are Rust types of their own in the NIF; they
+  are read from and written to the same BEAM terms (`{ok, 5}`, a struct's
+  map). `raise "text"` raises the same error as on the BEAM.
+- A generic lib function marked `portable` (`Option.unwrap_or`) is compiled
+  once for each set of types it is called with.
 - A lib function marked `export portable function` (or `export portable
   inline function`) runs in Rust when a pure function calls it, and stays
   BEAM code everywhere else. `portable` is only for lib functions.

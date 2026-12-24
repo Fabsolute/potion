@@ -322,6 +322,167 @@ const CRYPTO_CHECKS: &[&str] = &[
 /// `int` in pure functions: the same results and errors with the NIF, with
 /// `beam_fallback` and without the NIF.
 #[test]
+fn pure_data_native_and_beam_agree() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let extra = r#"pure module Data2 {
+    type Shape = (:circle, float) | (:rect, float, float) | :empty;
+
+    export function area(s: Shape): float {
+        return match (s) {
+            (:circle, r) -> 3.0 * r * r,
+            (:rect, w, h) -> w * h,
+            :empty -> 0.0,
+        };
+    }
+
+    export function swap(t: (int, float)): (float, int) {
+        const (a, b) = t;
+        return (b, a);
+    }
+
+    export function safe_div(a: int64, b: int64): Result<int64, atom> {
+        if (b == 0) {
+            return (:error, :zero);
+        }
+        return (:ok, a / b);
+    }
+
+    export function sum3(a: int64, b: int64, c: int64): Result<int64, atom> {
+        const x = safe_div(a, b)?;
+        const y = safe_div(x, c)?;
+        return (:ok, x + y);
+    }
+
+    export function first_ok(o: Option<int>): int {
+        const (:ok, v) = o else {
+            return -1;
+        };
+        return v;
+    }
+
+    export function moved(p: Pt, dx: float): Pt {
+        let q = p;
+        q.x += dx;
+        return q;
+    }
+
+    export function norm1(p: Pt): float {
+        return Float.abs(p.x) + Float.abs(p.y);
+    }
+
+    export function make(x: float): Pt {
+        return Pt(x, y: x * 2.0);
+    }
+
+    export function checked(n: int64): int64 {
+        if (n < 0) {
+            raise "negative";
+        }
+        return n > 100 ? raise "too big" : n * 2;
+    }
+
+    export function kind(a: atom): int {
+        return match (a) {
+            :ok -> 1,
+            :error -> 2,
+            _ -> 3,
+        };
+    }
+
+    export function same(a: atom, b: atom): bool {
+        return a == b && a != :none;
+    }
+
+    export function get(o: Option<int>, d: int): int {
+        return Option.unwrap_or(o, d);
+    }
+
+    export function getr(r: Result<float, atom>): float {
+        return Result.unwrap_or(r, 0.5);
+    }
+
+    export function wrap(n: int): Option<int> {
+        return n > 0 ? (:ok, n * 1_000_000_000_000) : :none;
+    }
+
+    export function which(p: Pt): int {
+        return match (p) {
+            Pt(x: 0.0, y: _) -> 0,
+            Pt(x, y) if x > y -> 1,
+            _ -> 2,
+        };
+    }
+
+    export function either(v: (:a, int) | (:b, int) | :c): int {
+        return match (v) {
+            (_, n) -> n,
+            :c -> 0,
+        };
+    }
+
+    // A bignum inside a tuple: the BEAM copy.
+    export function inc(t: (:ok, int)): int {
+        const (:ok, n) = t;
+        return n + 1;
+    }
+
+    // A loop whose state holds a union; it leaves 64 bits on the way.
+    export function grow(n: int): Option<int> {
+        let best: Option<int> = :none;
+        let x = 1;
+        for (const i in 1..n) {
+            x *= 3;
+            best = x % 2 == 1 ? (:ok, x) : best;
+        }
+        return best;
+    }
+}
+struct Pt(x: float, y: float);
+"#;
+    let checks = [
+        "'Potion.PureData':demo() =:= {6.0, {ok, 30}, {error, division_by_zero}, 7, 3, #{'__struct__' => 'Elixir.Potion.Vec2', x => 1.5, y => 0.0}, first, 0}",
+        "try 'Potion.PureData':percent(-1) of _ -> false catch error:<<\"negative\">> -> true end",
+        "try 'Potion.PureData':percent(200) of _ -> false catch error:<<\"over 100\">> -> true end",
+        "'Potion.PureData':quadrant(#{'__struct__' => 'Elixir.Potion.Vec2', x => 0.0, y => 5.0}) =:= axis",
+        "'Potion.PureData':ratio(10, 1, 0) =:= {error, division_by_zero}",
+        "[ 'Potion.Data2':area(S) || S <- [{circle, 1.0}, {rect, 2.0, 3.0}, empty] ] =:= [3.0, 6.0, 0.0]",
+        "'Potion.Data2':swap({1, 2.5}) =:= {2.5, 1}",
+        "'Potion.Data2':sum3(100, 5, 2) =:= {ok, 30}",
+        "'Potion.Data2':moved(#{'__struct__' => 'Elixir.Potion.Pt', x => 3.0, y => -4.0}, 1.0) =:= #{'__struct__' => 'Elixir.Potion.Pt', x => 4.0, y => -4.0}",
+        "'Potion.Data2':make(1.5) =:= #{'__struct__' => 'Elixir.Potion.Pt', x => 1.5, y => 3.0}",
+        "[ 'Potion.Data2':kind(A) || A <- [ok, error, other] ] =:= [1, 2, 3]",
+        "{'Potion.Data2':same(x, x), 'Potion.Data2':same(none, none)} =:= {true, false}",
+        "{'Potion.Data2':get({ok, 3}, 9), 'Potion.Data2':get(none, 9), 'Potion.Data2':getr({ok, 1.5}), 'Potion.Data2':getr({error, x})} =:= {3, 9, 1.5, 0.5}",
+        "{'Potion.Data2':wrap(5), 'Potion.Data2':wrap(-1), 'Potion.Data2':wrap(10000000)} =:= {{ok, 5000000000000}, none, {ok, 10000000000000000000}}",
+        "[ 'Potion.Data2':either(V) || V <- [{a, 4}, {b, 5}, c] ] =:= [4, 5, 0]",
+        "'Potion.Data2':inc({ok, 1180591620717411303424}) =:= 1180591620717411303425",
+        "'Potion.Data2':grow(3) =:= {ok, 27}",
+        "'Potion.Data2':grow(60) =:= {ok, 42391158275216203514294433201}",
+    ];
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("pure-data-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, ..Default::default() };
+        let sources = vec![(PathBuf::from("PureData.potion"), read_example("PureData.potion")), (PathBuf::from("Data2.potion"), extra.to_string())];
+        let outs = potion::compile_sources_with(sources, &[], &options).unwrap_or_else(|e| panic!("{}", e.render()));
+        for out in &outs {
+            let forms = potion::write_forms(out, &dir).unwrap();
+            potion::erlc(&forms, &dir).unwrap();
+        }
+        if mode.native() {
+            for out in outs.iter().filter(|o| o.rust.is_some()) {
+                build_nif(out, &dir);
+            }
+        }
+        let mut all = vec![mode.probe("PureData"), mode.probe("Data2")];
+        all.extend(checks.iter().map(|c| c.to_string()));
+        assert_erlang(&dir, &all.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn pure_loops_native_and_beam_agree() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
@@ -2520,7 +2681,7 @@ module Shop {
         ("export function f(u: User): User { return u.guest(); }", "the first parameter of `User.guest` is not a `User`"),
         ("export function f(x: int): int { return x.abs(); }", "unknown module `x`"),
         ("export function f(): int { const g = (x: int) => x; return g(x: 2); }", "a function value takes its arguments by position"),
-        ("export pure function f(u: User): int64 { return 1; }", "cannot use `User` in a pure function yet"),
+        ("export pure function f(u: User): int64 { return 1; }", "cannot use `string` in a pure function yet"),
         ("type T = User | map<string, int>; export function f(t: T): int { return 1; }", "cannot be told apart at run time"),
         ("export function f(u: Usr): int { return 1; }", "unknown type `Usr`"),
         ("export function f(u: User): string { return match (u) { User(name, active: true) -> name }; }", "does not cover `User(_, _, false)`"),
@@ -3784,7 +3945,7 @@ fn try_and_raise() {
         ("module U { function g(): Result<int, string> { return (:ok, 1); } export function f(): Result<int, Failure> { return try (g()? + 1); } }", "`?` cannot be used inside `try`"),
         ("module U { export function f() { raise 5; } }", "`raise` takes a `string`, the error's text; found `int`"),
         ("module U { export function f(): int { let x = 1 + raise \"a\"; return x; } }", "`raise` is a statement"),
-        ("module U { export pure function f(n: int64): int64 { if (n < 0) { raise \"neg\"; } return n; } }", "cannot use `raise` in a pure function yet"),
+        ("module U { export pure function f(n: int64): int64 { if (n < 0) { raise \"neg\" + \"ative\"; } return n; } }", "cannot use a computed text in `raise` in a pure function yet"),
         ("module U { export pure function f(n: int64): int64 { let r = try n; return n; } }", "cannot use `try` in a pure function yet"),
     ];
     for (src, expected) in errors {
@@ -6198,9 +6359,9 @@ fn conditional_example() {
         let e = err(body);
         assert!(e.contains(want), "{body}: {e}");
     }
-    let pure = "module P {\n  export pure function f(c: bool): int64 { return c ? 1 : raise \"no\"; }\n}\n";
+    let pure = "module P {\n  export pure function f(c: bool, s: string): int64 { return c ? 1 : raise s; }\n}\n";
     let e = compile_error(&[("P.potion", pure)], &potion::Options::default());
-    assert!(e.contains("cannot use `raise`"), "{e}");
+    assert!(e.contains("cannot use"), "{e}");
 }
 
 #[test]

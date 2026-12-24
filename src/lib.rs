@@ -19,6 +19,7 @@ pub mod regex;
 pub mod release;
 pub mod resolve;
 pub mod rustgen;
+pub mod rusttypes;
 pub mod typecheck;
 pub mod version;
 pub mod watch;

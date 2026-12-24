@@ -1,0 +1,74 @@
+// Tuples, atoms, unions, structs, `Option` and `Result` in pure functions,
+// with `?`, `let ... else` and `raise`. In the NIF each type is a Rust type
+// of its own, read from and written to the same BEAM terms; `raise "text"`
+// raises the same error as on the BEAM.
+// Run: potion run examples/potion demo
+struct Vec2(x: float, y: float);
+
+module PureData {
+    type Shape = (:circle, float) | (:rect, float, float) | :empty;
+
+    export pure function area(s: Shape): float {
+        return match (s) {
+            (:circle, r) -> 3.0 * r * r,
+            (:rect, w, h) -> w * h,
+            :empty -> 0.0,
+        };
+    }
+
+    export pure function divide(a: int, b: int): Result<int, atom> {
+        if (b == 0) {
+            return (:error, :division_by_zero);
+        }
+        return (:ok, a / b);
+    }
+
+    // `?` returns the error; the rest goes on with the value.
+    export pure function ratio(a: int, b: int, c: int): Result<int, atom> {
+        const x = divide(a, b)?;
+        const y = divide(x, c)?;
+        return (:ok, x + y);
+    }
+
+    export pure function first_or_zero(o: Option<int>): int {
+        const (:ok, v) = o else {
+            return 0;
+        };
+        return v;
+    }
+
+    // A struct: built, read and changed.
+    export pure function step(p: Vec2, by: float): Vec2 {
+        let q = p;
+        q.x += by;
+        return Vec2(q.x, y: Float.max(q.y, 0.0));
+    }
+
+    export pure function quadrant(p: Vec2): atom {
+        return match (p) {
+            Vec2(x: 0.0, y: _) | Vec2(x: _, y: 0.0) -> :axis,
+            Vec2(x, y) if x > 0.0 && y > 0.0 -> :first,
+            _ -> :other,
+        };
+    }
+
+    export pure function percent(n: int64): int64 {
+        if (n < 0) {
+            raise "negative";
+        }
+        return n <= 100 ? n : raise "over 100";
+    }
+
+    export function demo(): (float, Result<int, atom>, Result<int, atom>, int, int, Vec2, atom, int) {
+        return (
+            area((:rect, 2.0, 3.0)),
+            ratio(100, 5, 2),
+            ratio(1, 0, 2),
+            first_or_zero((:ok, 7)),
+            Option.unwrap_or(:none, 3),
+            step(Vec2(1.0, y: -1.0), 0.5),
+            quadrant(Vec2(2.0, y: 3.0)),
+            first_or_zero(:none),
+        );
+    }
+}

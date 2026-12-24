@@ -544,8 +544,8 @@ module Orders {
   accept each of them; otherwise it is a compile error. It chains:
   `load_cart(find_user(id)?)?`.
 - `?` needs a type with an `(:ok, T)` or a `:ok` member. It cannot be used in
-  a `void` function (it would have nowhere to return the error), in pure
-  functions, on the right of `&&`/`||`, in a guard, in a `match` arm's
+  a `void` function (it would have nowhere to return the error), on the
+  right of `&&`/`||`, in a guard, in a `match` arm's
   value, or in a side of `c ? a : b`; compute the value in a `let` first. The values in a statement that
   come before a `?` are computed first, so the order of evaluation stays
   left to right.
@@ -620,8 +620,9 @@ module Bank {
 - A failing or timed-out `call` on a server is an exit, which `try`
   catches. Nothing catches the process being killed.
 - `try` works in lambdas and in the head of a `for` or `while`; `try` on
-  something that cannot fail is allowed. Neither `try` nor `raise` works
-  in pure functions yet.
+  something that cannot fail is allowed. `try` does not work in pure
+  functions yet; `raise` works there with a fixed text (`raise "no
+  stock";`).
 
 ## `defer`
 
@@ -2119,7 +2120,8 @@ module Shop {
 }
 ```
 
-- Not yet: structs in pure functions.
+- Structs work in pure functions when their fields do (numbers, `bool`,
+  atoms, tuples, unions and other such structs).
   Outside a project, a struct in another file is found like a module, by
   the file's name (`User.potion`); in a project, in any file.
 

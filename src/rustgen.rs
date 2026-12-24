@@ -297,15 +297,25 @@ fn top_loops(f: &Function) -> Vec<LoopRound> {
     out
 }
 
+/// Does the type hold an `int` (also inside a tuple, union or struct)?
+fn has_int(t: &Type) -> bool {
+    match t {
+        Type::Int => true,
+        Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(has_int),
+        Type::Struct(..) => crate::rusttypes::fields(t).iter().any(|(_, t)| has_int(t)),
+        _ => false,
+    }
+}
+
 /// Does the function use `int` anywhere (parameters, result, values)?
 fn uses_int(f: &Function) -> bool {
     fn expr(e: &Expr) -> bool {
-        e.ty == Some(Type::Int) || e.children().into_iter().any(expr)
+        e.ty.as_ref().is_some_and(has_int) || e.children().into_iter().any(expr)
     }
     fn stmts(body: &[Stmt]) -> bool {
         body.iter().any(|s| s.exprs().into_iter().any(expr) || s.blocks().into_iter().any(stmts))
     }
-    f.params.iter().any(|p| p.ty == Type::Int) || f.ret == Type::Int || stmts(&f.body)
+    f.params.iter().any(|p| has_int(&p.ty)) || has_int(&f.ret) || stmts(&f.body)
 }
 
 /// The native plan of `module` (see [`Plan`]).
@@ -314,6 +324,7 @@ pub fn plan(module: &Module, program: &[&Module], beam_fallback: bool, no_nif: b
     if !module.functions.iter().any(|f| f.pure) {
         return plan;
     }
+    crate::rusttypes::reset(program);
     let graph = call_graph(module, program);
     plan.limited = graph.limited().into_iter().filter(|(m, _)| *m == module.name).map(|(_, f)| f).collect();
     plan.strict = if beam_fallback { rust_functions(module, program) } else { HashSet::new() };
@@ -445,6 +456,7 @@ pub fn generate(module: &Module, program: &[&Module], beam_fallback: bool, plan:
     let recursive = graph.recursive();
     let limited = graph.limited();
     let needed = graph.nodes.clone();
+    crate::rusttypes::reset(program);
     let mut out = String::new();
     write!(
         out,
@@ -454,7 +466,7 @@ pub fn generate(module: &Module, program: &[&Module], beam_fallback: bool, plan:
 use rustler::{{Encoder, Env, NifResult, Term, TermType}};
 
 mod atoms {{
-    rustler::atoms! {{ ok, rust_panic, potion_fallback = "{fallback}", potion_retry = "{retry}", potion_resume = "{resume}" }}
+    rustler::atoms! {{ ok, rust_panic, potion_fallback = "{fallback}", potion_retry = "{retry}", potion_resume = "{resume}"/*ATOMS*/ }}
 }}
 
 /// Why the native code could not produce a result (see the Potion compiler docs).
@@ -467,6 +479,8 @@ enum Fb {{
     Stopped,
     /// An `extern rust` function panicked, with this message.
     Panic(String),
+    /// `raise "text"`.
+    Raise(&'static str),
 }}
 type R<T> = Result<T, Fb>;
 
@@ -554,6 +568,7 @@ fn raise(e: Fb) -> rustler::Error {{
         Fb::Limit => rustler::Error::RaiseAtom("recursion_limit"),
         Fb::Stopped => rustler::Error::RaiseAtom("killed"),
         Fb::Panic(message) => rustler::Error::RaiseTerm(Box::new((atoms::rust_panic(), message))),
+        Fb::Raise(text) => rustler::Error::RaiseTerm(Box::new(text)),
     }}
 }}
 
@@ -620,7 +635,7 @@ fn resume<'a>(env: Env<'a>, args: &[Term<'a>]) -> Term<'a> {{
 fn potion_native() -> bool {{
     true
 }}
-"#,
+/*TYPES*/"#,
         m = module.name,
         fallback = FALLBACK,
         retry = RETRY,
@@ -650,6 +665,10 @@ fn potion_native() -> bool {{
     }
 
     for (m, f) in needed {
+        // A generic function: an instance per type arguments (below).
+        if !f.type_params.is_empty() {
+            continue;
+        }
         out.push('\n');
         out.push_str(&function(&m.name, f, recursive.contains(&key(m, f)), None));
         if m.name == module.name && plan.entries.contains(&f.name) {
@@ -674,6 +693,16 @@ fn potion_native() -> bool {{
         }
     }
 
+    // The instances of generic functions (each may ask for more).
+    let mut n = 0;
+    while let Some((m, name, subst)) = crate::rusttypes::mono_at(n) {
+        let f = crate::rusttypes::function(&m, &name).expect("a known function");
+        let g = instance(&f, &subst, n);
+        out.push('\n');
+        out.push_str(&function(&m, &g, recursive.contains(&(m.clone(), name.clone())), None));
+        n += 1;
+    }
+
     // A BEAM copy's Rust calls.
     for (path, function, _) in &plan.rust_nifs {
         let (c, ret) = extern_calls(&graph.nodes).into_iter().find(|(c, _)| c.module == *path && c.function == *function).expect("a Rust call");
@@ -691,20 +720,18 @@ fn potion_native() -> bool {{
 
     let beam = crate::codegen::beam_module(&module.name);
     writeln!(out, "\nrustler::init!(\"{}\");", beam.replace('\\', "\\\\").replace('"', "\\\"")).unwrap();
+    // The atoms and types the code uses (shims count lines: they come before).
+    let types = crate::rusttypes::take_defs();
+    let shift = types.matches('\n').count();
+    let out = out.replacen("/*ATOMS*/", &crate::rusttypes::atom_list(), 1).replacen("/*TYPES*/", &types, 1);
+    for sh in &mut shims {
+        sh.first += shift;
+        sh.last += shift;
+    }
     Some(Native { code: out, shims })
 }
 
-fn rust_type(t: &Type) -> &'static str {
-    match t {
-        Type::Int | Type::Int64 => "i64",
-        Type::Float => "f64",
-        Type::Bool => "bool",
-        Type::Void => "()",
-        Type::Atom | Type::String | Type::Bytes | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::AtomLit(_) | Type::Union(_) | Type::Named(..) | Type::Var(_) | Type::Pid(_) | Type::Server(_) | Type::Fn(..) | Type::Struct(..) | Type::Interface(..) | Type::Native(..) | Type::Rec(..) => {
-            unreachable!("the type checker keeps `{t}` out of pure functions")
-        }
-    }
-}
+use crate::rusttypes::{conv, rust_type};
 
 fn fn_name(module: &str, name: &str) -> String {
     let m: String = module.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
@@ -771,7 +798,7 @@ fn resume_name(module: &str, name: &str) -> String {
 fn round_state(module: &str, f: &Function, r: &Rounds) -> String {
     match r {
         Rounds::Tail => {
-            let vs: String = f.params.iter().map(|p| format!("{}, ", var(&p.name))).collect();
+            let vs: String = f.params.iter().map(|p| format!("{}.clone(), ", var(&p.name))).collect();
             format!("({vs})")
         }
         Rounds::Loops(_) => format!("{}::default()", round_struct_name(module, &f.name)),
@@ -792,7 +819,7 @@ fn resume_term(f: &Function, r: &Rounds) -> String {
             for l in loops {
                 let n = l.vars.len() + if l.range.is_some() { 2 } else { 0 };
                 let mut ts = vec![format!("{}i64.encode(env)", l.k)];
-                ts.extend((0..n).map(|i| format!("st.l{}_{i}.encode(env)", l.k)));
+                ts.extend((0..n).map(|i| format!("st.l{}_{i}.as_ref().unwrap().encode(env)", l.k)));
                 write!(arms, "{} => resume(env, &[{}]), ", l.k, ts.join(", ")).unwrap();
             }
             format!("match st.at {{ {arms}_ => fallback(env) }}")
@@ -806,15 +833,16 @@ fn round_struct_name(module: &str, name: &str) -> String {
 
 /// `struct St_...`: which loop's round (`at`, 0 for none) and its variables.
 fn round_struct(module: &str, f: &Function, loops: &[LoopRound]) -> String {
-    let mut s = format!("#[derive(Default, Clone, Copy)]\nstruct {} {{\n    at: u32,\n", round_struct_name(module, &f.name));
+    // (One field per variable, each an `Option`: `Default` stops at tuples
+    // of 12, and not every type has a default.)
+    let mut s = format!("#[derive(Default, Clone)]\nstruct {} {{\n    at: u32,\n", round_struct_name(module, &f.name));
     for l in loops {
-        let mut ts: Vec<&str> = l.vars.iter().map(|(_, t)| rust_type(t)).collect();
+        let mut ts: Vec<String> = l.vars.iter().map(|(_, t)| rust_type(t)).collect();
         if let Some(t) = &l.range {
             ts.extend([rust_type(t), rust_type(t)]);
         }
-        // (One field per variable: `Default` stops at tuples of 12.)
         for (i, t) in ts.iter().enumerate() {
-            writeln!(s, "    l{}_{i}: {t},", l.k).unwrap();
+            writeln!(s, "    l{}_{i}: Option<{t}>,", l.k).unwrap();
         }
     }
     s.push_str("}\n\n");
@@ -840,7 +868,15 @@ fn nif_entries(module: &str, f: &Function, limited: bool, wide: bool, resumes: O
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            if p.ty == Type::Int && wide {
+            if wide && p.ty != Type::Int && has_int(&p.ty) {
+                // A bignum inside: the BEAM copy computes with it (and finds
+                // a wrong value as the BEAM does).
+                format!(
+                    "    let {v} = match a{i}.decode::<{t}>() {{ Ok(v) => v, Err(_) => return Ok(fallback(env)) }};\n",
+                    v = var(&p.name),
+                    t = rust_type(&p.ty)
+                )
+            } else if p.ty == Type::Int && wide {
                 // A bignum: the BEAM copy computes with it.
                 format!(
                     "    let {v} = match a{i}.decode::<i64>() {{ Ok(v) => v, Err(_) if a{i}.get_type() == TermType::Integer => return Ok(fallback(env)), Err(_) => return Err(rustler::Error::BadArg) }};\n",
@@ -965,16 +1001,19 @@ fn function(module: &str, f: &Function, recursive: bool, rounds: Option<&Rounds>
         writeln!(s, "fn {}(cx: &mut Cx, depth: u32{}) -> R<{}> {{", fn_name(module, &f.name), params.concat(), rust_type(&f.ret))
             .unwrap();
     }
-    let ctx = Ctx { module, func: f, looped, loops: Default::default(), next: Default::default(), record: Default::default() };
+    let ctx = Ctx::new(module, f, looped, f.ret.clone());
+    for p in &f.params {
+        ctx.bind(&p.name, &p.ty);
+    }
     if looped {
         writeln!(s, "    'tail: loop {{").unwrap();
         if round {
-            let ls: String = f.params.iter().map(|p| format!("l_{}, ", p.name)).collect();
+            let ls: String = f.params.iter().map(|p| format!("l_{}.clone(), ", p.name)).collect();
             writeln!(s, "        *st = ({ls});").unwrap();
         }
         writeln!(s, "        cx.tick(depth)?;").unwrap();
         for p in &f.params {
-            writeln!(s, "        let mut {} = l_{};", var(&p.name), p.name).unwrap();
+            writeln!(s, "        let mut {} = l_{}.clone();", var(&p.name), p.name).unwrap();
         }
         block(&mut s, &ctx, &f.body, 2);
         if f.ret == Type::Void {
@@ -991,11 +1030,11 @@ fn function(module: &str, f: &Function, recursive: bool, rounds: Option<&Rounds>
                 for (at, st) in f.body.iter().enumerate() {
                     match loops.iter().find(|l| l.at == at) {
                         Some(l) => {
-                            let mut vs: Vec<String> = l.vars.iter().map(|(n, _)| var(n)).collect();
+                            let mut vs: Vec<String> = l.vars.iter().map(|(n, _)| format!("{}.clone()", var(n))).collect();
                             if l.range.is_some() {
                                 vs.extend(["{FROM}".to_string(), "{TO}".to_string()]);
                             }
-                            let sets: String = vs.iter().enumerate().map(|(i, v)| format!(" st.l{}_{i} = {v};", l.k)).collect();
+                            let sets: String = vs.iter().enumerate().map(|(i, v)| format!(" st.l{}_{i} = Some({v});", l.k)).collect();
                             *ctx.record.borrow_mut() = Some(format!("st.at = {};{sets}", l.k));
                             block(&mut s, &ctx, std::slice::from_ref(st), 1);
                             *ctx.record.borrow_mut() = None;
@@ -1018,10 +1057,130 @@ fn function(module: &str, f: &Function, recursive: bool, rounds: Option<&Rounds>
     s
 }
 
+/// Instance `n` of the generic function `f`: its type parameters replaced
+/// (`subst`) everywhere in it, named `<name>__m<n>`.
+fn instance(f: &Function, subst: &[(String, Type)], n: usize) -> Function {
+    let map = |v: &str| subst.iter().find(|(k, _)| k == v).map(|(_, t)| t.clone());
+    let sub = |t: &Type| t.subst(&map).unwrap_or_else(|_| t.clone());
+    fn pat(p: &mut Pattern, sub: &dyn Fn(&Type) -> Type) {
+        if let Pattern::Typed(_, t, _) = p {
+            *t = sub(t);
+        }
+        for c in p.children_mut() {
+            pat(c, sub);
+        }
+        if let Pattern::Typed(inner, _, _) | Pattern::As(inner, _, _) | Pattern::Prefix(_, inner, _) = p {
+            pat(inner, sub);
+        }
+    }
+    fn expr(e: &mut Expr, sub: &dyn Fn(&Type) -> Type) {
+        if let Some(t) = &e.ty {
+            e.ty = Some(sub(t));
+        }
+        match &mut e.kind {
+            ExprKind::Match(_, arms) => arms.iter_mut().for_each(|a| pat(&mut a.pattern, sub)),
+            ExprKind::Lambda(l) => {
+                for (_, t, _) in l.params.iter_mut() {
+                    if let Some(t) = t {
+                        *t = sub(t);
+                    }
+                }
+                if let Some(r) = &mut l.ret {
+                    *r = sub(r);
+                }
+            }
+            ExprKind::Cast(t, _) => *t = sub(t),
+            _ => {}
+        }
+        for c in e.children_mut() {
+            expr(c, sub);
+        }
+        for b in e.blocks_mut() {
+            stmts(b, sub);
+        }
+    }
+    fn stmts(body: &mut [Stmt], sub: &dyn Fn(&Type) -> Type) {
+        for s in body.iter_mut() {
+            match s {
+                Stmt::Let { ty: Some(t), .. } => *t = sub(t),
+                Stmt::LetPattern { pattern, .. } | Stmt::IfLet { pattern, .. } => pat(pattern, sub),
+                Stmt::While { pattern: Some(p), .. } => pat(p, sub),
+                _ => {}
+            }
+            for e in s.exprs_mut() {
+                expr(e, sub);
+            }
+            for b in s.blocks_mut() {
+                stmts(b, sub);
+            }
+        }
+    }
+    let mut g = f.clone();
+    g.name = format!("{}__m{n}", f.name);
+    g.type_params.clear();
+    for p in g.params.iter_mut() {
+        p.ty = sub(&p.ty);
+    }
+    g.ret = sub(&g.ret);
+    stmts(&mut g.body, &sub);
+    g
+}
+
+/// The type arguments of a call of the generic function `f`: its result is
+/// `ret`, its arguments have types `args`.
+fn type_args(f: &Function, args: &[&Type], ret: &Type) -> Vec<(String, Type)> {
+    fn unify(want: &Type, got: &Type, out: &mut Vec<(String, Type)>) {
+        match (want, got) {
+            (Type::Var(v), _) => {
+                if !out.iter().any(|(k, _)| k == v) && !matches!(got, Type::Void) {
+                    out.push((v.clone(), got.clone()));
+                }
+            }
+            (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() => a.iter().zip(b).for_each(|(x, y)| unify(x, y, out)),
+            (Type::Struct(n, a), Type::Struct(m, b)) if n == m => a.iter().zip(b).for_each(|(x, y)| unify(x, y, out)),
+            (Type::Union(ws), _) => {
+                // Each member of the value against the member of its shape.
+                for g in crate::rusttypes::members(got) {
+                    for w in ws {
+                        let shape = |t: &Type| match t {
+                            Type::Tuple(ts) => format!("t{}{:?}", ts.len(), ts.first().filter(|t| matches!(t, Type::AtomLit(_)))),
+                            Type::AtomLit(a) => format!("a{a}"),
+                            Type::Struct(n, _) => format!("s{n}"),
+                            Type::Var(_) => "var".into(),
+                            t => format!("{t}"),
+                        };
+                        if shape(w) == shape(&g) {
+                            unify(w, &g, out);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    unify(&f.ret, ret, &mut out);
+    for (p, a) in f.params.iter().zip(args) {
+        unify(&p.ty, a, &mut out);
+    }
+    // A parameter no value tells (an empty case): any type will do.
+    for v in &f.type_params {
+        if !out.iter().any(|(k, _)| k == v) {
+            out.push((v.clone(), Type::Int));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
 struct Ctx<'a> {
     module: &'a str,
     func: &'a Function,
     looped: bool,
+    /// The result type of the code being written (an inline body's own).
+    ret: Type,
+    /// The type of each variable in scope.
+    vars: std::cell::RefCell<HashMap<String, Type>>,
     /// The loops around the code being written, innermost last: label, and
     /// the numbers of the Rust labels `break` and `continue` go to.
     loops: std::cell::RefCell<Vec<(Option<String>, usize, usize)>>,
@@ -1032,11 +1191,23 @@ struct Ctx<'a> {
     record: std::cell::RefCell<Option<String>>,
 }
 
-impl Ctx<'_> {
+impl<'a> Ctx<'a> {
+    fn new(module: &'a str, func: &'a Function, looped: bool, ret: Type) -> Ctx<'a> {
+        Ctx { module, func, looped, ret, vars: Default::default(), loops: Default::default(), next: Default::default(), record: Default::default() }
+    }
+
     fn fresh(&self) -> usize {
         let k = self.next.get();
         self.next.set(k + 1);
         k
+    }
+
+    fn bind(&self, name: &str, t: &Type) {
+        self.vars.borrow_mut().insert(name.to_string(), t.clone());
+    }
+
+    fn var_type(&self, name: &str) -> Option<Type> {
+        self.vars.borrow().get(name).cloned()
     }
 
     /// The loop `break label;` or `continue label;` is about: (break, continue).
@@ -1070,72 +1241,241 @@ fn has_loop(f: &Function) -> bool {
     stmts(&f.body)
 }
 
-/// A pattern on the value in the Rust variable `v` (a number or a bool):
-/// the condition, and the names it binds (each to `v`).
-fn pattern(cx: &Ctx, p: &Pattern, v: &str, ty: &Type) -> (String, Vec<String>) {
-    match p {
-        Pattern::Name(n, _) => ("true".into(), vec![n.clone()]),
-        Pattern::Skip => ("true".into(), Vec::new()),
-        Pattern::Literal(e) | Pattern::Equal(e) => {
-            let lit = expr(cx, e);
-            if *ty == Type::Float {
-                // `0.0` does not match `-0.0` (OTP 27+).
-                (format!("({v}.to_bits() == ({lit}).to_bits())"), Vec::new())
-            } else {
-                (format!("({v} == {lit})"), Vec::new())
+/// Can pattern `p` match a value of type `t` (any member of it)?
+fn may_match(p: &Pattern, t: &Type) -> bool {
+    use crate::rusttypes::members;
+    members(t).iter().any(|m| match p {
+        Pattern::Skip | Pattern::Name(..) | Pattern::After(_) => true,
+        Pattern::As(inner, _, _) => may_match(inner, m),
+        Pattern::Or(alts, _) => alts.iter().any(|a| may_match(a, m)),
+        Pattern::Typed(_, want, _) => crate::rusttypes::same(want, m) || crate::rusttypes::members(want).iter().any(|w| crate::rusttypes::same(w, m)),
+        Pattern::Literal(e) | Pattern::Equal(e) => match (e.ty.as_ref().expect("typed"), m) {
+            (Type::AtomLit(a), Type::AtomLit(b)) => a == b,
+            (Type::AtomLit(_), Type::Atom) => true,
+            (Type::Int | Type::Int64, Type::Int | Type::Int64) => true,
+            (lt, m) => crate::rusttypes::fits(lt, m) || crate::rusttypes::fits(m, lt),
+        },
+        Pattern::Range(..) => matches!(m, Type::Int | Type::Int64 | Type::Float),
+        Pattern::Tuple(ps, _) => matches!(m, Type::Tuple(ts) if ts.len() == ps.len() && ps.iter().zip(ts).all(|(p, t)| may_match(p, t))),
+        Pattern::Struct(n, fields, _) => {
+            matches!(m, Type::Struct(s, _) if s == n)
+                && fields.iter().all(|(f, p)| {
+                    let fs = crate::rusttypes::fields(m);
+                    f.as_ref().and_then(|f| fs.iter().find(|(n, _)| n == f)).map_or(true, |(_, ft)| may_match(p, ft))
+                })
+        }
+        _ => false,
+    })
+}
+
+/// The type a name bound by `p` on a value of type `t` has: the members of
+/// `t` it can match (`(:ok, _) as r` on an `Option<int>` is a `(:ok, int)`).
+fn narrowed(p: &Pattern, t: &Type) -> Type {
+    let ms: Vec<Type> = crate::rusttypes::members(t).into_iter().filter(|m| may_match(p, m)).collect();
+    Type::union(ms).unwrap_or_else(|_| t.clone())
+}
+
+/// Writes the tests of pattern `p` on the value `v` (a Rust expression that
+/// can be read more than once) of type `t`: where it does not match, `break
+/// '<fail>`. Binds the pattern's names as it goes; returns them with their
+/// types.
+fn pat(cx: &Ctx, p: &Pattern, v: &str, t: &Type, fail: &str, i: &str, s: &mut String) -> Vec<(String, Type)> {
+    use crate::rusttypes::{members, same, variant};
+    let bind = |s: &mut String, name: &str, code: String, ty: &Type| {
+        writeln!(s, "{i}let mut {}: {} = {code};", var(name), rust_type(ty)).unwrap();
+        cx.bind(name, ty);
+        vec![(name.to_string(), ty.clone())]
+    };
+    if let Type::Union(ms) = t {
+        match p {
+            Pattern::Skip | Pattern::After(_) => return Vec::new(),
+            Pattern::Name(n, _) => return bind(s, n, format!("({v}).clone()"), t),
+            Pattern::As(inner, n, _) => {
+                let mut out = pat(cx, inner, v, t, fail, i, s);
+                let to = narrowed(inner, t);
+                out.extend(bind(s, n, conv(&format!("({v}).clone()"), t, &to), &to));
+                return out;
+            }
+            Pattern::Or(alts, _) => {
+                let alts: Vec<(&Pattern, Option<usize>)> = alts.iter().map(|a| (a, None)).collect();
+                return alternatives(cx, &alts, v, t, fail, i, s);
+            }
+            Pattern::Typed(inner, _, _) => {
+                let to = narrowed(p, t);
+                if same(&to, t) {
+                    return pat(cx, inner, v, t, fail, i, s);
+                }
+                let picked: Vec<String> = ms.iter().enumerate().filter(|(_, m)| may_match(p, m)).map(|(j, _)| format!("{}(_)", variant(t, j))).collect();
+                writeln!(s, "{i}if !matches!(&({v}), {}) {{ break '{fail}; }}", picked.join(" | ")).unwrap();
+                let x = format!("p{}", crate::rusttypes::fresh());
+                writeln!(s, "{i}let {x} = {};", conv(&format!("({v}).clone()"), t, &to)).unwrap();
+                return pat(cx, inner, &x, &to, fail, i, s);
+            }
+            _ => {
+                let candidates: Vec<usize> = (0..ms.len()).filter(|j| may_match(p, &ms[*j])).collect();
+                if candidates.len() == 1 {
+                    let j = candidates[0];
+                    let x = format!("p{}", crate::rusttypes::fresh());
+                    writeln!(s, "{i}let {x} = match &({v}) {{ {}(x) => x.clone(), _ => break '{fail} }};", variant(t, j)).unwrap();
+                    return pat(cx, p, &x, &ms[j], fail, i, s);
+                }
+                if candidates.is_empty() {
+                    writeln!(s, "{i}break '{fail};").unwrap();
+                    return Vec::new();
+                }
+                let alts: Vec<(&Pattern, Option<usize>)> = candidates.iter().map(|j| (p, Some(*j))).collect();
+                return alternatives(cx, &alts, v, t, fail, i, s);
             }
         }
-        Pattern::Range(lo, hi, _) => (format!("({} <= {v} && {v} <= {})", expr(cx, lo), expr(cx, hi)), Vec::new()),
-        Pattern::Typed(inner, _, _) => pattern(cx, inner, v, ty),
-        Pattern::As(inner, name, _) => {
-            let (c, mut names) = pattern(cx, inner, v, ty);
-            names.push(name.clone());
-            (c, names)
+    }
+    let _ = members;
+    match p {
+        Pattern::Skip | Pattern::After(_) => Vec::new(),
+        Pattern::Name(n, _) => bind(s, n, format!("({v}).clone()"), t),
+        Pattern::As(inner, n, _) => {
+            let mut out = pat(cx, inner, v, t, fail, i, s);
+            out.extend(bind(s, n, format!("({v}).clone()"), t));
+            out
         }
-        Pattern::Or(ps, _) => {
-            let parts: Vec<(String, Vec<String>)> = ps.iter().map(|p| pattern(cx, p, v, ty)).collect();
-            let names = parts[0].1.clone();
-            (format!("({})", parts.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>().join(" || ")), names)
+        Pattern::Or(alts, _) => {
+            let alts: Vec<(&Pattern, Option<usize>)> = alts.iter().map(|a| (a, None)).collect();
+            alternatives(cx, &alts, v, t, fail, i, s)
+        }
+        Pattern::Typed(inner, _, _) => pat(cx, inner, v, t, fail, i, s),
+        Pattern::Literal(e) | Pattern::Equal(e) => {
+            let lt = e.ty.clone().expect("typed");
+            if matches!(t, Type::AtomLit(_)) {
+                return Vec::new();
+            }
+            let lit = conv(&expr(cx, e), &lt, t);
+            if *t == Type::Float {
+                // `0.0` does not match `-0.0` (OTP 27+).
+                writeln!(s, "{i}if ({v}).to_bits() != ({lit}).to_bits() {{ break '{fail}; }}").unwrap();
+            } else {
+                writeln!(s, "{i}if ({v}) != ({lit}) {{ break '{fail}; }}").unwrap();
+            }
+            Vec::new()
+        }
+        Pattern::Range(lo, hi, _) => {
+            writeln!(s, "{i}if !({} <= ({v}) && ({v}) <= {}) {{ break '{fail}; }}", expr(cx, lo), expr(cx, hi)).unwrap();
+            Vec::new()
+        }
+        Pattern::Tuple(ps, _) => {
+            let Type::Tuple(ts) = t else { unreachable!("a tuple pattern on `{t}`") };
+            let mut out = Vec::new();
+            for (j, (p, et)) in ps.iter().zip(ts).enumerate() {
+                out.extend(pat(cx, p, &format!("({v}).{j}"), et, fail, i, s));
+            }
+            out
+        }
+        Pattern::Struct(_, fps, _) => {
+            let fs = crate::rusttypes::fields(t);
+            let mut out = Vec::new();
+            for (f, p) in fps {
+                let f = f.as_ref().expect("the type checker names the fields");
+                let ft = &fs.iter().find(|(n, _)| n == f).expect("a field").1;
+                out.extend(pat(cx, p, &format!("({v}).f_{f}"), ft, fail, i, s));
+            }
+            out
         }
         _ => unreachable!("the type checker keeps these patterns out of pure functions"),
     }
 }
 
-/// `match` as Rust: a labelled block that tries each arm in turn. `value`:
-/// it gives a value (else each arm runs as a statement).
-fn match_code(cx: &Ctx, scrutinee: &Expr, arms: &[MatchArm], value: bool, lvl: usize) -> String {
+/// Patterns tried in turn on `v` (an `|` pattern, or a pattern on several
+/// members of a union, `Some(j)`: on member `j`). The names they bind are
+/// bound after the first that matches; where none does, `break '<fail>`.
+fn alternatives(cx: &Ctx, alts: &[(&Pattern, Option<usize>)], v: &str, t: &Type, fail: &str, i: &str, s: &mut String) -> Vec<(String, Type)> {
+    let k = crate::rusttypes::fresh();
+    let mut codes = Vec::new();
+    let mut binds: Vec<Vec<(String, Type)>> = Vec::new();
+    for (j, (p, member)) in alts.iter().enumerate() {
+        let label = format!("o{k}_{j}");
+        let mut code = String::new();
+        let inner_i = format!("{i}        ");
+        let b = match member {
+            Some(m) => {
+                let ms = crate::rusttypes::members(t);
+                let x = format!("p{}", crate::rusttypes::fresh());
+                writeln!(code, "{inner_i}let {x} = match &({v}) {{ {}(x) => x.clone(), _ => break '{label} }};", crate::rusttypes::variant(t, *m)).unwrap();
+                pat(cx, p, &x, &ms[*m], &label, &inner_i, &mut code)
+            }
+            None => pat(cx, p, v, t, &label, &inner_i, &mut code),
+        };
+        codes.push(code);
+        binds.push(b);
+    }
+    let names: Vec<String> = binds[0].iter().map(|(n, _)| n.clone()).collect();
+    let types: Vec<Type> = names
+        .iter()
+        .map(|n| {
+            let ts: Vec<Type> = binds.iter().filter_map(|b| b.iter().find(|(m, _)| m == n).map(|(_, t)| t.clone())).collect();
+            Type::union(ts.clone()).unwrap_or_else(|_| ts[0].clone())
+        })
+        .collect();
+    let tuple: Vec<String> = names.iter().map(|n| format!("mut {}", var(n))).collect();
+    let rtypes: Vec<String> = types.iter().map(rust_type).collect();
+    if names.is_empty() {
+        writeln!(s, "{i}'o{k}: {{").unwrap();
+    } else {
+        writeln!(s, "{i}let ({},): ({},) = 'o{k}: {{", tuple.join(", "), rtypes.join(", ")).unwrap();
+    }
+    for (j, (code, b)) in codes.iter().zip(&binds).enumerate() {
+        writeln!(s, "{i}    'o{k}_{j}: {{").unwrap();
+        s.push_str(code);
+        let vals: Vec<String> = names
+            .iter()
+            .zip(&types)
+            .map(|(n, ty)| {
+                let from = &b.iter().find(|(m, _)| m == n).expect("bound in every alternative").1;
+                conv(&format!("{}.clone()", var(n)), from, ty)
+            })
+            .collect();
+        if vals.is_empty() {
+            writeln!(s, "{i}        break 'o{k};").unwrap();
+        } else {
+            writeln!(s, "{i}        break 'o{k} ({},);", vals.join(", ")).unwrap();
+        }
+        writeln!(s, "{i}    }}").unwrap();
+    }
+    writeln!(s, "{i}    break '{fail};").unwrap();
+    writeln!(s, "{i}}};").unwrap();
+    for (n, ty) in names.iter().zip(&types) {
+        cx.bind(n, ty);
+    }
+    names.into_iter().zip(types).collect()
+}
+
+/// `match` as Rust: a labelled block that tries each arm in turn, in a
+/// labelled block of its own. `value`: it gives a value (else each arm runs
+/// as a statement).
+fn match_code(cx: &Ctx, scrutinee: &Expr, arms: &[MatchArm], value: Option<&Type>, lvl: usize) -> String {
     let k = cx.fresh();
     let i = "    ".repeat(lvl);
     let ty = scrutinee.ty.clone().expect("typed");
     let v = format!("m{k}_v");
     let mut s = format!("'m{k}: {{\n{i}    let {v} = {};\n", expr(cx, scrutinee));
-    for arm in arms {
-        let (cond, names) = pattern(cx, &arm.pattern, &v, &ty);
-        writeln!(s, "{i}    if {cond} {{").unwrap();
-        for n in &names {
-            writeln!(s, "{i}        let mut {} = {v};", var(n)).unwrap();
+    for (j, arm) in arms.iter().enumerate() {
+        let label = format!("a{k}_{j}");
+        writeln!(s, "{i}    '{label}: {{").unwrap();
+        let ii = format!("{i}        ");
+        pat(cx, &arm.pattern, &v, &ty, &label, &ii, &mut s);
+        if let Some(g) = &arm.guard {
+            writeln!(s, "{ii}if !({}) {{ break '{label}; }}", expr(cx, g)).unwrap();
         }
-        let mut inner = String::new();
-        match &arm.body {
-            ArmBody::Expr(e) if value => writeln!(inner, "{i}        break 'm{k} {};", expr(cx, e)).unwrap(),
-            ArmBody::Expr(e) => writeln!(inner, "{i}        let _ = {};\n{i}        break 'm{k};", expr(cx, e)).unwrap(),
-            ArmBody::Block(b) => {
-                block(&mut inner, cx, b, lvl + 2);
-                if value {
+        match (&arm.body, value) {
+            (ArmBody::Expr(e @ Expr { kind: ExprKind::Raise(_), .. }), _) => writeln!(s, "{ii}{};", expr(cx, e)).unwrap(),
+            (ArmBody::Expr(e), Some(t)) => writeln!(s, "{ii}break 'm{k} {};", conv(&expr(cx, e), e.ty.as_ref().expect("typed"), t)).unwrap(),
+            (ArmBody::Expr(e), None) => writeln!(s, "{ii}let _ = {};\n{ii}break 'm{k};", expr(cx, e)).unwrap(),
+            (ArmBody::Block(b), _) => {
+                block(&mut s, cx, b, lvl + 2);
+                if value.is_some() {
                     // (A block arm of a `match` that gives a value has returned.)
-                    writeln!(inner, "{i}        unreachable!();").unwrap();
+                    writeln!(s, "{ii}unreachable!();").unwrap();
                 } else {
-                    writeln!(inner, "{i}        break 'm{k};").unwrap();
+                    writeln!(s, "{ii}break 'm{k};").unwrap();
                 }
             }
-        }
-        match &arm.guard {
-            Some(g) => {
-                writeln!(s, "{i}        if {} {{", expr(cx, g)).unwrap();
-                s.push_str(&inner);
-                writeln!(s, "{i}        }}").unwrap();
-            }
-            None => s.push_str(&inner),
         }
         writeln!(s, "{i}    }}").unwrap();
     }
@@ -1167,14 +1507,11 @@ fn for_code(s: &mut String, cx: &Ctx, f: &For, lvl: usize) {
                 writeln!(s, "{d}    {}", r.replace("{FROM}", &n).replace("{TO}", &end)).unwrap();
             }
         }
-        let (cond, names) = pattern(cx, &src.pattern, &n, &Type::Int);
-        if cond != "true" {
-            writeln!(s, "{d}    if !{cond} {{ if {n} == {end} {{ break; }} {n} += 1; continue; }}").unwrap();
-        }
-        for name in &names {
-            writeln!(s, "{d}    let mut {} = {n};", var(name)).unwrap();
-        }
-        depth += 1;
+        // A number the pattern does not take: the next one.
+        writeln!(s, "{d}    'q{k}_{j}: {{").unwrap();
+        let t = src.from.ty.clone().unwrap_or(Type::Int);
+        pat(cx, &src.pattern, &n, &t, &format!("q{k}_{j}"), &format!("{d}        "), s);
+        depth += 2;
     }
     let d = "    ".repeat(depth);
     cx.loops.borrow_mut().push((f.label.clone(), k, inner));
@@ -1190,9 +1527,10 @@ fn for_code(s: &mut String, cx: &Ctx, f: &For, lvl: usize) {
     writeln!(s, "{d}}}").unwrap();
     cx.loops.borrow_mut().pop();
     for j in (0..f.sources.len()).rev() {
-        depth -= 1;
+        depth -= 2;
         let d = "    ".repeat(depth);
         let (n, end) = (format!("r{k}_{j}"), format!("r{k}_{j}_end"));
+        writeln!(s, "{d}    }}").unwrap();
         writeln!(s, "{d}    if {n} == {end} {{ break; }}").unwrap();
         writeln!(s, "{d}    {n} += 1;").unwrap();
         writeln!(s, "{d}}}").unwrap();
@@ -1200,19 +1538,61 @@ fn for_code(s: &mut String, cx: &Ctx, f: &For, lvl: usize) {
     writeln!(s, "{i}}}").unwrap();
 }
 
+/// A pattern statement as Rust: `let (a, b) = ...;`, `let (:ok, n) = ... else
+/// { ... }`. The names are bound in the enclosing block.
+fn let_pattern(s: &mut String, cx: &Ctx, pattern: &Pattern, value: &Expr, else_body: Option<&[Stmt]>, lvl: usize) {
+    let i = "    ".repeat(lvl);
+    let k = crate::rusttypes::fresh();
+    let t = value.ty.clone().expect("typed");
+    let v = format!("lp{k}_v");
+    writeln!(s, "{i}let {v} = {};", expr(cx, value)).unwrap();
+    let mut tests = String::new();
+    let names = pat(cx, pattern, &v, &t, &format!("lf{k}"), &format!("{i}        "), &mut tests);
+    let tuple: Vec<String> = names.iter().map(|(n, _)| format!("mut {}", var(n))).collect();
+    let types: Vec<String> = names.iter().map(|(_, t)| rust_type(t)).collect();
+    let vals: Vec<String> = names.iter().map(|(n, _)| format!("{}.clone()", var(n))).collect();
+    if names.is_empty() {
+        writeln!(s, "{i}'lp{k}: {{").unwrap();
+    } else {
+        writeln!(s, "{i}let ({},): ({},) = 'lp{k}: {{", tuple.join(", "), types.join(", ")).unwrap();
+    }
+    writeln!(s, "{i}    'lf{k}: {{").unwrap();
+    s.push_str(&tests);
+    if names.is_empty() {
+        writeln!(s, "{i}        break 'lp{k};").unwrap();
+    } else {
+        writeln!(s, "{i}        break 'lp{k} ({},);", vals.join(", ")).unwrap();
+    }
+    writeln!(s, "{i}    }}").unwrap();
+    if let Some(b) = else_body {
+        block(s, cx, b, lvl + 1);
+    }
+    writeln!(s, "{i}    unreachable!()").unwrap();
+    writeln!(s, "{i}}};").unwrap();
+    for (n, t) in &names {
+        cx.bind(n, t);
+    }
+}
+
 fn block(s: &mut String, cx: &Ctx, stmts: &[Stmt], lvl: usize) {
     let i = "    ".repeat(lvl);
     for stmt in stmts {
         match stmt {
-            Stmt::Let { name, value, .. } => {
-                let t = rust_type(value.ty.as_ref().expect("typed"));
-                writeln!(s, "{i}let mut {}: {t} = {};", var(name), expr(cx, value)).unwrap();
+            Stmt::Let { name, ty, value, .. } => {
+                let from = value.ty.clone().expect("typed");
+                let t = ty.clone().unwrap_or_else(|| from.clone());
+                writeln!(s, "{i}let mut {}: {} = {};", var(name), rust_type(&t), conv(&expr(cx, value), &from, &t)).unwrap();
+                cx.bind(name, &t);
             }
             Stmt::Defer { .. } => unreachable!("the type checker refuses `defer` in pure functions"),
-            Stmt::Assign { name, value, .. } => writeln!(s, "{i}{} = {};", var(name), expr(cx, value)).unwrap(),
+            Stmt::Assign { name, value, .. } => {
+                let from = value.ty.clone().expect("typed");
+                let to = cx.var_type(name).unwrap_or_else(|| from.clone());
+                writeln!(s, "{i}{} = {};", var(name), conv(&expr(cx, value), &from, &to)).unwrap();
+            }
             Stmt::Break { label, .. } => writeln!(s, "{i}break 'l{};", cx.target(label).0).unwrap(),
             Stmt::Continue { label, .. } => writeln!(s, "{i}break 'c{};", cx.target(label).1).unwrap(),
-            Stmt::While { label, pattern: pat, cond, body, init, step, .. } => {
+            Stmt::While { label, pattern: p, cond, body, init, step, .. } => {
                 // { init; 'lK: loop { tick; if !cond { break } 'cK: { body } step } }
                 let k = cx.fresh();
                 writeln!(s, "{i}{{").unwrap();
@@ -1222,15 +1602,11 @@ fn block(s: &mut String, cx: &Ctx, stmts: &[Stmt], lvl: usize) {
                 if let Some(r) = ctx_record(cx) {
                     writeln!(s, "{i}        {r}").unwrap();
                 }
-                match pat {
+                match p {
                     Some(p) => {
                         let v = format!("w{k}_v");
                         writeln!(s, "{i}        let {v} = {};", expr(cx, cond)).unwrap();
-                        let (c, names) = pattern(cx, p, &v, cond.ty.as_ref().expect("typed"));
-                        writeln!(s, "{i}        if !{c} {{ break 'l{k}; }}").unwrap();
-                        for n in names {
-                            writeln!(s, "{i}        let mut {} = {v};", var(&n)).unwrap();
-                        }
+                        pat(cx, p, &v, cond.ty.as_ref().expect("typed"), &format!("l{k}"), &format!("{i}        "), s);
                     }
                     None => writeln!(s, "{i}        if !{} {{ break 'l{k}; }}", expr(cx, cond)).unwrap(),
                 }
@@ -1245,15 +1621,15 @@ fn block(s: &mut String, cx: &Ctx, stmts: &[Stmt], lvl: usize) {
             }
             Stmt::Expr { expr: Expr { kind: ExprKind::For(f), .. }, .. } => for_code(s, cx, f, lvl),
             Stmt::Expr { expr: Expr { kind: ExprKind::Match(v, arms), .. }, .. } => {
-                writeln!(s, "{i}{};", match_code(cx, v, arms, false, lvl)).unwrap();
+                writeln!(s, "{i}{};", match_code(cx, v, arms, None, lvl)).unwrap();
             }
             Stmt::Return { value: Some(Expr { kind: ExprKind::Call(f, args), .. }), .. }
                 if cx.looped && *f == cx.func.name =>
             {
                 // Self tail call: evaluate the arguments, rebind, next iteration.
                 let mut line = format!("{i}{{ ");
-                for (k, a) in args.iter().enumerate() {
-                    write!(line, "let t{k} = {}; ", expr(cx, a)).unwrap();
+                for (k, (a, p)) in args.iter().zip(&cx.func.params).enumerate() {
+                    write!(line, "let t{k} = {}; ", conv(&expr(cx, a), a.ty.as_ref().expect("typed"), &p.ty)).unwrap();
                 }
                 for (k, p) in cx.func.params.iter().enumerate() {
                     write!(line, "l_{} = t{k}; ", p.name).unwrap();
@@ -1261,9 +1637,11 @@ fn block(s: &mut String, cx: &Ctx, stmts: &[Stmt], lvl: usize) {
                 line.push_str("continue 'tail; }");
                 writeln!(s, "{line}").unwrap();
             }
-            Stmt::Return { value: Some(v), .. } => writeln!(s, "{i}return Ok({});", expr(cx, v)).unwrap(),
+            Stmt::Return { value: Some(v), .. } => {
+                writeln!(s, "{i}return Ok({});", conv(&expr(cx, v), v.ty.as_ref().expect("typed"), &cx.ret)).unwrap()
+            }
             Stmt::Return { value: None, .. } => writeln!(s, "{i}return Ok(());").unwrap(),
-            Stmt::LetPattern { .. } => unreachable!("the type checker keeps tuples and maps out of pure functions"),
+            Stmt::LetPattern { pattern, value, else_body, .. } => let_pattern(s, cx, pattern, value, else_body.as_deref(), lvl),
             Stmt::IfLet { .. } => unreachable!("the type checker makes `if (const ...)` a `match`"),
             Stmt::Expr { expr: e, .. } => writeln!(s, "{i}let _ = {};", expr(cx, e)).unwrap(),
             Stmt::If { cond, then_body, else_body, .. } => {
@@ -1279,10 +1657,28 @@ fn block(s: &mut String, cx: &Ctx, stmts: &[Stmt], lvl: usize) {
     }
 }
 
+/// The arguments of a call, evaluated first (so `cx` is not borrowed twice),
+/// converted to the parameters' types: `{ let t0 = ...; ` and `, t0, ...`.
+fn call_args(cx: &Ctx, args: &[Expr], params: &[Type]) -> (String, String) {
+    let mut s = String::from("{ ");
+    let mut names = Vec::new();
+    for (i, a) in args.iter().enumerate() {
+        let code = expr(cx, a);
+        let code = match params.get(i) {
+            Some(p) => conv(&code, a.ty.as_ref().expect("typed"), p),
+            None => code,
+        };
+        write!(s, "let t{i} = {code}; ").unwrap();
+        names.push(format!(", t{i}"));
+    }
+    (s, names.concat())
+}
+
 fn expr(cx: &Ctx, e: &Expr) -> String {
+    let ty = || e.ty.clone().expect("typed");
     match &e.kind {
         ExprKind::TypeArgs(inner, _) => expr(cx, inner),
-        ExprKind::Match(v, arms) => format!("({})", match_code(cx, v, arms, true, 2)),
+        ExprKind::Match(v, arms) => format!("({})", match_code(cx, v, arms, Some(&ty()), 2)),
         ExprKind::Int(text) => match text.parse::<i64>() {
             Ok(n) => format!("{n}i64"),
             // A literal beyond i64: only the BEAM can handle this function
@@ -1291,7 +1687,70 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
         },
         ExprKind::Float(text) => format!("{text}_f64"),
         ExprKind::Bool(b) => b.to_string(),
-        ExprKind::Var(name) => var(name),
+        ExprKind::Var(name) if crate::rusttypes::is_copy(&ty()) => var(name),
+        ExprKind::Var(name) => format!("{}.clone()", var(name)),
+        ExprKind::Atom(a) => match ty() {
+            Type::Atom => crate::rusttypes::atom(a),
+            t => rust_type(&t),
+        },
+        ExprKind::Tuple(items) => {
+            let Type::Tuple(ts) = ty() else { unreachable!("a tuple") };
+            let parts: Vec<String> = items.iter().zip(&ts).map(|(it, t)| conv(&expr(cx, it), it.ty.as_ref().expect("typed"), t)).collect();
+            format!("{}({})", rust_type(&ty()), parts.join(", "))
+        }
+        ExprKind::Field(obj, name) => format!("({}).f_{name}.clone()", expr(cx, obj)),
+        ExprKind::StructLit(_, fields) => {
+            let t = ty();
+            let fs = crate::rusttypes::fields(&t);
+            let parts: Vec<String> = fields
+                .iter()
+                .map(|(n, v)| {
+                    let ft = &fs.iter().find(|(m, _)| m == n).expect("a field").1;
+                    format!("f_{n}: {}", conv(&expr(cx, v), v.ty.as_ref().expect("typed"), ft))
+                })
+                .collect();
+            format!("{} {{ {} }}", rust_type(&t), parts.join(", "))
+        }
+        // `user.age = 37`: a changed copy of the struct.
+        ExprKind::MapUpdate(base, entries) => {
+            let t = ty();
+            let fs = crate::rusttypes::fields(&t);
+            let x = format!("x{}", crate::rusttypes::fresh());
+            let mut s = format!("{{ let mut {x} = {}; ", expr(cx, base));
+            for (k, v) in entries {
+                let ExprKind::Atom(n) = &k.kind else { unreachable!("a struct field") };
+                let ft = &fs.iter().find(|(m, _)| m == n).expect("a field").1;
+                write!(s, "{x}.f_{n} = {}; ", conv(&expr(cx, v), v.ty.as_ref().expect("typed"), ft)).unwrap();
+            }
+            write!(s, "{x} }}").unwrap();
+            s
+        }
+        // `x?`: the value of `(:ok, value)`; anything else is the result.
+        ExprKind::Try(inner) => {
+            let it = inner.ty.clone().expect("typed");
+            let ms = crate::rusttypes::members(&it);
+            let ok = ms.iter().position(|m| matches!(m, Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into())));
+            let ok_atom = ms.iter().position(|m| *m == Type::AtomLit("ok".into()));
+            let value = |x: &str| if ok.is_some() { format!("{x}.1.clone()") } else { "()".to_string() };
+            let j = ok.or(ok_atom).expect("an ok member");
+            if ms.len() == 1 {
+                return value(&format!("({})", expr(cx, inner)));
+            }
+            let x = format!("x{}", crate::rusttypes::fresh());
+            let y = format!("y{}", crate::rusttypes::fresh());
+            let ret = cx.ret.clone();
+            format!(
+                "(match {} {{ {}({x}) => {}, {y} => return Ok({}) }})",
+                expr(cx, inner),
+                crate::rusttypes::variant(&it, j),
+                value(&x),
+                conv(&y, &it, &ret)
+            )
+        }
+        ExprKind::Raise(text) => match &text.kind {
+            ExprKind::Str(t) => format!("{{ return Err(Fb::Raise({t:?})); }}"),
+            _ => unreachable!("the type checker keeps computed texts out of pure functions"),
+        },
         // Round-to-nearest, like erlang:float/1.
         ExprKind::ToFloat(a) => format!("({} as f64)", expr(cx, a)),
         ExprKind::Cast(target, a) => match (&a.ty, target) {
@@ -1299,9 +1758,13 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             // (Outside i64, an `int` falls back to the BEAM copy.)
             (Some(Type::Float), Type::Int64 | Type::Int) => format!("trunc_i64({})?", expr(cx, a)),
             (Some(Type::Int64 | Type::Int), Type::Float) => format!("({} as f64)", expr(cx, a)),
-            _ => expr(cx, a),
+            _ => conv(&expr(cx, a), a.ty.as_ref().expect("typed"), target),
         },
-        ExprKind::Cond(c, a, b) => format!("(if {} {{ {} }} else {{ {} }})", expr(cx, c), expr(cx, a), expr(cx, b)),
+        ExprKind::Cond(c, a, b) => {
+            let t = ty();
+            let side = |x: &Expr| conv(&expr(cx, x), x.ty.as_ref().expect("typed"), &t);
+            format!("(if {} {{ {} }} else {{ {} }})", expr(cx, c), side(a), side(b))
+        }
         // The body of an inline function (a `portable inline function` of
         // lib), applied on the spot: a Rust closure, where `return` leaves
         // only the body.
@@ -1311,11 +1774,12 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             for (i, a) in args.iter().enumerate() {
                 write!(s, "let t{i} = {}; ", expr(cx, a)).unwrap();
             }
-            let ret = l.ret.clone().expect("typed");
-            let inner = Ctx { module: cx.module, func: cx.func, looped: false, loops: Default::default(), next: Default::default(), record: Default::default() };
+            let ret = ty();
+            let inner = Ctx::new(cx.module, cx.func, false, ret.clone());
             writeln!(s, "(|cx: &mut Cx| -> R<{}> {{", rust_type(&ret)).unwrap();
-            for (i, (name, _, _)) in l.params.iter().enumerate() {
+            for (i, ((name, _, _), a)) in l.params.iter().zip(args).enumerate() {
                 writeln!(s, "        let mut {} = t{i};", var(name)).unwrap();
+                inner.bind(name, a.ty.as_ref().expect("typed"));
             }
             block(&mut s, &inner, &l.body, 2);
             if ret == Type::Void {
@@ -1344,6 +1808,14 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                 BinOp::Rem => format!("irem128({a}, {b})?"),
                 _ => format!("({a} {op} {b})"),
             }
+        }
+        // `==` on atoms, tuples, unions and structs: both sides as one type.
+        ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), l, r)
+            if !matches!(l.ty, Some(Type::Int | Type::Int64 | Type::Float | Type::Bool)) =>
+        {
+            let (lt, rt) = (l.ty.clone().expect("typed"), r.ty.clone().expect("typed"));
+            let t = crate::rusttypes::common(&lt, &rt);
+            format!("({} {op} {})", conv(&expr(cx, l), &lt, &t), conv(&expr(cx, r), &rt, &t))
         }
         ExprKind::Binary(op, l, r) => {
             let (a, b) = (expr(cx, l), expr(cx, r));
@@ -1377,19 +1849,23 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
         }
         ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) => {
             let (callee_mod, name) = match &e.kind {
-                ExprKind::RemoteCall(cm, f, _) => (cm.as_str(), f),
-                ExprKind::Call(f, _) => (cx.module, f),
+                ExprKind::RemoteCall(cm, f, _) => (cm.as_str(), f.as_str()),
+                ExprKind::Call(f, _) => (cx.module, f.as_str()),
                 _ => unreachable!(),
             };
-            // Evaluate arguments first so `cx` is not borrowed twice.
-            let mut s = String::from("{ ");
-            let mut names = Vec::new();
-            for (i, a) in args.iter().enumerate() {
-                write!(s, "let t{i} = {}; ", expr(cx, a)).unwrap();
-                names.push(format!(", t{i}"));
-            }
-            write!(s, "{}(cx, depth + 1{})? }}", fn_name(callee_mod, name), names.concat()).unwrap();
-            s
+            let callee = crate::rusttypes::function(callee_mod, name).expect("a known function");
+            let (rust_name, params) = if callee.type_params.is_empty() {
+                (fn_name(callee_mod, name), callee.params.iter().map(|p| p.ty.clone()).collect::<Vec<_>>())
+            } else {
+                // A generic function: its instance for these types.
+                let arg_types: Vec<&Type> = args.iter().map(|a| a.ty.as_ref().expect("typed")).collect();
+                let subst = type_args(&callee, &arg_types, &ty());
+                let n = crate::rusttypes::mono(callee_mod, name, subst.clone());
+                let g = instance(&callee, &subst, n);
+                (fn_name(callee_mod, &g.name), g.params.iter().map(|p| p.ty.clone()).collect())
+            };
+            let (pre, names) = call_args(cx, args, &params);
+            format!("{pre}{rust_name}(cx, depth + 1{names})? }}")
         }
         ExprKind::ExternCall(c) if c.rust.is_some() => {
             let mut s = String::from("{ ");
@@ -1407,11 +1883,12 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             }
             s
         }
-        ExprKind::ExternCall(_) | ExprKind::Atom(_) | ExprKind::Str(_) | ExprKind::Regex(..) | ExprKind::List(_) | ExprKind::Tuple(_) | ExprKind::Map(_) | ExprKind::MapUpdate(..) | ExprKind::Index(..) | ExprKind::Field(..) | ExprKind::MapMerge(..) | ExprKind::ListCons(..) | ExprKind::ListConcat(..) | ExprKind::Try(..) | ExprKind::Receive(_) | ExprKind::Spawn(_) | ExprKind::Lambda(_) | ExprKind::FnRef(..) | ExprKind::Apply(..) | ExprKind::Pipe(..) | ExprKind::Placeholder | ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::StructLit(..) | ExprKind::ServerCall(..) | ExprKind::For(_) | ExprKind::AsConst(_) | ExprKind::TryCatch(_) | ExprKind::Raise(_) | ExprKind::Bytes(_) | ExprKind::Template(_) => {
+        ExprKind::ExternCall(_) | ExprKind::Str(_) | ExprKind::Regex(..) | ExprKind::List(_) | ExprKind::Map(_) | ExprKind::Index(..) | ExprKind::MapMerge(..) | ExprKind::ListCons(..) | ExprKind::ListConcat(..) | ExprKind::Receive(_) | ExprKind::Spawn(_) | ExprKind::Lambda(_) | ExprKind::FnRef(..) | ExprKind::Apply(..) | ExprKind::Pipe(..) | ExprKind::Placeholder | ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::ServerCall(..) | ExprKind::For(_) | ExprKind::AsConst(_) | ExprKind::TryCatch(_) | ExprKind::Bytes(_) | ExprKind::Template(_) => {
             unreachable!("the type checker keeps these out of pure functions: {:?}", e.kind)
         }
     }
 }
+
 
 /// `int` addition, subtraction, multiplication or negation (computed in i128
 /// where it feeds `/`, `%` or a comparison).
@@ -1491,7 +1968,7 @@ mod tests {
         let rust = out.rust.unwrap();
         // A self tail call keeps its round's parameters and answers `$potion_resume`.
         assert!(rust.contains("fn p_M__steps__round(cx: &mut Cx, depth: u32, mut l_n: i64, mut l_k: i64, st: &mut (i64, i64, )) -> R<i64>"), "{rust}");
-        assert!(rust.contains("*st = (l_n, l_k, );"), "{rust}");
+        assert!(rust.contains("*st = (l_n.clone(), l_k.clone(), );"), "{rust}");
         assert!(rust.contains("Err(Fb::Overflow) => Ok(resume(env, &[0i64.encode(env), st.0.encode(env), st.1.encode(env)])),"), "{rust}");
         assert!(out.forms.contains("{tuple,1,[{atom,1,'$potion_resume'},{integer,1,0},{var,1,'Round@1'},{var,1,'Round@2'}]}"), "{}", out.forms);
         assert!(out.forms.contains("{function,1,'steps$beam',2,"), "{}", out.forms);
