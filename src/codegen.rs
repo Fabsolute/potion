@@ -1715,7 +1715,7 @@ enum Lifted {
 fn has_try(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Try(_) => true,
-        ExprKind::Match(value, _) => has_try(value),
+        ExprKind::Match(value, _) | ExprKind::Cond(value, _, _) => has_try(value),
         ExprKind::Binary(BinOp::And | BinOp::Or, a, _) => has_try(a),
         _ => e.children().into_iter().any(has_try),
     }
@@ -2500,7 +2500,7 @@ impl FnGen {
             e.ty = ty;
             return;
         }
-        if let ExprKind::Match(value, _) = &mut e.kind {
+        if let ExprKind::Match(value, _) | ExprKind::Cond(value, _, _) = &mut e.kind {
             self.lift(value, out);
             return;
         }
@@ -2926,6 +2926,12 @@ impl FnGen {
                     before.push(case);
                     format!("{{block,{l},[{}]}}", before.join(","))
                 }
+            }
+            // case C of true -> A; false -> B end: only the chosen side runs.
+            ExprKind::Cond(c, a, b) => {
+                let cc = self.expr(c, env);
+                let (ac, bc) = (self.expr(a, env), self.expr(b, env));
+                format!("{{'case',{l},{cc},[{{clause,{l},[{{atom,{l},true}}],[],[{ac}]}},{{clause,{l},[{{atom,{l},false}}],[],[{bc}]}}]}}")
             }
             ExprKind::Try(_) => unreachable!("`?` is taken out of its statement first"),
             ExprKind::Int(s) => format!("{{integer,{l},{s}}}"),

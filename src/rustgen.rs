@@ -627,6 +627,7 @@ fn expr(m: &str, e: &Expr) -> String {
             (Some(Type::Int64), Type::Float) => format!("({} as f64)", expr(m, a)),
             _ => expr(m, a),
         },
+        ExprKind::Cond(c, a, b) => format!("(if {} {{ {} }} else {{ {} }})", expr(m, c), expr(m, a), expr(m, b)),
         ExprKind::Unary(UnOp::Not, a) => format!("(!{})", expr(m, a)),
         ExprKind::Unary(UnOp::Neg, a) => match &a.ty {
             Some(Type::Float) => format!("(-{})", expr(m, a)),

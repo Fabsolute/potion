@@ -93,6 +93,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/Monitors.potion](examples/Monitors.potion) | `monitor` and `demonitor`: `Down<K>` messages, `ExitReason` |
 | [examples/Lambdas.potion](examples/Lambdas.potion) | lambdas, function types, closures, `List.map` / `filter` / `reduce` |
 | [examples/Pipes.potion](examples/Pipes.potion) | the pipe `\|>` and its `_` placeholder |
+| [examples/Conditional.potion](examples/Conditional.potion) | the conditional `c ? a : b`: chains, `raise` on a side, `?` in the condition, in lambdas, `${...}` and pure functions |
 | [examples/Inline.potion](examples/Inline.potion) | `inline` functions |
 | [examples/Servers.potion](examples/Servers.potion) | servers (`gen_server`): `call`, `cast`, `receive`, `init`, `timeout`, `start`, `server<T>` as a `pid` |
 | [examples/Defaults.potion](examples/Defaults.potion) | default type arguments: `type Response<T, E = string>`, `struct Page<T, Meta = string>` |

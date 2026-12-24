@@ -4381,6 +4381,75 @@ fn migrate_block_params_come_from_the_older_state() {
 }
 
 #[test]
+fn conditional_example() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `clamp` is pure: natively and on the BEAM.
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("conditional-{mode:?}"));
+        build_with("Conditional.potion", &read_example("Conditional.potion"), &dir, mode);
+        assert_erlang(
+            &dir,
+            &[
+                &mode.probe("Conditional"),
+                "'Potion.Conditional':demo() =:= {big, <<\"B\">>, 24.9, {ok, <<\"not positive\">>}, [<<\"1 is odd\">>, <<\"2 is even\">>], 10}",
+                "'Potion.Conditional':size(5) =:= small",
+                "[ 'Potion.Conditional':grade(N) || N <- [95, 75, 10] ] =:= [<<\"A\">>, <<\"C\">>, <<\"F\">>]",
+                "'Potion.Conditional':shipping(60.0) =:= 60.0",
+                "'Potion.Conditional':percent(40) =:= 40",
+                "(try 'Potion.Conditional':percent(140) catch error:E -> E end) =/= 140",
+                "'Potion.Conditional':sign(<<\"5\">>) =:= {ok, <<\"positive\">>}",
+                "element(1, 'Potion.Conditional':sign(<<\"x\">>)) =:= error",
+                "[ 'Potion.Conditional':clamp(X, 0, 10) || X <- [-5, 4, 99] ] =:= [0, 4, 10]",
+            ],
+        );
+    }
+    let dir = out_dir("conditional");
+    let extra = "module Lazy {\n\
+                     function boom(): int { raise \"boom\"; }\n\
+                     export function pick(c: bool): int { return c ? 1 : boom(); }\n\
+                     export function mixed(c: bool): float { let v = c ? 1 : 2.5; return v; }\n\
+                     export function nested(c: bool, x: int): int {\n\
+                         return c ? match x { n -> n } : match x { n -> n + 1 };\n\
+                     }\n\
+                 }\n";
+    build_files(&[("Lazy.potion", extra)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            // Only the chosen side runs.
+            "'Potion.Lazy':pick(true) =:= 1",
+            "'Potion.Lazy':mixed(true) =:= 1.0",
+            "'Potion.Lazy':nested(true, 1) + 'Potion.Lazy':nested(false, 1) =:= 3",
+        ],
+    );
+    let err = |body: &str| {
+        let src = format!(
+            "module Bad {{\n  function find(x: int): Result<int, string> {{ return (:ok, x); }}\n  function hi(): void {{ }}\n  \
+             export function f(c: bool, x: int): Result<int, string> {{\n    {body}\n    return (:ok, 0);\n  }}\n}}\n"
+        );
+        compile_error(&[("Bad.potion", &src)], &potion::Options::default())
+    };
+    for (body, want) in [
+        ("let a = x ? 1 : 2;", "the condition of `c ? a : b` must be a `bool`, found `int`"),
+        ("let a = c ? :big :small;", "unknown variable `small` (for the atom, write `: :small`"),
+        ("let a = c ? hi() : 1;", "this side of `c ? a : b` gives no value (`void`)"),
+        ("let a = c ? find(x)? : 0;", "in a side of `c ? a : b`"),
+        ("let a = c ? 1 : \"one\"; let b: int = a;", "expected `int`"),
+        ("let a = match x { n if (n > 0 ? true : false) -> 1, _ -> 2 };", "a guard cannot use `c ? a : b`"),
+        ("c ? 1 : 2;", "write `if c { ... } else { ... }`"),
+    ] {
+        let e = err(body);
+        assert!(e.contains(want), "{body}: {e}");
+    }
+    let pure = "module P {\n  export pure function f(c: bool): int64 { return c ? 1 : raise \"no\"; }\n}\n";
+    let e = compile_error(&[("P.potion", pure)], &potion::Options::default());
+    assert!(e.contains("cannot use `raise`"), "{e}");
+}
+
+#[test]
 fn atoms_example() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
@@ -4536,7 +4605,7 @@ fn release_update() {
             let _ = self.0.wait();
         }
     }
-    let mut node = Stop(start());
+    let node = Stop(start());
     let var = pkg.join("var");
     // An Erlang call in the running system, from a hidden node with its cookie.
     let call = |expr: &str| -> String {

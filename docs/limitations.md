@@ -16,7 +16,7 @@ Potion is young. Things that do not exist yet:
   `String`, `Bytes`, ...) or Erlang and Elixir functions through `extern`.
 - Lists cannot be indexed with `xs[i]` (use `List.nth`); only maps can.
 - `if` is a statement, not an expression: `let x = if ... { } else { };`
-  does not exist (use `match`).
+  does not exist (use `c ? a : b`, or `match`).
 - `for` and `while` loops, `break`, `continue` and assignment exist, but not
   in pure functions (self tail calls in pure functions become loops in
   Rust).

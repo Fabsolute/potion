@@ -536,8 +536,8 @@ module Orders {
   `load_cart(find_user(id)?)?`.
 - `?` needs a type with an `(:ok, T)` or a `:ok` member. It cannot be used in
   a `void` function (it would have nowhere to return the error), in pure
-  functions, on the right of `&&`/`||`, in a guard, or in a `match` arm's
-  value; compute the value in a `let` first. The values in a statement that
+  functions, on the right of `&&`/`||`, in a guard, in a `match` arm's
+  value, or in a side of `c ? a : b`; compute the value in a `let` first. The values in a statement that
   come before a `?` are computed first, so the order of evaluation stays
   left to right.
 - `let pattern = value else { ... };` takes any pattern. If it does not
@@ -1311,6 +1311,7 @@ From lowest to highest precedence:
 
 | Operators | Notes |
 |---|---|
+| `c ? a : b` | conditional; right-associative (see below) |
 | `\|\|` | short-circuit |
 | `&&` | short-circuit |
 | `== !=` | any two values of the same type (lists, tuples and maps compare by value) |
@@ -1323,6 +1324,51 @@ From lowest to highest precedence:
 
 `...` is not an operator: it only appears inside list and map literals and
 list patterns.
+
+### The conditional `c ? a : b`
+
+```potion
+module Shipping {
+    export function size(n: int): atom {
+        let size = n > 100 ? :big : :small;        // :big | :small
+        return size;
+    }
+
+    export function grade(score: int): string {
+        return score >= 90 ? "A" : score >= 80 ? "B" : "C";
+    }
+
+    export function total(sum: float): float {
+        return sum + (sum >= 50.0 ? 0.0 : 4.9);    // parentheses inside `+`
+    }
+
+    export function percent(n: int): int {
+        return n >= 0 && n <= 100 ? n : raise "not a percentage";
+    }
+}
+```
+
+- `c ? a : b` is `a` when `c` is true and `b` otherwise. The condition must
+  be a `bool`, and only the chosen side is evaluated. The `:` is required.
+- It has the lowest precedence, below `||`, and groups to the right:
+  `a ? x : b ? y : z` is `a ? x : (b ? y : z)`. Inside a larger expression
+  it needs parentheses: `1 + (c ? 2 : 3)`, `raise (c ? "a" : "b")`. A
+  lambda's body takes the whole conditional: `(x) => x > 0 ? 1 : 2`.
+- Its type is the expected type when there is one (a `let` with a type, a
+  `return`, an argument); otherwise the type both sides fit in, as for the
+  arms of a `match`: `:big | :small`, and `float` for an `int` and a `float`.
+  A side may be `raise "..."`. A side that gives no value (`void`) is an
+  error, and so is a conditional whose value is not used: for statements,
+  write `if`.
+- Whitespace around `?` has no meaning. At a `?` the conditional is read
+  first, and when that does not parse, it is the postfix `?`:
+  `f(x)? -1 : 2` is a conditional, `f(x)? - 1` unwraps and subtracts, and
+  so is `user?` against `user? 1 : 2`. A `?` that unwraps may be used in the
+  condition, not in the two sides (as in a `match` arm's value).
+- `:` before a name starts an atom, so the second atom needs its own `:`:
+  `c ? :big : :small`. In `c ? :big :small`, `small` is a variable.
+- A `{` on a side is a map, never a block. It works inside `${...}` and in
+  pure functions, not in guards or patterns; there is no `if let` form.
 
 ### The pipe `|>`
 

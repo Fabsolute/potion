@@ -1250,6 +1250,8 @@ pub enum ExprKind {
     Cast(Type, Box<Expr>),
     /// `match (value) { pattern if guard -> result, ... }`
     Match(Box<Expr>, Vec<MatchArm>),
+    /// `c ? a : b`: `a` when `c` is true, otherwise `b`.
+    Cond(Box<Expr>, Box<Expr>, Box<Expr>),
     /// `value?`: the `T` of `(:ok, T)` (or `ok` for `:ok`); any other value is
     /// returned from the function.
     Try(Box<Expr>),
@@ -1449,6 +1451,7 @@ impl Expr {
                 .collect(),
             ExprKind::Apply(f, args) => std::iter::once(&**f).chain(args.iter()).collect(),
             ExprKind::Pipe(a, b) => vec![a, b],
+            ExprKind::Cond(c, a, b) => vec![c, a, b],
             ExprKind::Placeholder => vec![],
             ExprKind::Lambda(_) | ExprKind::FnRef(..) => vec![],
             ExprKind::For(f) => f.exprs(),
@@ -1542,6 +1545,7 @@ impl Expr {
                 .collect(),
             ExprKind::Apply(f, args) => std::iter::once(&mut **f).chain(args.iter_mut()).collect(),
             ExprKind::Pipe(a, b) => vec![a, b],
+            ExprKind::Cond(c, a, b) => vec![c, a, b],
             ExprKind::Placeholder => vec![],
             ExprKind::Lambda(_) | ExprKind::FnRef(..) => vec![],
             ExprKind::For(f) => f.exprs_mut(),

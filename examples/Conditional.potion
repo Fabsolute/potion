@@ -1,0 +1,54 @@
+// The conditional expression `c ? a : b`: `a` when `c` is true, otherwise
+// `b`. Only the chosen side runs.
+// Run: potion run examples/Conditional.potion demo
+
+module Conditional {
+    // The type is what both sides fit in: here `:big | :small`.
+    export function size(n: int): atom {
+        let size = n > 100 ? :big : :small;
+        return size;
+    }
+
+    // Right-associative, so a chain reads top to bottom.
+    export function grade(score: int): string {
+        return score >= 90 ? "A" : score >= 80 ? "B" : score >= 70 ? "C" : "F";
+    }
+
+    // Inside a larger expression it goes in parentheses.
+    export function shipping(total: float): float {
+        return total + (total >= 50.0 ? 0.0 : 4.9);
+    }
+
+    // A side may be `raise "..."`; the other side gives the value.
+    export function percent(n: int): int {
+        return n >= 0 && n <= 100 ? n : raise "a percentage is between 0 and 100";
+    }
+
+    // `?` after a value still unwraps, in the condition: `parse(text)? > 0`
+    // is the number, and `parse(text)? - 1` subtracts.
+    function parse(text: string): Result<int, string> {
+        return match Int.parse(text) {
+            (:ok, n) -> (:ok, n),
+            _ -> (:error, "not a number: ${text}"),
+        };
+    }
+
+    export function sign(text: string): Result<string, string> {
+        let word = parse(text)? > 0 ? "positive" : "not positive";
+        return (:ok, word);
+    }
+
+    // In a lambda's body, and in `${...}`.
+    export function labels(xs: list<int>): list<string> {
+        return List.map(xs, (x) => "${x} is ${x % 2 == 0 ? "even" : "odd"}");
+    }
+
+    // Pure functions can use it too.
+    export pure function clamp(x: int64, low: int64, high: int64): int64 {
+        return x < low ? low : x > high ? high : x;
+    }
+
+    export function demo(): (atom, string, float, Result<string, string>, list<string>, int64) {
+        return (size(500), grade(85), shipping(20.0), sign("-3"), labels([1, 2]), clamp(42, 0, 10));
+    }
+}

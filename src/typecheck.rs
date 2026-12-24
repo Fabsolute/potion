@@ -1515,6 +1515,8 @@ impl FnCtx<'_> {
         }
         if matches!(e.kind, ExprKind::Match(..)) {
             Ok(self.match_expr(e, scopes, mode)?.0)
+        } else if let (ExprKind::Cond(..), Mode::Value(expected)) = (&e.kind, &mode) {
+            self.cond_expr(e, expected.as_ref(), scopes)
         } else {
             self.expr(e, scopes)
         }
@@ -1526,8 +1528,11 @@ impl FnCtx<'_> {
             let mut inner = scopes.clone();
             return Ok(self.match_expr(e, &mut inner, Mode::Nested)?.0);
         }
+        if matches!(e.kind, ExprKind::Cond(..)) {
+            return self.cond_expr(e, None, scopes);
+        }
         let ty = match &mut e.kind {
-            ExprKind::Match(..) => unreachable!(),
+            ExprKind::Match(..) | ExprKind::Cond(..) => unreachable!(),
             ExprKind::For(f) => self.for_expr(f, scopes, span)?,
             ExprKind::Bytes(segs) => {
                 if self.pure {
@@ -3048,7 +3053,7 @@ impl FnCtx<'_> {
         }
         if !self.try_ok.get() {
             return Err(CompileError::new(
-                "`?` cannot be used here (on the right of `&&`/`||`, in a guard or in a `match` arm's value): compute it in a `let` first",
+                "`?` cannot be used here (on the right of `&&`/`||`, in a guard, in a `match` arm's value or in a side of `c ? a : b`): compute it in a `let` first",
                 span,
             ));
         }
@@ -3510,6 +3515,75 @@ impl FnCtx<'_> {
         Ok(())
     }
 
+    /// `c ? a : b`: `c` is a `bool`; the value is the expected type, or the
+    /// type both sides fit in (as for `match` arms). `?` only in `c`; a side
+    /// may be `raise "..."`.
+    fn cond_expr(&self, e: &mut Expr, expected: Option<&Type>, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        let ExprKind::Cond(c, a, b) = &mut e.kind else { unreachable!() };
+        let ct = self.expr(c, scopes)?;
+        if ct != Type::Bool {
+            return Err(CompileError::new(format!("the condition of `c ? a : b` must be a `bool`, found `{ct}`"), c.span));
+        }
+        let mut types: Vec<(usize, Type)> = Vec::new();
+        // `c ? :big :small` reads `small` as a variable.
+        let atom_then = matches!(a.kind, ExprKind::Atom(_));
+        for (i, side) in [&mut **a, &mut **b].into_iter().enumerate() {
+            if matches!(side.kind, ExprKind::Raise(_)) {
+                self.raise(side, scopes)?;
+                continue;
+            }
+            let before = self.try_ok.replace(false);
+            let t = self.expr_expecting(side, expected, scopes);
+            self.try_ok.set(before);
+            let t = t.map_err(|mut err| {
+                if let (true, 1, ExprKind::Var(name)) = (atom_then, i, &side.kind) {
+                    if err.message.starts_with("unknown variable") {
+                        err.message = format!("unknown variable `{name}` (for the atom, write `: :{name}`: the first `:` separates the two values)");
+                    }
+                }
+                err
+            })?;
+            if t == Type::Void {
+                return Err(CompileError::new(
+                    "this side of `c ? a : b` gives no value (`void`): for statements, write `if c { ... } else { ... }`",
+                    side.span,
+                ));
+            }
+            types.push((i, t));
+        }
+        let ty = match expected {
+            Some(want) => {
+                for (i, t) in &types {
+                    let side = if *i == 0 { &mut **a } else { &mut **b };
+                    coerce(want, side, t)?;
+                }
+                want.clone()
+            }
+            None if types.is_empty() => Type::Void,
+            None => {
+                let only: Vec<Type> = types.iter().map(|(_, t)| t.clone()).collect();
+                let mut sides: Vec<&mut Expr> = Vec::new();
+                let (a_typed, b_typed) = (types.iter().any(|(i, _)| *i == 0), types.iter().any(|(i, _)| *i == 1));
+                if a_typed {
+                    sides.push(&mut **a);
+                }
+                if b_typed {
+                    sides.push(&mut **b);
+                }
+                join(&mut sides, &only, false).map_err(|_| {
+                    let list: Vec<String> = only.iter().map(|t| format!("`{t}`")).collect();
+                    CompileError::new(
+                        format!("the two sides of this `c ? a : b` give values of types that cannot be told apart at run time: {}", list.join(", ")),
+                        span,
+                    )
+                })?
+            }
+        };
+        e.ty = Some(ty.clone());
+        Ok(ty)
+    }
+
     fn match_expr(&self, e: &mut Expr, scopes: &mut Scopes, mode: Mode) -> Result<(Type, bool)> {
         let span = e.span;
         let ExprKind::Match(value, arms) = &mut e.kind else { unreachable!() };
@@ -3822,6 +3896,7 @@ impl FnCtx<'_> {
     /// types may then be left out).
     fn expr_expecting(&self, e: &mut Expr, expected: Option<&Type>, scopes: &Scopes) -> Result<Type> {
         match e.kind {
+            ExprKind::Cond(..) => self.cond_expr(e, expected, scopes),
             ExprKind::Lambda(_) => {
                 let t = self.lambda(e, expected, scopes)?;
                 e.ty = Some(t.clone());
@@ -4549,6 +4624,7 @@ fn guard_safe(e: &Expr) -> Result<()> {
         ExprKind::ListConcat(..) => return bad("`[...a, ...b]`"),
         ExprKind::MapUpdate(..) | ExprKind::MapMerge(..) => return bad("`{...m}`"),
         ExprKind::Match(..) => return bad("`match` or `receive`"),
+        ExprKind::Cond(..) => return bad("`c ? a : b`"),
         ExprKind::Spawn(_) => return bad("`spawn`"),
         ExprKind::Apply(..) | ExprKind::Lambda(_) => return bad("function values"),
         ExprKind::Try(_) => return bad("`?`"),

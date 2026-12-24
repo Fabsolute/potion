@@ -122,7 +122,7 @@ fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
 }
 
 fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
-    let mut p = Parser { tokens, pos: 0, in_server: false, for_arrow: None, partial_struct: false };
+    let mut p = Parser::new(tokens, false);
     // `namespace` and `use` are only words here, so they stay usable as names.
     let mut namespace = None;
     if p.word("namespace") {
@@ -632,9 +632,46 @@ struct Parser {
     /// Parsing a `partial struct` or `partial server`: another part may
     /// leave out the parentheses.
     partial_struct: bool,
+    /// At the position of a `?`: whether `c ? a : b` reads from there (its
+    /// two values and where they end), or why not and whether its `:` was
+    /// reached. Each `?` is tried once.
+    cond_memo: std::collections::HashMap<usize, CondTry>,
 }
 
+type CondTry = std::result::Result<(Expr, Expr, usize), (CompileError, bool)>;
+
 impl Parser {
+    fn new(tokens: Vec<Token>, in_server: bool) -> Parser {
+        Parser { tokens, pos: 0, in_server, for_arrow: None, partial_struct: false, cond_memo: std::collections::HashMap::new() }
+    }
+
+    /// `user?` as a value: the lexer keeps a `?` right after a name in the
+    /// name; this makes it the name and a `?` token, which then unwraps or
+    /// starts `user? a : b`. Positions after it move by one.
+    fn split_question(&mut self) {
+        let Tok::Ident(n) = self.peek().clone() else { return };
+        let base = n.trim_end_matches('?').to_string();
+        let span = self.span();
+        let q = Span { col: span.col + base.chars().count(), ..span };
+        let extra = n.len() - base.len();
+        self.tokens[self.pos].tok = Tok::Ident(base);
+        for _ in 0..extra {
+            self.tokens.insert(self.pos + 1, Token { tok: Tok::Question, span: q });
+        }
+        let at = self.pos;
+        if let Some(a) = self.for_arrow.as_mut().filter(|a| **a > at) {
+            *a += extra;
+        }
+        let memo = std::mem::take(&mut self.cond_memo);
+        self.cond_memo = memo
+            .into_iter()
+            .map(|(k, v)| {
+                let v = v.map(|(y, n, end)| (y, n, if end > at { end + extra } else { end }));
+                (if k > at { k + extra } else { k }, v)
+            })
+            .collect();
+    }
+
     fn peek(&self) -> &Tok {
         &self.tokens[self.pos].tok
     }
@@ -1890,6 +1927,12 @@ impl Parser {
             }
             _ => {
                 let expr = self.expr()?;
+                if matches!(expr.kind, ExprKind::Cond(..)) {
+                    return Err(CompileError::new(
+                        "`c ? a : b` gives a value, and this one is not used: for statements, write `if c { ... } else { ... }`",
+                        expr.span,
+                    ));
+                }
                 // A `receive` statement, like `match`, needs no `;`.
                 if matches!(expr.kind, ExprKind::Match(..)) {
                     self.eat(&Tok::Semi);
@@ -2298,8 +2341,56 @@ impl Parser {
         }
     }
 
+    /// An expression: `c ? a : b` (the loosest, right-associative), or a
+    /// binary one.
     pub fn expr(&mut self) -> Result<Expr> {
-        self.binary(0)
+        let cond = self.binary(0)?;
+        if *self.peek() != Tok::Question || !self.cond_try()? {
+            return Ok(cond);
+        }
+        let at = self.pos;
+        let Some(Ok((yes, no, end))) = self.cond_memo.remove(&at) else { unreachable!() };
+        if matches!(cond.kind, ExprKind::Raise(_)) {
+            return Err(CompileError::new("`raise` takes a conditional only in parentheses: `raise (c ? \"a\" : \"b\")`", cond.span));
+        }
+        self.pos = end;
+        let span = cond.span;
+        Ok(Expr::new(ExprKind::Cond(Box::new(cond), Box::new(yes), Box::new(no)), span))
+    }
+
+    /// At a `?`: whether a conditional's `? a : b` reads from here (tried
+    /// once per position, then remembered). When it does not but its `:`
+    /// was reached, the conditional was meant: its error.
+    fn cond_try(&mut self) -> Result<bool> {
+        let at = self.pos;
+        if !self.cond_memo.contains_key(&at) {
+            let r = self.read_cond();
+            self.pos = at;
+            self.cond_memo.insert(at, r);
+        }
+        match &self.cond_memo[&at] {
+            Ok(_) => Ok(true),
+            Err((e, true)) => Err(e.clone()),
+            Err((_, false)) => Ok(false),
+        }
+    }
+
+    fn read_cond(&mut self) -> CondTry {
+        self.advance(); // ?
+        // A value right after the `?` cannot follow `value?`: the
+        // conditional was meant, and its error is the one to report.
+        let meant = match self.peek() {
+            Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::True | Tok::False | Tok::Bang => true,
+            Tok::Ident(w) => w != "as",
+            _ => false,
+        };
+        let yes = self.expr().map_err(|e| (e, meant))?;
+        if *self.peek() != Tok::Colon {
+            return Err((self.unexpected("`:` (between the two values of `c ? a : b`)"), meant));
+        }
+        self.advance();
+        let no = self.expr().map_err(|e| (e, true))?;
+        Ok((yes, no, self.pos))
     }
 
     fn binop(tok: &Tok) -> Option<(BinOp, u8)> {
@@ -2358,7 +2449,8 @@ impl Parser {
         if self.eat(&Tok::Try) {
             let inner = self.unary_with(false)?;
             let mut e = Expr::new(ExprKind::TryCatch(Box::new(inner)), span);
-            while question && self.eat(&Tok::Question) {
+            while question && *self.peek() == Tok::Question && !self.cond_try()? {
+                self.advance();
                 e = Expr::new(ExprKind::Try(Box::new(e)), span);
             }
             return Ok(e);
@@ -2390,7 +2482,12 @@ impl Parser {
                 let key = self.expr()?;
                 self.expect(Tok::RBracket)?;
                 e = Expr::new(ExprKind::Index(Box::new(e), Box::new(key)), span);
-            } else if question && self.eat(&Tok::Question) {
+            } else if question && *self.peek() == Tok::Question {
+                // `c ? a : b` first; otherwise `value?`.
+                if self.cond_try()? {
+                    return Ok(e);
+                }
+                self.advance();
                 e = Expr::new(ExprKind::Try(Box::new(e)), span);
             } else if *self.peek() == Tok::Dot {
                 self.advance();
@@ -2400,8 +2497,10 @@ impl Parser {
                         self.advance();
                         t.keyword().unwrap().to_string()
                     }
-                    // `m.tea?`: the lexer keeps a `?` right after a name in the name.
+                    // `m.tea?`: the lexer keeps a `?` right after a name in the
+                    // name; the postfix loop takes the `?`.
                     Tok::Ident(n) if n.ends_with('?') && self.tok_at(1) != Some(&Tok::LParen) => {
+                        self.split_question();
                         self.advance();
                         try_it = true;
                         n.trim_end_matches('?').to_string()
@@ -2415,9 +2514,6 @@ impl Parser {
                     continue;
                 }
                 e = Expr::new(ExprKind::Field(Box::new(e), field), span);
-                if try_it {
-                    e = Expr::new(ExprKind::Try(Box::new(e)), span);
-                }
             } else {
                 return Ok(e);
             }
@@ -2448,7 +2544,15 @@ impl Parser {
                         if self.for_arrow == Some(k + 1) {
                             return false;
                         }
-                        return matches!(self.tokens.get(k + 1).map(|t| &t.tok), Some(Tok::FatArrow | Tok::Colon));
+                        return match self.tokens.get(k + 1).map(|t| &t.tok) {
+                            Some(Tok::FatArrow) => true,
+                            // `(x): int => ...`, but not `c ? (a) : b`.
+                            Some(Tok::Colon) => {
+                                let mut p = Parser::new(self.tokens[k + 2..].to_vec(), self.in_server);
+                                p.ty().is_ok() && *p.peek() == Tok::FatArrow
+                            }
+                            _ => false,
+                        };
                     }
                 }
                 Tok::Eof => return false,
@@ -2760,7 +2864,7 @@ impl Parser {
                     match part {
                         TemplatePart::Text(t) => pieces.push(TemplatePiece::Text(t)),
                         TemplatePart::Code(tokens) => {
-                            let mut inner = Parser { tokens, pos: 0, in_server: self.in_server, for_arrow: None, partial_struct: false };
+                            let mut inner = Parser::new(tokens, self.in_server);
                             let e = inner.expr()?;
                             if *inner.peek() != Tok::Eof {
                                 return Err(inner.unexpected("`}` to end the value in `${...}`"));
@@ -2848,10 +2952,9 @@ impl Parser {
             }
             // `user?`: the lexer keeps a `?` right after a name in the name.
             Tok::Ident(name) if name.ends_with('?') && !matches!(self.tok_at(1), Some(Tok::LParen | Tok::Dot)) => {
+                self.split_question();
                 self.advance();
-                let base = name.trim_end_matches('?').to_string();
-                let var = Expr::new(ExprKind::Var(base), span);
-                Ok(Expr::new(ExprKind::Try(Box::new(var)), span))
+                Ok(Expr::new(ExprKind::Var(name.trim_end_matches('?').to_string()), span))
             }
             Tok::Ident(name) => {
                 self.advance();
@@ -2973,8 +3076,59 @@ mod tests {
     use crate::lexer::lex;
 
     fn parse_expr(src: &str) -> Expr {
-        let mut p = Parser { tokens: lex(src).unwrap(), pos: 0, in_server: false, for_arrow: None, partial_struct: false };
+        let mut p = Parser::new(lex(src).unwrap(), false);
         p.expr().unwrap()
+    }
+
+    #[test]
+    fn parses_conditionals() {
+        let cases = [
+            ("n > 100 ? :big : :small", "((n > 100) ? :big : :small)"),
+            // Right-associative, below `||`.
+            ("a ? x : b ? y : z", "(a ? x : (b ? y : z))"),
+            ("a || b ? 1 : 2", "((a || b) ? 1 : 2)"),
+            ("a ? b ? 1 : 2 : 3", "(a ? (b ? 1 : 2) : 3)"),
+            ("1 + (c ? 2 : 3)", "(1 + (c ? 2 : 3))"),
+            // Whitespace around `?` has no meaning: a conditional when one
+            // reads, otherwise the postfix `?`.
+            ("f(x)? -1 : 2", "(f(x) ? (-1) : 2)"),
+            ("f(x)? - 1", "(f(x)? - 1)"),
+            ("f(x)? > 0 ? 1 : 2", "((f(x)? > 0) ? 1 : 2)"),
+            ("user?", "user?"),
+            ("user? 1 : 2", "(user ? 1 : 2)"),
+            ("user?1:2", "(user ? 1 : 2)"),
+            ("m.tea? + 1", "(m.tea? + 1)"),
+            ("empty?(xs) ? 1 : 2", "(empty?(xs) ? 1 : 2)"),
+            ("try f(x)? ? 1 : 2", "(try f(x)? ? 1 : 2)"),
+            ("c ? (a) : (b)", "(c ? a : b)"),
+            ("c ? {} : {\"a\": 1}", "(c ? %{} : %{\"a\" => 1})"),
+            ("\"${c ? \"y\" : \"n\"}\"", "${(c ? \"y\" : \"n\")}"),
+        ];
+        for (src, want) in cases {
+            let got = show(&parse_expr(src));
+            assert_eq!(got, want, "{src}");
+        }
+        // A lambda's body takes the whole conditional.
+        let e = parse_expr("(x) => x > 0 ? 1 : 2");
+        let ExprKind::Lambda(l) = &e.kind else { panic!() };
+        assert!(matches!(&l.body[0], Stmt::Return { value: Some(Expr { kind: ExprKind::Cond(..), .. }), .. }), "{:?}", l.body);
+        // Deeply nested tries stay linear.
+        let deep = (0..40).map(|i| format!("c{i}? ")).collect::<String>() + "x";
+        let mut p = Parser::new(lex(&deep).unwrap(), false);
+        assert!(p.expr().is_err());
+        let chain = (0..40).map(|i| format!("c{i} ? {i} : ")).collect::<String>() + "0";
+        parse_expr(&chain);
+        // Errors.
+        for (src, want) in [
+            ("let a = c ? 1;", "expected `:` (between the two values of `c ? a : b`), found `;`"),
+            ("let a = c ? 1 2;", "expected `:` (between the two values of `c ? a : b`), found number `2`"),
+            ("c ? 1 : 2;", "for statements, write `if c { ... } else { ... }`"),
+            ("raise c ? \"a\" : \"b\";", "`raise (c ? \"a\" : \"b\")`"),
+        ] {
+            let mut p = Parser::new(lex(src).unwrap(), false);
+            let err = p.stmt().unwrap_err().message;
+            assert!(err.contains(want), "{src}: {err}");
+        }
     }
 
     #[test]
@@ -3049,6 +3203,7 @@ mod tests {
             ExprKind::FnRef(m, f) => format!("{m}.{f}"),
             ExprKind::Apply(f, args) => format!("{}({})", show(f), args.iter().map(show).collect::<Vec<_>>().join(", ")),
             ExprKind::Pipe(a, b) => format!("({} |> {})", show(a), show(b)),
+            ExprKind::Cond(c, a, b) => format!("({} ? {} : {})", show(c), show(a), show(b)),
             ExprKind::Placeholder => "_".into(),
             ExprKind::NamedArg(n, v) => format!("{n}: {}", show(v)),
             ExprKind::MethodCall(r, f, args) => format!("{}.{f}({})", show(r), args.iter().map(show).collect::<Vec<_>>().join(", ")),
@@ -3070,7 +3225,7 @@ mod tests {
         assert_eq!(show(&parse_expr("(a)")), "a");
         assert_eq!(show(&parse_expr("((int) x, (1, 2),)")), "(((int) x), (1, 2))");
         for bad in ["{:ok, 5}", "{1}", "()", "{status, 5}", "{name, count + 1}"] {
-            let mut p = Parser { tokens: lex(bad).unwrap(), pos: 0, in_server: false, for_arrow: None, partial_struct: false };
+            let mut p = Parser::new(lex(bad).unwrap(), false);
             let err = p.expr().unwrap_err().message;
             assert!(err.contains("tuple"), "{bad}: {err}");
         }
@@ -3097,14 +3252,14 @@ mod tests {
         assert!(matches!(&**rest, Pattern::Name(n, _) if n == "rest"));
         assert!(parse(lex("module M { function f() { let [...a, b] = g(); } }").unwrap()).unwrap_err().message.contains("goes last"));
         assert_eq!(show(&parse_expr("{a: 1, ...m, b: 2, ...n}")), "merge(%{merge(%{:a => 1}, m) | :b => 2}, n)");
-        let mut p = Parser { tokens: lex("{m | tea: 4}").unwrap(), pos: 0, in_server: false, for_arrow: None, partial_struct: false };
+        let mut p = Parser::new(lex("{m | tea: 4}").unwrap(), false);
         assert!(p.expr().unwrap_err().message.contains("{...m, key: value}"));
         assert_eq!(show(&parse_expr("{a: {b: 1}}")), "%{:a => %{:b => 1}}");
         assert_eq!(show(&parse_expr("m[\"a\"][k].b.c + 1")), "(m[\"a\"][k].b.c + 1)");
         assert_eq!(show(&parse_expr("f().x")), "f().x");
         assert_eq!(show(&parse_expr("System.Math.f(1).y")), "System.Math.f(1).y");
         assert_eq!(show(&parse_expr("-m.x")), "(-m.x)");
-        let mut p = Parser { tokens: lex("{f(): 1}").unwrap(), pos: 0, in_server: false, for_arrow: None, partial_struct: false };
+        let mut p = Parser::new(lex("{f(): 1}").unwrap(), false);
         assert!(p.expr().unwrap_err().message.contains("map key"));
         // A dot call: a function of the value's struct (checked by the type checker).
         assert_eq!(show(&parse_expr("m[1].x(2)")), "m[1].x(2)");
