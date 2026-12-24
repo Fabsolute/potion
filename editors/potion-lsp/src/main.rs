@@ -2518,7 +2518,31 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
     let Some(&sym_id) = r.refs.get(&tok) else {
         // Declared in another file, or in lib.
         let (_, target_text, tr, sym) = remote_target(docs, path, text, line0, col)?;
-        let shown = item_hover(&target_text, &tr, sym)?;
+        let mut shown = item_hover(&target_text, &tr, sym)?;
+        // `Task.await(t)`: the type parameters, from the arguments' types.
+        if given.is_none() && r.tokens.get(tok + 1).is_some_and(|t| t.text == "(") {
+            let close = resolve::matching_close(&r.tokens, tok + 1);
+            let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, text));
+            let mut arg_types: Vec<Option<String>> = Vec::new();
+            let mut start = tok + 2;
+            let mut d = 0i32;
+            for k in tok + 2..=close {
+                match r.tokens[k].text.as_str() {
+                    "(" | "[" | "{" => d += 1,
+                    ")" | "]" | "}" if !(k == close) => d -= 1,
+                    "," | ")" if d == 0 => {
+                        let one = (k == start + 1).then(|| r.refs.get(&start)).flatten();
+                        arg_types.push(one.and_then(|&id| binding_type(&r, &bindings, id)).map(|t| t.to_string()));
+                        start = k + 1;
+                    }
+                    _ => {}
+                }
+            }
+            let code = shown.lines().next().unwrap_or("").to_string();
+            if let Some(args) = infer_type_arguments(&code, &arg_types) {
+                shown = fill_type_arguments(&shown, &args);
+            }
+        }
         return Some(markdown(shown + &doc_comment(&target_text, &tr, sym)));
     };
     let sym = &r.symbols[sym_id];
@@ -2670,6 +2694,112 @@ fn fill_type_arguments(shown: &str, args: &[String]) -> String {
     };
     let shown_args: Vec<&str> = (0..names.len()).map(|i| args.get(i).map(String::as_str).unwrap_or(names[i])).collect();
     format!("{}<{}>{tail}{rest}", &code[..open], shown_args.join(", "))
+}
+
+/// The type arguments of a generic call, from what its arguments are:
+/// `Task.await(t)` with `t: task<string>` against `await<T>(t: task<T>): T`
+/// gives `["string"]`. `code` is the signature line; `arg_types` the types
+/// of the call's arguments, where known. None when nothing was learnt.
+fn infer_type_arguments(code: &str, arg_types: &[Option<String>]) -> Option<Vec<String>> {
+    let chars: Vec<char> = code.chars().collect();
+    let open = chars.iter().position(|&c| c == '<')?;
+    let paren = chars.iter().position(|&c| c == '(')?;
+    if paren < open {
+        return None;
+    }
+    let mut depth = 0;
+    let mut close = None;
+    for (i, &c) in chars.iter().enumerate().skip(open) {
+        match c {
+            '<' => depth += 1,
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = close?;
+    let names: Vec<String> = chars[open + 1..close].iter().collect::<String>().split(',').map(|n| n.split([':', '=']).next().unwrap_or("").trim().to_string()).collect();
+    if chars.get(close + 1) != Some(&'(') {
+        return None;
+    }
+    // The parameters' types, split at the top-level commas.
+    let mut params: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut d = 0i32;
+    for &c in &chars[close + 2..] {
+        match c {
+            '(' | '<' | '[' | '{' => d += 1,
+            ')' if d == 0 => break,
+            ')' | '>' | ']' | '}' => d -= 1,
+            ',' if d == 0 => {
+                params.push(std::mem::take(&mut cur));
+                continue;
+            }
+            _ => {}
+        }
+        // (`=>` is not a closing `>`)
+        if c == '>' && cur.ends_with('=') {
+            d += 1;
+        }
+        cur.push(c);
+    }
+    if !cur.trim().is_empty() {
+        params.push(cur);
+    }
+    let mut found: Vec<Option<String>> = vec![None; names.len()];
+    for (param, arg) in params.iter().zip(arg_types) {
+        let (Some(arg), Some((_, pattern))) = (arg, param.split_once(':')) else { continue };
+        match_type(pattern.trim(), arg, &names, &mut found);
+    }
+    found.iter().any(Option::is_some).then(|| found.into_iter().zip(&names).map(|(f, n)| f.unwrap_or_else(|| n.clone())).collect())
+}
+
+/// Matches type `pattern` (with type parameters `names`) against `ty`,
+/// recording what each parameter stands for.
+fn match_type(pattern: &str, ty: &str, names: &[String], found: &mut [Option<String>]) {
+    let (Ok(p), Ok(t)) = (potion_fmt::tokenize(pattern), potion_fmt::tokenize(ty)) else { return };
+    let tchars: Vec<char> = ty.chars().collect();
+    let (mut pi, mut ti) = (0, 0);
+    while pi < p.len() && ti < t.len() {
+        if let Some(n) = names.iter().position(|n| *n == p[pi].text) {
+            // A parameter: the balanced piece of `ty` up to a closer or `,`.
+            let start = ti;
+            let mut d = 0i32;
+            while ti < t.len() {
+                let s = t[ti].text.as_str();
+                if d == 0 && matches!(s, "," | ")" | ">" | "]" | "|") {
+                    break;
+                }
+                match s {
+                    "(" | "<" | "[" | "{" => d += 1,
+                    ")" | ">" | "]" | "}" => d -= 1,
+                    _ => {}
+                }
+                ti += 1;
+            }
+            if ti == start {
+                return;
+            }
+            let last = &t[ti - 1];
+            let piece: String = tchars[t[start].col..(last.col + last.text.chars().count()).min(tchars.len())].iter().collect();
+            match &found[n] {
+                Some(old) if *old != piece => return,
+                _ => found[n] = Some(piece),
+            }
+            pi += 1;
+            continue;
+        }
+        if p[pi].text != t[ti].text {
+            return;
+        }
+        pi += 1;
+        ti += 1;
+    }
 }
 
 /// The `//` comment lines right above a declaration, as "\n\n" + text, or
@@ -4222,6 +4352,27 @@ mod tests {
     }
 
     #[test]
+    fn tasks() {
+        let src = "module K {\n    function slow(n: int): string -> \"x\";\n\n    export function f(): string {\n        const t = Task.start(() => slow(1));\n        const s = Task.await(t);\n        const o = Task.await_within(t, 100);\n        const xs = [1, 2];\n        const ys = List.map(xs, (n) => n * 2);\n        Task.stop(t);\n        return s;\n    }\n}\n";
+        // the type arguments of a generic call, from its arguments' types
+        assert_eq!(hover_text(src, 5, 24).as_deref(), Some("export function await<string>(t: task<string>): string"));
+        assert_eq!(hover_text(src, 6, 24).as_deref(), Some("export function await_within<string>(t: task<string>, ms: int): Option<string>"));
+        assert_eq!(hover_text(src, 4, 15).as_deref(), Some("t: task<string>"));
+        assert_eq!(infer_type_arguments("function map<T, U>(xs: list<T>, f: (T) => U): list<U>", &[Some("list<(int, string)>".into()), None]), Some(vec!["(int, string)".to_string(), "U".to_string()]));
+        // lib/Task.potion: `extern module "Potion.task@" as Run` is an
+        // extern (its functions are `Run.`'s), not the module's own
+        let lib = lib_file("Task").unwrap();
+        let r = resolve::resolve(&std::fs::read_to_string(&lib).unwrap()).unwrap();
+        assert!(r.extern_modules.contains_key("Run"));
+        let own = r.functions["await"];
+        assert!(r.tokens[..r.symbols[own].def].iter().any(|t| t.text == "module" ));
+        assert!(r.extern_fns.contains_key(&("Run".to_string(), "await".to_string())));
+        // not in a pure function
+        let task = module_exports(&lib).unwrap();
+        assert!(!task.iter().any(|i| callable_from_pure(i.detail.as_deref())));
+    }
+
+    #[test]
     fn clauses() {
         let src = "module M {\n    export type Tree = (:node, Tree, Tree) | :leaf;\n    export function size(t: Tree, extra: int): int;\n    function size(:leaf, e) -> e;\n    function size((:node, l, r), e) if (e > 0) -> size(l, e) + size(r, e);\n    function size(_, _) -> 0;\n    export function one(t: Tree): int;\n    function one(\n    export function double(n: int): int -> n * 2;\n    export function double(x: float): float -> x * 2.0;\n    function g(): float -> double(1.5);\n}\n";
         let r = resolve::resolve(src).unwrap();
@@ -4520,7 +4671,7 @@ mod tests {
     #[test]
     fn hover_native_functions() {
         let src = "module M {\n    function f(p: pid<int>): void receives int {\n        send(p, 1);\n        send(self(), 2);\n    }\n}\n";
-        assert_eq!(hover_text(src, 2, 9).as_deref(), Some("export native function send<T>(to: pid<T>, message: T): void"));
+        assert_eq!(hover_text(src, 2, 9).as_deref(), Some("export native function send<int>(to: pid<int>, message: int): void"));
         assert!(hover_text(src, 3, 16).unwrap().starts_with("self(): pid<int>"));
         // the module's own `send` wins
         let own = "module M {\n    function send(x: int): int {\n        return send(x);\n    }\n}\n";

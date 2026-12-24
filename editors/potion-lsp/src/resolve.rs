@@ -650,7 +650,7 @@ fn define_type_params(
 /// The first token from `start` on that is one of `stops` outside any
 /// brackets (or the closing bracket of the enclosing ones, or the end).
 /// The bracket that closes the one at `open` (`;` inside does not stop it).
-fn matching_close(tokens: &[Token], open: usize) -> usize {
+pub fn matching_close(tokens: &[Token], open: usize) -> usize {
     let mut depth = 0usize;
     for (k, t) in tokens.iter().enumerate().skip(open) {
         match t.text.as_str() {
@@ -1368,10 +1368,12 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             _ if handler.is_some() => SymKind::Function,
             _ => continue,
         };
-        if tokens.get(i + 1).is_some_and(is_ident) {
-            let is_extern_header = kind == SymKind::Module
-                && ((i >= 1 && txt(i - 1) == "extern")
-                    || (i >= 2 && txt(i - 2) == "extern" && matches!(txt(i - 1), "elixir" | "rust")));
+        let is_extern_header = kind == SymKind::Module
+            && ((i >= 1 && txt(i - 1) == "extern")
+                || (i >= 2 && txt(i - 2) == "extern" && matches!(txt(i - 1), "elixir" | "rust")));
+        // `extern module "Potion.task@" as Run` (lib): named by a string, used by its alias.
+        let string_named = is_extern_header && tokens.get(i + 1).is_some_and(|t| t.kind == Kind::Str) && txt(i + 2) == "as" && tokens.get(i + 3).is_some_and(is_ident);
+        if tokens.get(i + 1).is_some_and(is_ident) || string_named {
             // `extern module math as Math`: code uses the alias, so that is
             // the definition; the target name is left alone (no rename).
             // `Date.Range`: without an alias the last segment is the name.
