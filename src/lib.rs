@@ -709,6 +709,8 @@ fn compile_units(
             u.module.functions.retain(|f| !blocks.iter().any(|t| t.function == f.name) && (part.is_none() || Some(f.span.file) != part));
         }
     }
+    // For `potion doc`: the declarations as written, inline functions too.
+    let asts: Vec<Option<Box<ast::Module>>> = units.iter().map(|u| (options.keep_ast && !u.lib).then(|| Box::new(u.module.clone()))).collect();
     // Calls of inline functions get their bodies; the functions go away.
     if let Err((i, error)) = inline::expand(units.iter_mut().map(|u| &mut u.module).collect()) {
         return Err(units[i].err(error));
@@ -760,7 +762,8 @@ fn compile_units(
         .iter()
         .zip(warnings)
         .zip(body_notes)
-        .flat_map(|((u, warnings), body_notes)| {
+        .zip(asts)
+        .flat_map(|(((u, warnings), body_notes), ast)| {
             if u.module.is_extern_only() {
                 return vec![CompileOutput {
                     module: u.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
@@ -846,7 +849,7 @@ fn compile_units(
                     })
                     .collect(),
                 lib: u.lib,
-                ast: (options.keep_ast && !u.lib).then(|| Box::new(u.module.clone())),
+                ast: ast.clone(),
             };
             std::iter::once(main).chain(native_output).collect()
         })

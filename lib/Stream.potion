@@ -1,16 +1,3 @@
-// Lazy streams: a `stream<T>` holds how to make its next element, not the
-// elements. Building one (`Stream.range`, `Stream.map`, ...) runs nothing;
-// running it (`Stream.to_list`, `Stream.reduce`, `for (const x in s)`, ...)
-// makes each element when it is asked for, and running it again makes
-// them all again. The stream comes first, so the functions chain with `|>`:
-//
-//     Stream.iterate(1, (n) => n * 2) |> Stream.take(10) |> Stream.to_list()
-//
-// An error in a function given to a stream is raised where the stream
-// runs, not where it was built. A stream that never ends never ends
-// `to_list`, `reduce` or `each`, nor a `find` or `filter` that matches
-// nothing.
-//
 // A stream is a fun of no arguments that gives `:done` or `(element, the
 // rest as such a fun)`.
 extern module erlang as Wrap {
@@ -23,8 +10,20 @@ extern module erlang {
     unchecked function error(reason: :badarg): void;
 }
 
+/// Lazy streams: a `stream<T>` holds how to make its next element, not the
+/// elements. Building one (`Stream.range`, `Stream.map`, ...) runs nothing;
+/// running it (`Stream.to_list`, `Stream.reduce`, `for (const x in s)`, ...)
+/// makes each element when it is asked for, and running it again makes
+/// them all again. The stream comes first, so the functions chain with `|>`:
+///
+///     Stream.iterate(1, (n) => n * 2) |> Stream.take(10) |> Stream.to_list()
+///
+/// An error in a function given to a stream is raised where the stream
+/// runs, not where it was built. A stream that never ends never ends
+/// `to_list`, `reduce` or `each`, nor a `find` or `filter` that matches
+/// nothing.
 module Stream {
-    // What a stream gives when asked for its next element.
+    /// What a stream gives when asked for its next element.
     type Step<T> = :done | (T, () => Step<T>);
 
     function wrap<T>(next: () => Step<T>): stream<T> -> Wrap.element(1, (next,));
@@ -34,12 +33,12 @@ module Stream {
         return f();
     }
 
-    // The end, after `last` (which says the type).
+    /// The end, after `last` (which says the type).
     function ended<T>(last: T): Step<T> -> :done;
 
     // ---- Making a stream ----
 
-    // The elements of `xs`, in order.
+    /// The elements of `xs`, in order.
     export function from<T>(xs: list<T>): stream<T> -> wrap(() => listed(xs));
 
     function listed<T>(xs: list<T>): Step<T> {
@@ -49,7 +48,7 @@ module Stream {
         };
     }
 
-    // The numbers from `from` to `to`, both included; none if `to < from`.
+    /// The numbers from `from` to `to`, both included; none if `to < from`.
     export function range(from: int, to: int): stream<int> -> wrap(() => counted(from, to));
 
     function counted(i: int, to: int): Step<int> {
@@ -59,13 +58,13 @@ module Stream {
         return (i, () => counted(i + 1, to));
     }
 
-    // `start`, `next(start)`, `next(next(start))`, ... without end.
+    /// `start`, `next(start)`, `next(next(start))`, ... without end.
     export function iterate<T>(start: T, next: (T) => T): stream<T> -> wrap(() => iterated(start, next));
 
     function iterated<T>(x: T, next: (T) => T): Step<T> -> (x, () => iterated(next(x), next));
 
-    // The elements `step` gives from a state: `(:ok, (element, next
-    // state))`, or `:none` to end.
+    /// The elements `step` gives from a state: `(:ok, (element, next
+    /// state))`, or `:none` to end.
     export function unfold<S, T>(start: S, step: (S) => Option<(T, S)>): stream<T> -> wrap(() => unfolded(start, step));
 
     function unfolded<S, T>(state: S, step: (S) => Option<(T, S)>): Step<T> {
@@ -77,7 +76,7 @@ module Stream {
 
     // ---- New streams from a stream (they run nothing themselves) ----
 
-    // `f` of each element.
+    /// `f` of each element.
     export function map<T, U>(s: stream<T>, f: (T) => U): stream<U> -> wrap(() => mapped(next(s), f));
 
     function mapped<T, U>(step: Step<T>, f: (T) => U): Step<U> {
@@ -87,7 +86,7 @@ module Stream {
         };
     }
 
-    // The elements `keep` gives `true` for.
+    /// The elements `keep` gives `true` for.
     export function filter<T>(s: stream<T>, keep: (T) => bool): stream<T> -> wrap(() => kept(next(s), keep));
 
     function kept<T>(step: Step<T>, keep: (T) => bool): Step<T> {
@@ -100,8 +99,8 @@ module Stream {
         return kept(rest(), keep);
     }
 
-    // The first `n` elements (all of them if there are fewer, none if
-    // `n <= 0`). It never asks for element `n + 1`.
+    /// The first `n` elements (all of them if there are fewer, none if
+    /// `n <= 0`). It never asks for element `n + 1`.
     export function take<T>(s: stream<T>, n: int): stream<T> -> wrap(() => started(s, n));
 
     function started<T>(s: stream<T>, n: int): Step<T> {
@@ -119,7 +118,7 @@ module Stream {
         };
     }
 
-    // The elements after the first `n` (all of them if `n <= 0`).
+    /// The elements after the first `n` (all of them if `n <= 0`).
     export function drop<T>(s: stream<T>, n: int): stream<T> -> wrap(() => dropped(next(s), n));
 
     function dropped<T>(step: Step<T>, n: int): Step<T> {
@@ -132,7 +131,7 @@ module Stream {
         };
     }
 
-    // The elements up to the first that `test` gives `false` for.
+    /// The elements up to the first that `test` gives `false` for.
     export function take_while<T>(s: stream<T>, test: (T) => bool): stream<T> -> wrap(() => taken_while(next(s), test));
 
     function taken_while<T>(step: Step<T>, test: (T) => bool): Step<T> {
@@ -145,7 +144,7 @@ module Stream {
         return :done;
     }
 
-    // The elements from the first that `test` gives `false` for on.
+    /// The elements from the first that `test` gives `false` for on.
     export function drop_while<T>(s: stream<T>, test: (T) => bool): stream<T> -> wrap(() => dropped_while(next(s), test));
 
     function dropped_while<T>(step: Step<T>, test: (T) => bool): Step<T> {
@@ -158,7 +157,7 @@ module Stream {
         return step;
     }
 
-    // The elements of the lists `f` gives for each element, in order.
+    /// The elements of the lists `f` gives for each element, in order.
     export function flat_map<T, U>(s: stream<T>, f: (T) => list<U>): stream<U> -> wrap(() => flat_mapped(next(s), f));
 
     function flat_mapped<T, U>(step: Step<T>, f: (T) => list<U>): Step<U> {
@@ -175,7 +174,7 @@ module Stream {
         };
     }
 
-    // Pairs of the elements of `a` and `b`, in order, until either ends.
+    /// Pairs of the elements of `a` and `b`, in order, until either ends.
     export function zip<A, B>(a: stream<A>, b: stream<B>): stream<(A, B)> -> wrap(() => zipped(next(a), () => next(b)));
 
     function zipped<A, B>(step: Step<A>, b: () => Step<B>): Step<(A, B)> {
@@ -188,8 +187,8 @@ module Stream {
         };
     }
 
-    // Lists of `n` elements in order; the last may be shorter. `n < 1`
-    // raises `:badarg`.
+    /// Lists of `n` elements in order; the last may be shorter. `n < 1`
+    /// raises `:badarg`.
     export function chunk<T>(s: stream<T>, n: int): stream<list<T>> {
         if (n < 1) {
             erlang.error(:badarg);
@@ -199,8 +198,8 @@ module Stream {
 
     function chunked<T>(step: Step<T>, n: int): Step<list<T>> -> gathered(step, n, n, []);
 
-    // Takes `left` more elements into `got` (reversed); asks for the one
-    // after a full chunk only when the next chunk is asked for.
+    /// Takes `left` more elements into `got` (reversed); asks for the one
+    /// after a full chunk only when the next chunk is asked for.
     function gathered<T>(step: Step<T>, n: int, left: int, got: list<T>): Step<list<T>> {
         return match (step) {
             :done if got == [] -> :done,
@@ -212,7 +211,7 @@ module Stream {
 
     // ---- Running a stream ----
 
-    // All the elements, in a list.
+    /// All the elements, in a list.
     export function to_list<T>(s: stream<T>): list<T> -> listed_back(next(s), []);
 
     function listed_back<T>(step: Step<T>, got: list<T>): list<T> {
@@ -222,7 +221,7 @@ module Stream {
         };
     }
 
-    // `f(... f(f(start, e1), e2) ..., en)`.
+    /// `f(... f(f(start, e1), e2) ..., en)`.
     export function reduce<T, A>(s: stream<T>, start: A, f: (A, T) => A): A -> reduced(next(s), start, f);
 
     function reduced<T, A>(step: Step<T>, acc: A, f: (A, T) => A): A {
@@ -232,7 +231,7 @@ module Stream {
         };
     }
 
-    // Calls `f` with each element, in order.
+    /// Calls `f` with each element, in order.
     export function each<T>(s: stream<T>, f: (T) => void) {
         let step = next(s);
         while (true) {
@@ -244,7 +243,7 @@ module Stream {
         }
     }
 
-    // The first element, or `:none` if there is none. It asks for no other.
+    /// The first element, or `:none` if there is none. It asks for no other.
     export function first<T>(s: stream<T>): Option<T> {
         return match (next(s)) {
             :done -> :none,
@@ -252,7 +251,7 @@ module Stream {
         };
     }
 
-    // The first element `test` gives `true` for, or `:none`.
+    /// The first element `test` gives `true` for, or `:none`.
     export function find<T>(s: stream<T>, test: (T) => bool): Option<T> -> found(next(s), test);
 
     function found<T>(step: Step<T>, test: (T) => bool): Option<T> {

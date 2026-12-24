@@ -1,5 +1,3 @@
-// Binary data: built and taken apart with `bytes[...]`, as in
-// `bytes[u8(1), u16(Bytes.size(body)), ...body]`.
 extern module erlang {
     unchecked function byte_size(b: bytes): int;
     unchecked function binary_part(b: bytes, start: int, length: int): bytes;
@@ -14,15 +12,17 @@ extern module unicode {
     unchecked function characters_to_binary(b: bytes): string | (:error, string, bytes) | (:incomplete, string, bytes);
 }
 
+/// Binary data: built and taken apart with `bytes[...]`, as in
+/// `bytes[u8(1), u16(Bytes.size(body)), ...body]`.
 module Bytes {
-    // The number of bytes.
+    /// The number of bytes.
     export portable inline function size(b: bytes): int {
         return erlang.byte_size(b);
     }
 
-    // At most `length` bytes from index `start` (0 is the first byte); the
-    // part past the end is left out: `slice(bytes[1, 2, 3], 1, 5)` is
-    // `bytes[2, 3]`.
+    /// At most `length` bytes from index `start` (0 is the first byte); the
+    /// part past the end is left out: `slice(bytes[1, 2, 3], 1, 5)` is
+    /// `bytes[2, 3]`.
     export portable function slice(b: bytes, start: int, length: int): bytes {
         const size = erlang.byte_size(b);
         if (start < 0 || length <= 0 || start >= size) {
@@ -34,18 +34,18 @@ module Bytes {
         return erlang.binary_part(b, start, length);
     }
 
-    // The parts one after the other.
+    /// The parts one after the other.
     export portable inline function concat(parts: list<bytes>): bytes {
         return erlang.iolist_to_binary(parts);
     }
 
-    // Two lowercase hex digits a byte: `to_hex(bytes[0xCA, 0xFE])` is `"cafe"`.
+    /// Two lowercase hex digits a byte: `to_hex(bytes[0xCA, 0xFE])` is `"cafe"`.
     export portable inline function to_hex(b: bytes): string {
         return binary.encode_hex(b, :lowercase);
     }
 
-    // The bytes of a hex string (either case), or `:none` when it has an odd
-    // number of digits or something else than 0-9 and a-f.
+    /// The bytes of a hex string (either case), or `:none` when it has an odd
+    /// number of digits or something else than 0-9 and a-f.
     export portable function from_hex(s: string): Option<bytes> {
         const digits = binary.bin_to_list(s);
         if (List.length(digits) % 2 != 0) {
@@ -59,7 +59,7 @@ module Bytes {
         return (:ok, binary.decode_hex(s));
     }
 
-    // The text, or `:none` when the bytes are not valid UTF-8.
+    /// The text, or `:none` when the bytes are not valid UTF-8.
     export portable function to_string(b: bytes): Option<string> {
         return match (unicode.characters_to_binary(b)) {
             (_, _, _) -> :none,

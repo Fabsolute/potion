@@ -1,137 +1,137 @@
-// The built-in types, usable in every module by their names. The exported
-// types and functions of every module in `lib/` are built in.
+/// The built-in types, usable in every module by their names. The exported
+/// types and functions of every module in `lib/` are built in.
 module Core {
-    // Integers of any size (Erlang integers).
+    /// Integers of any size (Erlang integers).
     export native type int;
 
-    // 64-bit signed integers; leaving the range raises `int_overflow`.
+    /// 64-bit signed integers; leaving the range raises `int_overflow`.
     export native type int64;
 
-    // 64-bit floating-point numbers.
+    /// 64-bit floating-point numbers.
     export native type float;
 
-    // `true` or `false`.
+    /// `true` or `false`.
     export native type bool;
 
-    // No value: what a function without a return type returns (`ok` on the BEAM).
+    /// No value: what a function without a return type returns (`ok` on the BEAM).
     export native type void;
 
-    // Atoms: `:ok`, `:"two words"`.
+    /// Atoms: `:ok`, `:"two words"`.
     export native type atom;
 
-    // UTF-8 text, an Erlang binary (an Elixir string): `"hello"`.
+    /// UTF-8 text, an Erlang binary (an Elixir string): `"hello"`.
     export native type string;
 
-    // Binary data, an Erlang binary: built and matched with `bytes[...]`.
-    // Not text: `String.to_bytes` and `Bytes.to_string` convert.
+    /// Binary data, an Erlang binary: built and matched with `bytes[...]`.
+    /// Not text: `String.to_bytes` and `Bytes.to_string` convert.
     export native type bytes;
 
-    // A list of values of one type: `[1, 2, 3]`.
+    /// A list of values of one type: `[1, 2, 3]`.
     export native type list<T>;
 
-    // A map from keys of one type to values of one type: `{tea: 3}`.
+    /// A map from keys of one type to values of one type: `{tea: 3}`.
     export native type map<K, V>;
 
-    // A process that takes messages of type `T`: what `spawn f(...)` and
-    // `self()` give, and what `send(pid, message)` sends to. `pid<void>`
-    // takes no messages.
+    /// A process that takes messages of type `T`: what `spawn f(...)` and
+    /// `self()` give, and what `send(pid, message)` sends to. `pid<void>`
+    /// takes no messages.
     export native type pid<T>;
 
-    // A running `server` whose state is `T` (a `server` declaration): what
-    // `Cache.start()` gives and what `App.Cache` is. Its `call`s and `cast`s
-    // are called on it: `cache.get(key)`.
-    //
-    // It is also a `pid<T.receive>`, where `T.receive` is the message type
-    // of the server's `receive` (`void` without one): it can be given to
-    // `send`, or wherever such a pid is expected. A supervisor's child
-    // (`App.Cache`) is its registered name: `send` uses the name, and
-    // anywhere else it becomes the pid running now (raising
-    // `{server_not_running, Name}` if there is none).
+    /// A running `server` whose state is `T` (a `server` declaration): what
+    /// `Cache.start()` gives and what `App.Cache` is. Its `call`s and `cast`s
+    /// are called on it: `cache.get(key)`.
+    ///
+    /// It is also a `pid<T.receive>`, where `T.receive` is the message type
+    /// of the server's `receive` (`void` without one): it can be given to
+    /// `send`, or wherever such a pid is expected. A supervisor's child
+    /// (`App.Cache`) is its registered name: `send` uses the name, and
+    /// anywhere else it becomes the pid running now (raising
+    /// `{server_not_running, Name}` if there is none).
     export native type server<T>: pid<T.receive>;
 
-    // Sends `message` to the process `to`. The message must fit the type
-    // the process takes (checked at compile time).
+    /// Sends `message` to the process `to`. The message must fit the type
+    /// the process takes (checked at compile time).
     export native function send<T>(to: pid<T>, message: T): void;
 
-    // The process running this function, in a function that `receives T`.
+    /// The process running this function, in a function that `receives T`.
     export native function self<T>(): pid<T> receives T;
 
-    // An Erlang reference, tagged with what made it: `ref<:monitor>` from
-    // `monitor`, `ref<:timer>` from `send_after`. The tag is only known to
-    // the compiler: at run time a ref is just a reference, so two refs of
-    // other tags cannot be members of one union.
+    /// An Erlang reference, tagged with what made it: `ref<:monitor>` from
+    /// `monitor`, `ref<:timer>` from `send_after`. The tag is only known to
+    /// the compiler: at run time a ref is just a reference, so two refs of
+    /// other tags cannot be members of one union.
     export native type ref<T>;
 
-    // A regular expression: `r"\d+"`, with flags after it (`r"^hi"i`), or
-    // `Regex.parse(text)`. Used with the functions of `Regex`.
+    /// A regular expression: `r"\d+"`, with flags after it (`r"^hi"i`), or
+    /// `Regex.parse(text)`. Used with the functions of `Regex`.
     export native type regex;
 
-    // A lazy sequence of values of type `T`: how to make the next one, not
-    // the values (see lib/Stream.potion). `Stream.from(xs)` makes one from
-    // a list. Like a function value it cannot be compared with `==` or be
-    // in a union with a function type, and it is not usable in pure
-    // functions yet.
+    /// A lazy sequence of values of type `T`: how to make the next one, not
+    /// the values (see lib/Stream.potion). `Stream.from(xs)` makes one from
+    /// a list. Like a function value it cannot be compared with `==` or be
+    /// in a union with a function type, and it is not usable in pure
+    /// functions yet.
     export native type stream<T>;
 
-    // Work running in another process, whose result of type `T` is asked
-    // for later (see lib/Task.potion): `Task.start(() => ...)`. Like a
-    // `pid<T>`, two task types cannot form a union, and a task is not
-    // usable in pure functions.
+    /// Work running in another process, whose result of type `T` is asked
+    /// for later (see lib/Task.potion): `Task.start(() => ...)`. Like a
+    /// `pid<T>`, two task types cannot form a union, and a task is not
+    /// usable in pure functions.
     export native type task<T>;
 
-    // Sends `message` to the process `to` after `ms` milliseconds (as
-    // `erlang:send_after`). Checked like `send`. Gives the timer, for
-    // `cancel_timer`; it may be left unused.
+    /// Sends `message` to the process `to` after `ms` milliseconds (as
+    /// `erlang:send_after`). Checked like `send`. Gives the timer, for
+    /// `cancel_timer`; it may be left unused.
     export native function send_after<T>(to: pid<T>, message: T, ms: int): ref<:timer>;
 
-    // Cancels a timer of `send_after`: `true` if its message will not come,
-    // `false` if it already fired (its message may be waiting in the
-    // mailbox: it is not taken out) or was cancelled before.
+    /// Cancels a timer of `send_after`: `true` if its message will not come,
+    /// `false` if it already fired (its message may be waiting in the
+    /// mailbox: it is not taken out) or was cancelled before.
     export native function cancel_timer(timer: ref<:timer>): bool;
 
-    // Why a process that `monitor` watched ended: `:normal` (its function
-    // returned), `:shutdown` (stopped, as by its supervisor), `:noproc` (it
-    // was not running, or its node is gone), or `(:crash, why)` with the
-    // error as text.
-    // What `try` gives when the expression raised: the class (`:error`
-    // for `raise` and errors such as `badarith`, `:exit` for a failed or
-    // timed-out `call`, `:throw`) and the error's text.
+    /// Why a process that `monitor` watched ended: `:normal` (its function
+    /// returned), `:shutdown` (stopped, as by its supervisor), `:noproc` (it
+    /// was not running, or its node is gone), or `(:crash, why)` with the
+    /// error as text.
+    /// What `try` gives when the expression raised: the class (`:error`
+    /// for `raise` and errors such as `badarith`, `:exit` for a failed or
+    /// timed-out `call`, `:throw`) and the error's text.
     export type Failure = (:error | :exit | :throw, string);
     export type ExitReason = :normal | :shutdown | :noproc | (:crash, string);
 
-    // What `monitor(target, key)` sends when `target` ends.
+    /// What `monitor(target, key)` sends when `target` ends.
     export type Down<K> = (:down, K, ExitReason);
 
-    // Watches the process `target` (a server: the one running now): when it
-    // ends, this process gets `(:down, key, reason)`, a `Down<K>`, which it
-    // must take (`receives ... | Down<K>`, or a server's `receive`). If
-    // `target` is not running, the message comes at once, with `:noproc`.
-    // Neither process ends because of the other.
+    /// Watches the process `target` (a server: the one running now): when it
+    /// ends, this process gets `(:down, key, reason)`, a `Down<K>`, which it
+    /// must take (`receives ... | Down<K>`, or a server's `receive`). If
+    /// `target` is not running, the message comes at once, with `:noproc`.
+    /// Neither process ends because of the other.
     export native function monitor<T, K>(target: pid<T>, key: K): ref<:monitor>;
 
-    // Stops a watch: no message of it comes after, not even one waiting.
+    /// Stops a watch: no message of it comes after, not even one waiting.
     export native function demonitor(monitor: ref<:monitor>): void;
 
-    // Links this process with `target` (a server: the one running now):
-    // when one of them ends with any reason but `:normal`, the other ends
-    // too. If `target` is not running, this process ends with `:noproc`;
-    // `spawn_link` starts a process linked from its first moment.
+    /// Links this process with `target` (a server: the one running now):
+    /// when one of them ends with any reason but `:normal`, the other ends
+    /// too. If `target` is not running, this process ends with `:noproc`;
+    /// `spawn_link` starts a process linked from its first moment.
     export native function link<T>(target: pid<T>): void;
 
-    // Takes the link away: neither ends because of the other after it.
+    /// Takes the link away: neither ends because of the other after it.
     export native function unlink<T>(target: pid<T>): void;
 
-    // A topic: messages of type `M` sent to every process that joined a
-    // key of type `K`. A supervisor's child, `Topic<string, ChatMsg>() as
-    // Chat;`, reached as `App.Chat`: `App.Chat.join(key, pid)`,
-    // `.leave(key, pid)`, `.publish(key, message)`, `.members(key)` (a
-    // `list<pid<M>>`). A member that ends leaves by itself; if the topic
-    // ends, its members end too.
+    /// A topic: messages of type `M` sent to every process that joined a
+    /// key of type `K`. A supervisor's child, `Topic<string, ChatMsg>() as
+    /// Chat;`, reached as `App.Chat`: `App.Chat.join(key, pid)`,
+    /// `.leave(key, pid)`, `.publish(key, message)`, `.members(key)` (a
+    /// `list<pid<M>>`). A member that ends leaves by itself; if the topic
+    /// ends, its members end too.
     export native type Topic<K, M>;
 
-    // The result of something that can fail.
+    /// The result of something that can fail.
     export type Result<T, E> = (:ok, T) | (:error, E);
 
-    // A value, or nothing. `:ok` rather than `:some`, so that `?` works on it.
+    /// A value, or nothing. `:ok` rather than `:some`, so that `?` works on it.
     export type Option<T> = (:ok, T) | :none;
 }

@@ -8105,6 +8105,7 @@ fn potion_doc() {
     assert!(area.contains("<a href=\"GeoTools.Shapes.Circle.html\"><code>Shapes.Circle</code></a>"), "{area}");
     assert!(area.contains("as <a href=\"#rectangle\"><code>rectangle</code></a> gives it"), "{area}");
     assert!(!area.contains("half") && !area.contains("Not exported"), "{area}");
+    assert!(area.contains("<span class=\"k\">function</span> double(x: float): float"), "{area}");
     let ruler = read("GeoTools.Ruler.html");
     assert!(ruler.contains("<span class=\"k\">server</span> <span class=\"t\">Ruler</span>(longest: float = 0.0)"), "{ruler}");
     assert!(ruler.contains("<span class=\"k\">cast</span> reset(r: <span class=\"t\">Ruler</span>): <span class=\"t\">Ruler</span>"), "{ruler}");

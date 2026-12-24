@@ -1,20 +1,3 @@
-// Tasks: work run in another process, whose result is asked for later.
-//
-//     const total = Task.start(() => slow_sum(xs));
-//     ... // meanwhile, other work
-//     const n = Task.await(total);
-//
-// An error in the work is raised where the task is awaited, with the same
-// class and text (so `try Task.await(t)` gives a `Result<T, Failure>`),
-// never in the starter by itself. When the process that started a task
-// ends, also normally, the task is stopped; an error in a finished task
-// nobody awaited is logged then. The result waits in the task until it is
-// asked for, so nothing comes to the starter's mailbox: no `receives` is
-// needed. A result is taken once: awaiting again, or after `stop`, raises
-// an `:exit` with "noproc". Any process may await a task.
-//
-// Awaiting blocks the process: in a server, which then answers nothing
-// else, use `spawn { ... send(me, ...) }` instead.
 extern module "Potion.task@" as Run {
     unchecked function start<T>(work: () => T): task<T>;
     unchecked function await<T>(t: task<T>): T;
@@ -24,29 +7,46 @@ extern module "Potion.task@" as Run {
     unchecked function map_limit<T, U>(xs: list<T>, limit: int, f: (T) => U): list<U>;
 }
 
+/// Tasks: work run in another process, whose result is asked for later.
+///
+///     const total = Task.start(() => slow_sum(xs));
+///     ... // meanwhile, other work
+///     const n = Task.await(total);
+///
+/// An error in the work is raised where the task is awaited, with the same
+/// class and text (so `try Task.await(t)` gives a `Result<T, Failure>`),
+/// never in the starter by itself. When the process that started a task
+/// ends, also normally, the task is stopped; an error in a finished task
+/// nobody awaited is logged then. The result waits in the task until it is
+/// asked for, so nothing comes to the starter's mailbox: no `receives` is
+/// needed. A result is taken once: awaiting again, or after `stop`, raises
+/// an `:exit` with "noproc". Any process may await a task.
+///
+/// Awaiting blocks the process: in a server, which then answers nothing
+/// else, use `spawn { ... send(me, ...) }` instead.
 module Task {
-    // Runs `work` in a new process.
+    /// Runs `work` in a new process.
     export function start<T>(work: () => T): task<T> -> Run.start(work);
 
-    // Waits for the result, with no time limit.
+    /// Waits for the result, with no time limit.
     export function await<T>(t: task<T>): T -> Run.await(t);
 
-    // Waits at most `ms` milliseconds: `:none` when the time is up; the
-    // task goes on and can be awaited again. For a `task<void>`, `:ok` or
-    // `:none`.
+    /// Waits at most `ms` milliseconds: `:none` when the time is up; the
+    /// task goes on and can be awaited again. For a `task<void>`, `:ok` or
+    /// `:none`.
     export function await_within<T>(t: task<T>, ms: int): Option<T> -> Run.await_within(t, ms);
 
-    // Stops the task (a finished one too); awaiting it then raises.
+    /// Stops the task (a finished one too); awaiting it then raises.
     export function stop<T>(t: task<T>) {
         Run.stop(t);
     }
 
-    // `f` of each element, all in parallel; the results in order. The
-    // first element whose `f` fails (in list order) raises here, and the
-    // rest are stopped.
+    /// `f` of each element, all in parallel; the results in order. The
+    /// first element whose `f` fails (in list order) raises here, and the
+    /// rest are stopped.
     export function map<T, U>(xs: list<T>, f: (T) => U): list<U> -> Run.map(xs, f);
 
-    // As `map`, with at most `limit` running at once; `limit < 1` raises
-    // `:badarg`.
+    /// As `map`, with at most `limit` running at once; `limit < 1` raises
+    /// `:badarg`.
     export function map_limit<T, U>(xs: list<T>, limit: int, f: (T) => U): list<U> -> Run.map_limit(xs, limit, f);
 }

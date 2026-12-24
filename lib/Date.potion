@@ -1,6 +1,3 @@
-// A day of the calendar (proleptic Gregorian), without a time or a time
-// zone. `Date(2026, 12, 22)` builds one as given (`Date(2026, 2, 31)` too);
-// `Date.new` and `Date.parse` check that the day exists.
 extern module calendar {
     unchecked function valid_date(year: int, month: int, day: int): bool;
     unchecked function date_to_gregorian_days(year: int, month: int, day: int): int;
@@ -8,8 +5,11 @@ extern module calendar {
     unchecked function day_of_the_week(year: int, month: int, day: int): int;
 }
 
+/// A day of the calendar (proleptic Gregorian), without a time or a time
+/// zone. `Date(2026, 12, 22)` builds one as given (`Date(2026, 2, 31)` too);
+/// `Date.new` and `Date.parse` check that the day exists.
 struct Date(year: int, month: int, day: int) {
-    // The date if the day exists: `new(2026, 2, 29)` is `:none`.
+    /// The date if the day exists: `new(2026, 2, 29)` is `:none`.
     export function new(year: int, month: int, day: int): Option<Date> {
         if (year < 0 || !calendar.valid_date(year, month, day)) {
             return :none;
@@ -17,7 +17,7 @@ struct Date(year: int, month: int, day: int) {
         return (:ok, Date(year, month, day));
     }
 
-    // `"2026-12-22"` (four digits for the year, two for month and day).
+    /// `"2026-12-22"` (four digits for the year, two for month and day).
     export function parse(text: string): Option<Date> {
         const [y, m, d] = Regex.captures(text, r"^(\d{4})-(\d{2})-(\d{2})$")? else {
             return :none;
@@ -25,28 +25,28 @@ struct Date(year: int, month: int, day: int) {
         return new(Int.parse(y)?, Int.parse(m)?, Int.parse(d)?);
     }
 
-    // Today in UTC.
+    /// Today in UTC.
     export function today(): Date {
         return DateTime.now().date();
     }
 
-    // `"2026-12-22"`.
+    /// `"2026-12-22"`.
     export function to_string(d: Date): string {
         return "${pad(d.year, 4)}-${pad(d.month, 2)}-${pad(d.day, 2)}";
     }
 
-    // The date `n` days later (earlier for a negative `n`).
+    /// The date `n` days later (earlier for a negative `n`).
     export function add_days(d: Date, n: int): Date {
         const (year, month, day) = calendar.gregorian_days_to_date(days(d) + n);
         return Date(year, month, day);
     }
 
-    // The number of days from `other` to `d`: positive when `d` is later.
+    /// The number of days from `other` to `d`: positive when `d` is later.
     export function diff_days(d: Date, other: Date): int {
         return days(d) - days(other);
     }
 
-    // 1 for Monday to 7 for Sunday.
+    /// 1 for Monday to 7 for Sunday.
     export function day_of_week(d: Date): int {
         return calendar.day_of_the_week(d.year, d.month, d.day);
     }
@@ -63,7 +63,7 @@ struct Date(year: int, month: int, day: int) {
         return calendar.date_to_gregorian_days(d.year, d.month, d.day);
     }
 
-    // `n` with zeros in front, to `width` digits.
+    /// `n` with zeros in front, to `width` digits.
     function pad(n: int, width: int): string {
         let text = Int.to_string(n);
         while (String.length(text) < width) {

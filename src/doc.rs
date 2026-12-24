@@ -41,7 +41,8 @@ pub fn pages(outputs: &[CompileOutput]) -> Vec<Page> {
     let mut pages: Vec<Page> = outputs
         .iter()
         .filter(|o| !o.extern_only && !o.lib && o.kind != "runtime" && o.kind != "native")
-        .filter_map(|o| Some(page(o, o.ast.as_deref()?)))
+        // (A struct declared inside a module is private to it.)
+        .filter_map(|o| o.ast.as_deref().filter(|m| m.private_to.is_none()).map(|m| page(o, m)))
         .collect();
     pages.sort_by(|a, b| a.name.cmp(&b.name));
     pages

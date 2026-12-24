@@ -15,6 +15,9 @@ module Area {
         return width * height;
     }
 
+    /// Twice `x`: an inline function is listed as any other.
+    export inline function double(x: float): float -> x * 2.0;
+
     /// The area of a triangle, from its `base` and `height`.
     export function triangle(base: float, height: float): float {
         return half(base * height);

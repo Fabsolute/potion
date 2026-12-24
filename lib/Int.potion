@@ -1,4 +1,3 @@
-// Integers.
 extern module erlang {
     unchecked function integer_to_binary(n: int): string;
 }
@@ -6,14 +5,15 @@ extern module string {
     unchecked function to_integer(s: string): (int, string) | (:error, atom);
 }
 
+/// Integers.
 module Int {
-    // Decimal digits, with `-` for negative numbers.
+    /// Decimal digits, with `-` for negative numbers.
     export portable inline function to_string(n: int): string {
         return erlang.integer_to_binary(n);
     }
 
-    // The integer `s` spells: an optional `+` or `-`, then digits, and
-    // nothing else (no spaces). Otherwise `:none`.
+    /// The integer `s` spells: an optional `+` or `-`, then digits, and
+    /// nothing else (no spaces). Otherwise `:none`.
     export portable function parse(s: string): Option<int> {
         return match (string.to_integer(s)) {
             (n: int, "") -> (:ok, n),
