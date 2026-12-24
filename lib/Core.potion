@@ -66,6 +66,11 @@ module Core {
     /// `Regex.parse(text)`. Used with the functions of `Regex`.
     export native type regex;
 
+    /// A regular expression: `r"\d+"`, flags after it (`r"^hi"i`). Nothing
+    /// inside is an escape, and the pattern is checked when the program is
+    /// built.
+    export native sigil r: regex;
+
     /// A lazy sequence of values of type `T`: how to make the next one, not
     /// the values (see lib/Stream.potion). `Stream.from(xs)` makes one from
     /// a list. Like a function value it cannot be compared with `==` or be

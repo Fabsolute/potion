@@ -27,7 +27,7 @@ pub struct Page {
 #[derive(Debug, Clone)]
 pub struct Item {
     pub name: String,
-    /// `function`, `call`, `cast`, `type` or `pattern`.
+    /// `function`, `call`, `cast`, `type`, `pattern` or `sigil`.
     pub kind: &'static str,
     /// The id of its place on the page.
     pub anchor: String,
@@ -78,6 +78,16 @@ fn page(o: &CompileOutput, m: &Module) -> Page {
             anchor: format!("pattern.{}", p.name),
             signature: signature(text(p.span), p.span, false),
             doc: m.doc(p.span),
+        }));
+    }
+    // (Only `Core` declares sigils, and the lib has no pages yet.)
+    for s in m.sigils.iter().filter(|s| s.export) {
+        items.push((s.span, Item {
+            name: s.name.clone(),
+            kind: "sigil",
+            anchor: format!("sigil.{}", s.name),
+            signature: signature(text(s.span), s.span, false),
+            doc: m.doc(s.span),
         }));
     }
     let interface = m.interface.is_some();
@@ -368,7 +378,7 @@ pub fn write(title: &str, readme: Option<&str>, pages: &[Page], dir: &Path) -> s
         if let Some(d) = &p.doc {
             main.push_str(&format!("<div class=\"doc\">\n{}</div>\n", markdown(d, &links, Some(p))));
         }
-        for (kind, heading) in [("type", "Types"), ("pattern", "Patterns"), ("call", "Calls"), ("cast", "Casts"), ("function", "Functions")] {
+        for (kind, heading) in [("type", "Types"), ("pattern", "Patterns"), ("sigil", "Sigils"), ("call", "Calls"), ("cast", "Casts"), ("function", "Functions")] {
             let items: Vec<&Item> = p.items.iter().filter(|i| i.kind == kind).collect();
             if items.is_empty() {
                 continue;
@@ -502,3 +512,45 @@ table { border-collapse: collapse; }
 th, td { border: 1px solid #d0d7de; padding: 4px 10px; }
 @media (max-width: 760px) { body { display: block; } nav { width: auto; height: auto; position: static; } main { padding: 16px; } }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sigils_have_a_section() {
+        let source = "module Core {\n    /// A regular expression: `r\"\\d+\"`.\n    export native sigil r: regex;\n    export native type regex;\n}\n";
+        let module = crate::parser::parse_lib(crate::lexer::lex(source).unwrap(), true).unwrap();
+        let output = CompileOutput {
+            module: "Core".into(),
+            forms: String::new(),
+            rust: None,
+            rust_shims: Vec::new(),
+            rust_setup: Default::default(),
+            path: "Core.potion".into(),
+            source: source.into(),
+            warnings: Vec::new(),
+            bridge: String::new(),
+            extern_only: false,
+            kind: "module",
+            parts: Vec::new(),
+            nif: None,
+            bodies: Vec::new(),
+            tests: Vec::new(),
+            lib: false,
+            package: None,
+            ast: Some(Box::new(module)),
+        };
+        let pages = pages(std::slice::from_ref(&output));
+        let sigil = pages[0].items.iter().find(|i| i.kind == "sigil").unwrap();
+        assert_eq!(
+            (sigil.name.as_str(), sigil.anchor.as_str(), sigil.signature.as_str(), sigil.doc.as_deref()),
+            ("r", "sigil.r", "native sigil r: regex", Some("A regular expression: `r\"\\d+\"`."))
+        );
+        let dir = std::env::temp_dir().join(format!("potion-doc-sigils-{}", std::process::id()));
+        write("Core", None, &pages, &dir).unwrap();
+        let html = std::fs::read_to_string(dir.join("Core.html")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(html.contains("<h2>Sigils</h2>") && html.contains("id=\"sigil.r\""), "{html}");
+    }
+}

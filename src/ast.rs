@@ -508,6 +508,19 @@ pub struct TypeDecl {
     pub span: Span,
 }
 
+/// `export native sigil r: regex;`: a sigil the compiler implements
+/// (`r"\d+"`), declared in lib/Core.potion so that it has a place in the
+/// source. Nothing reads it to write, check or compile the literals.
+#[derive(Debug, Clone)]
+pub struct SigilDecl {
+    /// The letter before the quote: `r`.
+    pub name: String,
+    /// The type of its literals.
+    pub ty: Type,
+    pub export: bool,
+    pub span: Span,
+}
+
 /// `pattern Circle(r: float) -> (#circle, r);`: another spelling of a shape,
 /// usable as a value, in patterns and in types. Every use is replaced by the
 /// shape (see [`crate::patterns`]); the pattern itself is not compiled.
@@ -549,6 +562,9 @@ pub struct Module {
     /// `pattern` declarations (replaced by their shapes wherever they are
     /// used, see [`crate::patterns`]).
     pub patterns: Vec<PatternDecl>,
+    /// `native sigil r: regex;` (lib/Core.potion only): declarations of the
+    /// compiler's own sigils, a place in the source for them.
+    pub sigils: Vec<SigilDecl>,
     /// `struct User { name: string, ... }`: the file declares a struct, a
     /// module whose name is also a type. `None` for a `module`.
     pub fields: Option<Vec<StructField>>,

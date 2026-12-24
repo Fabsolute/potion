@@ -103,6 +103,14 @@ pub const NATIVE_TYPES: [(&str, usize); 17] = [
 /// name): what `native function` may declare.
 pub const NATIVE_FUNCTIONS: [&str; 8] = ["send", "self", "send_after", "cancel_timer", "monitor", "demonitor", "link", "unlink"];
 
+/// The sigils the compiler implements itself, with the type of their
+/// literals: what `native sigil` may declare.
+pub const NATIVE_SIGILS: [(&str, &str); 1] = [("r", "regex")];
+
+/// The error for a sigil declared outside lib/Core.potion.
+const ONLY_BUILT_IN_SIGILS: &str =
+    "there are only the built-in sigils, such as `r\"\\d+\"` for a regex: they are declared with `native sigil` in the `Core` module (lib/Core.potion), and other modules cannot declare one";
+
 fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     let module = parse_tokens(tokens, lib)?;
     for f in module.natives.iter().filter(|f| f.native) {
@@ -119,6 +127,20 @@ fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
                 "`native type` is only for the built-in types of the `Core` module (lib/Core.potion)",
                 d.span,
             ));
+        }
+    }
+    for s in &module.sigils {
+        if !lib || module.name != "Core" {
+            return Err(CompileError::new(ONLY_BUILT_IN_SIGILS, s.span));
+        }
+        let Some((_, ty)) = NATIVE_SIGILS.iter().find(|(n, _)| *n == s.name) else {
+            return Err(CompileError::new(format!("the compiler has no built-in sigil `{}`", s.name), s.span));
+        };
+        if s.ty.to_string() != *ty {
+            return Err(CompileError::new(format!("the literals of built-in sigil `{}` are `{ty}`s", s.name), s.span));
+        }
+        if let Some(twice) = module.sigils.iter().find(|o| o.name == s.name && o.span != s.span) {
+            return Err(CompileError::new(format!("sigil `{}` is declared twice (also at line {})", s.name, twice.span.line), s.span));
         }
     }
     Ok(module)
@@ -196,7 +218,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            patterns: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(),
+            patterns: Vec::new(), sigils: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(),
         };
         return Ok(module);
     }
@@ -358,8 +380,8 @@ fn config_extern(span: Span) -> ExternModule {
     }
 }
 
-/// Gives the `///` lines of `tokens` to the declarations, functions and
-/// `type`s that start on the line below them. Returns where the others are.
+/// Gives the `///` lines of `tokens` to the declarations, functions,
+/// `type`s, patterns and sigils that start on the line below them. Returns where the others are.
 fn attach_docs(tokens: &[Token], decls: &mut [Module]) -> Vec<Span> {
     let mut stray = Vec::new();
     for t in tokens {
@@ -375,6 +397,7 @@ fn attach_docs(tokens: &[Token], decls: &mut [Module]) -> Vec<Span> {
                     .map(|f| f.span)
                     .chain(d.types.iter().map(|t| t.span))
                     .chain(d.patterns.iter().map(|p| p.span))
+                    .chain(d.sigils.iter().map(|s| s.span))
                     .find(|s| s.line == line)
             };
             span.map(|s| (d, s))
@@ -774,6 +797,9 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
         for param in p.params.iter_mut() {
             f(&mut param.ty, param.span, &p.type_params)?;
         }
+    }
+    for s in module.sigils.iter_mut() {
+        f(&mut s.ty, s.span, &[])?;
     }
     let tparams = module.type_params.clone();
     for (t, span) in module.implements.iter_mut() {
@@ -1403,6 +1429,7 @@ impl Parser {
             parts: Vec::new(),
             migrations: Vec::new(),
             patterns: Vec::new(),
+            sigils: Vec::new(),
             notes: Vec::new(),
             lints: Vec::new(),
             interface: None,
@@ -1655,7 +1682,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            patterns: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(),
+            patterns: Vec::new(), sigils: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(),
         })
     }
 
@@ -1667,6 +1694,7 @@ impl Parser {
         let mut natives = Vec::new();
         let mut types = Vec::new();
         let mut patterns: Vec<PatternDecl> = Vec::new();
+        let mut sigils: Vec<SigilDecl> = Vec::new();
         let mut tests: Vec<TestBlock> = Vec::new();
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
             // `test "name" { ... }`: `test` is a word only before a string.
@@ -1712,6 +1740,28 @@ impl Parser {
                 });
                 tests.push(TestBlock { name: tname, function, span: tspan });
                 continue;
+            }
+            // `native sigil r: regex;`: only in lib/Core.potion, checked by
+            // the caller. `sigil` is a word only here, so it stays usable as
+            // a name.
+            let at_sigil = |k: usize| self.word_at(k, "native") && self.word_at(k + 1, "sigil");
+            let k = usize::from(*self.peek() == Tok::Export);
+            if at_sigil(k) {
+                let export = self.eat(&Tok::Export);
+                let span = self.advance().span;
+                self.advance();
+                let (sname, _) = self.ident()?;
+                if *self.peek() == Tok::LParen {
+                    return Err(CompileError::new("a sigil takes no parameters: `native sigil r: regex;`", self.span()));
+                }
+                self.expect(Tok::Colon)?;
+                let ty = self.ty()?;
+                self.expect(Tok::Semi)?;
+                sigils.push(SigilDecl { name: sname, ty, export, span });
+                continue;
+            }
+            if self.word_at(k, "sigil") && matches!(self.tok_at(k + 1), Some(Tok::Ident(_))) {
+                return Err(CompileError::new(ONLY_BUILT_IN_SIGILS, self.span()));
             }
             // `type` is only a word here, so it stays usable as a name.
             // `native type int;`: only in lib/Core.potion, checked by the caller.
@@ -1862,7 +1912,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations,
-            patterns, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(),
+            patterns, sigils, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(),
         })
     }
 
@@ -5174,6 +5224,30 @@ mod tests {
         // `Core` keeps the built-in types.
         let m = parse(lex("module Core { function f(native: int): Option<int> { let type = native; return (#ok, type); } }").unwrap()).unwrap();
         assert_eq!(m.functions[0].ret.to_string(), "(#ok, int) | #none");
+    }
+
+    #[test]
+    fn native_sigils() {
+        let lib = |src: &str| parse_lib(lex(src).unwrap(), true).map_err(|e| e.message);
+        let m = lib("module Core {\n    /// Regexes.\n    export native sigil r: regex;\n    export native type regex;\n}").unwrap();
+        assert_eq!((m.sigils[0].name.as_str(), m.sigils[0].ty.to_string(), m.sigils[0].export), ("r", "regex".to_string(), true));
+        assert_eq!(m.doc(m.sigils[0].span).as_deref(), Some("Regexes."));
+        // Only built-in sigils exist: declared in Core, nowhere else.
+        let err = |src: &str| parse(lex(src).unwrap()).unwrap_err().message;
+        let only = "there are only the built-in sigils";
+        assert!(err("module M { export native sigil r: regex; }").contains(only));
+        assert!(err("module Core { native sigil r: regex; }").contains(only));
+        assert!(lib("module List { native sigil r: regex; }").unwrap_err().contains(only));
+        assert!(err("module M { sigil sql: string; }").contains(only));
+        assert!(err("module M { export sigil sql: string; }").contains(only));
+        assert!(err("struct S(a: int) { sigil r: regex; }").contains(only));
+        assert!(lib("module Core { native sigil sql: string; }").unwrap_err().contains("no built-in sigil `sql`"));
+        assert!(lib("module Core { native sigil r: string; }").unwrap_err().contains("built-in sigil `r` are `regex`s"));
+        assert!(lib("module Core { native sigil r(flags: string): regex; }").unwrap_err().contains("a sigil takes no parameters"));
+        assert!(lib("module Core { native sigil r: regex; native sigil r: regex; }").unwrap_err().contains("declared twice"));
+        // `sigil` stays an ordinary name.
+        let m = parse(lex("module M { function sigil(sigil: int): int { const s = sigil; return s; } function f(): int { return sigil(1); } }").unwrap()).unwrap();
+        assert_eq!(m.functions[0].name, "sigil");
     }
 }
 

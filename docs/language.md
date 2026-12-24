@@ -3538,9 +3538,11 @@ module Dates {
 }
 ```
 
-- `r"\d+"` is a value of type `regex`. Nothing inside is an escape and
-  there is no `${...}`: the pattern goes to the regex engine as written,
-  so `r"\d"` is a digit. `\"` writes a `"` (the engine reads it as `"`).
+- `r"\d+"` is a value of type `regex`: `r` is a sigil, a letter before a
+  string that makes it a literal of another type. Nothing inside is an
+  escape and there is no `${...}`: the pattern goes to the regex engine as
+  written, so `r"\d"` is a digit. `\"` writes a `"` (the engine reads it
+  as `"`).
 - Flags follow the closing quote, with no space: `i` ignores case, `m`
   makes `^` and `$` match at each line, `s` lets `.` match a newline, as
   in `r"^hello"im`. Another letter, or one written twice, is an error;
@@ -3576,7 +3578,13 @@ that they have a place in the source (go to definition lands there).
 there the same way, without a body: `export native function send<T>(to:
 pid<T>, message: T): void;` and `export native function self<T>(): pid<T>
 receives T;`. They are called by their bare names, and a module's own
-function of the same name replaces them in that module.
+function of the same name replaces them in that module. The built-in
+sigil is declared there too, with the type of its literals: `export native
+sigil r: regex;`. It is only a place for the documentation that hover
+shows and for go to definition: how `r"..."` is written, checked and
+compiled stays the compiler's. There are only the built-in sigils: `sigil` is a word only
+after `native`, so it stays usable as a name, and a declaration with it
+anywhere but in `Core` is an error.
 
 A lib module is compiled into a program's output only if the program calls
 one of its functions. A module of the program with the same name as a lib
