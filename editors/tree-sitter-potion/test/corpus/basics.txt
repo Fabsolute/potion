@@ -3334,3 +3334,171 @@ server Cart(total: float = 0.0) {
                 (identifier)
                 (field_name))
               (identifier))))))))
+
+================
+Conditionals
+================
+
+extern module m {
+    function leap_year?(y: int): bool;
+}
+module M {
+    function f(n: int): int {
+        let a = n > 100 ? :big : :small;
+        let c = parse(t)? > 0 ? 1 : x < 0 ? 2 : 3;
+        let d = f(x)? -1 : 2;
+        let e = f(x)? - 1;
+        let g = user?1:2;
+        let h = c ? 1 :ahmet;
+        let i = c ? {a: 1} : {};
+        let j = m.leap_year?;
+        let k = (x) => x > 0 ? 1 : 2;
+        let l = user?;
+        let s = "${x ? "e" : "o"}";
+        return total + (t ? 0.0 : 4.9);
+    }
+}
+
+---
+
+(source_file
+  (extern_module
+    (identifier)
+    (extern_body
+      (extern_function
+        (elixir_name)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier)))))
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (binary_expression
+              (identifier)
+              (conditional_expression
+                (try_expression
+                  (integer))
+                (atom)
+                (atom))))
+          (let_statement
+            (identifier)
+            (binary_expression
+              (try_expression
+                (call_expression
+                  (identifier)
+                  (argument_list
+                    (identifier))))
+              (conditional_expression
+                (try_expression
+                  (integer))
+                (integer)
+                (binary_expression
+                  (identifier)
+                  (conditional_expression
+                    (try_expression
+                      (integer))
+                    (integer)
+                    (integer))))))
+          (let_statement
+            (identifier)
+            (conditional_expression
+              (try_expression
+                (call_expression
+                  (identifier)
+                  (argument_list
+                    (identifier))))
+              (unary_expression
+                (integer))
+              (integer)))
+          (let_statement
+            (identifier)
+            (binary_expression
+              (try_expression
+                (call_expression
+                  (identifier)
+                  (argument_list
+                    (identifier))))
+              (integer)))
+          (let_statement
+            (identifier)
+            (conditional_expression
+              (try_expression
+                (identifier))
+              (integer)
+              (integer)))
+          (let_statement
+            (identifier)
+            (conditional_expression
+              (try_expression
+                (identifier))
+              (integer)
+              (identifier)))
+          (let_statement
+            (identifier)
+            (conditional_expression
+              (try_expression
+                (identifier))
+              (map
+                (map_entry
+                  (map_key)
+                  (integer)))
+              (map)))
+          (let_statement
+            (identifier)
+            (try_expression
+              (field_expression
+                (identifier)
+                (field_name))))
+          (let_statement
+            (identifier)
+            (lambda
+              (lambda_parameters
+                (lambda_parameter
+                  (identifier)))
+              (binary_expression
+                (identifier)
+                (conditional_expression
+                  (try_expression
+                    (integer))
+                  (integer)
+                  (integer)))))
+          (let_statement
+            (identifier)
+            (try_expression
+              (identifier)))
+          (let_statement
+            (identifier)
+            (string
+              (interpolation
+                (conditional_expression
+                  (try_expression
+                    (identifier))
+                  (string
+                    (string_content))
+                  (string
+                    (string_content))))))
+          (return_statement
+            (binary_expression
+              (identifier)
+              (parenthesized_expression
+                (conditional_expression
+                  (try_expression
+                    (identifier))
+                  (float)
+                  (float))))))))))

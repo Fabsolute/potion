@@ -27,6 +27,9 @@ module.exports = grammar({
   word: $ => $.identifier,
 
   conflicts: $ => [
+    // After `x?`: the postfix `?` (`f(x)? - 1`, `xs?[0]`) or a conditional
+    // (`f(x)? -1 : 2`), decided by what follows.
+    [$._expression, $.conditional_expression],
     // `a.b.c` is field reads, `a.b.c(` a remote call: decided at the `(`.
     [$._expression, $.remote_function],
     // `-> { ... }` in a match arm: a block (a map result needs parentheses).
@@ -639,6 +642,7 @@ module.exports = grammar({
       $.receive_expression,
       $.spawn_expression,
       $.try_expression,
+      $.conditional_expression,
       $.catch_expression,
       $.raise_expression,
       $.index_expression,
@@ -769,6 +773,19 @@ module.exports = grammar({
 
     // `raise "amount can't be negative"`
     raise_expression: $ => prec.right(0, seq('raise', field('value', $._expression))),
+
+    // `n > 100 ? :big : :small`: the lowest precedence, grouping to the
+    // right; a lambda's body takes it whole. At a `?` the conditional is
+    // tried first, else it is the postfix `?` (`f(x)? - 1`).
+    // In the tree the condition and its `?` are a `try_expression` (they
+    // share the `?`), so `a || b ? x : y` groups as `a || (b ? x : y)`;
+    // that only matters for colours.
+    conditional_expression: $ => prec.right(0, seq(
+      field('condition', $.try_expression),
+      field('consequence', $._expression),
+      ':',
+      field('alternative', $._expression),
+    )),
 
     // `m[key]`
     index_expression: $ => prec(PREC.call, seq(

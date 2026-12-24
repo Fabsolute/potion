@@ -205,3 +205,6 @@
 (version) @number
 (migration ["upgrade" "downgrade"] @keyword)
 (migration name: (identifier) @property)
+
+; `c ? a : b` (its `?` is in the condition's `try_expression`)
+(conditional_expression ":" @operator)
