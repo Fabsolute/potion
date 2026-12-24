@@ -2731,6 +2731,7 @@ module LibTour {
 | `DateTime` | struct `DateTime(unix_ms)`; `DateTime.now()`; `DateTime.parse(text)`, `DateTime.from(date, hour, minute, second)`: `Option<DateTime>`; `t.to_string()`, `t.to_string_at(offset)`, `t.add(duration)`, `t.diff_ms(other)`, `t.is_after(other)`, `t.is_before(other)`, `t.date()`, `t.date_at(offset)`, `t.local_offset()` |
 | `Duration` | struct `Duration(days = 0, hours = 0, minutes = 0, seconds = 0, ms = 0)`; `d.to_ms()` |
 | `Json` | `Json.decode<T>(text)`: `Result<T, string>`; `Json.encode(value)`: `string`; the type `Json` (see [JSON](#json)) |
+| `Stream` | lazy streams: `from(xs)`, `range(from, to)`, `iterate(start, next)`, `unfold(start, step)`; `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`; `to_list`, `reduce`, `each`, `first`, `find` (see [streams](#streams)) |
 | `Regex` | `matches(text, re)`: `bool`; `find(text, re)`: `Option<string>`; `find_all(text, re)`: `list<string>`; `replace(text, re, with)`, `split(text, re)`; `captures(text, re)`: `Option<list<string>>`; `parse(pattern, flags = "")`: `Option<regex>` (see [regular expressions](#regular-expressions)) |
 | `Option` | `unwrap_or(o, default)`, `map(o, f)` |
 | `Result` | `map(r, f)`, `map_error(r, f)`, `unwrap_or(r, default)` |
@@ -2921,6 +2922,67 @@ module Api {
 - It uses Erlang's own `json` module (OTP 27 and later). In a [pure
   function](pure-functions.md) it runs in Rust with the same results, for
   types without maps, `Json`, `Date` and `DateTime`.
+
+### Streams
+
+```potion
+module Numbers {
+    // Endless: only what is asked for is made.
+    function powers(): stream<int> -> Stream.iterate(1, (n) => n * 2);
+
+    export function first_powers(n: int): list<int> {
+        return powers() |> Stream.take(n) |> Stream.to_list();
+    }
+
+    export function first_big_square(over: int): Option<int> {
+        return Stream.range(1, 1_000_000_000) |> Stream.map((n) => n * n) |> Stream.find((n) => n > over);
+    }
+
+    export function total(): int {
+        let sum = 0;
+        for (const chunk in Stream.range(1, 10) |> Stream.chunk(3)) {
+            sum += List.length(chunk);
+        }
+        return sum;
+    }
+}
+```
+
+- A `stream<T>` holds how to make its next element, not the elements, so
+  it can be endless. Building one (`Stream.range`, `Stream.map`, ...) runs
+  nothing; running it (`to_list`, `reduce`, `each`, `first`, `find`, a
+  `for` or a comprehension) makes each element when it is asked for, and
+  running it again makes them all again. A list becomes a stream only
+  through `Stream.from(xs)`.
+- Making one: `Stream.from(xs)`; `Stream.range(from, to)` (both ends
+  included, none if `to < from`); `Stream.iterate(start, next)` (`start`,
+  `next(start)`, ...); `Stream.unfold(start, step)`, where `step(state)`
+  gives `(:ok, (element, next state))`, or `:none` to end.
+- New streams from a stream, which run nothing themselves: `map(s, f)`,
+  `filter(s, keep)`, `take(s, n)`, `drop(s, n)`, `take_while(s, test)`,
+  `drop_while(s, test)`, `flat_map(s, f)` (`f` gives a list), `zip(a, b)`
+  (pairs, until the shorter ends) and `chunk(s, n)` (lists of `n`, the
+  last may be shorter; `n < 1` raises `:badarg`). `take` and `drop` with
+  `n <= 0` work as for lists.
+- No element is made before it is needed: `take(s, 3)` never asks for a
+  4th, `first` for a 2nd, and a `for` stops asking at `break`, `return` or
+  a failed `?`. Running a stream takes constant stack space.
+- An error in a function given to a stream is raised where the stream
+  runs, not where it was built: a `try` or `defer` around the code that
+  built it does not cover it. A stream that never ends never ends
+  `to_list`, `reduce`, `each` or a `for` without `break`, nor a `find` or
+  `filter` that matches nothing; the compiler does not catch that.
+- `for (const x in s)` takes one element at a time; patterns, `if`,
+  labels and `receive` in the body work as with lists. With several
+  sources, each source from the stream on is evaluated when its turn
+  comes and, like the `if`, sees what the body assigned. `[x in s -> v]`
+  and `{x in s -> [k]: v}` run the whole stream and give a list or a map.
+- Like a function value, a stream cannot be compared with `==`, nor be in
+  a union with a function type (`stream<T> | :none` is fine); a pattern
+  can only give it a name. It is not usable in pure functions or in
+  `extern` declarations yet. A stream thrown away as a statement
+  (`Stream.map(s, f);`) gets a warning: nothing runs. In a server's state
+  it counts as a function value for live updates.
 
 ### Regular expressions
 

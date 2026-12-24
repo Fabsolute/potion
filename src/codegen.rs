@@ -369,6 +369,7 @@ fn type_spec(l: usize, ty: &Type) -> String {
     match ty {
         Type::Native(n, _) if n == "Topic" => format!("{{type,{l},atom,[]}}"),
         Type::Native(n, _) if n == "regex" => format!("{{type,{l},tuple,any}}"),
+        Type::Native(n, _) if n == "stream" => format!("{{type,{l},function,[]}}"),
         Type::Native(..) => format!("{{type,{l},reference,[]}}"),
         Type::Int => format!("{{type,{l},integer,[]}}"),
         Type::Int64 => format!(
@@ -520,6 +521,7 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::Pid(_) => bif("is_pid"),
         Type::Native(n, _) if n == "Topic" => bif("is_atom"),
         Type::Native(n, _) if n == "regex" => regex_test(l, &var_v),
+        Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, 0)]),
         Type::Native(..) => bif("is_reference"),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, &var_v)),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, ps.len() as i128)]),
@@ -581,6 +583,7 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::Pid(_) => bif("is_pid"),
         Type::Native(n, _) if n == "Topic" => bif("is_atom"),
         Type::Native(n, _) if n == "regex" => regex_test(l, v),
+        Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},0}}")]),
         Type::Native(..) => bif("is_reference"),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, v)),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},{}}}", ps.len())]),
@@ -2016,6 +2019,10 @@ struct FnGen {
     loops: Vec<Loop>,
     /// How many `for` statements were compiled (for their exit tags).
     loop_count: u32,
+    /// The next `for` statement is a part of one split at a stream (see
+    /// `split_for`): the id of its outermost part (none for that one), and
+    /// how many parts are inside it.
+    split: Option<(Option<u32>, usize)>,
 }
 
 /// A `for` statement being compiled: a recursive fun over its elements that
@@ -2035,6 +2042,9 @@ struct Loop {
     /// `for (let i = 0; ...; i++)`: the step's variable and value, and the
     /// environment at the start of a round (what the step sees).
     step: Option<(String, Expr, Env)>,
+    /// A part of a `for` split at a stream: the id of its outermost part,
+    /// which a `break` leaves.
+    group: Option<u32>,
     /// Not a loop: the rest of a block after a `defer`, compiled as `try
     /// Rest after Cleanup end`. It gives `{done, A...}` at the block's end,
     /// `{ret, V}` and `{exit, Tag, A...}` as a loop's body does, so that
@@ -2166,10 +2176,14 @@ impl FnGen {
             Stmt::Break { label, .. } | Stmt::Continue { label, .. } => {
                 let brk = matches!(first, Stmt::Break { .. });
                 let inner = self.loops.last().cloned().expect("the type checker allows these only in a loop");
-                let target = match label {
+                let mut target = match label {
                     Some(name) => self.loops.iter().rposition(|lp| !lp.region && lp.label.as_deref() == Some(name.as_str())).expect("checked"),
                     None => self.loops.iter().rposition(|lp| !lp.region).expect("checked"),
                 };
+                // `break` in a `for` split at a stream leaves all its parts.
+                if let (true, Some(g)) = (brk, self.loops[target].group) {
+                    target = self.loops.iter().position(|lp| lp.id == g).expect("the outermost part");
+                }
                 let values: Vec<String> = inner.carried.iter().map(|o| var(line, &env[&format!("@{o}")])).collect();
                 if target == self.loops.len() - 1 {
                     if brk {
@@ -2201,7 +2215,7 @@ impl FnGen {
                 let cleanup = self.cleanup(body, &env, line);
                 let carried = carried_vars(rest, &env);
                 self.loop_count += 1;
-                let region = Loop { id: self.loop_count, label: None, fun: String::new(), tail: None, carried: carried.clone(), step: None, region: true };
+                let region = Loop { id: self.loop_count, label: None, fun: String::new(), tail: None, carried: carried.clone(), step: None, group: None, region: true };
                 self.loops.push(region);
                 let code = self.seq(rest, env.clone(), &[], line);
                 self.loops.pop();
@@ -2309,6 +2323,11 @@ impl FnGen {
                     quals.push(format!("{{generate,{l},{hi},{}}}", list_of(l, &[hc])));
                     let below = op2(l, "-", lo.clone(), format!("{{integer,{l},1}}"));
                     remote(l, "lists", "seq", &[lo, remote(l, "erlang", "max", &[hi, below])])
+                }
+                // A stream: all its elements, in a list.
+                None if is_stream(&src.from) => {
+                    let code = self.expr(&src.from, &env);
+                    self.stream_list(l, code)
                 }
                 None => self.expr(&src.from, &env),
             };
@@ -2460,11 +2479,17 @@ impl FnGen {
     /// filter is tested for each in the body, after earlier elements ran.
     fn for_stmt<'a>(&mut self, l: usize, f: &'a For, rest: &'a [Stmt], env: Env, conts: &[Cont<'a>]) -> Vec<String> {
         let ForBody::Each(body) = &f.body else { unreachable!() };
+        let part = self.split.take();
+        if part.is_none() && f.sources.len() > 1 && f.sources.iter().any(|s| is_stream(&s.from)) {
+            return self.split_for(l, f, rest, env, conts);
+        }
         let carried = carried_vars(body, &env);
+        // A stream as the (only) source: `Gen(F)` asks `F` for an element.
+        let stream = f.sources.len() == 1 && is_stream(&f.sources[0].from);
         // A first source `lo..hi` whose later sources cannot be seen being
         // computed late is lazy: `Gen(I)` gives the elements of `I`, then a
         // fun for those of `I + 1` (an improper list the loop calls on).
-        let lazy = f.sources[0].to.is_some() && f.sources[1..].iter().all(|s| unseen(&s.from) && s.to.as_ref().is_none_or(unseen));
+        let lazy = stream || (f.sources[0].to.is_some() && f.sources[1..].iter().all(|s| unseen(&s.from) && s.to.as_ref().is_none_or(unseen)));
         let mut start: Vec<String> = Vec::new();
         let (gen_fun, ivar, hivar) = (self.fresh_tmp(), var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));
         // The elements: a list comprehension over the generators.
@@ -2474,6 +2499,11 @@ impl FnGen {
         let filter = |code: &str| format!("{{block,{l},[{code},{{atom,{l},true}}]}}");
         for (k, src) in f.sources.iter().enumerate() {
             let from = match &src.to {
+                None if stream => {
+                    let fc = self.expr(&src.from, &genv);
+                    start.push(fc);
+                    list_of(l, std::slice::from_ref(&ivar))
+                }
                 // Both ends once, before the first round.
                 Some(to) if lazy && k == 0 => {
                     let lo = var(l, &self.fresh_tmp());
@@ -2508,7 +2538,18 @@ impl FnGen {
         }
         let element = |e: &Env| format!("{{tuple,{l},[{}]}}", names.iter().map(|n| var(l, &e[n])).collect::<Vec<_>>().join(","));
         let mut elements = format!("{{lc,{l},{},[{}]}}", element(&genv), quals.join(","));
-        if lazy {
+        if stream {
+            // fun Gen(F) -> case F() of done -> []; {X, N} -> [<elements of X>] ++ fun() -> Gen(N) end end end
+            let (x, n) = (var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));
+            let later = format!("{{'fun',{l},{{clauses,[{{clause,{l},[],[],[{{call,{l},{},[{n}]}}]}}]}}}}", var(l, &gen_fun));
+            let body = format!(
+                "{{'case',{l},{{call,{l},{hivar},[]}},[{{clause,{l},[{{atom,{l},done}}],[],[{{nil,{l}}}]}},{{clause,{l},[{{tuple,{l},[{x},{n}]}}],[],[{{match,{l},{ivar},{x}}},{}]}}]}}",
+                op2(l, "++", elements, later)
+            );
+            let gen = format!("{{named_fun,{l},{},[{{clause,{l},[{hivar}],[],[{body}]}}]}}", atom(&gen_fun));
+            let s0 = start.pop().unwrap();
+            elements = format!("{{call,{l},{gen},[{s0}]}}");
+        } else if lazy {
             // fun Gen(I) when I > Hi -> []; Gen(I) -> [<elements of I>] ++ fun() -> Gen(I + 1) end end
             let next = op2(l, "+", ivar.clone(), format!("{{integer,{l},1}}"));
             let later = format!("{{'fun',{l},{{clauses,[{{clause,{l},[],[],[{{call,{l},{},[{next}]}}]}}]}}}}", var(l, &gen_fun));
@@ -2523,7 +2564,9 @@ impl FnGen {
             elements = format!("{{block,{l},[{}]}}", start.join(","));
         }
         // The fun's clauses.
-        let lp = self.new_loop(f.label.clone(), true, carried.clone());
+        let mut lp = self.new_loop(f.label.clone(), true, carried.clone());
+        lp.group = part.and_then(|(g, _)| g);
+        let inner_part = part.and_then(|(g, n)| (n > 0).then(|| (Some(g.unwrap_or(lp.id)), n - 1)));
         let tail = lp.tail.clone().unwrap();
         let tuple = |items: Vec<String>| format!("{{tuple,{l},[{}]}}", items.join(","));
         let (end_params, _) = self.fresh_carried(l, &carried, &env);
@@ -2544,7 +2587,9 @@ impl FnGen {
         params1.extend(carried_params);
         let fun = lp.fun.clone();
         self.loops.push(lp);
+        self.split = inner_part;
         let mut code = self.seq(body, benv.clone(), &[], l);
+        self.split = None;
         if let Some(g) = &f.filter {
             let test = format!("{{block,{l},[{}]}}", self.expr(g, &benv));
             let lp = self.loops.last().cloned().unwrap();
@@ -2575,6 +2620,47 @@ impl FnGen {
         args.extend(carried.iter().map(|o| var(l, &env[&format!("@{o}")])));
         let call = format!("{{call,{l},{fun_code},[{}]}}", args.join(","));
         self.after_loop(l, call, &carried, rest, env, conts)
+    }
+
+    /// The elements of the stream `code` gives, in a list:
+    /// `(fun L(F, Acc) -> case F() of done -> lists:reverse(Acc); {X, N} -> L(N, [X | Acc]) end end)(S, [])`.
+    fn stream_list(&mut self, l: usize, code: String) -> String {
+        let name = self.fresh_tmp();
+        let (f, acc, x, n) = (var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));
+        let again = format!("{{call,{l},{},[{n},{{cons,{l},{x},{acc}}}]}}", var(l, &name));
+        let body = format!(
+            "{{'case',{l},{{call,{l},{f},[]}},[{{clause,{l},[{{atom,{l},done}}],[],[{}]}},{{clause,{l},[{{tuple,{l},[{x},{n}]}}],[],[{again}]}}]}}",
+            remote(l, "lists", "reverse", std::slice::from_ref(&acc))
+        );
+        let fun = format!("{{named_fun,{l},{},[{{clause,{l},[{f},{acc}],[],[{body}]}}]}}", atom(&name));
+        format!("{{call,{l},{fun},[{code},{{nil,{l}}}]}}")
+    }
+
+    /// A `for` statement with a stream among several sources: one `for`
+    /// inside another, so that each source from the stream on is evaluated
+    /// when its turn comes and sees what the body assigned (the sources
+    /// before it stay together). `break` leaves the outermost part, and
+    /// `continue` (and the label) belongs to the innermost.
+    fn split_for<'a>(&mut self, l: usize, f: &'a For, rest: &'a [Stmt], env: Env, conts: &[Cont<'a>]) -> Vec<String> {
+        let k = f.sources.iter().position(|s| is_stream(&s.from)).expect("a stream");
+        let mut groups: Vec<Vec<ForSource>> = Vec::new();
+        if k > 0 {
+            groups.push(f.sources[..k].to_vec());
+        }
+        groups.extend(f.sources[k..].iter().map(|s| vec![s.clone()]));
+        let parts = groups.len() - 1;
+        let mut it = groups.into_iter().rev();
+        let mut inner = For { label: f.label.clone(), binding: f.binding.clone(), sources: it.next().unwrap(), filter: f.filter.clone(), body: f.body.clone() };
+        for sources in it {
+            let span = sources[0].span;
+            let mut e = Expr::new(ExprKind::For(Box::new(inner)), span);
+            e.ty = Some(Type::Void);
+            inner = For { label: None, binding: f.binding.clone(), sources, filter: None, body: ForBody::Each(vec![Stmt::Expr { expr: e, span }]) };
+        }
+        self.split = Some((None, parts));
+        // (It must live as long as `rest`; one small `For` for each such loop.)
+        let outer: &'a For = Box::leak(Box::new(inner));
+        self.for_stmt(l, outer, rest, env, conts)
     }
 
     /// A `while` statement:
@@ -2665,7 +2751,7 @@ impl FnGen {
         self.loop_count += 1;
         let fun = self.fresh("Loop");
         let tail = elements.then(|| self.fresh("Rest"));
-        Loop { id: self.loop_count, label, fun, tail, carried, step: None, region: false }
+        Loop { id: self.loop_count, label, fun, tail, carried, step: None, group: None, region: false }
     }
 
     /// Fresh variables for the carried variables, and `env` with them as
@@ -3677,4 +3763,9 @@ fn unseen(e: &Expr) -> bool {
         ExprKind::Binary(BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, a, b) => unseen(a) && unseen(b),
         _ => false,
     }
+}
+
+/// Whether `e` gives a `stream<T>`.
+fn is_stream(e: &Expr) -> bool {
+    matches!(&e.ty, Some(Type::Native(n, _)) if n == "stream")
 }

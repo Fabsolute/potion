@@ -1,0 +1,55 @@
+// Lazy streams: a `stream<T>` holds how to make its next element, not the
+// elements, so it can be endless. Building one runs nothing; running it
+// (`Stream.to_list`, `Stream.reduce`, `for`, ...) makes each element when
+// it is asked for.
+// Run: potion run examples/Streams.potion demo
+
+module Streams {
+    // The powers of two, without end.
+    function powers(): stream<int> -> Stream.iterate(1, (n) => n * 2);
+
+    // The Fibonacci numbers: each state is the next two numbers.
+    function fibonacci(): stream<int> {
+        return Stream.unfold((0, 1), (pair) => match (pair) {
+            (a, _) if a > 1_000_000 -> :none,
+            (a, b) -> (:ok, (a, (b, a + b))),
+        });
+    }
+
+    // Asks `log` to count each number it makes.
+    function counted(log: pid<int>): stream<int> {
+        return Stream.range(1, 1_000_000_000) |> Stream.map((n) => {
+            send(log, n);
+            return n;
+        });
+    }
+
+    function heard(n: int): int receives int {
+        return receive {
+            _ -> heard(n + 1),
+            after 0 -> n,
+        };
+    }
+
+    export function demo(): (list<int>, int, list<list<int>>, list<(int, string)>, Option<int>, int, int) receives int {
+        // Only ten powers are ever made.
+        const ten = powers() |> Stream.take(10) |> Stream.to_list();
+
+        // The sum of the even Fibonacci numbers up to a million.
+        const even = fibonacci() |> Stream.filter((n) => n % 2 == 0) |> Stream.reduce(0, (sum, n) => sum + n);
+
+        const rows = Stream.range(1, 7) |> Stream.chunk(3) |> Stream.to_list();
+        const named = Stream.zip(Stream.iterate(1, (n) => n + 1), Stream.from(["tea", "coffee"])) |> Stream.to_list();
+
+        // `first` asks for one number, and the loop for four: `break` stops it.
+        const one = counted(self()) |> Stream.first();
+        let total = 0;
+        for (const n in counted(self())) {
+            if (n > 3) {
+                break;
+            }
+            total += n;
+        }
+        return (ten, even, rows, named, one, total, heard(0));
+    }
+}

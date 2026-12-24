@@ -95,6 +95,16 @@ Details:
   the result.
 - `if` without `else` copies the code that follows into both branches,
   because Erlang `case` is an expression.
+- A `for` statement is a named fun over its elements (`for_stmt`). A
+  range as its first source, or a stream, gives them lazily: a fun
+  `Gen` gives one number's (or stream element's) elements followed by a
+  fun for the next ones, an improper list the loop's fun calls on. With a
+  stream among several sources, `split_for` nests one `for` in another,
+  so each source from the stream on is evaluated in its turn; `break`
+  leaves the outermost part (`Loop.group`).
+- A `stream<T>` is a fun of no arguments giving `done` or `{Element,
+  Next}` (lib/Stream.potion, written in Potion; it turns its own fun type
+  into the native `stream` type with an `erlang:element` cast).
 - In a project with `elixir = true`, `codegen::bridge` writes
   `'Elixir.Potion.X'`: delegating functions with specs, plus the
   `__info__/1` that Elixir tooling expects.

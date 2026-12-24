@@ -1401,6 +1401,12 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
                         *span,
                     ));
                 }
+                if matches!(&expr.ty, Some(Type::Native(n, _)) if n == "stream") {
+                    out.push(Warning::new(
+                        "this stream is thrown away, so nothing runs: a stream only makes its elements when it is run (`Stream.each`, `Stream.to_list`, `for`)",
+                        *span,
+                    ));
+                }
             }
             for b in s.blocks() {
                 unused_structs(b, out);
@@ -4628,6 +4634,7 @@ impl FnCtx<'_> {
                 }
                 None => match self.expr(&mut src.from, inner)? {
                     Type::List(e) => *e,
+                    Type::Native(n, mut args) if n == "stream" => args.remove(0),
                     Type::Map(k, v) => {
                         // Its `(key, value)` elements.
                         let at = src.from.span;
@@ -4638,7 +4645,7 @@ impl FnCtx<'_> {
                         Type::Tuple(vec![*k, *v])
                     }
                     t => {
-                        return Err(CompileError::new(format!("a `for` goes over a list, a map or a range of numbers (`1..10`), not `{t}`"), src.from.span));
+                        return Err(CompileError::new(format!("a `for` goes over a list, a map, a stream or a range of numbers (`1..10`), not `{t}`"), src.from.span));
                     }
                 },
             };
@@ -5879,6 +5886,9 @@ fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut HashMap<String, V
         (Type::Rec(..), a) => collect_vars(&p.unfold(), a, vars, out),
         (p, Type::Rec(..)) if !matches!(p, Type::Var(_)) => collect_vars(p, &a.unfold(), vars, out),
         (Type::List(pe), Type::List(ae)) => collect_vars(pe, ae, vars, out),
+        (Type::Native(pn, ps), Type::Native(an, az)) if pn == an && ps.len() == az.len() => {
+            ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
+        }
         (Type::Map(pk, pv), Type::Map(ak, av)) => {
             collect_vars(pk, ak, vars, out);
             collect_vars(pv, av, vars, out);
@@ -7142,7 +7152,7 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
     };
     match t {
         Type::Pid(_) | Type::Server(_) => never(t),
-        Type::Native(n, _) if n != "regex" => never(t),
+        Type::Native(n, _) if n != "regex" && n != "stream" => never(t),
         Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Void | Type::Atom | Type::AtomLit(_) | Type::Var(_) => Ok(()),
         Type::Tuple(ts) | Type::Union(ts) => ts.iter().try_for_each(|m| pure_type(name, m, span, fields)),
         Type::List(e) => pure_type(name, e, span, fields),
@@ -7351,6 +7361,8 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
         (Type::List(_), Type::List(b)) if **b == Type::Void => true,
         (Type::Map(..), Type::Map(bk, _)) if **bk == Type::Void => true,
         (Type::List(a), Type::List(b)) => fits(a, b),
+        // A stream only gives its elements.
+        (Type::Native(a, xs), Type::Native(b, ys)) if a == "stream" && b == "stream" => fits(&xs[0], &ys[0]),
         (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| fits(a, b)),
         (Type::Map(ak, av), Type::Map(bk, bv)) => fits(ak, bk) && fits(av, bv),
         (Type::Struct(a, xs), Type::Struct(b, ys)) => a == b && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| fits(x, y)),
@@ -7417,6 +7429,10 @@ fn binary_type(op: BinOp, lt: &Type, rt: &Type, span: Span) -> Result<Type> {
         Eq | Ne if matches!(lt, Type::Fn(..)) || matches!(rt, Type::Fn(..)) => {
             Err(CompileError::new(format!("functions cannot be compared with `{op}`"), span))
         }
+        Eq | Ne if [lt, rt].iter().any(|t| matches!(t, Type::Native(n, _) if n == "stream")) => Err(CompileError::new(
+            format!("streams cannot be compared with `{op}`: a stream holds how to make its elements, not the elements"),
+            span,
+        )),
         Eq | Ne if [lt, rt].iter().any(|t| matches!(t, Type::Native(n, _) if n == "regex")) => Err(CompileError::new(
             format!("regexes cannot be compared with `{op}`: two regexes that match the same texts can be written differently"),
             span,

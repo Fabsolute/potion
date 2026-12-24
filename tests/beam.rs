@@ -4096,6 +4096,178 @@ fn timers_and_refs() {
 }
 
 #[test]
+fn streams() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("Streams.potion");
+    let extra = r#"module T {
+    function counted(log: pid<int>, s: stream<int>): stream<int> {
+        return s |> Stream.map((n) => {
+            send(log, n);
+            return n;
+        });
+    }
+
+    function heard(n: int): int receives int {
+        return receive {
+            _ -> heard(n + 1),
+            after 0 -> n,
+        };
+    }
+
+    // How many elements each run asks for.
+    export function asked(): list<int> receives int {
+        const me = self();
+        const s = counted(me, Stream.iterate(1, (n) => n + 1));
+        const a = Stream.to_list(Stream.take(s, 3));
+        const n1 = heard(0);
+        const b = Stream.first(s);
+        const n2 = heard(0);
+        const c = Stream.find(s, (n) => n == 5);
+        const n3 = heard(0);
+        const d = Stream.to_list(Stream.take(s, 0));
+        const n4 = heard(0);
+        const e = Stream.to_list(Stream.chunk(Stream.take(s, 4), 2));
+        const n5 = heard(0);
+        const f = Stream.to_list(Stream.take(Stream.zip(Stream.from([1, 2]), s), 5));
+        const n6 = heard(0);
+        let g = 0;
+        for (const x in s) {
+            if (x == 7) {
+                break;
+            }
+            g += x;
+        }
+        const n7 = heard(0);
+        // Built twice: run twice.
+        const twice = Stream.to_list(Stream.take(s, 2)) == Stream.to_list(Stream.take(s, 2));
+        const n8 = heard(0);
+        return [n1, n2, n3, n4, n5, n6, n7, n8, List.length(a), b == (:ok, 1) ? 1 : 0, c == (:ok, 5) ? 1 : 0, List.length(d), List.length(e), List.length(f), g, twice ? 1 : 0];
+    }
+
+    export function shapes(): (list<int>, list<int>, list<int>, list<int>, list<int>, list<int>, list<int>, list<list<int>>) {
+        const s = Stream.range(1, 6);
+        return (
+            Stream.to_list(Stream.drop(s, 4)),
+            Stream.to_list(Stream.drop(s, -1)),
+            Stream.to_list(Stream.take(s, -2)),
+            Stream.to_list(Stream.take_while(s, (n) => n < 3)),
+            Stream.to_list(Stream.drop_while(s, (n) => n < 5)),
+            Stream.to_list(Stream.flat_map(Stream.from([1, 2, 3]), (n) => [n, n * 10])),
+            Stream.to_list(Stream.range(3, 1)),
+            Stream.to_list(Stream.chunk(Stream.from([1, 2, 3, 4]), 2))
+        );
+    }
+
+    // Long streams take constant stack.
+    export function long(n: int): (int, int, int, int) {
+        let looped = 0;
+        for (const x in Stream.range(1, n)) {
+            looped += x;
+        }
+        let each = 0;
+        Stream.each(Stream.range(1, 10), (x) => {
+            send_nothing(x);
+        });
+        each = List.length(Stream.to_list(Stream.range(1, n)));
+        return (Stream.reduce(Stream.range(1, n), 0, (a, x) => a + x), looped, each, Stream.to_list(Stream.filter(Stream.range(1, n), (x) => x == n)) |> List.length());
+    }
+
+    function send_nothing(x: int) {
+    }
+
+    // An error in a function given to a stream is raised where it runs.
+    export function late(): (Result<stream<int>, Failure>, Result<list<int>, Failure>) {
+        const built = try Stream.map(Stream.range(0, 2), (n) => 10 / n);
+        return (built, try Stream.to_list(Stream.map(Stream.range(0, 2), (n) => 10 / n)));
+    }
+
+    export function bad_chunk(): Result<stream<list<int>>, Failure> -> try Stream.chunk(Stream.range(1, 3), 0);
+
+    export function total_of(x: stream<int> | :none): int {
+        return match (x) {
+            s: stream<int> -> Stream.reduce(s, 0, (a, b) => a + b),
+            :none -> 0,
+        };
+    }
+
+    // Several sources: those from the stream on are evaluated in turn, and
+    // see what the body assigned.
+    export function sources(): (list<(int, int)>, list<int>, map<int, int>, int) {
+        let pairs: list<(int, int)> = [];
+        let limit = 1;
+        outer: for (const a in Stream.range(1, 4), b in Stream.range(1, limit)) {
+            limit += 1;
+            if (a == 4) {
+                break outer;
+            }
+            if (b == 2) {
+                continue;
+            }
+            pairs = [...pairs, (a, b)];
+        }
+        let found = 0;
+        for (const xs in [[1, 2], [3]], x in Stream.from(xs)) {
+            if (x == 3) {
+                break;
+            }
+            found += x;
+        }
+        let matched: list<int> = [];
+        for (const (:ok, v) in Stream.from([(:ok, 1), :none, (:ok, 3)]) if v != 3) {
+            matched = [...matched, v];
+        }
+        return (pairs, [x in Stream.range(1, 3), y in Stream.from([x, 0]) -> x + y], {x in Stream.range(1, 3) -> [x]: x * x}, found);
+    }
+
+    export function stopped(): Result<int, string> {
+        for (const x in Stream.iterate(0, (n) => n + 1)) {
+            if (x == 5) {
+                const r: Result<int, string> = (:error, "five");
+                r?;
+            }
+        }
+        return (:ok, 0);
+    }
+}
+"#;
+    let dir = out_dir("streams");
+    build_files(&[("Streams.potion", &example), ("T.potion", extra)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Streams':demo() =:= {[1, 2, 4, 8, 16, 32, 64, 128, 256, 512], 1089154, [[1, 2, 3], [4, 5, 6], [7]], [{1, <<\"tea\">>}, {2, <<\"coffee\">>}], {ok, 1}, 6, 5}",
+            "'Potion.T':asked() =:= [3, 1, 5, 0, 4, 2, 7, 4, 3, 1, 1, 0, 2, 2, 21, 1]",
+            "'Potion.T':shapes() =:= {[5, 6], [1, 2, 3, 4, 5, 6], [], [1, 2], [5, 6], [1, 10, 2, 20, 3, 30], [], [[1, 2], [3, 4]]}",
+            "'Potion.T':long(2000000) =:= {2000001000000, 2000001000000, 2000000, 1}",
+            // Built without error; the error comes when it runs.
+            "is_function(element(2, element(1, 'Potion.T':late())), 0) andalso element(2, 'Potion.T':late()) =:= {error, {error, <<\"badarith\">>}}",
+            "'Potion.T':bad_chunk() =:= {error, {error, <<\"badarg\">>}}",
+            "'Potion.T':total_of('Potion.Stream':range(1, 4)) =:= 10 andalso 'Potion.T':total_of(none) =:= 0",
+            "'Potion.T':sources() =:= {[{1, 1}, {2, 1}, {3, 1}, {3, 3}, {3, 4}], [2, 1, 4, 2, 6, 3], #{1 => 1, 2 => 4, 3 => 9}, 3}",
+            "'Potion.T':stopped() =:= {error, <<\"five\">>}",
+        ],
+    );
+    let cases: &[(&str, &str)] = &[
+        ("module U { export function f(a: stream<int>, b: stream<int>): bool { return a == b; } }", "streams cannot be compared with `==`"),
+        ("module U { export function f(a: stream<int> | (() => int)): int { return 1; } }", "cannot be told apart at run time"),
+        ("module U { export pure function f(a: stream<int>): int64 { return 1; } }", "cannot use `stream<int>` in a pure function yet"),
+        ("extern module m { function g(s: stream<int>): int; }\nmodule U { export function f(): int { return 1; } }", "cannot use a `stream` in an `extern` declaration yet"),
+        ("module U { export function f(): string { return Json.encode(Stream.range(1, 2)); } }", "has no JSON form"),
+        ("module U { export function f(): stream<void> { return Stream.from([]); } }", "a stream cannot give `void`"),
+    ];
+    for (src, expected) in cases {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+    let warned = potion::compile_sources_with(vec![(PathBuf::from("U.potion"), "module U { export function f() { Stream.map(Stream.range(1, 3), (n) => n); } }".to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    let warnings: Vec<String> = warned.iter().flat_map(|o| o.warnings.iter().map(|w| w.message.clone())).collect();
+    assert!(warnings.iter().any(|w| w.contains("this stream is thrown away")), "{warnings:?}");
+}
+
+#[test]
 fn for_ranges_are_lazy() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
@@ -4245,7 +4417,7 @@ fn for_loops() {
         ("module U { export function f() { a: for (const x in [1]) { a: for (const y in [1]) {} } } }", "a loop around this one is already labelled `a`"),
         ("module U { export function f() { for (const x in [1]) { for (const y in [1]) { break 2; } } } }", "`break` takes a loop's label, not a number"),
         ("module U { export function f(): list<int> { return a: [x in [1] -> x]; } }", "expected"),
-        ("module U { export function f(): int { return [x in 5 -> x]; } }", "a `for` goes over a list, a map or a range of numbers (`1..10`), not `int`"),
+        ("module U { export function f(): int { return [x in 5 -> x]; } }", "a `for` goes over a list, a map, a stream or a range of numbers (`1..10`), not `int`"),
         ("module U { export function f(): list<int> { return [x in 1..\"a\" -> x]; } }", "a range goes over numbers (`int`), found `string`"),
         ("module U { export function f(): list<int> { return [x in [1] if x -> x]; } }", "expected `bool`"),
         ("module U { export function f(): list<int> { return [(:ok, x) in [1] -> x]; } }", "this pattern can never match a `int`"),

@@ -81,6 +81,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/PureLists.potion](examples/PureLists.potion) | Lists and recursive types in pure functions: `for` over a list, `[x in xs -> ...]`, list patterns, a tree type, `portable` List functions, going on from a list loop past 64 bits |
 | [examples/PureText.potion](examples/PureText.potion) | Strings and bytes in pure functions: `String.split`, `Float.parse`, string patterns, `raise` with a computed text, building `bytes[...]`, `"${...}"` with the text kept when the BEAM copy goes on past 64 bits |
 | [examples/PureJson.potion](examples/PureJson.potion) | JSON in pure functions: `Json.decode<list<Order>>` with defaults, `Option` and `null`, error texts with the place, `Json.encode`, a recursive type, a number past 64 bits left to the BEAM copy |
+| [examples/Streams.potion](examples/Streams.potion) | lazy streams: `Stream.iterate`, `unfold`, `range`, `zip`, `chunk`, `filter`, `take`, `reduce`, `first`; a `for` over a stream stops asking at `break` |
 | [examples/Inventory.potion](examples/Inventory.potion) | tuples and maps |
 | [examples/Results.potion](examples/Results.potion) | union types, `match`, `?` and `let ... else` |
 | [examples/Generics.potion](examples/Generics.potion) | generic functions and types, `Result` and `Option` |

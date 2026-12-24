@@ -171,7 +171,9 @@ fn tag(t: &Type) -> u8 {
         Type::Union(_) | Type::Named(..) => 7,
         Type::Var(_) => 8,
         Type::Pid(_) => 9,
+        // A stream is a fun at run time.
         Type::Fn(..) => 10,
+        Type::Native(n, _) if n == "stream" => 10,
         // A topic is reached by its registered name.
         Type::Native(n, _) if n == "Topic" => 2,
         Type::Native(..) => 11,

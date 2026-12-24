@@ -66,6 +66,13 @@ module Core {
     // `Regex.parse(text)`. Used with the functions of `Regex`.
     export native type regex;
 
+    // A lazy sequence of values of type `T`: how to make the next one, not
+    // the values (see lib/Stream.potion). `Stream.from(xs)` makes one from
+    // a list. Like a function value it cannot be compared with `==` or be
+    // in a union with a function type, and it is not usable in pure
+    // functions yet.
+    export native type stream<T>;
+
     // Sends `message` to the process `to` after `ms` milliseconds (as
     // `erlang:send_after`). Checked like `send`. Gives the timer, for
     // `cancel_timer`; it may be left unused.

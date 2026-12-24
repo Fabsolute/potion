@@ -79,7 +79,7 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 15] = [
+pub const NATIVE_TYPES: [(&str, usize); 16] = [
     ("int", 0),
     ("int64", 0),
     ("float", 0),
@@ -95,6 +95,7 @@ pub const NATIVE_TYPES: [(&str, usize); 15] = [
     ("ref", 1),
     ("Topic", 2),
     ("regex", 0),
+    ("stream", 1),
 ];
 
 /// The functions the compiler implements itself (checked and compiled by
@@ -111,6 +112,14 @@ fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             ));
         }
     }
+    // How a stream works at run time is the lib's own business yet.
+    if !lib {
+        for f in module.externs.iter().flat_map(|e| &e.functions) {
+            if f.params.iter().map(|p| &p.ty).chain(std::iter::once(&f.ret)).any(holds_stream) {
+                return Err(CompileError::new(format!("cannot use a `stream` in an `extern` declaration yet (`{}`)", f.name), f.span));
+            }
+        }
+    }
     for d in module.types.iter().filter(|d| d.native) {
         if !lib || module.name != "Core" {
             return Err(CompileError::new(
@@ -120,6 +129,18 @@ fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         }
     }
     Ok(module)
+}
+
+/// Whether `t` has a `stream<T>` in it.
+fn holds_stream(t: &Type) -> bool {
+    match t {
+        Type::Native(n, ts) => n == "stream" || ts.iter().any(holds_stream),
+        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) | Type::Rec(_, ts) => ts.iter().any(holds_stream),
+        Type::List(e) | Type::Pid(e) | Type::Server(e) => holds_stream(e),
+        Type::Map(k, v) => holds_stream(k) || holds_stream(v),
+        Type::Fn(ps, r) => ps.iter().any(holds_stream) || holds_stream(r),
+        _ => false,
+    }
 }
 
 fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
@@ -358,7 +379,7 @@ fn upper_first(s: &str) -> String {
     c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
 }
 
-const BUILTIN_TYPES: [&str; 14] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "ref", "regex"];
+const BUILTIN_TYPES: [&str; 15] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "ref", "regex", "stream"];
 
 /// Replaces `type` names with their definitions everywhere in the file, and
 /// checks every union.
@@ -2445,6 +2466,16 @@ impl Parser {
                 }
                 self.expect(Tok::Gt)?;
                 Ok(Type::Native("ref".into(), vec![tag]))
+            }
+            // `stream<int>`: `stream` is a type only before `<`.
+            "stream" if *self.peek() == Tok::Lt => {
+                self.advance();
+                let elem = self.ty()?;
+                if elem == Type::Void {
+                    return Err(CompileError::new("a stream cannot give `void`", span));
+                }
+                self.expect(Tok::Gt)?;
+                Ok(Type::Native("stream".into(), vec![elem]))
             }
             "pid" => {
                 if !self.eat(&Tok::Lt) {

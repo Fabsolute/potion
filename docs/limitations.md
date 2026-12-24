@@ -19,7 +19,7 @@ Potion is young. Things that do not exist yet:
   does not exist (use `c ? a : b`, or `match`).
 - Pure functions have numbers, booleans, atoms, strings, bytes, tuples,
   unions, structs, lists, recursive types, loops, `match` and JSON, but not yet
-  maps, lambdas or `bytes[...]` patterns (see
+  maps, lambdas, streams or `bytes[...]` patterns (see
   [what works in pure functions](pure-functions.md#what-works-in-pure-functions)).
 - Values never change: `user.age = 37;` puts a changed copy into `user`,
   and other variables holding the old value keep it. A list cannot be
@@ -62,3 +62,7 @@ Behaviour to be aware of:
 - The type checker stops at the first error in a file.
 - The first native build downloads rustler from crates.io; Hex packages need
   Elixir and network access the first time.
+- Streams (`stream<T>`) cannot be used in `extern` declarations, so Erlang
+  and Elixir code (Elixir's `Stream` and `Enum`) does not take or give
+  them yet; there is no `File.lines` stream yet, and `flat_map` takes a
+  function that gives a list, not a stream.
