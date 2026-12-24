@@ -196,6 +196,14 @@
 ((call_expression function: (remote_function name: (identifier) @type))
   (#match? @type "^[A-Z]"))
 
+; Named patterns: `pattern Circle(r: float) -> (#circle, r);`, the type
+; `Circle(float)` and the function value `List.map(xs, Circle)`.
+(pattern_declaration "pattern" @keyword)
+(pattern_declaration name: (identifier) @type)
+(pattern_type name: (identifier) @type)
+((argument_list (identifier) @type)
+  (#match? @type "^[A-Z]"))
+
 ; Servers and supervisors: `server Cache(...) { export call get(...) ... }`,
 ; `supervisor App(strategy: :one_for_one) { Counter() as Clicks; }`.
 "server" @keyword
