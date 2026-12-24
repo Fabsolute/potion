@@ -4114,3 +4114,126 @@ server Tally(n: int = 0) {
           (match_arm
             (identifier)
             (identifier)))))))
+
+================
+Defaults and named arguments
+================
+
+module M {
+    export function greet(name: string, greeting: string = "Hello", n: int = -1, tag: atom = :x): string {
+        return greet("Ada", n: 2, greeting: "Hi");
+    }
+
+    export function f(): int {
+        counter.add(by: 10);
+        lists.seq(to: 3, from: 1);
+        "Ada" |> greet(greeting: _, name: "x");
+        return Point(x: 1, y: 2).moved(dy: 5);
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))
+            (string
+              (string_content)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))
+            (unary_expression
+              (integer)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))
+            (atom)))
+        (type
+          (identifier))
+        (block
+          (return_statement
+            (call_expression
+              (identifier)
+              (argument_list
+                (string
+                  (string_content))
+                (named_argument
+                  (field_name)
+                  (integer))
+                (named_argument
+                  (field_name)
+                  (string
+                    (string_content))))))))
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier))
+        (block
+          (expression_statement
+            (call_expression
+              (remote_function
+                (identifier)
+                (identifier))
+              (argument_list
+                (named_argument
+                  (field_name)
+                  (integer)))))
+          (expression_statement
+            (call_expression
+              (remote_function
+                (identifier)
+                (identifier))
+              (argument_list
+                (named_argument
+                  (field_name)
+                  (integer))
+                (named_argument
+                  (field_name)
+                  (integer)))))
+          (expression_statement
+            (binary_expression
+              (string
+                (string_content))
+              (call_expression
+                (identifier)
+                (argument_list
+                  (named_argument
+                    (field_name)
+                    (identifier))
+                  (named_argument
+                    (field_name)
+                    (string
+                      (string_content)))))))
+          (return_statement
+            (method_call_expression
+              (call_expression
+                (identifier)
+                (argument_list
+                  (named_argument
+                    (field_name)
+                    (integer))
+                  (named_argument
+                    (field_name)
+                    (integer))))
+              (identifier)
+              (argument_list
+                (named_argument
+                  (field_name)
+                  (integer))))))))))

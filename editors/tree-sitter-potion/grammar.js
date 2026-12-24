@@ -363,6 +363,8 @@ module.exports = grammar({
       field('name', choice($.identifier, $.tuple_pattern, $.map_pattern, $.list_pattern)),
       ':',
       field('type', $.type),
+      // `greeting: string = "Hello"`: a call may leave it out.
+      optional(seq('=', field('default', $._expression))),
     ),
 
     // Types: int, int64, float, bool, void, atom, string, list<T>,
