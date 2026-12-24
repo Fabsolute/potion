@@ -5510,3 +5510,74 @@ module K {
                 (identifier)
                 (atom))
               (identifier))))))))
+
+================================================================================
+Config blocks
+================================================================================
+
+extern module m {
+    unchecked function f(): int;
+}
+config {
+    logger: [level: :info],
+    my_dep: [url: Env.require("DB_URL"), pool: 5],
+}
+module M {
+    function config(config: int): int {
+        const x = config;
+        return config;
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (extern_module
+    (identifier)
+    (extern_body
+      (extern_function
+        (unchecked)
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier)))))
+  (config_block
+    (config)
+    (config_entry
+      (map_key)
+      (list
+        (keyword_entry
+          (map_key)
+          (atom))))
+    (config_entry
+      (map_key)
+      (list
+        (keyword_entry
+          (map_key)
+          (method_call_expression
+            (identifier)
+            (identifier)
+            (argument_list
+              (string
+                (string_content)))))
+        (keyword_entry
+          (map_key)
+          (integer)))))
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (identifier))
+          (return_statement
+            (identifier)))))))

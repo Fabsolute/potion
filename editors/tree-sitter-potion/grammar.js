@@ -99,8 +99,20 @@ module.exports = grammar({
         $.server_declaration,
         $.supervisor_declaration,
         $.extern_module,
+        $.config_block,
       )),
     ),
+
+    // `config { logger: [level: :info], shop: [url: Env.require("DB_URL")] }`:
+    // the settings of applications (`config` is a keyword only here).
+    config_block: $ => seq(
+      alias('config', $.config),
+      '{',
+      optional(seq(commaSep1($.config_entry), optional(','))),
+      '}',
+    ),
+
+    config_entry: $ => seq(field('application', alias($.identifier, $.map_key)), ':', field('value', $._expression)),
 
     // `namespace System.Text;`: the module's full name is System.Text.Format.
     namespace_declaration: $ => seq('namespace', field('path', $.path), ';'),

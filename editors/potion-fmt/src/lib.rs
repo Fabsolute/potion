@@ -173,7 +173,12 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
             let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
             // `std::cmp` in `extern rust module std::cmp`: a path separator
             // right after a name, kept as one token.
+            // (only on an `extern rust` line: elsewhere `level::info` is
+            // `level: :info`)
+            let line_start = chars[..start].iter().rposition(|&c| c == '\n').map_or(0, |p| p + 1);
+            let rust_line = chars[line_start..start].iter().collect::<String>().trim_start().starts_with("extern rust");
             let rust_path = two == "::"
+                && rust_line
                 && start > 0
                 && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_')
                 && chars.get(i + 2).is_some_and(|n| n.is_alphabetic() || *n == '_');
@@ -789,13 +794,15 @@ pub fn format(src: &str) -> Result<String, FormatError> {
         if match_body {
             match_pending.pop();
         }
-        let match_open = t == "{" && (match_body || receive_open);
+        // `config { logger: [level: :info], }`: entries separated by `,`, as arms are
+        let config_open = t == "{" && braces.is_empty() && !in_map && prev_code.is_some_and(|p| p.kind == Kind::Word && p.text == "config");
+        let match_open = t == "{" && (match_body || receive_open || config_open);
         // `receive { :ping -> n }` written on one line, with no block inside,
         // stays on one line.
         // A function's `match` body (`: atom match { 0 -> :zero, _ -> :other }`)
         // written on one line stays so, with several arms too.
         let fn_match_body = match_open && prev_code.is_some_and(|p| p.text == "match" && p.kind == Kind::Word);
-        let inline_match = match_open && (one_line_body(&tokens, idx) || (fn_match_body && one_line_arms(&tokens, idx)));
+        let inline_match = match_open && !config_open && (one_line_body(&tokens, idx) || (fn_match_body && one_line_arms(&tokens, idx)));
         // `{}`: an empty block stays on one line.
         let empty_block = tokens.get(idx + 1).is_some_and(|n| n.text == "}" && n.kind != Kind::Comment);
         // A pattern starting the first arm (`{tea, ...rest} -> ...`) is a map.
@@ -1266,6 +1273,18 @@ module I {
         let want = "module K {\n    type O = [port: int, \"x-id\": string, :inet, flag: int | string];\n    function f(o: O): int {\n        const a = [port: 4000, :inet, \"x-id\": \"a\", [key]: v, ...rest];\n        const b = [\n            port: 4000,\n            :inet,\n        ];\n        const t = [(x: int), y];\n        return match (o) {\n            [port: p, \"x\": v, [k]: w, ...rest] -> p,\n            _ -> 0,\n        };\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn config_blocks() {
+        // entries one to a line, as arms; `config` elsewhere is a name;
+        // `level::info` is `level: :info` (`::` only in `extern rust`)
+        let src = "extern module m {\nunchecked function f(): int;\n}\nconfig{\nlogger:[level::info],\n  my_dep:[url:Env.require(\"DB_URL\"),pool:5],}\nmodule M {\nfunction config(config: int): int {\nreturn config;\n}\n}\nconfig {shop: [currency: :eur]}\n";
+        let want = "extern module m {\n    unchecked function f(): int;\n}\nconfig {\n    logger: [level: :info],\n    my_dep: [url: Env.require(\"DB_URL\"), pool: 5],\n}\nmodule M {\n    function config(config: int): int {\n        return config;\n    }\n}\nconfig {\n    shop: [currency: :eur]\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+        let rust = "extern rust module std::cmp as Cmp {}\n";
+        assert_eq!(format(rust).unwrap(), rust);
     }
 
     #[test]
