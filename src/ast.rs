@@ -524,6 +524,9 @@ pub struct Module {
     pub parts: Vec<std::path::PathBuf>,
     /// `migrate 0.1 to 0.2 { ... }` blocks of a server or struct.
     pub migrations: Vec<Migration>,
+    /// Warnings found while checking it that the module's code alone does
+    /// not show (a Rust module that is not found).
+    pub notes: Vec<crate::error::Warning>,
 }
 
 /// `migrate 0.1 to 0.2 { upgrade total(total: int): int { ... } }`: how
@@ -724,8 +727,20 @@ pub struct ExternFunction {
     /// `export function`: callable from other files, which find the declaration
     /// as `<name>.potion` (an extern-only file).
     pub export: bool,
+    /// A Potion body (only in `extern rust` blocks): what runs when the Rust
+    /// function cannot be used. Calls of the block's own functions are
+    /// already written `Block.f(...)` here.
+    pub body: Option<Vec<Stmt>>,
     pub span: Span,
 }
+
+/// The private pure function that holds the Potion body of `extern rust`
+/// function `function` of block `block` in each module that calls it.
+pub fn extern_body_name(block: &str, function: &str) -> String {
+    format!("{EXTERN_BODY_PREFIX}{block}__{function}")
+}
+
+pub const EXTERN_BODY_PREFIX: &str = "rust_body__";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Visibility {
@@ -1415,6 +1430,9 @@ pub struct RustDecl {
     /// The declared parameter and result types.
     pub params: Vec<Type>,
     pub ret: Type,
+    /// The function that holds its Potion body (see [`extern_body_name`]),
+    /// if it has one.
+    pub body: Option<String>,
 }
 
 #[derive(Debug, Clone)]

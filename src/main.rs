@@ -280,6 +280,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     }
 
     let mut linux_nifs = Vec::new();
+    let mut loaded: Vec<String> = Vec::new();
     for out in outputs.iter().filter(|o| !o.extern_only) {
         if let Some(t) = target {
             let dir = out_dir.join("release").join("native-out");
@@ -302,15 +303,27 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
             }
             if let Some(nif) = nif {
                 println!("wrote {} (native code for pure functions)", nif.display());
-                if !potion::nif_loaded(&out.module, out_dir)? {
-                    if options.beam_fallback {
-                        eprintln!("warning: the NIF library did not load; pure functions will run as BEAM code");
-                    } else {
-                        eprintln!("warning: the NIF library did not load; calls to pure functions will fail");
-                    }
-                }
+                loaded.push(out.module.clone());
             }
         }
+    }
+    // Once every module is written (the native functions' module too).
+    for module in &loaded {
+        if !potion::nif_loaded(module, out_dir)? {
+            if options.beam_fallback {
+                eprintln!("warning: the NIF library of {module} did not load; its pure functions will run as BEAM code");
+            } else {
+                eprintln!("warning: the NIF library of {module} did not load; calls to its pure functions will fail");
+            }
+        }
+    }
+    // With `no_nif`, the Rust functions that run as their Potion bodies.
+    let bodies: Vec<&String> = outputs.iter().flat_map(|o| o.bodies.iter()).collect();
+    if cmd == "build" && opts.no_nif && !bodies.is_empty() {
+        let mut names: Vec<&str> = bodies.iter().map(|b| b.as_str()).collect();
+        names.sort();
+        names.dedup();
+        println!("no_nif: these Rust functions run as their Potion bodies: {}", names.join(", "));
     }
     // Erlang and Elixir files, after the Potion modules they may use.
     if let Some(p) = &project {

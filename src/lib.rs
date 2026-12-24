@@ -111,6 +111,9 @@ pub struct CompileOutput {
     /// `Potion.`), when the module has pure functions: another output of
     /// kind "native", and the name of the NIF library [`build_nif`] writes.
     pub nif: Option<String>,
+    /// With `no_nif`: the `extern rust` functions (`Block.f`) whose Potion
+    /// bodies run instead.
+    pub bodies: Vec<String>,
 }
 
 impl CompileOutput {
@@ -347,6 +350,11 @@ fn compile_units(
             .unwrap_or_else(|| std::fs::read_to_string(&c.path).unwrap_or_default());
         return Err(FileError { path: c.path.clone(), source, error: CompileError::new(c.message.clone(), c.span) });
     }
+    for u in &mut units {
+        if let Err(error) = inject_extern_bodies(&mut u.module, &shared) {
+            return Err(u.err(error));
+        }
+    }
     // Discover the Potion modules that are called but not given, transitively
     // (in a project every module is a unit already: no file lookup).
     let mut i = 0;
@@ -370,7 +378,13 @@ fn compile_units(
                             (p, s)
                         })
                         .collect();
-                    units.extend(parse_group(group)?);
+                    let mut found = parse_group(group)?;
+                    for u in &mut found {
+                        if let Err(error) = inject_extern_bodies(&mut u.module, &shared) {
+                            return Err(u.err(error));
+                        }
+                    }
+                    units.extend(found);
                 }
             }
         }
@@ -531,7 +545,7 @@ fn compile_units(
     // Unused functions are type-checked (above) but not compiled.
     // A group's `use` and extern warnings come once, with the first
     // declaration that has them.
-    let mut warnings = Vec::new();
+    let mut warnings: Vec<Vec<Warning>> = Vec::new();
     let mut given_once: Vec<(usize, error::Span, String)> = Vec::new();
     for (k, u) in units.iter().enumerate() {
         let siblings: Vec<&ast::Module> = units.iter().enumerate().filter(|(j, v)| *j != k && v.group == u.group).map(|(_, v)| &v.module).collect();
@@ -557,28 +571,20 @@ fn compile_units(
     for u in &mut units {
         rust_wrappers(&mut u.module);
     }
-    // `extern rust` calls in the functions that are compiled.
-    for u in &units {
-        let mut calls = Vec::new();
-        for f in &u.module.functions {
-            for s in &f.body {
-                rust_calls(s, &mut calls);
+    // `extern rust` calls in the functions that are compiled: Rust, or the
+    // function's Potion body.
+    let bodies: std::collections::HashMap<String, ast::Function> = units
+        .iter()
+        .flat_map(|u| u.module.functions.iter().filter(|f| f.name.starts_with(ast::EXTERN_BODY_PREFIX)).map(|f| (f.name.clone(), f.clone())))
+        .collect();
+    let mut body_notes: Vec<Vec<String>> = Vec::new();
+    for (k, u) in units.iter_mut().enumerate() {
+        match lower_rust_calls(&mut u.module, options, &bodies) {
+            Ok((ws, used)) => {
+                warnings[k].extend(ws);
+                body_notes.push(used);
             }
-        }
-        let Some((span, path)) = calls.first() else { continue };
-        let fail = |message: String| Err(u.err(CompileError::new(message, *span)));
-        if options.beam_fallback {
-            let setting = if options.no_nif { "`no_nif` (`--no-nif`)" } else { "`beam_fallback` (`--beam-fallback`)" };
-            return fail(format!(
-                "`{path}` is a Rust function, which runs only in the NIF: it cannot be used with {setting} on, which also needs every pure function to run on the BEAM; turn {setting} off"
-            ));
-        }
-        if let Some((_, path)) = calls.iter().find(|(_, p)| !options.rust.knows(p)) {
-            let first = path.split("::").next().unwrap_or_default();
-            return fail(format!(
-                "unknown Rust crate `{first}` (in `{path}`): add it under [rust-dependencies] in {} (`{first} = \"<version>\"`), or put `{first}.rs` in a source directory with `rust = true` under [build]",
-                project::FILE
-            ));
+            Err(error) => return Err(u.err(error)),
         }
     }
 
@@ -599,11 +605,13 @@ fn compile_units(
         kind: "runtime",
         parts: Vec::new(),
         nif: None,
+        bodies: Vec::new(),
     };
     let outputs: Vec<CompileOutput> = units
         .iter()
         .zip(warnings)
-        .flat_map(|(u, warnings)| {
+        .zip(body_notes)
+        .flat_map(|((u, warnings), body_notes)| {
             if u.module.is_extern_only() {
                 return vec![CompileOutput {
                     module: u.path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
@@ -619,9 +627,11 @@ fn compile_units(
                     kind: "module",
                     parts: Vec::new(),
                     nif: None,
+                    bodies: Vec::new(),
                 }];
             }
             let limited = rustgen::limited_functions(&u.module, &program);
+            let strict = if options.beam_fallback { rustgen::rust_functions(&u.module, &program) } else { Default::default() };
             let native = rustgen::generate(&u.module, &program, options.beam_fallback, &options.rust);
             let (rust, rust_shims) = match native {
                 Some(n) => (Some(n.code), n.shims),
@@ -639,7 +649,7 @@ fn compile_units(
             };
             let native_output = nif.as_ref().map(|n| CompileOutput {
                 module: n.clone(),
-                forms: codegen::nif_forms(&u.module, n, options.beam_fallback, &limited),
+                forms: codegen::nif_forms(&u.module, n, options.beam_fallback, &limited, &strict, options.beam_fallback && !options.no_nif && !strict.is_empty()),
                 bridge: String::new(),
                 rust: None,
                 rust_shims: Vec::new(),
@@ -651,10 +661,11 @@ fn compile_units(
                 kind: "native",
                 parts: Vec::new(),
                 nif: None,
+                bodies: Vec::new(),
             });
             let main = CompileOutput {
                 module: u.module.name.clone(),
-                forms: codegen::generate(&u.module, &u.path.display().to_string(), options.beam_fallback, &limited, options.version.as_deref(), nif.as_deref()),
+                forms: codegen::generate(&u.module, &u.path.display().to_string(), options.beam_fallback, &limited, &strict, options.version.as_deref(), nif.as_deref()),
                 bridge: codegen::bridge(&u.module, &u.path.display().to_string()),
                 rust,
                 rust_shims,
@@ -666,6 +677,7 @@ fn compile_units(
                 kind: u.module.kind(),
                 parts: u.parts.clone(),
                 nif,
+                bodies: body_notes,
             };
             std::iter::once(main).chain(native_output).collect()
         })
@@ -853,6 +865,7 @@ fn check_declaration(
         return Err(error);
     }
     shared.check_local(&module)?;
+    inject_extern_bodies(&mut module, &shared)?;
     if index.by_content {
         let files = index.module_files(&module.name);
         if let Some(other) = files.iter().find(|p| !externs_same_path(p, path) && !(module.partial && partial::same_group(p, path))) {
@@ -992,6 +1005,11 @@ fn check_declaration(
     }
     // The file's own inline functions: recursion and what exported ones call.
     inline::expand(vec![&mut module.clone()]).map_err(|(_, e)| e)?;
+    let setup = match project::Project::find(path) {
+        Some(Ok(p)) => p.rust_setup().unwrap_or_default(),
+        _ => RustSetup::default(),
+    };
+    module.notes = rust_body_warnings(&module, &setup);
     Ok(module)
 }
 
@@ -1327,7 +1345,13 @@ pub fn build_nif(out: &CompileOutput, out_dir: &Path, target_dir: Option<&Path>)
         .current_dir(&crate_dir)
         .env("CARGO_TARGET_DIR", &target_dir)
         .output()
-        .map_err(|e| format!("could not run `{cargo}` to build the NIF (is Rust installed?): {e}"))?;
+        .map_err(|e| {
+            format!(
+                "could not run `{cargo}` to build the native code of pure functions ({e}): install Rust (https://rustup.rs), \
+                 or build without native code with `--no-nif` (or `no_nif = true` under [build] in {})",
+                project::FILE
+            )
+        })?;
     if !output.status.success() {
         return Err(nif_build_error(out, &String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr)));
     }
@@ -1411,6 +1435,23 @@ mod tests {
     }
 
     #[test]
+    fn check_file_warns_of_a_rust_module_not_found() {
+        let dir = std::env::temp_dir().join(format!("potion-check-bodies-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Shapes.potion");
+        let source = "extern rust module geometry as Geometry {\n  pure function hypot(a: float, b: float): float { return a + b; }\n}\n\
+                      module Shapes { export pure function d(a: float): float { return Geometry.hypot(a, a); } }\n";
+        let m = super::check_file(&path, source, &[]).unwrap();
+        let w: Vec<String> = crate::typecheck::warnings(&m).into_iter().map(|w| w.message).collect();
+        assert_eq!(w, ["Rust module `geometry` not found; `hypot` uses its Potion body"]);
+        // The body is checked even when nothing calls it.
+        let bad = source.replace("return a + b;", "return true;").replace("return Geometry.hypot(a, a);", "return a;");
+        let err = super::check_file(&path, &bad, &[]).unwrap_err();
+        assert!(err.message.contains("bool"), "{}", err.message);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn check_file_sees_lib_and_exported_types() {
         let dir = std::env::temp_dir().join(format!("potion-check-types-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1427,18 +1468,234 @@ mod tests {
     }
 }
 
-/// The `extern rust` calls of a statement: span and Rust path (`libm::tgamma`).
-fn rust_calls(s: &ast::Stmt, out: &mut Vec<(error::Span, String)>) {
-    fn expr(e: &ast::Expr, out: &mut Vec<(error::Span, String)>) {
-        if let ast::ExprKind::ExternCall(c) = &e.kind {
-            if c.rust.is_some() {
-                out.push((e.span, format!("{}::{}", c.module, c.function)));
+/// Adds the Potion bodies of `extern rust` functions as private pure
+/// functions (see [`ast::extern_body_name`]): those of the module's own
+/// extern blocks (so they are always type-checked), and those of shared
+/// declarations the module calls, through other bodies too. Calls stay
+/// Rust calls until [`lower_rust_calls`] decides.
+pub fn inject_extern_bodies(module: &mut ast::Module, shared: &externs::Shared) -> Result<(), CompileError> {
+    use ast::{Expr, ExprKind, Stmt};
+    if module.is_extern_only() {
+        return Ok(());
+    }
+    let add = |module: &mut ast::Module, block: &str, f: &ast::ExternFunction| -> Result<(), CompileError> {
+        let name = ast::extern_body_name(block, &f.name);
+        if let Some(other) = module.functions.iter().find(|g| g.name == name) {
+            if other.span == f.span {
+                return Ok(());
+            }
+            return Err(CompileError::new(format!("`{name}` is the name of the Potion body of `{block}.{}`: rename this function", f.name), other.span));
+        }
+        module.functions.push(ast::Function {
+            visibility: ast::Visibility::Private,
+            pure: true,
+            native: false,
+            inline: false,
+            name,
+            type_params: Vec::new(),
+            params: f.params.clone(),
+            ret: f.ret.clone(),
+            receives: None,
+            handler: None,
+            body: f.body.clone().unwrap_or_default(),
+            span: f.span,
+        });
+        Ok(())
+    };
+    let local: Vec<ast::ExternModule> = module.externs.iter().filter(|e| e.rust).cloned().collect();
+    for ext in &local {
+        for f in ext.functions.iter().filter(|f| f.body.is_some()) {
+            add(module, &ext.name, f)?;
+        }
+    }
+    fn refs(body: &[Stmt], out: &mut Vec<(String, String)>) {
+        fn expr(e: &Expr, out: &mut Vec<(String, String)>) {
+            match &e.kind {
+                ExprKind::RemoteCall(m, f, _) | ExprKind::FnRef(m, f) => out.push((m.clone(), f.clone())),
+                _ => {}
+            }
+            e.children().into_iter().for_each(|c| expr(c, out));
+            e.blocks().into_iter().for_each(|b| refs(b, out));
+        }
+        for s in body {
+            s.exprs().into_iter().for_each(|e| expr(e, out));
+            s.blocks().into_iter().for_each(|b| refs(b, out));
+        }
+    }
+    loop {
+        let mut wanted = Vec::new();
+        for f in &module.functions {
+            refs(&f.body, &mut wanted);
+        }
+        let mut added = false;
+        for (m, f) in wanted {
+            if local.iter().any(|e| e.name == m && e.functions.iter().any(|g| g.name == f)) {
+                continue;
+            }
+            let Some(sm) = shared.modules.get(&m).filter(|sm| sm.beam.starts_with(ast::RUST_PREFIX)) else { continue };
+            let Some((ef, _)) = sm.functions.iter().find(|(g, _)| g.name == f && g.body.is_some()) else { continue };
+            if !module.functions.iter().any(|g| g.name == ast::extern_body_name(&m, &f)) {
+                add(module, &m, ef)?;
+                added = true;
             }
         }
-        e.children().into_iter().for_each(|c| expr(c, out));
+        if !added {
+            return Ok(());
+        }
     }
-    s.exprs().into_iter().for_each(|e| expr(e, out));
-    s.blocks().into_iter().flatten().for_each(|s| rust_calls(s, out));
+}
+
+/// Decides what each `extern rust` call of the compiled functions becomes:
+/// * with `no_nif`, or when the Rust module is not found, a call of the
+///   function's Potion body (an error without one);
+/// * with `beam_fallback`, the Rust call, whose BEAM copy calls the body
+///   (an error without one);
+/// * otherwise the Rust call alone.
+///
+/// Bodies are followed only where they run; those that never run are
+/// removed. A body another module's inline function brought in is copied
+/// from `bodies`. Returns the "not found" warnings and, with `no_nif`, the
+/// functions (`Block.f`) whose bodies are used.
+fn lower_rust_calls(
+    module: &mut ast::Module,
+    options: &Options,
+    bodies: &std::collections::HashMap<String, ast::Function>,
+) -> Result<(Vec<Warning>, Vec<String>), CompileError> {
+    use ast::{Expr, ExprKind, Stmt};
+    struct Lower<'a> {
+        options: &'a Options,
+        needed: Vec<String>,
+        warnings: Vec<Warning>,
+        used: Vec<String>,
+        /// In a body (whose spans may be in another file): no warnings.
+        quiet: bool,
+    }
+    impl Lower<'_> {
+        fn stmts(&mut self, body: &mut [Stmt]) -> Result<(), CompileError> {
+            for s in body.iter_mut() {
+                for e in s.exprs_mut() {
+                    self.expr(e)?;
+                }
+                for b in s.blocks_mut() {
+                    self.stmts(b)?;
+                }
+            }
+            Ok(())
+        }
+        fn expr(&mut self, e: &mut Expr) -> Result<(), CompileError> {
+            for c in e.children_mut() {
+                self.expr(c)?;
+            }
+            for b in e.blocks_mut() {
+                self.stmts(b)?;
+            }
+            let ExprKind::ExternCall(c) = &mut e.kind else { return Ok(()) };
+            let Some(decl) = &mut c.rust else { return Ok(()) };
+            let path = format!("{}::{}", c.module, c.function);
+            let first = c.module.split("::").next().unwrap_or_default().to_string();
+            let known = self.options.rust.knows(&c.module);
+            let shown = decl.body.as_deref().map(|b| b.trim_start_matches(ast::EXTERN_BODY_PREFIX).replacen("__", ".", 1)).unwrap_or_default();
+            let add_body = format!("give it a Potion body in its declaration (`pure function {}(...): ... {{ ... }}`)", c.function);
+            let setting = if self.options.no_nif { "`no_nif` (`--no-nif`)" } else { "`beam_fallback` (`--beam-fallback`)" };
+            if self.options.no_nif || !known {
+                let Some(body) = decl.body.clone() else {
+                    if !known {
+                        return Err(CompileError::new(
+                            format!(
+                                "unknown Rust crate `{first}` (in `{path}`): add it under [rust-dependencies] in {} (`{first} = \"<version>\"`), put `{first}.rs` in a source directory with `rust = true` under [build], or {add_body}",
+                                project::FILE
+                            ),
+                            e.span,
+                        ));
+                    }
+                    return Err(CompileError::new(
+                        format!("`{path}` is a Rust function, which runs only in the NIF, and {setting} is on: {add_body}, or turn {setting} off"),
+                        e.span,
+                    ));
+                };
+                if self.options.no_nif {
+                    if !self.used.contains(&shown) {
+                        self.used.push(shown);
+                    }
+                } else if !self.quiet {
+                    let fname = shown.rsplit('.').next().unwrap_or_default().to_string();
+                    let message = format!("Rust module `{first}` not found; `{fname}` uses its Potion body");
+                    if !self.warnings.iter().any(|w| w.message == message) {
+                        self.warnings.push(Warning::new(message, e.span));
+                    }
+                }
+                let args = std::mem::take(&mut c.args);
+                if !self.needed.contains(&body) {
+                    self.needed.push(body.clone());
+                }
+                e.kind = ExprKind::Call(body, args);
+            } else if self.options.beam_fallback {
+                let Some(body) = decl.body.clone() else {
+                    return Err(CompileError::new(
+                        format!("`{path}` is a Rust function, which runs only in the NIF, and {setting} is on, which needs every pure function to run on the BEAM too: {add_body}, or turn {setting} off"),
+                        e.span,
+                    ));
+                };
+                if !self.needed.contains(&body) {
+                    self.needed.push(body);
+                }
+            } else {
+                decl.body = None;
+            }
+            Ok(())
+        }
+    }
+    let mut lower = Lower { options, needed: Vec::new(), warnings: Vec::new(), used: Vec::new(), quiet: false };
+    let mut done: Vec<String> = Vec::new();
+    for f in module.functions.iter_mut().filter(|f| !f.name.starts_with(ast::EXTERN_BODY_PREFIX)) {
+        lower.stmts(&mut f.body)?;
+    }
+    // The bodies that run, and those their bodies call.
+    lower.quiet = true;
+    while let Some(name) = lower.needed.iter().find(|n| !done.contains(n)).cloned() {
+        done.push(name.clone());
+        if !module.functions.iter().any(|f| f.name == name) {
+            if let Some(f) = bodies.get(&name) {
+                module.functions.push(f.clone());
+            }
+        }
+        if let Some(f) = module.functions.iter_mut().find(|f| f.name == name) {
+            let mut body = std::mem::take(&mut f.body);
+            let r = lower.stmts(&mut body);
+            module.functions.iter_mut().find(|f| f.name == name).expect("there").body = body;
+            r?;
+        }
+    }
+    module.functions.retain(|f| !f.name.starts_with(ast::EXTERN_BODY_PREFIX) || done.contains(&f.name));
+    Ok((lower.warnings, lower.used))
+}
+
+/// "Rust module `geometry` not found; `hypot` uses its Potion body", once
+/// per function, at its first call (for `check` in an editor; a build says
+/// the same through [`lower_rust_calls`]).
+pub fn rust_body_warnings(module: &ast::Module, setup: &RustSetup) -> Vec<Warning> {
+    fn walk(e: &ast::Expr, setup: &RustSetup, out: &mut Vec<Warning>) {
+        if let ast::ExprKind::ExternCall(ast::ExternCall { rust: Some(decl), module, function, .. }) = &e.kind {
+            if decl.body.is_some() && !setup.knows(module) {
+                let first = module.split("::").next().unwrap_or_default();
+                let message = format!("Rust module `{first}` not found; `{function}` uses its Potion body");
+                if !out.iter().any(|w| w.message == message) {
+                    out.push(Warning::new(message, e.span));
+                }
+            }
+        }
+        e.children().into_iter().for_each(|c| walk(c, setup, out));
+        e.blocks().into_iter().flatten().for_each(|s| stmt(s, setup, out));
+    }
+    fn stmt(s: &ast::Stmt, setup: &RustSetup, out: &mut Vec<Warning>) {
+        s.exprs().into_iter().for_each(|e| walk(e, setup, out));
+        s.blocks().into_iter().flatten().for_each(|s| stmt(s, setup, out));
+    }
+    let mut out = Vec::new();
+    for f in module.functions.iter().filter(|f| !f.name.starts_with(ast::EXTERN_BODY_PREFIX)) {
+        f.body.iter().for_each(|s| stmt(s, setup, &mut out));
+    }
+    out
 }
 
 /// The error for a failed NIF build. rustc errors in an `extern rust` shim

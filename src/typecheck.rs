@@ -227,6 +227,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
                     span: f.span,
                     params: f.params.iter().map(|p| p.ty.clone()).collect(),
                     ret: f.ret.clone(),
+                    body: f.body.is_some().then(|| extern_body_name(&ext.name, &f.name)),
                 })),
                 lib: false,
                 receives: None,
@@ -820,6 +821,7 @@ pub fn unused_functions(module: &Module) -> Vec<&Function> {
 pub fn warnings(module: &Module) -> Vec<Warning> {
     let siblings: Vec<&Module> = module.structs.iter().collect();
     let mut out = file_warnings(module, &siblings);
+    out.extend(module.notes.iter().cloned());
     for s in &module.structs {
         out.extend(declaration_warnings(s));
     }
@@ -870,6 +872,8 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
     topic_warnings(module, &mut out);
     out.extend(unused_functions(module)
         .into_iter()
+        // The Potion body of an `extern rust` function is there when needed.
+        .filter(|f| !f.name.starts_with(EXTERN_BODY_PREFIX))
         .map(|f| {
             Warning::new(
                 format!("function `{}` is never used (it is not exported and no exported function calls it); it is left out of the output", f.name),
@@ -971,6 +975,8 @@ fn local_calls_stmt(s: &Stmt, module: &str, out: &mut Vec<String>) {
 fn local_calls_expr(e: &Expr, module: &str, out: &mut Vec<String>) {
     match &e.kind {
         ExprKind::Call(name, _) => out.push(name.clone()),
+        // A Rust function whose Potion body may run.
+        ExprKind::ExternCall(ExternCall { rust: Some(RustDecl { body: Some(b), .. }), .. }) => out.push(b.clone()),
         // `Self.f()` before type checking rewrites it to a local call.
         ExprKind::RemoteCall(m, name, _) if m == module => out.push(name.clone()),
         _ => {}

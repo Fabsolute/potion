@@ -164,6 +164,34 @@ fn call_graph<'a>(module: &'a Module, program: &[&'a Module]) -> CallGraph<'a> {
     CallGraph { nodes, calls }
 }
 
+/// The pure functions of `module` that reach a Rust function (an `extern rust`
+/// call left in Rust). With `beam_fallback` their NIFs do not answer
+/// `'$potion_fallback'`: a panic or an error is raised, and the limits retry
+/// on a dirty scheduler, as without `beam_fallback`; only a NIF that is not
+/// loaded leaves them to their BEAM copies (where Rust functions run as their
+/// Potion bodies).
+pub fn rust_functions(module: &Module, program: &[&Module]) -> HashSet<String> {
+    let graph = call_graph(module, program);
+    let direct: HashSet<(String, String)> =
+        graph.nodes.iter().filter(|(m, f)| !extern_calls(&[(*m, *f)]).is_empty()).map(|(m, f)| key(m, f)).collect();
+    let mut out = HashSet::new();
+    for (m, f) in graph.nodes.iter().filter(|(m, _)| m.name == module.name) {
+        let start = key(m, f);
+        let mut seen = HashSet::new();
+        let mut stack = vec![start.clone()];
+        while let Some(n) = stack.pop() {
+            if direct.contains(&n) {
+                out.insert(f.name.clone());
+                break;
+            }
+            if seen.insert(n.clone()) {
+                stack.extend(graph.calls[&n].iter().cloned());
+            }
+        }
+    }
+    out
+}
+
 /// The pure functions of `module` whose calls can hit the native recursion or
 /// fuel limits (they can reach a recursive function). Only these need the
 /// dirty-scheduler retry (`f$nif_dirty`); the others can never run long.
@@ -218,6 +246,7 @@ fn extern_calls<'a>(nodes: &[(&'a Module, &'a Function)]) -> Vec<(&'a ExternCall
 }
 
 pub fn generate(module: &Module, program: &[&Module], beam_fallback: bool, setup: &crate::RustSetup) -> Option<Native> {
+    let strict = if beam_fallback { rust_functions(module, program) } else { HashSet::new() };
     if !module.functions.iter().any(|f| f.pure) {
         return None;
     }
@@ -378,7 +407,9 @@ fn potion_native() -> bool {{
         out.push_str(&function(&m.name, f, recursive.contains(&key(m, f))));
         if m.name == module.name && entries.contains(&f.name) {
             out.push('\n');
-            if beam_fallback {
+            if beam_fallback && strict.contains(&f.name) {
+                out.push_str(&nif_entries(&m.name, f, true));
+            } else if beam_fallback {
                 out.push_str(&nif_entry_fallback(&m.name, f));
             } else {
                 out.push_str(&nif_entries(&m.name, f, limited.contains(&key(m, f))));

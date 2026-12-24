@@ -178,6 +178,7 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
+            notes: Vec::new(),
         };
         return Ok(module);
     }
@@ -640,6 +641,40 @@ struct Parser {
 
 type CondTry = std::result::Result<(Expr, Expr, usize), (CompileError, bool)>;
 
+/// The calls in the Potion body of a function of `extern rust module ... as
+/// block`: `f(...)` calls the block's `f` (`block.f(...)`); other functions
+/// are called with their module, `Module.f(...)`.
+fn body_calls(body: &mut [Stmt], block: &str, own: &[String]) -> Result<()> {
+    fn expr(e: &mut Expr, block: &str, own: &[String]) -> Result<()> {
+        for c in e.children_mut() {
+            expr(c, block, own)?;
+        }
+        for b in e.blocks_mut() {
+            body_calls(b, block, own)?;
+        }
+        if let ExprKind::Call(name, args) = &mut e.kind {
+            if !own.contains(name) {
+                return Err(CompileError::new(
+                    format!("`{name}` is not a function of this extern block: a Potion body calls the block's functions by name, and other pure functions with their module, `Module.{name}(...)`"),
+                    e.span,
+                ));
+            }
+            let args = std::mem::take(args);
+            e.kind = ExprKind::RemoteCall(block.to_string(), name.clone(), args);
+        }
+        Ok(())
+    }
+    for s in body.iter_mut() {
+        for e in s.exprs_mut() {
+            expr(e, block, own)?;
+        }
+        for b in s.blocks_mut() {
+            body_calls(b, block, own)?;
+        }
+    }
+    Ok(())
+}
+
 impl Parser {
     fn new(tokens: Vec<Token>, in_server: bool) -> Parser {
         Parser { tokens, pos: 0, in_server, for_arrow: None, partial_struct: false, cond_memo: std::collections::HashMap::new() }
@@ -1082,6 +1117,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
+            notes: Vec::new(),
         })
     }
 
@@ -1212,6 +1248,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations,
+            notes: Vec::new(),
         })
     }
 
@@ -1417,13 +1454,20 @@ impl Parser {
             let type_params = self.type_params()?;
             let params = self.params()?;
             let ret = if self.eat(&Tok::Colon) { self.ty()? } else { Type::Void };
-            if *self.peek() == Tok::LBrace {
-                return Err(CompileError::new(
-                    "an extern function has no body: end its declaration with `;`",
-                    self.span(),
-                ));
-            }
-            self.expect(Tok::Semi)?;
+            // `pure function hypot(...): float { ... }`: a Potion body for
+            // when the Rust function cannot be used.
+            let body = if *self.peek() == Tok::LBrace {
+                if !rust {
+                    return Err(CompileError::new(
+                        "an extern function has no body: end its declaration with `;` (only functions of an `extern rust module` may have a Potion body)",
+                        self.span(),
+                    ));
+                }
+                Some(self.block()?)
+            } else {
+                self.expect(Tok::Semi)?;
+                None
+            };
             if rust {
                 if !type_params.is_empty() {
                     return Err(CompileError::new("a Rust function cannot have type parameters here: declare it with the types it is used with", fspan));
@@ -1445,9 +1489,16 @@ impl Parser {
                     ));
                 }
             }
-            functions.push(ExternFunction { name: fname, target, type_params, params, ret, unchecked, export, span: fspan });
+            functions.push(ExternFunction { name: fname, target, type_params, params, ret, unchecked, export, body, span: fspan });
         }
         self.expect(Tok::RBrace)?;
+        // In a body, a bare name calls a function of the block.
+        let own: Vec<String> = functions.iter().map(|f| f.name.clone()).collect();
+        for f in &mut functions {
+            if let Some(body) = &mut f.body {
+                body_calls(body, &name, &own)?;
+            }
+        }
         Ok(ExternModule { name, target, elixir, rust, functions, span })
     }
 

@@ -1,0 +1,41 @@
+// `extern rust` functions with a Potion body: the body runs when the Rust
+// function cannot be used (with `--no-nif` or `no_nif = true`, or when the
+// Rust module is not found), and on the BEAM when the NIF did not load.
+// Run: potion run examples/RustBodies.potion demo
+//      potion run --no-nif examples/RustBodies.potion demo
+//   (the second runs the bodies: the same results, without Rust)
+
+extern rust module f64 as F64 {
+    // Newton's method, through a pure function of the module.
+    pure function sqrt(x: float): float {
+        return x == 0.0 ? 0.0 : RustBodies.newton(x, x, 30);
+    }
+
+    // A body calls the block's own functions by name.
+    // (A function without a body, `pure function cbrt(x: float): float;`,
+    // could not be called with `--no-nif`.)
+    pure function hypot(a: float, b: float): float {
+        return sqrt(a * a + b * b);
+    }
+}
+
+module RustBodies {
+    export pure function newton(x: float, guess: float, steps: int64): float {
+        if steps == 0 {
+            return guess;
+        }
+        return newton(x, (guess + x / guess) / 2.0, steps - 1);
+    }
+
+    export pure function distance(x1: float, y1: float, x2: float, y2: float): float {
+        return F64.hypot(x2 - x1, y2 - y1);
+    }
+
+    export pure function rms(a: float, b: float): float {
+        return F64.sqrt((a * a + b * b) / 2.0);
+    }
+
+    export function demo(): (float, float) {
+        return (distance(0.0, 0.0, 3.0, 4.0), rms(1.0, 7.0));
+    }
+}

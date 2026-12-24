@@ -293,6 +293,7 @@ impl Shared {
                                     span: f.span,
                                     params: f.params.iter().map(|p| p.ty.clone()).collect(),
                                     ret: f.ret.clone(),
+                                    body: f.body.is_some().then(|| crate::ast::extern_body_name(&m.name, &f.name)),
                                 },
                             )),
                             lib: false,

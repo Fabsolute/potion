@@ -112,7 +112,8 @@ The first build downloads rustler from crates.io.
   every pure function to BEAM code (`f$beam`). When Rust cannot produce the
   result (the cases above), the NIF returns `'$potion_fallback'` and the call
   runs again in the BEAM copy. Without a loaded NIF everything runs on the
-  BEAM.
+  BEAM. Functions that reach a Rust function are the exception (see
+  [Potion bodies](#potion-bodies)).
 - `--no-nif` (or `no_nif = true`) builds no Rust at all: pure functions run as
   BEAM code only. It turns on the fallback by itself.
 
@@ -192,9 +193,73 @@ module Roots {
   result for the same arguments. A call may run twice, when the native limits
   restart it on a dirty scheduler, and the time spent in Rust does not count
   towards the call limit.
-- They need the NIF, so a program that calls one does not compile with
-  `--no-nif`, `no_nif = true`, `--beam-fallback` or `beam_fallback = true`;
-  the error names the setting. A declaration that is never called is fine.
+- Without a Potion body (below) they need the NIF, so a program that calls
+  one does not compile with `--no-nif`, `no_nif = true`, `--beam-fallback`
+  or `beam_fallback = true`; the error names the setting and suggests a
+  body. A declaration that is never called is fine.
+
+### Potion bodies
+
+A Rust function may have a Potion body, which runs when the Rust function
+cannot be used:
+
+```potion
+extern rust module f64 as F64 {
+    pure function sqrt(x: float): float {
+        return x == 0.0 ? 0.0 : Roots.newton(x, x, 30);
+    }
+
+    // The block's own functions are called by name.
+    pure function hypot(a: float, b: float): float {
+        return sqrt(a * a + b * b);
+    }
+
+    pure function cbrt(x: float): float;   // no body
+}
+
+module Roots {
+    export pure function newton(x: float, guess: float, steps: int64): float {
+        if steps == 0 {
+            return guess;
+        }
+        return newton(x, (guess + x / guess) / 2.0, steps - 1);
+    }
+
+    export pure function distance(a: float, b: float): float {
+        return F64.hypot(a, b);
+    }
+}
+```
+
+- With `--no-nif` (or `no_nif = true`), the body runs, on the BEAM, and so
+  do the pure functions that call it; `build` lists the functions whose
+  bodies are used in one line. Crates and `.rs` files that are missing do
+  not matter then.
+- When the Rust module is not found (its first path part is not built in,
+  not under `[rust-dependencies]` and not a `.rs` file of the project), the
+  body is compiled like any pure function, so it still runs in the NIF.
+  `build`, `check` and the editor warn: "Rust module `geometry` not found;
+  `hypot` uses its Potion body".
+- With `beam_fallback`, the BEAM copy of a pure function uses the bodies:
+  it runs when the NIF did not load at run time, which is logged once per
+  module. While the NIF is loaded, Rust always runs: a Rust panic raises
+  `{rust_panic, Message}`, and a function that reaches Rust raises its
+  errors (and retries on a dirty scheduler at the limits) instead of
+  running its BEAM copy. `beam_fallback` compiles when every Rust function
+  that is called has a body.
+- A body follows the rules of pure functions and is type-checked even when
+  nothing uses it. It calls functions of its own block by name, other pure
+  functions with their module (`Roots.newton(...)`), and other Rust
+  functions, which use their own bodies where needed. In stack traces it is
+  `rust_body__<Block>__<function>`.
+- A function without a body is still an error where its Rust cannot be
+  used (and it is called); so is a module that is found but does not
+  compile, a declaration that does not fit, a crate that cannot be
+  downloaded, and a missing `cargo` (the message suggests `--no-nif`).
+- That the body gives the same results as the Rust function is up to you:
+  nothing checks it. Compare runs with and without `--no-nif`.
+
+Example: [examples/RustBodies.potion](../examples/RustBodies.potion).
 
 Example: [examples/rust](../examples/rust) (std, the `libm` crate and
 `src/geometry.rs`).

@@ -48,7 +48,12 @@ use crate::ast::*;
 /// `nif` names the module that holds the module's native functions (see
 /// [`nif_forms`]), without `Potion.`; it is used when the module has pure
 /// functions.
-pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &HashSet<String>, version: Option<&str>, nif: Option<&str>) -> String {
+///
+/// `strict` names the pure functions that reach a Rust function (see
+/// `rustgen::rust_functions`); with `beam_fallback` their BEAM copy runs only
+/// when the NIF is not loaded.
+#[allow(clippy::too_many_arguments)]
+pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &HashSet<String>, strict: &HashSet<String>, version: Option<&str>, nif: Option<&str>) -> String {
     let owned;
     let module = if module.server || module.supervisor.is_some() {
         owned = server_module(module);
@@ -124,7 +129,9 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
         }
         if f.pure {
             if beam_fallback {
-                if entries.contains(&f.name) {
+                if entries.contains(&f.name) && strict.contains(&f.name) {
+                    forms.push(dispatch_strict(f, &nif_module));
+                } else if entries.contains(&f.name) {
                     forms.push(dispatch(f, FALLBACK, &nif_module, None));
                 }
                 forms.push(FnGen { pure: true, checkers: checkers.clone(), ..Default::default() }.function(f, &beam_name(&f.name)));
@@ -588,6 +595,29 @@ fn dispatch(f: &Function, marker: &str, nif: &str, dirty_in: Option<&str>) -> St
     )
 }
 
+/// With `beam_fallback`, a function that reaches Rust:
+/// `case nif:'f$nif'(Args) of '$potion_fallback' -> 'f$beam'(Args);
+/// '$potion_retry' -> nif:'f$nif_dirty'(Args); R -> R end`. Only the stub of a
+/// NIF that is not loaded answers `'$potion_fallback'`.
+fn dispatch_strict(f: &Function, nif: &str) -> String {
+    let (l, args) = wrapper_args(f);
+    let n = args.len();
+    let a = args.join(",");
+    let r = var(l, "R");
+    format!(
+        "{{function,{l},{name},{n},[{{clause,{l},[{a}],[],[{{'case',{l},{call_nif},[\
+         {{clause,{l},[{{atom,{l},{fallback}}}],[],[{call_beam}]}},\
+         {{clause,{l},[{{atom,{l},{retry}}}],[],[{call_dirty}]}},\
+         {{clause,{l},[{r}],[],[{r}]}}]}}]}}]}}",
+        name = atom(&f.name),
+        call_nif = remote(l, nif, &nif_name(&f.name), &args),
+        fallback = atom(FALLBACK),
+        retry = atom(RETRY),
+        call_beam = local(l, &beam_name(&f.name), &args),
+        call_dirty = remote(l, nif, &dirty_nif_name(&f.name), &args),
+    )
+}
+
 /// The module that holds a module's native functions, `Potion.Geometry@nif<hash>`
 /// (`nif`, without `Potion.`), loaded with the NIF library of the same name.
 /// Each build of the native code has its own name, so a running system can
@@ -599,7 +629,11 @@ fn dispatch(f: &Function, marker: &str, nif: &str, dirty_in: Option<&str>) -> St
 ///     module then runs its BEAM copy), raises otherwise;
 ///   'f$nif_dirty'/N (the retry on a dirty scheduler): raises;
 ///   '$potion_native'/0: false (true from the library).
-pub fn nif_forms(module: &Module, nif: &str, beam_fallback: bool, limited: &HashSet<String>) -> String {
+///
+/// With `beam_fallback`, the functions in `strict` (they reach Rust) have
+/// `'f$nif'` answering `'$potion_fallback'` and a `'f$nif_dirty'` that raises.
+/// `warn`: a library that does not load is logged (once, by `on_load`).
+pub fn nif_forms(module: &Module, nif: &str, beam_fallback: bool, limited: &HashSet<String>, strict: &HashSet<String>, warn: bool) -> String {
     let l = module.span.line.max(1);
     let entries = native_entries(module);
     let me = beam_module(nif);
@@ -607,7 +641,10 @@ pub fn nif_forms(module: &Module, nif: &str, beam_fallback: bool, limited: &Hash
     for f in module.functions.iter().filter(|f| f.pure && entries.contains(&f.name)) {
         let n = f.params.len();
         let fl = f.span.line;
-        if beam_fallback {
+        if beam_fallback && strict.contains(&f.name) {
+            names.push((nif_name(&f.name), n, format!("{{atom,{fl},{}}}", atom(FALLBACK))));
+            names.push((dirty_nif_name(&f.name), n, not_loaded(fl, &module.name)));
+        } else if beam_fallback {
             names.push((nif_name(&f.name), n, format!("{{atom,{fl},{}}}", atom(FALLBACK))));
         } else if limited.contains(&f.name) {
             names.push((nif_name(&f.name), n, not_loaded(fl, &module.name)));
@@ -632,22 +669,44 @@ pub fn nif_forms(module: &Module, nif: &str, beam_fallback: bool, limited: &Hash
     let m = atom(&me);
     let lib = string_lit(&me);
     let p = var(l, "P");
-    forms.push(format!(
-        "{{function,{l},'$potion_load',0,[{{clause,{l},[],[],[{{'case',{l},{which},[\
-         {{clause,{l},[{p}],[[{is_list}]],[{{match,{l},{{var,{l},'_'}},{load}}},{{atom,{l},ok}}]}},\
-         {{clause,{l},[{{var,{l},'_'}}],[],[{{atom,{l},ok}}]}}]}}]}}]}}",
-        which = remote(l, "code", "which", &[format!("{{atom,{l},{m}}}")]),
-        is_list = remote(l, "erlang", "is_list", &[p.clone()]),
-        load = remote(
-            l,
-            "erlang",
-            "load_nif",
-            &[
-                remote(l, "filename", "join", &[remote(l, "filename", "dirname", &[p.clone()]), format!("{{string,{l},{lib}}}")]),
-                format!("{{integer,{l},0}}"),
-            ],
-        ),
-    ));
+    let load = remote(
+        l,
+        "erlang",
+        "load_nif",
+        &[
+            remote(l, "filename", "join", &[remote(l, "filename", "dirname", &[p.clone()]), format!("{{string,{l},{lib}}}")]),
+            format!("{{integer,{l},0}}"),
+        ],
+    );
+    let which = remote(l, "code", "which", &[format!("{{atom,{l},{m}}}")]);
+    let is_list = remote(l, "erlang", "is_list", &[p.clone()]);
+    if warn {
+        // `catch`: a log that cannot be written must not stop the module loading.
+        let e = var(l, "E");
+        let log = format!(
+            "{{block,{l},[{{'catch',{l},{}}},{{atom,{l},ok}}]}}",
+            remote(
+                l,
+                "logger",
+                "warning",
+                &[
+                    format!("{{string,{l},{}}}", string_lit("~s: the native code did not load (~tp); its pure functions run on the BEAM, and its Rust functions as their Potion bodies")),
+                    list_of(l, &[format!("{{atom,{l},{}}}", atom(&beam_module(&module.name))), e.clone()]),
+                ],
+            )
+        );
+        forms.push(format!(
+            "{{function,{l},'$potion_load',0,[{{clause,{l},[],[],[{{'case',{l},{which},[\
+             {{clause,{l},[{p}],[[{is_list}]],[{{'case',{l},{load},[{{clause,{l},[{{atom,{l},ok}}],[],[{{atom,{l},ok}}]}},{{clause,{l},[{e}],[],[{log}]}}]}}]}},\
+             {{clause,{l},[{e}],[],[{log}]}}]}}]}}]}}"
+        ));
+    } else {
+        forms.push(format!(
+            "{{function,{l},'$potion_load',0,[{{clause,{l},[],[],[{{'case',{l},{which},[\
+             {{clause,{l},[{p}],[[{is_list}]],[{{match,{l},{{var,{l},'_'}},{load}}},{{atom,{l},ok}}]}},\
+             {{clause,{l},[{{var,{l},'_'}}],[],[{{atom,{l},ok}}]}}]}}]}}]}}"
+        ));
+    }
     forms.push(format!("{{eof,{}}}", l + 1));
     forms.iter().map(|f| format!("{f}.\n")).collect()
 }
@@ -2947,8 +3006,13 @@ impl FnGen {
                 }
                 list
             }
+            // The BEAM copy of a pure function (`beam_fallback`): the Rust
+            // function's Potion body.
             ExprKind::ExternCall(c) if c.rust.is_some() => {
-                unreachable!("Rust functions are only called from pure functions, which run natively")
+                let body = c.rust.as_ref().and_then(|d| d.body.clone()).expect("Rust functions run natively, or have a Potion body on the BEAM");
+                let mut call = Expr::new(ExprKind::Call(body, c.args.clone()), e.span);
+                call.ty = e.ty.clone();
+                self.expr(&call, env)
             }
             ExprKind::ExternCall(c) => {
                 let args: Vec<String> = c.args.iter().map(|a| self.expr(a, env)).collect();

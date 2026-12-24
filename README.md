@@ -104,6 +104,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/application](examples/application) | an OTP application: `[application] supervisor = "App"` in potion.toml, `potion start` |
 | [examples/settings](examples/settings) | settings from environment variables (`Env.get`, `Env.require` in a supervisor entry) and `.env` files (`[env]` in potion.toml); `potion release` packages it with `bin/settings start` |
 | [examples/Structs.potion](examples/Structs.potion) | structs: named arguments, `value.f()`, `ada.with_title` as a function value, struct patterns and unions |
+| [examples/RustBodies.potion](examples/RustBodies.potion) | `extern rust` functions with Potion bodies, for `--no-nif`, a Rust module that is not found, and the BEAM copy |
 | [examples/Atoms.potion](examples/Atoms.potion) | lib `Atom` helpers: `Atom.to_string`, `Atom.to_atom`, and `Atom.to_existing_atom` for text from outside |
 | [examples/Collections.potion](examples/Collections.potion) | lib helpers: `List.sort` / `flat_map` / `drop`, `Map.map` / `filter`, `Option` and `Result` |
 | [examples/Interop.potion](examples/Interop.potion) | calling Erlang and Elixir with `extern` |

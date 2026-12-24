@@ -4380,6 +4380,146 @@ fn migrate_block_params_come_from_the_older_state() {
     assert!(lines[1].starts_with("{ok,") && lines[1].contains("owner => <<\"guest\">>"), "{out}");
 }
 
+/// Builds `files` with `options`, NIFs included unless `no_nif`.
+fn build_bodies(files: &[(&str, &str)], options: &potion::Options, dir: &Path) -> Vec<potion::CompileOutput> {
+    let sources = files.iter().map(|(n, t)| (PathBuf::from(n), t.to_string())).collect();
+    let outs = potion::compile_sources_with(sources, &[], options).unwrap_or_else(|e| panic!("{}", e.render()));
+    for out in &outs {
+        let forms = potion::write_forms(out, dir).unwrap();
+        potion::erlc(&forms, dir).unwrap();
+        if !options.no_nif && out.rust.is_some() {
+            build_nif(out, dir);
+        }
+    }
+    outs
+}
+
+/// Runs `script` (Erlang, ending without `halt()`), returning its output.
+fn erl_output(dir: &Path, script: &str) -> String {
+    let output = Command::new("erl")
+        .args(["-noshell", "-pa"])
+        .arg(dir)
+        .args(["-eval", &format!("{script}, timer:sleep(100), halt(0).")])
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "erl failed for `{script}`:\n{text}");
+    text
+}
+
+#[test]
+fn rust_bodies() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // The example: the same results with Rust and with the bodies.
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("rust-bodies-{mode:?}"));
+        build_with("RustBodies.potion", &read_example("RustBodies.potion"), &dir, mode);
+        assert_erlang(&dir, &[&mode.probe("RustBodies"), "'Potion.RustBodies':demo() =:= {5.0, 5.0}"]);
+    }
+    let no_nif = potion::Options { no_nif: true, beam_fallback: true, ..Default::default() };
+    let dir = out_dir("rust-bodies-no-nif");
+    let outs = build_bodies(&[("RustBodies.potion", &read_example("RustBodies.potion"))], &no_nif, &dir);
+    let mut used: Vec<String> = outs.iter().flat_map(|o| o.bodies.clone()).collect();
+    used.sort();
+    assert_eq!(used, ["F64.hypot", "F64.sqrt"]);
+    assert_erlang(&dir, &["not 'Potion.RustBodies':'$potion_native'()", "'Potion.RustBodies':demo() =:= {5.0, 5.0}"]);
+
+    // Rust and the body give different results on purpose; `geo` (a Rust
+    // file of the "project") panics on a negative area.
+    let rs = std::env::temp_dir().join(format!("potion-test-geo-{}.rs", std::process::id()));
+    std::fs::write(&rs, "pub fn side(area: f64) -> f64 { if area < 0.0 { panic!(\"negative area\") } area.sqrt() }\n").unwrap();
+    let tell = "extern rust module f64 as F64 {\n\
+                    pure function sqrt(x: float): float { return 0.0 - 1.0; }\n\
+                }\n\
+                extern rust module geo as Geo {\n\
+                    pure function side(area: float): float { return 0.0; }\n\
+                }\n\
+                extern rust module nowhere as Nowhere {\n\
+                    pure function twice(x: float): float { return x * 2.0; }\n\
+                }\n\
+                module Tell {\n\
+                    export pure function root(x: float): float { return F64.sqrt(x); }\n\
+                    export pure function side(a: float): float { return Geo.side(a); }\n\
+                    export pure function twice(x: float): float { return Nowhere.twice(x); }\n\
+                    export pure function plain(x: int64): int64 { return x + 1; }\n\
+                    export function boxed(x: float): (float,) { return (F64.sqrt(x),); }\n\
+                }\n";
+    let rust = potion::RustSetup { modules: vec![("geo".into(), rs.clone())], ..Default::default() };
+    let panicked = "(try 'Potion.Tell':side(-1.0) catch error:{rust_panic, <<\"negative area\">>} -> raised end) =:= raised";
+    // Rust while the NIF is loaded, with or without `beam_fallback`; the
+    // module that is not found uses its body in the NIF too.
+    for fallback in [false, true] {
+        let dir = out_dir(&format!("rust-bodies-tell-{fallback}"));
+        let options = potion::Options { beam_fallback: fallback, rust: rust.clone(), ..Default::default() };
+        let outs = build_bodies(&[("Tell.potion", tell)], &options, &dir);
+        let warnings: Vec<String> = outs.iter().flat_map(|o| o.warnings.iter().map(|w| w.message.clone())).collect();
+        assert_eq!(warnings, ["Rust module `nowhere` not found; `twice` uses its Potion body"]);
+        assert_erlang(
+            &dir,
+            &[
+                "'Potion.Tell':'$potion_native'()",
+                "'Potion.Tell':root(4.0) =:= 2.0",
+                "'Potion.Tell':boxed(9.0) =:= {3.0}",
+                "'Potion.Tell':side(4.0) =:= 2.0",
+                panicked,
+                "'Potion.Tell':twice(1.5) =:= 3.0",
+                "'Potion.Tell':plain(1) =:= 2",
+            ],
+        );
+        if fallback {
+            // The NIF is not there: the BEAM copies, with the bodies, and one
+            // log line.
+            for so in std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "so")) {
+                std::fs::remove_file(so.path()).unwrap();
+            }
+            let text = erl_output(
+                &dir,
+                "true = not 'Potion.Tell':'$potion_native'(), -1.0 = 'Potion.Tell':root(4.0), 0.0 = 'Potion.Tell':side(-1.0), \
+                 {-1.0} = 'Potion.Tell':boxed(9.0), 2 = 'Potion.Tell':plain(1)",
+            );
+            assert_eq!(text.matches("the native code did not load").count(), 1, "{text}");
+        }
+    }
+    // `no_nif`: every body, and no log line.
+    let dir = out_dir("rust-bodies-tell-no-nif");
+    build_bodies(&[("Tell.potion", tell)], &potion::Options { rust: rust.clone(), ..no_nif.clone() }, &dir);
+    let text = erl_output(&dir, "true, -1.0 = 'Potion.Tell':root(4.0), 0.0 = 'Potion.Tell':side(-1.0), 3.0 = 'Potion.Tell':twice(1.5)");
+    assert!(!text.contains("did not load"), "{text}");
+    let _ = std::fs::remove_file(&rs);
+
+    // Errors.
+    let err = |src: &str, options: &potion::Options| compile_error(&[("Bad.potion", src)], options);
+    let bare = "extern rust module f64 as F64 {\n  pure function sqrt(x: float): float;\n}\n\
+                module Bad {\n  export pure function f(x: float): float { return F64.sqrt(x); }\n}\n";
+    let e = err(bare, &no_nif);
+    assert!(e.contains("`f64::sqrt` is a Rust function, which runs only in the NIF, and `no_nif` (`--no-nif`) is on: give it a Potion body"), "{e}");
+    let fallback = potion::Options { beam_fallback: true, ..Default::default() };
+    let e = err(bare, &fallback);
+    assert!(e.contains("`beam_fallback` (`--beam-fallback`) is on") && e.contains("give it a Potion body"), "{e}");
+    let e = err(&bare.replace("f64 as F64", "nowhere as F64").replace("f64::", "nowhere::"), &potion::Options::default());
+    assert!(e.contains("unknown Rust crate `nowhere`") && e.contains("or give it a Potion body"), "{e}");
+    // Never called: fine.
+    let unused = bare.replace("export pure function f(x: float): float { return F64.sqrt(x); }", "export function g(): int { return 1; }");
+    let dir = out_dir("rust-bodies-unused");
+    build_bodies(&[("Bad.potion", &unused)], &no_nif, &dir);
+    let e = err(
+        "extern rust module f64 as F64 {\n  pure function sqrt(x: float): float { return helper(x); }\n}\nmodule Bad { }\n",
+        &potion::Options::default(),
+    );
+    assert!(e.contains("`helper` is not a function of this extern block"), "{e}");
+    let e = err("extern module math {\n  function sqrt(x: float): float { return x; }\n}\nmodule Bad { }\n", &potion::Options::default());
+    assert!(e.contains("only functions of an `extern rust module` may have a Potion body"), "{e}");
+    // A body follows the rules of pure functions, even when nothing calls it.
+    let e = err(
+        "extern rust module f64 as F64 {\n  pure function sqrt(x: float): float { return \"no\"; }\n}\nmodule Bad { }\n",
+        &potion::Options::default(),
+    );
+    assert!(e.contains("string"), "{e}");
+}
+
 #[test]
 fn conditional_example() {
     if !have_erlang() {
