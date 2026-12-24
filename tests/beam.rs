@@ -371,6 +371,23 @@ module Edges {
     export pure function back64(x: int): int64 {
         return (int64) (x * 2);
     }
+
+    export pure function truncate(x: float): int {
+        return (int) x;
+    }
+
+    export pure function widen(n: int): float {
+        return (float) n;
+    }
+
+    // A literal past 64 bits: the BEAM copy.
+    export pure function plus_big(x: int): int {
+        return 99999999999999999999 + x;
+    }
+
+    export pure function times_big(x: int, m: int): int {
+        return x * 99999999999999999999 % m;
+    }
 }
 "#;
     let checks = [
@@ -395,6 +412,11 @@ module Edges {
         "'Potion.Edges':back64(4611686018427387903) =:= 9223372036854775806",
         "try 'Potion.Edges':back64(4611686018427387904) of _ -> false catch error:int_overflow -> true end",
         "try 'Potion.PureInt':square64(4000000000) of _ -> false catch error:int_overflow -> true end",
+        "'Potion.Edges':truncate(-2.7) =:= -2",
+        "'Potion.Edges':truncate(1.0e30) =:= 1000000000000000019884624838656",
+        "'Potion.Edges':widen(100000000000000000000) =:= 1.0e20",
+        "'Potion.Edges':plus_big(1) =:= 100000000000000000000",
+        "'Potion.Edges':times_big(3, 1000007) =:= 897104",
     ];
     for mode in ALL_MODES {
         let dir = out_dir(&format!("pure-int-{mode:?}"));

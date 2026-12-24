@@ -30,6 +30,10 @@
 //! answers `'$potion_retry'` (recursion or call-count limit of a normal
 //! scheduler), `'f$nif_dirty'`, the same code on a dirty CPU scheduler. Both
 //! stubs raise `{potion_nif_not_loaded, Module}` until the NIF is loaded.
+//! The exception are functions that use `int`: they have a `$beam` body, run
+//! when a number leaves 64 bits (`'$potion_fallback'`, or
+//! `{'$potion_resume', ...}` from a self tail call's round; see
+//! `rustgen::Plan`).
 //!
 //! Modules with pure functions also get `'$potion_native'/0` (exported; `false`
 //! in BEAM, `true` once the NIF is loaded) and an `on_load` hook that loads

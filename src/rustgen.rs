@@ -22,6 +22,12 @@
 //!   three the NIF answers `'$potion_fallback'` and the wrapper runs the BEAM
 //!   body, which produces the result or raises the error.
 //!
+//! A function that uses `int` (or reaches one that does) has a BEAM body in
+//! both cases: on `Overflow` (and for an `int` argument beyond 64 bits) its
+//! NIF answers `'$potion_fallback'`, or `{'$potion_resume', ...}` with the
+//! parameters of its self tail call's round, and the BEAM body takes over.
+//! The other reasons behave as above. See [`Plan`].
+//!
 //! Self tail calls (`return f(...)` inside `f`) become loops, so tail-recursive
 //! functions do not use stack depth.
 
@@ -891,8 +897,9 @@ fn expr(m: &str, e: &Expr) -> String {
         ExprKind::TypeArgs(inner, _) => expr(m, inner),
         ExprKind::Int(text) => match text.parse::<i64>() {
             Ok(n) => format!("{n}i64"),
-            // A literal beyond i64: only the BEAM can handle this function.
-            Err(_) => "(return Err(Fb::Overflow))".to_string(),
+            // A literal beyond i64: only the BEAM can handle this function
+            // (typed, so it can be a method's receiver).
+            Err(_) => "{ return Err(Fb::Overflow); 0i64 }".to_string(),
         },
         ExprKind::Float(text) => format!("{text}_f64"),
         ExprKind::Bool(b) => b.to_string(),
@@ -901,8 +908,9 @@ fn expr(m: &str, e: &Expr) -> String {
         ExprKind::ToFloat(a) => format!("({} as f64)", expr(m, a)),
         ExprKind::Cast(target, a) => match (&a.ty, target) {
             // trunc toward zero; outside i64 the BEAM body raises int_overflow.
-            (Some(Type::Float), Type::Int64) => format!("trunc_i64({})?", expr(m, a)),
-            (Some(Type::Int64), Type::Float) => format!("({} as f64)", expr(m, a)),
+            // (Outside i64, an `int` falls back to the BEAM copy.)
+            (Some(Type::Float), Type::Int64 | Type::Int) => format!("trunc_i64({})?", expr(m, a)),
+            (Some(Type::Int64 | Type::Int), Type::Float) => format!("({} as f64)", expr(m, a)),
             _ => expr(m, a),
         },
         ExprKind::Cond(c, a, b) => format!("(if {} {{ {} }} else {{ {} }})", expr(m, c), expr(m, a), expr(m, b)),

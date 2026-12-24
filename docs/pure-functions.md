@@ -336,8 +336,9 @@ than calling a NIF. With `int64` (and `mulmod` written as double-and-add,
 since its product cannot leave 64 bits) `is_prime(2^63-25)` raised
 `int_overflow`. Keeping a self tail call's round costs little: summing the
 Collatz steps of 1..3000 takes 302 µs with `int` and 278 µs with `int64`;
-with a number past 64 bits in the last round it takes 318 µs, where
-starting again in the BEAM would add the 450 µs of the BEAM copy.
+with a number past 64 bits in the last round it takes 318 µs. Starting
+again in the BEAM copy instead would cost about the 450 µs the BEAM copy
+takes for the whole run (an estimate).
 
 With small numbers the gap is small: `fib(20)` 200 times takes 6 ms as a NIF
 and 8 ms on the BEAM.
