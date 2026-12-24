@@ -193,6 +193,10 @@ module Listen {
         };
     }
 
+    export function port(options: Options): int {
+        return Keyword.get(options, :port) |> Option.unwrap_or(80);
+    }
+
     export function ipv4(): bool {
         return proplists.get_bool(:inet, [port: 4000, :inet]);
     }
@@ -215,6 +219,13 @@ module Listen {
 - In a pattern, `[port: p, ...rest]` matches a list whose first entry is
   `(:port, p)`. There `x: int` is an entry too: to check the type of an
   element, write `(x: int)`.
+- The lib's `Keyword` reads them. The key is an atom literal, and the
+  result's type comes from it: on a `[port: int, :inet]`,
+  `Keyword.get(options, :port)` is an `Option<int>` (the first entry with
+  the key), `Keyword.get_all(options, :port)` a `list<int>` (all of them, in
+  order), and `Keyword.has(options, :inet)` a `bool` (true for the atom
+  `:inet` and for an entry `(:inet, _)`). A key the type does not have is
+  an error, as is `get` of a key that is only there as an atom.
 
 ## Maps
 
@@ -3068,6 +3079,7 @@ module LibTour {
 | `Task` | work in another process: `start(work)`, `await(t)`, `await_within(t, ms)`, `stop(t)`, `map(xs, f)`, `map_limit(xs, limit, f)` (see [tasks](#tasks)) |
 | `Stream` | lazy streams: `from(xs)`, `range(from, to)`, `iterate(start, next)`, `unfold(start, step)`; `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`; `to_list`, `reduce`, `each`, `first`, `find` (see [streams](#streams)) |
 | `Regex` | `matches(text, re)`: `bool`; `find(text, re)`: `Option<string>`; `find_all(text, re)`: `list<string>`; `replace(text, re, with)`, `split(text, re)`; `captures(text, re)`: `Option<list<string>>`; `parse(pattern, flags = "")`: `Option<regex>` (see [regular expressions](#regular-expressions)) |
+| `Keyword` | on a [keyword list](#keyword-lists), with an atom literal key: `get(options, :key)`: `Option<V>`; `get_all(options, :key)`: `list<V>`; `has(options, :key)`: `bool` |
 | `Option` | `unwrap_or(o, default)`, `map(o, f)` |
 | `Result` | `map(r, f)`, `map_error(r, f)`, `unwrap_or(r, default)` |
 

@@ -1,0 +1,39 @@
+/// Reading [keyword lists](language.md#keyword-lists), `[port: 4000, :inet]`.
+/// The key is written as an atom literal, and the type of the result comes
+/// from it: on a `[port: int, :inet]`, `Keyword.get(options, :port)` is an
+/// `Option<int>`. A key the list's type does not have is a compile error.
+module Keyword {
+    /// The value of the first entry with `key`, or `:none`.
+    export function get<T>(options: list<(atom, T) | atom>, key: atom): Option<T> {
+        for (const entry in options) {
+            if (const (k: atom, value) = entry) {
+                if (k == key) {
+                    return (:ok, value);
+                }
+            }
+        }
+        return :none;
+    }
+
+    /// The values of every entry with `key`, in order.
+    export function get_all<T>(options: list<(atom, T) | atom>, key: atom): list<T> {
+        return [(k: atom, value) in options if k == key -> value];
+    }
+
+    /// Whether the list holds the atom `key` (`:inet`) or an entry with it
+    /// (`(:port, _)`).
+    export function has<T>(options: list<(atom, T) | atom>, key: atom): bool {
+        for (const entry in options) {
+            // (A string-keyed entry, `("x-id", _)`, is neither.)
+            if (entry == key) {
+                return true;
+            }
+            if (const (k: atom, _) = entry) {
+                if (k == key) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+}

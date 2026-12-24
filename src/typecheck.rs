@@ -3330,6 +3330,20 @@ impl FnCtx<'_> {
                         span,
                     ));
                 }
+                // `Keyword.get(options, :port)`: the result's type comes from
+                // the key.
+                if sig.lib && m == "Keyword" && matches!(func.as_str(), "get" | "get_all" | "has") && args.len() == 2 {
+                    let t = self.keyword_call(func, args, scopes, span)?;
+                    e.kind = ExprKind::ExternCall(ExternCall {
+                        module: crate::codegen::beam_module("Keyword"),
+                        function: func.clone(),
+                        args: std::mem::take(args),
+                        check: false,
+                        rust: None,
+                    });
+                    e.ty = Some(t.clone());
+                    return Ok(t);
+                }
                 // `Task.await_within` of a `task<void>`: `:ok | :none`.
                 if sig.lib && m == "Task" && func == "await_within" && args.len() == 2 {
                     if let Type::Native(n, ts) = self.expr(&mut args[0].clone(), scopes)? {
@@ -5400,6 +5414,58 @@ impl FnCtx<'_> {
         let t = result?;
         e.ty = Some(t.clone());
         Ok(t)
+    }
+
+    /// The type of `Keyword.get`, `get_all` or `has` on a keyword list,
+    /// from the key, an atom literal.
+    fn keyword_call(&self, func: &str, args: &mut [Expr], scopes: &Scopes, span: Span) -> Result<Type> {
+        let lt = self.expr(&mut args[0], scopes)?;
+        let Type::List(elem) = &lt else {
+            return Err(CompileError::new(format!("`Keyword.{func}` reads a keyword list, as in `[port: 4000, :inet]`, found `{lt}`"), args[0].span));
+        };
+        let ExprKind::Atom(key) = &args[1].kind else {
+            return Err(CompileError::new(
+                format!("the key of `Keyword.{func}` is written as an atom, as in `Keyword.{func}(options, :port)`: the type of the result comes from it"),
+                args[1].span,
+            ));
+        };
+        let key = key.clone();
+        self.expr(&mut args[1], scopes)?;
+        let mut values = Vec::new();
+        let mut bare = false;
+        for m in elem.members() {
+            match m {
+                Type::Tuple(ts) if ts.len() == 2 && (ts[0] == Type::AtomLit(key.clone()) || ts[0] == Type::Atom) => values.push(ts[1].clone()),
+                Type::AtomLit(a) if *a == key => bare = true,
+                Type::Atom => bare = true,
+                _ => {}
+            }
+        }
+        if values.is_empty() && !(func == "has" && bare) {
+            let mut keys: Vec<String> = Vec::new();
+            for m in elem.members() {
+                match m {
+                    Type::Tuple(ts) if ts.len() == 2 => match &ts[0] {
+                        Type::AtomLit(k) => keys.push(format!("`:{k}`")),
+                        Type::String => keys.push("string keys".into()),
+                        _ => {}
+                    },
+                    Type::AtomLit(a) if func == "has" => keys.push(format!("`:{a}`")),
+                    _ => {}
+                }
+            }
+            keys.dedup();
+            let has = if keys.is_empty() { format!("it has no {}", if func == "has" { "keys or atoms" } else { "keys" }) } else { format!("it has {}", keys.join(", ")) };
+            let what = if func == "has" { format!("holds neither `:{key}` nor `(:{key}, ...)`") } else { format!("has no key `:{key}`") };
+            let hint = if bare { format!(" (`:{key}` is there as an atom: `Keyword.has(options, :{key})` tells if it is)") } else { String::new() };
+            return Err(CompileError::new(format!("a `{lt}` {what}: {has}{hint}"), span));
+        }
+        let value = common_type(&values);
+        Ok(match func {
+            "get" => Type::Union(vec![Type::Tuple(vec![Type::AtomLit("ok".into()), value]), Type::AtomLit("none".into())]),
+            "get_all" => Type::list(value),
+            _ => Type::Bool,
+        })
     }
 
     /// `expr`, with the expected type passed to a lambda (its parameter

@@ -1,6 +1,7 @@
 // Keyword lists: `[port: 4000, :inet]` is the list `[(:port, 4000), :inet]`,
 // the options and settings lists of Erlang and Elixir. The type is written
 // the same way: `[port: int, :inet]` is `list<(:port, int) | :inet>`.
+// `Keyword` reads them, with the type the key has in the list's type.
 // Run: potion run examples/KeywordLists.potion demo
 
 // Erlang's proplists reads such lists.
@@ -30,9 +31,15 @@ module KeywordLists {
         return [[key]: "web", ...options, ...(verbose ? [:verbose] : [])];
     }
 
-    export function demo(): (string, Options, bool, list<atom | string>) {
+    // `Keyword.get(options, :port)` is an `Option<int>`: the first one.
+    function port(options: Options): int {
+        return Keyword.get(options, :port) |> Option.unwrap_or(80);
+    }
+
+    export function demo(): (string, Options, bool, list<atom | string>, (int, int, bool)) {
         const options: Options = [port: 4000, :inet, "x-request-id": "a1", port: 4001];
         const named = with_name(options, true);
-        return (describe(options), named, proplists.get_bool(:verbose, named), proplists.get_keys(named));
+        const read = (port(options), List.length(Keyword.get_all(options, :port)), Keyword.has(options, :inet));
+        return (describe(options), named, proplists.get_bool(:verbose, named), proplists.get_keys(named), read);
     }
 }

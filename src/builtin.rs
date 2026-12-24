@@ -25,6 +25,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("Float.potion", include_str!("../lib/Float.potion")),
     ("Int.potion", include_str!("../lib/Int.potion")),
     ("Json.potion", include_str!("../lib/Json.potion")),
+    ("Keyword.potion", include_str!("../lib/Keyword.potion")),
     ("List.potion", include_str!("../lib/List.potion")),
     ("Map.potion", include_str!("../lib/Map.potion")),
     ("Option.potion", include_str!("../lib/Option.potion")),

@@ -8652,7 +8652,7 @@ fn keyword_lists() {
     let text = String::from_utf8_lossy(&out.stdout).split_whitespace().collect::<String>();
     assert_eq!(
         text,
-        r#"{<<"port4000first,then3more">>,[{name,<<"web">>},{port,4000},inet,{<<"x-request-id">>,<<"a1">>},{port,4001},verbose],true,[name,port,inet,verbose,<<"x-request-id">>]}"#,
+        r#"{<<"port4000first,then3more">>,[{name,<<"web">>},{port,4000},inet,{<<"x-request-id">>,<<"a1">>},{port,4001},verbose],true,[name,port,inet,verbose,<<"x-request-id">>],{4000,2,true}}"#,
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -8668,6 +8668,11 @@ fn keyword_lists() {
         ("    export function a(): Opts { return [:inet, ...[port: true]]; }", "found `(:port, bool)`"),
         ("    export function a(o: Opts): int { return match (o) { [port: int] -> 1, _ -> 0 }; }", "in a list pattern `x: int` is a keyword entry: to check the type of an element write `(x: int)`"),
         ("    export function a(): list<int> { return []; }\n    type Bad = [];", "a keyword list type names its entries"),
+        ("    export function a(o: Opts): int { return Keyword.get(o, :prot) |> Option.unwrap_or(1); }", "a `list<(:port, int) | (:startup_log, bool) | :inet>` has no key `:prot`: it has `:port`, `:startup_log`"),
+        ("    export function a(o: Opts): bool { return Keyword.has(o, :x); }", "holds neither `:x` nor `(:x, ...)`: it has `:port`, `:startup_log`, `:inet`"),
+        ("    export function a(o: Opts): int { const k = :port; return Keyword.get(o, k) |> Option.unwrap_or(1); }", "the key of `Keyword.get` is written as an atom"),
+        ("    export function a(o: Opts): bool { return Keyword.get(o, :inet) == :none; }", "`:inet` is there as an atom: `Keyword.has(options, :inet)` tells if it is"),
+        ("    export function a(o: Opts): string { return Keyword.get(o, :port) |> Option.unwrap_or(\"x\"); }", "mismatch"),
     ] {
         let e = compile_error(&[("K.potion", &module(body))], &options);
         assert!(e.contains(error), "{body}: {e}");
