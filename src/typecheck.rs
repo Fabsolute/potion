@@ -40,7 +40,28 @@ pub struct Sig {
     /// For typed clauses: each definition's parameter types and return type
     /// (a call takes the one its arguments fit).
     pub overloads: Vec<(Vec<Type>, Type)>,
+    /// On the [`INTERFACE`] entry of an interface, and on the [`STRUCT`]
+    /// entry of a struct that implements interfaces.
+    pub iface: Option<IfaceSig>,
 }
+
+/// What callers need of an interface ([`INTERFACE`] entry), or of the
+/// interfaces a struct implements ([`STRUCT`] entry).
+#[derive(Debug, Clone, Default)]
+pub struct IfaceSig {
+    /// `for T`: the implementing type's name in the functions' types.
+    pub target: String,
+    /// The functions without a default body.
+    pub required: Vec<String>,
+    /// The functions with one (copied into each struct that does not write
+    /// its own).
+    pub defaults: Vec<Function>,
+    /// A struct's interfaces, `Container<A>` with the struct's parameters.
+    pub implements: Vec<(Type, Span)>,
+}
+
+/// The key of an interface's own entry in its interface.
+pub const INTERFACE: &str = " interface";
 
 /// The key of a struct's own entry in its interface (no function has a
 /// name with a space).
@@ -115,9 +136,10 @@ pub type Interfaces = HashMap<String, Interface>;
 /// Signatures of every function of a parsed (not necessarily checked) module,
 /// and for a struct its fields (under [`STRUCT`]).
 pub fn interface(module: &Module) -> Interface {
-    let mut out: Interface = module
-        .functions
-        .iter()
+    // An interface's functions: those with a default body and the others.
+    let own: Vec<&Function> = if module.interface.is_some() { module.functions.iter().chain(&module.natives).collect() } else { module.functions.iter().collect() };
+    let mut out: Interface = own
+        .into_iter()
         .map(|f| {
             let sig = Sig {
                 type_params: f.type_params.clone(),
@@ -142,6 +164,7 @@ pub fn interface(module: &Module) -> Interface {
                 } else {
                     Vec::new()
                 },
+                iface: None,
             };
             (f.name.clone(), sig)
         })
@@ -163,6 +186,7 @@ pub fn interface(module: &Module) -> Interface {
             names: Vec::new(),
             defaults: Vec::new(),
             overloads: Vec::new(),
+            iface: (!module.implements.is_empty()).then(|| IfaceSig { implements: module.implements.clone(), ..Default::default() }),
         };
         if module.server {
             out.insert(SERVER.to_string(), sig.clone());
@@ -174,6 +198,32 @@ pub fn interface(module: &Module) -> Interface {
             out.insert("start_detached".to_string(), starter);
         }
         out.insert(STRUCT.to_string(), sig);
+    }
+    if let (Some(decl), Some(ty)) = (&module.interface, module.interface_type()) {
+        let sig = Sig {
+            type_params: module.type_params.clone(),
+            params: Vec::new(),
+            ret: ty,
+            pure: false,
+            exported: true,
+            external: None,
+            lib: false,
+            receives: None,
+            inline: false,
+            fields: None,
+            handler: None,
+            names: Vec::new(),
+            defaults: Vec::new(),
+            overloads: Vec::new(),
+            iface: Some(IfaceSig {
+                target: decl.target.clone(),
+                // (Once checked, the compiler keeps the defaults in `natives` too.)
+                required: module.natives.iter().filter(|f| f.body.is_empty()).map(|f| f.name.clone()).collect(),
+                defaults: module.functions.iter().chain(&module.natives).filter(|f| !f.body.is_empty()).cloned().collect(),
+                implements: Vec::new(),
+            }),
+        };
+        out.insert(INTERFACE.to_string(), sig);
     }
     if let Some(sup) = &module.supervisor {
         // Its children in order: a server as `server<S>` under its name, a
@@ -213,6 +263,7 @@ pub fn interface(module: &Module) -> Interface {
             names: Vec::new(),
             defaults: Vec::new(),
             overloads: Vec::new(),
+            iface: None,
         };
         out.insert("start".to_string(), base.clone());
         out.insert(SUPERVISOR.to_string(), Sig { fields: Some(children), ..base });
@@ -272,6 +323,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
                 names: f.params.iter().map(|p| p.shown().to_string()).collect(),
                 defaults: Vec::new(),
                 overloads: Vec::new(),
+                iface: None,
             };
             (f.name.clone(), sig)
         })
@@ -507,6 +559,201 @@ fn entry_paths(entry: &StructField, lookup: &dyn Fn(&str) -> Option<Vec<StructFi
     Ok(out)
 }
 
+/// `function add<U>(a: Euro, b: U): Euro`, for messages.
+fn shown_signature(name: &str, type_params: &[String], params: &[(String, Type)], ret: &Type) -> String {
+    let tps = if type_params.is_empty() { String::new() } else { format!("<{}>", type_params.join(", ")) };
+    let ps: Vec<String> = params.iter().map(|(n, t)| format!("{n}: {t}")).collect();
+    let ret = if *ret == Type::Void { String::new() } else { format!(": {ret}") };
+    format!("function {name}{tps}({}){ret}", ps.join(", "))
+}
+
+/// An interface on its own: its functions' signatures (the default bodies
+/// are checked in each struct that takes them).
+fn check_interface(module: &mut Module, _others: &Interfaces) -> Result<()> {
+    let decl = module.interface.clone().expect("an interface");
+    let n = module.type_params.len() + 1;
+    for f in module.functions.iter().chain(&module.natives) {
+        let own = &f.type_params[n..];
+        let mut vars = Vec::new();
+        for p in &f.params {
+            p.ty.vars(&mut vars);
+        }
+        f.ret.vars(&mut vars);
+        if let Some(v) = own.iter().find(|v| !vars.contains(v)) {
+            return Err(CompileError::new(format!("type parameter `{v}` of `{}` is not used by its parameters or its result", f.name), f.span));
+        }
+        for p in &f.params {
+            if p.ty == Type::Void {
+                return Err(CompileError::new(format!("parameter `{}` cannot have type `void`", p.name), p.span));
+            }
+        }
+        if f.handler.is_some() || f.receives.is_some() || f.inline || f.pure {
+            return Err(CompileError::new(format!("`{}`: an interface's functions are plain functions", f.name), f.span));
+        }
+        let _ = &decl;
+    }
+    module.lints.clear();
+    Ok(())
+}
+
+/// A struct's `: Money, Node`: checks that it writes each function of
+/// each interface with the right signature, and copies in the default
+/// bodies it does not write. Returns the names of the copies.
+fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, String, Span)>> {
+    let mut copied = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for (t, span) in &module.implements {
+        if let Type::Interface(n, _) = t {
+            if seen.contains(n) {
+                return Err(CompileError::new(format!("`{}` is listed twice: a struct implements an interface once", n.rsplit('.').next().unwrap_or(n)), *span));
+            }
+            seen.push(n.clone());
+        }
+    }
+    let me = module.struct_type();
+    for (t, span) in module.implements.clone() {
+        let span = span;
+        let Type::Interface(iname, args) = &t else {
+            return Err(CompileError::new(format!("`{t}` is not an interface: after `:` come the interfaces it implements"), span));
+        };
+        let short = iname.rsplit('.').next().unwrap_or(iname);
+        if module.server {
+            return Err(CompileError::new("a server cannot implement interfaces yet", span));
+        }
+        let Some(iface) = others.get(iname.as_str()) else {
+            return Err(CompileError::new(format!("unknown interface `{short}`"), span));
+        };
+        let head = &iface[INTERFACE];
+        let info = head.iface.as_ref().expect("an interface entry");
+        let me = me.clone().expect("a struct");
+        let iparams = head.type_params.clone();
+        let subst_of = |own: &[String], theirs: &[String]| {
+            let me = me.clone();
+            let args = args.clone();
+            let iparams = iparams.clone();
+            let target = info.target.clone();
+            let (own, theirs) = (own.to_vec(), theirs.to_vec());
+            move |v: &str| -> Option<Type> {
+                if v == target {
+                    return Some(me.clone());
+                }
+                if let Some(i) = iparams.iter().position(|p| p == v) {
+                    return Some(args[i].clone());
+                }
+                theirs.iter().position(|p| p == v).map(|i| Type::Var(own.get(i).cloned().unwrap_or_else(|| v.to_string())))
+            }
+        };
+        let mut names: Vec<&String> = info.required.iter().chain(info.defaults.iter().map(|f| &f.name)).collect();
+        names.sort();
+        for name in names {
+            let sig = &iface[name.as_str()];
+            let theirs: Vec<String> = sig.type_params[iparams.len() + 1..].to_vec();
+            let written = module.functions.iter().find(|f| f.name == *name);
+            // A struct's function also names the struct's type parameters
+            // (`items<A>(p: Page<A>)`): the interface function's own come last.
+            let own: Vec<String> = written
+                .map(|f| f.type_params[f.type_params.len().saturating_sub(theirs.len())..].to_vec())
+                .unwrap_or_else(|| theirs.clone());
+            let f = subst_of(&own, &theirs);
+            let want: Vec<Type> = sig.params.iter().map(|p| p.subst(&f)).collect::<std::result::Result<_, _>>().map_err(|m| CompileError::new(m, span))?;
+            let want_ret = sig.ret.subst(&f).map_err(|m| CompileError::new(m, span))?;
+            let names: Vec<String> = if sig.names.is_empty() { (1..=want.len()).map(|i| format!("arg{i}")).collect() } else { sig.names.clone() };
+            let expected = shown_signature(name, &own, &names.iter().cloned().zip(want.iter().cloned()).collect::<Vec<_>>(), &want_ret);
+            match written {
+                Some(w) => {
+                    let got: Vec<Type> = w.params.iter().map(|p| p.ty.clone()).collect();
+                    if w.handler.is_some() || w.clauses == Clauses::Typed || got != want || w.ret != want_ret || w.type_params.len() < theirs.len() {
+                        let shown = shown_signature(name, &w.type_params, &w.params.iter().map(|p| (p.shown().to_string(), p.ty.clone())).collect::<Vec<_>>(), &w.ret);
+                        return Err(CompileError::new(
+                            format!("`{name}` implements `{short}`, so its signature is `{expected}`, and here it is `{shown}`"),
+                            w.span,
+                        ));
+                    }
+                    if w.visibility != Visibility::Export {
+                        return Err(CompileError::new(format!("`{name}` implements `{short}`, so it is exported: mark it `export`"), w.span));
+                    }
+                }
+                None if info.required.contains(name) => {
+                    return Err(CompileError::new(
+                        format!("`{}` implements `{short}`, so it writes `export {expected}`", module.name.rsplit('.').next().unwrap_or(&module.name)),
+                        span,
+                    ));
+                }
+                None => {
+                    if module.fields.as_ref().is_some_and(|fs| fs.iter().any(|x| x.name == *name)) {
+                        return Err(CompileError::new(format!("`{name}` is both a field of `{}` and a function of `{short}`", module.name), span));
+                    }
+                    // The default body, with `T` and the interface's
+                    // parameters replaced.
+                    let mut copy = info.defaults.iter().find(|d| d.name == *name).cloned().expect("a default");
+                    copy.type_params = theirs.clone();
+                    let mut tmp = Module { functions: vec![copy], natives: Vec::new(), fields: None, implements: Vec::new(), types: Vec::new(), supervisor: None, interface: None, ..module.clone() };
+                    tmp.externs.clear();
+                    tmp.type_defaults.clear();
+                    let g = subst_of(&theirs, &theirs);
+                    crate::parser::each_type(&mut tmp, &mut |t: &mut Type, sp: Span, _: &[String]| {
+                        *t = t.subst(&g).map_err(|m| CompileError::new(m, sp))?;
+                        Ok(())
+                    })?;
+                    let mut copy = tmp.functions.pop().expect("the copy");
+                    // The struct's type parameters it uses come first, as a
+                    // struct's own functions name them.
+                    let mut used = Vec::new();
+                    copy.params.iter().for_each(|p| p.ty.vars(&mut used));
+                    copy.ret.vars(&mut used);
+                    let mut tps: Vec<String> = module.type_params.iter().filter(|p| used.contains(p)).cloned().collect();
+                    tps.extend(theirs.iter().cloned());
+                    copy.type_params = tps;
+                    copied.push((copy.name.clone(), short.to_string(), span));
+                    module.functions.push(copy);
+                }
+            }
+        }
+    }
+    Ok(copied)
+}
+
+/// The functions a struct gets from the default bodies of its interfaces,
+/// in its interface (as [`implement`] copies them in).
+fn default_sigs(all: &mut Interfaces) {
+    let mut add: Vec<(String, String, Sig)> = Vec::new();
+    for (sname, iface) in all.iter() {
+        let Some(info) = iface.get(STRUCT).and_then(|s| s.iface.as_ref().map(|i| (s, i))) else { continue };
+        let (ssig, info) = info;
+        let me = Type::Struct(sname.clone(), ssig.type_params.iter().map(|p| Type::Var(p.clone())).collect());
+        for (t, _) in &info.implements {
+            let Type::Interface(i, args) = t else { continue };
+            let Some(their) = all.get(i.as_str()) else { continue };
+            let Some(head) = their.get(INTERFACE) else { continue };
+            let Some(hinfo) = &head.iface else { continue };
+            for d in &hinfo.defaults {
+                if iface.contains_key(&d.name) || add.iter().any(|(s, n, _)| s == sname && *n == d.name) {
+                    continue;
+                }
+                let Some(raw) = their.get(&d.name) else { continue };
+                let f = |v: &str| -> Option<Type> {
+                    if v == hinfo.target {
+                        return Some(me.clone());
+                    }
+                    head.type_params.iter().position(|p| p == v).map(|k| args[k].clone())
+                };
+                let (Ok(params), Ok(ret)) = (raw.params.iter().map(|p| p.subst(&f)).collect::<std::result::Result<Vec<_>, _>>(), raw.ret.subst(&f)) else { continue };
+                let mut used = Vec::new();
+                params.iter().for_each(|p| p.vars(&mut used));
+                ret.vars(&mut used);
+                let mut type_params: Vec<String> = ssig.type_params.iter().filter(|p| used.contains(p)).cloned().collect();
+                type_params.extend(raw.type_params[head.type_params.len() + 1..].iter().cloned());
+                add.push((sname.clone(), d.name.clone(), Sig { type_params, params, ret, exported: true, lib: ssig.lib, ..raw.clone() }));
+            }
+        }
+    }
+    for (s, n, sig) in add {
+        if let Some(i) = all.get_mut(&s) {
+            i.insert(n, sig);
+        }
+    }
+}
+
 /// Checks a module that may call the modules in `others`.
 pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
     let mut receives = HashMap::new();
@@ -588,9 +835,14 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             }
         }
     }
+    if module.interface.is_some() {
+        return check_interface(module, others);
+    }
+    let copied = implement(module, others)?;
     let server_self = check_server(module)?;
     let sigs = interface(module);
-    let all = add_externs(module, others)?;
+    let mut all = add_externs(module, others)?;
+    default_sigs(&mut all);
     let others = &all;
     // `server<T>` names a server.
     let is_server = |s: &str| (s == module.name && module.server) || others.get(s).is_some_and(|i| i.contains_key(SERVER));
@@ -670,6 +922,16 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         let own = sigs.get(STRUCT).map(|sig| (module.name.clone(), sig));
         for (name, sig) in others.iter().filter_map(|(n, i)| i.get(STRUCT).map(|s| (n.clone(), s))).chain(own) {
             s.insert(name, (sig.type_params.clone(), sig.params.clone()));
+        }
+    });
+    IMPLEMENTS.with(|s| {
+        let mut s = s.borrow_mut();
+        s.clear();
+        let own = sigs.get(STRUCT).map(|sig| (module.name.clone(), sig));
+        for (name, sig) in others.iter().filter_map(|(n, i)| i.get(STRUCT).map(|s| (n.clone(), s))).chain(own) {
+            if let Some(info) = &sig.iface {
+                s.insert(name, (sig.type_params.clone(), info.implements.iter().map(|(t, _)| t.clone()).collect()));
+            }
         }
     });
     buildable(module)?;
@@ -797,7 +1059,11 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         };
         // The body shares the parameters' scope: `let n` cannot redeclare one.
         LETS.with(|l| l.borrow_mut().clear());
-        let returns = ctx.stmts(&mut f.body, &mut scopes)?;
+        let returns = ctx.stmts(&mut f.body, &mut scopes).map_err(|e| match copied.iter().find(|(n, _, _)| *n == f.name) {
+            // A default body copied in: told at the struct's `: Money`.
+            Some((n, iface, span)) => CompileError::new(format!("the default body of `{iface}.{n}` does not fit `{}`: {}", module.name.rsplit('.').next().unwrap_or(&module.name), e.message), *span),
+            None => e,
+        })?;
         let lets = LETS.with(|l| std::mem::take(&mut *l.borrow_mut()));
         if !f.name.starts_with(EXTERN_BODY_PREFIX) {
             let assigned = ASSIGNED.with(|a| a.borrow().clone());
@@ -1180,6 +1446,27 @@ thread_local! {
     /// The structs the module being checked can see: type parameters and
     /// field types, for the coverage check.
     static STRUCTS: std::cell::RefCell<HashMap<String, (Vec<String>, Vec<Type>)>> = Default::default();
+    /// The interfaces each struct the module being checked can see
+    /// implements (`Container<A>`, with the struct's type parameters).
+    static IMPLEMENTS: std::cell::RefCell<HashMap<String, (Vec<String>, Vec<Type>)>> = Default::default();
+}
+
+/// The type arguments of interface `iface` for struct `s<args>`, if `s`
+/// implements it: `Container<int>` for `Page<int>`.
+fn implemented(s: &str, args: &[Type], iface: &str) -> Option<Vec<Type>> {
+    IMPLEMENTS.with(|m| {
+        let m = m.borrow();
+        let (params, ifaces) = m.get(s)?;
+        ifaces.iter().find_map(|t| match t {
+            Type::Interface(n, iargs) if n == iface => Some(
+                iargs
+                    .iter()
+                    .map(|a| a.subst(&|v| params.iter().position(|p| p == v).and_then(|i| args.get(i).cloned())).unwrap_or_else(|_| a.clone()))
+                    .collect(),
+            ),
+            _ => None,
+        })
+    })
 }
 
 /// Recursive types and structs need a value that can be built without
@@ -2278,6 +2565,8 @@ impl FnCtx<'_> {
                             None => return self.method_value(e, scopes),
                         }
                     }
+                    // `money.label`: the function with `money` filled in.
+                    Type::Interface(..) => return self.method_value(e, scopes),
                     Type::Map(kt, vt) if !has_unknown(&tt) && (**kt == Type::Atom || list_widens(&Type::Atom, kt)) => (**vt).clone(),
                     Type::Map(kt, _) if !has_unknown(&tt) => {
                         return Err(CompileError::new(
@@ -2467,6 +2756,10 @@ impl FnCtx<'_> {
                     let sig = self.sigs.get(f.as_str()).cloned().ok_or_else(|| CompileError::new(format!("unknown function `{f}`"), span))?;
                     return self.function_value(e, None, &f, &sig, scopes);
                 }
+                if self.is_interface(&m) {
+                    let sig = self.iface_fn_sig(&m, &f, None, span)?;
+                    return self.function_value(e, Some(&m), &f, &sig, scopes);
+                }
                 self.check_private(&m, span)?;
                 let iface = self.others.get(m.as_str()).ok_or_else(|| {
                     CompileError::new(
@@ -2580,6 +2873,10 @@ impl FnCtx<'_> {
                     .get(name.as_str())
                     .ok_or_else(|| CompileError::new(format!("unknown function `{name}`"), span))?;
                 self.call(name, sig, args, scopes, span)?
+            }
+            ExprKind::RemoteCall(m, func, args) if self.is_interface(m) => {
+                let sig = self.iface_fn_sig(m, func, None, span)?;
+                self.call(&format!("{m}.{func}"), &sig, args, scopes, span)?
             }
             ExprKind::RemoteCall(m, func, args) => {
                 self.check_private(m, span)?;
@@ -2736,7 +3033,7 @@ impl FnCtx<'_> {
         for p in parts {
             recv = Expr::new(ExprKind::Field(Box::new(recv), p.to_string()), span);
         }
-        matches!(self.expr(&mut recv.clone(), scopes), Ok(Type::Struct(..) | Type::Server(_) | Type::Native(..))).then_some(recv)
+        matches!(self.expr(&mut recv.clone(), scopes), Ok(Type::Struct(..) | Type::Interface(..) | Type::Server(_) | Type::Native(..))).then_some(recv)
     }
 
     /// `User("Ada", age: 36)`: positional fields in order, then named ones;
@@ -2798,6 +3095,72 @@ impl FnCtx<'_> {
         e.kind = ExprKind::StructLit(name, fields.iter().map(|f| f.name.clone()).zip(values).collect());
         e.ty = Some(ty.clone());
         Ok(ty)
+    }
+
+    /// Function `f` of interface `i`, as called on a value of the interface:
+    /// `T` is the interface, and its type parameters are `args` (`None`:
+    /// inferred at the call). Only a function whose first parameter is the
+    /// `T`, and no other one, can be called so.
+    fn iface_fn_sig(&self, i: &str, f: &str, args: Option<&[Type]>, span: Span) -> Result<Sig> {
+        let iface = self.others.get(i).ok_or_else(|| CompileError::new(format!("unknown interface `{i}`"), span))?;
+        let head = &iface[INTERFACE];
+        let info = head.iface.as_ref().expect("an interface entry");
+        let short = i.rsplit('.').next().unwrap_or(i);
+        let Some(sig) = iface.get(f).filter(|_| !f.starts_with(' ')) else {
+            return Err(CompileError::new(format!("interface `{short}` has no function `{f}`"), span));
+        };
+        let target = &info.target;
+        let iparams = &head.type_params;
+        let mentions = |t: &Type| {
+            let mut vs = Vec::new();
+            t.vars(&mut vs);
+            vs.contains(target)
+        };
+        let param = |k: usize| sig.names.get(k).cloned().unwrap_or_else(|| format!("#{}", k + 1));
+        if sig.params.first() != Some(&Type::Var(target.clone())) {
+            return Err(CompileError::new(
+                format!(
+                    "`{short}.{f}` cannot be called on a `{short}` value: its first parameter is not the `{target}`, so it needs to know which struct; \
+                     call it on a struct that implements `{short}`"
+                ),
+                span,
+            ));
+        }
+        if let Some(k) = sig.params.iter().skip(1).position(mentions) {
+            return Err(CompileError::new(
+                format!(
+                    "`{short}.{f}` cannot be called on a `{short}` value: its parameter `{}` is a `{target}` too, which must be the same struct as the first; \
+                     call it on the struct itself",
+                    param(k + 1)
+                ),
+                span,
+            ));
+        }
+        let me = Type::Interface(i.to_string(), match args {
+            Some(a) => a.to_vec(),
+            None => iparams.iter().map(|p| Type::Var(p.clone())).collect(),
+        });
+        let sub = |t: &Type| {
+            t.subst(&|v| {
+                if v == target {
+                    return Some(me.clone());
+                }
+                let k = iparams.iter().position(|p| p == v)?;
+                args.map(|a| a[k].clone())
+            })
+            .map_err(|m| CompileError::new(m, span))
+        };
+        let own = &sig.type_params[iparams.len() + 1..];
+        let type_params = match args {
+            Some(_) => own.to_vec(),
+            None => iparams.iter().chain(own).cloned().collect(),
+        };
+        Ok(Sig { type_params, params: sig.params.iter().map(sub).collect::<Result<_>>()?, ret: sub(&sig.ret)?, exported: true, ..sig.clone() })
+    }
+
+    /// Whether `m` names an interface.
+    fn is_interface(&self, m: &str) -> bool {
+        self.others.get(m).is_some_and(|i| i.contains_key(INTERFACE))
     }
 
     /// The function `f` of struct `s` that `value.f` may name: its first
@@ -3010,10 +3373,11 @@ impl FnCtx<'_> {
             let Type::Struct(s, _) = &**state else { unreachable!() };
             return self.server_call(e, recv, s, f, args, scopes);
         }
-        let Type::Struct(s, _) = &rt else {
-            return Err(CompileError::new(format!("`.{f}(...)` calls a function of a struct, and this is a `{rt}`"), recv.span));
+        let (s, sig) = match &rt {
+            Type::Struct(s, _) => (s, self.method_sig(s, &f, span)?),
+            Type::Interface(i, iargs) => (i, self.iface_fn_sig(i, &f, Some(iargs), span)?),
+            _ => return Err(CompileError::new(format!("`.{f}(...)` calls a function of a struct, and this is a `{rt}`"), recv.span)),
         };
-        let sig = self.method_sig(s, &f, span)?;
         // The checked value stands in as a variable while the call is checked.
         let tmp = fresh("recv");
         let mut inner = scopes.clone();
@@ -3037,8 +3401,11 @@ impl FnCtx<'_> {
         let ExprKind::Field(recv, f) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
         let recv = *recv;
         let rt = recv.ty.clone().expect("typed");
-        let Type::Struct(s, _) = &rt else { unreachable!() };
-        let sig = self.method_sig(s, &f, span)?;
+        let (s, sig) = match &rt {
+            Type::Struct(s, _) => (s, self.method_sig(s, &f, span)?),
+            Type::Interface(i, iargs) => (i, self.iface_fn_sig(i, &f, Some(iargs), span)?),
+            _ => unreachable!(),
+        };
         if let Some(t) = &sig.receives {
             return Err(CompileError::new(format!("`{s}.{f}` takes messages (`receives {t}`), so it cannot be used as a value"), span));
         }
@@ -3592,7 +3959,19 @@ impl FnCtx<'_> {
                 Ok(Some(out))
             }
             Pattern::Typed(inner, want, s) => {
-                let matched: Vec<Type> = t.members().into_iter().filter(|m| !Type::disjoint(m, want)).collect();
+                let mut matched: Vec<Type> = t.members().into_iter().filter(|m| !Type::disjoint(m, want)).collect();
+                // `e: Euro` on a `Money`: picks the values of that struct.
+                for m in matched.iter_mut() {
+                    if let (Type::Interface(i, iargs), Type::Struct(n, wargs)) = (&*m, &*want) {
+                        match implemented(n, wargs, i) {
+                            Some(zs) if zs == *iargs => *m = want.clone(),
+                            _ => {
+                                let short = i.rsplit('.').next().unwrap_or(i);
+                                return Err(CompileError::new(format!("`{want}` does not implement `{short}`, so no `{m}` is one"), *s));
+                            }
+                        }
+                    }
+                }
                 if matched.is_empty() {
                     return Ok(None);
                 }
@@ -3657,6 +4036,29 @@ impl FnCtx<'_> {
             }
             (Pattern::Struct(name, fields, _), Type::Struct(n, args)) if name == n => {
                 for ((_, p), ft) in fields.iter_mut().zip(struct_fields(n, args)) {
+                    if !sub(p, &ft, &mut out)? {
+                        return Ok(None);
+                    }
+                }
+            }
+            // `Euro(cents)` on a `Money`: the struct's type arguments come
+            // from the interface's.
+            (Pattern::Struct(name, fields, s), Type::Interface(i, iargs)) => {
+                let params = STRUCTS.with(|m| m.borrow().get(name.as_str()).map(|(ps, _)| ps.clone())).unwrap_or_default();
+                let own: Vec<Type> = params.iter().map(|p| Type::Var(p.clone())).collect();
+                let short = i.rsplit('.').next().unwrap_or(i);
+                let Some(zs) = implemented(name, &own, i) else {
+                    return Err(CompileError::new(format!("`{}` does not implement `{short}`, so no `{m}` is one", name.rsplit('.').next().unwrap_or(name)), *s));
+                };
+                let mut found = HashMap::new();
+                for (z, a) in zs.iter().zip(iargs) {
+                    collect_vars(z, a, &params, &mut found);
+                }
+                let args: Vec<Type> = params.iter().map(|p| found.get(p).and_then(|ts| infer_var(ts)).unwrap_or(Type::Void)).collect();
+                if args.contains(&Type::Void) {
+                    return Err(CompileError::new(format!("cannot tell the type arguments of `{name}` from `{m}`: use a typed pattern"), *s));
+                }
+                for ((_, p), ft) in fields.iter_mut().zip(struct_fields(name, &args)) {
                     if !sub(p, &ft, &mut out)? {
                         return Ok(None);
                     }
@@ -4830,6 +5232,7 @@ impl FnCtx<'_> {
             }
             Type::Atom => return none("reading one would create atoms: use atom literals, as in `:open | :closed`"),
             Type::Tuple(_) => return none("use a struct, whose fields have names"),
+            Type::Interface(..) => return none("its structs differ, and reading it could not tell which one: read or write a struct"),
             _ => return none(""),
         })
     }
@@ -4956,8 +5359,14 @@ fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut HashMap<String, V
         (Type::Tuple(ps), Type::Tuple(az)) if ps.len() == az.len() => {
             ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
         }
-        (Type::Struct(pn, ps), Type::Struct(an, az)) if pn == an && ps.len() == az.len() => {
+        (Type::Struct(pn, ps), Type::Struct(an, az)) | (Type::Interface(pn, ps), Type::Interface(an, az)) if pn == an && ps.len() == az.len() => {
             ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
+        }
+        // A struct given for an interface: the interface's arguments it implements.
+        (Type::Interface(pn, ps), Type::Struct(an, az)) => {
+            if let Some(zs) = implemented(an, az, pn) {
+                ps.iter().zip(&zs).for_each(|(p, a)| collect_vars(p, a, vars, out));
+            }
         }
         (Type::Fn(ps, pr), Type::Fn(az, ar)) if ps.len() == az.len() => {
             ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
@@ -5571,6 +5980,12 @@ fn join(items: &mut [&mut Expr], types: &[Type], widen_first: bool) -> Result<Ty
     }
     let base: Vec<Type> = if widen_first { types.iter().map(Type::widen).collect() } else { types.to_vec() };
     let mut candidates = vec![common_type(&base)];
+    // An interface next to structs that implement it: the interface.
+    for t in types.iter().filter(|t| matches!(t, Type::Interface(..))) {
+        if !candidates.contains(t) {
+            candidates.push(t.clone());
+        }
+    }
     if let Ok(u) = Type::union(base.clone()) {
         candidates.push(u);
     }
@@ -5878,11 +6293,35 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
         }
         return None;
     }
+    let rest_of = |r: &[P]| r[1..].to_vec();
+    // An interface: the structs that implement it are not all known, so
+    // only `_` covers the ones no row names.
+    if let Type::Interface(..) = t {
+        let pick = |p: &P| -> Option<(String, Type)> {
+            match p {
+                P::Typed(st @ Type::Struct(n, _)) => Some((n.clone(), st.clone())),
+                P::Struct(n, _) => Some((n.clone(), Type::Struct(n.clone(), Vec::new()))),
+                _ => None,
+            }
+        };
+        return match pick(&q[0]) {
+            Some((n, st)) => {
+                let rows2: Vec<Vec<P>> = rows.iter().filter(|r| r[0] == P::Any || pick(&r[0]).is_some_and(|(m, _)| m == n)).cloned().collect();
+                let mut tys2 = tys.to_vec();
+                tys2[0] = st;
+                useful(&rows2, q, &tys2)
+            }
+            None => {
+                let rows2: Vec<Vec<P>> = rows.iter().filter(|r| r[0] == P::Any).map(|r| rest_of(r)).collect();
+                let w = useful(&rows2, &q[1..], &tys[1..])?;
+                Some(std::iter::once(W::TypeAny(t.clone())).chain(w).collect())
+            }
+        };
+    }
     let norm = |p: &P| match p {
         P::Typed(_) => P::Any,
         p => p.clone(),
     };
-    let rest_of = |r: &[P]| r[1..].to_vec();
     // Rows whose first pattern is `_` (or covers the whole column type), without it.
     let defaults = |rows: &[Vec<P>]| -> Vec<Vec<P>> { rows.iter().filter(|r| norm(&r[0]) == P::Any).map(|r| rest_of(r)).collect() };
     let head = norm(&q[0]);
@@ -6090,7 +6529,7 @@ fn pure_type(name: &str, t: &Type, span: Span) -> Result<()> {
             format!("pure function `{name}` cannot use `int`; use `int64` (pure functions run natively on 64-bit integers)"),
             span,
         )),
-        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::Bytes | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) | Type::Pid(_) | Type::Server(_) | Type::Fn(..) | Type::Struct(..) | Type::Native(..) | Type::Rec(..) => Err(CompileError::new(
+        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::Bytes | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) | Type::Pid(_) | Type::Server(_) | Type::Fn(..) | Type::Struct(..) | Type::Interface(..) | Type::Native(..) | Type::Rec(..) => Err(CompileError::new(
             format!("pure function `{name}` cannot use `{t}` yet: pure functions run natively and only support int64, float and bool"),
             span,
         )),
@@ -6258,6 +6697,11 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
         (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| fits(a, b)),
         (Type::Map(ak, av), Type::Map(bk, bv)) => fits(ak, bk) && fits(av, bv),
         (Type::Struct(a, xs), Type::Struct(b, ys)) => a == b && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| fits(x, y)),
+        (Type::Interface(a, xs), Type::Interface(b, ys)) => a == b && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| fits(x, y) && fits(y, x)),
+        // A struct is a value of each interface it implements.
+        (Type::Interface(i, xs), Type::Struct(s, ys)) => {
+            implemented(s, ys, i).is_some_and(|zs| zs.len() == xs.len() && xs.iter().zip(&zs).all(|(x, z)| fits(x, z) && fits(z, x)))
+        }
         _ => false,
     }
 }

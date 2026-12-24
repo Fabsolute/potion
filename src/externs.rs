@@ -304,6 +304,7 @@ impl Shared {
                             names: f.params.iter().map(|p| p.name.clone()).collect(),
                             defaults: Vec::new(),
                             overloads: Vec::new(),
+                            iface: None,
                         };
                         (f.name.clone(), sig)
                     })

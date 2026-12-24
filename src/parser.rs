@@ -103,7 +103,7 @@ pub const NATIVE_FUNCTIONS: [&str; 6] = ["send", "self", "send_after", "cancel_t
 
 fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     let module = parse_tokens(tokens)?;
-    for f in &module.natives {
+    for f in module.natives.iter().filter(|f| f.native) {
         if !lib || module.name != "Core" {
             return Err(CompileError::new(
                 "`native function` is only for the built-in functions of the `Core` module (lib/Core.potion)",
@@ -179,7 +179,7 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            notes: Vec::new(), lints: Vec::new(),
+            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(),
         };
         return Ok(module);
     }
@@ -205,11 +205,16 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
             }
         }
         let at = |w: &str| p.word(w) && matches!(p.tok_at(1), Some(Tok::Ident(_)));
-        let (at_struct, at_server, at_supervisor) = (at("struct"), at("server"), at("supervisor"));
-        if !at_struct && !at_server && !at_supervisor && !matches!(p.peek(), Tok::Module | Tok::Pure) {
+        let (at_struct, at_server, at_supervisor, at_interface) = (at("struct"), at("server"), at("supervisor"), at("interface"));
+        if !at_struct && !at_server && !at_supervisor && !at_interface && !matches!(p.peek(), Tok::Module | Tok::Pure) {
             break;
         }
-        let mut d = if at_struct || at_server {
+        if partial && at_interface {
+            return Err(CompileError::new("an interface cannot be partial: it is one list of functions", partial_span));
+        }
+        let mut d = if at_interface {
+            p.interface()?
+        } else if at_struct || at_server {
             p.partial_struct = partial;
             let d = p.structure(at_server);
             p.partial_struct = false;
@@ -251,7 +256,7 @@ fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
         decls.push(d);
     }
     if decls.is_empty() {
-        return Err(p.unexpected("`module`, `struct`, `server` or `supervisor`"));
+        return Err(p.unexpected("`module`, `struct`, `server`, `supervisor` or `interface`"));
     }
     while *p.peek() == Tok::Extern {
         externs.push(p.extern_module()?);
@@ -643,6 +648,9 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
         }
     }
     let tparams = module.type_params.clone();
+    for (t, span) in module.implements.iter_mut() {
+        f(t, *span, &tparams)?;
+    }
     for (i, t) in module.type_defaults.iter_mut().enumerate() {
         if let Some(t) = t {
             f(t, module.span, &tparams[..i])?;
@@ -679,6 +687,10 @@ struct Parser {
     extra: Vec<Function>,
     /// Reading the definitions of typed clauses after the first.
     in_typed: bool,
+    /// Inside an `interface`: a signature with no clauses under it is a
+    /// function each implementation writes (`required` is then set).
+    in_interface: bool,
+    required: bool,
     /// The function whose parameters are being read (for errors).
     current_fn: String,
 }
@@ -721,7 +733,7 @@ fn body_calls(body: &mut [Stmt], block: &str, own: &[String]) -> Result<()> {
 
 impl Parser {
     fn new(tokens: Vec<Token>, in_server: bool) -> Parser {
-        Parser { tokens, pos: 0, in_server, partial_struct: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, current_fn: String::new() }
+        Parser { tokens, pos: 0, in_server, partial_struct: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, required: false, current_fn: String::new() }
     }
 
     /// `user?` as a value: the lexer keeps a `?` right after a name in the
@@ -866,8 +878,109 @@ impl Parser {
         let pure = self.eat(&Tok::Pure);
         self.expect(Tok::Module)?;
         let (name, _) = self.ident()?;
+        if *self.peek() == Tok::Colon {
+            return Err(CompileError::new(
+                "a module does not implement interfaces: use a struct, which may have no fields (`struct Name(): Interface { functions }`)",
+                self.span(),
+            ));
+        }
         self.expect(Tok::LBrace)?;
         self.module_body(name, span, pure, None, Vec::new())
+    }
+
+    /// `interface Money for T { function add(a: T, b: T): T; function label(a: T): string -> "money"; }`,
+    /// `interface Store for server { call get(key: string): Option<string>; }`.
+    fn interface(&mut self) -> Result<Module> {
+        let span = self.advance().span;
+        let (name, nspan) = self.ident()?;
+        if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return Err(CompileError::new(format!("an interface name starts with an uppercase letter: `{}`", upper_first(&name)), nspan));
+        }
+        let type_params = self.type_params()?;
+        if *self.peek() != Tok::For {
+            return Err(self.unexpected(&format!("`for` and the name of the implementing type, as in `interface {name} for T {{ ... }}`")));
+        }
+        self.advance();
+        let server = self.word("server") && self.tok_at(1) == Some(&Tok::LBrace);
+        let target = if server {
+            self.advance();
+            "server".to_string()
+        } else {
+            let (t, tspan) = self.ident()?;
+            if !t.starts_with(|c: char| c.is_ascii_uppercase()) || type_params.contains(&t) {
+                return Err(CompileError::new(format!("`for {t}`: the implementing type's name starts with an uppercase letter and is not one of the type parameters"), tspan));
+            }
+            t
+        };
+        if server {
+            return Err(CompileError::new("`interface ... for server` is not supported yet", span));
+        }
+        self.expect(Tok::LBrace)?;
+        let mut functions: Vec<Function> = Vec::new();
+        let mut natives: Vec<Function> = Vec::new();
+        let outer = std::mem::replace(&mut self.in_interface, true);
+        let result = (|| -> Result<()> {
+            while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
+                if *self.peek() == Tok::Export {
+                    return Err(CompileError::new("an interface's functions are not marked `export`: every implementation exports them", self.span()));
+                }
+                if !matches!(self.peek(), Tok::Function) {
+                    return Err(self.unexpected("`function`"));
+                }
+                self.required = false;
+                let mut f = self.function()?;
+                if !self.extra.is_empty() {
+                    return Err(CompileError::new(format!("`{}` cannot have typed clauses in an interface: give it one signature", f.name), f.span));
+                }
+                if functions.iter().chain(&natives).any(|g| g.name == f.name) {
+                    return Err(CompileError::new(format!("function `{}` is declared twice in this interface", f.name), f.span));
+                }
+                // The interface's type parameters and the implementing type
+                // come before the function's own.
+                let mut tps = type_params.clone();
+                tps.push(target.clone());
+                if let Some(t) = f.type_params.iter().find(|t| tps.contains(t)) {
+                    return Err(CompileError::new(format!("type parameter `{t}` is already a type parameter of the interface"), f.span));
+                }
+                tps.append(&mut f.type_params);
+                f.type_params = tps;
+                f.visibility = Visibility::Export;
+                if std::mem::take(&mut self.required) {
+                    natives.push(f);
+                } else {
+                    functions.push(f);
+                }
+            }
+            Ok(())
+        })();
+        self.in_interface = outer;
+        result?;
+        self.expect(Tok::RBrace)?;
+        let mut m = self.bodyless_struct(name, span, None, type_params)?;
+        m.functions = functions;
+        m.natives = natives;
+        m.interface = Some(InterfaceDecl { target, server });
+        Ok(m)
+    }
+
+    /// `: Money, Node` after a struct's or server's fields.
+    fn implements(&mut self) -> Result<Vec<(Type, Span)>> {
+        let mut out = Vec::new();
+        if !self.eat(&Tok::Colon) {
+            return Ok(out);
+        }
+        loop {
+            let span = self.span();
+            let t = self.ty()?;
+            if !matches!(t, Type::Named(..)) {
+                return Err(CompileError::new(format!("`{t}` is not an interface: after `:` come the interfaces it implements"), span));
+            }
+            out.push((t, span));
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// `struct User(name: string, active: bool = true) { functions }`, or
@@ -919,11 +1032,14 @@ impl Parser {
                 break;
             }
         }
-        // A server may have no state: `server Ticker() { ... }`.
-        if fields.is_empty() && !server {
-            return Err(self.unexpected("a field (`name: type`): a struct has at least one"));
-        }
+        let rparen = self.span();
         self.expect(Tok::RParen)?;
+        let implements = self.implements()?;
+        // A server may have no state: `server Ticker() { ... }`, and a
+        // struct that implements interfaces no fields.
+        if fields.is_empty() && !server && implements.is_empty() {
+            return Err(CompileError::new("a struct has at least one field (`name: type`), unless it implements an interface (`struct Name(): Interface { ... }`)", rparen));
+        }
         // `struct Point(x: int, y: int);`: no functions.
         let mut m = if self.eat(&Tok::Semi) {
             self.bodyless_struct(name, span, Some(fields), type_params)?
@@ -941,6 +1057,7 @@ impl Parser {
         m.server = server;
         m.type_defaults = type_defaults;
         m.parens = true;
+        m.implements = implements;
         Ok(m)
     }
 
@@ -1183,7 +1300,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            notes: Vec::new(), lints: Vec::new(),
+            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(),
         })
     }
 
@@ -1315,7 +1432,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations,
-            notes: Vec::new(), lints: Vec::new(),
+            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(),
         })
     }
 
@@ -1755,6 +1872,17 @@ impl Parser {
                 ),
                 self.span(),
             ));
+        } else if *self.peek() == Tok::Semi && self.in_interface && {
+            let mut i = 1;
+            while matches!(self.tok_at(i), Some(Tok::Export | Tok::Pure)) || self.word_at(i, "inline") {
+                i += 1;
+            }
+            !(self.tok_at(i) == Some(&Tok::Function) && matches!(self.tok_at(i + 1), Some(Tok::Ident(n)) if *n == name))
+        } {
+            // In an interface, a signature alone: each implementation writes it.
+            self.advance();
+            self.required = true;
+            Vec::new()
         } else if *self.peek() == Tok::Semi {
             // A signature: the clauses follow.
             let semi = self.advance().span;
@@ -1790,7 +1918,7 @@ impl Parser {
         let mut f = Function { visibility, pure, native, inline, name, type_params, params, ret, receives, handler, clauses, body, span };
         // `function label(n: int): string -> ...;` and another `label` right
         // after it: typed clauses.
-        if clauses == Clauses::None && !native && f.handler.is_none() && !self.in_typed && self.same_function_ahead(&f.name) {
+        if clauses == Clauses::None && !native && !self.required && f.handler.is_none() && !self.in_typed && self.same_function_ahead(&f.name) {
             f = self.typed_clauses(f)?;
         }
         Ok(f)

@@ -2,8 +2,9 @@
 
 Potion is young. Things that do not exist yet:
 
-- Structs cannot be used in pure functions, and have no functions shared by several structs (no interfaces or
-  protocols). A parameter pattern in a function's
+- Structs and interfaces cannot be used in pure functions. Interfaces have no
+  constraints on type parameters yet (`<T: Money>`), servers do not implement
+  them yet, and built-in types cannot implement them. A parameter pattern in a function's
   own head must fit every value of its type; to choose between cases,
   write the function as [clauses](language.md#clauses-and---bodies).
   `==id` takes only a variable (no `==f(x)`, `>10` or `!=id`).

@@ -53,6 +53,11 @@ pub enum Type {
     /// On the BEAM a map with the field names as atom keys and
     /// `'__struct__' => 'Elixir.Potion.<Name>'`, like an Elixir struct.
     Struct(String, Vec<Type>),
+    /// An `interface` by its full name, with its type arguments
+    /// (`Container<int>`): any struct that implements it. On the BEAM the
+    /// struct's own value; a call finds the struct's function from its
+    /// `__struct__`.
+    Interface(String, Vec<Type>),
     /// A `type` that refers to itself (through any number of other types),
     /// by its full name (`Json.Value`) and type arguments. Kept by name, like
     /// a struct; [`Type::unfold`] gives its definition one level deep.
@@ -162,7 +167,7 @@ fn tag(t: &Type) -> u8 {
         Type::List(_) => 4,
         Type::Tuple(_) => 5,
         // A struct is a map: only its `__struct__` key tells it apart.
-        Type::Map(..) | Type::Struct(..) => 6,
+        Type::Map(..) | Type::Struct(..) | Type::Interface(..) => 6,
         Type::Union(_) | Type::Named(..) => 7,
         Type::Var(_) => 8,
         Type::Pid(_) => 9,
@@ -207,6 +212,9 @@ impl Type {
             // Two structs differ in `__struct__`; the same struct with other
             // type arguments does not.
             (Type::Struct(x, _), Type::Struct(y, _)) => x != y,
+            // Any struct may implement an interface.
+            (Type::Interface(..), Type::Struct(..) | Type::Interface(..) | Type::Map(..))
+            | (Type::Struct(..) | Type::Map(..), Type::Interface(..)) => false,
             // A server may be a pid.
             (Type::Server(_), Type::Pid(_)) | (Type::Pid(_), Type::Server(_)) => false,
             // A server opened per key is `{via, Module, {Pool, Key}}`.
@@ -316,6 +324,7 @@ impl Type {
             Type::Tuple(items) => Type::Tuple(items.iter().map(Type::widen).collect()),
             Type::Union(ms) => Type::union(ms.iter().map(Type::widen).collect()).unwrap_or_else(|_| self.clone()),
             Type::Struct(n, args) => Type::Struct(n.clone(), args.iter().map(Type::widen).collect()),
+            Type::Interface(n, args) => Type::Interface(n.clone(), args.iter().map(Type::widen).collect()),
             Type::Native(n, args) => Type::Native(n.clone(), args.iter().map(Type::widen).collect()),
             Type::Rec(n, args) => Type::Rec(n.clone(), args.iter().map(Type::widen).collect()),
             t => t.clone(),
@@ -338,6 +347,7 @@ impl Type {
             Type::Tuple(items) => Type::Tuple(items.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             Type::Union(ms) => Type::union(ms.iter().map(|t| t.resolve(lookup)).collect::<std::result::Result<_, _>>()?)?,
             Type::Struct(n, args) => Type::Struct(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
+            Type::Interface(n, args) => Type::Interface(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             Type::Native(n, args) => Type::Native(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             Type::Rec(n, args) => Type::Rec(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             t => t.clone(),
@@ -357,6 +367,7 @@ impl Type {
             Type::Tuple(items) => Type::Tuple(items.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             Type::Union(ms) => Type::union(ms.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?)?,
             Type::Struct(n, args) => Type::Struct(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
+            Type::Interface(n, args) => Type::Interface(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             Type::Native(n, args) => Type::Native(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             Type::Rec(n, args) => Type::Rec(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             Type::Named(n, args) => Type::Named(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
@@ -377,7 +388,7 @@ impl Type {
                 k.vars(out);
                 v.vars(out);
             }
-            Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) | Type::Struct(_, ts) | Type::Native(_, ts) | Type::Rec(_, ts) => ts.iter().for_each(|t| t.vars(out)),
+            Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Native(_, ts) | Type::Rec(_, ts) => ts.iter().for_each(|t| t.vars(out)),
             _ => {}
         }
     }
@@ -414,8 +425,8 @@ impl std::fmt::Display for Type {
             Type::Map(k, _) if **k == Type::Void => return f.write_str("map<?, ?>"),
             Type::Map(k, v) => return write!(f, "map<{k}, {v}>"),
             Type::AtomLit(a) => return write!(f, ":{}", atom_text(a)),
-            Type::Named(n, args) | Type::Struct(n, args) | Type::Rec(n, args) if args.is_empty() => return f.write_str(n),
-            Type::Named(n, args) | Type::Struct(n, args) | Type::Rec(n, args) => {
+            Type::Named(n, args) | Type::Struct(n, args) | Type::Interface(n, args) | Type::Rec(n, args) if args.is_empty() => return f.write_str(n),
+            Type::Named(n, args) | Type::Struct(n, args) | Type::Interface(n, args) | Type::Rec(n, args) => {
                 let args: Vec<String> = args.iter().map(|t| t.to_string()).collect();
                 return write!(f, "{n}<{}>", args.join(", "));
             }
@@ -530,6 +541,23 @@ pub struct Module {
     /// Warnings of the type checker (a `let` that is never reassigned),
     /// replaced by each check.
     pub lints: Vec<crate::error::Warning>,
+    /// `interface Money for T { ... }`: the declaration is an interface; its
+    /// functions are in `natives` (without a body) and `functions` (with a
+    /// default body).
+    pub interface: Option<InterfaceDecl>,
+    /// `struct Euro(cents: int): Money, Node`: the interfaces it implements
+    /// (names until `resolve::qualified_types` makes them
+    /// `Type::Interface`), with where each is written.
+    pub implements: Vec<(Type, crate::error::Span)>,
+}
+
+/// What an `interface` declares besides its functions.
+#[derive(Debug, Clone)]
+pub struct InterfaceDecl {
+    /// `for T`: the name of the implementing type inside the interface.
+    pub target: String,
+    /// `for server`: only servers implement it.
+    pub server: bool,
 }
 
 /// `migrate 0.1 to 0.2 { upgrade total(total: int): int { ... } }`: how
@@ -637,14 +665,21 @@ impl Module {
             "supervisor"
         } else if self.fields.is_some() {
             "struct"
+        } else if self.interface.is_some() {
+            "interface"
         } else {
             "module"
         }
     }
 
-    /// A `module` (not a struct, server or supervisor).
+    /// A `module` (not a struct, server, supervisor or interface).
     pub fn is_module(&self) -> bool {
-        self.fields.is_none() && self.supervisor.is_none()
+        self.fields.is_none() && self.supervisor.is_none() && self.interface.is_none()
+    }
+
+    /// The interface's own type, `Container<Item>` with its parameters.
+    pub fn interface_type(&self) -> Option<Type> {
+        self.interface.as_ref().map(|_| Type::Interface(self.name.clone(), self.type_params.iter().map(|p| Type::Var(p.clone())).collect()))
     }
 
     /// The struct's own type, `Page<T>` with its parameters.

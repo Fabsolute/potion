@@ -1,0 +1,60 @@
+// Interfaces: `interface Shape for T { ... }` lists functions; a struct that
+// writes them all implements it (`struct Circle(...): Shape`), and a `Shape`
+// value is any such struct. A function may have a default body.
+// Run: potion run examples/Interfaces.potion demo
+
+interface Shape for T {
+    function area(s: T): float;
+    function name(s: T): string;
+    function describe(s: T): string -> "${s.name()} of area ${s.area()}";
+}
+
+// A generic interface: `Item` is given by each struct.
+interface Bag<Item> for T {
+    function items(b: T): list<Item>;
+    function count(b: T): int -> List.length(b.items());
+}
+
+struct Circle(radius: float): Shape {
+    export function area(c: Circle): float -> 3.14 * c.radius * c.radius;
+    export function name(c: Circle): string -> "circle";
+}
+
+struct Rect(width: float, height: float): Shape {
+    export function area(r: Rect): float -> r.width * r.height;
+    export function name(r: Rect): string -> "rectangle";
+    export function describe(r: Rect): string -> "a ${r.width} by ${r.height} rectangle";
+}
+
+struct Drawing(shapes: list<Shape>): Bag<Shape> {
+    export function items(d: Drawing): list<Shape> -> d.shapes;
+}
+
+// A struct without fields can implement an interface too.
+struct Digits(): Bag<int> {
+    export function items(d: Digits): list<int> -> [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+}
+
+module Interfaces {
+    // Any shape: the call finds the struct's own function.
+    function total(shapes: list<Shape>): float -> List.reduce(shapes, 0.0, (sum, s) => sum + s.area());
+
+    // A `match` on a shape picks structs, and needs `_`.
+    function corners(s: Shape): int;
+    function corners(_: Circle) -> 0;
+    function corners(Rect(width, height)) if (width == height) -> 4;
+    function corners(_: Rect) -> 4;
+    function corners(_) -> -1;
+
+    export function demo(): (float, list<string>, list<int>, int, int) {
+        const shapes: list<Shape> = [Circle(radius: 1.0), Rect(width: 2.0, height: 3.0)];
+        const drawing = Drawing(shapes);
+        return (
+            total(shapes),
+            List.map(shapes, Shape.describe),             // `Shape.describe` as a value
+            List.map(shapes, corners),
+            drawing.count(),                              // the default body
+            Digits().count(),
+        );
+    }
+}

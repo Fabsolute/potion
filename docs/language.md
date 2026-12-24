@@ -863,6 +863,78 @@ module Boxes {
   function, whatever the types at the call.
 - Pure functions cannot be generic yet.
 
+## Interfaces
+
+```potion
+interface Shape for T {
+    function area(s: T): float;
+    function name(s: T): string;
+    function describe(s: T): string -> "${s.name()} of area ${s.area()}";
+}
+
+struct Circle(radius: float): Shape {
+    export function area(c: Circle): float -> 3.14 * c.radius * c.radius;
+    export function name(c: Circle): string -> "circle";
+}
+
+struct Square(side: float): Shape {
+    export function area(s: Square): float -> s.side * s.side;
+    export function name(s: Square): string -> "square";
+}
+
+module Drawing {
+    export function total(shapes: list<Shape>): float {
+        return List.reduce(shapes, 0.0, (sum, s) => sum + s.area());
+    }
+
+    export function names(): list<string> {
+        const shapes: list<Shape> = [Circle(radius: 1.0), Square(side: 2.0)];
+        return List.map(shapes, Shape.describe);
+    }
+
+    export function corners(s: Shape): int {
+        return match (s) {
+            _: Circle -> 0,
+            Square(side) -> 4,
+            _ -> -1,
+        };
+    }
+}
+```
+
+- `interface Name for T { ... }` lists functions. `T` (any name) is the
+  struct that implements it; the interface's own name (`Shape`) is any
+  struct that does. An interface is declared at the top of a file, like a
+  struct, and is found the same way (`Shape.potion`, `namespace`, `use`).
+- A struct implements interfaces by listing them after its fields:
+  `struct Circle(radius: float): Shape, Named { ... }`. It writes each
+  function the interface declares without a body, `export`ed, with the
+  same signature once `T` is the struct (`area(c: Circle): float`). A
+  function with a default body (`describe`) is taken as it is, unless the
+  struct writes its own. A struct implements an interface once, and a
+  struct without fields can implement one: `struct Digits(): Bag<int>`.
+  Modules do not implement interfaces.
+- A struct converts to an interface it implements by itself, also inside
+  lists and other types: a `list<Circle>` is a `list<Shape>`. On a `Shape`
+  value, `s.area()`, `Shape.area(s)`, and `Shape.area` as a function value
+  call the struct's own function, found when the program runs.
+- A function whose first parameter is not the `T`, or that has another `T`
+  parameter (`function empty(): T;`, `function add(a: T, b: T): T;`), is
+  part of the interface but cannot be called on an interface value: which
+  struct it is about cannot be told from one value.
+- A `match` on an interface value takes structs apart (`_: Circle`,
+  `Square(side)`), and needs `_`: more structs may implement it. An
+  interface cannot form a union with a struct, a map or another interface.
+- Generic interfaces: `interface Bag<Item> for T { function items(b: T):
+  list<Item>; }`, implemented as `struct Page<A>(rows: list<A>): Bag<A>`.
+- Default bodies and implementations may be written as
+  [clauses](#clauses-and---bodies) with a signature, or with `->`.
+- On the BEAM an interface value is the struct's own value (a map), and the
+  interface is a module whose functions pass each call on to the struct's
+  module: `'Potion.Shape':area(V)` calls `'Potion.Circle':area(V)`.
+- Interfaces cannot be read or written as [JSON](#json), nor used in pure
+  functions.
+
 ## Processes
 
 ```potion

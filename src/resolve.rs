@@ -377,7 +377,7 @@ fn supervisor_children(module: &mut Module, modules: &dyn Fn(&str) -> Option<Mod
 pub fn type_structs(module: &Module) -> Vec<String> {
     fn walk(t: &Type, out: &mut Vec<String>) {
         match t {
-            Type::Struct(n, args) => {
+            Type::Struct(n, args) | Type::Interface(n, args) => {
                 if !out.contains(n) {
                     out.push(n.clone());
                 }
@@ -459,7 +459,7 @@ fn qualified_names(t: &Type, out: &mut Vec<String>) {
             out.push(n.clone());
             args.iter().for_each(|a| qualified_names(a, out));
         }
-        Type::Struct(_, args) | Type::Native(_, args) | Type::Rec(_, args) => args.iter().for_each(|a| qualified_names(a, out)),
+        Type::Struct(_, args) | Type::Interface(_, args) | Type::Native(_, args) | Type::Rec(_, args) => args.iter().for_each(|a| qualified_names(a, out)),
         Type::List(e) | Type::Pid(e) | Type::Server(e) => qualified_names(e, out),
         Type::Fn(ps, r) => {
             ps.iter().for_each(|t| qualified_names(t, out));
@@ -486,7 +486,7 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
 
     // A struct: `User`, `Shop.Item`.
     let lookup = |c: &str| if c == from.name { Some(from.clone()) } else { modules(c) };
-    let mut structs: Vec<Module> = candidates(from, name).iter().filter_map(|c| lookup(c)).filter(|m| m.fields.is_some()).collect();
+    let mut structs: Vec<Module> = candidates(from, name).iter().filter_map(|c| lookup(c)).filter(|m| m.fields.is_some() || m.interface.is_some()).collect();
     if let Some(pos) = structs.iter().position(|m| from.private_structs.iter().any(|s| format!("{}.{s}", from.name) == m.name)) {
         structs = vec![structs.swap_remove(pos)];
     } else if let Some(ns) = &from.namespace {
@@ -512,7 +512,10 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
             }
         }
         if s.type_params.len() != args.len() {
-            return Err(format!("struct {}", crate::parser::arity_error(name, &s.type_params, &s.type_defaults)));
+            return Err(format!("{} {}", s.kind(), crate::parser::arity_error(name, &s.type_params, &s.type_defaults)));
+        }
+        if s.interface.is_some() {
+            return Ok(Type::Interface(s.name, args));
         }
         return Ok(Type::Struct(s.name, args));
     }

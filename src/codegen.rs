@@ -54,6 +54,9 @@ use crate::ast::*;
 /// when the NIF is not loaded.
 #[allow(clippy::too_many_arguments)]
 pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &HashSet<String>, strict: &HashSet<String>, version: Option<&str>, nif: Option<&str>) -> String {
+    if module.interface.is_some() {
+        return interface_forms(module, source);
+    }
     let owned;
     let module = if module.server || module.supervisor.is_some() {
         owned = server_module(module);
@@ -362,8 +365,46 @@ fn type_spec(l: usize, ty: &Type) -> String {
         ),
         // A recursive type would need a named `-type`: any term.
         Type::Rec(..) => format!("{{type,{l},term,[]}}"),
+        // Any struct that implements it.
+        Type::Interface(..) => format!("{{type,{l},map,any}}"),
         Type::Named(..) => unreachable!("the parser resolves type names"),
     }
+}
+
+/// An interface's module: for each function that can be called on a value
+/// of the interface (its first parameter is the `T`, and no other one), a
+/// function that calls the value's own:
+/// `label(V) -> 'Potion.iface@':call(V, label, [])`.
+fn interface_forms(module: &Module, source: &str) -> String {
+    let l = module.span.line.max(1);
+    let target = module.interface.as_ref().map(|d| d.target.clone()).unwrap_or_default();
+    let t = Type::Var(target.clone());
+    let mentions = |ty: &Type| {
+        let mut vs = Vec::new();
+        ty.vars(&mut vs);
+        vs.contains(&target)
+    };
+    let mut fs: Vec<&Function> = module.functions.iter().chain(&module.natives).filter(|f| f.params.first().map(|p| &p.ty) == Some(&t) && !f.params[1..].iter().any(|p| mentions(&p.ty))).collect();
+    fs.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut forms = vec![
+        format!("{{attribute,1,file,{{{},1}}}}", string_lit(source)),
+        format!("{{attribute,{l},module,{}}}", atom(&beam_module(&module.name))),
+        format!("{{attribute,{l},export,[{}]}}", fs.iter().map(|f| format!("{{{},{}}}", atom(&f.name), f.params.len())).collect::<Vec<_>>().join(",")),
+    ];
+    for f in &fs {
+        let l = f.span.line.max(1);
+        let vars: Vec<String> = (0..f.params.len()).map(|i| var(l, &format!("A{i}"))).collect();
+        let call = remote(l, IFACE_MODULE, "call", &[vars[0].clone(), format!("{{atom,{l},{}}}", atom(&f.name)), list_of(l, &vars[1..])]);
+        forms.push(format!("{{function,{l},{},{},[{{clause,{l},[{}],[],[{call}]}}]}}", atom(&f.name), f.params.len(), vars.join(",")));
+    }
+    let last = module.functions.iter().chain(&module.natives).map(|f| f.span.line).max().unwrap_or(l) + 1;
+    forms.push(format!("{{eof,{last}}}"));
+    let mut out = String::new();
+    for f in forms {
+        out.push_str(&f);
+        out.push_str(".\n");
+    }
+    out
 }
 
 /// The `__struct__` of a struct's values: the name of its Elixir module
@@ -435,6 +476,11 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::AtomLit(a) => op2(l, "=:=", var_v.clone(), format!("{{atom,{l},{}}}", atom(a))),
         Type::Union(ms) => ms.iter().map(|m| type_test(l, m, v, checkers)).reduce(|a, b| op2(l, "orelse", a, b)).unwrap(),
         Type::Struct(n, _) => struct_test(l, n, &var_v),
+        // Some struct (which one implements it is not checked).
+        Type::Interface(..) => {
+            let key = format!("{{atom,{l},'__struct__'}}");
+            op2(l, "andalso", bif("is_map"), remote(l, "erlang", "is_map_key", &[key, var_v.clone()]))
+        }
         Type::Named(..) => unreachable!("the parser resolves type names"),
     }
 }
@@ -496,6 +542,7 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::Union(ms) => ms.iter().map(|m| guard_test(l, m, v)).reduce(|a, b| op2(l, "orelse", a, b)).unwrap(),
         Type::Var(_) => format!("{{atom,{l},true}}"),
         Type::Struct(n, _) => struct_test(l, n, v),
+        Type::Interface(..) => bif("is_map"),
         Type::Named(..) => unreachable!("the parser resolves type names"),
     }
 }
@@ -747,6 +794,9 @@ pub fn bridge_module(name: &str) -> String {
 /// its `-spec`, calls the Potion module; `__info__/1` answers what Elixir asks
 /// of a module (`import`, `alias`, compile-time checks).
 pub fn bridge(module: &Module, source: &str) -> String {
+    if module.interface.is_some() {
+        return String::new();
+    }
     let owned;
     let module = if module.server || module.supervisor.is_some() {
         owned = server_module(module);
@@ -1067,6 +1117,8 @@ pub const MONITOR_MODULE: &str = "Potion.monitor@";
 pub const MONITOR_FORMS: &str = include_str!("runtime/monitor.forms");
 
 /// The module `Json.decode` and `Json.encode` call (src/runtime/json.erl).
+pub const IFACE_MODULE: &str = "Potion.iface@";
+pub const IFACE_FORMS: &str = include_str!("runtime/iface.forms");
 pub const JSON_MODULE: &str = "Potion.json@";
 pub const JSON_FORMS: &str = include_str!("runtime/json.forms");
 

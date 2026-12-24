@@ -2903,7 +2903,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
@@ -5165,6 +5165,103 @@ module M {
     let src = "struct Cat(name: string) {}\nstruct Dog(name: string) {}\nmodule Q { export function f(x: Cat | Dog): string -> Json.encode(x); }";
     let message = compile_error(&[("Q.potion", src)], &potion::Options::default());
     assert!(message.contains("look alike in JSON (both objects)"), "{message}");
+}
+
+#[test]
+fn interfaces() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("interfaces");
+    let outs = build_bodies(&[("Interfaces.potion", &read_example("Interfaces.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Interfaces':demo() =:= {9.14, [<<\"circle of area 3.14\">>, <<\"a 2.0 by 3.0 rectangle\">>], [0, 4], 2, 10}",
+            // The interface's module passes calls on, for Erlang and Elixir too.
+            "'Potion.Shape':area(#{'__struct__' => 'Elixir.Potion.Circle', radius => 2.0}) =:= 12.56",
+        ],
+    );
+    // Interfaces in other files, generic ones, values and patterns.
+    let money = "interface Money for T {\n\
+        function empty(): T;\n\
+        function add(a: T, b: T): T;\n\
+        function total(a: T): int;\n\
+        function is_more(a: T, other: Money): bool;\n\
+        function label(a: T): string -> \"money\";\n\
+        function describe(a: T): string;\n\
+        function describe(a) -> \"${a.label()}: ${a.total()}\";\n\
+    }\n";
+    let shop = "struct Euro(cents: int): Money {\n\
+        export function empty(): Euro -> Euro(0);\n\
+        export function add(a: Euro, b: Euro): Euro -> Euro(a.cents + b.cents);\n\
+        export function total(a: Euro): int -> a.cents;\n\
+        export function is_more(a: Euro, other: Money): bool -> a.cents > other.total();\n\
+        export function label(a: Euro): string -> \"euro\";\n\
+    }\n\
+    struct Lira(kurus: int): Money {\n\
+        export function empty(): Lira -> Lira(0);\n\
+        export function add(a: Lira, b: Lira): Lira -> Lira(a.kurus + b.kurus);\n\
+        export function total(a: Lira): int -> a.kurus / 30;\n\
+        export function is_more(a: Lira, other: Money): bool -> a.total() > other.total();\n\
+    }\n\
+    interface Container<Item> for T {\n\
+        function items(c: T): list<Item>;\n\
+        function size(c: T): int -> List.length(c.items());\n\
+    }\n\
+    struct Page<A>(rows: list<A>): Container<A> {\n\
+        export function items<A>(p: Page<A>): list<A> -> p.rows;\n\
+    }\n\
+    module Shop {\n\
+        function name(m: Money): string;\n\
+        function name(e: Euro) -> \"E${e.cents}\";\n\
+        function name(Lira(kurus)) -> \"L${kurus}\";\n\
+        function name(_) -> \"?\";\n\
+        function pages(cs: list<Container<int>>): int -> List.reduce(cs, 0, (n, c) => n + c.size());\n\
+        export function demo(): (list<string>, list<int>, bool, list<string>, Option<Money>, int, list<int>) {\n\
+            const ms: list<Money> = [Euro(150), Lira(900)];\n\
+            const first: Option<Money> = List.first(ms);\n\
+            const c: Container<int> = Page(rows: [4, 5]);\n\
+            const size = c.size;\n\
+            return (List.map(ms, Money.label), List.map(ms, (m) => m.total()), Euro(5).is_more(Lira(30)), [...List.map(ms, Money.describe), ...List.map(ms, name)], first, pages([Page(rows: [1]), c]) + size(), Page(rows: [7]).items());\n\
+        }\n\
+    }\n";
+    let dir2 = out_dir("interfaces_more");
+    let outs = build_bodies(&[("Money.potion", money), ("Shop.potion", shop)], &potion::Options::default(), &dir2);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir2,
+        &["'Potion.Shop':demo() =:= {[<<\"euro\">>, <<\"money\">>], [150, 30], true, [<<\"euro: 150\">>, <<\"money: 30\">>, <<\"E150\">>, <<\"L900\">>], {ok, #{'__struct__' => 'Elixir.Potion.Euro', cents => 150}}, 5, [7]}"],
+    );
+    let errors = [
+        ("module Q { export function f(m: Money, n: Money): Money -> m.add(n); }", "`Money.add` cannot be called on a `Money` value: its parameter `b` is a `T` too"),
+        ("module Q { export function f(): Money -> Money.empty(); }", "`Money.empty` cannot be called on a `Money` value: its first parameter is not the `T`"),
+        ("module Q { export function f(m: Money | Euro): int -> 0; }", "cannot be told apart at run time"),
+        ("module Q { export function f(m: Money | map<string, int>): int -> 0; }", "cannot be told apart at run time"),
+        ("module Q { export function f(m: Money): string -> Json.encode(m); }", "its structs differ"),
+        ("module Q { export function f(m: Money): int -> match (m) { e: Euro -> 1 }; }", "does not cover `_: Money`"),
+        ("struct X(a: int) {}\nmodule Q { export function f(m: Money): int -> match (m) { e: X -> 1, _ -> 0 }; }", "`X` does not implement `Money`"),
+        ("struct X(a: int): Money {}\nmodule Q { export function f(): int -> 0; }", "`X` implements `Money`, so it writes `export function add(a: X, b: X): X`"),
+        ("struct X(a: int): Money { export function empty(): X -> X(0); export function add(a: X, b: int): X -> a; export function total(a: X): int -> 0; export function is_more(a: X, o: Money): bool -> true; }\nmodule Q { export function f(): int -> 0; }", "its signature is `function add(a: X, b: X): X`, and here it is `function add(a: X, b: int): X`"),
+        ("struct X(a: int): Money { export function empty(): X -> X(0); export function add(a: X, b: X): X -> a; function total(a: X): int -> 0; export function is_more(a: X, o: Money): bool -> true; }\nmodule Q { export function f(): int -> 0; }", "`total` implements `Money`, so it is exported"),
+        ("struct X(a: int): Money, Money {}\nmodule Q { export function f(): int -> 0; }", "`Money` is listed twice"),
+        ("module Q: Money { export function f(): int -> 0; }", "a module does not implement interfaces"),
+        ("struct X(a: int): Euro {}\nmodule Q { export function f(): int -> 0; }", "`Euro` is not an interface"),
+        ("module Q { export pure function f(m: Money): int64 -> 0; }", "cannot use `Money` yet"),
+        ("module Q { export function f(m: Money): string -> m.nope(); }", "interface `Money` has no function `nope`"),
+        ("interface Bad for T { function n(a: T): int; function twice(a: T): string -> a.n() + 1; }\nstruct X(a: int): Bad { export function n(x: X): int -> 1; }\nmodule Q { export function f(): int -> 0; }", "the default body of `Bad.twice` does not fit `X`"),
+        ("interface W for T { export function g(a: T): int; }\nmodule Q { export function f(): int -> 0; }", "an interface's functions are not marked `export`"),
+        ("interface W for T { function g(a: T): int -> 1; function g(b: string): int -> 2; }\nmodule Q { export function f(): int -> 0; }", "typed clauses"),
+        ("struct X(): Money { }\nmodule Q { export function f(): int -> 0; }", "so it writes"),
+        ("struct X() { }\nmodule Q { export function f(): int -> 0; }", "a struct has at least one field"),
+    ];
+    let euro = "struct Euro(cents: int): Money {\n export function empty(): Euro -> Euro(0);\n export function add(a: Euro, b: Euro): Euro -> Euro(a.cents + b.cents);\n export function total(a: Euro): int -> a.cents;\n export function is_more(a: Euro, other: Money): bool -> a.cents > other.total();\n}\n";
+    for (body, expected) in errors {
+        let message = compile_error(&[("Q.potion", body), ("Money.potion", money), ("Euro.potion", euro)], &potion::Options::default());
+        assert!(message.contains(expected), "{body}: {message}");
+    }
 }
 
 #[test]

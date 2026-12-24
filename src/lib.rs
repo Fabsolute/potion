@@ -564,6 +564,12 @@ fn compile_units(
             return Err(u.err(error));
         }
     }
+    // An interface's default bodies are compiled in the structs that take
+    // them; its module only passes calls on.
+    for u in units.iter_mut().filter(|u| u.module.interface.is_some()) {
+        let defaults = std::mem::take(&mut u.module.functions);
+        u.module.natives.extend(defaults);
+    }
     // Regex literals: compiled once by Erlang's `re`, all of them at once.
     let mut literals: Vec<(usize, regex::Literal)> = Vec::new();
     for (k, u) in units.iter().enumerate().filter(|(_, u)| !u.lib) {
@@ -743,6 +749,10 @@ fn compile_units(
     let monitor = format!("'{}'", codegen::MONITOR_MODULE);
     if outputs.iter().any(|o| o.forms.contains(&monitor)) {
         runtimes.push(runtime(codegen::MONITOR_MODULE, codegen::MONITOR_FORMS, "monitor.erl"));
+    }
+    let iface = format!("'{}'", codegen::IFACE_MODULE);
+    if outputs.iter().any(|o| o.forms.contains(&iface)) {
+        runtimes.push(runtime(codegen::IFACE_MODULE, codegen::IFACE_FORMS, "iface.erl"));
     }
     let json = format!("'{}'", codegen::JSON_MODULE);
     if outputs.iter().any(|o| o.forms.contains(&json)) {
@@ -1045,7 +1055,10 @@ fn check_declaration(
         if let Some(m) = modules(&deps[k].0) {
             // A supervisor's children too: `App` leads to `Payments`, and on.
             let children = m.supervisor.iter().flat_map(|s| &s.children).map(|c| c.supervisor.clone().unwrap_or_else(|| c.ty.clone()));
-            for s in resolve::type_structs(&m).into_iter().chain(children) {
+            // An interface's default bodies are checked in the struct being
+            // checked: the modules they call too.
+            let called: Vec<String> = if m.interface.is_some() { remote_modules(&m).into_iter().map(|(n, _)| n).collect() } else { Vec::new() };
+            for s in resolve::type_structs(&m).into_iter().chain(children).chain(called) {
                 if !deps.iter().any(|(n, _)| *n == s) {
                     deps.push((s, deps[k].1));
                 }
