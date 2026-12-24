@@ -1477,9 +1477,9 @@ return n;
     }
 
     #[test]
-    fn match_bodies() {
-        let src = "module M {\nexport function nth<T>(xs: list<T>, index: int): Option<T> match {\n([], _) -> :none,\n([x, ..._], 0) -> (:ok, x),\n_ -> :none,\n}\nexport function classify(n: int): atom match {0 -> :zero, 1..9 -> :digit, _ -> :other} // c\nfunction g(x: int) match {\n0 -> { log(x); }\n_ -> log(x),\n}\n}\n";
-        let want = "module M {\n    export function nth<T>(xs: list<T>, index: int): Option<T> match {\n        ([], _) -> :none,\n        ([x, ..._], 0) -> (:ok, x),\n        _ -> :none,\n    }\n    export function classify(n: int): atom match { 0 -> :zero, 1..9 -> :digit, _ -> :other } // c\n    function g(x: int) match {\n        0 -> {\n            log(x);\n        }\n        _ -> log(x),\n    }\n}\n";
+    fn clauses() {
+        let src = "module M {\nexport function f(n: int): int;\nfunction f(0)->1;\nfunction f(n) if (n>0) -> {a: 1}.a;\nfunction f(_) {\nreturn 0;\n}\n\ncall add(state, 0) -> state;\nfunction h(x: int) -> x |> List.map((y) => y + 1);\n}\n";
+        let want = "module M {\n    export function f(n: int): int;\n    function f(0) -> 1;\n    function f(n) if (n > 0) -> {a: 1}.a;\n    function f(_) {\n        return 0;\n    }\n\n    call add(state, 0) -> state;\n    function h(x: int) -> x |> List.map((y) => y + 1);\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
     }
