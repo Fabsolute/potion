@@ -2903,7 +2903,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("num", potion::codegen::NUM_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
@@ -5267,6 +5267,112 @@ fn interfaces() {
         let message = compile_error(&[("Q.potion", body), ("Money.potion", money), ("Euro.potion", euro)], &potion::Options::default());
         assert!(message.contains(expected), "{body}: {message}");
     }
+}
+
+#[test]
+fn constraints() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("constraints");
+    let outs = build_bodies(&[("Constraints.potion", &read_example("Constraints.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Constraints':demo() =:= {6, 4.0, 9, 1.5, 9, #{'__struct__' => 'Elixir.Potion.Euro', amount => 400}, <<\"3 euro\">>, <<\"30 lira\">>}",
+            // What `T` is comes last: `0`, `0.0`, `int64`, or the struct.
+            "'Potion.Constraints':sum([1, 2], 0) =:= 3",
+            "'Potion.Constraints':sum([1, 2], 0.0) =:= 3.0",
+            "'Potion.Constraints':larger(1, 2, 0) =:= 2",
+            "'Potion.Constraints':total([#{'__struct__' => 'Elixir.Potion.Euro', amount => 4}], 'Elixir.Potion.Euro') =:= #{'__struct__' => 'Elixir.Potion.Euro', amount => 4}",
+            "lists:member({total, 2}, 'Potion.Constraints':module_info(exports)) andalso lists:member({larger, 3}, 'Potion.Constraints':module_info(exports))",
+            "try 'Potion.Constraints':sum([9223372036854775807, 1], int64) of _ -> false catch error:int_overflow -> true end",
+        ],
+    );
+    // Defaults, casts, unary minus, a lambda value, `T` passed on, `T`
+    // inferred from what a struct implements, and an interface that every
+    // function can be called on as `T` itself.
+    let src = "interface Shape for T { function area(s: T): float; }\n\
+        struct Sq(side: float): Shape { export function area(s: Sq): float -> s.side * s.side; }\n\
+        interface Bag<Item> for T { function items(b: T): list<Item>; }\n\
+        struct Box(xs: list<int>): Bag<int> { export function items(b: Box): list<int> -> b.xs; }\n\
+        module More {\n\
+            export function sum<T: number>(xs: list<T>, start: int = 0): T {\n\
+                let r: T = (T) start;\n\
+                for (const x in xs) { r = r + x; }\n\
+                return r;\n\
+            }\n\
+            export function half<T: number>(x: T): T -> -(x / 2) * -1;\n\
+            function twice<T: number>(x: T): T -> sum([x, x]);\n\
+            export function larger<T: Shape>(a: T, b: T): T -> a.area() > b.area() ? a : b;\n\
+            export function first<T: Bag<A>, A>(b: T): Option<A> -> List.first(b.items());\n\
+            export function areas<T: Shape>(xs: list<T>): list<float> -> List.map(xs, (x) => Shape.area(x));\n\
+            export function demo(): (int, float, int, float, list<int>, int64, Shape, Option<int>, list<float>, int) {\n\
+                const a: Shape = Sq(side: 5.0);\n\
+                return (sum([1, 2]), sum([1.5], start: 2), half(5), half(5.0), List.map([1, 2], twice), sum<int64>([1, 2], 3), larger(a, Sq(side: 1.0)), first(Box(xs: [7])), areas([Sq(side: 2.0)]), (int) half(7.0));\n\
+            }\n\
+        }\n";
+    let dir2 = out_dir("constraints_more");
+    let outs = build_bodies(&[("More.potion", src)], &potion::Options::default(), &dir2);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir2,
+        &[
+            "'Potion.More':demo() =:= {3, 3.5, 2, 2.5, [2, 4], 6, #{'__struct__' => 'Elixir.Potion.Sq', side => 5.0}, {ok, 7}, [4.0], 3}",
+            "'Potion.More':sum([1], 0) =:= 1 andalso 'Potion.More':sum([1], 5, 0) =:= 6",
+        ],
+    );
+    let errors = [
+        ("module Q { export function f(): string -> Constraints.sum([\"a\"]); }", "`Constraints.sum` needs `T` to be a number (`int`, `int64` or `float`), and here it is `string`"),
+        ("struct L(k: int) {}\nmodule Q { export function f(): L -> Constraints.total([L(1)]); }", "`Constraints.total` needs `T` to implement `Money`, and `L` does not"),
+        ("module Q { export function f(ms: list<Money>): Money -> Constraints.total(ms); }", "`T` of `Constraints.total` cannot be `Money` itself"),
+        ("module Q { export function f<T: Euro>(x: T): T -> x; }", "`Euro` is not an interface"),
+        ("module Q { export function f<T: number & Money>(x: T): T -> x; }", "`number` is `int`, `int64` or `float`"),
+        ("module Q { export function f<T: Money>(x: T): T -> T.nope(); }", "`T` has no function `nope`: its constraints are `Money`"),
+        ("module Q { export function f<T: Money>(x: T): T -> x.empty(); }", "the first parameter of `empty` is not a `T`: call it as `T.empty(...)`"),
+        ("module Q { export function f<T: number>(x: T): T -> x % x; }", "`%` is for integers"),
+        ("module Q { export function f<T: number>(x: T): T { let r: T = 1.5; return r; } }", "expected `T`, found `float`"),
+        ("module Q { export function g<T>(x: T): T -> Constraints.larger(x, x); }", "`Constraints.larger` needs `T` to be a number, and `T` may be any type: write `<T: number>`"),
+        ("interface Sh for T { function a(s: T): int; }\nmodule Q { export function g<T: Sh>(x: list<T>): T -> Constraints.total(x); }", "`Constraints.total` needs `T` to implement `Money`: write `<T: Money>`"),
+        ("struct S<T: number>(x: T) {}\nmodule Q { export function f(): int -> 1; }", "only a function's type parameters have constraints"),
+        ("module Q { export function f<T: number>(x: T): T -> T.zero(); }", "`T` is a number (`int`, `int64` or `float`): it has no functions"),
+        ("module Q { export function f<T: number>(x: T, n: int): T -> x + n; }", "operator `+` cannot be applied to `T` and `int`"),
+        ("module Q { export function f<T>(x: T): T -> x + x; }", "operator `+` cannot be applied"),
+        ("module Q { export function f<U: number>(x: int): int -> x; }", "type parameter `U` of `f` is not used"),
+    ];
+    let example = read_example("Constraints.potion");
+    for (body, expected) in errors {
+        let message = compile_error(&[("Q.potion", body), ("Constraints.potion", &example)], &potion::Options::default());
+        assert!(message.contains(expected), "{body}: {message}");
+    }
+}
+
+#[test]
+fn interfaces_from_elixir() {
+    let elixir = potion::deps::elixir_paths();
+    if !have_erlang() || elixir.is_empty() {
+        eprintln!("skipping: erl or elixir not found");
+        return;
+    }
+    let dir = out_dir("interfaces_elixir");
+    let sources = vec![(PathBuf::from("Constraints.potion"), read_example("Constraints.potion"))];
+    let outs = potion::compile_sources_with(sources, &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    for out in &outs {
+        potion::erlc(&potion::write_forms(out, &dir).unwrap(), &dir).unwrap();
+        if out.bridge.is_empty() {
+            continue;
+        }
+        let bridge = dir.join(format!("{}.abstr", potion::codegen::bridge_module(&out.module)));
+        std::fs::write(&bridge, &out.bridge).unwrap();
+        potion::erlc(&bridge, &dir).unwrap();
+    }
+    // `Potion.Money.cents(euro)` passes the call on to the struct, and a
+    // constrained function takes the struct last.
+    let code = r#"400 = Potion.Money.cents(%Potion.Euro{amount: 400}); "euro" = Potion.Named.name(%Potion.Euro{amount: 1}); %Potion.Euro{amount: 3} = Potion.Constraints.total([%Potion.Euro{amount: 1}, %Potion.Euro{amount: 2}], Potion.Euro); 3 = Potion.Constraints.sum([1, 2], 0); IO.write("ok")"#;
+    let out = Command::new("elixir").args(["-pa"]).arg(&dir).args(["-e", &format!("Code.eval_string(~S|{code}|)")]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ok", "{}", String::from_utf8_lossy(&out.stderr));
 }
 
 #[test]

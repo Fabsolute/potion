@@ -1,5 +1,6 @@
 {attribute,9,module,'Potion.iface@'}.
-{attribute,10,export,[{call,3},{module,1}]}.
+{attribute,10,export,[{call,3},{apply,3},{module,1}]}.
 {function,13,call,3,[{clause,13,[{match,13,{map,13,[{map_field_exact,13,{atom,13,'__struct__'},{var,13,'S'}}]},{var,13,'Value'}},{var,13,'Function'},{var,13,'Args'}],[],[{call,14,{remote,14,{atom,14,erlang},{atom,14,apply}},[{call,14,{atom,14,module},[{var,14,'S'}]},{var,14,'Function'},{cons,14,{var,14,'Value'},{var,14,'Args'}}]}]}]}.
-{function,18,module,1,[{clause,18,[{var,18,'S'}],[],[{match,19,{bin,19,[{bin_element,19,{string,19,[69,108,105,120,105,114,46]},default,default},{bin_element,19,{var,19,'Rest'},default,[binary]}]},{call,19,{remote,19,{atom,19,erlang},{atom,19,atom_to_binary}},[{var,19,'S'},{atom,19,utf8}]}},{call,20,{remote,20,{atom,20,erlang},{atom,20,binary_to_atom}},[{var,20,'Rest'},{atom,20,utf8}]}]}]}.
-{eof,21}.
+{function,18,apply,3,[{clause,18,[{var,18,'S'},{var,18,'Function'},{var,18,'Args'}],[],[{call,19,{remote,19,{atom,19,erlang},{atom,19,apply}},[{call,19,{atom,19,module},[{var,19,'S'}]},{var,19,'Function'},{var,19,'Args'}]}]}]}.
+{function,23,module,1,[{clause,23,[{var,23,'S'}],[],[{match,24,{bin,24,[{bin_element,24,{string,24,[69,108,105,120,105,114,46]},default,default},{bin_element,24,{var,24,'Rest'},default,[binary]}]},{call,24,{remote,24,{atom,24,erlang},{atom,24,atom_to_binary}},[{var,24,'S'},{atom,24,utf8}]}},{call,25,{remote,25,{atom,25,erlang},{atom,25,binary_to_atom}},[{var,25,'Rest'},{atom,25,utf8}]}]}]}.
+{eof,26}.

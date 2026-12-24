@@ -1,0 +1,74 @@
+// Constraints on type parameters: `<T: number>` is `int`, `int64` or `float`,
+// and `<T: Money>` is any struct that implements `Money`. Inside, a `T` has
+// the arithmetic of numbers, or the functions of the interface (also those
+// without a `T` first: `T.empty()`).
+// Run: potion run examples/Constraints.potion demo
+
+interface Money for T {
+    function empty(): T;
+    function add(a: T, b: T): T;
+    function cents(m: T): int;
+}
+
+interface Named for T {
+    function name(n: T): string;
+}
+
+struct Euro(amount: int): Money, Named {
+    export function empty(): Euro -> Euro(0);
+    export function add(a: Euro, b: Euro): Euro -> Euro(a.amount + b.amount);
+    export function cents(e: Euro): int -> e.amount;
+    export function name(e: Euro): string -> "euro";
+}
+
+struct Lira(kurus: int): Money, Named {
+    export function empty(): Lira -> Lira(0);
+    export function add(a: Lira, b: Lira): Lira -> Lira(a.kurus + b.kurus);
+    export function cents(l: Lira): int -> l.kurus / 30;
+    export function name(l: Lira): string -> "lira";
+}
+
+module Constraints {
+    // Any number: `+`, `-`, `*`, `/`, comparisons and casts, each as for
+    // the type it is (`/` divides integers as `div`). An integer literal is
+    // a `T` too.
+    export function sum<T: number>(xs: list<T>): T {
+        let total: T = 0;
+        for (const x in xs) {
+            total = total + x;
+        }
+        return total;
+    }
+
+    export function average<T: number>(xs: list<T>): float -> (float) sum(xs) / (float) List.length(xs);
+
+    export function larger<T: number>(a: T, b: T): T -> a > b ? a : b;
+
+    // `T.empty()` asks the struct `T` is; `m.add(x)` the value's struct.
+    export function total<T: Money>(ms: list<T>): T {
+        let all = T.empty();
+        for (const m in ms) {
+            all = all.add(m);
+        }
+        return all;
+    }
+
+    // Several interfaces at once.
+    export function receipt<T: Money & Named>(ms: list<T>): string {
+        const all = total(ms);
+        return "${all.cents()} ${all.name()}";
+    }
+
+    export function demo(): (int, float, int64, float, int, Euro, string, string) {
+        return (
+            sum([1, 2, 3]),
+            sum([1.5, 2.5]),
+            sum<int64>([4, 5]),
+            average([1, 2]),
+            larger(3, 9),
+            total([Euro(150), Euro(250)]),
+            receipt([Euro(1), Euro(2)]),
+            receipt([Lira(300), Lira(600)]),
+        );
+    }
+}

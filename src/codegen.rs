@@ -161,12 +161,19 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
         // each fills in the defaults it leaves out.
         if !f.pure || entries.contains(&f.name) {
             let l = f.span.line.max(1);
-            for n in short_arities(f) {
-                let vars: Vec<String> = (1..=n).map(|i| var(l, &format!("Arg@{i}"))).collect();
+            let hidden = f.hidden_count();
+            let given = f.params.len() - hidden;
+            for arity in short_arities(f) {
+                let n = arity - hidden;
+                let mut vars: Vec<String> = (1..=n).map(|i| var(l, &format!("Arg@{i}"))).collect();
                 let mut args = vars.clone();
-                args.extend(f.params[n..].iter().map(|p| const_code(l, p.default.as_ref().expect("defaults come last"))));
+                args.extend(f.params[n..given].iter().map(|p| const_code(l, p.default.as_ref().expect("defaults come last"))));
+                // What the type parameters are comes last, at every arity.
+                let types: Vec<String> = (1..=hidden).map(|i| var(l, &format!("Type@{i}"))).collect();
+                vars.extend(types.iter().cloned());
+                args.extend(types);
                 let call = format!("{{call,{l},{{atom,{l},{}}},[{}]}}", atom(&f.name), args.join(","));
-                forms.push(function(l, &f.name, n, &[clause(l, &vars, &[call])]));
+                forms.push(function(l, &f.name, arity, &[clause(l, &vars, &[call])]));
             }
         }
     }
@@ -206,9 +213,13 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
 
 /// The shorter arities a function has on the BEAM, one for each parameter
 /// with a default (none for a server's handlers, called by the runtime).
+/// The arguments the compiler adds (what type parameters are) come last at
+/// each of them.
 fn short_arities(f: &Function) -> impl Iterator<Item = usize> + '_ {
-    let first = if f.handler.is_some() { f.params.len() } else { f.params.iter().position(|p| p.default.is_some()).unwrap_or(f.params.len()) };
-    first..f.params.len()
+    let hidden = f.hidden_count();
+    let given = f.params.len() - hidden;
+    let first = if f.handler.is_some() { given } else { f.params[..given].iter().position(|p| p.default.is_some()).unwrap_or(given) };
+    (first..given).map(move |n| n + hidden)
 }
 
 /// Exported by modules with pure functions: `true` iff the native NIF is loaded.
@@ -375,8 +386,9 @@ fn type_spec(l: usize, ty: &Type) -> String {
 /// of the interface (its first parameter is the `T`, and no other one), a
 /// function that calls the value's own:
 /// `label(V) -> 'Potion.iface@':call(V, label, [])`.
-fn interface_forms(module: &Module, source: &str) -> String {
-    let l = module.span.line.max(1);
+/// The functions of an interface that a value finds: those whose first
+/// parameter is the `T`, and no other one.
+fn dispatched(module: &Module) -> Vec<&Function> {
     let target = module.interface.as_ref().map(|d| d.target.clone()).unwrap_or_default();
     let t = Type::Var(target.clone());
     let mentions = |ty: &Type| {
@@ -386,6 +398,12 @@ fn interface_forms(module: &Module, source: &str) -> String {
     };
     let mut fs: Vec<&Function> = module.functions.iter().chain(&module.natives).filter(|f| f.params.first().map(|p| &p.ty) == Some(&t) && !f.params[1..].iter().any(|p| mentions(&p.ty))).collect();
     fs.sort_by(|a, b| a.name.cmp(&b.name));
+    fs
+}
+
+fn interface_forms(module: &Module, source: &str) -> String {
+    let l = module.span.line.max(1);
+    let fs = dispatched(module);
     let mut forms = vec![
         format!("{{attribute,1,file,{{{},1}}}}", string_lit(source)),
         format!("{{attribute,{l},module,{}}}", atom(&beam_module(&module.name))),
@@ -794,8 +812,21 @@ pub fn bridge_module(name: &str) -> String {
 /// its `-spec`, calls the Potion module; `__info__/1` answers what Elixir asks
 /// of a module (`import`, `alias`, compile-time checks).
 pub fn bridge(module: &Module, source: &str) -> String {
+    // An interface: its functions that a value finds (as `interface_forms`).
     if module.interface.is_some() {
-        return String::new();
+        let mut m = module.clone();
+        m.functions = dispatched(module)
+            .into_iter()
+            .map(|f| Function {
+                visibility: Visibility::Export,
+                params: f.params.iter().map(|p| Param { default: None, ..p.clone() }).collect(),
+                body: Vec::new(),
+                ..f.clone()
+            })
+            .collect();
+        m.natives.clear();
+        m.interface = None;
+        return bridge(&m, source);
     }
     let owned;
     let module = if module.server || module.supervisor.is_some() {
@@ -998,6 +1029,7 @@ fn server_module(module: &Module) -> Module {
                     inline: false,
                     name: f.name.clone(),
                     type_params: Vec::new(),
+                    bounds: Vec::new(),
                     params,
                     ret,
                     receives: None,
@@ -1117,6 +1149,9 @@ pub const MONITOR_MODULE: &str = "Potion.monitor@";
 pub const MONITOR_FORMS: &str = include_str!("runtime/monitor.forms");
 
 /// The module `Json.decode` and `Json.encode` call (src/runtime/json.erl).
+/// The runtime of `<T: number>` arithmetic (src/runtime/num.erl).
+pub const NUM_MODULE: &str = "Potion.num@";
+pub const NUM_FORMS: &str = include_str!("runtime/num.forms");
 pub const IFACE_MODULE: &str = "Potion.iface@";
 pub const IFACE_FORMS: &str = include_str!("runtime/iface.forms");
 pub const JSON_MODULE: &str = "Potion.json@";

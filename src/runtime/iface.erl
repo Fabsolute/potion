@@ -7,11 +7,16 @@
 %% The compiler embeds this module as abstract format (iface.forms, made
 %% from this file; tests/beam.rs checks the two agree).
 -module('Potion.iface@').
--export([call/3, module/1]).
+-export([call/3, apply/3, module/1]).
 
 %% call(Value, Function, OtherArgs): Value's own Function, with Value first.
 call(#{'__struct__' := S} = Value, Function, Args) ->
     erlang:apply(module(S), Function, [Value | Args]).
+
+%% apply(Struct, Function, Args): Function of the struct whose `__struct__`
+%% is Struct (`T.empty()` in `function f<T: Money>(...)`).
+apply(S, Function, Args) ->
+    erlang:apply(module(S), Function, Args).
 
 %% module('Elixir.Potion.Euro') -> 'Potion.Euro'. (The module may not be
 %% loaded yet, so its name may not be an atom yet; one atom per struct.)

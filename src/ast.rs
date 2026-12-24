@@ -840,6 +840,8 @@ pub struct Function {
     pub name: String,
     /// `function first<T>(...)`: the type parameters, empty if not generic.
     pub type_params: Vec<String>,
+    /// `<T: Money & Node, N: number>`: what the type parameters must be.
+    pub bounds: Vec<Bound>,
     pub params: Vec<Param>,
     pub ret: Type,
     /// `receives T`: the messages the function's process takes; it may use
@@ -852,7 +854,28 @@ pub struct Function {
     pub span: Span,
 }
 
+/// A constraint on a function's type parameter: `T: number`, or
+/// `T: Money & Node` (interfaces, resolved to [`Type::Interface`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bound {
+    pub param: String,
+    pub number: bool,
+    pub interfaces: Vec<Type>,
+    pub span: Span,
+}
+
+/// The name of the parameter that carries what type parameter `t` is (an
+/// argument the compiler adds, last).
+pub fn hidden_param(t: &str) -> String {
+    format!("type@{t}")
+}
+
 impl Function {
+    /// How many parameters the compiler added at the end (see [`hidden_param`]).
+    pub fn hidden_count(&self) -> usize {
+        self.params.iter().rev().take_while(|p| p.name.starts_with("type@")).count()
+    }
+
     /// A `call`'s reply type, and whether it also gives the new state: it
     /// does when it returns `(Reply, State)`, as told by its declared type.
     pub fn call_reply(&self, state: &str) -> (Type, bool) {

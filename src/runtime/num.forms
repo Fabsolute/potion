@@ -1,0 +1,12 @@
+{attribute,7,module,'Potion.num@'}.
+{attribute,8,export,[{add,3},{sub,3},{mul,3},{divide,3},{neg,2},{from,2},{to_int,1},{to_int64,1}]}.
+{function,10,add,3,[{clause,10,[{var,10,'T'},{var,10,'A'},{var,10,'B'}],[],[{call,10,{atom,10,fit},[{var,10,'T'},{op,10,'+',{var,10,'A'},{var,10,'B'}}]}]}]}.
+{function,11,sub,3,[{clause,11,[{var,11,'T'},{var,11,'A'},{var,11,'B'}],[],[{call,11,{atom,11,fit},[{var,11,'T'},{op,11,'-',{var,11,'A'},{var,11,'B'}}]}]}]}.
+{function,12,mul,3,[{clause,12,[{var,12,'T'},{var,12,'A'},{var,12,'B'}],[],[{call,12,{atom,12,fit},[{var,12,'T'},{op,12,'*',{var,12,'A'},{var,12,'B'}}]}]}]}.
+{function,15,divide,3,[{clause,15,[{var,15,'T'},{var,15,'A'},{var,15,'B'}],[[{call,15,{atom,15,is_float},[{var,15,'T'}]}]],[{op,15,'/',{var,15,'A'},{var,15,'B'}}]},{clause,16,[{var,16,'T'},{var,16,'A'},{var,16,'B'}],[],[{call,16,{atom,16,fit},[{var,16,'T'},{op,16,'div',{var,16,'A'},{var,16,'B'}}]}]}]}.
+{function,18,neg,2,[{clause,18,[{var,18,'T'},{var,18,'A'}],[],[{call,18,{atom,18,fit},[{var,18,'T'},{op,18,'-',{var,18,'A'}}]}]}]}.
+{function,21,from,2,[{clause,21,[{var,21,'T'},{var,21,'X'}],[[{call,21,{atom,21,is_float},[{var,21,'T'}]}]],[{call,21,{atom,21,float},[{var,21,'X'}]}]},{clause,22,[{var,22,'T'},{var,22,'X'}],[[{call,22,{atom,22,is_float},[{var,22,'X'}]}]],[{call,22,{atom,22,fit},[{var,22,'T'},{call,22,{atom,22,trunc},[{var,22,'X'}]}]}]},{clause,23,[{var,23,'T'},{var,23,'X'}],[],[{call,23,{atom,23,fit},[{var,23,'T'},{var,23,'X'}]}]}]}.
+{function,26,to_int,1,[{clause,26,[{var,26,'X'}],[[{call,26,{atom,26,is_float},[{var,26,'X'}]}]],[{call,26,{atom,26,trunc},[{var,26,'X'}]}]},{clause,27,[{var,27,'X'}],[],[{var,27,'X'}]}]}.
+{function,29,to_int64,1,[{clause,29,[{var,29,'X'}],[],[{call,29,{atom,29,fit},[{atom,29,int64},{call,29,{atom,29,to_int},[{var,29,'X'}]}]}]}]}.
+{function,32,fit,2,[{clause,32,[{atom,32,int64},{var,32,'V'}],[[{op,32,'>=',{var,32,'V'},{op,32,'-',{integer,32,9223372036854775808}}},{op,32,'=<',{var,32,'V'},{integer,32,9223372036854775807}}]],[{var,32,'V'}]},{clause,33,[{atom,33,int64},{var,33,'_'}],[],[{call,33,{remote,33,{atom,33,erlang},{atom,33,error}},[{atom,33,int_overflow}]}]},{clause,34,[{var,34,'_'},{var,34,'V'}],[],[{var,34,'V'}]}]}.
+{eof,35}.

@@ -43,6 +43,8 @@ pub struct Sig {
     /// On the [`INTERFACE`] entry of an interface, and on the [`STRUCT`]
     /// entry of a struct that implements interfaces.
     pub iface: Option<IfaceSig>,
+    /// `<T: number>`, `<T: Money>`: what each call's type arguments must be.
+    pub bounds: Vec<Bound>,
 }
 
 /// What callers need of an interface ([`INTERFACE`] entry), or of the
@@ -141,9 +143,10 @@ pub fn interface(module: &Module) -> Interface {
     let mut out: Interface = own
         .into_iter()
         .map(|f| {
+            let shown = &f.params[..f.params.len() - f.hidden_count()];
             let sig = Sig {
                 type_params: f.type_params.clone(),
-                params: f.params.iter().map(|p| p.ty.clone()).collect(),
+                params: shown.iter().map(|p| p.ty.clone()).collect(),
                 ret: f.ret.clone(),
                 pure: f.pure,
                 exported: f.visibility == Visibility::Export,
@@ -154,8 +157,8 @@ pub fn interface(module: &Module) -> Interface {
                 fields: None,
                 handler: f.handler.clone(),
                 // Each typed clause names its parameters its own way.
-                names: if f.clauses == Clauses::Typed { Vec::new() } else { f.params.iter().map(|p| p.shown().to_string()).collect() },
-                defaults: defaults_of(&f.params),
+                names: if f.clauses == Clauses::Typed { Vec::new() } else { shown.iter().map(|p| p.shown().to_string()).collect() },
+                defaults: defaults_of(shown),
                 overloads: if f.clauses == Clauses::Typed {
                     (1..)
                         .map_while(|i| module.functions.iter().find(|g| g.name == format!("{}@{i}", f.name)))
@@ -165,6 +168,7 @@ pub fn interface(module: &Module) -> Interface {
                     Vec::new()
                 },
                 iface: None,
+                bounds: f.bounds.clone(),
             };
             (f.name.clone(), sig)
         })
@@ -187,6 +191,7 @@ pub fn interface(module: &Module) -> Interface {
             defaults: Vec::new(),
             overloads: Vec::new(),
             iface: (!module.implements.is_empty()).then(|| IfaceSig { implements: module.implements.clone(), ..Default::default() }),
+            bounds: Vec::new(),
         };
         if module.server {
             out.insert(SERVER.to_string(), sig.clone());
@@ -222,6 +227,7 @@ pub fn interface(module: &Module) -> Interface {
                 defaults: module.functions.iter().chain(&module.natives).filter(|f| !f.body.is_empty()).cloned().collect(),
                 implements: Vec::new(),
             }),
+            bounds: Vec::new(),
         };
         out.insert(INTERFACE.to_string(), sig);
     }
@@ -264,6 +270,7 @@ pub fn interface(module: &Module) -> Interface {
             defaults: Vec::new(),
             overloads: Vec::new(),
             iface: None,
+            bounds: Vec::new(),
         };
         out.insert("start".to_string(), base.clone());
         out.insert(SUPERVISOR.to_string(), Sig { fields: Some(children), ..base });
@@ -324,6 +331,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
                 defaults: Vec::new(),
                 overloads: Vec::new(),
                 iface: None,
+                bounds: Vec::new(),
             };
             (f.name.clone(), sig)
         })
@@ -1019,6 +1027,8 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     let mut lints = Vec::new();
     for f in &mut module.functions {
         generic_signature(&f.type_params, &f.params, &f.ret, f.pure, &f.name, f.span)?;
+        check_bounds(f)?;
+        BOUNDS.with(|b| *b.borrow_mut() = f.bounds.clone());
         let mut scopes = Scopes::new();
         for p in &f.params {
             if scopes.stack[0].contains_key(&p.name) {
@@ -1096,14 +1106,51 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             }
         }
         ctx.lambda_reads_ok()?;
+        drop(ctx);
         if !returns && f.ret != Type::Void {
             return Err(CompileError::new(
                 format!("function `{}` must return a value of type `{}` on every path", f.name, f.ret),
                 f.span,
             ));
         }
+        // What the constrained type parameters are, as arguments last.
+        if f.hidden_count() == 0 {
+            for b in f.bounds.clone() {
+                if needs_hidden(&b, others) {
+                    f.params.push(Param { name: hidden_param(&b.param), ty: Type::Var(b.param.clone()), span: b.span, default: None, label: None });
+                }
+            }
+        }
+        BOUNDS.with(|b| b.borrow_mut().clear());
     }
     module.lints = lints;
+    Ok(())
+}
+
+/// Checks a function's constraints: each names one of its type parameters,
+/// once, and is `number` or interfaces.
+fn check_bounds(f: &Function) -> Result<()> {
+    let mut seen: Vec<&str> = Vec::new();
+    for b in &f.bounds {
+        if !f.type_params.contains(&b.param) {
+            return Err(CompileError::new(format!("`{}` is not a type parameter of `{}`", b.param, f.name), b.span));
+        }
+        if seen.contains(&b.param.as_str()) {
+            return Err(CompileError::new(format!("type parameter `{}` has its constraints twice: write them once, joined by `&`", b.param), b.span));
+        }
+        seen.push(&b.param);
+        for (k, t) in b.interfaces.iter().enumerate() {
+            if !matches!(t, Type::Interface(..)) {
+                return Err(CompileError::new(
+                    format!("`{t}` is not an interface: a constraint is `number` or interfaces, as in `<{}: Shape & Named>`", b.param),
+                    b.span,
+                ));
+            }
+            if b.interfaces[..k].contains(t) {
+                return Err(CompileError::new(format!("`{t}` is listed twice in the constraints of `{}`", b.param), b.span));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1482,6 +1529,97 @@ thread_local! {
     /// implements (`Container<A>`, with the struct's type parameters).
     static IMPLEMENTS: std::cell::RefCell<HashMap<String, (Vec<String>, Vec<Type>)>> = Default::default();
 }
+
+thread_local! {
+    /// The constraints of the type parameters of the function being checked.
+    static BOUNDS: std::cell::RefCell<Vec<Bound>> = Default::default();
+}
+
+/// The constraint on type parameter `v` of the function being checked.
+fn bound_of(v: &str) -> Option<Bound> {
+    BOUNDS.with(|b| b.borrow().iter().find(|b| b.param == v).cloned())
+}
+
+/// `T` of `<T: number>` in the function being checked.
+fn number_var(t: &Type) -> Option<String> {
+    match t {
+        Type::Var(v) if bound_of(v).is_some_and(|b| b.number) => Some(v.clone()),
+        _ => None,
+    }
+}
+
+/// The functions of interface `i` (not its [`INTERFACE`] entry).
+fn iface_functions<'a>(i: &str, others: &'a Interfaces) -> Vec<(&'a String, &'a Sig)> {
+    let mut out: Vec<(&String, &Sig)> = others.get(i).into_iter().flatten().filter(|(k, _)| !k.starts_with(' ')).collect();
+    out.sort_by(|a, b| a.0.cmp(b.0));
+    out
+}
+
+/// The `T` of interface `i` (`for T`).
+fn iface_target(i: &str, others: &Interfaces) -> String {
+    others.get(i).and_then(|f| f.get(INTERFACE)).and_then(|s| s.iface.as_ref()).map(|i| i.target.clone()).unwrap_or_default()
+}
+
+/// Whether each function of interface `i` can be called on an `i` value:
+/// its first parameter is the `T`, and no other one is.
+fn on_values(i: &str, others: &Interfaces) -> bool {
+    let target = iface_target(i, others);
+    let t = Type::Var(target.clone());
+    iface_functions(i, others).iter().all(|(_, sig)| {
+        sig.params.first() == Some(&t)
+            && sig.params[1..].iter().all(|p| {
+                let mut vs = Vec::new();
+                p.vars(&mut vs);
+                !vs.contains(&target)
+            })
+    })
+}
+
+/// Whether a function with constraint `b` takes what its type parameter is
+/// as an argument the compiler adds: for `number`, and for an interface with
+/// a function whose first parameter is not the `T` (`empty(): T`).
+pub fn needs_hidden(b: &Bound, others: &Interfaces) -> bool {
+    b.number
+        || b.interfaces.iter().any(|t| match t {
+            Type::Interface(i, _) => {
+                let target = Type::Var(iface_target(i, others));
+                iface_functions(i, others).iter().any(|(_, sig)| sig.params.first() != Some(&target))
+            }
+            _ => false,
+        })
+}
+
+/// The argument that says what `T` is: `0`, `0.0` or `:int64` for a number,
+/// the `__struct__` of a struct.
+fn hidden_value(e: ExprKind, span: Span) -> Expr {
+    let mut e = Expr::new(e, span);
+    e.ty = Some(Type::Native(HIDDEN.into(), Vec::new()));
+    e
+}
+
+/// A call of the number runtime for a `T` of `<T: number>`, with what `T`
+/// is first: `'Potion.num@':add(T, A, B)`.
+fn num_call(f: &str, v: &str, args: Vec<Expr>, span: Span) -> ExternCall {
+    let hidden = Expr { ty: Some(Type::Var(v.to_string())), ..Expr::new(ExprKind::Var(hidden_param(v)), span) };
+    let mut all = vec![hidden];
+    all.extend(args);
+    ExternCall { module: crate::codegen::NUM_MODULE.into(), function: f.into(), args: all, check: false, rust: None }
+}
+
+/// The function of the number runtime for an arithmetic operator.
+fn num_op(op: BinOp) -> Option<&'static str> {
+    match op {
+        BinOp::Add => Some("add"),
+        BinOp::Sub => Some("sub"),
+        BinOp::Mul => Some("mul"),
+        BinOp::Div => Some("divide"),
+        _ => None,
+    }
+}
+
+/// The type of the arguments [`hidden_value`] makes (so a call checked
+/// again leaves them out first).
+const HIDDEN: &str = "hidden@";
 
 /// The type arguments of interface `iface` for struct `s<args>`, if `s`
 /// implements it: `Container<int>` for `Page<int>`.
@@ -2475,7 +2613,19 @@ impl FnCtx<'_> {
                 if !numeric(target) || !numeric(&from) {
                     return Err(CompileError::new(format!("cannot cast `{from}` to `{target}`"), span));
                 }
-                target.clone()
+                let target = target.clone();
+                // A cast from or to a `T` of `<T: number>`: what `T` is decides.
+                if from != target && (number_var(&from).is_some() || number_var(&target).is_some()) {
+                    let x = std::mem::replace(&mut **inner, Expr::new(ExprKind::Bool(false), span));
+                    let call = match (&from, &target) {
+                        (_, Type::Var(v)) => num_call("from", v, vec![x], span),
+                        (_, Type::Float) => ExternCall { module: "erlang".into(), function: "float".into(), args: vec![x], check: false, rust: None },
+                        (_, Type::Int64) => ExternCall { module: crate::codegen::NUM_MODULE.into(), function: "to_int64".into(), args: vec![x], check: false, rust: None },
+                        _ => ExternCall { module: crate::codegen::NUM_MODULE.into(), function: "to_int".into(), args: vec![x], check: false, rust: None },
+                    };
+                    e.kind = ExprKind::ExternCall(call);
+                }
+                target
             }
             ExprKind::Float(_) => Type::Float,
             ExprKind::Bool(_) => Type::Bool,
@@ -2834,6 +2984,12 @@ impl FnCtx<'_> {
             }
             ExprKind::Unary(op, inner) => {
                 let t = self.expr(inner, scopes)?;
+                if let (UnOp::Neg, Some(v)) = (*op, number_var(&t)) {
+                    let inner = std::mem::replace(&mut **inner, Expr::new(ExprKind::Bool(false), span));
+                    e.kind = ExprKind::ExternCall(num_call("neg", &v, vec![inner], span));
+                    e.ty = Some(t.clone());
+                    return Ok(t);
+                }
                 match op {
                     UnOp::Neg if numeric(&t) => t,
                     UnOp::Not if t == Type::Bool => t,
@@ -2884,7 +3040,21 @@ impl FnCtx<'_> {
                         lt = rt.clone();
                     }
                 }
-                binary_type(op, &lt, &rt, span)?
+                // `n + 1` where `n` is a `T` of `<T: number>`: the literal is a `T`.
+                if lt != rt && number_var(&lt).is_some() && rt == Type::Int && coerce(&lt, r, &rt).is_ok() {
+                    rt = lt.clone();
+                } else if lt != rt && number_var(&rt).is_some() && lt == Type::Int && coerce(&rt, l, &lt).is_ok() {
+                    lt = rt.clone();
+                }
+                if op == BinOp::Rem && number_var(&lt).is_some() {
+                    return Err(CompileError::new(format!("`%` is for integers, and `{lt}` may be a `float`"), span));
+                }
+                let t = binary_type(op, &lt, &rt, span)?;
+                if let (Some(v), Some(f)) = (number_var(&lt), num_op(op)) {
+                    let (a, b) = (std::mem::replace(&mut **l, Expr::new(ExprKind::Bool(false), span)), std::mem::replace(&mut **r, Expr::new(ExprKind::Bool(false), span)));
+                    e.kind = ExprKind::ExternCall(num_call(f, &v, vec![a, b], span));
+                }
+                t
             }
             // `Cache.start(items: ...)`: the fields, as in a construction.
             ExprKind::RemoteCall(m, func, args) if (func == "start" || func == "start_detached") && self.is_server(m) => {
@@ -3065,7 +3235,12 @@ impl FnCtx<'_> {
         for p in parts {
             recv = Expr::new(ExprKind::Field(Box::new(recv), p.to_string()), span);
         }
-        matches!(self.expr(&mut recv.clone(), scopes), Ok(Type::Struct(..) | Type::Interface(..) | Type::Server(_) | Type::Native(..))).then_some(recv)
+        match self.expr(&mut recv.clone(), scopes) {
+            Ok(Type::Struct(..) | Type::Interface(..) | Type::Server(_) | Type::Native(..)) => Some(recv),
+            // A `T` of `<T: Money>`.
+            Ok(Type::Var(v)) if bound_of(&v).is_some_and(|b| !b.interfaces.is_empty()) => Some(recv),
+            _ => None,
+        }
     }
 
     /// `User("Ada", age: 36)`: positional fields in order, then named ones;
@@ -3188,6 +3363,62 @@ impl FnCtx<'_> {
             None => iparams.iter().chain(own).cloned().collect(),
         };
         Ok(Sig { type_params, params: sig.params.iter().map(sub).collect::<Result<_>>()?, ret: sub(&sig.ret)?, exported: true, ..sig.clone() })
+    }
+
+    /// Function `f` of the interfaces type parameter `v` is constrained to,
+    /// with the `T` being `v`; and the interface's name.
+    fn bound_fn_sig(&self, v: &str, f: &str, span: Span) -> Result<(Sig, String)> {
+        let b = bound_of(v).ok_or_else(|| CompileError::new(format!("`{v}` has no constraint, so it has no functions: write one, as in `<{v}: Shape>`"), span))?;
+        if b.number {
+            return Err(CompileError::new(format!("`{v}` is a number (`int`, `int64` or `float`): it has no functions `{v}.{f}`"), span));
+        }
+        for t in &b.interfaces {
+            let Type::Interface(i, args) = t else { continue };
+            let Some(iface) = self.others.get(i.as_str()) else { continue };
+            let Some(sig) = iface.get(f).filter(|_| !f.starts_with(' ')) else { continue };
+            let head = &iface[INTERFACE];
+            let target = iface_target(i, self.others);
+            let iparams = &head.type_params;
+            let sub = |t: &Type| {
+                t.subst(&|n| {
+                    if n == target {
+                        return Some(Type::Var(v.to_string()));
+                    }
+                    iparams.iter().position(|p| p == n).map(|k| args[k].clone())
+                })
+                .map_err(|m| CompileError::new(m, span))
+            };
+            let own = sig.type_params[iparams.len() + 1..].to_vec();
+            let params = sig.params.iter().map(sub).collect::<Result<_>>()?;
+            return Ok((Sig { type_params: own, params, ret: sub(&sig.ret)?, exported: true, ..sig.clone() }, i.clone()));
+        }
+        let shown: Vec<String> = b.interfaces.iter().map(|t| t.to_string()).collect();
+        Err(CompileError::new(format!("`{v}` has no function `{f}`: its constraints are `{}`", shown.join(" & ")), span))
+    }
+
+    /// `T.empty()`, `T.add(a, b)` where `T` is a constrained type parameter:
+    /// the function of the struct `T` is, found when the program runs.
+    fn type_call(&self, e: &mut Expr, v: &str, f: String, mut args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        let (sig, i) = self.bound_fn_sig(v, &f, span)?;
+        let short = i.rsplit('.').next().unwrap_or(&i).to_string();
+        let ty = self.call(&format!("{v}.{f}"), &sig, &mut args, scopes, span)?;
+        let b = bound_of(v).expect("constrained");
+        let name = Expr { ty: Some(Type::AtomLit(f.clone())), ..Expr::new(ExprKind::Atom(f.clone()), span) };
+        let call = if needs_hidden(&b, self.others) {
+            let list = Expr::new(ExprKind::List(args), span);
+            let hidden = Expr { ty: Some(Type::Var(v.to_string())), ..Expr::new(ExprKind::Var(hidden_param(v)), span) };
+            ExternCall { module: crate::codegen::IFACE_MODULE.into(), function: "apply".into(), args: vec![hidden, name, list], check: false, rust: None }
+        } else {
+            // Every function of the interface takes a `T` first.
+            let first = args.remove(0);
+            let _ = short;
+            let list = Expr::new(ExprKind::List(args), span);
+            ExternCall { module: crate::codegen::IFACE_MODULE.into(), function: "call".into(), args: vec![first, name, list], check: false, rust: None }
+        };
+        e.kind = ExprKind::ExternCall(call);
+        e.ty = Some(ty.clone());
+        Ok(ty)
     }
 
     /// Whether `m` names an interface.
@@ -3380,6 +3611,12 @@ impl FnCtx<'_> {
         let span = e.span;
         let ExprKind::MethodCall(recv, f, args) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
         let mut recv = *recv;
+        if let ExprKind::Var(n) = &recv.kind {
+            if let Some(v) = n.strip_prefix("type@") {
+                let v = v.to_string();
+                return self.type_call(e, &v, f, args, scopes);
+            }
+        }
         // A path from a supervisor: `App.Cart(42)`, `App.Cart.keys()`.
         if let ExprKind::Field(target, path) = &recv.kind {
             if let ExprKind::Var(sup) = &target.kind {
@@ -3404,6 +3641,27 @@ impl FnCtx<'_> {
         if let Type::Server(state) = &rt {
             let Type::Struct(s, _) = &**state else { unreachable!() };
             return self.server_call(e, recv, s, f, args, scopes);
+        }
+        // `a.add(b)` where `a` is a `T` of `<T: Money>`: the function of its struct.
+        if let Type::Var(v) = &rt {
+            if bound_of(v).is_some_and(|b| !b.interfaces.is_empty()) {
+                let (sig, _) = self.bound_fn_sig(v, &f, span)?;
+                if sig.params.first() != Some(&rt) {
+                    return Err(CompileError::new(format!("the first parameter of `{f}` is not a `{v}`: call it as `{v}.{f}(...)`"), span));
+                }
+                let tmp = fresh("recv");
+                let mut inner = scopes.clone();
+                inner.push(HashMap::from([(tmp.clone(), rt.clone())]));
+                let mut all = vec![Expr::new(ExprKind::Var(tmp.clone()), recv.span)];
+                all.extend(args);
+                let ty = self.call(&format!("{v}.{f}"), &sig, &mut all, &inner, span)?;
+                all.remove(0);
+                let name = Expr { ty: Some(Type::AtomLit(f.clone())), ..Expr::new(ExprKind::Atom(f.clone()), span) };
+                let list = Expr::new(ExprKind::List(all), span);
+                e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::IFACE_MODULE.into(), function: "call".into(), args: vec![recv, name, list], check: false, rust: None });
+                e.ty = Some(ty.clone());
+                return Ok(ty);
+            }
         }
         let (s, sig) = match &rt {
             Type::Struct(s, _) => (s, self.method_sig(s, &f, span)?),
@@ -4661,6 +4919,10 @@ impl FnCtx<'_> {
     }
 
     fn call(&self, name: &str, sig: &Sig, args: &mut Vec<Expr>, scopes: &Scopes, span: Span) -> Result<Type> {
+        // Checked again: the arguments the last check added come again.
+        while args.last().is_some_and(|a| matches!(&a.ty, Some(Type::Native(n, _)) if n == HIDDEN)) {
+            args.pop();
+        }
         self.arrange(name, sig, args, span)?;
         // A Rust function from code on the BEAM goes through a generated pure
         // function (see `rust_wrappers`).
@@ -5269,16 +5531,18 @@ impl FnCtx<'_> {
         })
     }
 
-    fn generic_call(&self, name: &str, sig: &Sig, args: &mut [Expr], scopes: &Scopes, span: Span, explicit: Option<Vec<Type>>) -> Result<Type> {
+    fn generic_call(&self, name: &str, sig: &Sig, args: &mut Vec<Expr>, scopes: &Scopes, span: Span, explicit: Option<Vec<Type>>) -> Result<Type> {
         // Type arguments given by hand: they decide, the arguments must fit.
         if let Some(types) = explicit {
-            let bound: HashMap<&str, Type> = sig.type_params.iter().map(String::as_str).zip(types).collect();
+            let bound: HashMap<String, Type> = sig.type_params.iter().cloned().zip(types).collect();
             let subst = |t: &Type| t.subst(&|n| bound.get(n).cloned()).map_err(|m| CompileError::new(m, span));
             for (arg, pt) in args.iter_mut().zip(&sig.params) {
                 let want = subst(pt)?;
                 let at = self.expr_expecting(arg, Some(&want), scopes)?;
                 coerce(&want, arg, &at)?;
             }
+            let hidden = self.constrain(name, sig, &bound, span)?;
+            args.extend(hidden);
             return subst(&sig.ret);
         }
         let mut found: HashMap<String, Vec<Type>> = HashMap::new();
@@ -5302,6 +5566,17 @@ impl FnCtx<'_> {
                 let at = self.expr_expecting(arg, Some(&expected), scopes)?;
                 collect_vars(pt, &at, &sig.type_params, &mut found);
                 arg_types[i] = at;
+            }
+        }
+        // `<T: Container<A>, A>`: `A` from what `T` implements.
+        for b in &sig.bounds {
+            let Some(Type::Struct(st, sargs)) = found.get(&b.param).and_then(|ts| infer_var(ts)) else { continue };
+            for t in &b.interfaces {
+                if let Type::Interface(i, iargs) = t {
+                    if let Some(zs) = implemented(&st, &sargs, i) {
+                        iargs.iter().zip(&zs).for_each(|(p, a)| collect_vars(p, a, &sig.type_params, &mut found));
+                    }
+                }
             }
         }
         let mut bound: HashMap<String, Type> = HashMap::new();
@@ -5336,7 +5611,93 @@ impl FnCtx<'_> {
                 span,
             ));
         }
+        let hidden = self.constrain(name, sig, &bound, span)?;
+        args.extend(hidden);
         Ok(ret)
+    }
+
+    /// Checks a call's type arguments against the callee's constraints, and
+    /// gives the arguments that say what they are (see [`needs_hidden`]).
+    fn constrain(&self, name: &str, sig: &Sig, bound: &HashMap<String, Type>, span: Span) -> Result<Vec<Expr>> {
+        let mut hidden = Vec::new();
+        for b in &sig.bounds {
+            let need = needs_hidden(b, self.others);
+            let Some(t) = bound.get(&b.param).filter(|t| **t != Type::Void) else {
+                if need || b.number {
+                    return Err(CompileError::new(
+                        format!("cannot tell what `{}` is in this call of `{name}`: give it by hand, as in `{name}<...>(...)`", b.param),
+                        span,
+                    ));
+                }
+                continue;
+            };
+            let p = &b.param;
+            let value = if b.number {
+                match t {
+                    Type::Int => ExprKind::Int("0".into()),
+                    Type::Float => ExprKind::Float("0.0".into()),
+                    Type::Int64 => ExprKind::Atom("int64".into()),
+                    Type::Var(v) if bound_of(v).is_some_and(|c| c.number) => ExprKind::Var(hidden_param(v)),
+                    Type::Var(v) => {
+                        return Err(CompileError::new(format!("`{name}` needs `{p}` to be a number, and `{v}` may be any type: write `<{v}: number>`"), span));
+                    }
+                    _ => return Err(CompileError::new(format!("`{name}` needs `{p}` to be a number (`int`, `int64` or `float`), and here it is `{t}`"), span)),
+                }
+            } else {
+                let wants: Vec<Type> = b
+                    .interfaces
+                    .iter()
+                    .map(|i| i.subst(&|n| bound.get(n).cloned()).map_err(|m| CompileError::new(m, span)))
+                    .collect::<Result<_>>()?;
+                let shown = |w: &Type| w.to_string();
+                match t {
+                    Type::Struct(st, sargs) => {
+                        for w in &wants {
+                            let Type::Interface(i, iargs) = w else { continue };
+                            let ok = implemented(st, sargs, i).is_some_and(|zs| zs.iter().zip(iargs).all(|(z, a)| *a == Type::Void || z == a || widens(a, z, &mut Vec::new())));
+                            if !ok {
+                                let short = st.rsplit('.').next().unwrap_or(st);
+                                return Err(CompileError::new(format!("`{name}` needs `{p}` to implement `{}`, and `{short}` does not", shown(w)), span));
+                            }
+                        }
+                        ExprKind::Atom(crate::codegen::struct_atom(st))
+                    }
+                    Type::Interface(i, _) => {
+                        let short = i.rsplit('.').next().unwrap_or(i);
+                        if wants.len() != 1 || wants[0] != *t {
+                            return Err(CompileError::new(
+                                format!("`{name}` needs `{p}` to implement {}, and a `{t}` value may be any struct that implements `{short}`", wants.iter().map(|w| format!("`{w}`")).collect::<Vec<_>>().join(" and ")),
+                                span,
+                            ));
+                        }
+                        if !on_values(i, self.others) {
+                            return Err(CompileError::new(
+                                format!(
+                                    "`{p}` of `{name}` cannot be `{t}` itself: not every function of `{short}` can be called on a `{short}` value (one has no `{short}` first, or a second one), so a struct is needed"
+                                ),
+                                span,
+                            ));
+                        }
+                        continue;
+                    }
+                    Type::Var(v) => {
+                        let have = bound_of(v).map(|c| c.interfaces).unwrap_or_default();
+                        if let Some(w) = wants.iter().find(|w| !have.contains(w)) {
+                            return Err(CompileError::new(format!("`{name}` needs `{p}` to implement `{w}`: write `<{v}: {w}>`"), span));
+                        }
+                        ExprKind::Var(hidden_param(v))
+                    }
+                    _ => {
+                        let w = wants.first().map(shown).unwrap_or_default();
+                        return Err(CompileError::new(format!("`{name}` needs `{p}` to implement `{w}`, and `{t}` is not a struct"), span));
+                    }
+                }
+            };
+            if need {
+                hidden.push(hidden_value(value, span));
+            }
+        }
+        Ok(hidden)
     }
 }
 
@@ -6553,7 +6914,7 @@ fn common_type(types: &[Type]) -> Type {
 
 
 fn numeric(t: &Type) -> bool {
-    matches!(t, Type::Int | Type::Int64 | Type::Float)
+    matches!(t, Type::Int | Type::Int64 | Type::Float) || number_var(t).is_some()
 }
 
 /// Whether `t` contains the unknown element type of an empty list literal.
@@ -6610,6 +6971,21 @@ fn literal_to_int64(e: &mut Expr) -> Result<bool> {
 fn coerce(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
     if expected == found {
         return Ok(());
+    }
+    // An integer literal is a `T` of `<T: number>` (`0.0` for a `float`).
+    if let (Some(v), Type::Int) = (number_var(expected), found) {
+        let literal = match &e.kind {
+            ExprKind::Int(_) => true,
+            ExprKind::Unary(UnOp::Neg, inner) => matches!(inner.kind, ExprKind::Int(_)),
+            _ => false,
+        };
+        if literal {
+            let span = e.span;
+            let x = std::mem::replace(e, Expr::new(ExprKind::Bool(false), span));
+            *e = Expr::new(ExprKind::ExternCall(num_call("from", &v, vec![x], span)), span);
+            e.ty = Some(expected.clone());
+            return Ok(());
+        }
     }
     if *expected == Type::Float && matches!(found, Type::Int | Type::Int64) {
         to_float(e);
@@ -6726,6 +7102,8 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
     match (expected, found) {
         (Type::Int, Type::Int64) => true,
         (Type::Atom, Type::AtomLit(_)) => true,
+        // A `T` of `<T: Money>` is a `Money`.
+        (Type::Interface(..), Type::Var(v)) if bound_of(v).is_some_and(|b| b.interfaces.contains(expected)) => true,
         (_, Type::Union(fs)) => fs.iter().all(|f| fits(expected, f)),
         (Type::Union(ms), f) => ms.iter().any(|m| fits(m, f)),
         // Message, parameter and result types must be the same (up to

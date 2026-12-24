@@ -754,6 +754,10 @@ fn compile_units(
     if outputs.iter().any(|o| o.forms.contains(&iface)) {
         runtimes.push(runtime(codegen::IFACE_MODULE, codegen::IFACE_FORMS, "iface.erl"));
     }
+    let num = format!("'{}'", codegen::NUM_MODULE);
+    if outputs.iter().any(|o| o.forms.contains(&num)) {
+        runtimes.push(runtime(codegen::NUM_MODULE, codegen::NUM_FORMS, "num.erl"));
+    }
     let json = format!("'{}'", codegen::JSON_MODULE);
     if outputs.iter().any(|o| o.forms.contains(&json)) {
         runtimes.push(runtime(codegen::JSON_MODULE, codegen::JSON_FORMS, "json.erl"));
@@ -1613,6 +1617,7 @@ pub fn inject_extern_bodies(module: &mut ast::Module, shared: &externs::Shared) 
             return Err(CompileError::new(format!("`{name}` is the name of the Potion body of `{block}.{}`: rename this function", f.name), other.span));
         }
         module.functions.push(ast::Function {
+            bounds: Vec::new(),
             visibility: ast::Visibility::Private,
             pure: true,
             native: false,
@@ -1949,6 +1954,7 @@ fn rust_wrappers(module: &mut ast::Module) {
         let mut call = Expr::new(ExprKind::ExternCall(ast::ExternCall { args, ..template }), span);
         call.ty = Some(decl.ret.clone());
         module.functions.push(ast::Function {
+            bounds: Vec::new(),
             visibility: ast::Visibility::Private,
             pure: true,
             native: false,

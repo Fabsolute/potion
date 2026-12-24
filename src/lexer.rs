@@ -59,6 +59,8 @@ pub enum Tok {
     Gt,
     Ge,
     AndAnd,
+    /// `&`, between the interfaces of a constraint (`<T: Money & Node>`).
+    Amp,
     OrOr,
     Bang,
     /// `|`: only to point `{m | k: v}` at `{...m, k: v}`
@@ -143,6 +145,7 @@ impl Tok {
             Tok::Gt => ">",
             Tok::Ge => ">=",
             Tok::AndAnd => "&&",
+            Tok::Amp => "&",
             Tok::OrOr => "||",
             Tok::Bang => "!",
             Tok::Pipe => "|",
@@ -496,6 +499,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             (':', _) => (Tok::Colon, 1),
             (';', _) => (Tok::Semi, 1),
             (',', _) => (Tok::Comma, 1),
+            ('&', _) => (Tok::Amp, 1),
             ('.', _) => (Tok::Dot, 1),
             ('+', _) => (Tok::Plus, 1),
             ('-', _) => (Tok::Minus, 1),

@@ -855,8 +855,8 @@ module Boxes {
 - Inside a generic function a value of type `T` can be stored, passed,
   returned, put in lists, tuples and maps, and compared with `==` to
   another `T`. It cannot be used with `+`, `<` and the like, nor matched by a
-  pattern that looks at it (`n: int`): `T` may be any type. There are no
-  constraints such as `T: number` yet.
+  pattern that looks at it (`n: int`): `T` may be any type, unless a
+  [constraint](#constraints) says what it is.
 - `T | :none` is an error, because `T` could itself be `:none`; use
   `Option<T>`.
 - Types are erased: on the BEAM a generic function is one ordinary
@@ -937,6 +937,72 @@ module Drawing {
   module: `'Potion.Shape':area(V)` calls `'Potion.Circle':area(V)`.
 - Interfaces cannot be read or written as [JSON](#json), nor used in pure
   functions.
+
+### Constraints
+
+```potion
+interface Money for T {
+    function empty(): T;
+    function add(a: T, b: T): T;
+}
+
+struct Euro(cents: int): Money {
+    export function empty(): Euro -> Euro(0);
+    export function add(a: Euro, b: Euro): Euro -> Euro(a.cents + b.cents);
+}
+
+module Totals {
+    export function sum<T: number>(xs: list<T>): T {
+        let total: T = 0;
+        for (const x in xs) {
+            total = total + x;
+        }
+        return total;
+    }
+
+    export function total<T: Money>(ms: list<T>): T {
+        let all = T.empty();
+        for (const m in ms) {
+            all = all.add(m);
+        }
+        return all;
+    }
+
+    export function demo(): (int, float, Euro) {
+        return (sum([1, 2]), sum([0.5, 1.5]), total([Euro(1), Euro(2)]));
+    }
+}
+```
+
+- A function's type parameter may have a constraint: `<T: number>`, or
+  interfaces, `<T: Money>`, `<T: Money & Named>`. Each call checks it: a
+  `T: Money` is a struct that implements `Money`.
+- `number` is `int`, `int64` or `float`. A `T: number` has `+`, `-`, `*`,
+  `/`, unary `-`, comparisons and casts (`(T) n`, `(float) x`), each as for
+  the type it is: `int64` checks for overflow, `/` divides integers as
+  `div`. `%` is not there (a `float` has none). An integer literal is a `T`
+  (`let total: T = 0;` is `0.0` when `T` is a `float`); a float literal is
+  not.
+- A `T: Money` has the functions of `Money`: `m.add(x)` calls the value's
+  struct, and `T.empty()` the struct `T` is, which needs no value.
+- `T` may be the interface itself (`list<Money>` for `T: Money`) only if each
+  function of the interface can be called on a `Money` value: here
+  `empty` and `add` cannot, so a `list<Money>` does not fit `total`.
+- A `T` with a constraint is a type parameter like the others: the call
+  decides it, or `sum<int64>([4, 5])`. Inside another generic function, a
+  `T` passed on needs the same constraint (`<T: number>`).
+- On the BEAM, a function whose constraint is `number`, or an interface with
+  a function that takes no `T` first (`empty`), takes one more argument per
+  such type parameter, last: `0` for `int`, `0.0` for `float`, `int64` for
+  `int64`, and the struct's `__struct__` for an interface. From Erlang this
+  is `'Potion.Totals':sum([1, 2], 0)` and
+  `'Potion.Totals':total(Ms, 'Elixir.Potion.Euro')`; from Elixir,
+  `Potion.Totals.total(ms, Potion.Euro)`. The declaration decides, not the
+  body: `larger<T: Shape>(a: T, b: T)` stays `larger/2` when every function
+  of `Shape` takes a `T` first. With parameter defaults, every arity takes
+  them last (`sum/2` and `sum/3` for `sum<T: number>(xs, start = 0)`).
+- Only functions have constraints (not structs or `type`s), and there is no
+  `default(T)`.
 
 ## Processes
 

@@ -637,6 +637,11 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
         if let Some(t) = &mut func.receives {
             ffix(t, func.span)?;
         }
+        for b in func.bounds.iter_mut() {
+            for t in b.interfaces.iter_mut() {
+                ffix(t, b.span)?;
+            }
+        }
         stmts(&mut func.body, &mut ffix)?;
     }
     for ext in module.externs.iter_mut() {
@@ -690,6 +695,12 @@ struct Parser {
     /// Inside an `interface`: a signature with no clauses under it is a
     /// function each implementation writes (`required` is then set).
     in_interface: bool,
+    /// The constraints of the type parameters just read.
+    bounds: Vec<Bound>,
+    /// Reading a function's type parameters, which may have constraints.
+    allow_bounds: bool,
+    /// The `<T: number>` parameters of the function being read: `(T) x` casts.
+    numbers: Vec<String>,
     required: bool,
     /// The function whose parameters are being read (for errors).
     current_fn: String,
@@ -733,7 +744,7 @@ fn body_calls(body: &mut [Stmt], block: &str, own: &[String]) -> Result<()> {
 
 impl Parser {
     fn new(tokens: Vec<Token>, in_server: bool) -> Parser {
-        Parser { tokens, pos: 0, in_server, partial_struct: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, required: false, current_fn: String::new() }
+        Parser { tokens, pos: 0, in_server, partial_struct: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, required: false, current_fn: String::new() }
     }
 
     /// `user?` as a value: the lexer keeps a `?` right after a name in the
@@ -1160,6 +1171,7 @@ impl Parser {
                 // Only for its type, resolved with the module's: see
                 // `resolve::qualified_types`, which drops it.
                 functions.push(Function {
+                    bounds: Vec::new(),
                     visibility: Visibility::Private,
                     pure: false,
                     native: false,
@@ -1248,6 +1260,7 @@ impl Parser {
             // The child's initial state, built each time it starts, in the
             // copy whose registered names start with `prefix@`.
             functions.push(Function {
+                bounds: Vec::new(),
                 visibility: Visibility::Private,
                 pure: false,
                 native: false,
@@ -1512,6 +1525,7 @@ impl Parser {
             let name = Migration::function_name(&from, &to, up, &field);
             list.push((field, name.clone()));
             functions.push(Function {
+                bounds: Vec::new(),
                 visibility: Visibility::Private,
                 pure: false,
                 native: false,
@@ -1813,10 +1827,22 @@ impl Parser {
         if handler == Some(Handler::Receive) && visibility == Visibility::Export {
             return Err(CompileError::new("`receive` takes the messages sent to the server: it is not exported", span));
         }
-        let type_params = self.type_params()?;
+        let at = self.pos;
+        self.allow_bounds = true;
+        let read = self.type_params_with_defaults();
+        self.allow_bounds = false;
+        let (type_params, defaults) = read?;
+        let bounds = std::mem::take(&mut self.bounds);
+        if defaults.iter().any(Option::is_some) {
+            return Err(CompileError::new(
+                "only the type parameters of a `type` or a `struct` have defaults; a function's are inferred from its arguments",
+                self.tokens[at].span,
+            ));
+        }
         if handler.is_some() && !type_params.is_empty() {
             return Err(CompileError::new("a server's `call`, `cast` and `receive` cannot take type parameters", span));
         }
+        self.numbers = bounds.iter().filter(|b| b.number).map(|b| b.param.clone()).collect();
         self.current_fn = name.clone();
         let with_patterns = self.params_with_patterns();
         self.current_fn.clear();
@@ -1895,6 +1921,7 @@ impl Parser {
         } else {
             self.block()?
         };
+        self.numbers.clear();
         let mut params = Vec::new();
         let mut taking_apart = Vec::new();
         for (i, (mut p, pattern)) in with_patterns.into_iter().enumerate() {
@@ -1915,7 +1942,28 @@ impl Parser {
         if inline && receives.is_some() {
             return Err(CompileError::new("an `inline` function cannot take messages (`receives`): it has no process of its own", span));
         }
-        let mut f = Function { visibility, pure, native, inline, name, type_params, params, ret, receives, handler, clauses, body, span };
+        // `T.empty()` where `T` is a constrained type parameter: a call on what
+        // `T` is (see `typecheck`), not on a module.
+        if !bounds.is_empty() {
+            fn on_type(e: &mut Expr, bounded: &[String]) {
+                if let ExprKind::RemoteCall(m, f, args) = &mut e.kind {
+                    if bounded.contains(m) {
+                        let recv = Expr::new(ExprKind::Var(hidden_param(m)), e.span);
+                        e.kind = ExprKind::MethodCall(Box::new(recv), std::mem::take(f), std::mem::take(args));
+                    }
+                }
+                e.children_mut().into_iter().for_each(|c| on_type(c, bounded));
+            }
+            fn in_stmts(body: &mut [Stmt], bounded: &[String]) {
+                for s in body.iter_mut() {
+                    s.exprs_mut().into_iter().for_each(|e| on_type(e, bounded));
+                    s.blocks_mut().into_iter().for_each(|b| in_stmts(b, bounded));
+                }
+            }
+            let bounded: Vec<String> = bounds.iter().map(|b| b.param.clone()).collect();
+            in_stmts(&mut body, &bounded);
+        }
+        let mut f = Function { visibility, pure, native, inline, name, type_params, bounds, params, ret, receives, handler, clauses, body, span };
         // `function label(n: int): string -> ...;` and another `label` right
         // after it: typed clauses.
         if clauses == Clauses::None && !native && !self.required && f.handler.is_none() && !self.in_typed && self.same_function_ahead(&f.name) {
@@ -2218,7 +2266,29 @@ impl Parser {
             if out.contains(&n) {
                 return Err(CompileError::new(format!("type parameter `{n}` is listed twice"), span));
             }
-            out.push(n);
+            out.push(n.clone());
+            // `T: number`, `T: Money & Node`: a constraint (only a function's).
+            if self.eat(&Tok::Colon) {
+                if !self.allow_bounds {
+                    return Err(CompileError::new("only a function's type parameters have constraints (`function f<T: number>(...)`)", span));
+                }
+                let mut bound = Bound { param: n, number: false, interfaces: Vec::new(), span };
+                loop {
+                    if self.word("number") {
+                        self.advance();
+                        bound.number = true;
+                    } else {
+                        bound.interfaces.push(self.ty_one()?);
+                    }
+                    if !self.eat(&Tok::Amp) {
+                        break;
+                    }
+                }
+                if bound.number && !bound.interfaces.is_empty() {
+                    return Err(CompileError::new("`number` is `int`, `int64` or `float`, which implement no interfaces: it stands alone", span));
+                }
+                self.bounds.push(bound);
+            }
             if self.eat(&Tok::Assign) {
                 defaults.push(Some(self.ty()?));
             } else if defaults.last().is_some_and(Option::is_some) {
@@ -3412,7 +3482,7 @@ impl Parser {
     fn at_cast(&self) -> bool {
         let tok = |k: usize| self.tokens.get(self.pos + k).map(|t| &t.tok);
         matches!(tok(0), Some(Tok::LParen))
-            && matches!(tok(1), Some(Tok::Ident(t)) if matches!(t.as_str(), "int" | "int64" | "float" | "bool" | "void"))
+            && matches!(tok(1), Some(Tok::Ident(t)) if matches!(t.as_str(), "int" | "int64" | "float" | "bool" | "void") || self.numbers.contains(t))
             && matches!(tok(2), Some(Tok::RParen))
     }
 
