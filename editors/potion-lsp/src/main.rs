@@ -1371,6 +1371,16 @@ fn keyed_items(c: &resolve::Child) -> Vec<CompletionItem> {
 
 /// The members of a server (`s.kind` CLASS) or supervisor (OBJECT): after
 /// `cache.` (`dot`) its call and cast handlers, without the state; after
+/// `(rooms: atom, room: string): int` → `(room: string): int`.
+fn drop_first_param(sig: &str) -> String {
+    let Some(open) = sig.find('(') else { return sig.to_string() };
+    match sig[open..].find([',', ')']).map(|p| p + open) {
+        Some(p) if sig[p..].starts_with(',') => format!("{}({}", &sig[..open], sig[p + 1..].trim_start()),
+        Some(p) => format!("{}({}", &sig[..open], &sig[p..]),
+        None => sig.to_string(),
+    }
+}
+
 /// `Cache.` its functions and `start`; inside `Cache.start(` its fields;
 /// after `App.` a supervisor's children and `start`.
 fn process_members(s: DocumentSymbol, dot: bool, ctor: bool) -> Vec<CompletionItem> {
@@ -1390,6 +1400,23 @@ fn process_members(s: DocumentSymbol, dot: bool, ctor: bool) -> Vec<CompletionIt
         return items;
     }
     let fields = || children.iter().filter(|c| c.kind == SymbolKind::FIELD);
+    // `extern server Rooms(...)`: after a value (`rooms.`, `App.Staff.`) its
+    // exported functions without the name they take first; after `Rooms.`
+    // only `start`.
+    if s.detail.as_deref().is_some_and(|d| d.starts_with("extern")) && !ctor {
+        if dot {
+            return children
+                .iter()
+                .filter(|c| c.kind == SymbolKind::FUNCTION && c.detail.as_deref().is_some_and(|d| d.starts_with("export ")))
+                .map(|c| item(&c.name, CompletionItemKind::FUNCTION, drop_first_param(c.detail.as_deref().unwrap_or("").trim_start_matches("export "))))
+                .collect();
+        }
+        let params: Vec<String> = fields().map(|c| format!("{}: {}", c.name, c.detail.clone().unwrap_or_default())).collect();
+        return vec![CompletionItem {
+            documentation: Some(Documentation::String("Starts the library's process on its own, linked to the caller.".into())),
+            ..item("start", CompletionItemKind::FUNCTION, format!("({}): server<{}>", params.join(", "), s.name))
+        }];
+    }
     if ctor {
         return fields()
             .map(|c| CompletionItem { insert_text: Some(format!("{}: ", c.name)), ..item(&c.name, CompletionItemKind::FIELD, c.detail.clone().unwrap_or_default()) })
@@ -2729,6 +2756,27 @@ fn params_at(docs: &Docs, loc: &Location) -> Option<Vec<Param>> {
     Some(out)
 }
 
+/// Whether the function declared at `loc` is an exported one of an `extern server`.
+fn extern_server_function(docs: &Docs, loc: &Location) -> bool {
+    extern_server_member(docs, loc) && !extern_server_start(docs, loc)
+}
+
+/// Whether the function declared at `loc` is an extern server's `start`.
+fn extern_server_start(docs: &Docs, loc: &Location) -> bool {
+    let Some(text) = uri_to_path(&loc.uri).and_then(|p| file_text(docs, &p)) else { return false };
+    let line = text.lines().nth(loc.range.start.line as usize).unwrap_or("");
+    line.chars().skip(utf16_to_char_col(line, loc.range.start.character as usize)).collect::<String>().starts_with("start")
+}
+
+/// Whether the function declared at `loc` is one of an `extern server`.
+fn extern_server_member(docs: &Docs, loc: &Location) -> bool {
+    let Some(text) = uri_to_path(&loc.uri).and_then(|p| file_text(docs, &p)) else { return false };
+    let Some(r) = resolve::resolve(&text) else { return false };
+    let line = text.lines().nth(loc.range.start.line as usize).unwrap_or("");
+    let Some(sym) = r.symbol_at(loc.range.start.line as usize, utf16_to_char_col(line, loc.range.start.character as usize)) else { return false };
+    r.structs.values().any(|sd| sd.external && sd.functions.iter().any(|(_, id)| *id == sym))
+}
+
 /// Where the function called at `callee` is declared (through the usual
 /// go to definition).
 fn callee_definition(docs: &Docs, uri: &Uri, text: &str, callee: &potion_fmt::Token) -> Option<Location> {
@@ -2776,6 +2824,11 @@ fn named_argument_completions(docs: &Docs, tdp: &TextDocumentPositionParams) -> 
     let tokens: Vec<potion_fmt::Token> = tokens.into_iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
     let Some((callee, open)) = call_at(&tokens, line0, col - word) else { return Vec::new() };
     let Some(def) = callee_definition(docs, &tdp.text_document.uri, text, &tokens[callee]) else { return Vec::new() };
+    // `Rooms.start(` of an extern server: its fields (as a server's), not
+    // its `start`'s parameters.
+    if tokens[callee].text == "start" && callee >= 2 && tokens[callee - 1].text == "." && extern_server_member(docs, &def) {
+        return Vec::new();
+    }
     let Some(params) = params_at(docs, &def) else { return Vec::new() };
     // The arguments written: positional ones fill the first parameters.
     let close = {
@@ -2819,6 +2872,9 @@ fn named_argument_completions(docs: &Docs, tdp: &TextDocumentPositionParams) -> 
     // A method call (`counter.add(`, `p.moved(`): the receiver fills the first.
     let method = callee >= 2 && tokens[callee - 1].text == "." && !tokens[callee - 2].text.starts_with(|c: char| c.is_ascii_uppercase())
         && params.first().is_some_and(|p| p.text.split(':').nth(1).is_some_and(|t| t.trim().starts_with(|c: char| c.is_ascii_uppercase())));
+    // `rooms.join(`, `App.Staff.join(`: an extern server's function, whose
+    // first parameter (the name) the caller leaves out.
+    let method = method || (callee >= 2 && tokens[callee - 1].text == "." && extern_server_function(docs, &def));
     // `x |> greet(...)`: the pipe fills the first, unless an argument is `_`.
     let piped = callee >= 1 && tokens[callee - 1].text == "|>" && !tokens[open..close.min(tokens.len())].iter().any(|t| t.text == "_");
     params
@@ -2919,7 +2975,7 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
     let Some(&sym_id) = r.refs.get(&tok) else {
         // Declared in another file, or in lib.
         let (_, target_text, tr, sym) = remote_target(docs, path, text, line0, col)?;
-        let mut shown = item_hover(&target_text, &tr, sym)?;
+        let mut shown = extern_call_shown(&r, tok, &target_text, &tr, sym, item_hover(&target_text, &tr, sym)?);
         // `Task.await(t)`: the type parameters, from the arguments' types.
         if given.is_none() && r.tokens.get(tok + 1).is_some_and(|t| t.text == "(") {
             let close = resolve::matching_close(&r.tokens, tok + 1);
@@ -2973,9 +3029,37 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
             r.symbols[sym_id].def = chosen[0];
             shown.join("\n") + &doc_comment(text, &r, sym_id)
         }
-        _ => item_hover(text, &r, sym_id)? + &doc_comment(text, &r, sym_id),
+        _ => extern_call_shown(&r, tok, text, &r, sym_id, item_hover(text, &r, sym_id)?) + &doc_comment(text, &r, sym_id),
     };
     Some(markdown(shown))
+}
+
+/// A function of an `extern server` called through a value (`rooms.join`,
+/// `App.Staff.join`): shown without the name it takes first, which the
+/// caller leaves out. `Rooms.start`: its arguments are the fields.
+fn extern_call_shown(here: &resolve::Resolved, tok: usize, target_text: &str, tr: &resolve::Resolved, sym: usize, shown: String) -> String {
+    let t = |k: usize| here.tokens.get(k).map(|t| t.text.as_str()).unwrap_or("");
+    let Some((sname, _)) = tr.structs.iter().find(|(_, sd)| sd.external && sd.functions.iter().any(|&(_, id)| id == sym)) else { return shown };
+    if tok < 2 || t(tok - 1) != "." {
+        return shown;
+    }
+    if tr.symbols[sym].name == "start" {
+        if t(tok - 2) != sname.as_str() {
+            return shown;
+        }
+        fn find(syms: Vec<DocumentSymbol>, name: &str) -> Option<DocumentSymbol> {
+            syms.into_iter().find_map(|s| if s.kind == SymbolKind::CLASS && s.name == name { Some(s) } else { find(s.children.unwrap_or_default(), name) })
+        }
+        let fields: Vec<String> = find(document_symbols(target_text), sname)
+            .and_then(|s| s.children)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| c.kind == SymbolKind::FIELD)
+            .map(|c| format!("{}: {}", c.name, c.detail.unwrap_or_default()))
+            .collect();
+        return format!("{sname}.start({}): server<{sname}>", fields.join(", "));
+    }
+    drop_first_param(&shown)
 }
 
 /// The messages of the process that the code at `at` runs in: `void` in a
@@ -3306,7 +3390,11 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
                 main_detail(&document_symbols(text), &c)
             });
             let kind = if c.kind == SymbolKind::STRUCT { "struct" } else { "server" };
-            return Some(format!("{kind} {}{}", c.name, detail.unwrap_or_default()));
+            let detail = detail.unwrap_or_default();
+            if let Some(fields) = detail.strip_prefix("extern ") {
+                return Some(format!("extern server {}{}", c.name, fields.trim_end()));
+            }
+            return Some(format!("{kind} {}{detail}", c.name));
         }
         SymbolKind::OBJECT => return Some(format!("supervisor {}{}", c.name, c.detail.unwrap_or_default())),
         SymbolKind::CONSTRUCTOR => {
@@ -3711,7 +3799,9 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             }
             _ => {}
         }
-        let decl_head = name.kind == potion_fmt::Kind::Word && (i == 0 || matches!(toks[i - 1].text.as_str(), "{" | "}" | ";"));
+        // (`extern server Rooms(...)` too)
+        let decl_head = name.kind == potion_fmt::Kind::Word
+            && (i == 0 || matches!(toks[i - 1].text.as_str(), "{" | "}" | ";") || (t == "server" && toks[i - 1].text == "extern"));
         let next = |k: usize| toks.get(k).map(|t| t.text.as_str()).unwrap_or("");
         let top_kind = stack.last().map(|(s, _)| s.kind);
         let in_kind = |k: SymbolKind| top_kind == Some(k);
@@ -3976,7 +4066,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             #[allow(deprecated)]
             let sym = DocumentSymbol {
                 name: name.text.clone(),
-                detail: None,
+                detail: (t == "server" && i > 0 && toks[i - 1].text == "extern").then(|| "extern ".to_string()),
                 kind: if t == "server" { SymbolKind::CLASS } else { SymbolKind::STRUCT },
                 tags: None,
                 deprecated: None,
@@ -4066,10 +4156,12 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 }
             }
             let r = token_range(text, name);
+            // `extern server Rooms(...)`: `extern (size: int)`.
+            let external = if t == "server" && i > 0 && toks[i - 1].text == "extern" { "extern " } else { "" };
             #[allow(deprecated)]
             let sym = DocumentSymbol {
                 name: name.text.clone(),
-                detail: Some(detail.replace("  ", " ").replace(" ,", ",").replace(", )", ")").replace("{ }", "{}")),
+                detail: Some(format!("{external}{}", detail.replace("  ", " ").replace(" ,", ",").replace(", )", ")").replace("{ }", "{}"))),
                 kind: if t == "server" { SymbolKind::CLASS } else { SymbolKind::STRUCT },
                 tags: None,
                 deprecated: None,
@@ -4684,6 +4776,38 @@ mod tests {
         let labels: Vec<String> = struct_members(&merged, "Counter", true, false).unwrap().into_iter().map(|i| i.label).collect();
         assert!(labels.contains(&"get".to_string()) && labels.contains(&"add".to_string()), "{labels:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn extern_servers() {
+        let src = "extern module pg {\n    unchecked function start_link(scope: atom): Result<pid<void>, string>;\n    unchecked function get_members(scope: atom, group: string): list<pid<string>>;\n}\n\n/// Rooms.\nextern server Rooms(size: int = 100) {\n    function start(state: Rooms, name: atom): Result<pid<void>, string> -> pg.start_link(name);\n    export function members(rooms: atom, room: string): list<pid<string>> -> pg.get_members(rooms, room);\n}\n\nsupervisor App {\n    Rooms() as Staff;\n}\n\nmodule M {\n    export function f(): int {\n        App.start();\n        const n = List.length(App.Staff.members(\"a\"));\n        const rooms = Rooms.start(size: 10);\n        return n + List.length(rooms.members(\"b\"));\n    }\n}\n";
+        let tdp = |line: u32, col: u32| TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: "file:///E.potion".parse().unwrap() },
+            position: Position::new(line, col),
+        };
+        let labels = |items: Vec<CompletionItem>| items.into_iter().map(|i| (i.label, i.detail.unwrap_or_default())).collect::<Vec<_>>();
+        let col = |line0: usize, s: &str| src.lines().nth(line0).unwrap().find(s).unwrap() as u32;
+        // hover: the declaration; the functions through a value without the name
+        assert_eq!(hover_text(src, 6, 15).as_deref(), Some("extern server Rooms(size: int = 100)"));
+        assert_eq!(hover_text(src, 18, col(18, "members") as usize + 1).as_deref(), Some("export function members(room: string): list<pid<string>>"));
+        assert_eq!(hover_text(src, 20, col(20, "members") as usize + 1).as_deref(), Some("export function members(room: string): list<pid<string>>"));
+        assert_eq!(hover_text(src, 8, 22).as_deref(), Some("export function members(rooms: atom, room: string): list<pid<string>>"));
+        assert_eq!(hover_text(src, 19, col(19, "start") as usize + 1).as_deref(), Some("Rooms.start(size: int = 100): server<Rooms>"));
+        // definition and references
+        let r = resolve_typed(None, src).unwrap();
+        let members = r.structs["Rooms"].functions[1].1;
+        assert_eq!(r.structs["Rooms"].functions[1].0, "members");
+        assert!(r.structs["Rooms"].external);
+        assert_eq!(r.symbol_at(20, col(20, "members") as usize + 1), Some(members));
+        assert_eq!(r.symbol_at(18, col(18, "members") as usize + 1), Some(members));
+        // completion
+        let typing = src.replace("rooms.members(\"b\")", "rooms.").replace("App.Staff.members(\"a\")", "App.Staff.");
+        assert_eq!(labels(dot_completions(&typing, None, &tdp(20, col(20, "rooms.") + 6)).unwrap()), [("members".to_string(), "(room: string): list<pid<string>>".to_string())]);
+        assert_eq!(labels(dot_completions(&typing, None, &tdp(18, col(18, "App.Staff.") + 10)).unwrap()), [("members".to_string(), "(room: string): list<pid<string>>".to_string())]);
+        assert_eq!(labels(struct_members(src, "Rooms", false, false).unwrap()), [("start".to_string(), "(size: int = 100): server<Rooms>".to_string())]);
+        // the outline
+        let outline = document_symbols(src);
+        assert_eq!(outline[1].detail.as_deref(), Some("extern (size: int = 100)"));
     }
 
     #[test]

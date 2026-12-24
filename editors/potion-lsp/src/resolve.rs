@@ -65,6 +65,9 @@ pub struct StructDecl {
     pub children: Vec<Child>,
     /// `struct Euro(...): Money, Node`: the interfaces it implements.
     pub implements: Vec<String>,
+    /// `extern server Rooms(...)`: a library's process; its exported
+    /// functions take its name first, which callers leave out.
+    pub external: bool,
 }
 
 /// `Counter(count: 100) as Clicks;` or `Payments();` in a supervisor.
@@ -1041,7 +1044,9 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             DeclKind::Supervisor => matches!(txt(i + 2), "(" | "{"),
             DeclKind::Interface => matches!(txt(i + 2), "<" | "for"),
         };
-        if !(opens && tokens.get(i + 1).is_some_and(is_ident) && (i == 0 || matches!(txt(i - 1), "{" | "}" | ";"))) {
+        // (`extern server Rooms(...)`: a server whose process a library starts)
+        let head = i == 0 || matches!(txt(i - 1), "{" | "}" | ";") || (kind == DeclKind::Server && txt(i - 1) == "extern");
+        if !(opens && tokens.get(i + 1).is_some_and(is_ident) && head) {
             continue;
         }
         let paren = if txt(i + 2) == "<" { scan_to(&tokens, i + 3, &[">"]) + 1 } else { i + 2 };
@@ -1064,7 +1069,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             }
             structs.insert(
                 tokens[i + 1].text.clone(),
-                StructDecl { kind, sym, fields: Vec::new(), functions: Vec::new(), span: (i, end), more: Vec::new(), top: brace_depth == 0, children: Vec::new(), implements: Vec::new() },
+                StructDecl { kind, sym, fields: Vec::new(), functions: Vec::new(), span: (i, end), more: Vec::new(), top: brace_depth == 0, children: Vec::new(), implements: Vec::new(), external: false },
             );
             continue;
         }
@@ -1178,7 +1183,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             }
             structs.insert(
                 tokens[i + 1].text.clone(),
-                StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), more: Vec::new(), top: brace_depth == 0, children, implements: Vec::new() },
+                StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), more: Vec::new(), top: brace_depth == 0, children, implements: Vec::new(), external: false },
             );
             continue;
         }
@@ -1232,7 +1237,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 sd.fields.extend(fields);
             }
             _ => {
-                structs.insert(tokens[i + 1].text.clone(), StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), more: Vec::new(), top: brace_depth == 0, children: Vec::new(), implements });
+                structs.insert(tokens[i + 1].text.clone(), StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), more: Vec::new(), top: brace_depth == 0, children: Vec::new(), implements, external: i > 0 && txt(i - 1) == "extern" });
             }
         }
     }
