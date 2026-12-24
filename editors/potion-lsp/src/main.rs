@@ -1343,6 +1343,33 @@ fn match_case_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPos
         k - 2
     } else if k >= 2 && r.tokens[k - 2].text == "match" {
         k - 1
+    } else if k >= 1 && r.tokens[k - 1].text == "match" {
+        // A function's `match` body: its only parameter (with several, an
+        // arm is a tuple of patterns).
+        let head = r.tokens[..k].iter().rposition(|t| matches!(t.text.as_str(), "function" | "call" | "cast" | "receive" | "}" | ";"))?;
+        let open = (head..k).find(|&i| r.tokens[i].text == "(")?;
+        let mut d = 0i32;
+        let mut commas = 0;
+        let mut close = None;
+        for i in open..k {
+            match r.tokens[i].text.as_str() {
+                "(" | "[" | "<" => d += 1,
+                ")" | "]" | ">" => {
+                    d -= 1;
+                    if d == 0 {
+                        close = Some(i);
+                        break;
+                    }
+                }
+                "," if d == 1 => commas += 1,
+                _ => {}
+            }
+        }
+        close?;
+        if commas != 0 {
+            return None;
+        }
+        open + 1
     } else {
         return None;
     };
@@ -2862,6 +2889,24 @@ mod tests {
         // not offered as members
         let labels: Vec<String> = struct_members(src, "Cart", false, false).unwrap().into_iter().map(|i| i.label).collect();
         assert!(!labels.iter().any(|l| l.contains("upgrade") || l.contains("migrate")), "{labels:?}");
+    }
+
+    #[test]
+    fn match_bodies() {
+        let src = "module M {\n    export type Tree = (:node, Tree, Tree) | :leaf;\n    export function size(t: Tree, extra: int): int match {\n        (:leaf, _) -> extra,\n        ((:node, l, r), e) if e > 0 -> size(l, e) + size(r, e),\n        _ -> 0,\n    }\n    export function one(t: Tree): int match {\n        :le\n    }\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        let line = src.lines().nth(4).unwrap();
+        let def = |needle: &str, off: usize| r.symbols[*r.refs.get(&r.token_at(4, line.find(needle).unwrap() + off).unwrap()).unwrap()].def;
+        assert_eq!(def("size(l", 5), def("l, r", 0));
+        assert_eq!(def("e > 0", 0), def("e) if", 0));
+        let k = r.token_at(3, src.lines().nth(3).unwrap().find("extra").unwrap()).unwrap();
+        assert_eq!(r.symbols[r.refs[&k]].def, r.token_at(2, 34).unwrap());
+        let tdp = TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: "file:///M.potion".parse().unwrap() },
+            position: Position::new(8, 11),
+        };
+        let labels: Vec<String> = match_case_completions(src, None, &tdp).unwrap().into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["(:node, _, _)", ":leaf"]);
     }
 
     #[test]

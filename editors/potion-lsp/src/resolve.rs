@@ -1365,6 +1365,10 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         // `match` keywords waiting for their body's `{`: open.len() at the
         // keyword (the value may be `(x)` or a bare expression).
         let mut match_pending: Vec<usize> = Vec::new();
+        // `...): atom match {`: the body is a match's arms.
+        if j > 0 && txt(j - 1) == "match" {
+            match_pending.push(0);
+        }
         // `if let pattern = value {`: the names, visible in the block at
         // this `{`.
         let mut if_let: Vec<(usize, Vec<(String, usize)>)> = Vec::new();
