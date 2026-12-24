@@ -45,6 +45,7 @@
 ; Built-in types are plain identifiers in the grammar.
 (type (identifier) @type)
 (cast_expression type: (type) @type.builtin)
+(cast_expression type: (type (identifier) @type))
 ((type (identifier) @type.builtin)
   (#any-of? @type.builtin "int" "int64" "float" "bool" "void" "atom" "string" "pid" "bytes"))
 (generic_type name: (identifier) @type)

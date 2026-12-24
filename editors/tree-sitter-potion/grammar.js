@@ -65,6 +65,13 @@ module.exports = grammar({
     // asks for `(n: int)` there).
     [$._pattern, $.type],
     [$.method_call_expression, $.field_expression],
+    [$.type, $._expression, $.cast_expression, $.lambda_parameter],
+    [$.type, $._pattern, $._expression, $.cast_expression, $.lambda_parameter],
+    [$._expression, $.cast_expression],
+    [$._expression, $.cast_expression, $.call_expression],
+    [$._expression, $.cast_expression, $.remote_function],
+    [$._pattern, $._expression, $.cast_expression, $.lambda_parameter],
+    [$._expression, $.cast_expression, $.lambda_parameter],
     [$.generic_type, $._expression, $.call_expression],
     [$._expression, $.call_expression],
     [$._expression, $.remote_function],
@@ -806,12 +813,22 @@ module.exports = grammar({
 
     // `(int) x`, `(float) n`: a prefix operator binding like unary minus.
     // bool/void are accepted here so that the compiler reports them.
-    cast_expression: $ => prec(PREC.unary, seq(
-      '(',
-      field('type', alias(choice('int', 'int64', 'float', 'bool', 'void'), $.type)),
-      ')',
-      field('value', $._expression),
-    )),
+    cast_expression: $ => choice(
+      prec(PREC.unary, seq(
+        '(',
+        field('type', alias(choice('int', 'int64', 'float', 'bool', 'void'), $.type)),
+        ')',
+        field('value', $._expression),
+      )),
+      // `(T) n`: a `number` type parameter (a capitalized name, and only
+      // when nothing else parses: `(x) => x`, `(a) - b` stay as they are)
+      prec.dynamic(-1, seq(
+        '(',
+        field('type', alias($.identifier, $.type)),
+        ')',
+        field('value', choice($.identifier, $.integer, $.float, $.call_expression, $.method_call_expression, $.field_expression, $.parenthesized_expression)),
+      )),
+    ),
 
     // (with type arguments, `a < b` stays a comparison unless a whole
     // `<types>(` follows: decided at parse time)
