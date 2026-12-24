@@ -2853,12 +2853,18 @@ fn match_type(pattern: &str, ty: &str, names: &[String], found: &mut [Option<Str
 /// The `//` comment lines right above a declaration, as "\n\n" + text, or
 /// "" when there are none.
 fn doc_comment(text: &str, r: &resolve::Resolved, sym_id: usize) -> String {
+    let line = r.tokens[r.symbols[sym_id].def].line;
+    if let Some(doc) = compiler_doc(text, line) {
+        return format!("\n\n{doc}");
+    }
+    // Until lib uses `///` everywhere: the `//` lines above it too.
     let lines: Vec<&str> = text.lines().collect();
-    let mut i = r.tokens[r.symbols[sym_id].def].line - 1;
+    let mut i = line - 1;
     let mut doc = Vec::new();
     while i > 0 {
         i -= 1;
-        let Some(c) = lines[i].trim().strip_prefix("//") else { break };
+        let t = lines[i].trim();
+        let Some(c) = t.strip_prefix("///").filter(|c| !c.starts_with('/')).or_else(|| t.strip_prefix("//")) else { break };
         doc.push(c.strip_prefix(' ').unwrap_or(c));
     }
     if doc.is_empty() {
@@ -2866,6 +2872,43 @@ fn doc_comment(text: &str, r: &resolve::Resolved, sym_id: usize) -> String {
     }
     doc.reverse();
     format!("\n\n{}", doc.join("\n"))
+}
+
+/// The `///` documentation, as the compiler's lexer gives it, of the
+/// declaration, function or type that starts on `line` (from 1) of `text`:
+/// the doc of the line's first token. For a declaration of a merged view
+/// (`partial`), the docs of all its parts, this file's first.
+fn compiler_doc(text: &str, line: usize) -> Option<String> {
+    let tokens = potion::lexer::lex(text).ok()?;
+    let first = tokens.iter().position(|t| t.span.line == line)?;
+    let own = tokens[first].doc.as_ref().map(|(_, d)| d.clone());
+    // `partial module P`: where the other parts start their own `P`.
+    use potion::lexer::Tok;
+    let header = |k: usize| -> Option<String> {
+        let mut k = k;
+        while tokens.get(k).is_some_and(|t| matches!(&t.tok, Tok::Pure) || matches!(&t.tok, Tok::Ident(w) if w == "partial")) {
+            k += 1;
+        }
+        let kind_ok = tokens.get(k).is_some_and(|t| matches!(&t.tok, Tok::Module) || matches!(&t.tok, Tok::Ident(w) if w == "struct" || w == "server"));
+        match (kind_ok, &tokens.get(k + 1)?.tok) {
+            (true, Tok::Ident(name)) => Some(name.clone()),
+            _ => None,
+        }
+    };
+    let mut docs: Vec<String> = own.into_iter().collect();
+    if text.contains(PARTS_MARK) {
+        if let Some(name) = header(first) {
+            let mark_line = text[..text.find(PARTS_MARK)?].matches('\n').count() + 1;
+            for (k, t) in tokens.iter().enumerate() {
+                if t.span.line > mark_line && (k == 0 || tokens[k - 1].span.line < t.span.line) && header(k).as_deref() == Some(name.as_str()) {
+                    if let Some((_, d)) = &t.doc {
+                        docs.push(d.clone());
+                    }
+                }
+            }
+        }
+    }
+    (!docs.is_empty()).then(|| docs.join("\n\n"))
 }
 
 /// How a module, function or type declaration reads in a hover:
@@ -4454,6 +4497,27 @@ mod tests {
         assert!(labels(&dir.join("test/checkout.test.potion")).iter().any(|l| l == "Fixtures"));
         assert!(!labels(&fixtures).iter().any(|l| l == "CheckoutTest" || l.contains('@')));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn doc_comments() {
+        // `///` as the compiler's lexer attaches it; `//` until lib is converted
+        let src = "/// Areas.\n///\n/// Of figures.\nmodule Area {\n    /// The area of a square.\n    export function square(side: int): int -> side * side;\n\n    // Old style.\n    export function old(n: int): int -> n;\n\n    //// Not a doc.\n    export function none(n: int): int -> square(n) + old(n);\n}\n";
+        let col = |needle: &str| src.lines().nth(11).unwrap().find(needle).unwrap() + 1;
+        assert_eq!(hover_text_full(src, 11, col("square")), "```potion\nexport function square(side: int): int\n```\n\nThe area of a square.");
+        assert_eq!(hover_text_full(src, 11, col("old")), "```potion\nexport function old(n: int): int\n```\n\nOld style.");
+        assert_eq!(compiler_doc(src, 4).as_deref(), Some("Areas.\n\nOf figures."));
+        assert_eq!(compiler_doc(src, 12), None);
+        // a merged view: the docs of every part of a partial declaration
+        let merged = format!("/// First.\npartial module P {{\n}}\n{PARTS_MARK}\n/// Second.\npartial module P {{\n}}\n");
+        assert_eq!(compiler_doc(&merged, 2).as_deref(), Some("First.\n\nSecond."));
+    }
+
+    fn hover_text_full(src: &str, line0: usize, col: usize) -> String {
+        match hover(&Docs::new(), None, src, line0, col).map(|h| h.contents) {
+            Some(HoverContents::Markup(m)) => m.value,
+            _ => String::new(),
+        }
     }
 
     #[test]
