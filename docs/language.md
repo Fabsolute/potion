@@ -1396,7 +1396,8 @@ module Wrappers {
   themselves). Extern functions can always be called.
 - An inline function cannot call itself, directly or through other inline
   functions; `spawn` cannot start one; it cannot have `receives`; and a
-  pure function cannot be inline yet. `inline` is only a keyword before
+  pure function cannot be inline yet (a lib function can be `portable
+  inline`). `inline` is only a keyword before
   `function`.
 - Thin wrappers of the [lib](#the-lib) (`List.reverse`, `List.map`,
   `String.upper`, `Int.to_string`, ...) are inline.
@@ -1635,7 +1636,8 @@ module IfConst {
   `else if (const ...)` chain.
 - It takes the same patterns as `match` arms, `|` groups included; there
   is no extra condition after the pattern. A pattern that matches every
-  value is an error (use `const` or `let`). Not in pure functions.
+  value is an error (use `const` or `let`). In pure functions it works on
+  numbers and booleans.
 
 ### `for`
 
@@ -1714,7 +1716,9 @@ module Loops {
   `break` or `continue` inside the loop names gets a warning (``label
   `outer` is never used``); removing the label is the only way to silence it.
 - `break`, `continue`, `return` and `?` are not allowed in a comprehension,
-  nor `?` in a `for` head. Not in pure functions yet.
+  nor `?` in a `for` head. In pure functions, `for` works over ranges of
+  numbers and in its three-part form; over lists and as a comprehension
+  not yet.
 - A `for` statement's elements are taken before its body runs; the `if`
   filter is tested for each element when its turn comes, so it sees the
   values the body assigned. Each round runs in constant stack space.
@@ -1808,7 +1812,8 @@ module Loops {
 - A warning when a loop may never end: its condition reads only variables
   (no call or `receive`), the body assigns none of them, and nothing in it
   leaves the loop (`break`, `return`, `?`).
-- Each round runs in constant stack space. Not in pure functions yet.
+- Each round runs in constant stack space. It works in pure functions too
+  (on numbers and booleans).
 
 ## Operators
 

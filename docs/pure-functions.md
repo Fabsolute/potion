@@ -1,7 +1,7 @@
 # Pure functions and native code
 
-A `pure` function has no side effects and only computes with numbers and
-booleans. The compiler turns pure functions into Rust, builds them into a
+A `pure` function has no side effects and computes with numbers and
+booleans (for now: see [what works](#what-works-in-pure-functions)). The compiler turns pure functions into Rust, builds them into a
 NIF (native implemented function) with [rustler](https://github.com/rusterlium/rustler),
 and loads it when the module loads.
 
@@ -47,13 +47,14 @@ pure module Geometry {          // every function of the module is pure
 - A pure function may only call pure functions, including exported pure
   functions of other modules. Other functions may call anything.
 - Pure functions use `int`, `int64`, `float` and `bool` (see
-  [`int` in pure functions](#int-in-pure-functions)). They cannot use
-  `atom`, `string`, lists, tuples, maps, atom literal types or unions, cannot use `match` or `?`, cannot be generic, and cannot
-  call extern functions. The conditional `c ? a : b` works, without
-  `raise` on a side: `return x < 0 ? 0 : x;`.
+  [`int` in pure functions](#int-in-pure-functions)), loops, `match` and
+  the lib functions marked `portable`. The table below lists what works.
+- An error says whether something can come later ("cannot use X in a pure
+  function yet") or never will ("X can never be used in a pure function:
+  it has side effects").
 
 ```potion
-// error: pure function `f` cannot call non-pure function `g`
+// error: cannot call `g` in a pure function: it is not pure
 module Impure {
     pure function f(): int64 {
         return g();
@@ -65,6 +66,61 @@ module Impure {
 
     export function h(): int64 {
         return f();
+    }
+}
+```
+
+## What works in pure functions
+
+| | Supported | Not yet | Never |
+|---|---|---|---|
+| Types | `int`, `int64`, `float`, `bool` | `atom`, `string`, `bytes`, lists, tuples, maps, atom literal types, unions, structs, `Option`, `Result`, interfaces, `Json`, `Regex`, `Date`, `DateTime`, `Duration` | `pid`, `server<S>`, `ref<T>`, `Topic<K, M>`, extern types |
+| Statements | `let`, `const`, assignment (`=`, `+=`, `++`, ...), `if`, `return`, `while`, `for (let i = 0; ...; ...)`, `for (const n in 1..9)`, `break`, `continue`, labels | `raise`, `try`, `defer`, `let ... else`, `for` over a list | `receive`, `send`, `spawn`, `receives` |
+| Expressions | arithmetic, comparisons, `&&`, `!`, `c ? a : b`, casts, `match` and `if (const ...)` on numbers and bools, calls of pure functions, default parameters, named arguments | `?`, lambdas, `[x in xs -> ...]`, `"${...}"`, generic pure functions | server calls, topics, timers (`cancel_timer`), extern functions of BEAM modules |
+| Lib `Int` | `abs`, `min`, `max` | `parse`, `to_string` | |
+| Lib `Float` | `abs`, `min`, `max` | `parse`, `to_string` | |
+| Lib, other | | `Option`, `Result`, `List`, `Map`, `String`, `Bytes`, `Atom`, `Json`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `DateTime.now`, `Date.today` |
+
+- Loops count their rounds like calls (see below), so a long loop moves to
+  a dirty scheduler and does not block the normal ones. It has no time
+  limit; when the process that called it dies, it stops.
+- `match` in a pure function takes literals, ranges (`1..9`), `|`, names,
+  `_` and guards (`n if n < 0 -> ...`). `0.0` does not match `-0.0`, as on
+  the BEAM.
+- A lib function marked `export portable function` (or `export portable
+  inline function`) runs in Rust when a pure function calls it, and stays
+  BEAM code everywhere else. `portable` is only for lib functions.
+
+```potion
+pure module Loops {
+    export function first_square_over(limit: int): int {
+        let k = 0;
+        while (k * k <= limit) {
+            k += 1;
+        }
+        return k;
+    }
+
+    export function kind(x: float): int {
+        return match (x) {
+            0.0 -> 0,
+            v if v < 0.0 -> -1,
+            _ -> Int.min((int) x, 100),
+        };
+    }
+
+    export function pairs(n: int): int {
+        let found = 0;
+        outer: for (const a in 1..n, b in a..n) {
+            if (a * b > 50) {
+                continue outer;
+            }
+            if (a + b == 13) {
+                found += 1;
+                break outer;
+            }
+        }
+        return found;
     }
 }
 ```
@@ -98,12 +154,16 @@ The first build downloads rustler from crates.io.
   stack. `sum_to(1000000)` is not a tail call and raises
   `recursion_limit` (see the next point).
 - Calls are counted only in functions that are part of a call cycle
-  (recursive functions). When recursion passes 1000 levels or one call makes
-  more than 100,000 function calls, the call is restarted on a dirty CPU
+  (recursive functions), and so are the rounds of loops. When recursion
+  passes 1000 levels or one call makes more than 100,000 function calls or
+  rounds, the call is restarted on a dirty CPU
   scheduler with a 512 MB stack and no call limit, so it does not block the
   normal schedulers. Non-tail recursion deeper than 100,000 levels raises
   `recursion_limit` instead of crashing the VM. Functions that cannot reach a
-  recursive function never hit the limits and are plain NIFs.
+  recursive function or a loop never hit the limits and are plain NIFs.
+- On the dirty scheduler the call checks every few thousand rounds whether
+  the calling process is still alive. When it has died (killed, or its
+  linked process crashed), the call stops instead of running on.
 - `'Potion.Module':'$potion_native'()` returns whether the NIF is loaded.
 
 ## `int` in pure functions
@@ -131,13 +191,15 @@ module Steps {
   copy for this. A function with only `int64` keeps one copy and raises
   `int_overflow`. Only a number that leaves 64 bits falls back: division by
   zero still raises `badarith`, and a Rust panic `{rust_panic, Message}`.
-- A self tail call goes on from its round: Rust keeps the parameters of the
-  round, and the BEAM copy is called with them, so the rounds before are not
-  run again (`collatz(9223372036854775807, 0)` leaves 64 bits at its first
-  `3 * n + 1`, and a long run that leaves them late keeps the work done). A
-  function without a self tail call starts again in its BEAM copy. A number
-  that leaves 64 bits in a function it calls goes back to the outermost
-  function's round.
+- A loop goes on from its round: Rust keeps the variables at the start of
+  each round, and the BEAM copy continues with them, so the rounds before
+  are not run again (`collatz(9223372036854775807, 0)` leaves 64 bits at its
+  first `3 * n + 1`, and a long run that leaves them late keeps the work
+  done). This covers self tail calls (the parameters of the round) and the
+  `while` and `for` loops of the function's body; in nested loops the round
+  of the outer loop runs again. A number that leaves 64 bits elsewhere
+  starts the function again in its BEAM copy, and one in a function it
+  calls goes back to the outermost function's round.
 - The BEAM copy runs small functions it calls as BEAM code. Those that are
   recursive, or call a recursive function, run through their NIFs (with the
   same fallback), except those of its own recursion. Rust functions run
@@ -148,10 +210,11 @@ module Steps {
 - Integer literals are `int`, as everywhere: `let n = 0;` is an `int`. Where
   an `int64` is expected (`x * 2` with an `int64` `x`, `return 0;` in an
   `int64` function), a literal is an `int64`.
-- Not yet: pure functions have no loops (`for`, `while`), and resuming is
-  for self tail calls.
+- Not yet: a loop inside an `if` (or another block) does not go on from
+  its round; the function starts again.
 
-Example: [examples/PureInt.potion](../examples/PureInt.potion).
+Examples: [examples/PureInt.potion](../examples/PureInt.potion),
+[examples/PureLoops.potion](../examples/PureLoops.potion).
 
 ## BEAM fallback and `no_nif`
 

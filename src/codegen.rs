@@ -149,17 +149,27 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, plan: &crate
                 ..Default::default()
             };
             let resumes = plan.resumes(&f.name);
+            // The BEAM copy going on from the round of a loop of the body.
+            let entries_at = |forms: &mut Vec<String>| {
+                if let (Some(crate::rustgen::Rounds::Loops(loops)), true) = (resumes, entries.contains(&f.name)) {
+                    for l in loops {
+                        forms.push(copy().function(&round_entry(f, l), &format!("{}@{}", beam_name(&f.name), l.k)));
+                    }
+                }
+            };
             if beam_fallback {
                 if entries.contains(&f.name) {
                     forms.push(dispatch_back(f, &nif_module, strict.contains(&f.name), resumes));
                 }
                 forms.push(copy().function(f, &beam_name(&f.name)));
+                entries_at(&mut forms);
             } else if plan.wide.contains(&f.name) {
                 // `int`: when a number leaves 64 bits, the BEAM copy takes over.
                 if entries.contains(&f.name) {
                     forms.push(dispatch_back(f, &nif_module, limited.contains(&f.name), resumes));
                 }
                 forms.push(copy().function(f, &beam_name(&f.name)));
+                entries_at(&mut forms);
             } else if entries.contains(&f.name) && limited.contains(&f.name) {
                 forms.push(dispatch(f, RETRY, &nif_module, Some(&nif_module)));
             } else if entries.contains(&f.name) {
@@ -723,17 +733,28 @@ fn dispatch(f: &Function, marker: &str, nif: &str, dirty_in: Option<&str>) -> St
 /// '$potion_retry' -> <the same on nif:'f$nif_dirty'(Args)>; R -> R end`.
 /// `retry`: the NIF may answer `'$potion_retry'`; `resume`: it may answer
 /// `{'$potion_resume', ...}` (the parameters of a loop's round).
-fn dispatch_back(f: &Function, nif: &str, retry: bool, resume: bool) -> String {
+fn dispatch_back(f: &Function, nif: &str, retry: bool, resume: Option<&crate::rustgen::Rounds>) -> String {
     let (l, args) = wrapper_args(f);
     let n = args.len();
     let a = args.join(",");
+    // {'$potion_resume', K, V1, ..., Vm} -> 'f$beam'(...) or 'f$beam@K'(...).
+    let mut goes_on: Vec<(usize, usize, String)> = Vec::new();
+    match resume {
+        Some(crate::rustgen::Rounds::Tail) => goes_on.push((0, n, beam_name(&f.name))),
+        Some(crate::rustgen::Rounds::Loops(loops)) => {
+            for lp in loops {
+                goes_on.push((lp.k, lp.vars.len() + if lp.range.is_some() { 2 } else { 0 }, format!("{}@{}", beam_name(&f.name), lp.k)));
+            }
+        }
+        None => {}
+    }
     let back = |r: &str| {
         let mut clauses = vec![format!("{{clause,{l},[{{atom,{l},{}}}],[],[{}]}}", atom(FALLBACK), local(l, &beam_name(&f.name), &args))];
-        if resume {
-            let round: Vec<String> = (1..=n).map(|i| var(l, &format!("Round@{i}"))).collect();
-            let mut pat = vec![format!("{{atom,{l},{}}}", atom(RESUME))];
+        for (k, m, target) in &goes_on {
+            let round: Vec<String> = (1..=*m).map(|i| var(l, &format!("Round@{i}"))).collect();
+            let mut pat = vec![format!("{{atom,{l},{}}}", atom(RESUME)), int_lit(l, *k as i128)];
             pat.extend(round.iter().cloned());
-            clauses.push(format!("{{clause,{l},[{{tuple,{l},[{}]}}],[],[{}]}}", pat.join(","), local(l, &beam_name(&f.name), &round)));
+            clauses.push(format!("{{clause,{l},[{{tuple,{l},[{}]}}],[],[{}]}}", pat.join(","), local(l, target, &round)));
         }
         let rv = var(l, r);
         clauses.push(format!("{{clause,{l},[{rv}],[],[{rv}]}}"));
@@ -750,6 +771,38 @@ fn dispatch_back(f: &Function, nif: &str, retry: bool, resume: bool) -> String {
         name = atom(&f.name),
         call_nif = remote(l, nif, &nif_name(&f.name), &args),
     )
+}
+
+/// The BEAM copy of `f` from the start of a round of its loop `lp`: the loop
+/// (without a `for (let i = ...)`'s start, or with the range starting at the
+/// next number) and what follows it, with the round's variables as
+/// parameters.
+fn round_entry(f: &Function, lp: &crate::rustgen::LoopRound) -> Function {
+    let mut g = f.clone();
+    let span = f.span;
+    let mut params: Vec<Param> = lp.vars.iter().map(|(n, t)| Param { name: n.clone(), ty: t.clone(), span, default: None, label: None }).collect();
+    let mut first = f.body[lp.at].clone();
+    match &mut first {
+        Stmt::While { init, .. } => init.clear(),
+        Stmt::Expr { expr: Expr { kind: ExprKind::For(fr), .. }, .. } => {
+            let t = lp.range.clone().expect("a range");
+            for (name, which) in [("range@from", 0), ("range@to", 1)] {
+                params.push(Param { name: name.into(), ty: t.clone(), span, default: None, label: None });
+                let mut v = Expr::new(ExprKind::Var(name.into()), span);
+                v.ty = Some(t.clone());
+                if which == 0 {
+                    fr.sources[0].from = v;
+                } else {
+                    fr.sources[0].to = Some(v);
+                }
+            }
+        }
+        _ => unreachable!("a loop"),
+    }
+    g.params = params;
+    g.visibility = Visibility::Private;
+    g.body = std::iter::once(first).chain(f.body[lp.at + 1..].iter().cloned()).collect();
+    g
 }
 
 /// The module that holds a module's native functions, `Potion.Geometry@nif<hash>`
@@ -1077,6 +1130,7 @@ fn server_module(module: &Module) -> Module {
                 clients.push(Function {
                     visibility: Visibility::Export,
                     pure: false,
+                    portable: false,
                     native: false,
                     inline: false,
                     name: f.name.clone(),

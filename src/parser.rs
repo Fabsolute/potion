@@ -1188,6 +1188,7 @@ impl Parser {
                     bounds: Vec::new(),
                     visibility: Visibility::Private,
                     pure: false,
+                    portable: false,
                     native: false,
                     inline: false,
                     name: format!("child@{cname}"),
@@ -1277,6 +1278,7 @@ impl Parser {
                 bounds: Vec::new(),
                 visibility: Visibility::Private,
                 pure: false,
+                portable: false,
                 native: false,
                 inline: false,
                 name: format!("child@{cname}"),
@@ -1542,6 +1544,7 @@ impl Parser {
                 bounds: Vec::new(),
                 visibility: Visibility::Private,
                 pure: false,
+                portable: false,
                 native: false,
                 inline: false,
                 name,
@@ -1806,6 +1809,11 @@ impl Parser {
         if native {
             self.advance();
         }
+        // `portable function` (lib only), `portable inline function`.
+        let portable = !native && self.word("portable") && (self.tok_at(1) == Some(&Tok::Function) || self.word_at(1, "inline"));
+        if portable {
+            self.advance();
+        }
         // `inline function`: `inline` is contextual.
         let inline = !native && self.word("inline") && matches!(self.tok_at(1), Some(Tok::Function | Tok::Pure));
         if inline {
@@ -1914,7 +1922,7 @@ impl Parser {
             ));
         } else if *self.peek() == Tok::Semi && self.in_interface && {
             let mut i = 1;
-            while matches!(self.tok_at(i), Some(Tok::Export | Tok::Pure)) || self.word_at(i, "inline") {
+            while matches!(self.tok_at(i), Some(Tok::Export | Tok::Pure)) || self.word_at(i, "inline") || self.word_at(i, "portable") {
                 i += 1;
             }
             !(self.tok_at(i) == Some(&Tok::Function) && matches!(self.tok_at(i + 1), Some(Tok::Ident(n)) if *n == name))
@@ -1981,7 +1989,7 @@ impl Parser {
             }
             in_stmts(&mut body, &bounded);
         }
-        let mut f = Function { visibility, pure, native, inline, name, type_params, bounds, params, ret, receives, handler, clauses, body, span };
+        let mut f = Function { visibility, pure, portable, native, inline, name, type_params, bounds, params, ret, receives, handler, clauses, body, span };
         // `function label(n: int): string -> ...;` and another `label` right
         // after it: typed clauses.
         if clauses == Clauses::None && !native && !self.required && f.handler.is_none() && !self.in_typed && self.same_function_ahead(&f.name) {
@@ -1993,7 +2001,7 @@ impl Parser {
     /// Whether the next item is a `function` (with any modifiers) named `name`.
     fn same_function_ahead(&self, name: &str) -> bool {
         let mut i = 0;
-        while matches!(self.tok_at(i), Some(Tok::Export | Tok::Pure)) || self.word_at(i, "inline") {
+        while matches!(self.tok_at(i), Some(Tok::Export | Tok::Pure)) || self.word_at(i, "inline") || self.word_at(i, "portable") {
             i += 1;
         }
         self.tok_at(i) == Some(&Tok::Function) && matches!(self.tok_at(i + 1), Some(Tok::Ident(n)) if n == name)
@@ -2003,7 +2011,7 @@ impl Parser {
     /// are then an error): `function name(`, `call name(`, `receive(`.
     fn clause_ahead(&self, name: &str, handler: Option<&Handler>) -> bool {
         let mut i = 0;
-        while matches!(self.tok_at(i), Some(Tok::Export | Tok::Pure)) || self.word_at(i, "inline") {
+        while matches!(self.tok_at(i), Some(Tok::Export | Tok::Pure)) || self.word_at(i, "inline") || self.word_at(i, "portable") {
             i += 1;
         }
         let named = |at: usize| matches!(self.tok_at(at), Some(Tok::Ident(n)) if n == name);

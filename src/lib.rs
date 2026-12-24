@@ -412,6 +412,12 @@ fn compile_units(
             lib.push(u);
         }
     }
+    // `portable` belongs to the lib for now.
+    for u in &units {
+        if let Some(f) = u.module.functions.iter().find(|f| f.portable) {
+            return Err(u.err(CompileError::new("`portable` is only for lib functions for now: a pure function (`pure function`) runs natively too", f.span)));
+        }
+    }
     for u in lib {
         if !units.iter().any(|v| v.module.name == u.module.name) {
             units.push(u);
@@ -1619,6 +1625,7 @@ pub fn inject_extern_bodies(module: &mut ast::Module, shared: &externs::Shared) 
             bounds: Vec::new(),
             visibility: ast::Visibility::Private,
             pure: true,
+            portable: false,
             native: false,
             inline: false,
             name,
@@ -1956,6 +1963,7 @@ fn rust_wrappers(module: &mut ast::Module) {
             bounds: Vec::new(),
             visibility: ast::Visibility::Private,
             pure: true,
+            portable: false,
             native: false,
             inline: false,
             name,

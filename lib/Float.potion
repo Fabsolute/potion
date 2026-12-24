@@ -1,7 +1,6 @@
 // Floats.
 extern module erlang {
     unchecked function float_to_binary(x: float, options: list<atom>): string;
-    unchecked function abs(x: float): float;
 }
 extern module string {
     unchecked function to_float(s: string): (float, string) | (:error, atom);
@@ -26,18 +25,19 @@ module Float {
         };
     }
 
-    export inline function abs(x: float): float {
-        return erlang.abs(x);
+    export portable inline function abs(x: float): float {
+        // (`0.0 - x`: `-0.0` gives `0.0`.)
+        return x <= 0.0 ? 0.0 - x : x;
     }
 
-    export function min(a: float, b: float): float {
+    export portable function min(a: float, b: float): float {
         if (a <= b) {
             return a;
         }
         return b;
     }
 
-    export function max(a: float, b: float): float {
+    export portable function max(a: float, b: float): float {
         if (a >= b) {
             return a;
         }

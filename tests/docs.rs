@@ -135,3 +135,39 @@ fn documentation_samples_compile() {
     assert!(count >= 15, "only {count} samples found");
     assert!(failures.is_empty(), "documentation samples that do not compile:\n\n{}", failures.join("\n\n"));
 }
+
+/// The "Lib `X`" rows of the table in docs/pure-functions.md name exactly the
+/// lib functions marked `portable`.
+#[test]
+fn pure_table_lists_the_portable_lib_functions() {
+    use std::collections::BTreeMap;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut marked: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for entry in std::fs::read_dir(root.join("lib")).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut module = String::new();
+        for line in text.lines().map(str::trim) {
+            if let Some(rest) = line.strip_prefix("module ") {
+                module = rest.split_whitespace().next().unwrap().to_string();
+            }
+            let Some(rest) = line.strip_prefix("export portable ") else { continue };
+            let rest = rest.strip_prefix("inline ").unwrap_or(rest);
+            let name = rest.strip_prefix("function ").expect("`function`").split(['(', '<']).next().unwrap();
+            marked.entry(module.clone()).or_default().push(name.to_string());
+        }
+    }
+    let doc = std::fs::read_to_string(root.join("docs/pure-functions.md")).unwrap();
+    let mut listed: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for line in doc.lines() {
+        let Some(rest) = line.strip_prefix("| Lib `") else { continue };
+        let (module, rest) = rest.split_once('`').unwrap();
+        let supported = rest.split('|').nth(1).unwrap();
+        let names = supported.split('`').skip(1).step_by(2).map(str::to_string).collect();
+        listed.insert(module.to_string(), names);
+    }
+    for names in marked.values_mut().chain(listed.values_mut()) {
+        names.sort();
+    }
+    assert_eq!(listed, marked, "docs/pure-functions.md lists other lib functions than those marked `portable`");
+}

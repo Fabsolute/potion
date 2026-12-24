@@ -2,8 +2,7 @@
 
 Potion is young. Things that do not exist yet:
 
-- Structs and interfaces cannot be used in pure functions, and generic
-  functions (also with constraints) cannot be pure. Built-in types cannot
+- Generic functions (also with constraints) cannot be pure. Built-in types cannot
   implement interfaces. A parameter pattern in a function's
   own head must fit every value of its type; to choose between cases,
   write the function as [clauses](language.md#clauses-and---bodies).
@@ -18,9 +17,9 @@ Potion is young. Things that do not exist yet:
 - Lists cannot be indexed with `xs[i]` (use `List.nth`); only maps can.
 - `if` is a statement, not an expression: `let x = if (...) { } else { };`
   does not exist (use `c ? a : b`, or `match`).
-- `for` and `while` loops, `break`, `continue` and assignment exist, but not
-  in pure functions (self tail calls in pure functions become loops in
-  Rust).
+- Pure functions have numbers, booleans, loops and `match`, but not yet
+  strings, lists, tuples, unions or structs (see
+  [what works in pure functions](pure-functions.md#what-works-in-pure-functions)).
 - Values never change: `user.age = 37;` puts a changed copy into `user`,
   and other variables holding the old value keep it. A list cannot be
   assigned at a position (`xs[0] = 1;`).

@@ -831,6 +831,9 @@ pub struct Function {
     /// `pure function`, or any function of a `pure module`. Pure functions may only
     /// call pure functions and are additionally compiled to a Rust NIF.
     pub pure: bool,
+    /// `export portable function` (lib only): BEAM code for ordinary callers,
+    /// compiled into the Rust code of a pure function that calls it.
+    pub portable: bool,
     /// `native function send<T>(...): void;` in lib/Core.potion: a function
     /// the compiler implements (no body); see `parser::NATIVE_FUNCTIONS`.
     pub native: bool,

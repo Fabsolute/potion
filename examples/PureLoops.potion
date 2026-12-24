@@ -1,0 +1,103 @@
+// Loops and `match` in pure functions. `while`, three-part `for`, `for` over
+// a range, `break`, `continue` and labels all run in Rust. A loop counts its
+// rounds, so a long one moves to a dirty scheduler, and it stops when the
+// calling process dies. Where an `int` leaves 64 bits, the BEAM copy goes on
+// from the start of the loop's round.
+// Run: potion run examples/potion demo
+module PureLoops {
+    // 1 + 2 + ... + n.
+    export pure function sum_to(n: int): int {
+        let total = 0;
+        for (const i in 1..n) {
+            total += i;
+        }
+        return total;
+    }
+
+    // The steps from n down to 1; `x` leaves 64 bits for a large n, and the
+    // BEAM copy takes over from that round.
+    export pure function collatz(n: int): int {
+        let x = n;
+        let count = 0;
+        while (x != 1) {
+            x = x % 2 == 0 ? x / 2 : 3 * x + 1;
+            count += 1;
+        }
+        return count;
+    }
+
+    // Primes up to n, with `continue` and a labelled `continue`.
+    export pure function count_primes(n: int64): int64 {
+        let found: int64 = 0;
+        candidates: for (let k: int64 = 2; k <= n; k++) {
+            for (let d: int64 = 2; d * d <= k; d++) {
+                if (k % d == 0) {
+                    continue candidates;
+                }
+            }
+            found += 1;
+        }
+        return found;
+    }
+
+    // The first pair (a, b) with a + b == 13 and a * b > 30, as a * 100 + b.
+    export pure function first_pair(): int {
+        let pair = 0;
+        search: for (const a in 1..12, b in a..12) {
+            if (a + b == 13 && a * b > 30) {
+                pair = a * 100 + b;
+                break search;
+            }
+        }
+        return pair;
+    }
+
+    export pure function size(x: int): int {
+        return match (x) {
+            0 -> 0,
+            1..9 -> 1,
+            n if n < 0 -> -1,
+            _ -> 2,
+        };
+    }
+
+    // `match` on a float (`0.0` does not match `-0.0`), and `if (const ...)`.
+    export pure function describe(x: float): int {
+        if (const 0.0 | -0.0 = x) {
+            return 0;
+        }
+        return match (x) {
+            v if v < 0.0 -> -1,
+            _ -> Int.min((int) x, 100),
+        };
+    }
+
+    // Lib functions marked `portable` run in Rust too.
+    export pure function spread(a: float, b: float): float {
+        return Float.abs(a - b) + Float.max(a, b) - Float.min(a, b);
+    }
+
+    // 3^0 + 3^1 + ... + 3^(n-1): past 64 bits at round 40.
+    export pure function powers(n: int): int {
+        let total = 0;
+        let p = 1;
+        for (const i in 1..n) {
+            total += p;
+            p *= 3;
+        }
+        return total;
+    }
+
+    export function demo(): (int, int, int64, int, int, int, float, int) {
+        return (
+            sum_to(100),
+            collatz(9223372036854775807),
+            count_primes(100),
+            first_pair(),
+            size(-5),
+            describe(250.5),
+            spread(1.5, 4.0),
+            powers(50),
+        );
+    }
+}

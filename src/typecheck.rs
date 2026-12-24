@@ -150,7 +150,8 @@ pub fn interface(module: &Module) -> Interface {
                 type_params: f.type_params.clone(),
                 params: shown.iter().map(|p| p.ty.clone()).collect(),
                 ret: f.ret.clone(),
-                pure: f.pure,
+                // A portable lib function can be called from a pure function.
+                pure: f.pure || f.portable,
                 exported: f.visibility == Visibility::Export,
                 external: None,
                 lib: false,
@@ -1100,7 +1101,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     let module = &mut *module;
     let mut lints = Vec::new();
     for f in &mut module.functions {
-        generic_signature(&f.type_params, &f.params, &f.ret, f.pure, &f.name, f.span)?;
+        generic_signature(&f.type_params, &f.params, &f.ret, f.pure || f.portable, &f.name, f.span)?;
         check_bounds(f)?;
         BOUNDS.with(|b| *b.borrow_mut() = f.bounds.clone());
         let mut scopes = Scopes::new();
@@ -1111,7 +1112,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             if p.ty == Type::Void {
                 return Err(CompileError::new(format!("parameter `{}` cannot have type `void`", p.name), p.span));
             }
-            if f.pure {
+            if f.pure || f.portable {
                 pure_type(&f.name, &p.ty, p.span)?;
             }
             scopes.stack[0].insert(p.name.clone(), p.ty.clone());
@@ -1120,12 +1121,12 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 record(&p.name, p.span, &p.ty);
             }
         }
-        if f.pure {
+        if f.pure || f.portable {
             pure_type(&f.name, &f.ret, f.span)?;
         }
         if let Some(t) = &f.receives {
-            if f.pure {
-                return Err(CompileError::new(format!("pure function `{}` cannot take messages (`receives`)", f.name), f.span));
+            if f.pure || f.portable {
+                return Err(CompileError::new("`receives` can never be used in a pure function: it has side effects".to_string(), f.span));
             }
             let mut vars = Vec::new();
             t.vars(&mut vars);
@@ -1142,7 +1143,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             module: &module.name,
             ret: f.ret.clone(),
             name: &f.name,
-            pure: f.pure,
+            pure: (f.pure || f.portable),
             try_ok: std::cell::Cell::new(true),
             receives: f.receives.clone(),
             // In a server, its handlers and private functions run in its process.
@@ -2073,9 +2074,6 @@ impl FnCtx<'_> {
                 else {
                     unreachable!()
                 };
-                if self.pure {
-                    return Err(CompileError::new(format!("pure function `{}` cannot use `if (const ...)` yet (pure functions have no `match`)", self.name), span));
-                }
                 let first = pattern.span().unwrap_or(span);
                 let arms = vec![
                     MatchArm { pattern, assignable: binding == Binding::Let, guard: None, body: ArmBody::Block(then_body), span: first },
@@ -2200,10 +2198,6 @@ impl FnCtx<'_> {
             }
             Stmt::While { label, binding, pattern, cond, body, init, step, span } => {
                 let span = *span;
-                if self.pure {
-                    let word = if init.is_empty() { "while" } else { "for" };
-                    return Err(CompileError::new(format!("pure function `{}` cannot use `{word}` yet", self.name), span));
-                }
                 if let Some(l) = label {
                     if self.loops.borrow().iter().any(|x| x.as_deref() == Some(l.as_str())) {
                         return Err(CompileError::new(format!("a loop around this one is already labelled `{l}`: choose another name"), span));
@@ -2246,7 +2240,7 @@ impl FnCtx<'_> {
             Stmt::Defer { body, span } => {
                 let span = *span;
                 if self.pure {
-                    return Err(CompileError::new(format!("pure function `{}` cannot use `defer` yet", self.name), span));
+                    return Err(CompileError::new("cannot use `defer` in a pure function yet", span));
                 }
                 // Like a lambda, it reads the variables around it and does
                 // not assign them; unlike one, it runs in this process.
@@ -2321,7 +2315,7 @@ impl FnCtx<'_> {
     fn raise(&self, e: &mut Expr, scopes: &Scopes) -> Result<()> {
         let ExprKind::Raise(text) = &mut e.kind else { unreachable!() };
         if self.pure {
-            return Err(CompileError::new(format!("pure function `{}` cannot use `raise` yet", self.name), e.span));
+            return Err(CompileError::new("cannot use `raise` in a pure function yet", e.span));
         }
         let t = self.expr(text, scopes)?;
         if t != Type::String {
@@ -2379,13 +2373,13 @@ impl FnCtx<'_> {
             ExprKind::For(f) => self.for_expr(f, scopes, span)?,
             ExprKind::Bytes(segs) => {
                 if self.pure {
-                    return Err(CompileError::new(format!("pure function `{}` cannot use `bytes` yet", self.name), span));
+                    return Err(CompileError::new("cannot use `bytes` in a pure function yet", span));
                 }
                 self.bytes_expr(segs, span, scopes)?
             }
             ExprKind::Template(pieces) => {
                 if self.pure {
-                    return Err(CompileError::new(format!("pure function `{}` cannot use `${{...}}` in strings yet", self.name), span));
+                    return Err(CompileError::new("cannot use `${...}` in a pure function yet", span));
                 }
                 for piece in pieces.iter_mut() {
                     if let TemplatePiece::Value(v) = piece {
@@ -2403,7 +2397,7 @@ impl FnCtx<'_> {
             }
             ExprKind::TryCatch(inner) => {
                 if self.pure {
-                    return Err(CompileError::new(format!("pure function `{}` cannot use `try` yet", self.name), span));
+                    return Err(CompileError::new("cannot use `try` in a pure function yet", span));
                 }
                 fn has_question(e: &Expr) -> Option<Span> {
                     match &e.kind {
@@ -2456,7 +2450,7 @@ impl FnCtx<'_> {
             }
             ExprKind::Receive(after) => {
                 if self.pure {
-                    return Err(CompileError::new(format!("pure function `{}` cannot use `receive`", self.name), span));
+                    return Err(CompileError::new("`receive` can never be used in a pure function: it has side effects", span));
                 }
                 if self.in_lambda {
                     return Err(CompileError::new("`receive` cannot be used inside a lambda", span));
@@ -2477,7 +2471,7 @@ impl FnCtx<'_> {
             }
             ExprKind::Spawn(call) => {
                 if self.pure {
-                    return Err(CompileError::new(format!("pure function `{}` cannot use `spawn`", self.name), span));
+                    return Err(CompileError::new("`spawn` can never be used in a pure function: it has side effects", span));
                 }
                 let before = self.spawning.replace(true);
                 let result = self.expr(call, scopes);
@@ -2503,7 +2497,7 @@ impl FnCtx<'_> {
             // the module has its own function of that name.
             ExprKind::Call(name, args) if !self.sigs.contains_key(name.as_str()) && scopes.lookup(name).is_none() && crate::builtin::native_function(name).is_some() => {
                 if self.pure {
-                    return Err(CompileError::new(format!("pure function `{}` cannot use `{name}`", self.name), span));
+                    return Err(CompileError::new(format!("`{name}` can never be used in a pure function: it has side effects"), span));
                 }
                 if name == "self" {
                     if self.in_lambda {
@@ -2699,7 +2693,7 @@ impl FnCtx<'_> {
             ExprKind::Str(_) => Type::String,
             ExprKind::Regex(..) => {
                 if self.pure {
-                    return Err(CompileError::new(format!("pure function `{}` cannot use a regex (pure functions run natively)", self.name), span));
+                    return Err(CompileError::new("cannot use a regex in a pure function yet", span));
                 }
                 Type::Native("regex".into(), Vec::new())
             }
@@ -3328,7 +3322,7 @@ impl FnCtx<'_> {
         let ExprKind::Call(name, args) = &mut e.kind else { unreachable!() };
         let name = name.clone();
         if self.pure {
-            return Err(CompileError::new(format!("pure function `{}` cannot use structs yet (pure functions run natively)", self.name), span));
+            return Err(CompileError::new("cannot use structs in a pure function yet", span));
         }
         self.check_private(&name, span)?;
         let sig = self.struct_sig(&name).cloned().unwrap();
@@ -3569,7 +3563,7 @@ impl FnCtx<'_> {
         let span = e.span;
         let whole = format!("{sup}.{path}");
         if self.pure {
-            return Err(CompileError::new(format!("pure function `{}` cannot reach a server (`{whole}`)", self.name), span));
+            return Err(CompileError::new(format!("a server (`{whole}`) can never be used in a pure function: it has side effects"), span));
         }
         let typed = |kind: ExprKind, t: Type| {
             let mut x = Expr::new(kind, span);
@@ -3623,7 +3617,7 @@ impl FnCtx<'_> {
     fn topic_call(&self, e: &mut Expr, recv: Expr, k: &Type, m: &Type, f: &str, mut args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
         if self.pure {
-            return Err(CompileError::new(format!("pure function `{}` cannot use a topic", self.name), span));
+            return Err(CompileError::new("a topic can never be used in a pure function: it has side effects", span));
         }
         let wanted = match f {
             "join" | "leave" | "publish" => 2,
@@ -4137,7 +4131,7 @@ impl FnCtx<'_> {
         }
         if self.pure {
             return Err(CompileError::new(
-                format!("pure function `{}` cannot use `?` (pure functions have no union types yet)", self.name),
+                "cannot use `?` in a pure function yet".to_string(),
                 span,
             ));
         }
@@ -4556,7 +4550,12 @@ impl FnCtx<'_> {
     /// `for` statement (`void`). The body runs in this function: not a lambda.
     fn for_expr(&self, f: &mut For, scopes: &Scopes, span: Span) -> Result<Type> {
         if self.pure {
-            return Err(CompileError::new(format!("pure function `{}` cannot use `for` yet", self.name), span));
+            if !matches!(f.body, ForBody::Each(_)) {
+                return Err(CompileError::new("cannot use `[x in xs -> ...]` in a pure function yet", span));
+            }
+            if f.sources.iter().any(|s| s.to.is_none()) {
+                return Err(CompileError::new("cannot use a `for` over a list in a pure function yet (a range, `for (const n in 1..9)`, works)", span));
+            }
         }
         if let ForBody::Each(_) = f.body {
             if let Some(l) = &f.label {
@@ -4745,9 +4744,6 @@ impl FnCtx<'_> {
     fn match_expr(&self, e: &mut Expr, scopes: &mut Scopes, mode: Mode) -> Result<(Type, bool)> {
         let span = e.span;
         let ExprKind::Match(value, arms) = &mut e.kind else { unreachable!() };
-        if self.pure {
-            return Err(CompileError::new(format!("pure function `{}` cannot use `match` yet", self.name), span));
-        }
         let kw = if matches!(value.kind, ExprKind::Receive(_)) { "receive" } else { "match" };
         let vt = self.expr(value, scopes)?;
         let mut arm_types: Vec<(usize, Type)> = Vec::new();
@@ -5010,15 +5006,20 @@ impl FnCtx<'_> {
         let rust = sig.external.as_ref().is_some_and(|e| e.rust.is_some());
         if self.pure && sig.external.is_some() && !rust {
             return Err(CompileError::new(
-                format!("pure function `{}` cannot call extern function `{name}` (pure functions run natively)", self.name),
+                format!("the extern function `{name}` can never be used in a pure function: it may have side effects (a Rust function, from `extern rust module`, can be)"),
                 span,
             ));
         }
         if self.pure && !sig.pure {
-            return Err(CompileError::new(
-                format!("pure function `{}` cannot call non-pure function `{name}`", self.name),
-                span,
-            ));
+            let effects = ["File.", "Env."].iter().any(|m| name.starts_with(m)) || name == "DateTime.now" || name == "Date.today";
+            let message = if sig.lib && effects {
+                format!("`{name}` can never be used in a pure function: it has side effects")
+            } else if sig.lib {
+                format!("cannot use `{name}` in a pure function yet")
+            } else {
+                format!("cannot call `{name}` in a pure function: it is not pure (mark it `pure function` if it has no side effects)")
+            };
+            return Err(CompileError::new(message, span));
         }
         if sig.params.len() != args.len() {
             return Err(CompileError::new(
@@ -5381,7 +5382,7 @@ impl FnCtx<'_> {
     fn lambda(&self, e: &mut Expr, expected: Option<&Type>, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
         if self.pure {
-            return Err(CompileError::new(format!("pure function `{}` cannot use lambdas or function values", self.name), span));
+            return Err(CompileError::new("cannot use lambdas or function values in a pure function yet", span));
         }
         let ExprKind::Lambda(lam) = &mut e.kind else { unreachable!() };
         let (exp_params, exp_ret) = match expected {
@@ -5822,7 +5823,7 @@ fn generic_signature(tparams: &[String], params: &[Param], ret: &Type, pure: boo
     }
     if pure {
         return Err(CompileError::new(
-            format!("pure function `{name}` cannot be generic yet: pure functions run natively and only support int, int64, float and bool"),
+            format!("`{name}`: a pure function cannot be generic yet"),
             span,
         ));
     }
@@ -7046,8 +7047,10 @@ fn has_unknown(t: &Type) -> bool {
 /// Pure functions run natively: only `int`, `int64`, `float`, `bool` and `void`.
 fn pure_type(name: &str, t: &Type, span: Span) -> Result<()> {
     match t {
-        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::Bytes | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) | Type::Pid(_) | Type::Server(_) | Type::Fn(..) | Type::Struct(..) | Type::Interface(..) | Type::Native(..) | Type::Rec(..) => Err(CompileError::new(
-            format!("pure function `{name}` cannot use `{t}` yet: pure functions run natively and only support int, int64, float and bool"),
+        Type::Pid(_) | Type::Server(_) => Err(CompileError::new(format!("`{t}` can never be used in a pure function: it has side effects"), span)),
+        Type::Native(n, _) if n != "regex" => Err(CompileError::new(format!("`{t}` can never be used in a pure function: it has side effects"), span)),
+        Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::Bytes | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) | Type::Fn(..) | Type::Struct(..) | Type::Interface(..) | Type::Native(..) | Type::Rec(..) => Err(CompileError::new(
+            format!("cannot use `{t}` in a pure function yet (in `{name}`; pure functions take int, int64, float and bool)"),
             span,
         )),
         _ => Ok(()),
@@ -7390,7 +7393,7 @@ mod tests {
         check_src("module M { pure function a(): int64 { return b(); } pure function b(): int64 { return 1; } function c(): int { return a(); } }").unwrap();
         check_src("pure module M { function a(): int64 { return b(); } function b(): int64 { return 1; } }").unwrap();
         let err = check_src("module M { pure function a(): int64 { return c(); } function c(): int64 { return 1; } }").unwrap_err();
-        assert!(err.contains("pure function `a` cannot call non-pure function `c`"), "{err}");
+        assert!(err.contains("cannot call `c` in a pure function: it is not pure"), "{err}");
     }
 
     fn check_two(geometry: &str, main: &str) -> Result<(), String> {
@@ -7414,7 +7417,7 @@ mod tests {
             ("module Main { function f(): int { return Geometry.secret(); } }", "not exported by module `Geometry`"),
             ("module Main { function f(): int { return Geometry.nope(); } }", "has no function `nope`"),
             ("module Main { function f(): int { return Shapes.area(); } }", "unknown module `Shapes`"),
-            ("module Main { pure function f() { Geometry.log(1.0); } }", "cannot call non-pure function `Geometry.log`"),
+            ("module Main { pure function f() { Geometry.log(1.0); } }", "cannot call `Geometry.log` in a pure function"),
         ];
         for (src, want) in cases {
             let err = check_two(GEOMETRY, src).unwrap_err();
@@ -7485,8 +7488,8 @@ mod tests {
             ("module M { function f(): atom { return \"ok\"; } }", "expected `atom`, found `string`"),
             ("module M { function f(x: list<int>): list<float> { return x; } }", "expected `list<float>`, found `list<int>`"),
             ("module M { function f(): bool { return :a < :b; } }", "cannot be applied"),
-            ("module M { pure function f(s: string) { } }", "cannot use `string` yet"),
-            ("module M { pure function f(): int64 { let x = [1]; return 1; } }", "cannot use `list<int>` yet"),
+            ("module M { pure function f(s: string) { } }", "cannot use `string` in a pure function yet"),
+            ("module M { pure function f(): int64 { let x = [1]; return 1; } }", "cannot use `list<int>` in a pure function yet"),
         ];
         for (src, want) in cases {
             let err = check_src(src).unwrap_err();
@@ -7508,7 +7511,7 @@ mod tests {
         let cases = [
             ("module M { function f(): float { return math.sqrt(true); } }", "expected `float`, found `bool`"),
             ("module M { function f(): float { return math.cos(1.0); } }", "has no function `cos`"),
-            ("module M { pure function f(): float { return math.pi(); } }", "cannot call extern function `math.pi`"),
+            ("module M { pure function f(): float { return math.pi(); } }", "the extern function `math.pi` can never be used in a pure function"),
             ("module math { function f() { } }", "same name as this module"),
             ("extern module math { function a(); } module M { }", "declared twice"),
         ];
@@ -7749,7 +7752,7 @@ mod tests {
         err("function f(x: int): int { let y = match (x) { 0 -> { let z = 1; }, _ -> 1 }; return y; }", "this arm gives no value");
         ok("function f(x: int): int { match (x) { 0 -> { return 1; } _ -> { return 2; } } }");
         ok("function g(x: int) { } function f(x: int) { match (x) { 0 -> g(1), _ -> { g(2); } } g(3); }");
-        err("pure function f(x: int64): int64 { return match (x) { _ -> 1 }; }", "cannot use `match`");
+        ok("pure function f(x: int64): int64 { return match (x) { _ -> 1 }; }");
         err("function f(x: int): int { return match (x) { 9..1 -> 1, _ -> 0 }; }", "range is empty");
         // let: patterns must fit the whole type, unless there is an `else`.
         err("function f(r: R): int { let (:ok, n) = r; return n; }", "add `else");

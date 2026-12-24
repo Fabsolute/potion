@@ -119,9 +119,17 @@ into one crate per module under `_build/native/<Module>/`:
   and which a `'f$beam'` body. A function that uses `int` (or reaches one
   that does) always has one: its NIF answers `'$potion_fallback'` when a
   number leaves 64 bits (or an `int` argument does not fit), or, with a self
-  tail call, `{'$potion_resume', A1, ..., An}` with the parameters of the
+  tail call, `{'$potion_resume', 0, A1, ..., An}` with the parameters of the
   round (kept by a `p_<Module>__<f>__round` copy of the Rust function), and
-  the wrapper calls `'f$beam'` with them. A `'f$beam'` body calls the
+  the wrapper calls `'f$beam'` with them. A loop of the function's body
+  (`Plan.rounds`, `Rounds::Loops`) answers `{'$potion_resume', K, V1, ...,
+  Vm}`: the round copy writes the variables in scope (and a range's next and
+  last number) to a `St_...` struct at the start of each round, and the
+  wrapper calls `'f$beam@K'`, a BEAM copy whose body is that loop (without
+  its `let` start) and the statements after it.
+- Loop rounds tick like calls. On a dirty scheduler `on_big_stack` runs the
+  call on its own thread and checks every 20 ms whether the calling process
+  is alive; when it is not, a flag makes `cx.tick` return `Fb::Stopped`. A `'f$beam'` body calls the
   functions it may run long with through their wrappers (`Plan.via_nif`) and
   Rust functions through `'rust$<shim>'` NIFs.
 

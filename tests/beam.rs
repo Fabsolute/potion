@@ -322,6 +322,124 @@ const CRYPTO_CHECKS: &[&str] = &[
 /// `int` in pure functions: the same results and errors with the NIF, with
 /// `beam_fallback` and without the NIF.
 #[test]
+fn pure_loops_native_and_beam_agree() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let extra = r#"
+pure module Rounds {
+    // Nested loops: an overflow in the inner loop runs the outer round again.
+    export function grid(n: int): int {
+        let total = 0;
+        outer: for (const i in 1..n, j in 1..n) {
+            if (j > i) {
+                continue outer;
+            }
+            total += i * j * 1_000_000_000_000_000;
+        }
+        let k = 0;
+        while (k < 3) {
+            total += 1;
+            k += 1;
+        }
+        return total;
+    }
+
+    export function tri(n: int): int {
+        let acc = 0;
+        for (let i = 1; i <= n; i++) {
+            acc += i * 1_000_000_000_000;
+        }
+        return acc;
+    }
+
+    export function bits(b: bool, x: int64): int64 {
+        let n: int64 = 0;
+        while (const 1..1000 = x - n) {
+            n += (int64) (b ? 2 : 1);
+            if (n > 500) {
+                break;
+            }
+        }
+        return match (b) {
+            true -> n,
+            false -> -n,
+        };
+    }
+
+    export function clamp(x: int, lo: int, hi: int): int {
+        return Int.max(lo, Int.min(x, hi));
+    }
+
+    export function dist(a: int64, b: int64): int64 {
+        return (int64) Int.abs(a - b);
+    }
+
+    export function scaled(x: float, by: float = 2.0, plus: float = 0.0): float {
+        return x * by + plus;
+    }
+
+    export function defaults(x: float): float {
+        return scaled(x) + scaled(x, plus: 1.0) + scaled(x, by: 3.0, plus: x > 1.0 ? 1.0 : 0.0);
+    }
+
+    export function spin(n: int64): int64 {
+        let x: int64 = n;
+        while (x >= 0) {
+            x = (x + 1) % 1000;
+        }
+        return x;
+    }
+}
+"#;
+    let checks = [
+        "'Potion.PureLoops':demo() =:= {5050, 862, 25, 409, -1, 100, 5.0, 358948993845926294385124}",
+        "'Potion.PureLoops':sum_to(0) =:= 0",
+        "'Potion.PureLoops':sum_to(3000000) =:= 4500001500000",
+        "[ 'Potion.PureLoops':size(X) || X <- [0, 5, 9, 10, -4] ] =:= [0, 1, 1, 2, -1]",
+        "[ 'Potion.PureLoops':describe(X) || X <- [0.0, -0.0, -2.5, 3.5] ] =:= [0, 0, -1, 3]",
+        "'Potion.PureLoops':collatz(27) =:= 111",
+        "'Potion.Rounds':grid(10) =:= 1705000000000000003",
+        "'Potion.Rounds':grid(40) =:= lists:sum([I * J * 1000000000000000 || I <- lists:seq(1, 40), J <- lists:seq(1, I)]) + 3",
+        "'Potion.Rounds':tri(10000000) =:= 50000005000000000000000000",
+        "'Potion.Rounds':bits(true, 10) =:= 10",
+        "'Potion.Rounds':bits(false, 700) =:= -501",
+        "'Potion.Rounds':clamp(50, 0, 10) =:= 10",
+        "'Potion.Rounds':clamp(-5, 0, 10) =:= 0",
+        "'Potion.Rounds':dist(3, 10) =:= 7",
+        "try 'Potion.Rounds':dist(-9223372036854775808, 0) of _ -> false catch error:int_overflow -> true end",
+        "'Potion.Rounds':defaults(2.0) =:= 16.0",
+    ];
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("pure-loops-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, ..Default::default() };
+        let sources = vec![(PathBuf::from("PureLoops.potion"), read_example("PureLoops.potion")), (PathBuf::from("Rounds.potion"), extra.to_string())];
+        let outs = potion::compile_sources_with(sources, &[], &options).unwrap_or_else(|e| panic!("{}", e.render()));
+        for out in &outs {
+            let forms = potion::write_forms(out, &dir).unwrap();
+            potion::erlc(&forms, &dir).unwrap();
+        }
+        if mode.native() {
+            for out in outs.iter().filter(|o| o.rust.is_some()) {
+                build_nif(out, &dir);
+            }
+        }
+        let mut all = vec![mode.probe("PureLoops"), mode.probe("Rounds")];
+        all.extend(checks.iter().map(|c| c.to_string()));
+        if mode.native() {
+            // A loop that never ends stops when its caller is killed.
+            all.push(
+                "begin P = spawn(fun() -> 'Potion.Rounds':spin(1) end), timer:sleep(200), exit(P, kill), timer:sleep(200), \
+                 {T0, _} = erlang:statistics(runtime), timer:sleep(500), {T1, _} = erlang:statistics(runtime), T1 - T0 < 200 end"
+                    .to_string(),
+            );
+        }
+        assert_erlang(&dir, &all.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn pure_int_native_and_beam_agree() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
@@ -1681,7 +1799,6 @@ module Alts {
         ("module Bad { export function f(d: :a | :b): int { return match (d) { :a | :b -> 1, :a -> 2 }; } }", "can never run"),
         ("module Bad { export function f(x: (int, int)): int { if (const (a, b) = x) { return a; } return 0; } }", "matches every value"),
         ("module Bad { export function f(o: Option<int>): int { if (const (:ok, n) = o) { return n; } return n; } }", "unknown variable `n`"),
-        ("module Bad { export pure function f(x: int64): int64 { if (const 1 = x) { return 1; } return 0; } }", "cannot use `if (const ...)`"),
     ] {
         let e = err(src);
         assert!(e.contains(want), "{src}: {e}");
@@ -1760,7 +1877,7 @@ module Waits {
         ("module Bad { function f<T>(x: T) receives T {} }", "`receives` needs a concrete type"),
         ("module Bad { function f(a: pid<int> | pid<atom>) {} }", "cannot be told apart"),
         ("module Bad { function f() receives int { receive { n -> {}, after \"x\" -> {} } } }", "the time of `after` is an `int`"),
-        ("module Bad { pure function f() receives int {} }", "cannot take messages"),
+        ("module Bad { pure function f() receives int {} }", "`receives` can never be used in a pure function"),
         ("extern module lists { function reverse(xs: list<int>): list<int>; } module Bad { function f(): pid<void> { return spawn lists.reverse([]); } }", "not an extern one"),
     ] {
         let e = err(src);
@@ -2371,7 +2488,7 @@ module Shop {
         ("export function f(u: User): User { return u.guest(); }", "the first parameter of `User.guest` is not a `User`"),
         ("export function f(x: int): int { return x.abs(); }", "unknown module `x`"),
         ("export function f(): int { const g = (x: int) => x; return g(x: 2); }", "a function value takes its arguments by position"),
-        ("export pure function f(u: User): int64 { return 1; }", "pure function `f` cannot use `User` yet"),
+        ("export pure function f(u: User): int64 { return 1; }", "cannot use `User` in a pure function yet"),
         ("type T = User | map<string, int>; export function f(t: T): int { return 1; }", "cannot be told apart at run time"),
         ("export function f(u: Usr): int { return 1; }", "unknown type `Usr`"),
         ("export function f(u: User): string { return match (u) { User(name, active: true) -> name }; }", "does not cover `User(_, _, false)`"),
@@ -2997,7 +3114,7 @@ fn servers_opened_per_key() {
         ("module U { export function f() { App.Cart.get(1); } }", "`App.Cart` itself has `find`, `keys`, `start` and `stop`"),
         ("module U { export function f() { App.Room(\"Lund\").enter(); } }", "`App.Room` takes 2 arguments (the key), as in `App.Room(\"ada\", 42)`, found 1"),
         ("module U { export function f() { App.Room.keys(1); } }", "`App.Room.keys` takes 0 arguments (the key), found 1"),
-        ("module U { export pure function f(): int64 { App.Cart.stop(1); return 1; } }", "pure function `f` cannot reach a server (`App.Cart`)"),
+        ("module U { export pure function f(): int64 { App.Cart.stop(1); return 1; } }", "a server (`App.Cart`) can never be used in a pure function"),
         ("supervisor B { Cart(user_id: _); }\nmodule U { export function f() { B.Cart(1).items(); App.Eu.Cart(1).items(); } }", "supervisor `App` has no server `App.Eu.Cart`"),
     ];
     for (user, expected) in cases {
@@ -3180,7 +3297,7 @@ fn topics() {
         ("module U { function q() receives int { receive { n -> {} } } export function f() { App.Chat.join(\"lund\", spawn q()); } }", "the topic sends `(:said, string, string)` messages, and this process takes `int`: it cannot join"),
         ("module U { export function f() { App.Chat.send(\"lund\"); } }", "a topic has `join(key, pid)`"),
         ("module U { export function f() { App.Chat.members(); } }", "`members` takes 1 argument(s): `members(key)`, found 0"),
-        ("module U { export pure function f(): int64 { App.Chat.members(\"x\"); return 1; } }", "pure function `f` cannot use a topic"),
+        ("module U { export pure function f(): int64 { App.Chat.members(\"x\"); return 1; } }", "a topic can never be used in a pure function"),
     ];
     for (src, expected) in cases {
         let message = compile_error(&[("Topics.potion", &example), ("U.potion", src)], &potion::Options::default());
@@ -3297,7 +3414,7 @@ fn timers_and_refs() {
         ("module U { export function f(r: ref<:monitor>): bool { return cancel_timer(r); } }", "expected `ref<:timer>`, found `ref<:monitor>`"),
         ("module U { export function f(r: ref<:monitor> | ref<:timer>) {} }", "ref<:monitor>"),
         ("module U { export function f(r: ref<void>) {} }", "not `void`"),
-        ("module U { export pure function f(): int64 { cancel_timer(5); return 1; } }", "pure function `f` cannot use `cancel_timer`"),
+        ("module U { export pure function f(): int64 { cancel_timer(5); return 1; } }", "`cancel_timer` can never be used in a pure function"),
         // A run-time check cannot see a ref's tag or a process's messages.
         ("extern module erlang { function make_ref(): ref<:mine>; } module U {}", "`make_ref` gives a `ref<:mine>`: at run time only \"is a reference\" can be checked, not what made it. Declare it `unchecked function make_ref(...)` to trust it"),
         ("extern module erlang { function f(): (:ok, list<ref<:a>>); } module U {}", "`f` gives a `ref<:a>`"),
@@ -3356,7 +3473,7 @@ fn for_loops() {
         ("module U { export function f(): list<int> { return [(:ok, x) in [1] -> x]; } }", "this pattern can never match a `int`"),
         ("module U { export function f() { let xs = for x in [1] => x; } }", "expected an expression"),
         ("module U { export function f(): list<int> { return [for x in [1] => x]; } }", "a comprehension is written without `for`, with `->` before what it makes: `[x in xs if x > 0 -> x * 2]`"),
-        ("module U { export pure function f(): int64 { let xs = [x in [1] -> x]; return 1; } }", "pure function `f` cannot use `for` yet"),
+        ("module U { export pure function f(): int64 { let xs = [x in [1] -> x]; return 1; } }", "cannot use `[x in xs -> ...]` in a pure function yet"),
         ("module U { export function f(): list<int> { return [x in [1] -> x] ; } export function g(): int { return x; } }", "unknown"),
     ];
     for (src, expected) in cases {
@@ -3457,7 +3574,6 @@ fn while_loops() {
         ("module U { function g(): Result<bool, string> { return (:ok, true); } export function f(): Result<int, string> { while (g()?) { } return (:ok, 1); } }", "`?` cannot be used in the head of a `for` or `while`"),
         ("module U { export function f(x: Option<int>) { while (const (:ok, a) | (:ok, a) = x) { } } }", "`|` alternatives cannot be used in `while (const ...)`"),
         ("module U { export function f(n: int) { a: while (n > 0) { a: while (n > 1) { } } } }", "a loop around this one is already labelled `a`"),
-        ("module U { export pure function f(n: int64): int64 { while (n > 0) { } return n; } }", "cannot use `while` yet"),
         // Only `while true` without a way out counts as never ending.
         ("module U { export function f(n: int): int { while (n > 0) { n = n - 1; } } }", "must return"),
         ("module U { export function f(): int { while (true) { break; } } }", "must return"),
@@ -3636,8 +3752,8 @@ fn try_and_raise() {
         ("module U { function g(): Result<int, string> { return (:ok, 1); } export function f(): Result<int, Failure> { return try (g()? + 1); } }", "`?` cannot be used inside `try`"),
         ("module U { export function f() { raise 5; } }", "`raise` takes a `string`, the error's text; found `int`"),
         ("module U { export function f(): int { let x = 1 + raise \"a\"; return x; } }", "`raise` is a statement"),
-        ("module U { export pure function f(n: int64): int64 { if (n < 0) { raise \"neg\"; } return n; } }", "cannot use `raise` yet"),
-        ("module U { export pure function f(n: int64): int64 { let r = try n; return n; } }", "cannot use `try` yet"),
+        ("module U { export pure function f(n: int64): int64 { if (n < 0) { raise \"neg\"; } return n; } }", "cannot use `raise` in a pure function yet"),
+        ("module U { export pure function f(n: int64): int64 { let r = try n; return n; } }", "cannot use `try` in a pure function yet"),
     ];
     for (src, expected) in errors {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
@@ -3706,7 +3822,7 @@ fn binary_data() {
         ("module U { export function f(): bytes { return bytes[0x100]; } }", "a byte is a number from 0 to 255"),
         ("module U { export function f(x: string | bytes): int { return 1; } }", "`string` and `bytes` cannot be told apart"),
         ("module U { export function f(s: string): bytes { return s; } }", "expected `bytes`, found `string`"),
-        ("module U { export pure function f(b: bytes): int64 { return 1; } }", "cannot use `bytes` yet"),
+        ("module U { export pure function f(b: bytes): int64 { return 1; } }", "cannot use `bytes` in a pure function yet"),
         ("module U { export function f(a: int): bytes { return bytes[u7le(a), u1(0)]; } }", "little-endian takes whole bytes"),
         ("module U { export function f(a: int): bytes { return bytes[w8(a)]; } }", "`w8` is no segment of `bytes[...]`"),
         ("module U { export function f(b: bytes): int { return match (b) { bytes[u8(x), bytes(y, z)] -> x, _ -> 0 }; } }", "unknown variable `z`"),
@@ -3805,7 +3921,7 @@ fn values_in_strings() {
         ("module U { export function f(t: (int, int)): string { return \"${t}\"; } }", "cannot put a `(int, int)` into a string"),
         ("module U { export function f(s: string): int { return match (s) { \"a${s}\" -> 1, _ -> 0 }; } }", "a pattern cannot hold `${...}`"),
         ("module U { export function f(s: string): int { return match (s) { x if x == \"a${s}\" -> 1, _ -> 0 }; } }", "a guard cannot use `${...}`"),
-        ("module U { export pure function f(n: int64): int64 { let s = \"${n}\"; return n; } }", "cannot use `${...}` in strings yet"),
+        ("module U { export pure function f(n: int64): int64 { let s = \"${n}\"; return n; } }", "cannot use `${...}` in a pure function yet"),
         ("module U { export function f(s: string): atom { return :\"a ${s}\"; } }", "an atom's name is fixed"),
         ("module U { export function f(s: string): map<string, int> { return {\"a ${s}\": 1}; } }", "a quoted map key cannot hold `${...}`"),
         ("module U { export function f(s: string): bytes { return bytes[\"a ${s}\"]; } }", "a string in `bytes[...]` cannot hold `${...}`"),
@@ -3904,7 +4020,7 @@ fn recursive_types() {
         ("struct Bad(next: Bad);\nmodule U { export function f(b: Bad): int { return 1; } }", "struct `Bad` can never be built"),
         ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export function f(t: Tree): int { return match (t) { (:node, _, v, _) -> v }; } }", "does not cover `:leaf`"),
         ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export function f(): Tree { let t: Tree = (:node, :leaf, \"x\", :leaf); return t; } }", "expected `U.Tree`, found `(:node, :leaf, string, :leaf)`"),
-        ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export pure function f(t: Tree): int64 { return 1; } }", "pure function `f` cannot use `U.Tree` yet"),
+        ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export pure function f(t: Tree): int64 { return 1; } }", "cannot use `U.Tree` in a pure function yet"),
         // The message names the types the call gives (not `void`).
         ("struct Round<T>(rest: U.Bracket<(T, T)>);\nmodule U { export type Bracket<T> = (:final, T, T) | Round<T>; export function f(): Round<string> { return Round((:final, (\"a\", \"b\"), 3)); } }", "expected `(:final, (string, string), (string, string)) | Round<(string, string)>`"),
     ];
@@ -4009,7 +4125,7 @@ fn env_and_dotenv_files() {
         ],
     );
     let message = compile_error(&[("U.potion", "module U { export pure function f(): int64 { let x = Env.get(\"A\"); return 1; } }")], &potion::Options::default());
-    assert!(message.contains("cannot call non-pure function `Env.get`"), "{message}");
+    assert!(message.contains("`Env.get` can never be used in a pure function: it has side effects"), "{message}");
 }
 
 #[test]
@@ -5110,7 +5226,7 @@ fn defer_cleanup() {
     }
     let src = "module Q { pure function p(x: int64): int64 { defer { const y = x; } return x; } }";
     let message = compile_error(&[("Q.potion", src)], &potion::Options::default());
-    assert!(message.contains("pure function `p` cannot use `defer` yet"), "{message}");
+    assert!(message.contains("cannot use `defer` in a pure function yet"), "{message}");
 
     // Fine, with no warning: `defer` as a name, `try` and a pipe, `self()`.
     let ok = "module Q { function f(x: int) { } function g(x: int): int { return x; }\n\
@@ -5375,7 +5491,7 @@ fn interfaces() {
         ("struct X(a: int): Money, Money {}\nmodule Q { export function f(): int -> 0; }", "`Money` is listed twice"),
         ("module Q: Money { export function f(): int -> 0; }", "a module does not implement interfaces"),
         ("struct X(a: int): Euro {}\nmodule Q { export function f(): int -> 0; }", "`Euro` is not an interface"),
-        ("module Q { export pure function f(m: Money): int64 -> 0; }", "cannot use `Money` yet"),
+        ("module Q { export pure function f(m: Money): int64 -> 0; }", "cannot use `Money` in a pure function yet"),
         ("module Q { export function f(m: Money): string -> m.nope(); }", "interface `Money` has no function `nope`"),
         ("interface Bad for T { function n(a: T): int; function twice(a: T): string -> a.n() + 1; }\nstruct X(a: int): Bad { export function n(x: X): int -> 1; }\nmodule Q { export function f(): int -> 0; }", "the default body of `Bad.twice` does not fit `X`"),
         ("interface W for T { export function g(a: T): int; }\nmodule Q { export function f(): int -> 0; }", "an interface's functions are not marked `export`"),
@@ -5904,7 +6020,6 @@ module M {
         ("function f(a: int): int -> 1;\nfunction f(b: string): int -> 2;\nfunction g(): int { return f(a: 1); }", "takes no named arguments"),
         ("function f(a: int): int -> 1;\nfunction f(b: string): int -> 2;\nfunction g(): int { const h = f; return 0; }", "has several definitions"),
         ("function f(a: int): list<int> -> [1];\nfunction f(b: string): list<string> -> [\"a\"];\nfunction g(x: int | string): int { const w = f(x); return 0; }", "the definitions of `f` this call can take return types that cannot be told apart at run time: `list<int>`, `list<string>`"),
-        ("pure function f(a: int64): int64;\nfunction f(_) -> 1;", "cannot use `match`"),
     ];
     for (body, expected) in errors {
         let src = format!("module Q {{ {body}\n export function z(): int {{ return 0; }} }}");
@@ -5984,7 +6099,7 @@ fn file_and_path() {
     // Not in pure functions.
     let src = "module Q { pure function p(x: int64): bool { return File.exists(\"a\"); } }";
     let message = compile_error(&[("Q.potion", src)], &potion::Options::default());
-    assert!(message.contains("pure function `p`"), "{message}");
+    assert!(message.contains("`File.exists` can never be used in a pure function: it has side effects"), "{message}");
 }
 
 #[test]

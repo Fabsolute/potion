@@ -1,7 +1,6 @@
 // Integers.
 extern module erlang {
     unchecked function integer_to_binary(n: int): string;
-    unchecked function abs(n: int): int;
 }
 extern module string {
     unchecked function to_integer(s: string): (int, string) | (:error, atom);
@@ -22,18 +21,18 @@ module Int {
         };
     }
 
-    export inline function abs(n: int): int {
-        return erlang.abs(n);
+    export portable inline function abs(n: int): int {
+        return n < 0 ? -n : n;
     }
 
-    export function min(a: int, b: int): int {
+    export portable function min(a: int, b: int): int {
         if (a <= b) {
             return a;
         }
         return b;
     }
 
-    export function max(a: int, b: int): int {
+    export portable function max(a: int, b: int): int {
         if (a >= b) {
             return a;
         }
