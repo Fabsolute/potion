@@ -26,7 +26,7 @@ module Arguments {
     // A function written as clauses has its defaults in the signature.
     export function nth(xs: list<int>, index: int = 0): Option<int>;
     function nth([], _) -> #none;
-    function nth([x, ..._], 0) -> (#ok, x);
+    function nth([x, ..._], 0) -> Ok(x);
     function nth([_, ...rest], i) if (i > 0) -> nth(rest, i - 1);
     function nth(_, _) -> #none;
 

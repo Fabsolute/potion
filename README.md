@@ -90,6 +90,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Results.potion](examples/Results.potion) | union types, `match`, `?` and `let ... else` |
 | [examples/Generics.potion](examples/Generics.potion) | generic functions and types, `Result` and `Option` |
 | [examples/Patterns.potion](examples/Patterns.potion) | `==id` and `as` patterns, alternatives (`#sat \| #sun`), `if (const ...)` |
+| [examples/NamedPatterns.potion](examples/NamedPatterns.potion) | named patterns: `pattern Circle(r: float) -> (#circle, r);` as a value (named arguments, `\|>`, a function value), in `match`, `let ... else`, `for` and clauses, and as a type; a recursive type through one; `Core`'s `Ok(x)` and `Error(e)` |
 | [examples/Processes.potion](examples/Processes.potion) | `spawn` (a function or a block), `send`, `receive` and `after` |
 | [examples/Assign.potion](examples/Assign.potion) | `let` and `const`, assignment through `if`/`for`, `break`/`continue`/`return`/`?` in loops, labels, `n as const` |
 | [examples/While.potion](examples/While.potion) | `while (...)`, `while (const ...)`, `while (true)` with `return`, a labelled `break` |

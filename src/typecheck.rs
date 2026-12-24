@@ -1305,6 +1305,8 @@ fn constant(e: &Expr) -> bool {
         ExprKind::Unary(UnOp::Neg, inner) => matches!(inner.kind, ExprKind::Int(_) | ExprKind::Float(_)),
         ExprKind::List(items) | ExprKind::Tuple(items) => items.iter().all(constant),
         ExprKind::Map(entries) => entries.iter().all(|(k, v)| constant(k) && constant(v)),
+        // An argument of a pattern (see `crate::patterns`).
+        ExprKind::Typed(inner, _) => constant(inner),
         _ => false,
     }
 }
@@ -1312,6 +1314,8 @@ fn constant(e: &Expr) -> bool {
 /// Whether two constants (parameter defaults) are written the same.
 fn same_constant(a: &Expr, b: &Expr) -> bool {
     match (&a.kind, &b.kind) {
+        (ExprKind::Typed(x, _), _) => same_constant(x, b),
+        (_, ExprKind::Typed(y, _)) => same_constant(a, y),
         (ExprKind::Int(x), ExprKind::Int(y)) | (ExprKind::Float(x), ExprKind::Float(y)) | (ExprKind::Str(x), ExprKind::Str(y)) | (ExprKind::Atom(x), ExprKind::Atom(y)) => {
             x.replace('_', "") == y.replace('_', "")
         }
@@ -1998,7 +2002,7 @@ fn stray_placeholder(e: &Expr) -> Option<Span> {
 
 /// A value whose evaluation has no effects that another argument could
 /// see (it calls nothing, sends nothing).
-fn effect_free(e: &Expr) -> bool {
+pub(crate) fn effect_free(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Var(_)
         | ExprKind::Int(_)
@@ -2023,6 +2027,7 @@ fn effect_free(e: &Expr) -> bool {
         | ExprKind::MapMerge(..)
         | ExprKind::Index(..)
         | ExprKind::Cast(..)
+        | ExprKind::Typed(..)
         | ExprKind::NamedArg(..) => e.children().into_iter().all(effect_free),
         _ => false,
     }
@@ -2484,6 +2489,15 @@ impl FnCtx<'_> {
         }
         let ty = match &mut e.kind {
             ExprKind::Match(..) | ExprKind::Cond(..) => unreachable!(),
+            // An argument of a pattern used as a value (see `crate::patterns`):
+            // checked against its parameter's type, then the value itself.
+            ExprKind::Typed(..) => {
+                let ExprKind::Typed(mut inner, want) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
+                let t = self.expr_expecting(&mut inner, Some(&want), scopes)?;
+                coerce(&want, &mut inner, &t)?;
+                *e = *inner;
+                want
+            }
             ExprKind::TypeArgs(..) => {
                 let ExprKind::TypeArgs(mut inner, types) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
                 *self.explicit.borrow_mut() = Some((inner.span, types));
@@ -7538,7 +7552,7 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
             Ok(())
         }
         Type::String | Type::Bytes => Ok(()),
-        Type::Map(..) | Type::Fn(..) | Type::Interface(..) | Type::Native(..) | Type::Named(..) => not_yet(t),
+        Type::Map(..) | Type::Fn(..) | Type::Interface(..) | Type::Native(..) | Type::Named(..) | Type::Pattern(..) => not_yet(t),
     }
 }
 

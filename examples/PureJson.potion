@@ -37,13 +37,13 @@ module PureJson {
             paid: o.status == #paid,
             note: o.note
         )];
-        return (#ok, Json.encode(out));
+        return Ok(Json.encode(out));
     }
 
     // The sum of the numbers in a tree of arrays (`[1, [2, [3]]]`).
     export pure function tree_sum(text: string): Result<int, string> {
         const tree = Json.decode<Tree>(text)?;
-        return (#ok, sum(tree));
+        return Ok(sum(tree));
     }
 
     pure function sum(t: Tree): int {

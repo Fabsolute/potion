@@ -129,9 +129,17 @@ module Core {
     /// ends, its members end too.
     export native type Topic<K, M>;
 
-    /// The result of something that can fail.
-    export type Result<T, E> = (#ok, T) | (#error, E);
+    /// A success and its value: `Ok(user)` is `(#ok, user)`, as a value,
+    /// in patterns (`Ok(u) -> ...`) and in types (`Ok(User)`).
+    export pattern Ok<T>(value: T) -> (#ok, value);
 
-    /// A value, or nothing. `#ok` rather than `#some`, so that `?` works on it.
-    export type Option<T> = (#ok, T) | #none;
+    /// A failure and its reason: `Error(#not_found)` is `(#error,
+    /// #not_found)`.
+    export pattern Error<E>(reason: E) -> (#error, reason);
+
+    /// The result of something that can fail.
+    export type Result<T, E> = Ok(T) | Error(E);
+
+    /// A value, or nothing. `Ok` rather than a `Some`, so that `?` works on it.
+    export type Option<T> = Ok(T) | #none;
 }

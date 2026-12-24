@@ -16,10 +16,10 @@ module Defer {
 
     function open(path: string): Result<string, string> {
         if (path == "") {
-            return (#error, "no path");
+            return Error("no path");
         }
         log("open ${path}");
-        return (#ok, path);
+        return Ok(path);
     }
 
     function close(file: string) {
@@ -28,8 +28,8 @@ module Defer {
 
     function read_number(file: string): Result<int, string> {
         return match (Int.parse(file)) {
-            (#ok, n) -> (#ok, n),
-            #none -> (#error, "not a number: ${file}"),
+            Ok(n) -> Ok(n),
+            #none -> Error("not a number: ${file}"),
         };
     }
 
@@ -39,7 +39,7 @@ module Defer {
         const file = open(path)?;
         defer close(file);
         const n = read_number(file)?;
-        return (#ok, n * 2);
+        return Ok(n * 2);
     }
 
     // In a loop body it runs at the end of every round, also on
@@ -47,7 +47,7 @@ module Defer {
     export function rounds(paths: list<string>): int {
         let opened = 0;
         for (const path in paths) {
-            const (#ok, file) = open(path) else {
+            const Ok(file) = open(path) else {
                 continue;
             };
             defer {

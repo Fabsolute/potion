@@ -56,14 +56,14 @@ module Bytes {
                 return #none;
             }
         }
-        return (#ok, binary.decode_hex(s));
+        return Ok(binary.decode_hex(s));
     }
 
     /// The text, or `#none` when the bytes are not valid UTF-8.
     export portable function to_string(b: bytes): Option<string> {
         return match (unicode.characters_to_binary(b)) {
             (_, _, _) -> #none,
-            s: string -> (#ok, s),
+            s: string -> Ok(s),
         };
     }
 }

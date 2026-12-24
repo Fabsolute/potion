@@ -45,6 +45,10 @@ pub enum Type {
     Server(Box<Type>),
     /// `(int, string) => bool`: a function value (a lambda or a named function).
     Fn(Vec<Type>, Box<Type>),
+    /// A pattern written as a type, `Ok(User)`, with the types that stand
+    /// for its parameters: replaced by the pattern's shape once the pattern
+    /// is known (see [`crate::patterns`]).
+    Pattern(String, Vec<Type>),
     /// A type that lib/Core.potion declares `native` with a capitalised
     /// name, known by it, with its type arguments: `ref<#monitor>` (an Erlang
     /// reference), `Topic<K, M>` (the atom it is registered under).
@@ -168,7 +172,7 @@ fn tag(t: &Type) -> u8 {
         Type::Tuple(_) => 5,
         // A struct is a map: only its `__struct__` key tells it apart.
         Type::Map(..) | Type::Struct(..) | Type::Interface(..) => 6,
-        Type::Union(_) | Type::Named(..) => 7,
+        Type::Union(_) | Type::Named(..) | Type::Pattern(..) => 7,
         Type::Var(_) => 8,
         Type::Pid(_) => 9,
         // A task is its holder process's pid.
@@ -259,8 +263,9 @@ impl Type {
                 out.push(m);
             }
         }
-        // Another module's type name is checked once it is replaced.
-        let named = out.iter().any(|t| matches!(t, Type::Named(..)));
+        // Another module's type name, or a pattern, is checked once it is
+        // replaced.
+        let named = out.iter().any(|t| matches!(t, Type::Named(..) | Type::Pattern(..)));
         for (i, a) in out.iter().enumerate().filter(|_| !named) {
             for b in &out[i + 1..] {
                 if !Type::disjoint(a, b) {
@@ -355,6 +360,7 @@ impl Type {
             Type::Interface(n, args) => Type::Interface(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             Type::Native(n, args) => Type::Native(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             Type::Rec(n, args) => Type::Rec(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
+            Type::Pattern(n, args) => Type::Pattern(n.clone(), args.iter().map(|a| a.resolve(lookup)).collect::<std::result::Result<_, _>>()?),
             t => t.clone(),
         })
     }
@@ -376,6 +382,7 @@ impl Type {
             Type::Native(n, args) => Type::Native(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             Type::Rec(n, args) => Type::Rec(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             Type::Named(n, args) => Type::Named(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
+            Type::Pattern(n, args) => Type::Pattern(n.clone(), args.iter().map(|t| t.subst(f)).collect::<std::result::Result<_, _>>()?),
             t => t.clone(),
         })
     }
@@ -393,7 +400,9 @@ impl Type {
                 k.vars(out);
                 v.vars(out);
             }
-            Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Native(_, ts) | Type::Rec(_, ts) => ts.iter().for_each(|t| t.vars(out)),
+            Type::Tuple(ts) | Type::Union(ts) | Type::Named(_, ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Native(_, ts) | Type::Rec(_, ts) | Type::Pattern(_, ts) => {
+                ts.iter().for_each(|t| t.vars(out))
+            }
             _ => {}
         }
     }
@@ -436,6 +445,10 @@ impl std::fmt::Display for Type {
                 return write!(f, "{n}<{}>", args.join(", "));
             }
             Type::Var(n) => return f.write_str(n),
+            Type::Pattern(n, args) => {
+                let args: Vec<String> = args.iter().map(|t| t.to_string()).collect();
+                return write!(f, "{n}({})", args.join(", "));
+            }
             Type::Native(n, args) if args.is_empty() => return f.write_str(n),
             Type::Native(n, args) => {
                 let args: Vec<String> = args.iter().map(|t| t.to_string()).collect();
@@ -495,6 +508,25 @@ pub struct TypeDecl {
     pub span: Span,
 }
 
+/// `pattern Circle(r: float) -> (#circle, r);`: another spelling of a shape,
+/// usable as a value, in patterns and in types. Every use is replaced by the
+/// shape (see [`crate::patterns`]); the pattern itself is not compiled.
+#[derive(Debug, Clone)]
+pub struct PatternDecl {
+    pub name: String,
+    /// `pattern Ok<T>(value: T)`: the type parameters.
+    pub type_params: Vec<String>,
+    /// The parameters (no defaults): each is used once in the shape.
+    pub params: Vec<Param>,
+    /// The shape: tuples, lists, maps, structs, constants, the parameters
+    /// and other patterns.
+    pub body: Expr,
+    /// `export pattern`: other modules may use it (`Shapes.Circle(2.0)`);
+    /// those of `Core` are known everywhere by their name.
+    pub export: bool,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone)]
 pub struct Module {
     /// The full name: `System.Math` for `namespace System; module Math`.
@@ -514,6 +546,9 @@ pub struct Module {
     pub externs: Vec<ExternModule>,
     /// `type` declarations (already substituted into every type of the file).
     pub types: Vec<TypeDecl>,
+    /// `pattern` declarations (replaced by their shapes wherever they are
+    /// used, see [`crate::patterns`]).
+    pub patterns: Vec<PatternDecl>,
     /// `struct User { name: string, ... }`: the file declares a struct, a
     /// module whose name is also a type. `None` for a `module`.
     pub fields: Option<Vec<StructField>>,
@@ -1532,6 +1567,11 @@ pub enum ExprKind {
     /// `n as const` in a lambda: the value the variable `n` has when the
     /// lambda is made (`n` is assigned later). Compiled as `n`.
     AsConst(String),
+    /// A value that must be of the type: an argument of a pattern used as a
+    /// value, for a parameter with a type of its own (`Circle(2)` with
+    /// `r: float`). The type checker checks it and puts the value in its
+    /// place.
+    Typed(Box<Expr>, Type),
 }
 
 /// `for x in xs, y in 1..n if x != y`: the sources (each runs for every
@@ -1667,7 +1707,7 @@ impl Expr {
     /// The direct subexpressions, in evaluation order.
     pub fn children(&self) -> Vec<&Expr> {
         match &self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) => vec![a],
             ExprKind::Receive(after) => after.iter().map(|a| &**a).collect(),
             ExprKind::Template(pieces) => pieces
                 .iter()
@@ -1758,7 +1798,7 @@ impl Expr {
     /// The direct subexpressions, mutable.
     pub fn children_mut(&mut self) -> Vec<&mut Expr> {
         match &mut self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) => vec![a],
             ExprKind::Receive(after) => after.iter_mut().map(|a| &mut **a).collect(),
             ExprKind::Template(pieces) => pieces
                 .iter_mut()

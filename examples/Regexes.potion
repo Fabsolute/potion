@@ -13,12 +13,12 @@ module Regexes {
         const [y, m, d] = Regex.captures(text, r"(\d{4})-(\d{2})-(\d{2})")? else {
             return #none;
         };
-        return (#ok, (Int.parse(y)?, Int.parse(m)?, Int.parse(d)?));
+        return Ok((Int.parse(y)?, Int.parse(m)?, Int.parse(d)?));
     }
 
     // A pattern known only when the program runs.
     export function count(text: string, word: string): int {
-        const (#ok, re) = Regex.parse("\\b${word}\\b", "i") else {
+        const Ok(re) = Regex.parse("\\b${word}\\b", "i") else {
             return 0;
         };
         return List.length(Regex.find_all(text, re));

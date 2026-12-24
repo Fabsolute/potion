@@ -13,8 +13,8 @@ module Packet {
 
     export function decode(packet: bytes): Result<(int, bytes, bytes), #bad_packet> {
         return match (packet) {
-            bytes[u8(version), u16(size), bytes(body, size), ...rest] -> (#ok, (version, body, rest)),
-            _ -> (#error, #bad_packet),
+            bytes[u8(version), u16(size), bytes(body, size), ...rest] -> Ok((version, body, rest)),
+            _ -> Error(#bad_packet),
         };
     }
 
@@ -26,7 +26,7 @@ module Packet {
 
     export function unframe(data: bytes): Option<(bytes, bytes)> {
         return match (data) {
-            bytes[u16(length), bytes(body, length - 2), ...rest] -> (#ok, (body, rest)),
+            bytes[u16(length), bytes(body, length - 2), ...rest] -> Ok((body, rest)),
             _ -> #none,
         };
     }
@@ -36,9 +36,9 @@ module Packet {
     export function all(stream: bytes): list<(int, string)> {
         let found: list<(int, string)> = [];
         let left = stream;
-        while (const (#ok, (version, body, rest)) = decode(left)) {
+        while (const Ok((version, body, rest)) = decode(left)) {
             const text = match (Bytes.to_string(body)) {
-                (#ok, t) -> t,
+                Ok(t) -> t,
                 #none -> Bytes.to_hex(body),
             };
             found = [(version, text), ...found];

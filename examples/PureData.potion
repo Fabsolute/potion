@@ -18,20 +18,20 @@ module PureData {
 
     export pure function divide(a: int, b: int): Result<int, atom> {
         if (b == 0) {
-            return (#error, #division_by_zero);
+            return Error(#division_by_zero);
         }
-        return (#ok, a / b);
+        return Ok(a / b);
     }
 
     // `?` returns the error; the rest goes on with the value.
     export pure function ratio(a: int, b: int, c: int): Result<int, atom> {
         const x = divide(a, b)?;
         const y = divide(x, c)?;
-        return (#ok, x + y);
+        return Ok(x + y);
     }
 
     export pure function first_or_zero(o: Option<int>): int {
-        const (#ok, v) = o else {
+        const Ok(v) = o else {
             return 0;
         };
         return v;
@@ -64,7 +64,7 @@ module PureData {
             area((#rect, 2.0, 3.0)),
             ratio(100, 5, 2),
             ratio(1, 0, 2),
-            first_or_zero((#ok, 7)),
+            first_or_zero(Ok(7)),
             Option.unwrap_or(#none, 3),
             step(Vec2(1.0, y: -1.0), 0.5),
             quadrant(Vec2(2.0, y: 3.0)),

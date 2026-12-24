@@ -28,14 +28,14 @@ module Conditional {
     // is the number, and `parse(text)? - 1` subtracts.
     function parse(text: string): Result<int, string> {
         return match (Int.parse(text)) {
-            (#ok, n) -> (#ok, n),
-            _ -> (#error, "not a number: ${text}"),
+            Ok(n) -> Ok(n),
+            _ -> Error("not a number: ${text}"),
         };
     }
 
     export function sign(text: string): Result<string, string> {
         const word = parse(text)? > 0 ? "positive" : "not positive";
-        return (#ok, word);
+        return Ok(word);
     }
 
     // In a lambda's body, and in `${...}`.

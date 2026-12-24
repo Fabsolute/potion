@@ -329,6 +329,8 @@ fn declaration(text: &str) -> Option<Place> {
     }
     match words.get(i).map(|w| w.trim_end_matches('{')) {
         Some("function") | Some("type") => Some(Place::Inside),
+        // `pattern` is a word only before a name: `pattern Pt(...) -> ...;`.
+        Some("pattern") if words.get(i + 1).is_some_and(|w| w.starts_with(|c: char| c.is_ascii_uppercase())) => Some(Place::Inside),
         Some("struct") | Some("module") | Some("server") | Some("supervisor") | Some("interface") => Some(Place::File),
         Some("use") | Some("extern") => Some(Place::Top),
         Some("namespace") => Some(Place::Top),
@@ -804,10 +806,11 @@ impl Session {
                 let m = crate::lexer::lex(&wrapped)
                     .and_then(crate::parser::parse)
                     .map_err(|e| render(&e.message, &text, e.span.line.saturating_sub(1).max(1), e.span.col))?;
-                match (m.functions.first(), m.types.first()) {
-                    (Some(f), _) => format!("function {}", f.name),
-                    (None, Some(t)) => format!("type {}", t.name),
-                    _ => return Err(render("expected a function or a type", &text, 1, 1)),
+                match (m.functions.first(), m.types.first(), m.patterns.first()) {
+                    (Some(f), _, _) => format!("function {}", f.name),
+                    (None, Some(t), _) => format!("type {}", t.name),
+                    (None, None, Some(p)) => format!("pattern {}", p.name),
+                    _ => return Err(render("expected a function, a type or a pattern", &text, 1, 1)),
                 }
             }
             Place::File => {

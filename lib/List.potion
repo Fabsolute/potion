@@ -21,13 +21,13 @@ module List {
     /// The first element, or `#none` for an empty list.
     export portable function first<T>(xs: list<T>): Option<T>;
     function first([]) -> #none;
-    function first([x, ..._]) -> (#ok, x);
+    function first([x, ..._]) -> Ok(x);
 
     /// The last element, or `#none` for an empty list.
     export portable function last<T>(xs: list<T>): Option<T> {
         let found: Option<T> = #none;
         for (const x in xs) {
-            found = (#ok, x);
+            found = Ok(x);
         }
         return found;
     }
@@ -37,7 +37,7 @@ module List {
         let i = index;
         for (const x in xs) {
             if (i == 0) {
-                return (#ok, x);
+                return Ok(x);
             }
             i -= 1;
         }
@@ -97,7 +97,7 @@ module List {
             }
             [x, ...rest] -> {
                 if (test(x)) {
-                    return (#ok, x);
+                    return Ok(x);
                 }
                 return find(rest, test);
             }

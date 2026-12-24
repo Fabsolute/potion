@@ -22,7 +22,7 @@ module Processes {
     // `receive` is an expression, like `match`: here its value is returned.
     function wait_for_number(timeout: int): Option<int> receives int {
         return receive {
-            n -> (#ok, n),
+            n -> Ok(n),
             after timeout -> #none,
         };
     }
@@ -72,7 +72,7 @@ module Processes {
         };
         send(echoer, (#say, text));
         return receive {
-            said -> (#ok, said),
+            said -> Ok(said),
             after 1000 -> #none,
         };
     }

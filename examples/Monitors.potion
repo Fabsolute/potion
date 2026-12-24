@@ -39,7 +39,7 @@ module Monitors {
     // Waits for one `Down`, or `#none` after a second.
     function down(): Option<(string, ExitReason)> receives Down<string> {
         return receive {
-            (#down, key, reason) -> (#ok, (key, reason)),
+            (#down, key, reason) -> Ok((key, reason)),
             after 1000 -> #none,
         };
     }

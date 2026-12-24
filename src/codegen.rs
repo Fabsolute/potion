@@ -416,7 +416,7 @@ fn type_spec(l: usize, ty: &Type) -> String {
         Type::Rec(..) => format!("{{type,{l},term,[]}}"),
         // Any struct that implements it.
         Type::Interface(..) => format!("{{type,{l},map,any}}"),
-        Type::Named(..) => unreachable!("the parser resolves type names"),
+        Type::Named(..) | Type::Pattern(..) => unreachable!("the parser resolves type names"),
     }
 }
 
@@ -547,7 +547,7 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
             let a_server = op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, &var_v));
             op2(l, "orelse", a_struct, a_server)
         }
-        Type::Named(..) => unreachable!("the parser resolves type names"),
+        Type::Named(..) | Type::Pattern(..) => unreachable!("the parser resolves type names"),
     }
 }
 
@@ -611,7 +611,7 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::Var(_) => format!("{{atom,{l},true}}"),
         Type::Struct(n, _) => struct_test(l, n, v),
         Type::Interface(..) => op2(l, "orelse", op2(l, "orelse", op2(l, "orelse", bif("is_map"), bif("is_pid")), bif("is_atom")), via_test(l, v)),
-        Type::Named(..) => unreachable!("the parser resolves type names"),
+        Type::Named(..) | Type::Pattern(..) => unreachable!("the parser resolves type names"),
     }
 }
 
@@ -3547,7 +3547,7 @@ impl FnGen {
                 }
                 format!("{{map,{l},[{}]}}", parts.join(","))
             }
-            ExprKind::NamedArg(..) | ExprKind::MethodCall(..) => unreachable!("the type checker removes these"),
+            ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::Typed(..) => unreachable!("the type checker removes these"),
             ExprKind::MapUpdate(base, entries) => {
                 let b = self.expr(base, env);
                 format!("{{map,{l},{b},[{}]}}", self.map_fields(entries, env).join(","))

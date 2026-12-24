@@ -1,0 +1,138 @@
+// Cases for named patterns (`pattern`): see `named_patterns` in tests/beam.rs.
+extern module erlang {
+    function put(key: atom, value: list<int>): void;
+    function get(key: atom): list<int>;
+}
+
+struct Box(id: int, label: string = "box") {}
+
+// A pattern in a field's default.
+struct Job(state: Result<int, string> = Ok(0)) {}
+
+module PC {
+    pattern Swap(a: int, b: int) -> (b, a);
+    pattern Pair(n: int, s: string) -> (#pair, n, s);
+    pattern Point(x: float, y: float) -> {x: x, y: y};
+    pattern Cons(head: int, tail: list<int>) -> [head, ...tail];
+    pattern Labeled(l: string) -> Box(id: 7, label: l);
+    pattern Wrapped<T>(inner: T) -> Ok((#wrapped, inner));
+    pattern Node(left: Tree, right: Tree) -> (#node, left, right);
+    type Tree = Node(Tree, Tree) | #leaf;
+
+    function note(n: int): int {
+        erlang.put(#log, [...erlang.get(#log), n]);
+        return n;
+    }
+
+    // The arguments run in the order they are written, not the shape's.
+    export function order(): ((int, int), list<int>) {
+        erlang.put(#log, []);
+        const s = Swap(note(1), note(2));
+        return (s, erlang.get(#log));
+    }
+
+    export function piped_order(): ((int, int), list<int>) {
+        erlang.put(#log, []);
+        const s = note(1) |> Swap(note(2), _);
+        return (s, erlang.get(#log));
+    }
+
+    // Named arguments, the piped value (`_` too), function values.
+    export function made(): ((#pair, int, string), (#pair, int, string), (#pair, int, string), list<Ok(int)>) {
+        return (Pair(s: "a", n: 1), "b" |> Pair(2, _), 3 |> Pair("c"), List.map([1, 2], Ok));
+    }
+
+    function parse(text: string): Result<int, string> -> match (Int.parse(text)) {
+        Ok(n) -> Ok(n),
+        #none -> Error("bad: ${text}"),
+    };
+
+    // `?` in an argument.
+    export function doubled(text: string): Result<int, string> -> Ok(parse(text)? * 2);
+
+    export function clause(r: Result<int, string>): int;
+    function clause(Ok(n)) -> n;
+    function clause(Error(_)) -> -1;
+
+    export function param(Pair(n, _): Pair(int, string)): int -> n;
+
+    export function guarded(p: (#pair, int, string)): string -> match (p) {
+        x if x == Pair(1, "a") -> "one",
+        Pair(n, _) if n > 10 -> "big",
+        _ -> "other",
+    };
+
+    // The arguments convert to the parameters' types: `Point(1, 2)` is
+    // `{x: 1.0, y: 2.0}`.
+    export function same(): bool -> Point(1, 2) == {x: 1.0, y: 2.0};
+
+    export function with_default(r: Result<int, string> = Ok(5)): int -> match (r) {
+        Ok(n) -> n,
+        Error(_) -> 0,
+    };
+
+    // Both spellings mix.
+    export function mixed(r: Result<int, string>): int -> match (r) {
+        (#ok, n) -> n,
+        Error(_) -> 0,
+    };
+
+    export function x_of(p: map<atom, float>): float -> match (p) {
+        Point(x, _) -> x,
+        _ -> 0.0,
+    };
+
+    export function head(xs: list<int>): int -> match (xs) {
+        Cons(h, _) -> h,
+        _ -> 0,
+    };
+
+    export function label(): string -> match (Labeled("x")) {
+        Labeled(l) -> l,
+        _ -> "?",
+    };
+
+    export function wrapped(): Wrapped(int) -> Wrapped(3);
+
+    export function unwrapped(w: Wrapped(int) | #none): int -> match (w) {
+        Wrapped(n) -> n,
+        #none -> 0,
+    };
+
+    export function depth(t: Tree): int -> match (t) {
+        Node(l, r) -> 1 + Int.max(depth(l), depth(r)),
+        #leaf -> 0,
+    };
+
+    export function job(): Result<int, string> -> Job().state;
+
+    export function if_const(r: Result<int, string>): int {
+        if (const Ok(n) = r) {
+            return n;
+        }
+        return -1;
+    }
+
+    export function let_else(r: Result<int, string>): int {
+        const Ok(n) = r else {
+            return -1;
+        };
+        return n;
+    }
+
+    export function total(rs: list<Result<int, string>>): int {
+        let sum = 0;
+        for (const Ok(n) in rs) {
+            sum = sum + n;
+        }
+        return sum;
+    }
+
+    export function got(): int receives Result<int, string> {
+        send(self(), Ok(5));
+        return receive {
+            Ok(n) -> n,
+            Error(_) -> -1,
+        };
+    }
+}

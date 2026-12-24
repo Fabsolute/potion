@@ -2,7 +2,7 @@ extern module erlang {
     unchecked function float_to_binary(x: float, options: list<atom>): string;
 }
 extern module string {
-    unchecked function to_float(s: string): (float, string) | (#error, atom);
+    unchecked function to_float(s: string): (float, string) | Error(atom);
 }
 
 /// Floats.
@@ -17,9 +17,9 @@ module Float {
     /// `#none`.
     export portable function parse(s: string): Option<float> {
         return match (string.to_float(s)) {
-            (x: float, "") -> (#ok, x),
+            (x: float, "") -> Ok(x),
             _ -> match (Int.parse(s)) {
-                (#ok, n) -> (#ok, (float) n),
+                Ok(n) -> Ok((float) n),
                 #none -> #none,
             },
         };

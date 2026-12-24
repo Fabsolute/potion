@@ -1,22 +1,23 @@
 // Union types, `match`, `?` and `let ... else`.
 module Results {
-    // `Result<int, string>` is the built-in union `(#ok, int) | (#error, string)`:
-    // one of the members, told apart at run time. `#ok` is a type that only
-    // the atom `ok` has.
+    // `Result<int, string>` is the built-in union `Ok(int) | Error(string)`,
+    // that is `(#ok, int) | (#error, string)` (`Ok` and `Error` are Core's
+    // named patterns): one of the members, told apart at run time. `#ok` is
+    // a type that only the atom `ok` has.
     export function divide(a: int, b: int): Result<int, string> {
         if (b == 0) {
-            return (#error, "division by zero");
+            return Error("division by zero");
         }
-        return (#ok, a / b);
+        return Ok(a / b);
     }
 
     // `match` picks the first arm whose pattern (and `if` guard) fits.
     export function describe(a: int, b: int): string {
         return match (divide(a, b)) {
-            (#ok, 0) -> "zero",
-            (#ok, n) if n > 100 -> "big",
-            (#ok, _) -> "small",
-            (#error, reason) -> reason,
+            Ok(0) -> "zero",
+            Ok(n) if n > 100 -> "big",
+            Ok(_) -> "small",
+            Error(reason) -> reason,
         };
     }
 
@@ -72,11 +73,11 @@ module Results {
         };
     }
 
-    // `?` takes the value out of `(#ok, value)`; anything else is returned.
+    // `?` takes the value out of `Ok(value)`; anything else is returned.
     export function sum_quotients(a: int, b: int, c: int): Result<int, string> {
         const x = divide(a, c)?;
         const y = divide(b, c)?;
-        return (#ok, x + y);
+        return Ok(x + y);
     }
 
     export function nested(a: int, b: int, c: int): Result<int, string> {
@@ -85,7 +86,7 @@ module Results {
 
     // `let ... else`: a pattern that may not match, with a way out.
     export function first_ok(results: list<Result<int, string>>): int {
-        const [(#ok, n), ..._] = results else {
+        const [Ok(n), ..._] = results else {
             return -1;
         };
         return n;

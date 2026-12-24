@@ -20,7 +20,7 @@ module PureText {
         let sum = 0.0;
         for (const part in String.split(line, ",")) {
             sum += match (Float.parse(part)) {
-                (#ok, x) -> x,
+                Ok(x) -> x,
                 #none -> 0.0,
             };
         }

@@ -1,6 +1,6 @@
 // Generic functions and types. `Result<T, E>` and `Option<T>` are built in:
-//   type Result<T, E> = (#ok, T) | (#error, E);
-//   type Option<T> = (#ok, T) | #none;
+//   type Result<T, E> = Ok(T) | Error(E);     // (#ok, T) | (#error, E)
+//   type Option<T> = Ok(T) | #none;           // (#ok, T) | #none
 extern module lists {
     // Extern functions can be generic too.
     function reverse<T>(xs: list<T>): list<T>;
@@ -14,7 +14,7 @@ module Generics {
     export function first<T>(xs: list<T>): Option<T> {
         return match (xs) {
             [] -> #none,
-            [x, ..._] -> (#ok, x),
+            [x, ..._] -> Ok(x),
         };
     }
 
@@ -22,12 +22,12 @@ module Generics {
         const {[key]: value} = m else {
             return #none;
         };
-        return (#ok, value);
+        return Ok(value);
     }
 
     export function or_default<T>(value: Option<T>, default: T): T {
         return match (value) {
-            (#ok, v) -> v,
+            Ok(v) -> v,
             #none -> default,
         };
     }
@@ -57,8 +57,8 @@ module Generics {
 
     export function parse_age(text: string): Result<int, string> {
         return match (text) {
-            "" -> (#error, "empty"),
-            _ -> (#ok, 42),
+            "" -> Error("empty"),
+            _ -> Ok(42),
         };
     }
 

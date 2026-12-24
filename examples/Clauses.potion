@@ -33,13 +33,13 @@ module Clauses {
     export function nth<T>(xs: list<T>, index: int = 0): Option<T>;
     function nth([], _) -> #none;
     function nth(_, i) if (i < 0) -> #none;
-    function nth([x, ..._], 0) -> (#ok, x);
+    function nth([x, ..._], 0) -> Ok(x);
     function nth([_, ...rest], i) -> nth(rest, i - 1);
 
     // A clause may have a block for its body; a tuple keeps its parentheses.
     export function describe(r: Result<int, string>): string;
-    function describe((#ok, n)) -> "got ${n}";
-    function describe((#error, reason)) {
+    function describe(Ok(n)) -> "got ${n}";
+    function describe(Error(reason)) {
         const short = String.length(reason) < 10;
         return short ? "failed: ${reason}" : "failed";
     }
@@ -63,7 +63,7 @@ module Clauses {
         return (
             [classify(0), classify(7), classify(42)],
             [nth(["a", "b", "c"], 2), nth(["a"]), nth(["a"], index: -1)],
-            [describe((#ok, 1)), describe((#error, "no"))],
+            [describe(Ok(1)), describe(Error("no"))],
             same(4, 4),
             [Rect(w: 0, h: 3).kind(), Rect(w: 2, h: 2).kind(), Rect(w: 2, h: 5).kind()],
             tally.get(),

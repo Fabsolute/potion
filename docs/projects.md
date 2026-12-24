@@ -145,7 +145,7 @@ supervisor Store {
 module Config {
     export function port(): int {
         return match (Env.get("PORT")) {
-            (#ok, text) -> Option.unwrap_or(Int.parse(text), 8080),
+            Ok(text) -> Option.unwrap_or(Int.parse(text), 8080),
             #none -> 8080,
         };
     }

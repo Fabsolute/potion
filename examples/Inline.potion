@@ -29,7 +29,7 @@ module Inline {
     // `?` leaves the inlined body with the error, not the caller.
     export inline function next_id(last: Result<int, string>): Result<int, string> {
         const id = last?;
-        return (#ok, id + 1);
+        return Ok(id + 1);
     }
 
     // A private inline function, used by exported functions of this module.
@@ -44,8 +44,8 @@ module Inline {
             clamp(square(x), 0, 10),
             // `x` here is the caller's: the parameter `x` of clamp is its own.
             clamp(x - 10, 0, 10),
-            next_id((#ok, 41)),
-            next_id((#error, "no id yet")),
+            next_id(Ok(41)),
+            next_id(Error("no id yet")),
             // As a value it works too: a function is made where it is used.
             List.map([[1, 2], [3, 4]], backwards)
         );

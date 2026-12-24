@@ -8,7 +8,7 @@ module Keyword {
         for (const entry in options) {
             if (const (k: atom, value) = entry) {
                 if (k == key) {
-                    return (#ok, value);
+                    return Ok(value);
                 }
             }
         }

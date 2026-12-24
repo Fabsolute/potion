@@ -14,7 +14,7 @@ module Atoms {
     export function stock(want: atom): (int, int | #none) {
         const m: map<atom, int> = {#tea: 3, coffee: 4};
         const left = match (Map.get(m, want)) {
-            (#ok, n) -> n,
+            Ok(n) -> n,
             #none -> #none,
         };
         return (m[#tea] + m.coffee, left);
@@ -29,8 +29,8 @@ module Atoms {
     // (`#active`, `#closed`) come back, other text makes no new atom.
     export function status(text: string): atom {
         return match (Atom.to_existing_atom(text)) {
-            (#ok, #active) -> #active,
-            (#ok, #closed) -> #closed,
+            Ok(#active) -> #active,
+            Ok(#closed) -> #closed,
             _ -> #unknown,
         };
     }

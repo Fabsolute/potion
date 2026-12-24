@@ -19,9 +19,9 @@ module Patterns {
     // `whole` is the matched value with its narrowed type, `(#ok, int)`.
     export function keep_positive(result: Result<int, string>): Result<int, string> {
         return match (result) {
-            (#ok, n) as whole if n > 0 -> whole,
-            (#ok, _) -> (#error, "not positive"),
-            (#error, _) as failure -> failure,
+            Ok(n) as whole if n > 0 -> whole,
+            Ok(_) -> Error("not positive"),
+            Error(_) as failure -> failure,
         };
     }
 

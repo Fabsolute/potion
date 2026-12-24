@@ -2473,6 +2473,218 @@ module Alts {
 }
 
 #[test]
+fn named_patterns() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("NamedPatterns.potion");
+    let cases = std::fs::read_to_string("tests/pattern_cases.potion").unwrap();
+    // A module's own pattern comes before Core's.
+    let own = r#"
+module Own {
+    pattern Ok(v: int) -> (#fine, v);
+    export function mine(): (#fine, int) -> Ok(1);
+    export function core(): Result<int, string> -> Core.Ok(2);
+    export function back(f: (#fine, int)): int -> match (f) { Ok(v) -> v };
+}
+"#;
+    // Another module's patterns, through its namespace.
+    let shapes = r#"
+namespace Geo;
+module Shapes {
+    export pattern Circle(r: float) -> (#circle, r);
+    export pattern Rect(w: float, h: float) -> (#rect, w, h);
+    export type Shape = Circle(float) | Rect(float, float);
+}
+"#;
+    let draw = r#"
+use Geo;
+module Draw {
+    export function made(): list<Shapes.Shape> -> [Shapes.Circle(1), Shapes.Rect(h: 3, w: 2), 4.0 |> Shapes.Circle()];
+    export function circles(rs: list<float>): list<Shapes.Shape> -> List.map(rs, Shapes.Circle);
+    export function first(s: Shapes.Circle(float) | Shapes.Rect(float, float)): float -> match (s) {
+        Shapes.Circle(r) -> r,
+        Shapes.Rect(w, _) -> w,
+    };
+}
+"#;
+    let bank = "partial module Bank {\n    pattern Deposit(n: int) -> (#deposit, n);\n    export function make(): Move -> Deposit(5);\n}\n";
+    let moves = "partial module Bank {\n    type Move = Deposit(int) | Withdraw(int);\n    pattern Withdraw(n: int) -> (#withdraw, n);\n    export function apply(balance: int, m: Move): int -> match (m) {\n        Deposit(n) -> balance + n,\n        Withdraw(n) -> balance - n,\n    };\n}\n";
+    let dir = out_dir("named_patterns");
+    build_files(
+        &[
+            ("NamedPatterns.potion", &example),
+            ("PC.potion", &cases),
+            ("Own.potion", own),
+            ("Shapes.potion", shapes),
+            ("Draw.potion", draw),
+        ],
+        &potion::Options::default(),
+        &dir,
+    );
+    let n = |call: &str, want: &str| format!("'Potion.NamedPatterns':{call} =:= {want}");
+    let c = |call: &str, want: &str| format!("'Potion.PC':{call} =:= {want}");
+    assert_erlang(
+        &dir,
+        &[
+            &n(
+                "demo()",
+                "{[12.0, 3.0, 0.75], [{circle, 1.0}, {circle, 2.5}], 4.0, [2.0, 0.5], [<<\"circle\">>, <<\"rect\">>, <<\"circle\">>], 6, {error, <<\"no shape is that big\">>}, {moved, {1.0, 2.0}, {circle, 3.0}}}",
+            ),
+            &n("area({rect, 2.0, 3.0})", "6.0"),
+            &n("width({circle, 1.0})", "0.0"),
+            &n("first_big([{circle, 6.0}], 100.0)", "{ok, {circle, 6.0}}"),
+            // Arguments run in the order they are written, the piped value first.
+            &c("order()", "{{2, 1}, [1, 2]}"),
+            &c("piped_order()", "{{1, 2}, [1, 2]}"),
+            &c("made()", "{{pair, 1, <<\"a\">>}, {pair, 2, <<\"b\">>}, {pair, 3, <<\"c\">>}, [{ok, 1}, {ok, 2}]}"),
+            &c("doubled(<<\"21\">>)", "{ok, 42}"),
+            &c("doubled(<<\"x\">>)", "{error, <<\"bad: x\">>}"),
+            &c("clause({ok, 4})", "4"),
+            &c("clause({error, <<\"e\">>})", "-1"),
+            &c("param({pair, 9, <<\"s\">>})", "9"),
+            "[ 'Potion.PC':guarded({pair, N, <<\"a\">>}) || N <- [1, 11, 2]] =:= [<<\"one\">>, <<\"big\">>, <<\"other\">>]",
+            &c("same()", "true"),
+            &c("with_default()", "5"),
+            &c("with_default({error, <<\"x\">>})", "0"),
+            &c("mixed({ok, 3})", "3"),
+            &c("mixed({error, <<\"x\">>})", "0"),
+            &c("x_of(#{x => 1.5, y => 2.0})", "1.5"),
+            &c("head([4, 5])", "4"),
+            &c("head([])", "0"),
+            &c("label()", "<<\"x\">>"),
+            &c("wrapped()", "{ok, {wrapped, 3}}"),
+            &c("unwrapped({ok, {wrapped, 8}})", "8"),
+            &c("unwrapped(none)", "0"),
+            &c("depth({node, {node, leaf, leaf}, leaf})", "2"),
+            &c("job()", "{ok, 0}"),
+            &c("if_const({ok, 2})", "2"),
+            &c("if_const({error, <<\"x\">>})", "-1"),
+            &c("let_else({ok, 6})", "6"),
+            &c("let_else({error, <<\"x\">>})", "-1"),
+            &c("total([{ok, 1}, {error, <<\"x\">>}, {ok, 2}])", "3"),
+            &c("got()", "5"),
+            "{'Potion.Own':mine(), 'Potion.Own':core(), 'Potion.Own':back({fine, 7})} =:= {{fine, 1}, {ok, 2}, 7}",
+            "'Potion.Draw':made() =:= [{circle, 1.0}, {rect, 2.0, 3.0}, {circle, 4.0}]",
+            "'Potion.Draw':circles([1.5]) =:= [{circle, 1.5}]",
+            "'Potion.Draw':first({rect, 4.0, 1.0}) =:= 4.0",
+        ],
+    );
+
+    // The parts of a `partial` module see each other's patterns.
+    let root = out_dir("named_patterns_partial");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("potion.toml"), "[project]\nname = \"bank\"\nversion = \"0.1.0\"\n").unwrap();
+    std::fs::write(root.join("src/bank.potion"), bank).unwrap();
+    std::fs::write(root.join("src/bank.moves.potion"), moves).unwrap();
+    for (args, want) in [(&["run", "Bank", "make"][..], "{deposit,5}"), (&["run", "Bank", "apply", "10", "{withdraw, 3}"][..], "7")] {
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(&root).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), want, "{}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    // A struct named like one of Core's patterns is the struct; in a type,
+    // the name with parentheses is still the pattern.
+    let dir = out_dir("named_patterns_struct");
+    let user = r#"
+module User {
+    export function err(): Error -> Error(code: 1);
+    export function code(e: Error): int -> match (e) { Error(c) -> c };
+    export function failed(): Result<int, string> -> Core.Error("no");
+    export function typed(): Error(string) -> Core.Error("t");
+}
+"#;
+    build_files(&[("Error.potion", "struct Error(code: int) {}"), ("User.potion", user)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.User':code('Potion.User':err()) =:= 1",
+            "'Potion.User':failed() =:= {error, <<\"no\">>}",
+            "'Potion.User':typed() =:= {error, <<\"t\">>}",
+        ],
+    );
+
+    // Patterns in pure functions: native, with the BEAM copy, BEAM only.
+    let pure = r#"
+module PurePatterns {
+    pattern Circle(r: float) -> (#circle, r);
+    export pure function area(s: Circle(float)): float {
+        const Circle(r) = s;
+        return 3.0 * r * r;
+    }
+    export pure function make(r: float): Circle(float) -> Circle(r);
+    export pure function safe(a: float, b: float): Result<float, string> -> b == 0.0 ? Error("zero") : Ok(a / b);
+}
+"#;
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("named_patterns_pure-{mode:?}"));
+        build_with("PurePatterns.potion", pure, &dir, mode);
+        let probe = mode.probe("PurePatterns");
+        assert_erlang(
+            &dir,
+            &[
+                &probe,
+                "'Potion.PurePatterns':area({circle, 2.0}) =:= 12.0",
+                "'Potion.PurePatterns':make(2.0) =:= {circle, 2.0}",
+                "'Potion.PurePatterns':safe(4.0, 2.0) =:= {ok, 2.0}",
+                "'Potion.PurePatterns':safe(1.0, 0.0) =:= {error, <<\"zero\">>}",
+            ],
+        );
+    }
+
+    let hidden = "module S {\n    pattern Hidden(x: int) -> (#hidden, x);\n    export function f(): int -> 1;\n}\n";
+    let e = compile_error(&[("S.potion", hidden), ("U.potion", "module U { export function f(): (#hidden, int) -> S.Hidden(1); }")], &potion::Options::default());
+    assert!(e.contains("pattern `Hidden` of module `S` is not exported (mark it `export pattern`)"), "{e}");
+    let one = |body: &str| format!("module U {{\n    {body}\n    export function z(): int -> 1;\n}}\n");
+    for (src, want) in [
+        (one("export function f(): (#ok, int) -> Ok();"), "`Ok()` leaves out `value`: a pattern is used with its parameters; for the atom alone, write `#ok`"),
+        (one("export function f(x: (#ok, int)): int -> match (x) { Ok() -> 1 };"), "`Ok()` leaves out `value`"),
+        (one("export function f(): Ok() -> Ok(1);"), "`Ok()` leaves out `value`"),
+        (one("struct Circle(r: float) {}\n    pattern Circle(r: float) -> (#circle, r);"), "`Circle` is both a struct and a pattern of this module"),
+        (one("pattern A(x: int) -> B(x);\n    pattern B(x: int) -> A(x);"), "pattern `A` refers to itself (through `B`): a pattern stands for a fixed shape"),
+        (one("pattern A(x: int) -> (x, x);"), "parameter `x` is used twice in the shape"),
+        (one("pattern A(x: int, y: int) -> (#a, x);"), "parameter `y` is not in the shape: each parameter is used once"),
+        (one("pattern A(x: int) -> (#a, x + 1);"), "an operator cannot be in it"),
+        (one("pattern A(x: int) -> (#a, g(x));\n    function g(x: int): int -> x;"), "a function call cannot be in it"),
+        (one("pattern A(x: int) -> (#a, y);"), "unknown name `y`: a pattern's shape names only the pattern's parameters"),
+        (one("pattern M(v: list<int>) -> [1, ...v, 2];"), "after `...` in a pattern's shape comes one of its parameters"),
+        (one("export function f(): Foo(int) -> Ok(1);"), "unknown pattern `Foo`"),
+        (one("export function f(): Nope.Foo(int) -> Ok(1);"), "unknown pattern `Nope.Foo`"),
+        (one("export function f(x: (#ok, int)): int -> match (x) { Ok(n: int) -> n };"), "`int` is a type, not a name to bind"),
+        (one("export function f(): (#ok, int) -> Ok(1, 2);"), "pattern `Ok` takes 1 argument(s) (`value`), found 2"),
+        (one("export function f(): (#ok, int) -> Ok(valu: 1);"), "pattern `Ok` has no parameter `valu` (its parameters: `value`)"),
+        (one("pattern P(a: int, b: int) -> (a, b);\n    export function f(): (int, int) -> P(b: 1);"), "pattern `P` needs `a` too"),
+        (one("pattern P(a: int) -> (#p, a);\n    export function f(): (#p, int) -> 1 |> P(_, _);"), "`_` can appear only once in a piped call"),
+        (one("pattern L(xs: list<int>) -> [1, ...xs];\n    export function f(): L(list<int>) -> L([2]);"), "pattern `L` cannot be a type: its shape holds a list"),
+        (one("pattern C(r: float) -> (#c, r);\n    export function f(): (#c, float) -> C(\"x\");"), "type mismatch: expected `float`, found `string`"),
+        (one("pattern circle(r: float) -> (#c, r);"), "a pattern's name starts with a capital letter, as a struct's does: `Circle`"),
+        (one("pattern C(r: float): (#c, float) -> (#c, r);"), "a pattern has no return type: its shape is its type"),
+        (one("pattern C(r: float) { return (#c, r); }"), "a pattern's body is its shape after `->`, not a block"),
+        (one("pattern C(r: float = 1.0) -> (#c, r);"), "a pattern's parameters have no defaults"),
+        (one("pattern C(r) -> (#c, r);"), "a pattern's parameter has a name and a type"),
+        (one("pattern C(r: float) -> (#c, r);\n    pattern C(r: float) -> (#d, r);"), "pattern `C` is declared twice"),
+        (one("function f(Ok(n)) -> n;"), "for clauses with patterns, write a signature ending in `;` right above them"),
+        ("struct S(a: int) {\n    pattern C(r: float) -> (#c, r);\n}\n".to_string(), "a `pattern` is declared in a module, not in a struct or a server"),
+        ("server S() {\n    pattern C(r: float) -> (#c, r);\n}\n".to_string(), "a `pattern` is declared in a module, not in a struct or a server"),
+        (one("pattern M(v: int) -> {key: v, ...rest};"), "a map's `...` (a pattern's map lists its keys) cannot be in it"),
+    ] {
+        let e = compile_error(&[("U.potion", &src)], &potion::Options::default());
+        assert!(e.contains(want), "{src}: {e}");
+    }
+    // `pattern` is a word only before a pattern's name.
+    let dir = out_dir("named_patterns_word");
+    build_files(&[("W.potion", "module W { export function f(): int { const pattern = 2; return pattern + 1; } }")], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["'Potion.W':f() =:= 3"]);
+
+    // At the prompt: a `pattern` declaration, then its uses.
+    let base = out_dir("named_patterns_repl");
+    std::fs::create_dir_all(&base).unwrap();
+    let input = "pattern Pt(x: int, y: int) -> (#pt, x, y);\nPt(1, 2)\nconst Pt(a, b) = Pt(y: 4, x: 3);\na + b\nOk(1)\n";
+    let (out, err) = repl(&base, &[], &[(Some(input), 0)]);
+    assert_eq!(out, "(#pt, 1, 2) : (#pt, int, int)\n7 : int\n(#ok, 1) : (#ok, int)\n", "{err}");
+}
+
+#[test]
 fn processes() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

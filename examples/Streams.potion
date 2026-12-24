@@ -12,7 +12,7 @@ module Streams {
     function fibonacci(): stream<int> {
         return Stream.unfold((0, 1), (pair) => match (pair) {
             (a, _) if a > 1_000_000 -> #none,
-            (a, b) -> (#ok, (a, (b, a + b))),
+            (a, b) -> Ok((a, (b, a + b))),
         });
     }
 

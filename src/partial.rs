@@ -187,6 +187,9 @@ pub fn parse_group_in(files: &[(PathBuf, String)], prelude: &[TypeDecl], in_test
             if let Some(t) = d.types.first() {
                 return Err(CompileError::new(format!("a test file holds tests and private functions: type `{}` goes in {home}", t.name), t.span));
             }
+            if let Some(p) = d.patterns.first() {
+                return Err(CompileError::new(format!("a test file holds tests and private functions: pattern `{}` goes in {home}", p.name), p.span));
+            }
             if let Some(m) = d.migrations.first() {
                 return Err(CompileError::new(format!("a test file holds tests and private functions: this `migrate` block goes in {home}"), m.span));
             }
@@ -337,6 +340,12 @@ pub fn parse_group_in(files: &[(PathBuf, String)], prelude: &[TypeDecl], in_test
                     return Err(CompileError::new(format!("type `{}` is also defined in {}", t.name, place(files, prev.span)), t.span));
                 }
                 main.types.push(t);
+            }
+            for p in part.patterns {
+                if let Some(prev) = main.patterns.iter().find(|q| q.name == p.name) {
+                    return Err(CompileError::new(format!("pattern `{}` is also declared in {}", p.name, place(files, prev.span)), p.span));
+                }
+                main.patterns.push(p);
             }
             main.private_structs.extend(part.private_structs);
             main.uses.extend(part.uses);

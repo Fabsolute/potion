@@ -9,7 +9,7 @@ extern module logger {
 module Shop {
     export function setting(key: atom): string | int | atom {
         return match (application.get_env(#shop, key)) {
-            (#ok, value) -> value,
+            Ok(value) -> value,
             #none -> #none,
         };
     }

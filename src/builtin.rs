@@ -54,6 +54,19 @@ pub fn source_of(name: &str) -> Option<(&'static str, &'static str)> {
     modules().iter().zip(FILES).find(|(m, _)| m.name == name).map(|(_, f)| *f)
 }
 
+/// lib/Core.potion as written (types not resolved): its patterns, for
+/// [`crate::patterns::early`], which runs while the lib's types are being
+/// resolved.
+pub fn core_unresolved() -> &'static Module {
+    static CORE: OnceLock<Module> = OnceLock::new();
+    CORE.get_or_init(|| {
+        let (file, text) = FILES.iter().find(|(f, _)| *f == "Core.potion").expect("lib/Core.potion");
+        crate::lexer::lex(text)
+            .and_then(|t| crate::parser::parse_lib(t, false))
+            .unwrap_or_else(|e| panic!("lib/{file}: {}", e.render(file, text)))
+    })
+}
+
 /// The parsed lib modules (types resolved), in [`FILES`] order.
 pub fn modules() -> &'static [Module] {
     /// The modules, and the recursive types they define (`Json.Json`).
@@ -104,8 +117,10 @@ pub fn prelude() -> &'static [TypeDecl] {
     PRELUDE.get_or_init(|| {
         let mut out: Vec<TypeDecl> = Vec::new();
         for (file, text) in FILES {
+            // Its patterns in its types replaced (`Result` is `Ok(T) | Error(E)`).
             let m = crate::lexer::lex(text)
                 .and_then(|t| crate::parser::parse_lib(t, false))
+                .and_then(|mut m| crate::patterns::early(&mut m).map(|_| m))
                 .unwrap_or_else(|e| panic!("lib/{file}: {}", e.render(file, text)));
             // Native types are known to the parser by name, but for the
             // capitalised ones (`Topic`), which a module may also define.

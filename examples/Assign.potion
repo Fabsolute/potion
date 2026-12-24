@@ -29,13 +29,13 @@ module Assign {
             // `?` leaves the function from inside the loop.
             sum = sum + parse(t)?;
         }
-        return (#ok, sum);
+        return Ok(sum);
     }
 
     function parse(t: string): Result<int, string> {
         return match (Int.parse(t)) {
-            (#ok, n) -> (#ok, n),
-            #none -> (#error, t),
+            Ok(n) -> Ok(n),
+            #none -> Error(t),
         };
     }
 

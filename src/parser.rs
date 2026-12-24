@@ -195,7 +195,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(),
+            patterns: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(),
         };
         return Ok(module);
     }
@@ -357,7 +357,13 @@ fn attach_docs(tokens: &[Token], decls: &mut [Module]) -> Vec<Span> {
             let span = if d.span.line == line {
                 Some(d.span)
             } else {
-                d.functions.iter().chain(&d.natives).map(|f| f.span).chain(d.types.iter().map(|t| t.span)).find(|s| s.line == line)
+                d.functions
+                    .iter()
+                    .chain(&d.natives)
+                    .map(|f| f.span)
+                    .chain(d.types.iter().map(|t| t.span))
+                    .chain(d.patterns.iter().map(|p| p.span))
+                    .find(|s| s.line == line)
             };
             span.map(|s| (d, s))
         });
@@ -367,6 +373,12 @@ fn attach_docs(tokens: &[Token], decls: &mut [Module]) -> Vec<Span> {
         }
     }
     stray
+}
+
+/// `circle` as `Circle`.
+fn capitalized(name: &str) -> String {
+    let mut cs = name.chars();
+    cs.next().map(|c| c.to_ascii_uppercase().to_string() + cs.as_str()).unwrap_or_default()
 }
 
 /// `type Pair<A = B, B = int>`: a default names a parameter at or after its own.
@@ -462,6 +474,8 @@ const BUILTIN_TYPES: [&str; 16] = ["int", "int64", "float", "bool", "void", "ato
 /// modules). Names of other modules' types (`Shop.Price`) stay, for
 /// [`crate::resolve::qualified_types`].
 pub fn resolve_types(module: &mut Module, prelude: &[TypeDecl]) -> Result<()> {
+    // `Ok(User)`: the module's own patterns and `Core`'s by their shapes.
+    crate::patterns::early(module)?;
     let mut decls = module.types.clone();
     for (i, d) in decls.iter().enumerate() {
         if BUILTIN_TYPES.contains(&d.name.as_str()) && !d.native {
@@ -742,6 +756,11 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
                 f(&mut p.ty, p.span, &func.type_params)?;
             }
             f(&mut func.ret, func.span, &func.type_params)?;
+        }
+    }
+    for p in module.patterns.iter_mut() {
+        for param in p.params.iter_mut() {
+            f(&mut param.ty, param.span, &p.type_params)?;
         }
     }
     let tparams = module.type_params.clone();
@@ -1330,6 +1349,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
+            patterns: Vec::new(),
             notes: Vec::new(),
             lints: Vec::new(),
             interface: None,
@@ -1581,7 +1601,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(),
+            patterns: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(),
         })
     }
 
@@ -1592,6 +1612,7 @@ impl Parser {
         let mut migrations: Vec<Migration> = Vec::new();
         let mut natives = Vec::new();
         let mut types = Vec::new();
+        let mut patterns: Vec<PatternDecl> = Vec::new();
         let mut tests: Vec<TestBlock> = Vec::new();
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
             // `test "name" { ... }`: `test` is a word only before a string.
@@ -1687,6 +1708,21 @@ impl Parser {
                 types.push(TypeDecl { name: tname, params, defaults, converts_to: None, ty, export, native: false, span: tspan });
                 continue;
             }
+            // `pattern Circle(r: float) -> (#circle, r);`: `pattern` is a word
+            // only here, before a name.
+            let at_pattern = |k: usize| self.word_at(k, "pattern") && matches!(self.tok_at(k + 1), Some(Tok::Ident(_)));
+            if at_pattern(0) || (*self.peek() == Tok::Export && at_pattern(1)) {
+                let export = self.eat(&Tok::Export);
+                let decl = self.pattern_decl(export)?;
+                if is_struct || self.in_server {
+                    return Err(CompileError::new("a `pattern` is declared in a module, not in a struct or a server", decl.span));
+                }
+                if let Some(prev) = patterns.iter().find(|p| p.name == decl.name) {
+                    return Err(CompileError::new(format!("pattern `{}` is declared twice (also at line {})", decl.name, prev.span.line), decl.span));
+                }
+                patterns.push(decl);
+                continue;
+            }
             // `migrate 0.1 to 0.2 { ... }`: `migrate` is contextual.
             if self.word("migrate") && matches!(self.tok_at(1), Some(Tok::Int(_) | Tok::Float(_))) {
                 if !is_struct {
@@ -1754,7 +1790,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations,
-            notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(),
+            patterns, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(),
         })
     }
 
@@ -2043,6 +2079,51 @@ impl Parser {
         Ok(ExternModule { name, target, elixir, rust, functions, span })
     }
 
+    /// `pattern Name<T>(p: T, ...) -> shape;`, after `export`: checked by
+    /// [`crate::patterns::check`] once the module is read.
+    fn pattern_decl(&mut self, export: bool) -> Result<PatternDecl> {
+        let span = self.advance().span;
+        let (name, nspan) = self.ident()?;
+        if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return Err(CompileError::new(format!("a pattern's name starts with a capital letter, as a struct's does: `{}`", capitalized(&name)), nspan));
+        }
+        let type_params = self.type_params()?;
+        if *self.peek() != Tok::LParen {
+            return Err(CompileError::new(format!("a pattern has parameters, even none: `pattern {name}() -> ...;`"), self.span()));
+        }
+        self.expect(Tok::LParen)?;
+        let mut params: Vec<Param> = Vec::new();
+        while *self.peek() != Tok::RParen {
+            let (pname, pspan) = self.ident()?;
+            if self.eat(&Tok::Assign) || *self.peek() != Tok::Colon {
+                return Err(CompileError::new(format!("a pattern's parameter has a name and a type, and no default: `{pname}: int`"), pspan));
+            }
+            self.expect(Tok::Colon)?;
+            let ty = self.ty()?;
+            if *self.peek() == Tok::Assign {
+                return Err(CompileError::new("a pattern's parameters have no defaults: every use gives each of them", self.span()));
+            }
+            if params.iter().any(|p| p.name == pname) {
+                return Err(CompileError::new(format!("parameter `{pname}` is written twice"), pspan));
+            }
+            params.push(Param { name: pname, ty, span: pspan, default: None, label: None });
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RParen)?;
+        if *self.peek() == Tok::Colon {
+            return Err(CompileError::new("a pattern has no return type: its shape is its type", self.span()));
+        }
+        if *self.peek() == Tok::LBrace {
+            return Err(CompileError::new(format!("a pattern's body is its shape after `->`, not a block: `pattern {name}(...) -> (#{}, ...);`", name.to_lowercase()), self.span()));
+        }
+        self.expect(Tok::Arrow)?;
+        let body = self.expr()?;
+        self.expect(Tok::Semi)?;
+        Ok(PatternDecl { name, type_params, params, body, export, span })
+    }
+
     /// `(` params? `)`
     fn params(&mut self) -> Result<Vec<Param>> {
         Ok(self.params_with_patterns()?.into_iter().map(|(p, _)| p).collect())
@@ -2055,9 +2136,20 @@ impl Parser {
         let mut params = Vec::new();
         if *self.peek() != Tok::RParen {
             loop {
-                if matches!(self.peek(), Tok::LParen | Tok::LBrace | Tok::LBracket) {
+                // `(w, h): (int, int)`, `Ok(user): Ok(User)`, `User(name): User`.
+                if matches!(self.peek(), Tok::LParen | Tok::LBrace | Tok::LBracket) || self.struct_pattern_at(0) {
                     let pspan = self.span();
                     let pattern = self.pattern()?;
+                    if *self.peek() != Tok::Colon && !self.current_fn.is_empty() {
+                        let f = &self.current_fn;
+                        return Err(CompileError::new(
+                            format!(
+                                "a parameter that is a pattern has a type (`(w, h): (int, int)`); for clauses with patterns, write a signature ending in `;` right above them, \
+                                 as in `function {f}(x: int): string;` then `function {f}(0) -> \"zero\";` and `function {f}(_) -> \"other\";`"
+                            ),
+                            self.span(),
+                        ));
+                    }
                     self.expect(Tok::Colon)?;
                     let ty = self.ty()?;
                     let name = format!("arg@{}", params.len() + 1);
@@ -2857,6 +2949,20 @@ impl Parser {
                 self.expect(Tok::Gt)?;
                 Ok(Type::map(key, value))
             }
+            // `Ok(User)`, `Shapes.Circle(float)`: a pattern, types standing
+            // for its parameters (see `crate::patterns`).
+            _ if *self.peek() == Tok::LParen && name.rsplit('.').next().is_some_and(|n| n.starts_with(|c: char| c.is_ascii_uppercase())) => {
+                self.advance();
+                let mut args = Vec::new();
+                while *self.peek() != Tok::RParen {
+                    args.push(self.ty()?);
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Tok::RParen)?;
+                Ok(Type::Pattern(name, args))
+            }
             // A `type` name or a type parameter, maybe with type arguments:
             // replaced by its definition once the module is parsed.
             _ => {
@@ -2906,7 +3012,8 @@ impl Parser {
                     self.tok_at(1),
                     Some(Tok::LParen | Tok::LBrace | Tok::LBracket | Tok::Colon | Tok::Atom(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Minus | Tok::EqEq)
                 ) || self.word_at(2, "as")
-                    || (matches!(self.tok_at(1), Some(Tok::Ident(n)) if n == "bytes") && self.tok_at(2) == Some(&Tok::LBracket)) =>
+                    || (matches!(self.tok_at(1), Some(Tok::Ident(n)) if n == "bytes") && self.tok_at(2) == Some(&Tok::LBracket))
+                    || self.struct_pattern_at(1) =>
             {
                 self.advance();
                 let pattern = self.pattern()?;
@@ -3355,7 +3462,7 @@ impl Parser {
             }
             Tok::True | Tok::False | Tok::Colon | Tok::Atom(_) => Ok(Pattern::Literal(self.primary()?)),
             // `User(name, active: true)`, `Shop.Item(price)`: a struct's fields.
-            Tok::Ident(name) if name.starts_with(|c: char| c.is_ascii_uppercase()) && self.at_struct_pattern() => {
+            Tok::Ident(name) if self.struct_pattern_at(0) => {
                 let mut name = name;
                 self.advance();
                 while self.eat(&Tok::Dot) {
@@ -3404,7 +3511,7 @@ impl Parser {
     fn name_pattern(&self, name: String, span: Span) -> Result<Pattern> {
         if BUILTIN_TYPES.contains(&name.as_str()) {
             return Err(CompileError::new(
-                format!("`{name}` is a type, not a name to bind: to check the type write `x: {name}` (in a map, `{{key: (x: {name})}}`)"),
+                format!("`{name}` is a type, not a name to bind: to check the type write `x: {name}` (in a map, `{{key: (x: {name})}}`; in a struct or a pattern, `Ok((x: {name}))`)"),
                 span,
             ));
         }
@@ -3871,9 +3978,13 @@ impl Parser {
         }
     }
 
-    /// `Name(` or `A.B.Name(`: a struct pattern starts here.
-    fn at_struct_pattern(&self) -> bool {
-        let mut k = 1;
+    /// `Name(` or `A.B.Name(`: a struct (or `pattern`) pattern starts `k`
+    /// tokens ahead, as in `User(name)` or `Shapes.Circle(r)`.
+    fn struct_pattern_at(&self, k: usize) -> bool {
+        if !matches!(self.tok_at(k), Some(Tok::Ident(n)) if n.starts_with(|c: char| c.is_ascii_uppercase())) {
+            return false;
+        }
+        let mut k = k + 1;
         while self.tok_at(k) == Some(&Tok::Dot) && matches!(self.tok_at(k + 1), Some(Tok::Ident(_))) {
             k += 2;
         }
@@ -4731,6 +4842,7 @@ mod tests {
                 format!("{n}{{{}}}", fields.iter().map(|(f, v)| format!("{f}: {}", show(v))).collect::<Vec<_>>().join(", "))
             }
             ExprKind::ServerCall(r, _, f, args, _) => format!("{}.{f}({})", show(r), args.iter().map(show).collect::<Vec<_>>().join(", ")),
+            ExprKind::Typed(v, t) => format!("({}: {t})", show(v)),
         }
     }
 

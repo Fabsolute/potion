@@ -14,16 +14,16 @@ module Dates {
     export function meeting(text: string): Option<(string, string, string)> {
         const at = DateTime.parse(text)?;
         const later = at.add(Duration(hours: 1, minutes: 30));
-        return (#ok, (later.to_string(), later.to_string_at(180), later.date().to_string()));
+        return Ok((later.to_string(), later.to_string_at(180), later.date().to_string()));
     }
 
     export function demo(): ((string, int), Option<(string, string, string)>, Option<Date>, Option<Date>, int, bool) {
         const start = Date.parse("2026-12-22");
-        const (#ok, day) = start else {
+        const Ok(day) = start else {
             return (("", 0), #none, #none, #none, 0, false);
         };
         const new_year = DateTime.from(Date(2027, 1, 1), 0, 0, 0);
-        const (#ok, midnight) = new_year else {
+        const Ok(midnight) = new_year else {
             return (("", 0), #none, #none, #none, 0, false);
         };
         const eve = midnight.add(Duration(minutes: -1));

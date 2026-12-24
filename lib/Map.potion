@@ -19,7 +19,7 @@ module Map {
         const {[key]: value} = m else {
             return #none;
         };
-        return (#ok, value);
+        return Ok(value);
     }
 
     /// The value for `key`, or `default` if the map has no such key.

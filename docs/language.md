@@ -102,9 +102,9 @@ module Greet {
 module Tuples {
     export function divide(a: int, b: int): (atom, int) {
         if (b == 0) {
-            return (#error, 0);
+            return Error(0);
         }
-        return (#ok, a / b);
+        return Ok(a / b);
     }
 
     export function quotient(a: int, b: int): int {
@@ -325,9 +325,9 @@ module Division {
 
     export function divide(a: int, b: int): DivideResult {
         if (b == 0) {
-            return (#error, "division by zero");
+            return Error("division by zero");
         }
-        return (#ok, a / b);
+        return Ok(a / b);
     }
 
     export function find(xs: list<int>, wanted: int): int | #none {
@@ -340,6 +340,10 @@ module Division {
 }
 ```
 
+- `Ok(a / b)` is the tuple `(#ok, a / b)`, and `Error(reason)` is
+  `(#error, reason)`: `Ok` and `Error` are `Core`'s
+  [named patterns](#named-patterns), another spelling of these shapes, so
+  `DivideResult` could also be written `Ok(int) | Error(string)`.
 - An atom written as a type (`#ok`, `#none`, `#"two words"`) accepts only
   that atom, so a typo such as `(#okk, 5)` is a compile error. `#ok` fits
   where an `atom` is expected.
@@ -429,10 +433,10 @@ module Shapes {
 module Matching {
     export function describe(result: Result<int, string>): string {
         return match (result) {
-            (#ok, 0) -> "zero",
-            (#ok, n) if n > 100 -> "big",
-            (#ok, _) -> "small",
-            (#error, reason) -> reason,
+            Ok(0) -> "zero",
+            Ok(n) if n > 100 -> "big",
+            Ok(_) -> "small",
+            Error(reason) -> reason,
         };
     }
 
@@ -480,9 +484,9 @@ module Matching {
 
     export function positive(result: Result<int, string>): Result<int, string> {
         return match (result) {
-            (#ok, n) as whole if n > 0 -> whole,   // `whole`: the matched value
-            (#ok, _) -> (#error, "not positive"),
-            (#error, _) as failed -> failed,
+            Ok(n) as whole if n > 0 -> whole,   // `whole`: the matched value
+            Ok(_) -> Error("not positive"),
+            Error(_) as failed -> failed,
         };
     }
 
@@ -517,6 +521,7 @@ module Matching {
   | `{tea, coffee: c, "x": 1, [key]: v, ...others}` | a map with those keys (others may exist) |
   | `==id` | a value equal to the variable `id` (as `==`); binds nothing |
   | `pattern as name` | what `pattern` matches; `name` is bound to the whole value |
+  | `Ok(n)`, `Circle(r)`, `Rect(w: w)` | the shape of a [named pattern](#named-patterns): `(#ok, n)` |
   | `#sat \| #sun`, `(#a \| #b, n)` | any of the alternatives |
 
   Patterns nest. A typed name inside a map value needs parentheses:
@@ -524,7 +529,7 @@ module Matching {
   error that says so.
 - `as` works on any pattern, also nested (`[(a, _) as first, ...rest]`) and
   in `let` and `let ... else`. The name has the type of what the pattern
-  matched: in `(#ok, n) as whole` on a `Result<int, string>`, `whole` is
+  matched: in `Ok(n) as whole` on a `Result<int, string>`, `whole` is
   `(#ok, int)`.
 - `p1 | p2 | ...` matches what any alternative matches, at the top of an
   arm or nested (`(#day, #sat | #sun)`), in `match`, `receive` and `if
@@ -579,23 +584,23 @@ module Matching {
 module Orders {
     function find_user(id: int): Result<int, string> {
         if (id > 0) {
-            return (#ok, id * 10);
+            return Ok(id * 10);
         }
-        return (#error, "user not found");
+        return Error("user not found");
     }
 
-    function save(user: int): #ok | (#error, string) {
+    function save(user: int): #ok | Error(string) {
         return #ok;
     }
 
     export function order(id: int): Result<int, string> {
         const user = find_user(id)?;            // the int, or return the error
         save(user)?;                          // `#ok`, or return the error
-        return (#ok, user + 1);
+        return Ok(user + 1);
     }
 
     export function order_or_zero(id: int): int {
-        const (#ok, user) = find_user(id) else {
+        const Ok(user) = find_user(id) else {
             return 0;
         };
         return user;
@@ -623,11 +628,83 @@ module Orders {
   `else` block runs, and it must leave the function with `return`. A pattern
   that always matches is an error (the `else` would never run).
 - Without `else`, a `let` pattern must fit every value of the type:
-  `let (#ok, n) = divide(4, 2);` is an error, because the result may be
+  `let Ok(n) = divide(4, 2);` is an error, because the result may be
   `(#error, ...)`. As before, a list of another length raises
   `{badmatch, List}` and a missing key `{badkey, Key}`.
-- A parameter may be a pattern with a type: `(w, h): (int, int)`. It follows
-  the rules of `let` without `else`.
+- A parameter may be a pattern with a type: `(w, h): (int, int)`,
+  `Ok(user): Ok(User)`. It follows the rules of `let` without `else`.
+
+## Named patterns
+
+`pattern` gives a shape a name. The name builds the value, takes it apart
+wherever a pattern goes and, given types, is a type:
+
+```potion
+module Shapes {
+    export pattern Circle(r: float) -> (#circle, r);
+    export pattern Rect(w: float, h: float) -> (#rect, w, h);
+    export type Shape = Circle(float) | Rect(float, float);
+
+    export function area(s: Shape): float -> match (s) {
+        Circle(r) -> 3.14 * r * r,
+        Rect(w, h) -> w * h,
+    };
+
+    export function shapes(sizes: list<float>): list<Shape> {
+        return [Circle(2), Rect(h: 1.0, w: 3.0), 0.5 |> Circle(), ...List.map(sizes, Circle)];
+    }
+
+    export function width(s: Shape): float {
+        const Rect(w, _) = s else {
+            return 0.0;
+        };
+        return w;
+    }
+}
+```
+
+- A pattern is another spelling of its shape, replaced by the shape where
+  it is used, as an [`inline`](#inline-functions) function is:
+  `Circle(2.0)` is `(#circle, 2.0)`, the pattern `Circle(r)` is
+  `(#circle, r)` and the type `Circle(float)` is `(#circle, float)`. It
+  makes no new type: both spellings mix, a `match` checks for missing cases
+  as it does for the shape, and the BEAM code is the same.
+- `pattern Name<T>(param: Type, ...) -> shape;` goes in a module (not in a
+  struct or a server). The name starts with a capital letter, and a struct
+  of the module may not have the same name. There is no return type (the
+  shape is the type), no block, no defaults and no clauses.
+- The shape is made of tuples, lists (`[head, ...tail]`), maps with
+  constant keys, structs (`User(name: n)`), constants, the parameters and
+  other patterns: no operators, calls, `match` or `c ? a : b`. A pattern
+  cannot come back to itself, directly or through other patterns; a
+  [recursive type](#recursive-types) can be written with one:
+  `type Tree = Node(Tree, Tree) | #leaf;`.
+- Each parameter appears in the shape exactly once, so that the pattern can
+  also take a value apart (to ask two parts to be equal, use a guard).
+- As a value, a pattern is used like a function: the arguments convert to
+  the parameters' types (`Circle(2)` is `Circle(2.0)`) and run in the order
+  they are written; named arguments (`Rect(h: 1.0, w: 3.0)`), the piped
+  value (`0.5 |> Circle()`, `"b" |> Pair(2, _)`) and function values
+  (`List.map(sizes, Circle)`) work. Every parameter is given.
+- In a pattern (`match`, `receive`, `let ... else`, `if (const ...)`,
+  `for (const ...)`, function clauses, a parameter `Rect(w, _): Shape`), the
+  arguments are patterns. Named arguments work, and a parameter left out
+  matches anything, as in a struct pattern. `Ok()` without its argument is
+  an error that points to `#ok`, the atom alone.
+- In a type, the arguments are types for the parameters: `Circle(float)`,
+  `Ok(User)`. A pattern whose shape holds a list, a map or a struct cannot
+  be a type.
+- A pattern is private to its module unless it is `export pattern`; other
+  modules write `Shapes.Circle(2.0)`, as they [call](#calling-other-modules)
+  functions. In values and patterns, a struct that the module sees by the
+  same name comes before `Core`'s patterns; in a type, `Name(...)` is always
+  a pattern.
+- `Core` has two, which every module knows by name: `pattern Ok<T>(value:
+  T) -> (#ok, value);` and `pattern Error<E>(reason: E) -> (#error,
+  reason);`. `Result<T, E>` is `Ok(T) | Error(E)`, and `Option<T>` is
+  `Ok(T) | #none`. A module's own `pattern Ok` comes before `Core`'s, which
+  is then `Core.Ok(...)`.
+- `pattern` is a word only before a name: `const pattern = 1;` still works.
 
 ## `raise` and `try`
 
@@ -658,7 +735,7 @@ module Bank {
         for (const p in plans) {
             sum = sum + try price(p)?;
         }
-        return (#ok, sum);
+        return Ok(sum);
     }
 }
 ```
@@ -698,13 +775,13 @@ module Bank {
 ```potion
 module Files {
     function open(path: string): Result<string, string> {
-        return path == "" ? (#error, "no path") : (#ok, path);
+        return path == "" ? Error("no path") : Ok(path);
     }
 
     function close(file: string) { }
 
     function read_line(file: string): Result<string, string> {
-        return (#ok, "42");
+        return Ok("42");
     }
 
     export function first_number(path: string): Result<int, string> {
@@ -712,15 +789,15 @@ module Files {
         defer close(file);                    // runs however the block is left
         const line = read_line(file)?;
         return match (Int.parse(line)) {
-            (#ok, n) -> (#ok, n),
-            #none -> (#error, "not a number"),
+            Ok(n) -> Ok(n),
+            #none -> Error("not a number"),
         };
     }
 
     export function each(paths: list<string>): int {
         let opened = 0;
         for (const path in paths) {
-            const (#ok, file) = open(path) else {
+            const Ok(file) = open(path) else {
                 continue;
             };
             defer {                           // at the end of every round
@@ -777,8 +854,8 @@ module Wire {
 
     export function decode(packet: bytes): Result<(int, bytes, bytes), #bad_packet> {
         return match (packet) {
-            bytes[u8(version), u16(size), bytes(body, size), ...rest] -> (#ok, (version, body, rest)),
-            _ -> (#error, #bad_packet),
+            bytes[u8(version), u16(size), bytes(body, size), ...rest] -> Ok((version, body, rest)),
+            _ -> Error(#bad_packet),
         };
     }
 
@@ -845,13 +922,13 @@ module Boxes {
     export function first<T>(xs: list<T>): Option<T> {
         return match (xs) {
             [] -> #none,
-            [x, ..._] -> (#ok, x),
+            [x, ..._] -> Ok(x),
         };
     }
 
     export function or_default<T>(value: Option<T>, default: T): T {
         return match (value) {
-            (#ok, v) -> v,
+            Ok(v) -> v,
             #none -> default,
         };
     }
@@ -871,9 +948,9 @@ module Boxes {
 
     export function find_user(id: int): Result<string, atom> {
         if (id > 0) {
-            return (#ok, "ada");
+            return Ok("ada");
         }
-        return (#error, #not_found);
+        return Error(#not_found);
     }
 }
 ```
@@ -882,14 +959,15 @@ module Boxes {
   have them too. Each must appear in the parameters or the return type, and
   starts with an uppercase letter.
 - `type Name<T> = ...;` declares a generic type. Two are built in, in every
-  module (they live in [`lib/Core.potion`](../lib/Core.potion)):
+  module (they live in [`lib/Core.potion`](../lib/Core.potion), with the
+  [named patterns](#named-patterns) `Ok` and `Error`):
 
   ```text
-  type Result<T, E> = (#ok, T) | (#error, E);
-  type Option<T> = (#ok, T) | #none;
+  type Result<T, E> = Ok(T) | Error(E);     // (#ok, T) | (#error, E)
+  type Option<T> = Ok(T) | #none;           // (#ok, T) | #none
   ```
 
-  `Option` uses `#ok` (not `#some`) so that `?` works on it. A module may
+  `Option` uses `Ok` (not a `Some`) so that `?` works on it. A module may
   define its own `Result` or `Option`, which then replaces the built-in one
   in that module.
 - The last type parameters of a `type` or a `struct` may have a default,
@@ -899,13 +977,13 @@ module Boxes {
 
   ```potion
   module Api {
-      export type Response<T, E = string> = (#ok, T) | (#error, E);
+      export type Response<T, E = string> = Ok(T) | Error(E);
       export type Pair<A, B = A> = (A, B);
 
       // `Response<int>` is `Response<int, string>`, `Pair<int>` is `(int, int)`.
       export function first(p: Pair<int>): Response<int> {
           const (a, _) = p;
-          return (#ok, a);
+          return Ok(a);
       }
   }
   ```
@@ -1352,7 +1430,7 @@ module Watch {
     export function run(n: int): Option<ExitReason> receives #tick | Down<string> {
         const m = monitor(spawn work(n), "work");
         const result = receive {
-            (#down, _, reason) -> (#ok, reason),
+            (#down, _, reason) -> Ok(reason),
             #tick -> #none,
             after 1000 -> #none,
         };
@@ -1502,7 +1580,7 @@ module Shapes {
     export function nth<T>(xs: list<T>, index: int = 0): Option<T>;
     function nth([], _) -> #none;
     function nth(_, i) if (i < 0) -> #none;
-    function nth([x, ..._], 0) -> (#ok, x);
+    function nth([x, ..._], 0) -> Ok(x);
     function nth([_, ...rest], i) -> nth(rest, i - 1);
 
     function log(code: int);
@@ -1824,19 +1902,19 @@ module Statements {
 module IfConst {
     function find_user(id: int): Option<string> {
         if (id == 1) {
-            return (#ok, "ann");
+            return Ok("ann");
         }
         return #none;
     }
 
     export function greet(id: int, prices: list<int>): (string, int) {
         const note = "first price";
-        if (const (#ok, user) = find_user(id)) {
+        if (const Ok(user) = find_user(id)) {
             return (user, 0);
         } else if (const [_, second, ..._] = prices) {
             return ("second price", second);
         }
-        if (let (#ok, first) = List.first(prices)) {
+        if (let Ok(first) = List.first(prices)) {
             if (first < 0) {
                 first = 0;                      // `let`: assignable in the block
             }
@@ -2128,7 +2206,7 @@ module Pipes {
             |> String.join(", ");
         const doubled = prices |> List.reverse() |> lists.map(double, _);
         const n = text |> String.trim() |> Int.parse()?;
-        return (#ok, (big, doubled, n));
+        return Ok((big, doubled, n));
     }
 }
 ```
@@ -2574,7 +2652,7 @@ module Store {
         Shop.Cart(42).add("tea");
         const n = Shop.Cart(42).add("milk");
         const open = match (Shop.Room.find("Lund", 3)) {
-            (#ok, _) -> true,
+            Ok(_) -> true,
             #none -> false,
         };
         return (n, Shop.Cart.keys(), open);
@@ -2874,7 +2952,7 @@ partial module Fees {
     }
 
     test "refuses a negative amount" {
-        assert const (#error, (_, text)) = try withdraw(100, -5);
+        assert const Error((_, text)) = try withdraw(100, -5);
         assert text == "amount can't be negative";
     }
 }
@@ -3138,12 +3216,12 @@ module Notes {
         const path = Path.join(dir, "notes.txt");
         File.append(path, "${note}\n")?;                 // made if missing
         const text = File.read(path)?;
-        return (#ok, List.length(String.split(text, "\n")) - 1);
+        return Ok(List.length(String.split(text, "\n")) - 1);
     }
 
-    export function backup(path: string): #ok | (#error, FileError) {
+    export function backup(path: string): #ok | Error(FileError) {
         if (!File.exists(path)) {
-            return (#error, #not_found);
+            return Error(#not_found);
         }
         return File.copy(path, "${path}.bak");
     }
@@ -3184,7 +3262,7 @@ module Billing {
 
     export function reminder(text: string): Option<string> {
         const sent = DateTime.parse(text)?;                // any offset, kept as UTC
-        return (#ok, sent.add(Duration(days: 1, hours: -2)).to_string());
+        return Ok(sent.add(Duration(days: 1, hours: -2)).to_string());
     }
 
     export function age_in_days(born: Date): int {
@@ -3350,7 +3428,7 @@ module Dates {
     }
 
     export function has_word(text: string, word: string): bool {
-        const (#ok, re) = Regex.parse("\\b${word}\\b", "i") else {
+        const Ok(re) = Regex.parse("\\b${word}\\b", "i") else {
             return false;
         };
         return Regex.matches(text, re);

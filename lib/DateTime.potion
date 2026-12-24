@@ -45,7 +45,7 @@ struct DateTime(unix_ms: int) {
                 offset = -offset;
             }
         }
-        return (#ok, DateTime(start.unix_ms + ms - offset * 60000));
+        return Ok(DateTime(start.unix_ms + ms - offset * 60000));
     }
 
     /// The moment at `hour:minute:second` UTC of `date`, or `#none` when the
@@ -55,7 +55,7 @@ struct DateTime(unix_ms: int) {
             return #none;
         }
         const seconds = calendar.datetime_to_gregorian_seconds(((date.year, date.month, date.day), (hour, minute, second)));
-        return (#ok, DateTime((seconds - 62167219200) * 1000));
+        return Ok(DateTime((seconds - 62167219200) * 1000));
     }
 
     /// `"2026-12-23T01:44:30.000Z"`.

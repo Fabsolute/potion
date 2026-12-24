@@ -15,6 +15,7 @@ pub mod lexer;
 pub mod lock;
 pub mod parser;
 pub mod partial;
+pub mod patterns;
 pub mod project;
 pub mod regex;
 pub mod release;
@@ -770,6 +771,7 @@ fn compile_units(
             &|n| shared.modules.contains_key(n) || locals.iter().any(|l| l == n),
             project.is_some().then_some(names.as_slice()),
         )
+        .and_then(|_| patterns::expand(&mut m, &|n| snapshot.iter().find(|s| s.name == n && !s.is_extern_only()).cloned()))
         .and_then(|_| typecheck::check_with(&mut m, &interfaces[u.package]));
         if let Err(error) = result {
             return Err(u.err(error));
@@ -1520,6 +1522,10 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
     fn pat(p: &ast::Pattern, span: error::Span, out: &mut Vec<(String, error::Span)>) {
         if let ast::Pattern::Struct(name, _, s) = p {
             add(name, *s, out);
+            // `Shapes.Circle(r)`: maybe a pattern of module `Shapes`.
+            if let Some((m, _)) = name.rsplit_once('.') {
+                add(m, *s, out);
+            }
         }
         p.children().into_iter().for_each(|c| pat(c, span, out));
     }

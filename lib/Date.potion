@@ -14,7 +14,7 @@ struct Date(year: int, month: int, day: int) {
         if (year < 0 || !calendar.valid_date(year, month, day)) {
             return #none;
         }
-        return (#ok, Date(year, month, day));
+        return Ok(Date(year, month, day));
     }
 
     /// `"2026-12-22"` (four digits for the year, two for month and day).

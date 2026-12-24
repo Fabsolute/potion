@@ -3,7 +3,7 @@
 // used, then kept in `persistent_term` (one entry for each literal), so
 // it works on any Erlang/OTP version and node; `parse` compiles at once.
 extern module re {
-    unchecked function compile(pattern: string, options: list<atom>): (#ok, regex) | (#error, (list<int>, int));
+    unchecked function compile(pattern: string, options: list<atom>): Ok(regex) | Error((list<int>, int));
     unchecked function replace(text: string, pattern: regex, with: string, options: list<atom | (atom, atom)>): string;
 }
 extern module re as Test {
@@ -57,7 +57,7 @@ module Regex {
     /// The first part of `text` that `pattern` matches.
     export function find(text: string, pattern: regex): Option<string> {
         return match (Parts.run(text, compiled(pattern), [(#capture, #first, #binary)])) {
-            (#match, [found, ..._]) -> (#ok, found),
+            (#match, [found, ..._]) -> Ok(found),
             _ -> #none,
         };
     }
@@ -131,8 +131,8 @@ module Regex {
     }
 
     /// The groups of the first match: `captures("2024-05", r"(\d+)-(\d+)")`
-    /// is `(#ok, ["2024", "05"])`. A group that took no part is `""`; a
-    /// pattern without groups gives `(#ok, [])` when it matches.
+    /// is `Ok(["2024", "05"])`. A group that took no part is `""`; a
+    /// pattern without groups gives `Ok([])` when it matches.
     export function captures(text: string, pattern: regex): Option<list<string>> {
         // An empty group at the end: `re` leaves out the groups after the
         // last one that took part.
@@ -142,7 +142,7 @@ module Regex {
         // number of them may be made).
         const grouped = Compiled.element(4, pattern) == #none ? compile_once(key) : compile_now(key);
         return match (Parts.run(text, grouped, [(#capture, #all_but_first, #binary)])) {
-            (#match, groups) -> (#ok, List.take(groups, List.length(groups) - 1)),
+            (#match, groups) -> Ok(List.take(groups, List.length(groups) - 1)),
             #nomatch -> #none,
         };
     }
@@ -165,8 +165,8 @@ module Regex {
             options = [...options, option];
         }
         return match (re.compile(pattern, options)) {
-            (#ok, c) -> (#ok, Compiled.hd([(#"$potion_regex", pattern, options, c)])),
-            (#error, _) -> #none,
+            Ok(c) -> Ok(Compiled.hd([(#"$potion_regex", pattern, options, c)])),
+            Error(_) -> #none,
         };
     }
 
@@ -198,7 +198,7 @@ module Regex {
         const (_, source, options) = key;
         // A literal was checked when the program was built, maybe on
         // another version of Erlang/OTP.
-        const (#ok, c) = re.compile(source, options) else {
+        const Ok(c) = re.compile(source, options) else {
             erlang.error((#bad_regex, source, "this Erlang/OTP version cannot compile it"));
             raise "bad regex";
         };

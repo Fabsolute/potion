@@ -20,7 +20,7 @@ module JsonData {
     // The names of the customers in `text`, or the error.
     export function names(text: string): Result<list<string>, string> {
         const customers = Json.decode<list<Customer>>(text)?;
-        return (#ok, List.map(customers, (c) => c.name));
+        return Ok(List.map(customers, (c) => c.name));
     }
 
     // JSON of no fixed shape: `Json`.

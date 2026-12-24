@@ -36,7 +36,7 @@ module Try {
         for (const p in plans) {
             sum = sum + try price(p)?;
         }
-        return (#ok, sum);
+        return Ok(sum);
     }
 
     function divide(a: int, b: int): int {

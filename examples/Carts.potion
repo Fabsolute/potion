@@ -69,8 +69,8 @@ module Carts {
 
         // `manual`: nothing is opened on first use.
         const entered = match (App.Room.start("Lund", 3)) {
-            (#ok, room) -> room.enter(),
-            (#error, #already_started) -> "taken",
+            Ok(room) -> room.enter(),
+            Error(#already_started) -> "taken",
         };
         return (guest, App.Cart(42).items(), open, entered);
     }
@@ -78,7 +78,7 @@ module Carts {
     // `find` does not open: `none` for a key that is not open.
     export function find(user: int): bool {
         return match (App.Cart.find(user)) {
-            (#ok, _) -> true,
+            Ok(_) -> true,
             #none -> false,
         };
     }

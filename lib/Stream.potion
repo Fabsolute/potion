@@ -63,14 +63,14 @@ module Stream {
 
     function iterated<T>(x: T, next: (T) => T): Step<T> -> (x, () => iterated(next(x), next));
 
-    /// The elements `step` gives from a state: `(#ok, (element, next
+    /// The elements `step` gives from a state: `Ok((element, next
     /// state))`, or `#none` to end.
     export function unfold<S, T>(start: S, step: (S) => Option<(T, S)>): stream<T> -> wrap(() => unfolded(start, step));
 
     function unfolded<S, T>(state: S, step: (S) => Option<(T, S)>): Step<T> {
         return match (step(state)) {
             #none -> #done,
-            (#ok, (x, after)) -> (x, () => unfolded(after, step)),
+            Ok((x, after)) -> (x, () => unfolded(after, step)),
         };
     }
 
@@ -247,7 +247,7 @@ module Stream {
     export function first<T>(s: stream<T>): Option<T> {
         return match (next(s)) {
             #done -> #none,
-            (x, _) -> (#ok, x),
+            (x, _) -> Ok(x),
         };
     }
 
@@ -259,7 +259,7 @@ module Stream {
             return #none;
         };
         if (test(x)) {
-            return (#ok, x);
+            return Ok(x);
         }
         return found(rest(), test);
     }

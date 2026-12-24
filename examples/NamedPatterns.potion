@@ -1,0 +1,84 @@
+// `pattern` gives a shape a name: `Circle(2.0)` is the tuple `(#circle,
+// 2.0)`. The name builds the value, takes it apart wherever a pattern goes
+// and, given types, is a type: `Circle(float)` is `(#circle, float)`. It is
+// only another spelling, expanded where it is used: the compiled code is
+// the shape itself, and both spellings mix. Core's `Ok(x)` and `Error(e)`
+// are patterns too: `(#ok, x)` and `(#error, e)`.
+// Run: potion run examples/NamedPatterns.potion demo
+module NamedPatterns {
+    export pattern Circle(r: float) -> (#circle, r);
+    export pattern Rect(w: float, h: float) -> (#rect, w, h);
+    export type Shape = Circle(float) | Rect(float, float);
+
+    // A shape may hold tuples, lists, maps, structs, constants and other
+    // patterns; each parameter appears once in it.
+    export pattern Moved(dx: float, dy: float, s: Shape) -> (#moved, (dx, dy), s);
+
+    // A recursive type, through a pattern.
+    pattern Node(left: Tree, value: int, right: Tree) -> (#node, left, value, right);
+    export type Tree = Node(Tree, int, Tree) | #leaf;
+
+    // In a `match`, each pattern is a case: leaving one out is an error.
+    export function area(s: Shape): float -> match (s) {
+        Circle(r) -> 3.0 * r * r,
+        Rect(w, h) -> w * h,
+    };
+
+    // As a value, a pattern is used like a function: arguments convert to
+    // its parameters' types (`Circle(2)` is `Circle(2.0)`), and it takes
+    // named arguments and the piped value.
+    export function shapes(): list<Shape> -> [Circle(2), Rect(h: 1.0, w: 3.0), 0.5 |> Circle()];
+
+    // A pattern is also a function value.
+    export function circles(radii: list<float>): list<Shape> -> List.map(radii, Circle);
+
+    // `let ... else`, `if (const ...)` and `for (const ...)` take patterns.
+    export function width(s: Shape): float {
+        const Rect(w, _) = s else {
+            return 0.0;
+        };
+        return w;
+    }
+
+    export function radii(all: list<Shape>): list<float> {
+        let out: list<float> = [];
+        for (const Circle(r) in all) {
+            out = [r, ...out];
+        }
+        return List.reverse(out);
+    }
+
+    // So do function clauses.
+    export function name(s: Shape): string;
+    function name(Circle(_)) -> "circle";
+    function name(Rect(_, _)) -> "rect";
+
+    export function sum(t: Tree): int -> match (t) {
+        Node(left, value, right) -> sum(left) + value + sum(right),
+        #leaf -> 0,
+    };
+
+    // `Result<T, E>` is `Ok(T) | Error(E)`.
+    export function first_big(all: list<Shape>, min: float): Result<Shape, string> {
+        for (const s in all) {
+            if (area(s) >= min) {
+                return Ok(s);
+            }
+        }
+        return Error("no shape is that big");
+    }
+
+    export function demo(): (list<float>, list<Shape>, float, list<float>, list<string>, int, Result<Shape, string>, Moved(float, float, Shape)) {
+        const all = shapes();
+        return (
+            List.map(all, area),
+            circles([1.0, 2.5]),
+            width(Rect(4, 2)),
+            radii(all),
+            List.map(all, name),
+            sum(Node(Node(#leaf, 1, #leaf), 2, Node(#leaf, 3, #leaf))),
+            first_big(all, 100.0),
+            Moved(1, 2, Circle(3)),
+        );
+    }
+}

@@ -29,7 +29,7 @@ module Collections {
     // Option.map works on the value only when there is one.
     export function double_first(xs: list<int>): Option<int> {
         const first: Option<int> = match (xs) {
-            [x, ..._] -> (#ok, x),
+            [x, ..._] -> Ok(x),
             [] -> #none,
         };
         return Option.map(first, (x) => x * 2);
@@ -43,9 +43,9 @@ module Collections {
     // A stand-in parser: the length of the text, or an error when it is empty.
     function digits(text: string): Result<int, atom> {
         if (text == "") {
-            return (#error, #empty);
+            return Error(#empty);
         }
-        return (#ok, String.length(text));
+        return Ok(String.length(text));
     }
 
     export function parse_age(text: string): Result<int, string> {

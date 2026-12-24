@@ -92,8 +92,9 @@ module Impure {
   a dirty scheduler and does not block the normal ones. It has no time
   limit; when the process that called it dies, it stops.
 - `match` in a pure function takes every pattern of these types: literals,
-  ranges (`1..9`), tuples, struct patterns, `|`, `as`, typed names
-  (`n: int`), names, `_` and guards (`n if n < 0 -> ...`). `0.0` does not
+  ranges (`1..9`), tuples, struct patterns, [named patterns](language.md#named-patterns)
+  (`Ok(n)`), `|`, `as`, typed names (`n: int`), names, `_` and guards
+  (`n if n < 0 -> ...`). `0.0` does not
   match `-0.0`, as on the BEAM.
 - Tuples, unions and structs are Rust types of their own in the NIF; they
   are read from and written to the same BEAM terms (`{ok, 5}`, a struct's

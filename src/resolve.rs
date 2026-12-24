@@ -238,7 +238,16 @@ fn path_from(name: &str, span: Span, fix: &mut dyn FnMut(&mut String, Span) -> b
 
 fn pat(p: &mut Pattern, span: Span, fix: &mut dyn FnMut(&mut String, Span) -> bool) {
     if let Pattern::Struct(name, _, s) = p {
-        fix(name, *s);
+        if !fix(name, *s) {
+            // `Shapes.Circle(r)`: a pattern of module `Shapes` (see
+            // `crate::patterns`), by the module's full name.
+            if let Some((m, last)) = name.rsplit_once('.') {
+                let mut m = m.to_string();
+                if upper(last) && fix(&mut m, *s) {
+                    *name = format!("{m}.{last}");
+                }
+            }
+        }
     }
     for c in p.children_mut() {
         pat(c, span, fix);
@@ -252,6 +261,8 @@ fn pat(p: &mut Pattern, span: Span, fix: &mut dyn FnMut(&mut String, Span) -> bo
 /// be `export type`. `modules` gives a module by its full name.
 pub fn qualified_types(module: &mut Module, modules: &dyn Fn(&str) -> Option<Module>) -> Result<(), CompileError> {
     supervisor_children(module, modules)?;
+    // Patterns by their shapes, in values, patterns and types.
+    crate::patterns::expand(module, modules)?;
     let me = module.clone();
     // The definitions of the module's recursive types name other modules' types too.
     for d in &module.types {
@@ -459,6 +470,13 @@ fn qualified_names(t: &Type, out: &mut Vec<String>) {
             out.push(n.clone());
             args.iter().for_each(|a| qualified_names(a, out));
         }
+        // Another module's pattern: `Shapes.Circle(float)`.
+        Type::Pattern(n, args) => {
+            if n.contains('.') {
+                out.push(n.clone());
+            }
+            args.iter().for_each(|a| qualified_names(a, out));
+        }
         Type::Struct(_, args) | Type::Interface(_, args) | Type::Native(_, args) | Type::Rec(_, args) => args.iter().for_each(|a| qualified_names(a, out)),
         Type::List(e) | Type::Pid(e) | Type::Server(e) => qualified_names(e, out),
         Type::Fn(ps, r) => {
@@ -478,6 +496,13 @@ fn has_qualified(t: &Type) -> bool {
     let mut names = Vec::new();
     qualified_names(t, &mut names);
     !names.is_empty()
+}
+
+/// `t`, written in module `from`, with other modules' types (and patterns)
+/// replaced by their definitions.
+pub(crate) fn expand_types(from: &Module, t: &Type, modules: &dyn Fn(&str) -> Option<Module>) -> Result<Type, String> {
+    let t = if crate::patterns::has_pattern(t) { crate::patterns::type_shapes(from, t, modules)? } else { t.clone() };
+    t.resolve(&|n, a| expand(from, n, a, modules, &mut Vec::new())).and_then(|t| recheck(&t))
 }
 
 /// `name` (written in module `from`, with type arguments `args`) as its
@@ -584,6 +609,7 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
         // the arguments they are given here.
         let t = lenient(|| {
             d.ty.subst(&|v| d.params.iter().position(|p| p == v).map(|i| args[i].clone()))
+                .and_then(|b| if crate::patterns::has_pattern(&b) { crate::patterns::type_shapes(&target, &b, modules) } else { Ok(b) })
                 .and_then(|b| b.resolve(&|n, a| expand(&target, n, a, modules, &mut stack.clone())))
         });
         stack.pop();
