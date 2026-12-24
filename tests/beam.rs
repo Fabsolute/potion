@@ -8426,7 +8426,7 @@ fn potion_doc() {
     // stray `///` is a warning; test files are left out; `-o`.
     std::fs::write(
         root.join("src/notes.potion"),
-        "namespace GeoTools;\n\n/// Notes, first part.\npartial module Notes {\n    /// Says what `n` is.\n    export function kind(n: int): atom;\n    function kind(0) -> #zero;\n    function kind(_) -> #other;\n}\n",
+        "namespace GeoTools;\n\n/// Notes, first part.\npartial module Notes {\n    /// Says what `n` is.\n    export function kind(n: int): atom;\n    function kind(0) -> #zero;\n    function kind(_) -> #other;\n\n    /// A note and its number.\n    export pattern Note(n: int) -> (#note, n);\n    pattern Hidden(n: int) -> (#hidden, n);\n}\n",
     )
     .unwrap();
     std::fs::write(
@@ -8437,12 +8437,15 @@ fn potion_doc() {
     std::fs::write(root.join("src/notes.test.potion"), "namespace GeoTools;\n\npartial module Notes {\n    test \"kinds\" {\n        assert kind(0) == #zero;\n    }\n}\n").unwrap();
     let (code, stdout, stderr) = potion(&["doc", "-o", "pages"]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(stderr.contains("warning: `///` documents the module, struct, server, supervisor, interface, function or `type` right below it, and there is none here") && stderr.contains("notes.more.potion:7:9"), "{stderr}");
+    assert!(stderr.contains("warning: `///` documents the module, struct, server, supervisor, interface, function, `type` or `pattern` right below it, and there is none here") && stderr.contains("notes.more.potion:7:9"), "{stderr}");
     let notes = std::fs::read_to_string(root.join("pages/GeoTools.Notes.html")).unwrap();
     assert!(notes.contains("<p>Notes, first part.</p>\n<p>Second part.</p>"), "{notes}");
     assert!(notes.contains("<span class=\"k\">function</span> kind(n: int): atom</code>"), "{notes}");
     assert!(notes.contains("Says what <code>n</code> is.") && notes.contains("The text."), "{notes}");
     assert!(!notes.contains("kinds"), "{notes}");
+    // Exported patterns, with their shapes.
+    assert!(notes.contains("<h2>Patterns</h2>") && notes.contains("id=\"pattern.Note\"") && notes.contains("A note and its number."), "{notes}");
+    assert!(notes.contains("<span class=\"k\">pattern</span> <a href=\"GeoTools.Notes.html#pattern.Note\">Note</a>(n: int) -&gt; (#note, n)") && !notes.contains("Hidden"), "{notes}");
     // The editor's check keeps the documentation.
     let path = root.join("src/area.potion");
     let m = potion::check_file(&path, &std::fs::read_to_string(&path).unwrap(), &[]).unwrap();

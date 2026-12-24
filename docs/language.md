@@ -3035,8 +3035,8 @@ module Area {
 ```
 
 - `///` lines right above a module, struct, server, supervisor,
-  interface, function, `call`, `cast` or `type` are its documentation, in
-  Markdown. `//` lines are never documentation.
+  interface, function, `call`, `cast`, `type` or `pattern` are its
+  documentation, in Markdown. `//` lines are never documentation.
 - A function written as clauses has it above the first line (the
   signature). The parts of a `partial` declaration may each have some
   above their own line: the texts are joined, the main file's first.
@@ -3051,7 +3051,7 @@ module Area {
 module Notes {
     export function f(): int {
         /// one
-        // warning: `///` documents the module, struct, server, supervisor, interface, function or `type` right below it, and there is none here
+        // warning: `///` documents the module, struct, server, supervisor, interface, function, `type` or `pattern` right below it, and there is none here
         return 1;
     }
 }

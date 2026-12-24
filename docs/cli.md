@@ -113,8 +113,9 @@ cd examples/geo_tools && potion doc   # wrote .../doc/index.html (6 declarations
   declaration with the first sentence of its documentation.
 - Each module, struct, server, supervisor and interface has a page
   (`GeoTools.Area.html`): how it is declared (a supervisor with its
-  children), its documentation, and its exported types, `call`s, `cast`s
-  and functions, each with its signature in Potion and its documentation.
+  children), its documentation, and its exported types, patterns (with
+  their shapes), `call`s, `cast`s and functions, each with its signature in
+  Potion and its documentation.
   Items without documentation are listed too; private ones never are, nor
   the lib's modules, nor test files.
 - The documentation is Markdown (see
@@ -122,7 +123,7 @@ cd examples/geo_tools && potion doc   # wrote .../doc/index.html (6 declarations
   backticks that has a page or an item, `` `Area` ``, `` `Area.square` ``
   (the end of the full name is enough when it is the only match) or an
   item of the same page, `` `square` ``, is a link; so are the names of
-  documented declarations and types in signatures.
+  documented declarations, types and patterns in signatures.
 - Every page has a search box (`/` focuses it): it looks through the names
   and the first sentences. The pages need no server: open
   `doc/index.html`.

@@ -1435,7 +1435,7 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
     let mut out: Vec<Warning> = module.lints.clone();
     for &span in &module.docs.stray {
         out.push(Warning::new(
-            "`///` documents the module, struct, server, supervisor, interface, function or `type` right below it, and there is none here: write `//` for a comment",
+            "`///` documents the module, struct, server, supervisor, interface, function, `type` or `pattern` right below it, and there is none here: write `//` for a comment",
             span,
         ));
     }

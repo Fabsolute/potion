@@ -27,7 +27,7 @@ pub struct Page {
 #[derive(Debug, Clone)]
 pub struct Item {
     pub name: String,
-    /// `function`, `call`, `cast` or `type`.
+    /// `function`, `call`, `cast`, `type` or `pattern`.
     pub kind: &'static str,
     /// The id of its place on the page.
     pub anchor: String,
@@ -69,6 +69,15 @@ fn page(o: &CompileOutput, m: &Module) -> Page {
             anchor: format!("type.{}", t.name),
             signature: signature(text(t.span), t.span, false),
             doc: m.doc(t.span),
+        }));
+    }
+    for p in m.patterns.iter().filter(|p| p.export) {
+        items.push((p.span, Item {
+            name: p.name.clone(),
+            kind: "pattern",
+            anchor: format!("pattern.{}", p.name),
+            signature: signature(text(p.span), p.span, false),
+            doc: m.doc(p.span),
         }));
     }
     let interface = m.interface.is_some();
@@ -259,11 +268,13 @@ fn code(sig: &str, links: &Links, here: &Page) -> String {
         if word.is_empty() {
             return;
         }
-        if KEYWORDS.contains(&word.as_str()) {
+        // (`pattern` is a word only where a pattern's signature starts.)
+        if KEYWORDS.contains(&word.as_str()) || (word == "pattern" && out.is_empty()) {
             out.push_str(&format!("<span class=\"k\">{word}</span>"));
         } else if word.starts_with(|c: char| c.is_uppercase()) {
-            // A declaration, or a type of one (this page's by its bare name).
-            let ty = |p: &Page, t: &str| p.items.iter().find(|i| i.kind == "type" && i.name == t).map(|i| format!("{}#{}", p.file, i.anchor));
+            // A declaration, or a type or pattern of one (this page's by its
+            // bare name).
+            let ty = |p: &Page, t: &str| p.items.iter().find(|i| (i.kind == "type" || i.kind == "pattern") && i.name == t).map(|i| format!("{}#{}", p.file, i.anchor));
             let url = links.page(word).map(|p| p.file.clone()).or_else(|| match word.rsplit_once('.') {
                 Some((d, t)) => links.page(d).and_then(|p| ty(p, t)),
                 None => ty(here, word),
@@ -357,7 +368,7 @@ pub fn write(title: &str, readme: Option<&str>, pages: &[Page], dir: &Path) -> s
         if let Some(d) = &p.doc {
             main.push_str(&format!("<div class=\"doc\">\n{}</div>\n", markdown(d, &links, Some(p))));
         }
-        for (kind, heading) in [("type", "Types"), ("call", "Calls"), ("cast", "Casts"), ("function", "Functions")] {
+        for (kind, heading) in [("type", "Types"), ("pattern", "Patterns"), ("call", "Calls"), ("cast", "Casts"), ("function", "Functions")] {
             let items: Vec<&Item> = p.items.iter().filter(|i| i.kind == kind).collect();
             if items.is_empty() {
                 continue;
