@@ -1539,7 +1539,7 @@ fn file_level_warnings(module: &Module, siblings: &[&Module], out: &mut Vec<Warn
     for f in std::iter::once(module).chain(siblings.iter().copied()).flat_map(|m| &m.functions) {
         f.body.iter().for_each(|s| extern_calls_stmt(s, &mut called));
     }
-    for ext in &module.externs {
+    for ext in module.externs.iter().filter(|e| e.name != crate::parser::CONFIG_EXTERN) {
         // A Rust call keeps the Rust path as its module.
         let beam = if ext.rust { ext.target.clone() } else { ext.beam_name() };
         for f in ext.functions.iter().filter(|f| !f.export) {
@@ -1604,6 +1604,12 @@ enum Kind {
     /// `let`, or a parameter: may be assigned. The binding's id.
     Var(u32),
     Const,
+}
+
+thread_local! {
+    /// How many union members the pattern being checked is inside: there a
+    /// part that fits no member drops that member, instead of an error.
+    static IN_MEMBER: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 thread_local! {
@@ -4478,7 +4484,7 @@ impl FnCtx<'_> {
             Pattern::Equal(e) => {
                 let vt = self.expr(e, scopes)?;
                 let fits = t.members().iter().any(|m| comparable(m, &vt));
-                if !fits && t.members().len() == 1 {
+                if !fits && t.members().len() == 1 && IN_MEMBER.get() == 0 {
                     return Err(CompileError::new(format!("`{}` is a `{vt}`: it can never equal a value of type `{t}`", var_name(e)), e.span));
                 }
                 Ok(fits.then(Vec::new))
@@ -4557,8 +4563,17 @@ impl FnCtx<'_> {
                     self.normalize_struct(name, fields, *s)?;
                 }
                 let mut per_member: Vec<Vec<(String, Type)>> = Vec::new();
-                for m in &t.members() {
-                    if let Some(b) = self.bind_member(pattern, m, scopes)? {
+                let members = t.members();
+                let several = members.len() > 1;
+                for m in &members {
+                    if several {
+                        IN_MEMBER.set(IN_MEMBER.get() + 1);
+                    }
+                    let b = self.bind_member(pattern, m, scopes);
+                    if several {
+                        IN_MEMBER.set(IN_MEMBER.get() - 1);
+                    }
+                    if let Some(b) = b? {
                         per_member.push(b);
                     }
                 }
@@ -7213,6 +7228,12 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
     // Rows whose first pattern is `_` (or covers the whole column type), without it.
     let defaults = |rows: &[Vec<P>]| -> Vec<Vec<P>> { rows.iter().filter(|r| norm(&r[0]) == P::Any).map(|r| rest_of(r)).collect() };
     let head = norm(&q[0]);
+    // `[k]` (equal to a value) matches some values of any type, never all:
+    // like `_` for the arm itself, and covering nothing for the arms after.
+    if let P::Some(_) = head {
+        let w = useful(&defaults(rows), &q[1..], &tys[1..])?;
+        return Some(std::iter::once(W::Any).chain(w).collect());
+    }
     match t {
         Type::Tuple(ts) => {
             let n = ts.len();
@@ -8283,6 +8304,27 @@ mod tests {
         err("function f(x: int): R { let y = x?; return (:ok, y); }", "needs a value with an `(:ok, value)`");
         err("function g(): R { return (:ok, 1); } function f(b: bool): R { let x = b && g()? == 1; return (:ok, 1); }", "cannot be used here");
         err("function g(): R { return (:ok, 1); } function f(x: int): R { return match (x) { _ -> (:ok, g()?) }; }", "cannot be used here");
+    }
+
+    #[test]
+    fn keyword_patterns() {
+        let run = |body: &str| -> Result<(), String> {
+            let src = format!("module M {{ {body} }}");
+            let mut m = parse(lex(&src).map_err(|e| e.message)?).map_err(|e| e.message)?;
+            super::check(&mut m).map_err(|e| e.message)
+        };
+        // `[k]: m` on a list that also has string keys.
+        run("function f(xs: [a: int, b: int, \"y\": int]): int { const k = :b; return match (xs) { [a: n, [k]: m, \"y\": z, ...rest] -> n + m + z, _ -> 0 }; }").unwrap();
+        // `[k]` matches some values: the `_` after it can run, and without it `[]` is missing.
+        run("function f(xs: [a: int, b: int]): int { const k = :b; return match (xs) { [a: n, [k]: m, ...rest] -> n + m, _ -> 0 }; }").unwrap();
+        let e = run("function f(xs: [a: int, b: int]): int { const k = :b; return match (xs) { [a: n, [k]: m, ...rest] -> n + m }; }").unwrap_err();
+        assert!(e.contains("does not cover `[]`"), "{e}");
+        let e = run("function f(xs: (int, int)): int { const k = (1, 2); return match (xs) { ==k -> 1 }; }").unwrap_err();
+        assert!(e.contains("does not cover"), "{e}");
+        run("function f(xs: (int, int)): int { const k = (1, 2); return match (xs) { ==k -> 1, _ -> 0 }; }").unwrap();
+        // A value that fits no member is still an error.
+        let e = run("function f(x: string): int { const k = :b; return match (x) { ==k -> 1, _ -> 0 }; }").unwrap_err();
+        assert!(e.contains("it can never equal a value of type `string`"), "{e}");
     }
 
     #[test]

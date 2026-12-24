@@ -24,6 +24,7 @@
 //!
 //! [application]            # optional: the project is an OTP application
 //! supervisor = "App"       # started with it, after its dependencies
+//! sys_config = "config/sys.config"   # optional: settings read as the VM boots
 //!
 //! [env]                    # optional: `.env` files for `run` and `start`
 //! files = [".env", ".env.local"]
@@ -78,6 +79,9 @@ pub struct Project {
     /// `[application] supervisor = "App"`: the project is an OTP application
     /// that starts this supervisor. `None`: a library.
     pub application: Option<String>,
+    /// `[application] sys_config = "config/sys.config"`: an Erlang config
+    /// file the VM reads as it boots (`-config`), absolute.
+    pub sys_config: Option<PathBuf>,
     /// `[env] files = [...]`: `.env` files read by `run` and `start`,
     /// absolute (relative ones joined to `root`), in order.
     pub env_files: Vec<PathBuf>,
@@ -144,6 +148,7 @@ struct EnvSection {
 #[serde(deny_unknown_fields)]
 struct ApplicationSection {
     supervisor: String,
+    sys_config: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -366,6 +371,13 @@ impl Project {
             }
             rust_dependencies.push((name, value.to_string()));
         }
+        let sys_config = match parsed.application.as_ref().and_then(|a| a.sys_config.as_ref()) {
+            Some(f) if !f.ends_with(".config") => {
+                return Err(format!("[application] `sys_config = \"{f}\"` names an Erlang config file, whose name ends in `.config`"));
+            }
+            Some(f) => Some(root.join(f)),
+            None => None,
+        };
         let application = parsed.application.map(|a| a.supervisor);
         if let Some(s) = &application {
             let valid = !s.is_empty()
@@ -389,6 +401,7 @@ impl Project {
             has_env,
             include_erlang: parsed.release.is_none_or(|r| r.include_erlang),
             application,
+            sys_config,
             rust: parsed.build.rust,
             rust_dependencies,
             name: parsed.project.name,

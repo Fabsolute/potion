@@ -8678,3 +8678,160 @@ fn keyword_lists() {
         assert!(e.contains(error), "{body}: {e}");
     }
 }
+
+#[test]
+fn config_block() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // The example: the block runs after the `.env` files, before the
+    // application starts, and wins over sys.config.
+    let root = out_dir("config_example");
+    copy_dir(Path::new("examples/config"), &root);
+    let _ = std::fs::remove_dir_all(root.join("_build"));
+    let potion = |dir: &Path, args: &[&str], env: &[(&str, &str)]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_potion"));
+        c.args(args).current_dir(dir).env_remove("DB_URL").stdin(std::process::Stdio::null());
+        c.envs(env.iter().copied());
+        let o = c.output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).trim().to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let (ok, out, err) = potion(&root, &["run", "Shop", "settings"], &[]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "{eur,<<\"postgres://localhost/shop_dev\">>,5,warning}");
+    let (_, out, _) = potion(&root, &["run", "Shop", "settings"], &[("DB_URL", "postgres://db/live")]);
+    assert_eq!(out, "{eur,<<\"postgres://db/live\">>,5,warning}");
+    // `potion test` runs it too.
+    std::fs::create_dir_all(root.join("test")).unwrap();
+    std::fs::write(
+        root.join("test/settings.test.potion"),
+        "module SettingsTest {\n    test \"reads the config\" {\n        assert Shop.setting(:pool_size) == 5;\n    }\n}\n",
+    )
+    .unwrap();
+    let (ok, out, err) = potion(&root, &["test"], &[]);
+    assert!(ok && out.contains("all passed"), "{out}{err}");
+    // A missing `Env.require` stops the start with one line.
+    std::fs::remove_file(root.join(".env")).unwrap();
+    let (ok, _, err) = potion(&root, &["run", "Shop", "settings"], &[]);
+    assert!(!ok && err.contains("error: the config block failed: the environment variable DB_URL is not set"), "{err}");
+    // A missing sys.config is named.
+    std::fs::write(root.join(".env"), "DB_URL=x\n").unwrap();
+    std::fs::rename(root.join("config/sys.config"), root.join("config/old.config")).unwrap();
+    let (ok, _, err) = potion(&root, &["run", "Shop", "settings"], &[]);
+    assert!(!ok && err.contains("sys.config (`sys_config` in potion.toml) is not there"), "{err}");
+    std::fs::rename(root.join("config/old.config"), root.join("config/sys.config")).unwrap();
+    // One block in a program.
+    std::fs::write(root.join("src/again.potion"), "config {\n    shop: [pool_size: 1],\n}\n").unwrap();
+    let (ok, _, err) = potion(&root, &["build"], &[]);
+    assert!(!ok && err.contains("a program has one `config` block, and") && err.contains("has one too"), "{err}");
+    std::fs::remove_file(root.join("src/again.potion")).unwrap();
+    let message = compile_error(&[("C.potion", "config {\n    shop: [a: 1],\n    shop: [b: 2],\n}\nmodule C {}\n")], &potion::Options::default());
+    assert!(message.contains("`shop` is set twice in `config`"), "{message}");
+
+    // The release: sys.config is packed, the block runs at start.
+    let (ok, _, err) = potion(&root, &["release"], &[]);
+    assert!(ok, "{err}");
+    let pkg = root.join("unpacked");
+    std::fs::create_dir_all(&pkg).unwrap();
+    assert!(Command::new("tar").arg("-xzf").arg(root.join("_build/release/shop-0.1.0.tar.gz")).arg("-C").arg(&pkg).status().unwrap().success());
+    assert!(pkg.join("releases/0.1.0/sys.config").is_file());
+    let bin = |env: &[(&str, &str)]| {
+        let o = Command::new(pkg.join("bin/shop")).args(["run", "Shop", "settings"]).current_dir(std::env::temp_dir()).env_remove("DB_URL").envs(env.iter().copied()).output().unwrap();
+        (String::from_utf8_lossy(&o.stdout).trim().to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let (out, err) = bin(&[("DB_URL", "postgres://db/live")]);
+    assert_eq!(out, "{eur,<<\"postgres://db/live\">>,5,warning}", "{err}");
+    let (_, err) = bin(&[]);
+    assert!(err.contains("the environment variable DB_URL is not set"), "{err}");
+
+    // A package's block is not the program's.
+    let base = out_dir("config_package");
+    let lib_dir = base.join("geo_tools");
+    let app = base.join("geo_app");
+    copy_dir(Path::new("examples/geo_tools"), &lib_dir);
+    copy_dir(Path::new("examples/geo_app"), &app);
+    for d in [&lib_dir, &app] {
+        let _ = std::fs::remove_dir_all(d.join("_build"));
+    }
+    std::fs::write(lib_dir.join("src/config.potion"), "config {\n    geo_tools: [from: :package],\n}\n").unwrap();
+    std::fs::write(
+        app.join("src/config.potion"),
+        "extern module application {\n    unchecked function get_env(app: atom, key: atom): Option<atom>;\n}\n\nconfig {\n    geo_tools: [from: :program],\n}\n\nmodule Settings {\n    export function from(): Option<atom> -> application.get_env(:geo_tools, :from);\n}\n",
+    )
+    .unwrap();
+    let (ok, out, err) = potion(&app, &["run", "Settings", "from"], &[]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "{ok,program}");
+    std::fs::remove_file(app.join("src/config.potion")).unwrap();
+    let (ok, out, err) = potion(&app, &["run", "Plan", "demo"], &[]);
+    assert!(ok && !out.is_empty(), "{err}");
+    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn config_block_watch() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    use std::io::BufRead;
+    // `potion start --watch`: a changed block starts the program again;
+    // other code in its file does not; a failed start waits for a save.
+    let root = out_dir("config_watch");
+    copy_dir(Path::new("examples/config"), &root);
+    let _ = std::fs::remove_dir_all(root.join("_build"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_potion"))
+        .args(["start", "--watch"])
+        .current_dir(&root)
+        .env_remove("DB_URL")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    for stream in [Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(child.stderr.take().unwrap())] {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stream).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+    }
+    let mut seen: Vec<String> = Vec::new();
+    let mut wait = |text: &str| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::time::Instant::now() < end {
+            if let Ok(line) = rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                seen.push(line.clone());
+                if line.contains(text) {
+                    return seen.clone();
+                }
+            }
+        }
+        panic!("no `{text}` in {seen:#?}");
+    };
+    let file = root.join("src/Config.potion");
+    let source = std::fs::read_to_string(&file).unwrap();
+    let save = |text: &str| {
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::fs::write(&file, text).unwrap();
+    };
+    wait("watching for changes");
+    save(&format!("{source}// a note\n"));
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    save(&source.replace("pool_size: 5", "pool_size: 6"));
+    let lines = wait("the config block changed: starting the program again");
+    assert_eq!(lines.iter().filter(|l| l.contains("starting the program again")).count(), 1, "{lines:#?}");
+    wait("watching for changes");
+    save(&source.replace("Env.require(\"DB_URL\")", "Env.require(\"POTION_NOPE\")"));
+    wait("the environment variable POTION_NOPE is not set");
+    wait("the program did not start: it starts again at the next save");
+    save(&source);
+    wait("watching for changes");
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&root);
+}

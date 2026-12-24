@@ -222,6 +222,17 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         }
         let at = |w: &str| p.word(w) && matches!(p.tok_at(1), Some(Tok::Ident(_)));
         let (at_struct, at_server, at_supervisor, at_interface) = (at("struct"), at("server"), at("supervisor"), at("interface"));
+        // `config { ... }`: `config` is a word only here.
+        if !partial && p.word("config") && p.tok_at(1) == Some(&Tok::LBrace) {
+            let mut d = p.config_block()?;
+            d.namespace = namespace.clone();
+            d.uses = uses.clone();
+            if let Some(prev) = decls.iter().find(|m| m.name == CONFIG_MODULE) {
+                return Err(CompileError::new(format!("a file has one `config` block (the first is on line {})", prev.span.line), d.span));
+            }
+            decls.push(d);
+            continue;
+        }
         if !at_struct && !at_server && !at_supervisor && !at_interface && !matches!(p.peek(), Tok::Module | Tok::Pure) {
             break;
         }
@@ -266,13 +277,13 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         if let Some(prev) = decls.iter().find(|m| m.name == d.name) {
             return Err(CompileError::new(format!("`{}` is already declared in this file (as a {})", d.name, prev.kind()), d.span));
         }
-        if d.is_module() && decls.iter().any(|m| m.is_module()) {
+        if d.is_module() && decls.iter().any(|m| m.is_module() && m.name != CONFIG_MODULE) {
             return Err(CompileError::new("a file has one `module` (it may also declare structs, servers and supervisors)", d.span));
         }
         decls.push(d);
     }
     if decls.is_empty() {
-        return Err(p.unexpected("`module`, `struct`, `server`, `supervisor` or `interface`"));
+        return Err(p.unexpected("`module`, `struct`, `server`, `supervisor`, `interface` or `config`"));
     }
     while *p.peek() == Tok::Extern {
         externs.push(p.extern_module()?);
@@ -280,16 +291,59 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     p.expect(Tok::Eof)?;
     let stray = attach_docs(&p.tokens, &mut decls);
     // The file's module comes first; it holds the file's extern declarations.
-    let main = decls.iter().position(|m| m.is_module()).unwrap_or(0);
+    let main = decls
+        .iter()
+        .position(|m| m.is_module() && m.name != CONFIG_MODULE)
+        .or_else(|| decls.iter().position(|m| m.is_module()))
+        .unwrap_or(0);
     let mut module = decls.remove(main);
     module.docs.stray = stray;
     // Every declaration can call the file's extern modules.
     for d in decls.iter_mut() {
         d.externs = externs.clone();
+        if d.name == CONFIG_MODULE {
+            d.externs.push(config_extern(d.span));
+        }
     }
     module.externs = externs;
+    if module.name == CONFIG_MODULE {
+        module.externs.push(config_extern(module.span));
+    }
     module.structs = decls;
     Ok(module)
+}
+
+/// The module a `config { ... }` block becomes: its function `apply()` sets
+/// the applications' environments (see `potion run`).
+pub const CONFIG_MODULE: &str = "Config@";
+
+/// The name `apply()` calls Erlang's `application` module by.
+pub const CONFIG_EXTERN: &str = "PotionConfigApplication";
+
+/// `application:set_env/2`, as `config`'s `apply()` calls it.
+fn config_extern(span: Span) -> ExternModule {
+    let param = |name: &str, ty: Type| Param { name: name.into(), ty, span, default: None, label: None };
+    ExternModule {
+        name: CONFIG_EXTERN.into(),
+        target: "application".into(),
+        elixir: false,
+        rust: false,
+        functions: vec![ExternFunction {
+            name: "set_env".into(),
+            target: "set_env".into(),
+            type_params: vec!["T".into()],
+            params: vec![
+                param("config", Type::list(Type::Tuple(vec![Type::Atom, Type::list(Type::Var("T".into()))]))),
+                param("options", Type::list(Type::Tuple(vec![Type::Atom, Type::Bool]))),
+            ],
+            ret: Type::AtomLit("ok".into()),
+            unchecked: true,
+            export: false,
+            body: None,
+            span,
+        }],
+        span,
+    }
 }
 
 /// Gives the `///` lines of `tokens` to the declarations, functions and
@@ -1200,6 +1254,90 @@ impl Parser {
     }
 
     /// `supervisor App(strategy: :one_for_one) { child cache = Cache(); child payments = Payments; }`
+    /// `config { logger: [level: :info], my_dep: [pool_size: 5] }`: the
+    /// settings of applications, set when the program starts.
+    fn config_block(&mut self) -> Result<Module> {
+        let span = self.advance().span;
+        self.expect(Tok::LBrace)?;
+        let mut apps: Vec<String> = Vec::new();
+        let mut body = Vec::new();
+        while *self.peek() != Tok::RBrace {
+            let at = self.span();
+            let app = match self.peek().clone() {
+                Tok::Ident(n) => n,
+                t => match t.keyword() {
+                    Some(k) => k.to_string(),
+                    None => return Err(self.unexpected("an application's name, as in `logger: [level: :info]`")),
+                },
+            };
+            self.advance();
+            if apps.contains(&app) {
+                return Err(CompileError::new(format!("`{app}` is set twice in `config`: give all its settings in one list"), at));
+            }
+            apps.push(app.clone());
+            self.expect(Tok::Colon).map_err(|_| self.unexpected("`:` after the application's name, as in `logger: [level: :info]`"))?;
+            let value = self.expr()?;
+            let entry = Expr::new(ExprKind::Tuple(vec![Expr::new(ExprKind::Atom(app), at), value]), at);
+            let persistent = Expr::new(ExprKind::Tuple(vec![Expr::new(ExprKind::Atom("persistent".into()), at), Expr::new(ExprKind::Bool(true), at)]), at);
+            let call = ExprKind::RemoteCall(
+                CONFIG_EXTERN.into(),
+                "set_env".into(),
+                vec![Expr::new(ExprKind::List(vec![entry]), at), Expr::new(ExprKind::List(vec![persistent]), at)],
+            );
+            body.push(Stmt::Expr { expr: Expr::new(call, at), span: at });
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RBrace).map_err(|_| self.unexpected("`,` or `}` in `config`"))?;
+        let apply = Function {
+            visibility: Visibility::Export,
+            pure: false,
+            portable: false,
+            native: false,
+            inline: false,
+            name: "apply".into(),
+            type_params: Vec::new(),
+            bounds: Vec::new(),
+            params: Vec::new(),
+            ret: Type::Void,
+            receives: None,
+            handler: None,
+            clauses: Clauses::None,
+            body,
+            span,
+        };
+        Ok(Module {
+            name: CONFIG_MODULE.into(),
+            namespace: None,
+            uses: Vec::new(),
+            pure: false,
+            functions: vec![apply],
+            natives: Vec::new(),
+            span,
+            externs: Vec::new(),
+            types: Vec::new(),
+            fields: None,
+            type_params: Vec::new(),
+            type_defaults: Vec::new(),
+            structs: Vec::new(),
+            private_to: None,
+            private_structs: Vec::new(),
+            server: false,
+            supervisor: None,
+            partial: false,
+            parens: false,
+            parts: Vec::new(),
+            migrations: Vec::new(),
+            notes: Vec::new(),
+            lints: Vec::new(),
+            interface: None,
+            implements: Vec::new(),
+            tests: Default::default(),
+            docs: Default::default(),
+        })
+    }
+
     fn supervisor(&mut self) -> Result<Module> {
         let span = self.advance().span;
         let (name, nspan) = self.ident()?;

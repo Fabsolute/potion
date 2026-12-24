@@ -1,0 +1,19 @@
+# Settings of applications: a `config { }` block, run as the program
+# starts, and a sys.config file for what the VM needs as it boots.
+# Run: cd examples/config && potion run Shop settings
+#  or: cd examples/config && DB_URL=postgres://db/live potion run Shop settings
+# Watch: cd examples/config && potion start --watch
+#      (a change to the `config` block starts the program again)
+# Package: cd examples/config && potion release
+
+[project]
+name = "shop"
+version = "0.1.0"
+
+[application]
+supervisor = "App"
+# Read by the VM as it boots (`kernel` settings): a ready Erlang file.
+sys_config = "config/sys.config"
+
+[env]
+files = [".env"]

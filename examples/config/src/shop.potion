@@ -1,0 +1,31 @@
+// Reads the settings that the `config` block set.
+extern module application {
+    unchecked function get_env(app: atom, key: atom): Option<string | int | atom>;
+}
+extern module logger {
+    unchecked function get_primary_config(): map<atom, atom>;
+}
+
+module Shop {
+    export function setting(key: atom): string | int | atom {
+        return match (application.get_env(:shop, key)) {
+            (:ok, value) -> value,
+            :none -> :none,
+        };
+    }
+
+    // `(currency, db_url, pool_size, logger level)`.
+    export function settings(): (string | int | atom, string | int | atom, string | int | atom, atom) {
+        return (setting(:currency), setting(:db_url), setting(:pool_size), logger.get_primary_config()[:level]);
+    }
+}
+
+server Orders(count: int = 0) {
+    export call count(state: Orders): int {
+        return state.count;
+    }
+}
+
+supervisor App {
+    Orders();
+}

@@ -31,6 +31,11 @@ Potion is young. Things that do not exist yet:
   use it (their own supervisor starts what they need). A package with a
   folder dependency cannot be published, and a package's Elixir Hex
   dependencies need Mix (rebar3 alone builds only Erlang ones).
+- The `config` block sets applications' settings only: there is no
+  per-environment block (read `Env` in it instead), and Potion code reads
+  the settings through `extern` (`application:get_env`), with no lib
+  module yet. `bin/<name> update` brings a new block or sys.config into
+  use at the next start, not into the running system.
 - The prompt (`potion repl`) has no tab completion and cannot connect to a
   running `potion start`. A struct declared again
   at the prompt changes the values made after it only. The `.erl` and

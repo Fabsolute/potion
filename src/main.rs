@@ -417,6 +417,8 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         for out in outputs.iter().filter(|o| o.kind != "runtime" && o.kind != "native" && o.package.is_none()) {
             if out.extern_only {
                 println!("ok: extern declarations {}", out.path.display());
+            } else if out.module == potion::parser::CONFIG_MODULE {
+                println!("ok: config block {}", out.path.display());
             } else {
                 println!("ok: {} {}", out.kind, out.module);
             }
@@ -543,13 +545,22 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     // `[application]`: started first (`run`), or only (`start`); not for
     // tests, which start what they need.
     let app = app.filter(|_| cmd != "test");
-    let start_app = app.map(|(p, _)| {
+    // The `config { }` block runs first, before anything starts.
+    let config = if project.is_some() { potion::config_call(&outputs) } else { String::new() };
+    let only_app = app.map(|(p, _)| {
         format!(
             "case application:ensure_all_started({}) of {{ok, _}} -> ok; {{error, Why}} -> io:format(standard_error, \"error: application `~s` did not start: ~tp~n\", [{}, Why]), halt(1) end, ",
             potion::codegen::atom(&p.name),
             potion::codegen::atom(&p.name)
         )
     });
+    let start_app = Some(format!("{config}{}", only_app.clone().unwrap_or_default()));
+    // `[application] sys_config`: read as the VM boots.
+    let boot: Vec<String> = match project.as_ref().and_then(|p| p.sys_config.as_ref()) {
+        Some(f) if !f.is_file() => return Err(format!("error: {} (`sys_config` in {}) is not there", f.display(), potion::project::FILE)),
+        Some(f) => vec!["-config".into(), f.to_string_lossy().into_owned()],
+        None => Vec::new(),
+    };
     // `[env]`: the `.env` files, as the VM's own environment variables (the
     // machine's own values win).
     let env_vars = match project.as_ref() {
@@ -569,17 +580,17 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         let own = out_dir.join(".repl").join(std::process::id().to_string());
         let mut session = potion::repl::Session::new(project.clone(), &opts.files, &search, &own.join("work")).map_err(|e| format!("error: {e}"))?;
         session.native = (options.no_nif, options.beam_fallback);
-        let start = if opts.rest.iter().any(|a| a == "--no-start") { String::new() } else { start_app.unwrap_or_default() };
-        let result = potion::repl::run(potion::repl::Setup { erl, out_dir: out_dir.clone(), own: own.clone(), dep_paths: dep_paths.clone(), env_vars, start, options, session });
+        let start = if opts.rest.iter().any(|a| a == "--no-start") { config } else { start_app.unwrap_or_default() };
+        let result = potion::repl::run(potion::repl::Setup { erl, out_dir: out_dir.clone(), own: own.clone(), dep_paths: dep_paths.clone(), env_vars, boot, start, options, session });
         let _ = std::fs::remove_dir_all(&own);
         return result;
     }
     if let Some(selected) = selected {
-        return run_tests(&erl, out_dir, &dep_paths, &env_vars, &apps, &selected);
+        return run_tests(&erl, out_dir, &dep_paths, &env_vars, &boot, &config, &apps, &selected);
     }
     if cmd == "start" && opts.watch {
         let p = project.as_ref().unwrap();
-        return watch(p, &options, out_dir, &dep_paths, &env_vars, &start_app.unwrap_or_default(), &apps);
+        return watch(p, &options, out_dir, &dep_paths, &env_vars, &boot, &outputs, &only_app.unwrap_or_default(), &apps);
     }
     if cmd == "start" {
         let p = project.as_ref().unwrap();
@@ -588,6 +599,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
             .args(["-noshell", "+pc", "unicode", "-pa"])
             .arg(out_dir)
             .args(dep_paths.iter().flat_map(|p| [std::ffi::OsStr::new("-pa"), p.as_os_str()]))
+            .args(&boot)
             .args(["-eval", &call])
             .envs(env_vars.iter().map(|(k, v)| (k, v)))
             .status()
@@ -619,6 +631,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         .args(["-noshell", "+pc", "unicode", "-pa"])
         .arg(out_dir)
         .args(dep_paths.iter().flat_map(|p| [std::ffi::OsStr::new("-pa"), p.as_os_str()]))
+        .args(&boot)
         .args(["-eval", &call])
         .envs(env_vars.iter().map(|(k, v)| (k, v)))
         .status()
@@ -671,7 +684,8 @@ fn select_tests(outputs: &[potion::CompileOutput], opts: &Opts) -> Result<Vec<Se
 
 /// Runs the tests in a fresh VM, one after another (see
 /// src/runtime/test.erl), and shows what failed.
-fn run_tests(erl: &str, out_dir: &Path, dep_paths: &[PathBuf], env_vars: &[(String, String)], apps: &[String], tests: &[Selected]) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+fn run_tests(erl: &str, out_dir: &Path, dep_paths: &[PathBuf], env_vars: &[(String, String)], boot: &[String], config: &str, apps: &[String], tests: &[Selected]) -> Result<(), String> {
     use std::io::{BufRead, Write};
     // The runner names a test by its place in this list.
     let list: Vec<String> = tests
@@ -683,11 +697,12 @@ fn run_tests(erl: &str, out_dir: &Path, dep_paths: &[PathBuf], env_vars: &[(Stri
         .iter()
         .map(|a| format!("case application:ensure_all_started({}) of {{ok, _}} -> ok; {{error, Why}} -> io:format(standard_error, \"error: application `~s` did not start: ~tp~n\", [{}, Why]), halt(1) end, ", potion::codegen::atom(a), potion::codegen::atom(a)))
         .collect();
-    let call = format!("{started}'Potion.test@':main([{}]).", list.join(", "));
+    let call = format!("{config}{started}'Potion.test@':main([{}]).", list.join(", "));
     let mut child = Command::new(erl)
         .args(["-noshell", "+pc", "unicode", "-pa"])
         .arg(out_dir)
         .args(dep_paths.iter().flat_map(|p| [std::ffi::OsStr::new("-pa"), p.as_os_str()]))
+        .args(boot)
         .args(["-eval", &call])
         .envs(env_vars.iter().map(|(k, v)| (k, v)))
         .stdout(std::process::Stdio::piped())
@@ -784,13 +799,17 @@ fn show_failure(title: &str, result: &serde_json::Value, test: Option<&potion::T
 
 /// `potion start --watch`: runs the application, and loads each saved
 /// change into it (see `potion::watch`). A change that does not build
-/// leaves the running code as it is.
+/// leaves the running code as it is. A changed `config { }` block, or
+/// sys.config, starts the program again in a new VM.
+#[allow(clippy::too_many_arguments)]
 fn watch(
     project: &potion::project::Project,
     options: &potion::Options,
     out_dir: &Path,
     dep_paths: &[PathBuf],
     env_vars: &[(String, String)],
+    boot: &[String],
+    first: &[potion::CompileOutput],
     start_app: &str,
     apps: &[String],
 ) -> Result<(), String> {
@@ -801,36 +820,62 @@ fn watch(
     std::fs::write(&forms, potion::watch::FORMS).map_err(|e| format!("error: {}: {e}", forms.display()))?;
     potion::erlc(&forms, &helper)?;
     let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
-    let call = format!(
-        "{start_app}'Potion.watch@':start(), io:format(\"started ~s, watching for changes (stop with Ctrl-C)~n\", [{}]).",
-        potion::codegen::atom(&project.name)
-    );
-    let mut child = Command::new(&erl)
-        // `+Bd`: Ctrl-C stops the system (no break menu).
-        .args(["-noshell", "+pc", "unicode", "+Bd", "-pa"])
-        .arg(out_dir)
-        .arg("-pa")
-        .arg(&helper)
-        .args(dep_paths.iter().flat_map(|p| [std::ffi::OsStr::new("-pa"), p.as_os_str()]))
-        .args(["-eval", &call])
-        .envs(env_vars.iter().map(|(k, v)| (k, v)))
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("error: could not run `{erl}`: {e}"))?;
-    let mut stdin = child.stdin.take().unwrap();
-    let mut seen = potion::watch::snapshot(project);
+    let start = |config: &str, env_vars: &[(String, String)], boot: &[String]| -> Result<(std::process::Child, std::process::ChildStdin), String> {
+        let call = format!(
+            "{config}{start_app}'Potion.watch@':start(), io:format(\"started ~s, watching for changes (stop with Ctrl-C)~n\", [{}]).",
+            potion::codegen::atom(&project.name)
+        );
+        let mut child = Command::new(&erl)
+            // `+Bd`: Ctrl-C stops the system (no break menu).
+            .args(["-noshell", "+pc", "unicode", "+Bd", "-pa"])
+            .arg(out_dir)
+            .arg("-pa")
+            .arg(&helper)
+            .args(dep_paths.iter().flat_map(|p| [std::ffi::OsStr::new("-pa"), p.as_os_str()]))
+            .args(boot)
+            .args(["-eval", &call])
+            .envs(env_vars.iter().map(|(k, v)| (k, v)))
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("error: could not run `{erl}`: {e}"))?;
+        let stdin = child.stdin.take().unwrap();
+        Ok((child, stdin))
+    };
+    // What a restart is for: the block, and sys.config's name and text.
+    let settings = |p: &potion::project::Project, outputs: &[potion::CompileOutput]| {
+        (potion::config_text(outputs), p.sys_config.clone(), p.sys_config.as_ref().and_then(|f| std::fs::read(f).ok()))
+    };
+    let mut running = Some(start(&potion::config_call(first), env_vars, boot)?);
+    let mut now_settings = settings(project, first);
+    // Set when the program was started again: if that start fails, the
+    // next save tries again.
+    let mut restarted = false;
+    let snapshot = |p: &potion::project::Project| {
+        let mut snap = potion::watch::snapshot(p);
+        if let Some(f) = &p.sys_config {
+            snap.insert(f.clone(), std::fs::metadata(f).and_then(|m| m.modified()).ok());
+        }
+        snap
+    };
+    let mut seen = snapshot(project);
     let mut version = potion::watch::version(project);
     let stage = out_dir.join(".watch").join("stage");
     let target_dir = out_dir.join("native").join("target");
     loop {
         std::thread::sleep(std::time::Duration::from_millis(300));
-        if let Some(status) = child.try_wait().map_err(|e| format!("error: {e}"))? {
-            return if status.success() { Ok(()) } else { Err("error: the Erlang VM exited with an error".into()) };
+        if let Some((child, _)) = running.as_mut() {
+            if let Some(status) = child.try_wait().map_err(|e| format!("error: {e}"))? {
+                if !restarted {
+                    return if status.success() { Ok(()) } else { Err("error: the Erlang VM exited with an error".into()) };
+                }
+                running = None;
+                eprintln!("the program did not start: it starts again at the next save");
+            }
         }
         let now = match potion::project::Project::find(&project.root) {
             Some(Ok(p)) => p,
             Some(Err(e)) => {
-                let snap = potion::watch::snapshot(project);
+                let snap = snapshot(project);
                 if snap != seen {
                     seen = snap;
                     eprintln!("error: {e}\nthe running code is unchanged");
@@ -839,7 +884,7 @@ fn watch(
             }
             None => continue,
         };
-        let snap = potion::watch::snapshot(&now);
+        let snap = snapshot(&now);
         if snap == seen {
             continue;
         }
@@ -852,7 +897,7 @@ fn watch(
             Ok(o) => o,
             Err(e) => {
                 eprint!("{}", e.render());
-                eprintln!("the running code is unchanged");
+                eprintln!("{}", if running.is_some() { "the running code is unchanged" } else { "the program starts again at the next save that builds" });
                 continue;
             }
         };
@@ -871,10 +916,41 @@ fn watch(
             let _ = std::fs::write(out_dir.join(format!("{}.app", now.name)), now.app_file(sup, &modules, apps));
         }
         let new_version = potion::watch::version(&now);
+        let new_settings = settings(&now, &outputs);
+        if new_settings != now_settings || running.is_none() {
+            // Settings are read as the program starts: it starts again.
+            let why = if running.is_none() {
+                "starting the program again"
+            } else if new_settings.0 != now_settings.0 {
+                "the config block changed: starting the program again (the servers' state is lost)"
+            } else {
+                "sys.config changed: starting the program again (the servers' state is lost)"
+            };
+            eprintln!("{why}");
+            if let Some((mut child, stdin)) = running.take() {
+                drop(stdin);
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            let env_now = match potion::dotenv::load(&now.env_files, &|n| std::env::var_os(n).is_some()) {
+                Ok((vars, _)) if !now.env_files.is_empty() => vars,
+                _ => env_vars.to_vec(),
+            };
+            let boot_now: Vec<String> = match &now.sys_config {
+                Some(f) => vec!["-config".into(), f.to_string_lossy().into_owned()],
+                None => Vec::new(),
+            };
+            running = Some(start(&potion::config_call(&outputs), &env_now, &boot_now)?);
+            now_settings = new_settings;
+            restarted = true;
+            version = new_version;
+            continue;
+        }
         if changed.is_empty() {
             continue;
         }
         let line = potion::watch::request(&changed, &version, &new_version);
+        let Some((_, stdin)) = running.as_mut() else { continue };
         if stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush()).is_err() {
             continue;
         }

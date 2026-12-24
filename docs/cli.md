@@ -32,6 +32,9 @@ potion deps  [update]
 
   In a project the first argument is a module name, full name for modules in
   a namespace. Outside a project it is a file, and the file's module runs.
+  In a project, the [`config` block](projects.md#settings-of-applications)
+  runs first, and the `sys_config` file is passed to the VM (also for
+  `start`, `test` and `repl`).
 - `test` builds the tests into `<output>/test` and runs them (see
   [tests](#tests)).
 - `doc` writes HTML pages of the exported declarations (see

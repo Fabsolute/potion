@@ -131,6 +131,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/partial](examples/partial) | one declaration over several files: `partial struct User` in `user.potion` and `user.text.potion`, a `partial server` |
 | [examples/application](examples/application) | an OTP application: `[application] supervisor = "App"` in potion.toml, `potion start` |
 | [examples/settings](examples/settings) | settings from environment variables (`Env.get`, `Env.require` in a supervisor entry) and `.env` files (`[env]` in potion.toml); `potion release` packages it with `bin/settings start` |
+| [examples/config](examples/config) | settings of applications: a `config { }` block, run as the program starts (after `.env`, before the dependencies), and a sys.config file (`[application] sys_config`); `potion start --watch` starts it again when the block changes |
 | [examples/Structs.potion](examples/Structs.potion) | structs: named arguments, `value.f()`, `ada.with_title` as a function value, struct patterns and unions |
 | [examples/RustBodies.potion](examples/RustBodies.potion) | `extern rust` functions with Potion bodies, for `--no-nif`, a Rust module that is not found, and the BEAM copy |
 | [examples/Atoms.potion](examples/Atoms.potion) | lib `Atom` helpers: `Atom.to_string`, `Atom.to_atom`, and `Atom.to_existing_atom` for text from outside |

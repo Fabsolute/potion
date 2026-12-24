@@ -154,6 +154,11 @@ pub fn make(inputs: &Inputs) -> Result<PathBuf, String> {
     let version_dir = extra.join("releases").join(&p.version);
     std::fs::create_dir_all(&version_dir).map_err(io(&version_dir))?;
     std::fs::write(version_dir.join("potion.toml"), packaged_toml(p)).map_err(io(&version_dir))?;
+    // `[application] sys_config`: releases/<vsn>/sys.config, read as the
+    // VM boots.
+    if let Some(f) = &p.sys_config {
+        std::fs::copy(f, version_dir.join("sys.config")).map_err(io(f))?;
+    }
 
     // `bin/<name> update`'s code: releases/<vsn>/potion.
     let tools = extra.join("releases").join(&p.version).join("potion");
@@ -278,6 +283,9 @@ POTION_TOML="$ROOT/releases/$VSN/potion.toml"
 [ -f "$POTION_TOML" ] || POTION_TOML="$ROOT/potion.toml"
 export ROOTDIR BINDIR EMU PROGNAME POTION_ROOT POTION_TOML
 BOOT="$ROOT/releases/$VSN/start"
+# `[application] sys_config`: read as the VM boots.
+CONFIG=""
+[ -f "$ROOT/releases/$VSN/sys.config" ] && CONFIG="$ROOT/releases/$VSN/sys"
 # The node of a started system, `$NAME@localhost`: only on the loopback
 # interface, with a random cookie in var/ (never on a command line). The VM
 # reads it as $HOME/.erlang.cookie, so it runs with HOME=var until the
@@ -325,7 +333,7 @@ case "${{1:-}}" in
             exit 1
         fi
         distribution
-        exec "$BINDIR/erlexec" -boot "$BOOT" -noshell +pc unicode \
+        exec "$BINDIR/erlexec" -boot "$BOOT" ${{CONFIG:+-config "$CONFIG"}} -noshell +pc unicode \
             -kernel inet_dist_use_interface "{{127,0,0,1}}" \
             -eval "$(start_node), $(releases), $(start_app permanent)."
         ;;
@@ -341,7 +349,7 @@ case "${{1:-}}" in
         for a in "$@"; do
             if [ -z "$ARGS" ]; then ARGS="$a"; else ARGS="$ARGS, $a"; fi
         done
-        exec "$BINDIR/erlexec" -boot "$BOOT" -noshell +pc unicode \
+        exec "$BINDIR/erlexec" -boot "$BOOT" ${{CONFIG:+-config "$CONFIG"}} -noshell +pc unicode \
             -eval "$START io:format(\"~tp~n\", ['Potion.$MODULE':'$FUNCTION'($ARGS)]), halt()."
         ;;
     update)

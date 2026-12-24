@@ -665,6 +665,9 @@ fn compile_units(
             return Err(u.err(error));
         }
     }
+    // A package's `config` block is not the program's: only the running
+    // project's counts.
+    units.retain(|u| !(u.package > 0 && u.module.name == parser::CONFIG_MODULE));
     for (k, u) in units.iter().enumerate() {
         if u.module.is_extern_only() {
             continue;
@@ -674,7 +677,9 @@ fn compile_units(
                 path: u.path.clone(),
                 source: u.source.clone(),
                 error: CompileError::new(
-                    if prev.path == u.path {
+                    if u.module.name == parser::CONFIG_MODULE {
+                        format!("a program has one `config` block, and {}:{} has one too", prev.path.display(), prev.module.span.line)
+                    } else if prev.path == u.path {
                         format!("`{}` is declared twice in this file", u.module.name)
                     } else {
                         format!("{} `{}` is also defined in {} (as a {})", u.module.kind(), u.module.name, prev.path.display(), prev.module.kind())
@@ -1212,7 +1217,7 @@ pub fn check_file_open(
 /// declaration's name in `source`, the text of its file (the part its span
 /// names). Extern-only files are free.
 pub fn namespace_error(package: &project::Project, module: &ast::Module, source: &str) -> Option<CompileError> {
-    if package.package.is_none() || module.is_extern_only() {
+    if package.package.is_none() || module.is_extern_only() || module.name == parser::CONFIG_MODULE {
         return None;
     }
     let ns = package.namespace();
@@ -1274,10 +1279,12 @@ fn check_declaration(
     if index.by_content {
         let files = index.module_files(&module.name);
         if let Some(other) = files.iter().find(|p| !externs_same_path(p, path) && !((module.partial || module.tests.part.is_some()) && partial::same_group(p, path))) {
-            return Err(CompileError::new(
-                format!("{} `{}` is also defined in {}", module.kind(), module.name, other.display()),
-                module.span,
-            ));
+            let message = if module.name == parser::CONFIG_MODULE {
+                format!("a program has one `config` block, and {} has one too", other.display())
+            } else {
+                format!("{} `{}` is also defined in {}", module.kind(), module.name, other.display())
+            };
+            return Err(CompileError::new(message, module.span));
         }
     }
     // Which full names the calls may mean, and where those modules are.
@@ -2009,6 +2016,55 @@ fn bodies_module(file: &ast::Module, shared: &externs::Shared) -> Result<Option<
     m.functions.clear();
     inject_extern_bodies(&mut m, shared)?;
     Ok(Some(m))
+}
+
+/// The Erlang code that runs the program's `config { }` block, if the
+/// build has one, before anything starts (`potion run`, `start`, `test`,
+/// `repl`): it stops the VM with a message when the block fails.
+pub fn config_call(outputs: &[CompileOutput]) -> String {
+    if !outputs.iter().any(|o| o.module == parser::CONFIG_MODULE) {
+        return String::new();
+    }
+    format!(
+        "try {}:apply() catch _:ConfigWhy -> io:format(standard_error, \"error: the config block failed: ~ts~n\",          [case ConfigWhy of {{missing_env, ConfigName}} -> [\"the environment variable \", ConfigName, \" is not set\"]; ConfigText when is_binary(ConfigText) -> ConfigText; _ -> io_lib:format(\"~tp\", [ConfigWhy]) end]), halt(1) end, ",
+        codegen::atom(&codegen::beam_module(parser::CONFIG_MODULE))
+    )
+}
+
+/// The `config { }` block of a build as its tokens, without places:
+/// whether it changed, apart from the code around it.
+pub fn config_text(outputs: &[CompileOutput]) -> Option<String> {
+    let out = outputs.iter().find(|o| o.module == parser::CONFIG_MODULE)?;
+    let tokens = lexer::lex(&out.source).ok()?;
+    let mut depth = 0i32;
+    let mut start = None;
+    let mut text = String::new();
+    for (i, t) in tokens.iter().enumerate() {
+        if start.is_none() {
+            if depth == 0 && matches!(&t.tok, lexer::Tok::Ident(w) if w == "config") && tokens.get(i + 1).is_some_and(|n| n.tok == lexer::Tok::LBrace) {
+                start = Some(i);
+            } else {
+                match t.tok {
+                    lexer::Tok::LParen | lexer::Tok::LBracket | lexer::Tok::LBrace => depth += 1,
+                    lexer::Tok::RParen | lexer::Tok::RBracket | lexer::Tok::RBrace => depth -= 1,
+                    _ => {}
+                }
+                continue;
+            }
+        }
+        text.push_str(&format!("{:?}\n", t.tok));
+        match t.tok {
+            lexer::Tok::LParen | lexer::Tok::LBracket | lexer::Tok::LBrace => depth += 1,
+            lexer::Tok::RParen | lexer::Tok::RBracket | lexer::Tok::RBrace => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(text)
 }
 
 /// The options a unit is compiled with: those given, but the prompt's own

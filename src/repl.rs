@@ -907,6 +907,8 @@ pub struct Setup {
     /// This prompt's own folder, removed when it ends.
     pub own: PathBuf,
     pub dep_paths: Vec<PathBuf>,
+    /// `-config <sys.config>`, or nothing.
+    pub boot: Vec<String>,
     pub env_vars: Vec<(String, String)>,
     /// Erlang code run first: starts the `[application]` (empty for none).
     pub start: String,
@@ -995,6 +997,7 @@ fn start_vm(setup: &Setup, printer: Printer) -> Result<Vm, String> {
         .arg("-pa")
         .arg(&helper)
         .args(setup.dep_paths.iter().flat_map(|p| [std::ffi::OsStr::new("-pa"), p.as_os_str()]))
+        .args(&setup.boot)
         .args(["-eval", &format!("{}'Potion.repl@':main().", setup.start)])
         .envs(setup.env_vars.iter().map(|(k, v)| (k, v)))
         .stdin(std::process::Stdio::piped())

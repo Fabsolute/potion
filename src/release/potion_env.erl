@@ -5,6 +5,10 @@
 %% a later file wins over an earlier one, relative paths start at the
 %% folder of potion.toml, one warning when none of the files exists, and a
 %% malformed line stops the start with its file and line.
+%%
+%% Then it runs the program's `config { }` block (module 'Potion.Config@',
+%% if the program has one), so that the settings are there before the
+%% dependencies start.
 -module(potion_env).
 -behaviour(application).
 -behaviour(supervisor).
@@ -21,7 +25,25 @@ start(_Type, _Args) ->
                     erlang:halt(1)
             end
     end,
+    config(),
     supervisor:start_link(?MODULE, []).
+
+%% The `config { }` block, as `potion run` runs it.
+config() ->
+    case code:ensure_loaded('Potion.Config@') of
+        {module, _} ->
+            try 'Potion.Config@':apply()
+            catch _:Why ->
+                Text = case Why of
+                           {missing_env, Name} -> ["the environment variable ", Name, " is not set"];
+                           B when is_binary(B) -> B;
+                           _ -> io_lib:format("~tp", [Why])
+                       end,
+                io:format(standard_error, "error: the config block failed: ~ts~n", [Text]),
+                erlang:halt(1)
+            end;
+        _ -> ok
+    end.
 
 stop(_State) -> ok.
 
