@@ -5586,6 +5586,17 @@ fn idle_timeout_and_terminate() {
                  1 =:= 'Potion.Room':enter(R4) end",
                 wait(4)
             ),
+            // `start` right after a key's server closed for being idle, while
+            // its supervisor is still closing (held here): it waits for it.
+            &format!(
+                "begin {}, {{ok, R7}} = 'Potion.IdleUse':opened(7), 1 = 'Potion.Room':enter(R7), \
+                 P7 = 'Potion.keyed@':'lookup@'({{'Potion.Hotel.Room', 7}}), \
+                 [S7] = [S || {{7, S, _, _}} <- supervisor:which_children('Potion.Hotel.Room')], erlang:suspend_process(S7), \
+                 ok = Wait7(fun() -> not is_process_alive(P7) end, 100), Me7 = self(), \
+                 spawn(fun() -> Me7 ! {{opened7, 'Potion.IdleUse':opened(7)}} end), timer:sleep(50), erlang:resume_process(S7), \
+                 receive {{opened7, {{ok, _}}}} -> 1 =:= 'Potion.Room':enter(R7) after 2000 -> false end end",
+                wait(7)
+            ),
         ],
     );
     let errors: &[(&str, &str)] = &[

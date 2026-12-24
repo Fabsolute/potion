@@ -104,23 +104,10 @@ whereis_name({Pool, Key} = Name) ->
         Pid -> Pid
     end.
 
-%% Opens the key's server; if its old supervisor is still closing, waits
-%% for it first (at most a second).
+%% Opens the key's server, if it can.
 reopen(Pool, Key) ->
-    Spec = #{id => Key, start => {'Potion.keyed@', 'key@', [Pool, Key]}, restart => temporary, type => supervisor},
-    case catch supervisor:start_child(Pool, Spec) of
-        {error, {already_started, Old}} when is_pid(Old) ->
-            case 'lookup@'({Pool, Key}) of
-                undefined ->
-                    Ref = erlang:monitor(process, Old),
-                    receive
-                        {'DOWN', Ref, process, Old, _} -> _ = (catch supervisor:start_child(Pool, Spec)), ok
-                    after 1000 -> erlang:demonitor(Ref, [flush]), ok
-                    end;
-                _ -> ok
-            end;
-        _ -> ok
-    end.
+    _ = (catch open(Pool, Key)),
+    ok.
 
 %% A call to a key's server. One that ends with noproc or normal was not
 %% taken (the server was closed, or closing for being idle): it is sent
@@ -139,11 +126,35 @@ via(Pool, Key) -> {via, 'Potion.keyed@', {Pool, Key}}.
 %% Starts the key's server: ok, or already_started (one start wins: the
 %% pool starts its children one at a time). Raises if it cannot start.
 open(Pool, Key) ->
+    open(Pool, Key, erlang:monotonic_time(millisecond) + 1000).
+
+open(Pool, Key, Deadline) ->
     Spec = #{id => Key, start => {'Potion.keyed@', 'key@', [Pool, Key]}, restart => temporary, type => supervisor},
     case supervisor:start_child(Pool, Spec) of
         {ok, _} -> ok;
+        {error, {already_started, Old}} when is_pid(Old) ->
+            case settled(Pool, Key, Old, Deadline) of
+                gone -> open(Pool, Key, Deadline);
+                running -> already_started
+            end;
         {error, {already_started, _}} -> already_started;
         {error, Reason} -> erlang:error({server_start_failed, Pool, Key, Reason})
+    end.
+
+%% The key has a supervisor, Old, but no server: Old is closing (its server
+%% just closed for being idle) or starting its server again after a crash.
+%% Waits, at most until Deadline, for Old to be gone (the key can be
+%% started) or for the server to run again (it is already started).
+settled(Pool, Key, Old, Deadline) ->
+    Late = erlang:monotonic_time(millisecond) > Deadline,
+    case 'lookup@'({Pool, Key}) of
+        undefined when Late -> running;
+        undefined ->
+            case erlang:is_process_alive(Old) of
+                false -> gone;
+                true -> timer:sleep(2), settled(Pool, Key, Old, Deadline)
+            end;
+        _ -> running
     end.
 
 %% `App.Cart(42)`: opened first unless running, or `manual`, or the pool is
