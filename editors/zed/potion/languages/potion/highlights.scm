@@ -15,6 +15,7 @@
 (elixir) @keyword
 (rust) @keyword
 (unchecked) @keyword
+(defer) @keyword
 
 [
   "return"
