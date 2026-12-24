@@ -643,6 +643,7 @@ fn block(s: &mut String, cx: &Ctx, stmts: &[Stmt], lvl: usize) {
 
 fn expr(m: &str, e: &Expr) -> String {
     match &e.kind {
+        ExprKind::TypeArgs(inner, _) => expr(m, inner),
         ExprKind::Int(text) => match text.parse::<i64>() {
             Ok(n) => format!("{n}i64"),
             // A literal beyond i64: only the BEAM can handle this function.

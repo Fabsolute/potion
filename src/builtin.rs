@@ -24,6 +24,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("File.potion", include_str!("../lib/File.potion")),
     ("Float.potion", include_str!("../lib/Float.potion")),
     ("Int.potion", include_str!("../lib/Int.potion")),
+    ("Json.potion", include_str!("../lib/Json.potion")),
     ("List.potion", include_str!("../lib/List.potion")),
     ("Map.potion", include_str!("../lib/Map.potion")),
     ("Option.potion", include_str!("../lib/Option.potion")),
@@ -52,17 +53,39 @@ pub fn source_of(name: &str) -> Option<(&'static str, &'static str)> {
 
 /// The parsed lib modules (types resolved), in [`FILES`] order.
 pub fn modules() -> &'static [Module] {
-    static MODULES: OnceLock<Vec<Module>> = OnceLock::new();
-    MODULES.get_or_init(|| {
-        FILES
+    /// The modules, and the recursive types they define (`Json.Json`).
+    type Lib = (Vec<Module>, Vec<(String, (Vec<String>, crate::ast::Type))>);
+    static MODULES: OnceLock<Lib> = OnceLock::new();
+    thread_local! {
+        static DEFINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    let (modules, recursive) = MODULES.get_or_init(|| {
+        let before = crate::ast::recursive_names();
+        let modules = FILES
             .iter()
             .map(|(file, text)| {
                 crate::lexer::lex(text)
                     .and_then(|t| crate::parser::parse_lib(t, true))
                     .unwrap_or_else(|e| panic!("lib/{file}: {}", e.render(file, text)))
             })
-            .collect()
-    })
+            .collect();
+        let recursive = crate::ast::recursive_names()
+            .into_iter()
+            .filter(|n| !before.contains(n))
+            .filter_map(|n| crate::ast::recursive_definition(&n).map(|d| (n, d)))
+            .collect();
+        (modules, recursive)
+    });
+    // Recursive types are known per thread: the lib's, in every thread that
+    // uses the lib.
+    if !DEFINED.with(|d| d.replace(true)) {
+        for (name, (params, body)) in recursive {
+            if crate::ast::recursive_definition(name).is_none() {
+                crate::ast::define_recursive(name, params.clone(), body.clone());
+            }
+        }
+    }
+    modules
 }
 
 /// The built-in function `name` as `lib/Core.potion` declares it (`native
@@ -125,7 +148,7 @@ mod tests {
         assert_eq!(on_disk, listed, "add new lib files to builtin::FILES");
         assert_eq!(super::modules().len(), super::FILES.len());
         let names: Vec<&str> = super::prelude().iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["Failure", "ExitReason", "Down", "Topic", "Result", "Option", "FileError"]);
+        assert_eq!(names, ["Failure", "ExitReason", "Down", "Topic", "Result", "Option", "FileError", "Json"]);
         assert_eq!(super::source_of("Core").map(|(f, _)| f), Some("Core.potion"));
         // Core declares every type the compiler implements.
         let core = &super::modules()[0];

@@ -2903,7 +2903,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
@@ -5075,6 +5075,95 @@ fn dates_and_times() {
     let user = "module U { export function demo(): string { return DateTime(0).to_string(); } }";
     let message = compile_error(&[("Date.potion", own), ("U.potion", user)], &potion::Options::default());
     assert!(message.contains("the lib's `DateTime` uses the lib's `Date`, which your `Date`"), "{message}");
+}
+
+#[test]
+fn json_and_type_arguments() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("json");
+    let outs = build_bodies(&[("JsonData.potion", &read_example("JsonData.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &["'Potion.JsonData':demo() =:= {{ok, [<<\"Ada\">>, <<\"Bo\">>]}, <<\"{\\\"name\\\":\\\"Bo\\\",\\\"email\\\":null,\\\"tier\\\":\\\"free\\\",\\\"since\\\":\\\"2025-01-15\\\",\\\"addresses\\\":[],\\\"tags\\\":{}}\">>, {error, <<\"[0].since: expected a date (\\\"2026-12-24\\\"), found \\\"2025-02-30\\\"\">>}, <<\"[1.5,2.0]\">>, 2, none}"],
+    );
+    let src = r#"struct P(x: float, n: int64 = 1, kind: :a | :b | :null = :null, at: Option<DateTime>) {}
+struct Tree(label: string, kids: list<Tree> = []) {}
+struct Page<T>(items: list<T>, next: Option<int>) {}
+struct Box<T>(item: T) {
+    export function get<T>(b: Box<T>): T -> b.item;
+}
+module M {
+    function err<T>(r: Result<T, string>): string;
+    function err((:ok, _)) -> "ok";
+    function err((:error, e)) -> e;
+
+    function empty<T>(): list<T> -> [];
+
+    export function all(): list<bool> {
+        const p = Json.decode<P>("{\"x\": 3, \"kind\": \"b\", \"at\": \"2026-12-24T10:00:00+01:00\", \"extra\": [1]}");
+        const t = Json.decode<Tree>("{\"label\": \"a\", \"kids\": [{\"label\": \"b\", \"kids\": []}]}");
+        const page = Json.decode<Page<int | string>>("{\"items\": [1, \"two\"], \"next\": 2}");
+        const free = Json.decode<Json>(" [1, 2.5, 1e2, null, true, \"s\", {\"k\": {}}] ");
+        return [
+            p == (:ok, P(x: 3.0, n: 1, kind: :b, at: (:ok, DateTime(1798102800000)))),
+            Json.encode(P(x: 1.5, at: :none)) == "{\"x\":1.5,\"n\":1,\"kind\":null,\"at\":null}",
+            Json.encode(P(x: 1.0, kind: :a, at: (:ok, DateTime(0)))) == "{\"x\":1.0,\"n\":1,\"kind\":\"a\",\"at\":\"1970-01-01T00:00:00.000Z\"}",
+            t == (:ok, Tree(label: "a", kids: [Tree(label: "b")])),
+            page == (:ok, Page(items: [1, "two"], next: (:ok, 2))),
+            free == (:ok, [1, 2.5, 100.0, :null, true, "s", {"k": {}}]),
+            Json.decode<map<string, int>>("{\"a\": 1, \"a\": 2}") == (:ok, {"a": 2}),
+            Json.decode<float>("3") == (:ok, 3.0),
+            err(Json.decode<int>("3.0")) == "expected int, found float",
+            err(Json.decode<int64>("9223372036854775808")) == "expected int64, found a number out of its range",
+            err(Json.decode<list<P>>("[{\"x\": 1}, {\"x\": \"no\"}]")) == "[1].x: expected float, found string",
+            err(Json.decode<P>("{\"n\": 2}")) == "x: expected float, found nothing (the field is missing)",
+            err(Json.decode<P>("{\"x\": 1, \"kind\": \"c\"}")) == "kind: expected \"a\" or \"b\", found \"c\"",
+            err(Json.decode<map<string, bool>>("{\"a key\": 1}")) == "[\"a key\"]: expected bool, found int",
+            err(Json.decode<int>("[1")) == "invalid JSON: the text ends before the value does",
+            err(Json.decode<int>("1 2")) == "invalid JSON: text after the value",
+            err(Json.decode<int>("{x}")) == "invalid JSON: unexpected `x`",
+            err(Json.decode<Date>("\"2026-02-29\"")) == "expected a date (\"2026-12-24\"), found \"2026-02-29\"",
+            Json.decode<Option<int>>("null") == (:ok, :none), Json.decode<int | string>("\"a\"") == (:ok, "a"),
+            Json.encode({"b": [1, 2], "a": []}) == "{\"a\":[],\"b\":[1,2]}" || Json.encode({"b": [1, 2], "a": []}) == "{\"b\":[1,2],\"a\":[]}",
+            Json.encode("ç\n\"") == "\"ç\\n\\\"\"", Json.encode(Date(2026, 1, 2)) == "\"2026-01-02\"",
+            List.first<int>([]) == :none, empty<string>() == [], Box(item: 4).get<int>() == 4, List.map<int, float>([1], (n) => n * 1.5) == [1.5],
+        ];
+    }
+}
+"#;
+    let dir2 = out_dir("json_more");
+    let outs = build_bodies(&[("M.potion", src)], &potion::Options::default(), &dir2);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(&dir2, &["lists:all(fun(X) -> X end, 'Potion.M':all())", "length('Potion.M':all()) =:= 27"]);
+    let errors = [
+        ("function f(x: atom): string -> Json.encode(x);", "reading one would create atoms"),
+        ("function f(x: (int, int)): string -> Json.encode(x);", "use a struct"),
+        ("function f(x: bytes): string -> Json.encode(x);", "has no JSON form"),
+        ("function f(x: Duration): string -> Json.encode(x);", "`d.to_ms()`"),
+        ("function f(x: map<int, int>): string -> Json.encode(x);", "keys are strings"),
+        ("function f(x: Option<Option<int>>): string -> Json.encode(x);", "`null` would mean two things"),
+        ("function f(x: :open | string): string -> Json.encode(x);", "look alike in JSON (both strings)"),
+        ("function f(x: (int) => int): string -> Json.encode(x);", "has no JSON form"),
+        ("function f(x: regex): string -> Json.encode(x);", "has no JSON form"),
+        ("function f<T>(x: T): string -> Json.encode(x);", "not the type parameter `T`"),
+        ("function f(): bool -> Json.decode(\"1\") == (:ok, 1);", "give it by hand, as in `Json.decode<...>(...)`"),
+        ("function f(): int -> List.length<int, int>([]);", "takes 1 type argument(s), `<T>`, and 2 were given"),
+        ("function f(): int -> Int.abs<int>(1);", "is not generic"),
+        ("function f(): bool -> List.first<string>([1]) == :none;", "type mismatch"),
+    ];
+    for (body, expected) in errors {
+        let src = format!("module Q {{ {body}\n export function z(): int {{ return 0; }} }}");
+        let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
+        assert!(message.contains(expected), "{body}: {message}");
+    }
+    // Two structs look alike in JSON (both objects).
+    let src = "struct Cat(name: string) {}\nstruct Dog(name: string) {}\nmodule Q { export function f(x: Cat | Dog): string -> Json.encode(x); }";
+    let message = compile_error(&[("Q.potion", src)], &potion::Options::default());
+    assert!(message.contains("look alike in JSON (both objects)"), "{message}");
 }
 
 #[test]

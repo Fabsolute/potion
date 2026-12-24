@@ -729,6 +729,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 pipe: Default::default(),
                 want: Default::default(),
                 clauses: None,
+                explicit: Default::default(),
             };
             let t = ctx.expr(d, &Scopes::new())?;
             coerce(&ty, d, &t)?;
@@ -792,6 +793,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             pipe: Default::default(),
             want: Default::default(),
             clauses: (f.clauses != Clauses::None).then_some((f.span, f.clauses)),
+            explicit: Default::default(),
         };
         // The body shares the parameters' scope: `let n` cannot redeclare one.
         LETS.with(|l| l.borrow_mut().clear());
@@ -1324,6 +1326,9 @@ struct FnCtx<'a> {
     /// The span of the `match` a function written as clauses has for its
     /// body, and how it was written.
     clauses: Option<(Span, Clauses)>,
+    /// `first<int>(xs)`: the place of the call and its type arguments,
+    /// until the call takes them.
+    explicit: std::cell::RefCell<Option<(Span, Vec<Type>)>>,
 }
 
 /// Whether `e` holds a `_` other than as a direct argument of a `|>` call
@@ -1788,6 +1793,21 @@ impl FnCtx<'_> {
         }
         let ty = match &mut e.kind {
             ExprKind::Match(..) | ExprKind::Cond(..) => unreachable!(),
+            ExprKind::TypeArgs(..) => {
+                let ExprKind::TypeArgs(mut inner, types) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
+                *self.explicit.borrow_mut() = Some((inner.span, types));
+                let t = self.expr(&mut inner, scopes);
+                let left = self.explicit.borrow_mut().take();
+                let t = t?;
+                if left.is_some() {
+                    return Err(CompileError::new(
+                        "type arguments `<...>` go only after the name of a generic function in a call, as in `List.first<int>(xs)`",
+                        span,
+                    ));
+                }
+                e.kind = inner.kind;
+                t
+            }
             ExprKind::For(f) => self.for_expr(f, scopes, span)?,
             ExprKind::Bytes(segs) => {
                 if self.pure {
@@ -2558,6 +2578,32 @@ impl FnCtx<'_> {
             }
             ExprKind::ExternCall(_) => unreachable!("only the type checker creates extern calls"),
         };
+        // `Json.decode<T>(text)` and `Json.encode(value)` of the lib: a call
+        // of the JSON runtime with a description of the concrete type.
+        if let ExprKind::RemoteCall(m, f, args) = &mut e.kind {
+            let lib = self.others.get(m.as_str()).and_then(|i| i.get(f.as_str())).is_some_and(|s| s.lib);
+            if lib && m == "Json" && (f == "decode" || f == "encode") {
+                let target = if f == "decode" {
+                    ty.members().into_iter().find_map(|t| match t {
+                        Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()) => Some(ts[1].clone()),
+                        _ => None,
+                    })
+                } else {
+                    args.first().and_then(|a| a.ty.clone())
+                };
+                let target = target.ok_or_else(|| CompileError::new(format!("cannot tell the type of this `Json.{f}`"), span))?;
+                let spec = self.json_spec(&target, &mut Vec::new(), &format!("Json.{f}"), span)?;
+                let mut args = std::mem::take(args);
+                args.push(spec);
+                e.kind = ExprKind::ExternCall(ExternCall {
+                    module: crate::codegen::JSON_MODULE.into(),
+                    function: f.clone(),
+                    args,
+                    check: false,
+                    rust: None,
+                });
+            }
+        }
         if self.pure {
             pure_type(self.name, &ty, span)?;
         }
@@ -4177,8 +4223,28 @@ impl FnCtx<'_> {
                 ));
             }
         }
+        let explicit = {
+            let mut cell = self.explicit.borrow_mut();
+            if cell.as_ref().is_some_and(|(s, _)| *s == span) { cell.take().map(|(_, ts)| ts) } else { None }
+        };
+        if let Some(types) = &explicit {
+            if sig.type_params.is_empty() {
+                return Err(CompileError::new(format!("`{name}` is not generic: it takes no type arguments `<...>`"), span));
+            }
+            if types.len() != sig.type_params.len() {
+                return Err(CompileError::new(
+                    format!(
+                        "`{name}` takes {} type argument(s), `<{}>`, and {} were given: give all of them or none",
+                        sig.type_params.len(),
+                        sig.type_params.join(", "),
+                        types.len()
+                    ),
+                    span,
+                ));
+            }
+        }
         if !sig.type_params.is_empty() {
-            return self.generic_call(name, sig, args, scopes, span);
+            return self.generic_call(name, sig, args, scopes, span, explicit);
         }
         if !sig.overloads.is_empty() {
             let mut ats = Vec::new();
@@ -4537,6 +4603,7 @@ impl FnCtx<'_> {
             pipe: Default::default(),
             want: Default::default(),
             clauses: None,
+            explicit: Default::default(),
         };
         let known = lam.ret.clone().or(exp_ret.filter(|t| !has_unknown_var(t)));
         let ret = match known {
@@ -4585,7 +4652,158 @@ impl FnCtx<'_> {
     /// A call of a generic function: each type parameter is inferred from the
     /// arguments, like the element type of a list literal of the values it
     /// stands for (numbers mix to float, distinct types form a union).
-    fn generic_call(&self, name: &str, sig: &Sig, args: &mut [Expr], scopes: &Scopes, span: Span) -> Result<Type> {
+    /// The description of type `t` the JSON runtime reads and writes by
+    /// (see src/runtime/json.erl), or an error for a type with no JSON
+    /// form. `stack` holds the recursive types and structs being described.
+    fn json_spec(&self, t: &Type, stack: &mut Vec<String>, what: &str, span: Span) -> Result<Expr> {
+        let atom = |a: &str| Expr::new(ExprKind::Atom(a.to_string()), span);
+        let text = |a: &str| Expr::new(ExprKind::Str(a.to_string()), span);
+        let tuple = |items: Vec<Expr>| Expr::new(ExprKind::Tuple(items), span);
+        let list = |items: Vec<Expr>| Expr::new(ExprKind::List(items), span);
+        let none = |why: &str| -> Result<Expr> {
+            let why = if why.is_empty() { String::new() } else { format!(" ({why})") };
+            Err(CompileError::new(format!("`{what}` cannot read or write a `{t}`: it has no JSON form{why}"), span))
+        };
+        Ok(match t {
+            Type::Int => atom("int"),
+            Type::Int64 => atom("int64"),
+            Type::Float => atom("float"),
+            Type::Bool => atom("bool"),
+            Type::String => atom("string"),
+            Type::AtomLit(a) if a == "null" => atom("null"),
+            Type::AtomLit(a) => tuple(vec![atom("atoms"), list(vec![tuple(vec![text(a), atom(a)])])]),
+            Type::List(item) => tuple(vec![atom("list"), self.json_spec(item, stack, what, span)?]),
+            Type::Map(k, v) if **k == Type::String => tuple(vec![atom("map"), self.json_spec(v, stack, what, span)?]),
+            Type::Map(..) => return none("a JSON object's keys are strings: use `map<string, ...>`"),
+            Type::Rec(name, args) => {
+                if name == "Json.Json" && self.others.get("Json").is_some_and(|i| i.values().any(|s| s.lib)) {
+                    return Ok(atom("json"));
+                }
+                let id = t.to_string();
+                if stack.contains(&id) {
+                    return Ok(tuple(vec![atom("ref"), text(&id)]));
+                }
+                let _ = args;
+                stack.push(id.clone());
+                let body = self.json_spec(&t.unfold(), stack, what, span);
+                stack.pop();
+                tuple(vec![atom("rec"), text(&id), body?])
+            }
+            Type::Struct(name, args) => {
+                let iface = if name == self.module { Some(self.sigs) } else { self.others.get(name.as_str()) };
+                let sig = iface.and_then(|i| i.get(STRUCT)).ok_or_else(|| CompileError::new(format!("`{what}`: unknown struct `{name}`"), span))?;
+                if sig.lib && (name == "Date" || name == "DateTime") {
+                    return Ok(atom(if name == "Date" { "date" } else { "datetime" }));
+                }
+                if sig.lib && name == "Duration" {
+                    return none("write its milliseconds, `d.to_ms()`, instead");
+                }
+                let id = t.to_string();
+                if stack.contains(&id) {
+                    return Ok(tuple(vec![atom("ref"), text(&id)]));
+                }
+                stack.push(id.clone());
+                let mut fields = Vec::new();
+                let bind = |ft: &Type| ft.subst(&|v| sig.type_params.iter().position(|p| p == v).map(|i| args[i].clone())).map_err(|m| CompileError::new(m, span));
+                for f in sig.fields.as_deref().unwrap_or_default() {
+                    let ft = bind(&f.ty)?;
+                    let inner = self.json_spec(&ft, stack, what, span).map_err(|e| {
+                        let short = name.rsplit('.').next().unwrap_or(name);
+                        CompileError::new(format!("{} (in field `{}` of `{short}`)", e.message, f.name), e.span)
+                    });
+                    let inner = match inner {
+                        Ok(i) => i,
+                        Err(e) => {
+                            stack.pop();
+                            return Err(e);
+                        }
+                    };
+                    let default = match &f.default {
+                        Some(d) => {
+                            let mut d = d.clone();
+                            let dt = self.expr(&mut d, &Scopes::new())?;
+                            coerce(&ft, &mut d, &dt)?;
+                            tuple(vec![atom("default"), d])
+                        }
+                        None => atom("required"),
+                    };
+                    fields.push(tuple(vec![text(&f.name), atom(&f.name), inner, default]));
+                }
+                stack.pop();
+                let body = tuple(vec![atom("struct"), atom(&crate::codegen::struct_atom(name)), list(fields)]);
+                tuple(vec![atom("rec"), text(&id), body])
+            }
+            Type::Union(members) => {
+                // `Option<T>`: the value or `null`.
+                let is_ok = |m: &Type| matches!(m, Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()));
+                if members.len() == 2 && members.iter().any(is_ok) && members.contains(&Type::AtomLit("none".into())) {
+                    let Some(Type::Tuple(ts)) = members.iter().find(|m| is_ok(m)) else { unreachable!() };
+                    let inner = self.json_spec(&ts[1], stack, what, span)?;
+                    if json_kinds(&ts[1]).contains(&"null") {
+                        return none("`null` would mean two things: an `Option` of a type that is already `null`");
+                    }
+                    return Ok(tuple(vec![atom("option"), inner]));
+                }
+                let mut atoms = Vec::new();
+                let mut others = Vec::new();
+                for m in members {
+                    match m {
+                        Type::AtomLit(a) if a != "null" => atoms.push(tuple(vec![text(a), atom(a)])),
+                        m => others.push(m.clone()),
+                    }
+                }
+                // Members of the same JSON kind could not be told apart.
+                let mut seen: Vec<(&str, String)> = Vec::new();
+                if !atoms.is_empty() {
+                    seen.push(("string", "atom literals".to_string()));
+                }
+                for m in &others {
+                    for k in json_kinds(m) {
+                        if let Some((_, other)) = seen.iter().find(|(s, _)| *s == k) {
+                            return none(&format!("`{m}` and {other} look alike in JSON (both {})", kind_name(k)));
+                        }
+                    }
+                    for k in json_kinds(m) {
+                        seen.push((k, format!("`{m}`")));
+                    }
+                }
+                let mut specs = Vec::new();
+                if !atoms.is_empty() {
+                    specs.push(tuple(vec![atom("atoms"), list(atoms)]));
+                }
+                for m in &others {
+                    specs.push(self.json_spec(m, stack, what, span)?);
+                }
+                if specs.len() == 1 {
+                    specs.pop().unwrap()
+                } else {
+                    tuple(vec![atom("union"), list(specs)])
+                }
+            }
+            Type::Var(v) => {
+                return Err(CompileError::new(
+                    format!("`{what}` needs a concrete type, not the type parameter `{v}`: the compiler writes the reader or the writer for the type at the call"),
+                    span,
+                ))
+            }
+            Type::Atom => return none("reading one would create atoms: use atom literals, as in `:open | :closed`"),
+            Type::Tuple(_) => return none("use a struct, whose fields have names"),
+            _ => return none(""),
+        })
+    }
+
+    fn generic_call(&self, name: &str, sig: &Sig, args: &mut [Expr], scopes: &Scopes, span: Span, explicit: Option<Vec<Type>>) -> Result<Type> {
+        // Type arguments given by hand: they decide, the arguments must fit.
+        if let Some(types) = explicit {
+            let bound: HashMap<&str, Type> = sig.type_params.iter().map(String::as_str).zip(types).collect();
+            let subst = |t: &Type| t.subst(&|n| bound.get(n).cloned()).map_err(|m| CompileError::new(m, span));
+            for (arg, pt) in args.iter_mut().zip(&sig.params) {
+                let want = subst(pt)?;
+                let at = self.expr_expecting(arg, Some(&want), scopes)?;
+                coerce(&want, arg, &at)?;
+            }
+            return subst(&sig.ret);
+        }
         let mut found: HashMap<String, Vec<Type>> = HashMap::new();
         let mut arg_types = vec![Type::Void; args.len()];
         // Lambdas last: their parameter types come from the other arguments.
@@ -4637,7 +4855,7 @@ impl FnCtx<'_> {
             let missing: Vec<&String> = sig.type_params.iter().filter(|p| !bound.contains_key(*p)).collect();
             let what = missing.first().map(|p| format!("`{p}`")).unwrap_or_else(|| "a type parameter".into());
             return Err(CompileError::new(
-                format!("cannot tell what {what} is in this call of `{name}`: no argument gives it a type"),
+                format!("cannot tell what {what} is in this call of `{name}`: no argument gives it a type; give it by hand, as in `{name}<...>(...)`"),
                 span,
             ));
         }
@@ -5186,6 +5404,48 @@ fn shorthand_hint(mut err: CompileError, entries: &[(Expr, Expr)]) -> CompileErr
 /// their common type (numbers mix to float), else the union of their types if
 /// it is allowed. With `widen_first`, atom literal types count as `atom` first
 /// (`[:a, :b]` is a `list<atom>`).
+/// The kinds of JSON value a type is written as, for telling the members
+/// of a union apart (`int` and `float` count as different).
+fn json_kinds(t: &Type) -> Vec<&'static str> {
+    match t {
+        Type::Int | Type::Int64 => vec!["integer"],
+        Type::Float => vec!["float"],
+        Type::Bool => vec!["bool"],
+        Type::String | Type::AtomLit(_) if *t != Type::AtomLit("null".into()) => vec!["string"],
+        Type::AtomLit(_) => vec!["null"],
+        Type::List(_) => vec!["array"],
+        Type::Map(..) => vec!["object"],
+        Type::Struct(n, _) if n == "Date" || n == "DateTime" => vec!["string"],
+        Type::Struct(..) => vec!["object"],
+        Type::Rec(n, _) if n == "Json.Json" => vec!["null", "bool", "integer", "float", "string", "array", "object"],
+        Type::Rec(..) => json_kinds(&t.unfold()),
+        Type::Union(ms) => {
+            let mut out: Vec<&str> = Vec::new();
+            for m in ms {
+                match m {
+                    Type::AtomLit(a) if a == "none" => out.push("null"),
+                    Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()) => out.extend(json_kinds(&ts[1])),
+                    m => out.extend(json_kinds(m)),
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn kind_name(kind: &str) -> &'static str {
+    match kind {
+        "integer" => "whole numbers",
+        "float" => "numbers with a fraction",
+        "bool" => "booleans",
+        "string" => "strings",
+        "null" => "`null`",
+        "array" => "arrays",
+        _ => "objects",
+    }
+}
+
 /// Whether a value of type `got` fits a parameter of type `want`; with
 /// `loose`, also after a conversion (`int` to `float`).
 fn fits_type(want: &Type, got: &Type, loose: bool) -> bool {

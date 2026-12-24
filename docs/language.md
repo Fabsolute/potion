@@ -838,8 +838,14 @@ module Boxes {
       }
   }
   ```
-- Type arguments are inferred at each call from the arguments; there is no
-  `first<int>(...)`. A type parameter gets the type of the values it lines
+- Type arguments are inferred at each call from the arguments, or given
+  by hand after the function's name: `first<int>(xs)`,
+  `Json.decode<list<User>>(text)`, `user.get<int>()`. Given by hand, they
+  decide and the arguments must fit them; give all of them or none, and
+  only to a generic function in a call (not to a function value). After a
+  name, `<` starts type arguments when what follows reads as types and then
+  `(`; otherwise it is a comparison (put parentheses around `b > (c)` in
+  `f(a < b, c > (d))` to keep it one). A type parameter gets the type of the values it lines
   up with, as the element type of a list literal would: `first([1, 2.5])`
   makes `T` a `float` (and the `1` a `1.0`), and values of different types
   that can be told apart make a union. A type parameter that no argument
@@ -2517,6 +2523,7 @@ module LibTour {
 | `Date` | struct `Date(year, month, day)`; `Date.new(y, m, d)`, `Date.parse(text)`: `Option<Date>`; `Date.today()`; `d.to_string()`, `d.add_days(n)`, `d.diff_days(other)`, `d.day_of_week()`, `d.is_after(other)`, `d.is_before(other)` (see [dates and times](#dates-and-times)) |
 | `DateTime` | struct `DateTime(unix_ms)`; `DateTime.now()`; `DateTime.parse(text)`, `DateTime.from(date, hour, minute, second)`: `Option<DateTime>`; `t.to_string()`, `t.to_string_at(offset)`, `t.add(duration)`, `t.diff_ms(other)`, `t.is_after(other)`, `t.is_before(other)`, `t.date()`, `t.date_at(offset)`, `t.local_offset()` |
 | `Duration` | struct `Duration(days = 0, hours = 0, minutes = 0, seconds = 0, ms = 0)`; `d.to_ms()` |
+| `Json` | `Json.decode<T>(text)`: `Result<T, string>`; `Json.encode(value)`: `string`; the type `Json` (see [JSON](#json)) |
 | `Regex` | `matches(text, re)`: `bool`; `find(text, re)`: `Option<string>`; `find_all(text, re)`: `list<string>`; `replace(text, re, with)`, `split(text, re)`; `captures(text, re)`: `Option<list<string>>`; `parse(pattern, flags = "")`: `Option<regex>` (see [regular expressions](#regular-expressions)) |
 | `Option` | `unwrap_or(o, default)`, `map(o, f)` |
 | `Result` | `map(r, f)`, `map_error(r, f)`, `unwrap_or(r, default)` |
@@ -2652,6 +2659,58 @@ module Billing {
   `Date` (or `DateTime`, `Duration`) replaces the lib's. The lib's
   `DateTime` uses its `Date`, so a program with its own `Date` cannot use
   `DateTime`. Pure functions cannot use them, as with any struct.
+
+### JSON
+
+```potion
+struct Customer(name: string, email: Option<string>, tier: :free | :pro = :free, since: Date) {}
+
+module Api {
+    export function customers(text: string): Result<list<Customer>, string> {
+        return Json.decode<list<Customer>>(text);
+    }
+
+    export function reply(c: Customer): string {
+        return Json.encode(c);    // {"name":"Ada","email":null,"tier":"free","since":"2026-12-24"}
+    }
+}
+```
+
+- `Json.decode<T>(text)` reads a value of type `T` and gives `(:ok,
+  value)`, or `(:error, text)` naming the place: `[2].age: expected int,
+  found string`. Broken JSON and text after the value are errors too.
+  `Json.encode(value)` writes the value as JSON text. The compiler writes
+  the reader and the writer for the concrete type at each call; `T` cannot
+  be a type parameter of a generic function.
+- How types are written:
+
+  | Potion | JSON |
+  |---|---|
+  | a struct | an object, the keys are the field names |
+  | `list<T>`, `map<string, T>` | an array, an object |
+  | `int`, `int64`, `float`, `bool`, `string` | a number, a boolean, a string |
+  | `Option<T>` | the value, or `null` for `:none` |
+  | `:open \| :closed` | the strings `"open"`, `"closed"` |
+  | `:null` | `null` |
+  | `Date`, `DateTime` | ISO text: `"2026-12-24"`, `"2026-12-24T09:30:00.000Z"` |
+
+- Reading a struct: a missing or `null` `Option` field is `:none`; a missing
+  field with a default takes the default; any other missing field is an
+  error; keys the struct does not have are left out. A key given twice:
+  the last one wins. Fields are written in the order they are declared.
+- `3` is read as a `float`, but `3.0` is not an `int`; an `int64` must fit
+  in 64 bits. A union reads by the kind of JSON value (`int | string`
+  takes `1` and `"a"`), so its members must be of different kinds:
+  `Cat | Dog` (two objects) and `:open | string` (two strings) are errors.
+- No JSON form, an error at the call: `atom` (reading would create atoms;
+  use atom literals), `bytes`, tuples (use a struct), `Option<Option<T>>`,
+  `Duration`, maps with keys that are not strings, functions, `pid`,
+  `server`, `ref` and `regex`.
+- JSON of no fixed shape is `Json.decode<Json>(text)`, with the lib's type
+  `Json = :null | bool | int | float | string | list<Json> | map<string, Json>`:
+  a number with a fraction or an exponent is a `float`, any other an `int`.
+- It uses Erlang's own `json` module (OTP 27 and later). Pure functions
+  cannot use it yet.
 
 ### Regular expressions
 

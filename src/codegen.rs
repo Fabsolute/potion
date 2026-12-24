@@ -1066,6 +1066,10 @@ pub const MONITOR_MODULE: &str = "Potion.monitor@";
 /// The module, as the `.abstr` contents of a build output.
 pub const MONITOR_FORMS: &str = include_str!("runtime/monitor.forms");
 
+/// The module `Json.decode` and `Json.encode` call (src/runtime/json.erl).
+pub const JSON_MODULE: &str = "Potion.json@";
+pub const JSON_FORMS: &str = include_str!("runtime/json.forms");
+
 /// Whether messages of type `ty` may be a `monitor`'s `Down<K>`, which a
 /// `receive` then makes from Erlang's `DOWN`.
 pub fn takes_down(ty: &Type) -> bool {
@@ -2958,6 +2962,7 @@ impl FnGen {
     fn expr(&mut self, e: &Expr, env: &Env) -> String {
         let l = e.span.line;
         match &e.kind {
+            ExprKind::TypeArgs(inner, _) => self.expr(inner, env),
             ExprKind::Receive(after) => self.receive(e, after.as_deref(), env),
             // begin V1 = <first value>, ..., <<"Hello ", (as text V1)/binary, ...>> end:
             // the values run once each, left to right.

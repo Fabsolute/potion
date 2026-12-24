@@ -577,6 +577,11 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
         let span = e.span;
         match &mut e.kind {
             ExprKind::Cast(t, _) => fix(t, span)?,
+            ExprKind::TypeArgs(_, ts) => {
+                for t in ts.iter_mut() {
+                    fix(t, span)?;
+                }
+            }
             ExprKind::Lambda(l) => {
                 for (_, t, pspan) in l.params.iter_mut() {
                     if let Some(t) = t {
@@ -800,6 +805,29 @@ impl Parser {
     }
 
     /// A function name after `Module.`: an identifier, or `match`.
+    /// At a `<` at token `at`: whether type arguments and then `(` follow
+    /// (`first<int>(`), read on a copy; then they are type arguments, not
+    /// a comparison.
+    fn type_args_at(&mut self, at: usize) -> Option<usize> {
+        let back = self.pos;
+        self.pos = at;
+        let ok = self.type_args().is_ok() && *self.peek() == Tok::LParen;
+        let end = self.pos;
+        self.pos = back;
+        ok.then_some(end)
+    }
+
+    /// `<T, U>` of a call.
+    fn type_args(&mut self) -> Result<Vec<Type>> {
+        self.expect(Tok::Lt)?;
+        let mut types = vec![self.ty()?];
+        while self.eat(&Tok::Comma) {
+            types.push(self.ty()?);
+        }
+        self.expect(Tok::Gt)?;
+        Ok(types)
+    }
+
     fn function_name(&mut self) -> Result<(String, Span)> {
         if *self.peek() == Tok::Match {
             let span = self.advance().span;
@@ -3157,6 +3185,14 @@ impl Parser {
                     e = Expr::new(ExprKind::MethodCall(Box::new(e), field, args), span);
                     continue;
                 }
+                if !try_it && *self.peek() == Tok::Lt && self.type_args_at(self.pos).is_some() {
+                    let types = self.type_args()?;
+                    self.expect(Tok::LParen)?;
+                    let args = self.args()?;
+                    let call = Expr::new(ExprKind::MethodCall(Box::new(e), field, args), span);
+                    e = Expr::new(ExprKind::TypeArgs(Box::new(call), types), span);
+                    continue;
+                }
                 e = Expr::new(ExprKind::Field(Box::new(e), field), span);
             } else {
                 return Ok(e);
@@ -3252,7 +3288,9 @@ impl Parser {
             loop {
                 // `age: 36`: a named argument (only a struct construction takes them).
                 if let (Tok::Ident(name), Some(Tok::Colon)) = (self.peek().clone(), self.tok_at(1)) {
-                    if !matches!(self.tok_at(2), Some(Tok::Colon)) {
+                    // `email: :none`: a named argument whose value is an atom.
+                    let atom_value = matches!(self.tok_at(2), Some(Tok::Colon)) && matches!(self.tok_at(3), Some(Tok::Ident(_) | Tok::Str(_)));
+                    if !matches!(self.tok_at(2), Some(Tok::Colon)) || atom_value {
                         let span = self.advance().span;
                         self.advance();
                         let value = self.expr()?;
@@ -3718,6 +3756,21 @@ impl Parser {
                         let args = self.args()?;
                         return Ok(Expr::new(ExprKind::RemoteCall(module, func, args), span));
                     }
+                    // `Json.decode<User>(text)`.
+                    if names.len() > 1 && matches!(self.tokens.get(k).map(|t| &t.tok), Some(Tok::Lt)) && self.type_args_at(k).is_some() {
+                        let mut module = names.swap_remove(0);
+                        self.expect(Tok::Dot)?;
+                        let (mut func, _) = self.function_name()?;
+                        while self.eat(&Tok::Dot) {
+                            module = format!("{module}.{func}");
+                            func = self.function_name()?.0;
+                        }
+                        let types = self.type_args()?;
+                        self.expect(Tok::LParen)?;
+                        let args = self.args()?;
+                        let call = Expr::new(ExprKind::RemoteCall(module, func, args), span);
+                        return Ok(Expr::new(ExprKind::TypeArgs(Box::new(call), types), span));
+                    }
                     // `Shop.price` (an uppercase module name, no `(`): a
                     // function as a value; `System.Math.f` too.
                     if names.len() > 1 && names[0].starts_with(|c: char| c.is_ascii_uppercase()) {
@@ -3732,6 +3785,13 @@ impl Parser {
                 } else if self.eat(&Tok::LParen) {
                     let args = self.args()?;
                     Ok(Expr::new(ExprKind::Call(name, args), span))
+                } else if *self.peek() == Tok::Lt && self.type_args_at(self.pos).is_some() {
+                    // `first<int>(xs)`.
+                    let types = self.type_args()?;
+                    self.expect(Tok::LParen)?;
+                    let args = self.args()?;
+                    let call = Expr::new(ExprKind::Call(name, args), span);
+                    Ok(Expr::new(ExprKind::TypeArgs(Box::new(call), types), span))
                 } else if self.word("as") && self.tok_at(1) == Some(&Tok::Const) {
                     self.advance();
                     self.advance();
@@ -3892,6 +3952,7 @@ mod tests {
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::ToFloat(e) => format!("float({})", show(e)),
             ExprKind::Cast(t, e) => format!("(({t}) {})", show(e)),
+            ExprKind::TypeArgs(e, ts) => format!("<{}>{}", ts.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", "), show(e)),
             ExprKind::Unary(UnOp::Neg, e) => format!("(-{})", show(e)),
             ExprKind::Unary(UnOp::Not, e) => format!("(!{})", show(e)),
             ExprKind::Binary(op, l, r) => format!("({} {op} {})", show(l), show(r)),

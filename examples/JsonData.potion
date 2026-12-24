@@ -1,0 +1,45 @@
+// JSON: `Json.decode<T>(text)` reads a value of a concrete type and
+// `Json.encode(value)` writes one; the compiler writes the reader and the
+// writer for the type. Explicit type arguments, `f<T>(...)`, give `T`.
+// Run: potion run examples/JsonData.potion demo
+
+struct Address(city: string, zip: Option<string>) {}
+
+struct Customer(
+    name: string,
+    email: Option<string>,
+    tier: :free | :pro = :free,
+    since: Date,
+    addresses: list<Address> = [],
+    tags: map<string, int> = {},
+) {}
+
+module JsonData {
+    function sample(): string -> "[{\"name\": \"Ada\", \"tier\": \"pro\", \"since\": \"2024-03-01\", \"addresses\": [{\"city\": \"London\"}]}, {\"name\": \"Bo\", \"email\": null, \"since\": \"2025-01-15\", \"tags\": {\"vip\": 1}}]";
+
+    // The names of the customers in `text`, or the error.
+    export function names(text: string): Result<list<string>, string> {
+        const customers = Json.decode<list<Customer>>(text)?;
+        return (:ok, List.map(customers, (c) => c.name));
+    }
+
+    // JSON of no fixed shape: `Json`.
+    export function count_keys(text: string): int {
+        return match (Json.decode<Json>(text)) {
+            (:ok, value: map<string, Json>) -> Map.size(value),
+            _ -> 0,
+        };
+    }
+
+    export function demo(): (Result<list<string>, string>, string, Result<list<string>, string>, string, int, Option<int>) {
+        const bo = Customer(name: "Bo", email: :none, since: Date(2025, 1, 15));
+        return (
+            names(sample()),
+            Json.encode(bo),
+            names("[{\"name\": \"Cy\", \"since\": \"2025-02-30\"}]"),   // no such day
+            Json.encode([1.5, 2.0]),
+            count_keys("{\"a\": 1, \"b\": [true, null]}"),
+            List.first<int>([]),                          // `T` given by hand
+        );
+    }
+}

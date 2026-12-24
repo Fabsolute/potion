@@ -1,0 +1,18 @@
+// JSON text. `Json.decode<T>(text)` reads a value of a concrete type `T`
+// (`Json.decode<list<User>>(text)`), and `Json.encode(value)` writes one.
+// The compiler writes the reader and the writer for the type at each call:
+// structs are objects, lists arrays, `map<string, T>` objects, `Option<T>`
+// a value or `null`, atom literals strings, `Date` and `DateTime` ISO text.
+module Json {
+    // Any JSON value, for JSON of no fixed shape: `Json.decode<Json>(text)`.
+    // A number with a fraction or an exponent is a `float`, any other an
+    // `int`.
+    export type Json = :null | bool | int | float | string | list<Json> | map<string, Json>;
+
+    // The value of type `T` that `text` holds, or an error naming the
+    // place, as `[2].age: expected int, found string`.
+    export function decode<T>(text: string): Result<T, string> -> raise "the compiler replaces each call of Json.decode";
+
+    // `value` as JSON text (struct fields in the order they are declared).
+    export function encode<T>(value: T): string -> raise "the compiler replaces each call of Json.encode";
+}
