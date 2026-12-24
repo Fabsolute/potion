@@ -1,13 +1,9 @@
 // Tasks: work run in another process, whose result is asked for later.
 // `Task.start` gives a `task<T>`, `Task.await` its result; an error in the
 // work is raised where it is awaited.
-extern module timer {
-    function sleep(ms: int): #ok;
-}
-
 module Tasks {
     function price_of(item: string): int {
-        timer.sleep(50);
+        sleep(50);
         return String.length(item) * 100;
     }
 
@@ -40,7 +36,7 @@ module Tasks {
     // A task with no result: `await_within` gives `#ok` or `#none`.
     export function stopped(): (#ok | #none, Result<int, Failure>) {
         const quick = Task.start(() => {
-            timer.sleep(1);
+            sleep(1);
         });
         const slow = Task.start(() => price_of("a very long name"));
         Task.stop(slow);

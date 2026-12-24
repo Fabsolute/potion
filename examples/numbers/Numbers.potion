@@ -1,0 +1,51 @@
+// The lib's numbers: sums and extremes of lists, floats rounded to
+// integers, `Math` (in pure functions too), and `sleep`. (In a folder of
+// its own: next to examples/Math.potion, `Math` would be that module,
+// since a program's own module replaces the lib's.)
+module Numbers {
+    /// Prices in cents: their total, the cheapest and the dearest.
+    export function prices(cents: list<int>): (int, Option<int>, Option<int>) {
+        return (List.sum(cents), List.min(cents), List.max(cents));
+    }
+
+    /// A price with tax, in whole cents: halves round away from zero.
+    export function with_tax(cents: int, rate: float): int {
+        return Float.round(cents * (1.0 + rate));
+    }
+
+    /// The pages needed for `items`, with `per_page` on each.
+    export function pages(items: int, per_page: int): int {
+        return Float.ceil((float) items / per_page);
+    }
+
+    /// How many digits `n` has (`n` above 0).
+    export function digits(n: int): int {
+        return Float.floor(Math.log10((float) n)) + 1;
+    }
+
+    /// The length of a line and its angle in degrees: `Math` runs natively
+    /// in pure functions.
+    export pure function line(dx: float, dy: float): (float, float) {
+        return (Math.sqrt(dx * dx + dy * dy), Math.atan2(dy, dx) * 180.0 / Math.pi());
+    }
+
+    /// What `start` grows to in `years` at `rate` a year.
+    export function grown(start: float, rate: float, years: int): float {
+        return start * Math.pow(1.0 + rate, (float) years);
+    }
+
+    /// `sleep` waits; a message that came meanwhile is still there after it.
+    export function nap(ms: int): string receives string {
+        send(self(), "came meanwhile");
+        sleep(ms);
+        return receive {
+            text -> text,
+        };
+    }
+
+    export function demo(): ((int, Option<int>, Option<int>), int, int, int, (float, float), int, (int, int, int)) {
+        const none: list<int> = [];
+        return (prices([250, 120, 990]), List.sum(none), with_tax(1999, 0.2), pages(41, 20), line(3.0, 4.0),
+            Float.round(grown(1000.0, 0.05, 10)), (digits(2024), Float.floor(-2.5), Float.round(-2.5)));
+    }
+}

@@ -1466,7 +1466,7 @@ module Watch {
 ### Timers and refs
 
 `send_after(process, message, ms)` sends a message later and gives a
-`ref<#timer>`; `cancel_timer(timer)` stops it.
+`ref<#timer>`; `cancel_timer(timer)` stops it. `sleep(ms)` waits.
 
 ```potion
 module Remind {
@@ -1489,6 +1489,29 @@ module Remind {
   just a reference, so `ref<#monitor> | ref<#timer>` is not a valid union,
   and an extern function that returns a `ref<T>` must be declared
   `unchecked function`, as for `pid<T>`.
+
+```potion
+module Nap {
+    export function nap(): string receives string {
+        send(self(), "came meanwhile");
+        sleep(20);
+        return receive {
+            text -> text,
+        };
+    }
+}
+```
+
+- `sleep(ms)` waits that many milliseconds in the process that calls it.
+  Messages that come meanwhile stay in the mailbox, for a later `receive`.
+  A negative time raises `timeout_value`.
+- Do not sleep in a server: it answers no `call` meanwhile, and its callers
+  wait, then raise when their `call`'s `timeout` runs out (5000 ms without
+  it; see [servers](#servers-and-supervisors)). To do something later, a
+  server sends itself a message with `send_after` and handles it in
+  `receive`.
+- Pure functions cannot use `sleep`. A module's own function `sleep`
+  replaces it in that module, as for the other built-in functions.
 
 ## Functions
 
@@ -2908,10 +2931,6 @@ one before, a `migrate` block in the server (or in a struct, for its values
 inside a state) says how one becomes the other:
 
 ```potion
-extern module erlang {
-    function round(x: float): int;
-}
-
 // 0.1 kept the total in cents: Wallet(cents: int, owner: string).
 server Wallet(euros: float = 0.0, owner: string = "guest", note: string = "") {
     migrate 0.1 to 0.2 {
@@ -2919,7 +2938,7 @@ server Wallet(euros: float = 0.0, owner: string = "guest", note: string = "") {
             return cents / 100.0;
         }
         downgrade cents(euros: float): int {
-            return erlang.round(euros * 100.0);
+            return Float.round(euros * 100.0);
         }
     }
 
@@ -3254,13 +3273,14 @@ module LibTour {
 
 | Module | Functions |
 |---|---|
-| `List` | `first(xs)`, `last(xs)`, `nth(xs, i)`: `Option<T>`; `length(xs)`, `reverse(xs)`, `contains(xs, x)`; `map(xs, f)`, `filter(xs, keep)`, `reduce(xs, start, f)`, `each(xs, f)`, `any(xs, test)`, `all(xs, test)`, `find(xs, test)`: `Option<T>`; `sort(xs)`, `sort_by(xs, key)`, `zip(xs, ys)`, `flat_map(xs, f)`, `take(xs, n)`, `drop(xs, n)`, `unique(xs)` |
+| `List` | `first(xs)`, `last(xs)`, `nth(xs, i)`: `Option<T>`; `length(xs)`, `reverse(xs)`, `contains(xs, x)`; `map(xs, f)`, `filter(xs, keep)`, `reduce(xs, start, f)`, `each(xs, f)`, `any(xs, test)`, `all(xs, test)`, `find(xs, test)`: `Option<T>`; `sort(xs)`, `sort_by(xs, key)`, `zip(xs, ys)`, `flat_map(xs, f)`, `take(xs, n)`, `drop(xs, n)`, `unique(xs)`; `sum(xs)`; `min(xs)`, `max(xs)`: `Option<T>` |
 | `Map` | `get(m, k)`: `Option<V>`; `get_or(m, k, default)`, `keys(m)`, `values(m)`, `remove(m, k)`, `size(m)`, `has_key(m, k)`, `map(m, f)`, `filter(m, keep)` |
 | `String` | `length(s)`, `upper(s)`, `lower(s)`, `trim(s)`, `split(s, sep)`, `join(parts, sep)`, `contains(s, part)`, `to_bytes(s)` |
 | `Bytes` | `size(b)`, `slice(b, start, length)`, `concat(parts)`, `to_hex(b)`, `from_hex(s)`: `Option<bytes>`; `to_string(b)`: `Option<string>` |
 | `Atom` | `to_string(a)`, `to_atom(text)`, `to_existing_atom(text)`: `Option<atom>` |
 | `Int` | `to_string(n)`, `parse(s)`: `Option<int>`; `abs(n)`, `min(a, b)`, `max(a, b)` |
-| `Float` | `to_string(x)`, `parse(s)`: `Option<float>`; `abs(x)`, `min(a, b)`, `max(a, b)` |
+| `Float` | `to_string(x)`, `parse(s)`: `Option<float>`; `abs(x)`, `min(a, b)`, `max(a, b)`; `round(x)`, `floor(x)`, `ceil(x)`: `int` |
+| `Math` | `pi()`, `sqrt(x)`, `pow(x, y)`, `exp(x)`, `log(x)`, `log2(x)`, `log10(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan(x)`, `atan2(y, x)`: `float` |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
 | `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `#ok \| (#error, FileError)`; `exists(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
 | `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)` |
@@ -3283,6 +3303,11 @@ module LibTour {
   `words |> List.sort_by(String.length) |> List.take(3)`.
 - `List.sort` and `List.sort_by` use the BEAM's term order and are stable
   (equal elements, or elements with equal keys, keep their order).
+  `List.min` and `List.max` use the same order and give `#none` for an
+  empty list; of equal elements (`1` and `1.0`) they give the first.
+- `List.sum` adds up a list of `int`, `int64` or `float` (`<T: number>`):
+  an empty list gives `0`, or `0.0` for a `list<float>`, and an `int64` sum
+  outside 64 bits raises `int_overflow`.
   `List.zip` stops at the end of the shorter list. `take` and `drop` with
   `n` past the end give the whole list or `[]`; with `n` of 0 or less,
   `[]` or the whole list. `List.unique` keeps the first of equal elements.
@@ -3309,6 +3334,15 @@ module LibTour {
   call them.
 - `Float.to_string` writes the shortest text that reads back as the same
   float: `"0.1"`, `"1.0e10"`.
+- `Float.round` rounds halves away from zero (`2.5` is `3`, `-2.5` is
+  `-3`); `floor` and `ceil` round down and up (`floor(-2.5)` is `-3`). All
+  three give an `int`, however large.
+- `Math` computes as Erlang's `math` does (angles in radians), and a result
+  that is not a finite number raises `badarith`: `Math.sqrt(-1.0)`,
+  `Math.log(0.0)`, `Math.exp(1000.0)`, `Math.asin(2.0)`. `atan2(y, x)` takes
+  `y` first. A program's own module `Math` replaces the lib's, as for every
+  lib module, and so does a `System.Math` that `use System;` brings in (see
+  [namespaces](#namespaces-and-use)).
 - `String.to_bytes` gives the text's UTF-8 bytes (no copy);
   `Bytes.to_string` gives them back as text, or `#none` when they are not
   valid UTF-8. `Bytes.slice` counts from 0 and leaves out what is past the

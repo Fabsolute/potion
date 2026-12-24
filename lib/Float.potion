@@ -1,5 +1,8 @@
 extern module erlang {
     unchecked function float_to_binary(x: float, options: list<atom>): string;
+    unchecked function round(x: float): int;
+    unchecked function floor(x: float): int;
+    unchecked function ceil(x: float): int;
 }
 extern module string {
     unchecked function to_float(s: string): (float, string) | Error(atom);
@@ -23,6 +26,22 @@ module Float {
                 #none -> #none,
             },
         };
+    }
+
+    /// The nearest integer, halves away from zero: `round(2.5)` is 3 and
+    /// `round(-2.5)` is -3.
+    export portable inline function round(x: float): int {
+        return erlang.round(x);
+    }
+
+    /// The largest integer not above `x`: `floor(2.7)` is 2, `floor(-2.5)` is -3.
+    export portable inline function floor(x: float): int {
+        return erlang.floor(x);
+    }
+
+    /// The smallest integer not below `x`: `ceil(2.1)` is 3, `ceil(-2.5)` is -2.
+    export portable inline function ceil(x: float): int {
+        return erlang.ceil(x);
     }
 
     export portable inline function abs(x: float): float {

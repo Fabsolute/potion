@@ -94,6 +94,11 @@ module Core {
     /// mailbox: it is not taken out) or was cancelled before.
     export native function cancel_timer(timer: ref<#timer>): bool;
 
+    /// Waits `ms` milliseconds. Messages that come meanwhile stay in the
+    /// mailbox, for a later `receive`. A server that sleeps answers no
+    /// call meanwhile: use `send_after` there.
+    export native function sleep(ms: int): void;
+
     /// Why a process that `monitor` watched ended: `#normal` (its function
     /// returned), `#shutdown` (stopped, as by its supervisor), `#noproc` (it
     /// was not running, or its node is gone), or `(#crash, why)` with the

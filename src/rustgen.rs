@@ -825,6 +825,22 @@ impl<T: Clone + View> List<T> {{
         v.sort_by(|a, b| cmp_v(&a.0, &b.0));
         List::from_vec(v.into_iter().map(|p| p.1).collect())
     }}
+    /// lists:max/1 (`max`) or lists:min/1 of a list that is not empty: in
+    /// term order, the first of equal elements.
+    fn extreme(&self, max: bool) -> T {{
+        let mut it = self.iter();
+        let first = it.next().expect("a list that is not empty");
+        let (mut best, mut bv) = (first.clone(), first.view());
+        let further = if max {{ std::cmp::Ordering::Greater }} else {{ std::cmp::Ordering::Less }};
+        for x in it {{
+            let v = x.view();
+            if cmp_v(&v, &bv) == further {{
+                best = x.clone();
+                bv = v;
+            }}
+        }}
+        best
+    }}
 }}
 impl<T: Same> Same for List<T> {{
     fn same(&self, o: &Self) -> bool {{
@@ -2851,6 +2867,27 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                 ("erlang", "integer_to_binary") => format!("Str::from_vec({}.to_string().into_bytes())", a[0]),
                 // (Lib code passes `[#short]`.)
                 ("erlang", "float_to_binary") => format!("Str::from_vec(erl_float({}).into_bytes())", a[0]),
+                // Halves away from zero, as `round/1`. Outside 64 bits an
+                // `int` falls back to the BEAM copy.
+                ("erlang", "round") => format!("trunc_i64(f64::round({}))?", a[0]),
+                ("erlang", "floor") => format!("trunc_i64(f64::floor({}))?", a[0]),
+                ("erlang", "ceil") => format!("trunc_i64(f64::ceil({}))?", a[0]),
+                // (Lib code passes a list that is not empty.)
+                ("lists", "min") => format!("{{ let xs = {}; cx.charge(xs.len())?; xs.extreme(false) }}", a[0]),
+                ("lists", "max") => format!("{{ let xs = {}; cx.charge(xs.len())?; xs.extreme(true) }}", a[0]),
+                // Erlang's `math` calls the C library's functions, as Rust
+                // does, and raises `badarith` for a result that is not finite.
+                ("math", "pi") => "std::f64::consts::PI".to_string(),
+                ("math", "pow") => format!("fin(f64::powf({}, {}))?", a[0], a[1]),
+                ("math", "atan2") => format!("fin(f64::atan2({}, {}))?", a[0], a[1]),
+                ("math", f) => {
+                    let rust = match f {
+                        "log" => "ln",
+                        "sqrt" | "exp" | "log2" | "log10" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" => f,
+                        _ => unreachable!("not in NATIVE_BUILTINS: math.{f}"),
+                    };
+                    format!("fin(f64::{rust}({}))?", a[0])
+                }
                 ("binary", "encode_hex") => {
                     let digits = match &c.args[1].kind {
                         ExprKind::Atom(case) if case == "uppercase" => "0123456789ABCDEF",

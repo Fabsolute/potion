@@ -2247,7 +2247,8 @@ module UsesLib {
     let modules = build_files(&[("UsesLib.potion", src)], &potion::Options::default(), &dir);
     let mut sorted = modules.clone();
     sorted.sort();
-    assert_eq!(sorted, ["Float", "Int", "List", "Map", "Option", "Result", "String", "UsesLib"]);
+    // `num@` for `List.sum`, whose `<T: number>` adds through the run time.
+    assert_eq!(sorted, ["Float", "Int", "List", "Map", "Option", "Result", "String", "UsesLib", "num@"]);
     let u = |call: &str, want: &str| format!("'Potion.UsesLib':{call} =:= {want}");
     assert_erlang(
         &dir,
@@ -2292,6 +2293,102 @@ module UsesLib {
             &u("unwrap(<<\"x\">>)", "-1"),
         ],
     );
+}
+
+#[test]
+fn lib_numbers() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("numbers/Numbers.potion");
+    // Each function twice: on the BEAM, and (`pure`) in native code.
+    let twins = r#"module Twins {
+    export function extremes(xs: list<int | float>): (Option<int | float>, Option<int | float>) { return (List.min(xs), List.max(xs)); }
+    export pure function native_extremes(xs: list<int | float>): (Option<int | float>, Option<int | float>) { return (List.min(xs), List.max(xs)); }
+    export function words(xs: list<string>): (Option<string>, Option<string>) { return (List.min(xs), List.max(xs)); }
+    export pure function native_words(xs: list<string>): (Option<string>, Option<string>) { return (List.min(xs), List.max(xs)); }
+    export function rounding(x: float): (int, int, int) { return (Float.round(x), Float.floor(x), Float.ceil(x)); }
+    export pure function native_rounding(x: float): (int, int, int) { return (Float.round(x), Float.floor(x), Float.ceil(x)); }
+    export function maths(x: float, y: float): list<float> {
+        return [Math.pi(), Math.sqrt(x), Math.pow(x, y), Math.exp(x), Math.log(x), Math.log2(x), Math.log10(x),
+            Math.sin(x), Math.cos(x), Math.tan(x), Math.asin(y), Math.acos(y), Math.atan(x), Math.atan2(y, x)];
+    }
+    export pure function native_maths(x: float, y: float): list<float> {
+        return [Math.pi(), Math.sqrt(x), Math.pow(x, y), Math.exp(x), Math.log(x), Math.log2(x), Math.log10(x),
+            Math.sin(x), Math.cos(x), Math.tan(x), Math.asin(y), Math.acos(y), Math.atan(x), Math.atan2(y, x)];
+    }
+    export function sums(): (int, float, float, int64, int) {
+        const none: list<float> = [];
+        return (List.sum([1, 2, 3]), List.sum([0.5, 1.5]), List.sum(none), List.sum<int64>([4, 5]), List.sum([9223372036854775807, 1]));
+    }
+    export function overflow(): int64 { return List.sum<int64>([9223372036854775807, 1]); }
+}
+"#;
+    // A module's own `sleep`, and a program's own `Math`, win.
+    let own = "module Own { function sleep(ms: int): int { return ms * 2; } export function f(): int { return sleep(4); } }";
+    let dir = out_dir("lib-numbers");
+    let sources = [("Numbers.potion", example.as_str()), ("Twins.potion", twins), ("Own.potion", own)];
+    let outs = potion::compile_sources_with(sources.iter().map(|(n, t)| (PathBuf::from(n), t.to_string())).collect(), &[], &potion::Options::default())
+        .unwrap_or_else(|e| panic!("{}", e.render()));
+    for out in &outs {
+        let forms = potion::write_forms(out, &dir).unwrap();
+        potion::erlc(&forms, &dir).unwrap();
+        build_nif(out, &dir);
+    }
+    let mine = out_dir("lib-numbers-own-math");
+    build_files(
+        &[("Math.potion", "module Math { export function sqrt(x: float): float { return -x; } }"), ("U.potion", "module U { export function f(): float { return Math.sqrt(4.0); } }")],
+        &potion::Options::default(),
+        &mine,
+    );
+    assert_erlang(&mine, &["'Potion.U':f() =:= -4.0"]);
+    let same = |f: &str, args: &str| {
+        format!(
+            "(fun() -> R = fun(F) -> try F() of V -> {{ok, V}} catch C:E -> {{C, E}} end end, \
+             [A || A <- {args}, R(fun() -> erlang:apply('Potion.Twins', {f}, A) end) =/= R(fun() -> erlang:apply('Potion.Twins', native_{f}, A) end)] =:= [] end)()"
+        )
+    };
+    let floats = "[2.5, -2.5, 0.49999999999999994, -0.5, 0.5, 1.5, -1.5, 2.7, -2.7, 4503599627370497.0, 1.0e18, 1.0e19, -1.0e19, \
+                  9.223372036854775807e18, -9.223372036854775808e18, 1.0e300, -0.0, 0.0]";
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Numbers':demo() =:= {{1360, {ok, 120}, {ok, 990}}, 0, 2399, 3, {5.0, 53.13010235415598}, 1629, {4, -3, -3}}",
+            // The message sent before `sleep` is still there after it.
+            "(fun() -> Self = self(), spawn(fun() -> Self ! {nap, timer:tc(fun() -> 'Potion.Numbers':nap(20) end)} end), \
+             receive {nap, {T, R}} -> R =:= <<\"came meanwhile\">> andalso T >= 20000 after 2000 -> false end end)()",
+            "'Potion.Own':f() =:= 8",
+            "'Potion.Twins':sums() =:= {6, 2.0, 0.0, 9, 9223372036854775808}",
+            "try 'Potion.Twins':overflow() of _ -> false catch error:int_overflow -> true end",
+            // Native code gives what the BEAM gives, bit for bit, errors too.
+            &same("extremes", "[[[3, 1, 2]], [[1, 1.0]], [[1.0, 1]], [[2, 1.0, 1, 3.0, 3]], [[]], [[-0.0, 0.0]]]"),
+            &same("words", "[[[<<\"b\">>, <<\"c\">>, <<\"a\">>]], [[]], [[<<195, 169>>, <<\"z\">>]]]"),
+            &same("rounding", &format!("[[X] || X <- {floats}]")),
+            &same(
+                "maths",
+                "[[X, Y] || X <- [0.5, 1.0, 2.0, 3.7, 10.0, 1.0e-5, 123.456, 700.0, 1000.0, 0.0, -1.0, 1.0e-320], Y <- [-1.0, -0.5, 0.0, 0.3, 0.5, 1.0, 2.0]]",
+            ),
+            "'Potion.Twins':native_extremes([1, 1.0]) =:= {{ok, 1}, {ok, 1}}",
+            "'Potion.Twins':native_extremes([1.0, 1]) =:= {{ok, 1.0}, {ok, 1.0}}",
+            "'Potion.Twins':native_rounding(2.5) =:= {3, 2, 3}",
+            "'Potion.Twins':native_rounding(-2.5) =:= {-3, -3, -2}",
+            "'Potion.Twins':native_rounding(9.223372036854775807e18) =:= {9223372036854775808, 9223372036854775808, 9223372036854775808}",
+            "'Potion.Twins':native_rounding(-9.223372036854775808e18) =:= {-9223372036854775808, -9223372036854775808, -9223372036854775808}",
+            "(fun() -> [try 'Potion.Twins':native_maths(X, Y) catch Cl:Er -> {Cl, Er} end || \
+             {X, Y} <- [{-1.0, 0.5}, {0.0, 0.5}, {1000.0, 0.5}, {2.0, 2.0}, {0.0, -1.0}]] =:= lists:duplicate(5, {error, badarith}) end)()",
+        ],
+    );
+    let cases: &[(&str, &str)] = &[
+        ("module U { export pure function f(): int { sleep(5); return 1; } }", "`sleep` can never be used in a pure function"),
+        ("module U { export pure function f(xs: list<int>): int { return List.sum(xs); } }", "cannot use `List.sum` in a pure function yet"),
+        ("module U { export pure function f(xs: list<atom>): Option<atom> { return List.max(xs); } }", "cannot compare the elements of a `list<atom>`"),
+        ("module U { export function f() { sleep(1.5); } }", "expected `int`, found `float`"),
+    ];
+    for (src, expected) in cases {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
 }
 
 #[test]
@@ -8942,7 +9039,7 @@ fn potion_packages() {
     let potion_lib = base.join("potion_lib");
     let (code, stdout, stderr) = potion(&base, &["package", "--lib", "-o", "potion_lib"]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
-    for f in ["LICENSE", "src/potion_lib.app.src", "src/Potion.List.erl", "src/Potion.keyed@.erl", "src/Potion.task@.erl", "src/Potion.extern@.erl"] {
+    for f in ["LICENSE", "src/potion_lib.app.src", "src/Potion.List.erl", "src/Potion.Math.erl", "src/Potion.keyed@.erl", "src/Potion.task@.erl", "src/Potion.extern@.erl"] {
         assert!(potion_lib.join(f).is_file(), "{f}: {stdout}");
     }
     assert!(std::fs::read_to_string(potion_lib.join("LICENSE")).unwrap().contains("Apache License"));

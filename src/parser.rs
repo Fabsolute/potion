@@ -101,7 +101,7 @@ pub const NATIVE_TYPES: [(&str, usize); 17] = [
 
 /// The functions the compiler implements itself (checked and compiled by
 /// name): what `native function` may declare.
-pub const NATIVE_FUNCTIONS: [&str; 8] = ["send", "self", "send_after", "cancel_timer", "monitor", "demonitor", "link", "unlink"];
+pub const NATIVE_FUNCTIONS: [&str; 9] = ["send", "self", "send_after", "cancel_timer", "sleep", "monitor", "demonitor", "link", "unlink"];
 
 /// The sigils the compiler implements itself, with the type of their
 /// literals: what `native sigil` may declare.

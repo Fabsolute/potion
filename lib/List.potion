@@ -11,6 +11,8 @@ extern module lists {
     unchecked function flatmap<T, U>(f: (T) => list<U>, xs: list<T>): list<U>;
     unchecked function uniq<T>(xs: list<T>): list<T>;
     unchecked function all<T>(test: (T) => bool, xs: list<T>): bool;
+    unchecked function min<T>(xs: list<T>): T;
+    unchecked function max<T>(xs: list<T>): T;
 }
 extern module erlang {
     unchecked function length<T>(xs: list<T>): int;
@@ -176,4 +178,28 @@ module List {
     export portable inline function unique<T>(xs: list<T>): list<T> {
         return lists.uniq(xs);
     }
+
+    /// The elements added up: `sum([1, 2, 3])` is 6, and an empty list gives
+    /// 0 (`0.0` for a `list<float>`). An `int64` sum outside 64 bits raises
+    /// `int_overflow`. (Not in pure functions yet: native code has no
+    /// functions with a `number` constraint.)
+    export function sum<T: number>(xs: list<T>): T {
+        let total: T = 0;
+        for (const x in xs) {
+            total = total + x;
+        }
+        return total;
+    }
+
+    /// The smallest element in the order of `sort`, or `#none` for an empty
+    /// list. Of equal ones (`1` and `1.0`) it is the first.
+    export portable function min<T>(xs: list<T>): Option<T>;
+    function min([]) -> #none;
+    function min(xs) -> Ok(lists.min(xs));
+
+    /// The largest element in the order of `sort`, or `#none` for an empty
+    /// list. Of equal ones (`1` and `1.0`) it is the first.
+    export portable function max<T>(xs: list<T>): Option<T>;
+    function max([]) -> #none;
+    function max(xs) -> Ok(lists.max(xs));
 }

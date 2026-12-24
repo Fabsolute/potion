@@ -2,10 +2,6 @@
 // that ends normally does not affect the other. `spawn_link` starts a
 // process linked from its first moment, `link` and `unlink` link and
 // unlink a running one. To be told about an end instead, use `monitor`.
-extern module timer {
-    function sleep(ms: int): #ok;
-}
-
 module Links {
     type Job = (#work, int) | #done;
 
@@ -42,11 +38,11 @@ module Links {
     // A block, linked; `unlink` before it fails keeps this process.
     export function unlinked(): int {
         const p = spawn_link {
-            timer.sleep(10);
+            sleep(10);
             raise "too late";
         };
         unlink(p);
-        timer.sleep(30);
+        sleep(30);
         return 1;
     }
 

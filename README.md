@@ -138,6 +138,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/RustBodies.potion](examples/RustBodies.potion) | `extern rust` functions with Potion bodies, for `--no-nif`, a Rust module that is not found, and the BEAM copy |
 | [examples/Atoms.potion](examples/Atoms.potion) | atoms written `#ok`, `#"two words"`, `#module`, in types (`int \| #none`), map keys and access (`{#tea: 3}`, `m[#tea]`); lib `Atom` helpers: `Atom.to_string`, `Atom.to_atom`, and `Atom.to_existing_atom` for text from outside |
 | [examples/Collections.potion](examples/Collections.potion) | lib helpers: `List.sort` / `flat_map` / `drop`, `Map.map` / `filter`, `Option` and `Result` |
+| [examples/numbers/Numbers.potion](examples/numbers/Numbers.potion) | numbers: `List.sum` / `min` / `max`, `Float.round` / `floor` / `ceil`, `Math` (`sqrt`, `pow`, `log10`, `atan2`, `pi`, ...) in a pure function too, and `sleep` keeping the messages that come meanwhile (in a folder of its own: next to examples/Math.potion, `Math` would mean that file's module) |
 | [examples/Interop.potion](examples/Interop.potion) | calling Erlang and Elixir with `extern` |
 | [examples/lists.potion](examples/lists.potion) | a file of shared extern declarations |
 | [examples/shop](examples/shop) | a project: modules found by content, shared externs |

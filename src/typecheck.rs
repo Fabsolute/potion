@@ -2879,6 +2879,14 @@ impl FnCtx<'_> {
                     let args = std::mem::take(args);
                     e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::MONITOR_MODULE.into(), function: "demonitor".into(), args, check: false, rust: None });
                     Type::Void
+                } else if name == "sleep" {
+                    if args.len() != 1 {
+                        return Err(CompileError::new("`sleep` takes the time to wait, in milliseconds: `sleep(100)`", span));
+                    }
+                    let t = self.expr(&mut args[0], scopes)?;
+                    coerce(&Type::Int, &mut args[0], &t)?;
+                    e.kind = ExprKind::ExternCall(ExternCall { module: "timer".into(), function: "sleep".into(), args: std::mem::take(args), check: false, rust: None });
+                    Type::Void
                 } else if name == "cancel_timer" {
                     if args.len() != 1 {
                         return Err(CompileError::new("`cancel_timer` takes the `ref<#timer>` that `send_after` gave", span));
@@ -5491,10 +5499,11 @@ impl FnCtx<'_> {
             let ret = self.generic_call(name, sig, args, scopes, span, explicit)?;
             // Native code sorts in the BEAM's term order, which for atoms is
             // their text: an atom's text is not at hand there.
-            if self.pure && name == "List.sort" {
+            if self.pure && matches!(name, "List.sort" | "List.min" | "List.max") {
                 if let Some(Type::List(e)) = args.first().and_then(|a| a.ty.as_ref()) {
                     if holds_atom(e, &|n| self.struct_sig(n).and_then(|s| s.fields.clone()), &mut Vec::new()) {
-                        return Err(CompileError::new(format!("cannot sort a `list<{e}>` in a pure function yet: its elements hold `atom` values"), span));
+                        let what = if name == "List.sort" { "sort" } else { "compare the elements of" };
+                        return Err(CompileError::new(format!("cannot {what} a `list<{e}>` in a pure function yet: its elements hold `atom` values"), span));
                     }
                 }
             }
@@ -7688,6 +7697,25 @@ pub const NATIVE_BUILTINS: &[&str] = &[
     "erlang.iolist_to_binary",
     "erlang.integer_to_binary",
     "erlang.float_to_binary",
+    "erlang.round",
+    "erlang.floor",
+    "erlang.ceil",
+    "lists.min",
+    "lists.max",
+    "math.pi",
+    "math.sqrt",
+    "math.pow",
+    "math.exp",
+    "math.log",
+    "math.log2",
+    "math.log10",
+    "math.sin",
+    "math.cos",
+    "math.tan",
+    "math.asin",
+    "math.acos",
+    "math.atan",
+    "math.atan2",
     "binary.split",
     "binary.encode_hex",
     "binary.decode_hex",

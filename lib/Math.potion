@@ -1,0 +1,93 @@
+extern module math {
+    unchecked function pi(): float;
+    unchecked function sqrt(x: float): float;
+    unchecked function pow(x: float, y: float): float;
+    unchecked function exp(x: float): float;
+    unchecked function log(x: float): float;
+    unchecked function log2(x: float): float;
+    unchecked function log10(x: float): float;
+    unchecked function sin(x: float): float;
+    unchecked function cos(x: float): float;
+    unchecked function tan(x: float): float;
+    unchecked function asin(x: float): float;
+    unchecked function acos(x: float): float;
+    unchecked function atan(x: float): float;
+    unchecked function atan2(y: float, x: float): float;
+}
+
+/// Square roots, powers, logarithms and angles, in `float`s, as Erlang's
+/// `math` computes them. Angles are in radians. A result that is not a
+/// finite number raises `badarith`: `sqrt(-1.0)`, `log(0.0)`,
+/// `exp(1000.0)`, `asin(2.0)`.
+module Math {
+    /// π, the ratio of a circle's circumference to its diameter.
+    export portable inline function pi(): float {
+        return math.pi();
+    }
+
+    /// The square root: `sqrt(9.0)` is 3.0.
+    export portable inline function sqrt(x: float): float {
+        return math.sqrt(x);
+    }
+
+    /// `x` to the power `y`: `pow(2.0, 10.0)` is 1024.0.
+    export portable inline function pow(x: float, y: float): float {
+        return math.pow(x, y);
+    }
+
+    /// e to the power `x`.
+    export portable inline function exp(x: float): float {
+        return math.exp(x);
+    }
+
+    /// The natural logarithm (base e).
+    export portable inline function log(x: float): float {
+        return math.log(x);
+    }
+
+    /// The logarithm in base 2: `log2(8.0)` is 3.0.
+    export portable inline function log2(x: float): float {
+        return math.log2(x);
+    }
+
+    /// The logarithm in base 10: `log10(1000.0)` is 3.0.
+    export portable inline function log10(x: float): float {
+        return math.log10(x);
+    }
+
+    /// The sine of an angle in radians.
+    export portable inline function sin(x: float): float {
+        return math.sin(x);
+    }
+
+    /// The cosine of an angle in radians.
+    export portable inline function cos(x: float): float {
+        return math.cos(x);
+    }
+
+    /// The tangent of an angle in radians.
+    export portable inline function tan(x: float): float {
+        return math.tan(x);
+    }
+
+    /// The angle in radians, from -π/2 to π/2, whose sine is `x`.
+    export portable inline function asin(x: float): float {
+        return math.asin(x);
+    }
+
+    /// The angle in radians, from 0 to π, whose cosine is `x`.
+    export portable inline function acos(x: float): float {
+        return math.acos(x);
+    }
+
+    /// The angle in radians, from -π/2 to π/2, whose tangent is `x`.
+    export portable inline function atan(x: float): float {
+        return math.atan(x);
+    }
+
+    /// The angle in radians, from -π to π, of the point `(x, y)`: `y` comes
+    /// first, as in `atan(y / x)`, and the signs of both pick the quarter.
+    export portable inline function atan2(y: float, x: float): float {
+        return math.atan2(y, x);
+    }
+}

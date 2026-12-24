@@ -79,10 +79,11 @@ module Impure {
 | Statements | `let`, `const`, assignment (`=`, `+=`, `++`, `p.x += 1.0`, ...), `if`, `return`, `while`, `for (let i = 0; ...; ...)`, `for (const n in 1..9)`, `for (const x in xs)`, `break`, `continue`, labels, `const (a, b) = t;`, `let ... else`, `raise` | `try`, `defer` | `receive`, `send`, `spawn`, `spawn_link`, `link`, `unlink`, `receives` |
 | Expressions | arithmetic, comparisons, `==` on any of these types, `&&`, `!`, `c ? a : b` (also with `raise` on a side), casts, `match` and `if (const ...)` with any pattern on these types (list patterns too), `?`, building structs, fields, `[a, b]`, `[x, ...rest]`, `[...a, ...b]`, `[x in xs -> ...]`, `"${...}"` (of numbers, strings, `bool` and atom literal types), string patterns (`"GET " + path`), building `bytes[...]` (whole bytes), calls of pure functions and of `extern rust` functions (lists are `Vec`s there, strings `String`s), default parameters, named arguments | lambdas, `{x in xs -> [k]: v}`, `"${a}"` of an `atom`, `bytes[...]` patterns, generic pure functions | server calls, topics, timers (`cancel_timer`), extern functions of BEAM modules |
 | Lib `Int` | `abs`, `min`, `max`, `parse`, `to_string` | | |
-| Lib `Float` | `abs`, `min`, `max`, `parse`, `to_string` | | |
+| Lib `Float` | `abs`, `min`, `max`, `parse`, `to_string`, `round`, `floor`, `ceil` | | |
+| Lib `Math` | all: `pi`, `sqrt`, `pow`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2` | | |
 | Lib `Option` | `unwrap_or` | `map` | |
 | Lib `Result` | `unwrap_or` | `map`, `map_error` | |
-| Lib `List` | `length`, `first`, `last`, `nth`, `reverse`, `contains`, `take`, `drop`, `zip`, `sort`, `unique` | `map`, `filter`, `reduce`, `each`, `any`, `all`, `find`, `sort_by`, `flat_map` | |
+| Lib `List` | `length`, `first`, `last`, `nth`, `reverse`, `contains`, `take`, `drop`, `zip`, `sort`, `unique`, `min`, `max` | `map`, `filter`, `reduce`, `each`, `any`, `all`, `find`, `sort_by`, `flat_map`, `sum` | |
 | Lib `String` | `split`, `join`, `contains`, `to_bytes` | `length`, `upper`, `lower`, `trim` | |
 | Lib `Bytes` | `size`, `slice`, `concat`, `to_hex`, `from_hex`, `to_string` | | |
 | Lib `Json` | `decode`, `encode` | of maps, `Json`, `Date`, `DateTime` | |
@@ -125,7 +126,13 @@ module Impure {
   tuples, maps, lists, then strings and bytes byte by byte), and keeps
   equal elements in their order. It cannot
   sort lists whose elements hold `atom` values in a pure function yet (an
-  atom literal type such as `#ok` is fine). `List.contains` and
+  atom literal type such as `#ok` is fine); nor can `List.min` and
+  `List.max`, which compare in that order.
+- `Math` and `Float.round`, `floor` and `ceil` call the same C library
+  functions as Erlang's `math` and `round/1`, so they give the same floats,
+  and raise `badarith` where the BEAM does (a result that is not finite,
+  as `Math.sqrt(-1.0)`). A rounded number outside 64 bits makes the BEAM
+  copy compute, as any `int` does. `List.contains` and
   `List.unique` compare with `=:=`, so `1` and `1.0` differ.
 - A value of a recursive type nests at most 400 levels deep in the NIF:
   a deeper one, given or built, makes the BEAM copy compute (a function

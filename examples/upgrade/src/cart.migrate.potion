@@ -1,7 +1,3 @@
-extern module erlang {
-    function round(x: float): int;
-}
-
 // How a running Cart's state becomes each version's, and back.
 partial server Cart {
     migrate 0.1 to 0.2 {
@@ -9,7 +5,7 @@ partial server Cart {
             return total_cents / 100.0;
         }
         downgrade total_cents(total: float): int {
-            return erlang.round(total * 100.0);
+            return Float.round(total * 100.0);
         }
         // A new field's value, from no field of 0.1: a 0.1 state then has
         // an `owner` for the 0.2 to 0.3 block.
