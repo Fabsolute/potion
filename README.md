@@ -75,6 +75,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/Shapes.potion](examples/Shapes.potion), [Geometry.potion](examples/Geometry.potion) | calls between modules |
 | [examples/Big.potion](examples/Big.potion) | `int` and `int64` |
 | [examples/Pure.potion](examples/Pure.potion), [Crypto.potion](examples/Crypto.potion) | pure functions compiled to Rust |
+| [examples/PureInt.potion](examples/PureInt.potion) | `int` in pure functions: 64-bit in Rust, the BEAM copy where a number does not fit (resuming a self tail call), 128-bit `a * b % m` |
 | [examples/Inventory.potion](examples/Inventory.potion) | tuples and maps |
 | [examples/Results.potion](examples/Results.potion) | union types, `match`, `?` and `let ... else` |
 | [examples/Generics.potion](examples/Generics.potion) | generic functions and types, `Result` and `Option` |

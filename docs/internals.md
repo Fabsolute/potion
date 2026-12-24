@@ -115,6 +115,15 @@ into one crate per module under `_build/native/<Module>/`:
 - On the BEAM side a pure function `f` is a small wrapper that calls the
   `'f$nif'` stub (replaced by `on_load`). With `beam_fallback`, a `'f$beam'`
   body is generated too and used when the NIF answers `'$potion_fallback'`.
+- `rustgen::plan` decides, per module, which pure functions get a NIF entry
+  and which a `'f$beam'` body. A function that uses `int` (or reaches one
+  that does) always has one: its NIF answers `'$potion_fallback'` when a
+  number leaves 64 bits (or an `int` argument does not fit), or, with a self
+  tail call, `{'$potion_resume', A1, ..., An}` with the parameters of the
+  round (kept by a `p_<Module>__<f>__round` copy of the Rust function), and
+  the wrapper calls `'f$beam'` with them. A `'f$beam'` body calls the
+  functions it may run long with through their wrappers (`Plan.via_nif`) and
+  Rust functions through `'rust$<shim>'` NIFs.
 
 ## Projects, packages and foreign files
 

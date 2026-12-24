@@ -684,9 +684,8 @@ fn compile_units(
                     bodies: Vec::new(),
                 }];
             }
-            let limited = rustgen::limited_functions(&u.module, &program);
-            let strict = if options.beam_fallback { rustgen::rust_functions(&u.module, &program) } else { Default::default() };
-            let native = rustgen::generate(&u.module, &program, options.beam_fallback, &options.rust);
+            let plan = rustgen::plan(&u.module, &program, options.beam_fallback, options.no_nif);
+            let native = rustgen::generate(&u.module, &program, options.beam_fallback, &plan, &options.rust);
             let (rust, rust_shims) = match native {
                 Some(n) => (Some(n.code), n.shims),
                 None => (None, Vec::new()),
@@ -703,7 +702,7 @@ fn compile_units(
             };
             let native_output = nif.as_ref().map(|n| CompileOutput {
                 module: n.clone(),
-                forms: codegen::nif_forms(&u.module, n, options.beam_fallback, &limited, &strict, options.beam_fallback && !options.no_nif && !strict.is_empty()),
+                forms: codegen::nif_forms(&u.module, n, options.beam_fallback, &plan, options.beam_fallback && !options.no_nif && !plan.strict.is_empty()),
                 bridge: String::new(),
                 rust: None,
                 rust_shims: Vec::new(),
@@ -719,7 +718,7 @@ fn compile_units(
             });
             let main = CompileOutput {
                 module: u.module.name.clone(),
-                forms: codegen::generate(&u.module, &u.path.display().to_string(), options.beam_fallback, &limited, &strict, options.version.as_deref(), nif.as_deref()),
+                forms: codegen::generate(&u.module, &u.path.display().to_string(), options.beam_fallback, &plan, options.version.as_deref(), nif.as_deref()),
                 bridge: codegen::bridge(&u.module, &u.path.display().to_string()),
                 rust,
                 rust_shims,

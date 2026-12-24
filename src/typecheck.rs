@@ -2667,17 +2667,9 @@ impl FnCtx<'_> {
                     ))
                 }
             },
-            // Integer literals are `int`, except in pure functions, where only
-            // `int64` exists.
-            ExprKind::Int(text) => {
-                if !self.pure {
-                    Type::Int
-                } else if text.parse::<i64>().is_ok() {
-                    Type::Int64
-                } else {
-                    return Err(CompileError::new(format!("integer literal `{text}` does not fit in `int64`"), span));
-                }
-            }
+            // Integer literals are `int` (where an `int64` is expected, they
+            // become one).
+            ExprKind::Int(_) => Type::Int,
             ExprKind::ToFloat(inner) => {
                 self.expr(inner, scopes)?;
                 Type::Float
@@ -5830,7 +5822,7 @@ fn generic_signature(tparams: &[String], params: &[Param], ret: &Type, pure: boo
     }
     if pure {
         return Err(CompileError::new(
-            format!("pure function `{name}` cannot be generic yet: pure functions run natively and only support int64, float and bool"),
+            format!("pure function `{name}` cannot be generic yet: pure functions run natively and only support int, int64, float and bool"),
             span,
         ));
     }
@@ -7051,15 +7043,11 @@ fn has_unknown(t: &Type) -> bool {
     }
 }
 
-/// Pure functions run natively: only `int64`, `float`, `bool` and `void`.
+/// Pure functions run natively: only `int`, `int64`, `float`, `bool` and `void`.
 fn pure_type(name: &str, t: &Type, span: Span) -> Result<()> {
     match t {
-        Type::Int => Err(CompileError::new(
-            format!("pure function `{name}` cannot use `int`; use `int64` (pure functions run natively on 64-bit integers)"),
-            span,
-        )),
         Type::Atom | Type::AtomLit(_) | Type::Union(_) | Type::String | Type::Bytes | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::Var(_) | Type::Pid(_) | Type::Server(_) | Type::Fn(..) | Type::Struct(..) | Type::Interface(..) | Type::Native(..) | Type::Rec(..) => Err(CompileError::new(
-            format!("pure function `{name}` cannot use `{t}` yet: pure functions run natively and only support int64, float and bool"),
+            format!("pure function `{name}` cannot use `{t}` yet: pure functions run natively and only support int, int64, float and bool"),
             span,
         )),
         _ => Ok(()),
@@ -7467,13 +7455,14 @@ mod tests {
         check_src("module M { function f(x: float): int64 { return (int64) x; } }").unwrap();
         // literals adapt to int64
         check_src("module M { function f(x: int64): int64 { if (x < 2) { return -1; } return x - 1; } }").unwrap();
-        check_src("pure module M { function f(x: int64): int64 { let y = 3; return x * y; } }").unwrap();
+        check_src("pure module M { function f(x: int64): int64 { let y: int64 = 3; return x * y; } }").unwrap();
+        // In a pure function `int` is unbounded too, and `let y = 3;` is an `int`.
+        check_src("module M { pure function f(b: int): int { let y = 3; return b * y; } }").unwrap();
+        check_src("module M { pure function f(x: int64): int { return (int) x * 2; } }").unwrap();
         let cases = [
             ("module M { function f(b: int): int64 { return b; } }", "use `(int64)` to convert"),
             ("module M { function f(): int64 { return 123456789012345678901234567890; } }", "does not fit in `int64`"),
-            ("module M { pure function f(b: int): int64 { return 1; } }", "cannot use `int`"),
-            ("module M { pure function f(): int { return 1; } }", "cannot use `int`"),
-            ("module M { pure function f(x: int64): int64 { let b = (int) x; return 1; } }", "cannot use `int`"),
+            ("pure module M { function f(x: int64): int64 { let y = 3; return x * y; } }", "expected `int64`, found `int`"),
             ("pure module M { function f(): int64 { return 99999999999999999999; } }", "does not fit in `int64`"),
         ];
         for (src, want) in cases {
@@ -7497,7 +7486,7 @@ mod tests {
             ("module M { function f(x: list<int>): list<float> { return x; } }", "expected `list<float>`, found `list<int>`"),
             ("module M { function f(): bool { return :a < :b; } }", "cannot be applied"),
             ("module M { pure function f(s: string) { } }", "cannot use `string` yet"),
-            ("module M { pure function f(): int64 { let x = [1]; return 1; } }", "cannot use `list<int64>` yet"),
+            ("module M { pure function f(): int64 { let x = [1]; return 1; } }", "cannot use `list<int>` yet"),
         ];
         for (src, want) in cases {
             let err = check_src(src).unwrap_err();
@@ -7701,7 +7690,7 @@ mod tests {
         err("export function f(): int { let [a] = (1,); return a; }", "needs a list");
         err("export function f(): int { let m = {\"tea\": 1}; let {tea} = m; return tea; }", "expected `string`, found `:tea`");
         err("export function f(): int { let {a} = 5; return a; }", "needs a map, found `int`");
-        err("export pure function f(): int64 { let t = (1, 2); return 1; }", "cannot use `(int64, int64)`");
+        err("export pure function f(): int64 { let t = (1, 2); return 1; }", "cannot use `(int, int)`");
         err("export function f(): int { return Math.pi; }", "write `Math.pi()`");
     }
 

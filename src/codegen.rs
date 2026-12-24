@@ -53,7 +53,8 @@ use crate::ast::*;
 /// `rustgen::rust_functions`); with `beam_fallback` their BEAM copy runs only
 /// when the NIF is not loaded.
 #[allow(clippy::too_many_arguments)]
-pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &HashSet<String>, strict: &HashSet<String>, version: Option<&str>, nif: Option<&str>) -> String {
+pub fn generate(module: &Module, source: &str, beam_fallback: bool, plan: &crate::rustgen::Plan, version: Option<&str>, nif: Option<&str>) -> String {
+    let (limited, strict) = (&plan.limited, &plan.strict);
     if module.interface.is_some() {
         return interface_forms(module, source);
     }
@@ -69,7 +70,7 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
     forms.push(format!("{{attribute,1,file,{{{},1}}}}", string_lit(source)));
     forms.push(format!("{{attribute,{l},module,{}}}", atom(&beam_module(&module.name))));
 
-    let entries = native_entries(module);
+    let entries = &plan.entries;
     let has_pure = module.functions.iter().any(|f| f.pure);
 
     let mut exports: Vec<String> = module
@@ -134,13 +135,27 @@ pub fn generate(module: &Module, source: &str, beam_fallback: bool, limited: &Ha
             forms.push(spec(f, &f.name));
         }
         if f.pure {
+            // The BEAM copy: its calls go to other BEAM copies, or through the
+            // NIFs of functions that may run long (see `rustgen::Plan`).
+            let copy = || FnGen {
+                pure: true,
+                checkers: checkers.clone(),
+                via_nif: plan.via_nif.get(&f.name).cloned().unwrap_or_default(),
+                rust_nif: (!beam_fallback).then(|| nif_module.clone()),
+                ..Default::default()
+            };
+            let resumes = plan.resumes(&f.name);
             if beam_fallback {
-                if entries.contains(&f.name) && strict.contains(&f.name) {
-                    forms.push(dispatch_strict(f, &nif_module));
-                } else if entries.contains(&f.name) {
-                    forms.push(dispatch(f, FALLBACK, &nif_module, None));
+                if entries.contains(&f.name) {
+                    forms.push(dispatch_back(f, &nif_module, strict.contains(&f.name), resumes));
                 }
-                forms.push(FnGen { pure: true, checkers: checkers.clone(), ..Default::default() }.function(f, &beam_name(&f.name)));
+                forms.push(copy().function(f, &beam_name(&f.name)));
+            } else if plan.wide.contains(&f.name) {
+                // `int`: when a number leaves 64 bits, the BEAM copy takes over.
+                if entries.contains(&f.name) {
+                    forms.push(dispatch_back(f, &nif_module, limited.contains(&f.name), resumes));
+                }
+                forms.push(copy().function(f, &beam_name(&f.name)));
             } else if entries.contains(&f.name) && limited.contains(&f.name) {
                 forms.push(dispatch(f, RETRY, &nif_module, Some(&nif_module)));
             } else if entries.contains(&f.name) {
@@ -241,6 +256,11 @@ pub fn dirty_nif_name(f: &str) -> String {
 
 /// What `f$nif` returns when it hit a normal-scheduler limit (no BEAM copy).
 pub const RETRY: &str = "$potion_retry";
+
+/// What a NIF of a function with a self tail call returns, with the
+/// parameters at the start of its round, when a number left 64 bits: the
+/// BEAM copy goes on from that round (`{'$potion_resume', A1, ..., An}`).
+pub const RESUME: &str = "$potion_resume";
 
 /// Pure functions that get a wrapper and a NIF entry point: the exported ones and
 /// the ones called from (reachable) non-pure code. Pure functions only called by
@@ -693,26 +713,38 @@ fn dispatch(f: &Function, marker: &str, nif: &str, dirty_in: Option<&str>) -> St
     )
 }
 
-/// With `beam_fallback`, a function that reaches Rust:
+/// A function with a BEAM copy:
 /// `case nif:'f$nif'(Args) of '$potion_fallback' -> 'f$beam'(Args);
-/// '$potion_retry' -> nif:'f$nif_dirty'(Args); R -> R end`. Only the stub of a
-/// NIF that is not loaded answers `'$potion_fallback'`.
-fn dispatch_strict(f: &Function, nif: &str) -> String {
+/// {'$potion_resume', B1, ..., Bn} -> 'f$beam'(B1, ..., Bn);
+/// '$potion_retry' -> <the same on nif:'f$nif_dirty'(Args)>; R -> R end`.
+/// `retry`: the NIF may answer `'$potion_retry'`; `resume`: it may answer
+/// `{'$potion_resume', ...}` (the parameters of a loop's round).
+fn dispatch_back(f: &Function, nif: &str, retry: bool, resume: bool) -> String {
     let (l, args) = wrapper_args(f);
     let n = args.len();
     let a = args.join(",");
-    let r = var(l, "R");
+    let back = |r: &str| {
+        let mut clauses = vec![format!("{{clause,{l},[{{atom,{l},{}}}],[],[{}]}}", atom(FALLBACK), local(l, &beam_name(&f.name), &args))];
+        if resume {
+            let round: Vec<String> = (1..=n).map(|i| var(l, &format!("Round@{i}"))).collect();
+            let mut pat = vec![format!("{{atom,{l},{}}}", atom(RESUME))];
+            pat.extend(round.iter().cloned());
+            clauses.push(format!("{{clause,{l},[{{tuple,{l},[{}]}}],[],[{}]}}", pat.join(","), local(l, &beam_name(&f.name), &round)));
+        }
+        let rv = var(l, r);
+        clauses.push(format!("{{clause,{l},[{rv}],[],[{rv}]}}"));
+        clauses
+    };
+    let mut clauses = back("R");
+    if retry {
+        let dirty = format!("{{'case',{l},{},[{}]}}", remote(l, nif, &dirty_nif_name(&f.name), &args), back("R@2").join(","));
+        clauses.insert(clauses.len() - 1, format!("{{clause,{l},[{{atom,{l},{}}}],[],[{dirty}]}}", atom(RETRY)));
+    }
     format!(
-        "{{function,{l},{name},{n},[{{clause,{l},[{a}],[],[{{'case',{l},{call_nif},[\
-         {{clause,{l},[{{atom,{l},{fallback}}}],[],[{call_beam}]}},\
-         {{clause,{l},[{{atom,{l},{retry}}}],[],[{call_dirty}]}},\
-         {{clause,{l},[{r}],[],[{r}]}}]}}]}}]}}",
+        "{{function,{l},{name},{n},[{{clause,{l},[{a}],[],[{{'case',{l},{call_nif},[{}]}}]}}]}}",
+        clauses.join(","),
         name = atom(&f.name),
         call_nif = remote(l, nif, &nif_name(&f.name), &args),
-        fallback = atom(FALLBACK),
-        retry = atom(RETRY),
-        call_beam = local(l, &beam_name(&f.name), &args),
-        call_dirty = remote(l, nif, &dirty_nif_name(&f.name), &args),
     )
 }
 
@@ -731,9 +763,9 @@ fn dispatch_strict(f: &Function, nif: &str) -> String {
 /// With `beam_fallback`, the functions in `strict` (they reach Rust) have
 /// `'f$nif'` answering `'$potion_fallback'` and a `'f$nif_dirty'` that raises.
 /// `warn`: a library that does not load is logged (once, by `on_load`).
-pub fn nif_forms(module: &Module, nif: &str, beam_fallback: bool, limited: &HashSet<String>, strict: &HashSet<String>, warn: bool) -> String {
+pub fn nif_forms(module: &Module, nif: &str, beam_fallback: bool, plan: &crate::rustgen::Plan, warn: bool) -> String {
     let l = module.span.line.max(1);
-    let entries = native_entries(module);
+    let (entries, limited, strict) = (&plan.entries, &plan.limited, &plan.strict);
     let me = beam_module(nif);
     let mut names: Vec<(String, usize, String)> = vec![(NATIVE_PROBE.to_string(), 0, format!("{{atom,{l},false}}"))];
     for f in module.functions.iter().filter(|f| f.pure && entries.contains(&f.name)) {
@@ -744,12 +776,20 @@ pub fn nif_forms(module: &Module, nif: &str, beam_fallback: bool, limited: &Hash
             names.push((dirty_nif_name(&f.name), n, not_loaded(fl, &module.name)));
         } else if beam_fallback {
             names.push((nif_name(&f.name), n, format!("{{atom,{fl},{}}}", atom(FALLBACK))));
+        } else if plan.wide.contains(&f.name) {
+            names.push((nif_name(&f.name), n, not_loaded(fl, &module.name)));
+            if limited.contains(&f.name) {
+                names.push((dirty_nif_name(&f.name), n, not_loaded(fl, &module.name)));
+            }
         } else if limited.contains(&f.name) {
             names.push((nif_name(&f.name), n, not_loaded(fl, &module.name)));
             names.push((dirty_nif_name(&f.name), n, not_loaded(fl, &module.name)));
         } else {
             names.push((f.name.clone(), n, not_loaded(fl, &module.name)));
         }
+    }
+    for (path, function, n) in &plan.rust_nifs {
+        names.push((crate::rustgen::rust_nif_name(path, function), *n, not_loaded(l, &module.name)));
     }
     let list: Vec<String> = names.iter().map(|(name, n, _)| format!("{{{},{n}}}", atom(name))).collect();
     let mut forms = vec![
@@ -1898,6 +1938,11 @@ struct FnGen {
     pure_direct: HashSet<String>,
     /// No `$beam` bodies exist (no `beam_fallback`).
     native_only: bool,
+    /// In a BEAM copy: the local pure functions it calls through their NIFs.
+    via_nif: HashSet<String>,
+    /// In a BEAM copy without `beam_fallback`: the module whose NIFs run the
+    /// Rust functions it calls.
+    rust_nif: Option<String>,
     /// Compiling a guard: map reads use `map_get/2` and `int64` arithmetic is
     /// not checked (a guard cannot contain a `case`).
     in_guard: bool,
@@ -3264,6 +3309,10 @@ impl FnGen {
             }
             // The BEAM copy of a pure function (`beam_fallback`): the Rust
             // function's Potion body.
+            ExprKind::ExternCall(c) if c.rust.is_some() && self.rust_nif.is_some() => {
+                let args: Vec<String> = c.args.iter().map(|a| self.expr(a, env)).collect();
+                remote(l, self.rust_nif.as_ref().unwrap(), &crate::rustgen::rust_nif_name(&c.module, &c.function), &args)
+            }
             ExprKind::ExternCall(c) if c.rust.is_some() => {
                 let body = c.rust.as_ref().and_then(|d| d.body.clone()).expect("Rust functions run natively, or have a Potion body on the BEAM");
                 let mut call = Expr::new(ExprKind::Call(body, c.args.clone()), e.span);
@@ -3382,7 +3431,13 @@ impl FnGen {
                     // BEAM code (see `native_entries`); there is nothing to call.
                     return remote(l, "erlang", "error", &[format!("{{atom,{l},potion_unreachable}}")]);
                 }
-                let target = if self.pure || self.pure_direct.contains(name) { beam_name(name) } else { name.clone() };
+                let target = if self.pure && self.via_nif.contains(name) {
+                    name.clone()
+                } else if self.pure || self.pure_direct.contains(name) {
+                    beam_name(name)
+                } else {
+                    name.clone()
+                };
                 local(l, &target, &args)
             }
         }

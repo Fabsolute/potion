@@ -46,9 +46,9 @@ pure module Geometry {          // every function of the module is pure
 - The keyword order is `export pure function`.
 - A pure function may only call pure functions, including exported pure
   functions of other modules. Other functions may call anything.
-- Pure functions use `int64`, `float` and `bool`. They cannot use `int`
-  (unbounded integers), `atom`, `string`, lists, tuples, maps, atom literal
-  types or unions, cannot use `match` or `?`, cannot be generic, and cannot
+- Pure functions use `int`, `int64`, `float` and `bool` (see
+  [`int` in pure functions](#int-in-pure-functions)). They cannot use
+  `atom`, `string`, lists, tuples, maps, atom literal types or unions, cannot use `match` or `?`, cannot be generic, and cannot
   call extern functions. The conditional `c ? a : b` works, without
   `raise` on a side: `return x < 0 ? 0 : x;`.
 
@@ -87,8 +87,8 @@ The first build downloads rustler from crates.io.
 - A pure call to another module's pure function is compiled into the calling
   module's crate, so the call stays native.
 - By default pure functions exist only in Rust; there is no BEAM copy in the
-  `.beam`. Errors are raised from the NIF exactly as the BEAM would raise
-  them:
+  `.beam`, except for functions that use `int` (next section). Errors are
+  raised from the NIF exactly as the BEAM would raise them:
   - `int64` overflow, or an argument that does not fit in 64 bits:
     `int_overflow`;
   - division by zero, or a float result that is not finite: `badarith`;
@@ -105,6 +105,53 @@ The first build downloads rustler from crates.io.
   `recursion_limit` instead of crashing the VM. Functions that cannot reach a
   recursive function never hit the limits and are plain NIFs.
 - `'Potion.Module':'$potion_native'()` returns whether the NIF is loaded.
+
+## `int` in pure functions
+
+```potion
+module Steps {
+    export pure function collatz(n: int, count: int): int {
+        if (n == 1) {
+            return count;
+        }
+        return collatz(n % 2 == 0 ? n / 2 : 3 * n + 1, count + 1);
+    }
+
+    export pure function mulmod(a: int, b: int, m: int): int {
+        return a * b % m;
+    }
+}
+```
+
+- `int` has no size limit in pure functions either. Rust computes it as an
+  `i64`; where a number does not fit (an argument, a result, a value on the
+  way), the function's BEAM copy takes over and computes with BEAM
+  integers. The results are the same as without the NIF.
+- Only functions that use `int`, or call a function that does, have a BEAM
+  copy for this. A function with only `int64` keeps one copy and raises
+  `int_overflow`. Only a number that leaves 64 bits falls back: division by
+  zero still raises `badarith`, and a Rust panic `{rust_panic, Message}`.
+- A self tail call goes on from its round: Rust keeps the parameters of the
+  round, and the BEAM copy is called with them, so the rounds before are not
+  run again (`collatz(9223372036854775807, 0)` leaves 64 bits at its first
+  `3 * n + 1`, and a long run that leaves them late keeps the work done). A
+  function without a self tail call starts again in its BEAM copy. A number
+  that leaves 64 bits in a function it calls goes back to the outermost
+  function's round.
+- The BEAM copy runs small functions it calls as BEAM code. Those that are
+  recursive, or call a recursive function, run through their NIFs (with the
+  same fallback), except those of its own recursion. Rust functions run
+  through NIFs of their own.
+- `int` addition, subtraction and multiplication whose result only goes to
+  `/`, `%` or a comparison is computed in 128 bits (`a * b % m` with numbers
+  below 2^63 stays native). Not for `int64`.
+- Integer literals are `int`, as everywhere: `let n = 0;` is an `int`. Where
+  an `int64` is expected (`x * 2` with an `int64` `x`, `return 0;` in an
+  `int64` function), a literal is an `int64`.
+- Not yet: pure functions have no loops (`for`, `while`), and resuming is
+  for self tail calls.
+
+Example: [examples/PureInt.potion](../examples/PureInt.potion).
 
 ## BEAM fallback and `no_nif`
 
@@ -268,18 +315,29 @@ Example: [examples/rust](../examples/rust) (std, the `libm` crate and
 
 The NIF wins clearly once numbers pass the BEAM's small integer range
 (about 2^59), where the BEAM switches to bignums.
-[examples/Crypto.potion](../examples/Crypto.potion), run with
-`./bench/crypto.sh` (Apple Silicon, OTP 29, per call):
+[examples/Crypto.potion](../examples/Crypto.potion) (with `int`, and
+`mulmod` as `a * b % m`), run with `./bench/crypto.sh` (Apple Silicon,
+OTP 29, per call):
 
 | Work | NIF | BEAM | Speed-up |
 |---|---|---|---|
-| `mulmod` (61-bit) | 0.4 µs | 5.0 µs | ~12x |
-| `powmod` (61-bit exponent) | 21 µs | 247 µs | ~11x |
-| `rsa_encrypt` | 5.4 µs | 57 µs | ~11x |
-| `rsa_decrypt` | 33 µs | 352 µs | ~11x |
-| `is_prime(2^61-1)` | 227 µs | 1990 µs | ~9x |
-| `next_prime(10^12)` | 239 µs | 278 µs | ~1.2x |
-| `dh_agree` | 95 µs | 976 µs | ~10x |
+| `mulmod` (61-bit) | 0.05 µs | 0.03 µs | ~0.6x |
+| `powmod` (61-bit exponent) | 1.4 µs | 3.9 µs | ~2.8x |
+| `rsa_encrypt` | 0.3 µs | 0.5 µs | ~1.7x |
+| `rsa_decrypt` | 1.5 µs | 3.3 µs | ~2.2x |
+| `is_prime(2^61-1)` | 10 µs | 31 µs | ~3x |
+| `is_prime(2^63-25)` | 11 µs | 34 µs | ~3x |
+| `is_prime(2^64+13)` (BEAM copy) | 57 µs | 58 µs | 1x |
+| `next_prime(10^12)` | 15 µs | 27 µs | ~1.8x |
+| `dh_agree` | 3.8 µs | 11 µs | ~3x |
+
+A single `mulmod` is one multiplication and one remainder, which costs less
+than calling a NIF. With `int64` (and `mulmod` written as double-and-add,
+since its product cannot leave 64 bits) `is_prime(2^63-25)` raised
+`int_overflow`. Keeping a self tail call's round costs little: summing the
+Collatz steps of 1..3000 takes 302 µs with `int` and 278 µs with `int64`;
+with a number past 64 bits in the last round it takes 318 µs, where
+starting again in the BEAM would add the 450 µs of the BEAM copy.
 
 With small numbers the gap is small: `fib(20)` 200 times takes 6 ms as a NIF
 and 8 ms on the BEAM.

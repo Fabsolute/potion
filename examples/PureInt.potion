@@ -1,0 +1,52 @@
+// `int` in pure functions: Rust computes in 64 bits, and where a number does
+// not fit (an argument, a result, a value on the way) the BEAM copy of the
+// function takes over, so `int` has no size limit here either. A self tail
+// call goes on in the BEAM from the round where the number left 64 bits.
+// `int64` functions stay 64-bit and raise int_overflow.
+// Run: potion run examples/potion demo
+module PureInt {
+    // Collatz: the number of steps from n down to 1, and the highest value.
+    export pure function collatz(n: int): int {
+        return steps(n, 0, n);
+    }
+
+    pure function steps(n: int, count: int, peak: int): int {
+        if (n == 1) {
+            return count;
+        }
+        const next = n % 2 == 0 ? n / 2 : 3 * n + 1;
+        return steps(next, count + 1, next > peak ? next : peak);
+    }
+
+    export pure function fact(n: int): int {
+        if (n <= 1) {
+            return 1;
+        }
+        return n * fact(n - 1);
+    }
+
+    // a * b may pass 64 bits: where it only feeds `%`, `/` or a comparison,
+    // Rust computes it in 128 bits and stays native.
+    export pure function mulmod(a: int, b: int, m: int): int {
+        return a * b % m;
+    }
+
+    export pure function average(a: int, b: int): int {
+        return (a + b) / 2;
+    }
+
+    export pure function square64(x: int64): int64 {
+        return x * x;
+    }
+
+    export function demo(): (int, int, int, int, int, Result<int64, Failure>) {
+        return (
+            collatz(27),
+            collatz(9_223_372_036_854_775_807),         // 3n + 1 leaves 64 bits
+            fact(25),                                   // past 64 bits
+            mulmod(9_000_000_000_000_000_000, 9_000_000_000_000_000_000, 9_223_372_036_854_775_783),
+            average(9_223_372_036_854_775_807, 9_223_372_036_854_775_807),
+            try square64(4_000_000_000)                 // int64: int_overflow
+        );
+    }
+}

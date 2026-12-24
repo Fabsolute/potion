@@ -29,7 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::ast::*;
-use crate::codegen::{dirty_nif_name, native_entries, nif_name, FALLBACK, NATIVE_PROBE, RETRY};
+use crate::codegen::{dirty_nif_name, native_entries, nif_name, FALLBACK, NATIVE_PROBE, RESUME, RETRY};
 
 pub const MAX_DEPTH: u32 = 1_000;
 pub const FUEL: u64 = 100_000;
@@ -200,6 +200,123 @@ pub fn limited_functions(module: &Module, program: &[&Module]) -> HashSet<String
     graph.limited().into_iter().filter(|(m, _)| *m == module.name).map(|(_, f)| f).collect()
 }
 
+/// What the native code of a module looks like: which pure functions get a
+/// NIF, which also have a BEAM copy, and how a BEAM copy calls the others.
+#[derive(Debug, Default, Clone)]
+pub struct Plan {
+    /// Local pure functions with a wrapper and a NIF entry (the BEAM calls them).
+    pub entries: HashSet<String>,
+    /// Their calls can hit the native limits (see [`limited_functions`]).
+    pub limited: HashSet<String>,
+    /// With `beam_fallback`, they reach a Rust function (see [`rust_functions`]).
+    pub strict: HashSet<String>,
+    /// They use `int`, or call a function that does: Rust computes in `i64`
+    /// and, when a number leaves it, the BEAM copy takes over.
+    pub wide: HashSet<String>,
+    /// A self tail call is a loop: the BEAM copy can resume from its round.
+    pub looped: HashSet<String>,
+    /// Local pure functions with a BEAM copy (`f$beam`).
+    pub beam: HashSet<String>,
+    /// For each BEAM copy, the local functions it calls through their NIFs
+    /// (they may run long and are not part of its own recursion).
+    pub via_nif: HashMap<String, HashSet<String>>,
+    /// Without `beam_fallback`, a BEAM copy calls Rust functions through NIFs
+    /// of their own: `(Rust path, function, arity)`.
+    pub rust_nifs: Vec<(String, String, usize)>,
+}
+
+impl Plan {
+    /// Whether the NIF of `f` answers `{'$potion_resume', ...}`.
+    pub fn resumes(&self, f: &str) -> bool {
+        self.wide.contains(f) && self.looped.contains(f)
+    }
+}
+
+/// Does the function use `int` anywhere (parameters, result, values)?
+fn uses_int(f: &Function) -> bool {
+    fn expr(e: &Expr) -> bool {
+        e.ty == Some(Type::Int) || e.children().into_iter().any(expr)
+    }
+    fn stmts(body: &[Stmt]) -> bool {
+        body.iter().any(|s| s.exprs().into_iter().any(expr) || s.blocks().into_iter().any(stmts))
+    }
+    f.params.iter().any(|p| p.ty == Type::Int) || f.ret == Type::Int || stmts(&f.body)
+}
+
+/// The native plan of `module` (see [`Plan`]).
+pub fn plan(module: &Module, program: &[&Module], beam_fallback: bool, no_nif: bool) -> Plan {
+    let mut plan = Plan::default();
+    if !module.functions.iter().any(|f| f.pure) {
+        return plan;
+    }
+    let graph = call_graph(module, program);
+    plan.limited = graph.limited().into_iter().filter(|(m, _)| *m == module.name).map(|(_, f)| f).collect();
+    plan.strict = if beam_fallback { rust_functions(module, program) } else { HashSet::new() };
+    // `int`, here or in a function it reaches.
+    let mut wide: HashSet<(String, String)> = graph.nodes.iter().filter(|(_, f)| uses_int(f)).map(|(m, f)| key(m, f)).collect();
+    loop {
+        let more: Vec<(String, String)> = graph
+            .nodes
+            .iter()
+            .map(|(m, f)| key(m, f))
+            .filter(|k| !wide.contains(k) && graph.calls[k].iter().any(|c| wide.contains(c)))
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        wide.extend(more);
+    }
+    let local = |k: &(String, String)| k.0 == module.name;
+    plan.wide = wide.iter().filter(|k| local(k)).map(|k| k.1.clone()).collect();
+    plan.looped = module.functions.iter().filter(|f| f.pure && has_self_tail_call(&f.name, &f.body)).map(|f| f.name.clone()).collect();
+    plan.beam = module.functions.iter().filter(|f| f.pure && (beam_fallback || plan.wide.contains(&f.name))).map(|f| f.name.clone()).collect();
+    let reaches = |from: &(String, String), to: &(String, String)| {
+        let mut seen = HashSet::new();
+        let mut stack: Vec<&(String, String)> = graph.calls[from].iter().collect();
+        while let Some(n) = stack.pop() {
+            if n == to {
+                return true;
+            }
+            if seen.insert(n.clone()) {
+                stack.extend(graph.calls[n].iter());
+            }
+        }
+        false
+    };
+    plan.entries = native_entries(module);
+    for f in module.functions.iter().filter(|f| plan.beam.contains(&f.name)) {
+        let me = key(module, f);
+        let mut via = HashSet::new();
+        // (With `beam_fallback`, the copy of a function without `int` runs
+        // when its NIF failed or is missing: it calls copies only.)
+        if !no_nif && plan.wide.contains(&f.name) {
+            for callee in graph.calls[&me].iter().filter(|c| local(c)) {
+                // Its own recursion runs as BEAM code (through the NIF, each
+                // call could fall back again), and so do small functions.
+                let own = callee == &me || (reaches(&me, callee) && reaches(callee, &me));
+                let small = plan.beam.contains(&callee.1) && !plan.limited.contains(&callee.1);
+                if !own && !small {
+                    via.insert(callee.1.clone());
+                }
+            }
+        }
+        plan.entries.extend(via.iter().cloned());
+        plan.via_nif.insert(f.name.clone(), via);
+    }
+    if !beam_fallback && !no_nif {
+        let copies: Vec<(&Module, &Function)> = module.functions.iter().filter(|f| plan.beam.contains(&f.name)).map(|f| (module, f)).collect();
+        for (c, _) in extern_calls(&copies) {
+            plan.rust_nifs.push((c.module.clone(), c.function.clone(), c.args.len()));
+        }
+    }
+    plan
+}
+
+/// The NIF that runs a Rust function for a BEAM copy.
+pub fn rust_nif_name(module: &str, function: &str) -> String {
+    format!("rust${}", shim_name(module, function))
+}
+
 /// An `extern rust` shim in the generated `lib.rs`: lines `first..=last`
 /// (from 1) call `path` and belong to the declaration `decl`.
 #[derive(Debug, Clone)]
@@ -245,8 +362,7 @@ fn extern_calls<'a>(nodes: &[(&'a Module, &'a Function)]) -> Vec<(&'a ExternCall
     out
 }
 
-pub fn generate(module: &Module, program: &[&Module], beam_fallback: bool, setup: &crate::RustSetup) -> Option<Native> {
-    let strict = if beam_fallback { rust_functions(module, program) } else { HashSet::new() };
+pub fn generate(module: &Module, program: &[&Module], beam_fallback: bool, plan: &Plan, setup: &crate::RustSetup) -> Option<Native> {
     if !module.functions.iter().any(|f| f.pure) {
         return None;
     }
@@ -263,7 +379,7 @@ pub fn generate(module: &Module, program: &[&Module], beam_fallback: bool, setup
 use rustler::{{Encoder, Env, NifResult, Term, TermType}};
 
 mod atoms {{
-    rustler::atoms! {{ ok, rust_panic, potion_fallback = "{fallback}", potion_retry = "{retry}" }}
+    rustler::atoms! {{ ok, rust_panic, potion_fallback = "{fallback}", potion_retry = "{retry}", potion_resume = "{resume}" }}
 }}
 
 /// Why the native code could not produce a result (see the Potion compiler docs).
@@ -329,6 +445,17 @@ fn irem(a: i64, b: i64) -> R<i64> {{
     if b == 0 {{ Err(Fb::BadArith) }} else {{ Ok(a.wrapping_rem(b)) }}
 }}
 
+/// `int` division of an `i128` intermediate (`a * b / m`), back in an i64.
+#[inline(always)]
+fn idiv128(a: i128, b: i128) -> R<i64> {{
+    if b == 0 {{ Err(Fb::BadArith) }} else {{ i64::try_from(a.checked_div(b).ok_or(Fb::Overflow)?).map_err(|_| Fb::Overflow) }}
+}}
+
+#[inline(always)]
+fn irem128(a: i128, b: i128) -> R<i64> {{
+    if b == 0 {{ Err(Fb::BadArith) }} else {{ i64::try_from(a.wrapping_rem(b)).map_err(|_| Fb::Overflow) }}
+}}
+
 /// The Erlang error BEAM code would raise in the same situation.
 fn raise(e: Fb) -> rustler::Error {{
     match e {{
@@ -369,6 +496,13 @@ fn fallback<'a>(env: Env<'a>) -> Term<'a> {{
     atoms::potion_fallback().encode(env)
 }}
 
+/// `{{'$potion_resume', A1, ..., An}}`: the BEAM copy goes on from there.
+fn resume<'a>(env: Env<'a>, args: &[Term<'a>]) -> Term<'a> {{
+    let mut terms = vec![atoms::potion_resume().encode(env)];
+    terms.extend_from_slice(args);
+    rustler::types::tuple::make_tuple(env, &terms)
+}}
+
 #[rustler::nif(name = "{probe}")]
 fn potion_native() -> bool {{
     true
@@ -377,6 +511,7 @@ fn potion_native() -> bool {{
         m = module.name,
         fallback = FALLBACK,
         retry = RETRY,
+        resume = RESUME,
         probe = NATIVE_PROBE,
     )
     .unwrap();
@@ -401,20 +536,41 @@ fn potion_native() -> bool {{
         shims.push(Shim { first, last, path: format!("{}::{}", c.module, c.function), decl });
     }
 
-    let entries = native_entries(module);
     for (m, f) in needed {
         out.push('\n');
-        out.push_str(&function(&m.name, f, recursive.contains(&key(m, f))));
-        if m.name == module.name && entries.contains(&f.name) {
+        out.push_str(&function(&m.name, f, recursive.contains(&key(m, f)), false));
+        if m.name == module.name && plan.entries.contains(&f.name) {
+            let resumes = plan.resumes(&f.name);
+            if resumes {
+                // The NIF's own copy keeps the round's parameters.
+                out.push('\n');
+                out.push_str(&function(&m.name, f, recursive.contains(&key(m, f)), true));
+            }
             out.push('\n');
-            if beam_fallback && strict.contains(&f.name) {
-                out.push_str(&nif_entries(&m.name, f, true));
+            let wide = plan.wide.contains(&f.name);
+            if beam_fallback && plan.strict.contains(&f.name) {
+                out.push_str(&nif_entries(&m.name, f, true, wide, resumes));
             } else if beam_fallback {
-                out.push_str(&nif_entry_fallback(&m.name, f));
+                out.push_str(&nif_entry_fallback(&m.name, f, resumes));
             } else {
-                out.push_str(&nif_entries(&m.name, f, limited.contains(&key(m, f))));
+                out.push_str(&nif_entries(&m.name, f, limited.contains(&key(m, f)), wide, resumes));
             }
         }
+    }
+
+    // A BEAM copy's Rust calls.
+    for (path, function, _) in &plan.rust_nifs {
+        let (c, ret) = extern_calls(&graph.nodes).into_iter().find(|(c, _)| c.module == *path && c.function == *function).expect("a Rust call");
+        let params: Vec<String> = (0..c.args.len()).map(|i| format!(", a{i}: {}", rust_type(c.args[i].ty.as_ref().expect("typed")))).collect();
+        let args: Vec<String> = (0..c.args.len()).map(|i| format!("a{i}")).collect();
+        let call = format!("ext(|| {}({}))", shim_name(path, function), args.join(", "));
+        let call = if ret == Type::Float { format!("{call}.and_then(fin)") } else { call };
+        writeln!(out, "\n#[rustler::nif(name = \"{}\")]", rust_nif_name(path, function)).unwrap();
+        writeln!(out, "fn nif_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", shim_name(path, function), params.concat()).unwrap();
+        writeln!(out, "    match {call} {{").unwrap();
+        writeln!(out, "        Ok(r) => Ok(r.encode(env)),").unwrap();
+        writeln!(out, "        Err(e) => Err(raise(e)),").unwrap();
+        writeln!(out, "    }}\n}}").unwrap();
     }
 
     let beam = crate::codegen::beam_module(&module.name);
@@ -424,11 +580,11 @@ fn potion_native() -> bool {{
 
 fn rust_type(t: &Type) -> &'static str {
     match t {
-        Type::Int64 => "i64",
+        Type::Int | Type::Int64 => "i64",
         Type::Float => "f64",
         Type::Bool => "bool",
         Type::Void => "()",
-        Type::Int | Type::Atom | Type::String | Type::Bytes | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::AtomLit(_) | Type::Union(_) | Type::Named(..) | Type::Var(_) | Type::Pid(_) | Type::Server(_) | Type::Fn(..) | Type::Struct(..) | Type::Interface(..) | Type::Native(..) | Type::Rec(..) => {
+        Type::Atom | Type::String | Type::Bytes | Type::List(_) | Type::Tuple(_) | Type::Map(..) | Type::AtomLit(_) | Type::Union(_) | Type::Named(..) | Type::Var(_) | Type::Pid(_) | Type::Server(_) | Type::Fn(..) | Type::Struct(..) | Type::Interface(..) | Type::Native(..) | Type::Rec(..) => {
             unreachable!("the type checker keeps `{t}` out of pure functions")
         }
     }
@@ -462,8 +618,9 @@ fn ok_expr(f: &Function) -> &'static str {
     if f.ret == Type::Void { "atoms::ok().encode(env)" } else { "r.encode(env)" }
 }
 
-/// With `beam_fallback`: decode, run, encode; anything else answers `'$potion_fallback'`.
-fn nif_entry_fallback(module: &str, f: &Function) -> String {
+/// With `beam_fallback`: decode, run, encode; anything else answers
+/// `'$potion_fallback'` (or `{'$potion_resume', ...}` from a loop's round).
+fn nif_entry_fallback(module: &str, f: &Function, resumes: bool) -> String {
     let mut s = String::new();
     let params: Vec<String> = (0..f.params.len()).map(|i| format!(", a{i}: Term<'a>")).collect();
     writeln!(s, "#[rustler::nif(name = \"{}\")]", nif_name(&f.name)).unwrap();
@@ -474,11 +631,35 @@ fn nif_entry_fallback(module: &str, f: &Function) -> String {
     }
     let args: Vec<String> = f.params.iter().map(|p| format!(", {}", var(&p.name))).collect();
     writeln!(s, "    let mut cx = Cx::normal();").unwrap();
-    writeln!(s, "    match {}(&mut cx, 0{}) {{", fn_name(module, &f.name), args.concat()).unwrap();
-    writeln!(s, "        Ok(r) => {},", ok_expr(f)).unwrap();
-    writeln!(s, "        Err(_) => fallback(env),").unwrap();
+    if resumes {
+        writeln!(s, "    let mut st = {};", round_state(f)).unwrap();
+        writeln!(s, "    match {}(&mut cx, 0{}, &mut st) {{", resume_name(module, &f.name), args.concat()).unwrap();
+        writeln!(s, "        Ok(r) => {},", ok_expr(f)).unwrap();
+        writeln!(s, "        Err(_) => {},", resume_term(f)).unwrap();
+    } else {
+        writeln!(s, "    match {}(&mut cx, 0{}) {{", fn_name(module, &f.name), args.concat()).unwrap();
+        writeln!(s, "        Ok(r) => {},", ok_expr(f)).unwrap();
+        writeln!(s, "        Err(_) => fallback(env),").unwrap();
+    }
     writeln!(s, "    }}\n}}").unwrap();
     s
+}
+
+/// The Rust function a resuming NIF runs: it keeps each round's parameters in `st`.
+fn resume_name(module: &str, name: &str) -> String {
+    format!("{}__round", fn_name(module, name))
+}
+
+/// The parameters as a tuple, `(v_a, v_b,)`.
+fn round_state(f: &Function) -> String {
+    let vs: String = f.params.iter().map(|p| format!("{}, ", var(&p.name))).collect();
+    format!("({vs})")
+}
+
+/// `{'$potion_resume', ...}` from the round's parameters in `st`.
+fn resume_term(f: &Function) -> String {
+    let ts: Vec<String> = (0..f.params.len()).map(|i| format!("st.{i}.encode(env)")).collect();
+    format!("resume(env, &[{}])", ts.join(", "))
 }
 
 /// Without `beam_fallback`: `f$nif` runs on the calling scheduler with the
@@ -487,7 +668,12 @@ fn nif_entry_fallback(module: &str, f: &Function) -> String {
 ///
 /// A function that cannot reach recursion (`limited` false) can never hit the
 /// limits: it gets a single NIF named `f` itself, with no wrapper and no retry.
-fn nif_entries(module: &str, f: &Function, limited: bool) -> String {
+///
+/// A `wide` function (it uses `int`) answers `'$potion_fallback'` where a
+/// number does not fit in 64 bits (an argument, or a result on the way), and
+/// the wrapper runs its BEAM copy; one that `resumes` answers
+/// `{'$potion_resume', ...}` with the parameters of the loop's round instead.
+fn nif_entries(module: &str, f: &Function, limited: bool, wide: bool, resumes: bool) -> String {
     let mut s = String::new();
     let params: Vec<String> = (0..f.params.len()).map(|i| format!(", a{i}: Term<'a>")).collect();
     let decode: String = f
@@ -495,16 +681,62 @@ fn nif_entries(module: &str, f: &Function, limited: bool) -> String {
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            format!(
-                "    let {v} = a{i}.decode::<{t}>().map_err(|_| bad_arg(a{i}))?;\n",
-                v = var(&p.name),
-                t = rust_type(&p.ty)
-            )
+            if p.ty == Type::Int && wide {
+                // A bignum: the BEAM copy computes with it.
+                format!(
+                    "    let {v} = match a{i}.decode::<i64>() {{ Ok(v) => v, Err(_) if a{i}.get_type() == TermType::Integer => return Ok(fallback(env)), Err(_) => return Err(rustler::Error::BadArg) }};\n",
+                    v = var(&p.name),
+                )
+            } else {
+                format!(
+                    "    let {v} = a{i}.decode::<{t}>().map_err(|_| bad_arg(a{i}))?;\n",
+                    v = var(&p.name),
+                    t = rust_type(&p.ty)
+                )
+            }
         })
         .collect();
     let args: Vec<String> = f.params.iter().map(|p| format!(", {}", var(&p.name))).collect();
-    let call = format!("{}(&mut cx, 0{})", fn_name(module, &f.name), args.concat());
     let ok = ok_expr(f);
+    if wide {
+        let (call, overflow) = if resumes {
+            (format!("{}(&mut cx, 0{}, &mut st)", resume_name(module, &f.name), args.concat()), resume_term(f))
+        } else {
+            (format!("{}(&mut cx, 0{})", fn_name(module, &f.name), args.concat()), "fallback(env)".to_string())
+        };
+        let state = format!("let mut st = {};", round_state(f));
+        writeln!(s, "#[rustler::nif(name = \"{}\")]", nif_name(&f.name)).unwrap();
+        writeln!(s, "fn nif_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", f.name, params.concat()).unwrap();
+        s.push_str(&decode);
+        writeln!(s, "    {state}").unwrap();
+        writeln!(s, "    let mut cx = Cx::normal();").unwrap();
+        writeln!(s, "    match {call} {{").unwrap();
+        writeln!(s, "        Ok(r) => Ok({ok}),").unwrap();
+        writeln!(s, "        Err(Fb::Overflow) => Ok({overflow}),").unwrap();
+        if limited {
+            writeln!(s, "        Err(Fb::Limit) => Ok(atoms::potion_retry().encode(env)),").unwrap();
+        }
+        writeln!(s, "        Err(e) => Err(raise(e)),").unwrap();
+        writeln!(s, "    }}\n}}\n").unwrap();
+        if limited {
+            writeln!(s, "#[rustler::nif(name = \"{}\", schedule = \"DirtyCpu\")]", dirty_nif_name(&f.name)).unwrap();
+            writeln!(s, "fn nif_dirty_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", f.name, params.concat()).unwrap();
+            s.push_str(&decode);
+            writeln!(s, "    let result = on_big_stack(move || {{").unwrap();
+            writeln!(s, "        {state}").unwrap();
+            writeln!(s, "        let mut cx = Cx::dirty();").unwrap();
+            writeln!(s, "        let r = {call};").unwrap();
+            writeln!(s, "        Ok((r, st))").unwrap();
+            writeln!(s, "    }});").unwrap();
+            writeln!(s, "    match result {{").unwrap();
+            writeln!(s, "        Ok((Ok(r), _)) => Ok({ok}),").unwrap();
+            writeln!(s, "        Ok((Err(Fb::Overflow), st)) => Ok({overflow}),").unwrap();
+            writeln!(s, "        Ok((Err(e), _)) | Err(e) => Err(raise(e)),").unwrap();
+            writeln!(s, "    }}\n}}").unwrap();
+        }
+        return s;
+    }
+    let call = format!("{}(&mut cx, 0{})", fn_name(module, &f.name), args.concat());
 
     if !limited {
         writeln!(s, "#[rustler::nif(name = \"{}\")]", f.name).unwrap();
@@ -554,18 +786,31 @@ fn has_self_tail_call(name: &str, stmts: &[Stmt]) -> bool {
 
 /// A pure function as Rust. Only `recursive` functions (in a call cycle) count
 /// fuel and depth: the others cannot recurse, so they cannot run away.
-fn function(module: &str, f: &Function, recursive: bool) -> String {
+///
+/// `round`: the copy a resuming NIF runs, which writes the parameters of each
+/// round of its loop to `st`.
+fn function(module: &str, f: &Function, recursive: bool, round: bool) -> String {
     let mut s = String::new();
     let looped = has_self_tail_call(&f.name, &f.body);
     // In a loop the parameters live in `l_*` loop variables, rebound to `v_*`
     // at the top of each iteration (so `let` shadowing in the body is harmless).
     let pname = |p: &Param| format!("mut {}", if looped { format!("l_{}", p.name) } else { var(&p.name) });
     let params: Vec<String> = f.params.iter().map(|p| format!(", {}: {}", pname(p), rust_type(&p.ty))).collect();
-    writeln!(s, "fn {}(cx: &mut Cx, depth: u32{}) -> R<{}> {{", fn_name(module, &f.name), params.concat(), rust_type(&f.ret))
-        .unwrap();
+    if round {
+        let types: String = f.params.iter().map(|p| format!("{}, ", rust_type(&p.ty))).collect();
+        writeln!(s, "fn {}(cx: &mut Cx, depth: u32{}, st: &mut ({types})) -> R<{}> {{", resume_name(module, &f.name), params.concat(), rust_type(&f.ret))
+            .unwrap();
+    } else {
+        writeln!(s, "fn {}(cx: &mut Cx, depth: u32{}) -> R<{}> {{", fn_name(module, &f.name), params.concat(), rust_type(&f.ret))
+            .unwrap();
+    }
     let ctx = Ctx { module, func: f, looped };
     if looped {
         writeln!(s, "    loop {{").unwrap();
+        if round {
+            let ls: String = f.params.iter().map(|p| format!("l_{}, ", p.name)).collect();
+            writeln!(s, "        *st = ({ls});").unwrap();
+        }
         writeln!(s, "        cx.tick(depth)?;").unwrap();
         for p in &f.params {
             writeln!(s, "        let mut {} = l_{};", var(&p.name), p.name).unwrap();
@@ -666,6 +911,20 @@ fn expr(m: &str, e: &Expr) -> String {
             Some(Type::Float) => format!("(-{})", expr(m, a)),
             _ => format!("({}.checked_neg().ok_or(Fb::Overflow)?)", expr(m, a)),
         },
+        // `int` arithmetic that only feeds `/`, `%` or a comparison
+        // (`x * x % m`) is computed in i128, so its intermediate may pass 64 bits.
+        ExprKind::Binary(op, l, r)
+            if matches!(op, BinOp::Div | BinOp::Rem | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne)
+                && (wide_arith(l) || wide_arith(r))
+                && l.ty != Some(Type::Float) =>
+        {
+            let (a, b) = (expr128(m, l), expr128(m, r));
+            match op {
+                BinOp::Div => format!("idiv128({a}, {b})?"),
+                BinOp::Rem => format!("irem128({a}, {b})?"),
+                _ => format!("({a} {op} {b})"),
+            }
+        }
         ExprKind::Binary(op, l, r) => {
             let (a, b) = (expr(m, l), expr(m, r));
             let float = l.ty == Some(Type::Float);
@@ -734,6 +993,31 @@ fn expr(m: &str, e: &Expr) -> String {
     }
 }
 
+/// `int` addition, subtraction, multiplication or negation (computed in i128
+/// where it feeds `/`, `%` or a comparison).
+fn wide_arith(e: &Expr) -> bool {
+    e.ty == Some(Type::Int) && matches!(&e.kind, ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, ..) | ExprKind::Unary(UnOp::Neg, _))
+}
+
+/// An `int` value as an i128, its arithmetic computed in i128.
+fn expr128(m: &str, e: &Expr) -> String {
+    if !wide_arith(e) {
+        return format!("({} as i128)", expr(m, e));
+    }
+    match &e.kind {
+        ExprKind::Unary(UnOp::Neg, a) => format!("({}.checked_neg().ok_or(Fb::Overflow)?)", expr128(m, a)),
+        ExprKind::Binary(op, l, r) => {
+            let f = match op {
+                BinOp::Add => "checked_add",
+                BinOp::Sub => "checked_sub",
+                _ => "checked_mul",
+            };
+            format!("({}.{f}({}).ok_or(Fb::Overflow)?)", expr128(m, l), expr128(m, r))
+        }
+        _ => unreachable!(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::compile_to_forms;
@@ -773,6 +1057,35 @@ mod tests {
         let native = crate::compile_sources(vec![(std::path::PathBuf::from("<input>"), src.to_string())], &[]).unwrap().remove(1);
         assert_eq!(native.kind, "native");
         assert!(native.forms.contains("{attribute,1,nifs,[{'$potion_native',0},{'f$nif',1},{'f$nif_dirty',1},{'k',1}]}"), "{}", native.forms);
+    }
+
+    #[test]
+    fn int_functions_fall_back_to_their_beam_copy() {
+        let src = "module M { export pure function steps(n: int, k: int): int { if (n == 1) { return k; } return steps(n % 2 == 0 ? n / 2 : 3 * n + 1, k + 1); } \
+                   export pure function mulmod(a: int, b: int, m: int): int { return a * b % m; } \
+                   export pure function twice(a: int): int { return slow(a) + small(a); } \
+                   pure function slow(a: int): int { if (a < 1) { return 0; } return 1 + slow(a - 1); } \
+                   pure function small(a: int): int { return a * 2; } \
+                   export pure function narrow(x: int64): int64 { return x * x; } }";
+        let out = compile_to_forms(src).unwrap();
+        let rust = out.rust.unwrap();
+        // A self tail call keeps its round's parameters and answers `$potion_resume`.
+        assert!(rust.contains("fn p_M__steps__round(cx: &mut Cx, depth: u32, mut l_n: i64, mut l_k: i64, st: &mut (i64, i64, )) -> R<i64>"), "{rust}");
+        assert!(rust.contains("*st = (l_n, l_k, );"), "{rust}");
+        assert!(rust.contains("Err(Fb::Overflow) => Ok(resume(env, &[st.0.encode(env), st.1.encode(env)])),"), "{rust}");
+        assert!(out.forms.contains("{tuple,1,[{atom,1,'$potion_resume'},{var,1,'Round@1'},{var,1,'Round@2'}]}"), "{}", out.forms);
+        assert!(out.forms.contains("{function,1,'steps$beam',2,"), "{}", out.forms);
+        // A bignum argument goes to the BEAM copy.
+        assert!(rust.contains("Err(_) if a0.get_type() == TermType::Integer => return Ok(fallback(env))"), "{rust}");
+        // 128 bits where the product only feeds `%`.
+        assert!(rust.contains("irem128(((v_a as i128).checked_mul((v_b as i128)).ok_or(Fb::Overflow)?), (v_m as i128))?"), "{rust}");
+        // The BEAM copy of `twice` runs `small` as BEAM code and `slow` through its NIF.
+        let twice = &out.forms[out.forms.find("{function,1,'twice$beam'").unwrap()..];
+        let twice = &twice[..twice.find("\n").unwrap()];
+        assert!(twice.contains("{call,1,{atom,1,'small$beam'}") && twice.contains("{call,1,{atom,1,'slow'}"), "{twice}");
+        assert!(out.forms.contains("{function,1,'slow',1,"), "{}", out.forms);
+        // `int64` only: no BEAM copy, int_overflow.
+        assert!(!out.forms.contains("'narrow$beam'"), "{}", out.forms);
     }
 
     #[test]

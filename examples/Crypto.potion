@@ -1,24 +1,19 @@
-// Number-theory crypto in pure Potion: modular arithmetic on 61-bit numbers,
-// Miller-Rabin primality, RSA and Diffie-Hellman. Potion has no bit operations
-// or loops yet, so everything is written with `/ 2`, `% 2` and recursion.
+// Number-theory crypto in pure Potion: modular arithmetic, Miller-Rabin
+// primality, RSA and Diffie-Hellman. Rust computes `int` in 64 bits and the
+// BEAM takes over where a number does not fit. Pure functions have no bit
+// operations or loops yet, so everything is written with `/ 2`, `% 2` and
+// recursion.
 //
 // Not for real use: toy key sizes and no constant-time guarantees.
 pure module Crypto {
-    // a * b mod m without overflowing 64 bits (a, b < m < 2^62): double-and-add.
-    export function mulmod(a: int64, b: int64, m: int64): int64 {
-        if (b == 0) {
-            return 0;
-        }
-        const half = mulmod(a, b / 2, m);
-        const twice = (half + half) % m;
-        if (b % 2 == 1) {
-            return (twice + a) % m;
-        }
-        return twice;
+    // a * b mod m: the product may pass 64 bits, so Rust computes it in
+    // 128 bits (it only feeds `%`).
+    export function mulmod(a: int, b: int, m: int): int {
+        return a * b % m;
     }
 
     // base^exp mod m: square-and-multiply.
-    export function powmod(base: int64, exp: int64, m: int64): int64 {
+    export function powmod(base: int, exp: int, m: int): int {
         if (exp == 0) {
             return 1 % m;
         }
@@ -30,7 +25,7 @@ pure module Crypto {
         return sq;
     }
 
-    export function gcd(a: int64, b: int64): int64 {
+    export function gcd(a: int, b: int): int {
         if (b == 0) {
             return a;
         }
@@ -38,7 +33,7 @@ pure module Crypto {
     }
 
     // Modular inverse via the extended Euclidean algorithm (0 if none exists).
-    export function modinv(a: int64, m: int64): int64 {
+    export function modinv(a: int, m: int): int {
         if (gcd(a, m) != 1) {
             return 0;
         }
@@ -46,7 +41,7 @@ pure module Crypto {
         return (s % m + m) % m;
     }
 
-    function egcd(r0: int64, r1: int64, s0: int64, s1: int64): int64 {
+    function egcd(r0: int, r1: int, s0: int, s1: int): int {
         if (r1 == 0) {
             return s0;
         }
@@ -55,14 +50,14 @@ pure module Crypto {
     }
 
     // n - 1 = d * 2^s with d odd; returns d (s comes from `twos`).
-    function odd_part(d: int64): int64 {
+    function odd_part(d: int): int {
         if (d % 2 == 0) {
             return odd_part(d / 2);
         }
         return d;
     }
 
-    function twos(d: int64): int64 {
+    function twos(d: int): int {
         if (d % 2 == 0) {
             return 1 + twos(d / 2);
         }
@@ -70,7 +65,7 @@ pure module Crypto {
     }
 
     // One Miller-Rabin round: is n a strong probable prime to base a?
-    function strong_probable_prime(n: int64, a: int64): bool {
+    function strong_probable_prime(n: int, a: int): bool {
         const base = a % n;
         if (base == 0) {
             return true;
@@ -83,7 +78,7 @@ pure module Crypto {
         return square_until(x, twos(n - 1) - 1, n);
     }
 
-    function square_until(x: int64, rounds: int64, n: int64): bool {
+    function square_until(x: int, rounds: int, n: int): bool {
         if (rounds == 0) {
             return false;
         }
@@ -94,8 +89,9 @@ pure module Crypto {
         return square_until(y, rounds - 1, n);
     }
 
-    // Deterministic for every n < 2^64 (bases from Jim Sinclair).
-    export function is_prime(n: int64): bool {
+    // Deterministic for every n < 2^64 (bases from Jim Sinclair); beyond, the
+    // BEAM computes it, with the same bases.
+    export function is_prime(n: int): bool {
         if (n < 2) {
             return false;
         }
@@ -114,7 +110,7 @@ pure module Crypto {
             && strong_probable_prime(n, 1795265022);
     }
 
-    export function next_prime(n: int64): int64 {
+    export function next_prime(n: int): int {
         if (is_prime(n)) {
             return n;
         }
@@ -122,46 +118,46 @@ pure module Crypto {
     }
 
     // RSA with two ~30-bit primes (n is about 2^60).
-    export function rsa_n(): int64 {
+    export function rsa_n(): int {
         return 1_073_741_789 * 1_073_741_827;
     }
 
-    export function rsa_e(): int64 {
+    export function rsa_e(): int {
         return 65537;
     }
 
-    export function rsa_d(): int64 {
+    export function rsa_d(): int {
         return modinv(rsa_e(), (1073741789 - 1) * (1073741827 - 1));
     }
 
-    export function rsa_encrypt(msg: int64): int64 {
+    export function rsa_encrypt(msg: int): int {
         return powmod(msg, rsa_e(), rsa_n());
     }
 
-    export function rsa_decrypt(cipher: int64, d: int64): int64 {
+    export function rsa_decrypt(cipher: int, d: int): int {
         return powmod(cipher, d, rsa_n());
     }
 
     // Encrypts and decrypts; returns the recovered message.
-    export function rsa_roundtrip(msg: int64): int64 {
+    export function rsa_roundtrip(msg: int): int {
         return rsa_decrypt(rsa_encrypt(msg), rsa_d());
     }
 
     // Diffie-Hellman over the Mersenne prime 2^61 - 1.
-    export function dh_prime(): int64 {
+    export function dh_prime(): int {
         return 2_305_843_009_213_693_951;
     }
 
-    export function dh_public(g: int64, secret: int64): int64 {
+    export function dh_public(g: int, secret: int): int {
         return powmod(g, secret, dh_prime());
     }
 
-    export function dh_shared(their_public: int64, secret: int64): int64 {
+    export function dh_shared(their_public: int, secret: int): int {
         return powmod(their_public, secret, dh_prime());
     }
 
     // Both sides derive the same key: returns true if they agree.
-    export function dh_agree(g: int64, a: int64, b: int64): bool {
+    export function dh_agree(g: int, a: int, b: int): bool {
         return dh_shared(dh_public(g, b), a) == dh_shared(dh_public(g, a), b);
     }
 }

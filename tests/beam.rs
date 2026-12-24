@@ -311,7 +311,110 @@ const CRYPTO_CHECKS: &[&str] = &[
     "'Potion.Crypto':dh_agree(3, 123456789012345, 987654321098765)",
     "'Potion.Crypto':mulmod(2305843009213693950, 2305843009213693950, 2305843009213693951) =:= 1",
     "'Potion.Crypto':modinv(65537, 1152921489459609384) * 65537 rem 1152921489459609384 =:= 1",
+    // Past 2^62: `int` where `int64` raised int_overflow.
+    "'Potion.Crypto':is_prime(9223372036854775783)",
+    "not 'Potion.Crypto':is_prime(9223372036854775781)",
+    // Past 64 bits: the BEAM copy.
+    "'Potion.Crypto':is_prime(18446744073709551629)",
+    "'Potion.Crypto':mulmod(18446744073709551628, 18446744073709551628, 18446744073709551629) =:= 1",
 ];
+
+/// `int` in pure functions: the same results and errors with the NIF, with
+/// `beam_fallback` and without the NIF.
+#[test]
+fn pure_int_native_and_beam_agree() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let extra = r#"
+extern rust module std::cmp as Cmp {
+    pure function max(a: int64, b: int64): int64 {
+        return a > b ? a : b;
+    }
+}
+
+module Edges {
+    export pure function div(a: int, b: int): int {
+        return a / b;
+    }
+
+    export pure function rem(a: int, b: int): int {
+        return a % b;
+    }
+
+    export pure function neg(a: int): int {
+        return -a;
+    }
+
+    // Overflow in a callee: the caller's BEAM copy calls `fact` through its NIF.
+    export pure function plus_fact(a: int, n: int): int {
+        return a + PureInt.fact(n);
+    }
+
+    // A Rust function in a BEAM copy.
+    export pure function capped(x: int): int {
+        return x * x + (int) Cmp.max((int64) (x % 100), 7);
+    }
+
+    export pure function between(a: int, b: int, m: int): bool {
+        return a * b > m;
+    }
+
+    export pure function count_up(n: int, steps: int, acc: int): int {
+        if (steps == 0) {
+            return acc;
+        }
+        return count_up(n * 3, steps - 1, acc + n);
+    }
+
+    export pure function back64(x: int): int64 {
+        return (int64) (x * 2);
+    }
+}
+"#;
+    let checks = [
+        "'Potion.PureInt':demo() =:= {111, 862, 15511210043330985984000000, 2436153495176484763, 9223372036854775807, {error, {error, <<\"int_overflow\">>}}}",
+        // A bignum argument and result.
+        "'Potion.PureInt':fact(30) =:= 265252859812191058636308480000000",
+        "'Potion.PureInt':collatz(100000000000000000000000) =:= 454",
+        "'Potion.PureInt':average(-9223372036854775808, -9223372036854775808) =:= -9223372036854775808",
+        "'Potion.Edges':'div'(-9223372036854775808, -1) =:= 9223372036854775808",
+        "'Potion.Edges':'div'(-7, 2) =:= -3",
+        "'Potion.Edges':'rem'(-7, 2) =:= -1",
+        "'Potion.Edges':'rem'(-9223372036854775808, -1) =:= 0",
+        "'Potion.Edges':neg(-9223372036854775808) =:= 9223372036854775808",
+        "try 'Potion.Edges':'div'(1, 0) of _ -> false catch error:badarith -> true end",
+        "try 'Potion.Edges':'rem'(100000000000000000000, 0) of _ -> false catch error:badarith -> true end",
+        "'Potion.Edges':plus_fact(1, 25) =:= 15511210043330985984000001",
+        "'Potion.Edges':capped(10000000000) =:= 100000000000000000007",
+        "'Potion.Edges':between(9223372036854775807, 2, 9223372036854775807)",
+        "not 'Potion.Edges':between(-9223372036854775807, 2, 0)",
+        // Overflow in round 40 of a tail loop.
+        "'Potion.Edges':count_up(1, 50, 0) =:= 358948993845926294385124",
+        "'Potion.Edges':back64(4611686018427387903) =:= 9223372036854775806",
+        "try 'Potion.Edges':back64(4611686018427387904) of _ -> false catch error:int_overflow -> true end",
+        "try 'Potion.PureInt':square64(4000000000) of _ -> false catch error:int_overflow -> true end",
+    ];
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("pure-int-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, ..Default::default() };
+        let sources = vec![(PathBuf::from("PureInt.potion"), read_example("PureInt.potion")), (PathBuf::from("Edges.potion"), extra.to_string())];
+        let outs = potion::compile_sources_with(sources, &[], &options).unwrap_or_else(|e| panic!("{}", e.render()));
+        for out in &outs {
+            let forms = potion::write_forms(out, &dir).unwrap();
+            potion::erlc(&forms, &dir).unwrap();
+        }
+        if mode.native() {
+            for out in outs.iter().filter(|o| o.rust.is_some()) {
+                build_nif(out, &dir);
+            }
+        }
+        let mut all = vec![mode.probe("PureInt"), mode.probe("Edges")];
+        all.extend(checks.iter().map(|c| c.to_string()));
+        assert_erlang(&dir, &all.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+}
 
 #[test]
 fn crypto_example_native_and_beam_agree() {

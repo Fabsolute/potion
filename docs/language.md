@@ -36,9 +36,10 @@ Comments start with `//` and run to the end of the line.
 | `:ok` | only the atom `ok` | atom |
 | `A \| B` | a value of type `A` or `B` | either |
 
-- `int` is unbounded, like Erlang integers. `int64` is checked: `+ - * /`
-  and unary `-` on `int64` raise `int_overflow` when the result does not fit
-  in 64 bits (`erlang:error(int_overflow)`).
+- `int` is unbounded, like Erlang integers, also in pure functions (see
+  [pure functions](pure-functions.md#int-in-pure-functions)). `int64` is
+  checked: `+ - * /` and unary `-` on `int64` raise `int_overflow` when the
+  result does not fit in 64 bits (`erlang:error(int_overflow)`).
 - String escapes: `\n \t \r \0 \\ \" \$`. A string may not span lines.
   `${...}` puts a value into a string, see [values in strings](#values-in-strings).
 - An empty list takes its element type from the context:

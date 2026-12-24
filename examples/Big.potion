@@ -1,6 +1,6 @@
 // `int` has no size limit (a BEAM integer); `int64` is a 64-bit integer.
 // int64 widens to int automatically; int -> int64 needs `(int64)`, which raises
-// int_overflow if the value does not fit. Pure functions use int64, not int.
+// int_overflow if the value does not fit. In pure functions too (examples/PureInt.potion).
 module Big {
     export function fact(n: int): int {
         if (n <= 1) {
