@@ -541,6 +541,22 @@ fn compile_units(
             return Err(u.err(error));
         }
     }
+    // The Potion bodies of a shared declaration file, on their own (they are
+    // checked again in each module that calls them).
+    for u in units.iter().filter(|u| !u.lib && u.module.is_extern_only()) {
+        let Some(mut m) = bodies_module(&u.module, &shared).map_err(|e| u.err(e))? else { continue };
+        let locals: Vec<String> = m.externs.iter().map(|e| e.name.clone()).collect();
+        let result = resolve::resolve(
+            &mut m,
+            &|c| names.iter().any(|n| n == c),
+            &|n| shared.modules.contains_key(n) || locals.iter().any(|l| l == n),
+            project.is_some().then_some(names.as_slice()),
+        )
+        .and_then(|_| typecheck::check_with(&mut m, &interfaces));
+        if let Err(error) = result {
+            return Err(u.err(error));
+        }
+    }
 
     // Unused functions are type-checked (above) but not compiled.
     // A group's `use` and extern warnings come once, with the first
@@ -865,6 +881,11 @@ fn check_declaration(
         return Err(error);
     }
     shared.check_local(&module)?;
+    // A shared declaration file: its Potion bodies, checked as a module.
+    let extern_file = module.is_extern_only();
+    if let Some(m) = bodies_module(&module, &shared)? {
+        module = m;
+    }
     inject_extern_bodies(&mut module, &shared)?;
     if index.by_content {
         let files = index.module_files(&module.name);
@@ -1010,6 +1031,10 @@ fn check_declaration(
         _ => RustSetup::default(),
     };
     module.notes = rust_body_warnings(&module, &setup);
+    if extern_file {
+        module.name.clear();
+        module.functions.clear();
+    }
     Ok(module)
 }
 
@@ -1448,6 +1473,12 @@ mod tests {
         let bad = source.replace("return a + b;", "return true;").replace("return Geometry.hypot(a, a);", "return a;");
         let err = super::check_file(&path, &bad, &[]).unwrap_err();
         assert!(err.message.contains("bool"), "{}", err.message);
+        // A shared declaration file's bodies, though no file calls them.
+        let shared = dir.join("geometry.potion");
+        let text = "extern rust module geometry as Geometry {\n  export pure function hypot(a: float, b: float): float { return true; }\n}\n";
+        let err = super::check_file(&shared, text, &[]).unwrap_err();
+        assert!(err.message.contains("bool"), "{}", err.message);
+        assert!(super::check_file(&shared, &text.replace("return true;", "return a + b;"), &[]).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1543,6 +1574,23 @@ pub fn inject_extern_bodies(module: &mut ast::Module, shared: &externs::Shared) 
             return Ok(());
         }
     }
+}
+
+/// The name of the module [`bodies_module`] makes; `@` keeps it from
+/// meaning a Potion module.
+const BODIES_MODULE: &str = "ExternBodies@";
+
+/// For a file of shared extern declarations whose Rust functions have Potion
+/// bodies: a module holding those bodies, to type-check them on their own.
+fn bodies_module(file: &ast::Module, shared: &externs::Shared) -> Result<Option<ast::Module>, CompileError> {
+    if !file.is_extern_only() || !file.externs.iter().any(|e| e.rust && e.functions.iter().any(|f| f.body.is_some())) {
+        return Ok(None);
+    }
+    let mut m = file.clone();
+    m.name = BODIES_MODULE.to_string();
+    m.functions.clear();
+    inject_extern_bodies(&mut m, shared)?;
+    Ok(Some(m))
 }
 
 /// Decides what each `extern rust` call of the compiled functions becomes:
