@@ -337,6 +337,7 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     .unwrap_or_else(|| {
                     let mut items = ctor_completions(text, here.as_deref(), tdp).unwrap_or_default();
                     items.extend(completions(text));
+                    extern_body_completions(text, tdp.position, &mut items);
                     if let Some(here) = &here {
                         items.extend(module_completions(text, here));
                     }
@@ -2527,6 +2528,57 @@ const KEYWORDS: [&str; 30] = [
     "module", "struct", "extern", "unchecked", "export", "pure", "inline", "function", "return", "let", "if", "else", "true", "false",
     "namespace", "use", "match", "type", "receive", "receives", "spawn", "after", "for", "in", "while", "const", "break", "continue", "try", "raise",
 ];
+/// In a Potion body of an `extern rust` function: the block's functions
+/// by bare name, in place of the Potion module's (those need `Module.f`).
+fn extern_body_completions(text: &str, pos: Position, items: &mut Vec<CompletionItem>) {
+    let Ok(tokens) = potion_fmt::tokenize(text) else { return };
+    let tokens: Vec<_> = tokens.into_iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
+    let here = (pos.line as usize + 1, pos.character as usize);
+    // The extern block around the cursor: its name (or alias) when it is.
+    let mut name = None;
+    for (i, t) in tokens.iter().enumerate() {
+        if t.text != "extern" || t.kind != potion_fmt::Kind::Word {
+            continue;
+        }
+        let Some(open) = (i..tokens.len()).find(|&k| matches!(tokens[k].text.as_str(), "{" | ";")) else { break };
+        if tokens[open].text != "{" {
+            continue;
+        }
+        let mut depth = 0i32;
+        let Some(close) = (open..tokens.len()).find(|&k| {
+            match tokens[k].text.as_str() {
+                "{" => depth += 1,
+                "}" => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        }) else { break };
+        if (tokens[open].line, tokens[open].col) < here && here <= (tokens[close].line, tokens[close].col) {
+            let head = &tokens[i..open];
+            name = match head.iter().position(|t| t.text == "as") {
+                Some(a) => head.get(a + 1),
+                None => head.iter().rev().find(|t| t.kind == potion_fmt::Kind::Word),
+            }
+            .map(|t| t.text.clone());
+            break;
+        }
+    }
+    let Some(name) = name else { return };
+    let syms = document_symbols(text);
+    let Some(block) = syms.iter().find(|m| m.name == name && m.detail.as_deref().is_some_and(|d| d.starts_with("extern"))) else { return };
+    let module_fns: Vec<&str> = syms
+        .iter()
+        .filter(|m| m.kind != SymbolKind::STRUCT && !m.detail.as_deref().is_some_and(|d| d.starts_with("extern")))
+        .flat_map(|m| m.children.iter().flatten())
+        .filter(|f| f.kind != SymbolKind::STRUCT)
+        .map(|f| f.name.as_str())
+        .collect();
+    items.retain(|i| !(i.kind == Some(CompletionItemKind::FUNCTION) && module_fns.contains(&i.label.as_str())));
+    for f in block.children.iter().flatten() {
+        items.push(CompletionItem { label: f.name.clone(), kind: Some(CompletionItemKind::FUNCTION), detail: f.detail.clone(), ..Default::default() });
+    }
+}
+
 fn completions(text: &str) -> Vec<CompletionItem> {
     let mut items: Vec<CompletionItem> = KEYWORDS
         .iter()
@@ -2758,6 +2810,23 @@ mod tests {
         // not offered as members
         let labels: Vec<String> = struct_members(src, "Cart", false, false).unwrap().into_iter().map(|i| i.label).collect();
         assert!(!labels.iter().any(|l| l.contains("upgrade") || l.contains("migrate")), "{labels:?}");
+    }
+
+    #[test]
+    fn extern_rust_bodies() {
+        // A body calls the block's functions by bare name; the block still
+        // ends at its `}` (bodies have `;` and braces), so `Geo` is the module's.
+        let src = "extern rust module f64 as F64 {\n    pure function sqrt(x: float): float {\n        if x == 0.0 {\n            return 0.0;\n        }\n        return x;\n    }\n    pure function hypot(a: float, b: float): float {\n        return sqrt(a * a + b * b);\n    }\n}\n\nmodule Geo {\n    function sqrt(x: float): float {\n        return F64.hypot(x, x);\n    }\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        let line = src.lines().nth(8).unwrap();
+        let k = r.token_at(8, line.find("sqrt").unwrap()).unwrap();
+        assert_eq!(r.symbols[r.refs[&k]].def, r.token_at(1, 18).unwrap());
+        let k = r.token_at(8, line.find("a *").unwrap()).unwrap();
+        assert_eq!(r.symbols[r.refs[&k]].def, r.token_at(7, 24).unwrap());
+        let line = src.lines().nth(14).unwrap();
+        let k = r.token_at(14, line.find("hypot").unwrap()).unwrap();
+        assert_eq!(r.symbols[r.refs[&k]].def, r.token_at(7, 18).unwrap());
+        assert!(r.member("F64", "hypot").is_some() || r.symbols.iter().any(|s| s.name == "hypot"));
     }
 
     #[test]

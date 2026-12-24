@@ -1186,6 +1186,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
     let mut current_extern: Option<String> = None;
     // The last token of the current extern block's body.
     let mut extern_end = 0usize;
+    // Every extern block: (its `module`, the last token, its name).
+    let mut extern_blocks: Vec<(usize, usize, String)> = Vec::new();
     let mut shorthand = std::collections::HashSet::new();
     let mut module: Option<(String, usize)> = None;
     let mut lib_calls: HashMap<usize, (String, String)> = HashMap::new();
@@ -1250,6 +1252,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                         let open = scan_to(&tokens, i, &["{", ";"]);
                         // (`scan_to` would stop at the first function's `;`)
                         extern_end = if txt(open) == "{" { matching_close(&tokens, open) } else { open };
+                        extern_blocks.push((i, extern_end, name.clone()));
                     }
                     if is_extern {
                         extern_modules.entry(name).or_insert(id);
@@ -1302,8 +1305,11 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         }
         let mut scopes: Vec<HashMap<String, usize>> = vec![HashMap::new()];
         // A struct's own functions are visible by bare name inside it.
-        let own_fns: Vec<(String, usize)> =
-            struct_at(&structs, i).map(|s| structs[&s].functions.clone()).unwrap_or_default();
+        // So are an extern block's in a Potion body (`extern rust`).
+        let own_fns: Vec<(String, usize)> = match extern_blocks.iter().find(|(s, e, _)| *s < i && i < *e) {
+            Some((_, _, m)) => extern_fns.iter().filter(|((em, _), _)| em == m).map(|((_, f), &id)| (f.clone(), id)).collect(),
+            None => struct_at(&structs, i).map(|s| structs[&s].functions.clone()).unwrap_or_default(),
+        };
         // Open `User(` constructions: (open.len() inside, struct).
         let mut ctor: Vec<(usize, String)> = Vec::new();
         let mut j = match handler {
