@@ -188,7 +188,19 @@ module.exports = grammar({
       field('body', $.module_body),
     ),
 
-    module_body: $ => seq('{', repeat(choice($.function_declaration, $.type_declaration, $.pattern_declaration, $.struct_declaration, $.test_declaration)), '}'),
+    module_body: $ => seq('{', repeat(choice($.function_declaration, $.type_declaration, $.pattern_declaration, $.sigil_declaration, $.struct_declaration, $.test_declaration)), '}'),
+
+    // `export native sigil r: regex;`: what `r"..."` literals are (Core
+    // only; `sigil` is a word only after `native`).
+    sigil_declaration: $ => seq(
+      optional(field('visibility', $.visibility)),
+      field('native', $.native),
+      'sigil',
+      field('name', $.identifier),
+      ':',
+      field('type', $.type),
+      ';',
+    ),
 
     // `export pattern Circle(r: float) -> (#circle, r);`: a name for a shape,
     // usable as a value, a pattern and a type (`pattern` is contextual).

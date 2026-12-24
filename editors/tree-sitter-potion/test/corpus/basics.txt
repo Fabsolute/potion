@@ -5941,3 +5941,45 @@ supervisor App {
           (identifier)
           (argument_list))
         (identifier)))))
+
+================================================================================
+Native sigils
+================================================================================
+
+module Core {
+    /// Regexes.
+    export native sigil r: regex;
+    native sigil sql: Sql;
+    export function f(sigil: int): int -> sigil;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (doc_comment)
+      (sigil_declaration
+        (visibility)
+        (native)
+        (identifier)
+        (type
+          (identifier)))
+      (sigil_declaration
+        (native)
+        (identifier)
+        (type
+          (identifier)))
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (arrow_body
+          (identifier))))))

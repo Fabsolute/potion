@@ -8220,6 +8220,10 @@
           "named": true
         },
         {
+          "type": "sigil_declaration",
+          "named": true
+        },
+        {
           "type": "struct_declaration",
           "named": true
         },
@@ -9750,6 +9754,52 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "sigil_declaration",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "native": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "native",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type",
+            "named": true
+          }
+        ]
+      },
+      "visibility": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "visibility",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -12429,6 +12479,10 @@
   },
   {
     "type": "server",
+    "named": false
+  },
+  {
+    "type": "sigil",
     "named": false
   },
   {
