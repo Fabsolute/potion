@@ -88,3 +88,7 @@
   ["upgrade" "downgrade"] @context
   name: (identifier) @name
   parameters: (parameter_list) @context.extra) @item
+
+(test_declaration
+  "test" @context
+  name: (string) @name) @item

@@ -228,3 +228,8 @@
 
 ; `c ? a : b` (its `?` is in the condition's `try_expression`)
 (conditional_expression ":" @operator)
+
+; `test "adds" receives int { ... }`, `assert x == 1;` (test code)
+(test_declaration "test" @keyword)
+(test_declaration "receives" @keyword)
+(assert) @keyword

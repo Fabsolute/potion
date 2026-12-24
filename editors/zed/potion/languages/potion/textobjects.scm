@@ -1,6 +1,9 @@
 (function_declaration
   body: (block "{" (_)* @function.inside "}")) @function.around
 
+(test_declaration
+  body: (block "{" (_)* @function.inside "}")) @function.around
+
 (module_declaration
   body: (module_body "{" (_)* @class.inside "}")) @class.around
 
