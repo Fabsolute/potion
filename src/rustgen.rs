@@ -792,7 +792,7 @@ fn resume_term(f: &Function, r: &Rounds) -> String {
             for l in loops {
                 let n = l.vars.len() + if l.range.is_some() { 2 } else { 0 };
                 let mut ts = vec![format!("{}i64.encode(env)", l.k)];
-                ts.extend((0..n).map(|i| format!("st.l{}.{i}.encode(env)", l.k)));
+                ts.extend((0..n).map(|i| format!("st.l{}_{i}.encode(env)", l.k)));
                 write!(arms, "{} => resume(env, &[{}]), ", l.k, ts.join(", ")).unwrap();
             }
             format!("match st.at {{ {arms}_ => fallback(env) }}")
@@ -812,8 +812,10 @@ fn round_struct(module: &str, f: &Function, loops: &[LoopRound]) -> String {
         if let Some(t) = &l.range {
             ts.extend([rust_type(t), rust_type(t)]);
         }
-        let ts: String = ts.iter().map(|t| format!("{t}, ")).collect();
-        writeln!(s, "    l{}: ({ts}),", l.k).unwrap();
+        // (One field per variable: `Default` stops at tuples of 12.)
+        for (i, t) in ts.iter().enumerate() {
+            writeln!(s, "    l{}_{i}: {t},", l.k).unwrap();
+        }
     }
     s.push_str("}\n\n");
     s
@@ -989,11 +991,12 @@ fn function(module: &str, f: &Function, recursive: bool, rounds: Option<&Rounds>
                 for (at, st) in f.body.iter().enumerate() {
                     match loops.iter().find(|l| l.at == at) {
                         Some(l) => {
-                            let mut vs: String = l.vars.iter().map(|(n, _)| format!("{}, ", var(n))).collect();
+                            let mut vs: Vec<String> = l.vars.iter().map(|(n, _)| var(n)).collect();
                             if l.range.is_some() {
-                                vs.push_str("{RANGE}");
+                                vs.extend(["{FROM}".to_string(), "{TO}".to_string()]);
                             }
-                            *ctx.record.borrow_mut() = Some(format!("st.at = {}; st.l{} = ({vs});", l.k, l.k));
+                            let sets: String = vs.iter().enumerate().map(|(i, v)| format!(" st.l{}_{i} = {v};", l.k)).collect();
+                            *ctx.record.borrow_mut() = Some(format!("st.at = {};{sets}", l.k));
                             block(&mut s, &ctx, std::slice::from_ref(st), 1);
                             *ctx.record.borrow_mut() = None;
                             writeln!(s, "    st.at = 0;").unwrap();
@@ -1025,7 +1028,7 @@ struct Ctx<'a> {
     /// Numbers for loops and `match` blocks (their Rust labels).
     next: std::cell::Cell<usize>,
     /// What the next loop writes at the start of each round (to `st`), with
-    /// `{RANGE}` for a range's next and last number.
+    /// `{FROM}` and `{TO}` for a range's next and last number.
     record: std::cell::RefCell<Option<String>>,
 }
 
@@ -1161,7 +1164,7 @@ fn for_code(s: &mut String, cx: &Ctx, f: &For, lvl: usize) {
         writeln!(s, "{d}    cx.tick(depth)?;").unwrap();
         if j == 0 {
             if let Some(r) = ctx_record(cx) {
-                writeln!(s, "{d}    {}", r.replace("{RANGE}", &format!("{n}, {end}, "))).unwrap();
+                writeln!(s, "{d}    {}", r.replace("{FROM}", &n).replace("{TO}", &end)).unwrap();
             }
         }
         let (cond, names) = pattern(cx, &src.pattern, &n, &Type::Int);

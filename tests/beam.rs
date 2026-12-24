@@ -384,6 +384,28 @@ pure module Rounds {
         return scaled(x) + scaled(x, plus: 1.0) + scaled(x, by: 3.0, plus: x > 1.0 ? 1.0 : 0.0);
     }
 
+    // More variables than a Rust tuple can default.
+    export function many(n: int): int {
+        let a = 1; let b = 2; let c = 3; let d = 4; let e = 5; let f = 6;
+        let g = 7; let h = 8; let k = 9; let l = 10; let m = 11;
+        for (const i in 1..n) {
+            a += i * 1_000_000_000_000_000_000 / 1000;
+        }
+        return a + b + c + d + e + f + g + h + k + l + m;
+    }
+
+    // Two loops with the same counter; the first leaves 64 bits.
+    export function twice(n: int): int {
+        let t = 0;
+        for (let i = 1; i <= n; i++) {
+            t += i * 1_000_000_000_000_000;
+        }
+        for (let i = 1; i <= n; i++) {
+            t += i;
+        }
+        return t;
+    }
+
     export function spin(n: int64): int64 {
         let x: int64 = n;
         while (x >= 0) {
@@ -410,12 +432,21 @@ pure module Rounds {
         "'Potion.Rounds':dist(3, 10) =:= 7",
         "try 'Potion.Rounds':dist(-9223372036854775808, 0) of _ -> false catch error:int_overflow -> true end",
         "'Potion.Rounds':defaults(2.0) =:= 16.0",
+        "'Potion.Rounds':many(200) =:= 20100000000000000066",
+        "'Potion.Rounds':twice(200) =:= 20100000000000020100",
     ];
     for mode in ALL_MODES {
         let dir = out_dir(&format!("pure-loops-{mode:?}"));
         let options = potion::Options { beam_fallback: mode != Mode::Native, ..Default::default() };
         let sources = vec![(PathBuf::from("PureLoops.potion"), read_example("PureLoops.potion")), (PathBuf::from("Rounds.potion"), extra.to_string())];
         let outs = potion::compile_sources_with(sources, &[], &options).unwrap_or_else(|e| panic!("{}", e.render()));
+        // The loops go on from their round, not from the start.
+        let rounds = outs.iter().find(|o| o.module.ends_with("Rounds")).unwrap();
+        assert!(rounds.forms.contains("'tri$beam@1'"), "{}", rounds.forms);
+        if mode.native() {
+            let rust = rounds.rust.as_deref().unwrap_or_default();
+            assert!(rust.contains("st.at = 1;"), "{rust}");
+        }
         for out in &outs {
             let forms = potion::write_forms(out, &dir).unwrap();
             potion::erlc(&forms, &dir).unwrap();
@@ -2327,6 +2358,7 @@ module Main {
         ("module T { inline function w() { } export function k() { spawn w(); } }", "`spawn` cannot start an `inline` function"),
         ("module T { export inline function w() receives int { } }", "cannot take messages"),
         ("module T { export pure inline function w(): int64 { return 1; } }", "a pure function cannot be `inline` yet"),
+        ("module T { export portable function w(): int64 { return 1; } }", "`portable` is only for lib functions"),
         ("module T { export inline pure function w(): int64 { return 1; } }", "a pure function cannot be `inline` yet"),
     ] {
         let err = compile_error(&[("T.potion", src)], &potion::Options::default());

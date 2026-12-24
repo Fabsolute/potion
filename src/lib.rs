@@ -415,7 +415,7 @@ fn compile_units(
     // `portable` belongs to the lib for now.
     for u in &units {
         if let Some(f) = u.module.functions.iter().find(|f| f.portable) {
-            return Err(u.err(CompileError::new("`portable` is only for lib functions for now: a pure function (`pure function`) runs natively too", f.span)));
+            return Err(u.err(CompileError::new(PORTABLE_LIB_ONLY, f.span)));
         }
     }
     for u in lib {
@@ -825,6 +825,8 @@ pub fn check_lib_file(source: &str) -> Result<ast::Module, CompileError> {
     Ok(module)
 }
 
+const PORTABLE_LIB_ONLY: &str = "`portable` is only for lib functions for now: a pure function (`pure function`) runs natively too";
+
 /// Type-checks one file, loading the modules it calls from disk. Meant for
 /// editors: errors in the dependencies are reported at the call site.
 ///
@@ -911,6 +913,11 @@ pub fn check_file_open(
     let decls: Vec<ast::Module> = decls.into_iter().filter(mine).collect();
     if decls.is_empty() {
         return Err(CompileError::new("nothing to check", error::Span { line: 1, col: 1, file: me }));
+    }
+    if !builtin::is_lib_path(path) && !path.components().any(|c| c.as_os_str() == "lib") {
+        if let Some(f) = decls.iter().flat_map(|d| &d.functions).find(|f| f.portable && f.span.file == me) {
+            return Err(CompileError::new(PORTABLE_LIB_ONLY, f.span));
+        }
     }
     let mut whole = decls[0].clone();
     whole.structs = decls[1..].to_vec();
