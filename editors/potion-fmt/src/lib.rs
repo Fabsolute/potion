@@ -78,7 +78,8 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
             None => true,
             Some(p) => match p.kind {
                 Kind::Punct => !matches!(p.text.as_str(), ")" | "]" | ">"),
-                Kind::Word => KEYWORDS.contains(&p.text.as_str()) && !matches!(p.text.as_str(), "true" | "false"),
+                // `user? :big : :small`: a conditional's `?`
+                Kind::Word => (KEYWORDS.contains(&p.text.as_str()) && !matches!(p.text.as_str(), "true" | "false")) || (p.text.len() > 1 && p.text.ends_with('?')),
                 _ => false,
             },
         };
@@ -393,6 +394,70 @@ fn after_cast(tokens: &[Token], idx: usize) -> bool {
 }
 
 /// Is the `-` (or pattern `==`) at `idx` a prefix operator?
+/// The conditionals `c ? a : b`: the tokens of their `?` (a `?` token, or
+/// a name ending in `?`, `user?1:2`) and of their `:` (`None` when it is in
+/// an atom token, `c ? 1 :x` read as `c ? 1 : x`). Like the compiler, a `?`
+/// is a conditional when a `:` of its own follows (before the end of the
+/// expression), else the postfix `?`.
+fn conditionals(tokens: &[Token]) -> (std::collections::HashSet<usize>, std::collections::HashSet<usize>) {
+    let code: Vec<usize> = (0..tokens.len()).filter(|&i| tokens[i].kind != Kind::Comment).collect();
+    let mut qs = std::collections::HashSet::new();
+    let mut seps = std::collections::HashSet::new();
+    let ends_value = |i: usize| {
+        let t = &tokens[i];
+        match t.kind {
+            Kind::Number | Kind::Str | Kind::Atom => true,
+            Kind::Word => !KEYWORDS.contains(&t.text.as_str()) || matches!(t.text.as_str(), "true" | "false"),
+            Kind::Punct => matches!(t.text.as_str(), ")" | "]" | "}"),
+            Kind::Comment => false,
+        }
+    };
+    for (ci, &q) in code.iter().enumerate() {
+        let t = &tokens[q];
+        let word_q = t.kind == Kind::Word && t.text.len() > 1 && t.text.ends_with('?');
+        if !(t.kind == Kind::Punct && t.text == "?") && !word_q {
+            continue;
+        }
+        // `function leap_year?(...)`, `Mod.empty?`: names.
+        if word_q && ci > 0 && matches!(tokens[code[ci - 1]].text.as_str(), "function" | ".") {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut pending = 1usize;
+        for k in ci + 1..code.len() {
+            let j = code[k];
+            let s = tokens[j].text.as_str();
+            let kind = tokens[j].kind.clone();
+            if depth == 0 && kind == Kind::Punct && matches!(s, ";" | "," | ")" | "]" | "}" | "->") {
+                break;
+            }
+            match (kind, s) {
+                (Kind::Punct, "(" | "[" | "{") => depth += 1,
+                (Kind::Punct, ")" | "]" | "}") => depth -= 1,
+                (Kind::Punct, "?") if depth == 0 => pending += 1,
+                (Kind::Punct, ":") if depth == 0 => {
+                    pending -= 1;
+                    if pending == 0 {
+                        qs.insert(q);
+                        seps.insert(j);
+                        break;
+                    }
+                }
+                // `c ? 1 :x`: the `:` and the name `x`
+                (Kind::Atom, _) if depth == 0 && k > ci + 1 && ends_value(code[k - 1]) => {
+                    pending -= 1;
+                    if pending == 0 {
+                        qs.insert(q);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    (qs, seps)
+}
+
 fn is_unary_minus(tokens: &[Token], idx: usize) -> bool {
     if after_cast(tokens, idx) {
         return true;
@@ -481,6 +546,9 @@ pub fn format(src: &str) -> Result<String, FormatError> {
     // In `migrate 1.0.0-rc.1 to 0.2 {`: versions keep their `-` joined.
     let mut version_header = false;
     let mut prev_generic_open = false;
+    // `c ? a : b`: spaced, unlike the postfix `?` and a type's `:`.
+    let (cond_q, cond_sep) = conditionals(&tokens);
+    let mut prev_cond = false;
 
     for (idx, tok) in tokens.iter().enumerate() {
         if tok.newlines_before >= 2 && prev.is_some() {
@@ -536,7 +604,8 @@ pub fn format(src: &str) -> Result<String, FormatError> {
         let map_open = inline_match
             || t == "{"
             && !match_open
-            && (opens_map(prev_code, in_map || braces.last() == Some(&Brace::Match)) || (arrow && map_after_arrow(&tokens, idx)));
+            // `c ? {a: 1} : {}`: a side's `{` is a map
+            && (opens_map(prev_code, in_map || braces.last() == Some(&Brace::Match)) || prev_cond || (arrow && map_after_arrow(&tokens, idx)));
         let inline_close = t == "}" && braces.last() == Some(&Brace::InlineMatch);
         let map_close = t == "}" && (in_map || inline_close);
         let block_close = t == "}" && !map_close;
@@ -672,7 +741,20 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     version_header = true;
                 }
                 let space = space && !(version_header && (t == "-" || p == "-"));
-                out.push(t, space);
+                let cond = cond_q.contains(&idx) || cond_sep.contains(&idx);
+                // `c ? -1 : 2`
+                if prev_cond && t == "-" {
+                    unary = true;
+                }
+                let space = space || cond || (prev_cond && !out.at_line_start());
+                if cond && tok.kind == Kind::Word {
+                    // `user?1:2` → `user ? 1 : 2`
+                    out.push(&t[..t.len() - 1], space);
+                    out.push("?", true);
+                } else {
+                    out.push(t, space);
+                }
+                prev_cond = cond;
                 if generic_open {
                     generic_depth += 1;
                 } else if generic_close {
@@ -710,9 +792,21 @@ pub fn format(src: &str) -> Result<String, FormatError> {
     let formatted = out.buf.trim_start_matches('\n').to_string();
 
     // Safety net: same tokens (text + order) before and after.
-    let before: Vec<_> = tokens.iter().map(|t| (&t.kind, &t.text)).collect();
+    // (`user?1:2` is printed `user ? 1 : 2`: a name and `?` either way)
+    let split = |ts: &[Token]| -> Vec<(Kind, String)> {
+        ts.iter()
+            .flat_map(|t| {
+                if t.kind == Kind::Word && t.text.len() > 1 && t.text.ends_with('?') {
+                    vec![(Kind::Word, t.text[..t.text.len() - 1].to_string()), (Kind::Punct, "?".to_string())]
+                } else {
+                    vec![(t.kind.clone(), t.text.clone())]
+                }
+            })
+            .collect()
+    };
+    let before = split(&tokens);
     let after_tokens = tokenize(&formatted)?;
-    let after: Vec<_> = after_tokens.iter().map(|t| (&t.kind, &t.text)).collect();
+    let after = split(&after_tokens);
     if before != after {
         return Err(FormatError {
             message: "formatter would change the program; leaving the file untouched (please report this)"
@@ -1173,5 +1267,13 @@ return n;
     fn migrate_versions() {
         let src = "server C(n: int) {\n    migrate 1.0.0-rc.1 to 1.0.10 {\n        upgrade n(m: int): int {\n            return m - 1;\n        }\n    }\n\n    migrate 0.1 to 0.2 {}\n}\n";
         assert_eq!(format(src).unwrap(), src);
+    }
+
+    #[test]
+    fn conditionals() {
+        let src = "extern module m {\nfunction leap_year?(y: int): bool;\n}\nmodule M {\nfunction f(n: int): int {\nlet a = n>100?:big: :small;\nlet b = a?\"A\":\"B\";\nlet c = parse(t)? > 0 ? 1 : x<0?2:3;\nlet d = f(x)? -1 : 2;\nlet e = f(x)? - 1;\nlet g = user?1:2;\nlet h = c ? 1 :ahmet;\nlet i = c ? {a: 1} : {};\nlet j = m.leap_year?;\nlet k = (x) => x>0?1:2;\nreturn total + (t ? 0.0 : 4.9);\n}\n}\n";
+        let want = "extern module m {\n    function leap_year?(y: int): bool;\n}\nmodule M {\n    function f(n: int): int {\n        let a = n > 100 ? :big : :small;\n        let b = a ? \"A\" : \"B\";\n        let c = parse(t)? > 0 ? 1 : x < 0 ? 2 : 3;\n        let d = f(x) ? -1 : 2;\n        let e = f(x)? - 1;\n        let g = user ? 1 : 2;\n        let h = c ? 1 : ahmet;\n        let i = c ? {a: 1} : {};\n        let j = m.leap_year?;\n        let k = (x) => x > 0 ? 1 : 2;\n        return total + (t ? 0.0 : 4.9);\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
     }
 }
