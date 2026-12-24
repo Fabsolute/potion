@@ -35,7 +35,6 @@ module.exports = grammar({
     [$.type, $._pattern, $._expression, $.lambda_parameter],
     [$.type, $._expression],
     [$.binding, $.counter],
-    [$.generic_type, $._expression],
     [$.qualified_type, $._expression, $.remote_function],
     [$.struct_pattern, $.argument_list],
     [$.struct_pattern, $._expression],
@@ -81,6 +80,7 @@ module.exports = grammar({
       repeat(choice(
         $.module_declaration,
         $.struct_declaration,
+        $.interface_declaration,
         $.server_declaration,
         $.supervisor_declaration,
         $.extern_module,
@@ -164,13 +164,44 @@ module.exports = grammar({
       field('name', $.identifier),
       optional(field('type_parameters', alias($.declared_type_parameters, $.type_parameters))),
       choice(
-        seq(field('fields', $.struct_fields), choice(field('body', $.struct_body), ';')),
+        seq(field('fields', $.struct_fields), optional($._implements), choice(field('body', $.struct_body), ';')),
         // `partial struct User { ... }`: another part, only functions.
         field('body', $.struct_body),
       ),
     ),
 
-    struct_fields: $ => seq('(', commaSep1($.struct_field), optional(','), ')'),
+    // (`struct Unit(): Money`: no fields when it implements something)
+    struct_fields: $ => seq('(', optional(seq(commaSep1($.struct_field), optional(','))), ')'),
+
+    // `struct Euro(cents: int): Money, Node`: the interfaces it implements.
+    _implements: $ => seq(':', commaSep1(field('implements', $.type))),
+
+    // `interface Money for T { function add(a: T, b: T): T; ... }`: functions
+    // a struct writes (a body, `->` or clauses make a default);
+    // `interface Store for server { call get(key: string): T; }`.
+    interface_declaration: $ => seq(
+      'interface',
+      field('name', $.identifier),
+      optional(field('type_parameters', alias($.declared_type_parameters, $.type_parameters))),
+      'for',
+      field('self', choice($.identifier, alias('server', $.identifier))),
+      field('body', $.interface_body),
+    ),
+
+    interface_body: $ => seq(
+      '{',
+      repeat(choice($.function_declaration, $.interface_handler)),
+      '}',
+    ),
+
+    // `call get(key: string): Option<string>;` in a server interface.
+    interface_handler: $ => seq(
+      field('kind', choice('call', 'cast')),
+      field('name', $.identifier),
+      field('parameters', $.parameter_list),
+      optional(seq(':', field('return_type', $.type))),
+      $._function_end,
+    ),
 
     // `server Cache(items: map<string, string> = {}) { handlers }`: an OTP
     // gen_server whose state is the fields (`server` is contextual).
@@ -179,7 +210,7 @@ module.exports = grammar({
       'server',
       field('name', $.identifier),
       // (not in another part of a `partial server`)
-      optional(field('fields', $.server_fields)),
+      optional(seq(field('fields', $.server_fields), optional($._implements))),
       field('body', $.server_body),
     ),
 
@@ -342,7 +373,15 @@ module.exports = grammar({
     ),
 
     // `<T, U>` after a function or type name.
-    type_parameters: $ => seq('<', commaSep1($.identifier), optional(','), '>'),
+    type_parameters: $ => seq('<', commaSep1(choice($.identifier, $.constrained_type_parameter)), optional(','), '>'),
+
+    // `<T: Money & Node>`, `<T: number>`
+    constrained_type_parameter: $ => seq(
+      field('name', $.identifier),
+      ':',
+      field('constraint', $.type),
+      repeat(seq('&', field('constraint', $.type))),
+    ),
 
     // `type Response<T, E = string>`, `struct Page<T, Meta = string>`: the
     // last parameters may have a default.

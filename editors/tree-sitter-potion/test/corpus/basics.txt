@@ -4436,3 +4436,247 @@ module M {
                 (binary_expression
                   (identifier)
                   (identifier))))))))))
+
+================
+Interfaces
+================
+
+interface Money for T {
+    function empty(): T;
+    function add(a: T, b: T): T;
+    function label(a: T): string -> "money";
+}
+
+interface Store for server {
+    call get(key: string): Option<string>;
+    cast put(key: string, value: string);
+}
+
+struct Unit(): Money {
+    export function empty(): Unit -> Unit();
+}
+
+server MemoryStore(data: map<string, string>): Store, Describe {
+    export call get(state: MemoryStore, key: string): Option<string> -> :none;
+}
+
+interface Container<Item> for T {
+    function items(c: T): list<Item>;
+}
+
+struct Page<A>(items: list<A>): Container<A> {
+    export function items(p: Page<A>): list<A> -> p.items;
+}
+
+module M {
+    function total<T: Money & Node, U>(xs: list<T>): T {
+        const interface = 1;
+        return T.empty();
+    }
+}
+
+---
+
+(source_file
+  (interface_declaration
+    (identifier)
+    (identifier)
+    (interface_body
+      (function_declaration
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier)))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier)))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (arrow_body
+          (string
+            (string_content))))))
+  (interface_declaration
+    (identifier)
+    (identifier)
+    (interface_body
+      (interface_handler
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier)))))
+      (interface_handler
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier)))))))
+  (struct_declaration
+    (identifier)
+    (struct_fields)
+    (type
+      (identifier))
+    (struct_body
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier))
+        (arrow_body
+          (call_expression
+            (identifier)
+            (argument_list))))))
+  (server_declaration
+    (identifier)
+    (server_fields
+      (struct_field
+        (field_name)
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier))
+            (type
+              (identifier))))))
+    (type
+      (identifier))
+    (type
+      (identifier))
+    (server_body
+      (handler_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier))))
+        (arrow_body
+          (atom)))))
+  (interface_declaration
+    (identifier)
+    (type_parameters
+      (identifier))
+    (identifier)
+    (interface_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier)))))))
+  (struct_declaration
+    (identifier)
+    (type_parameters
+      (identifier))
+    (struct_fields
+      (struct_field
+        (field_name)
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier))))))
+    (type
+      (generic_type
+        (identifier)
+        (type
+          (identifier))))
+    (struct_body
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))))))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier))))
+        (arrow_body
+          (field_expression
+            (identifier)
+            (field_name))))))
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (type_parameters
+          (constrained_type_parameter
+            (identifier)
+            (type
+              (identifier))
+            (type
+              (identifier)))
+          (identifier))
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (integer))
+          (return_statement
+            (call_expression
+              (remote_function
+                (identifier)
+                (identifier))
+              (argument_list))))))))

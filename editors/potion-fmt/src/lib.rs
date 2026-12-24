@@ -284,7 +284,9 @@ fn generic_brackets(tokens: &[Token]) -> std::collections::HashSet<usize> {
             continue;
         }
         // `type R<T, E = string>`, `struct Page<T, Meta = string>`: defaults.
-        let declares = ci >= 2 && matches!(tokens[code[ci - 2]].text.as_str(), "type" | "struct");
+        let declares = ci >= 2 && matches!(tokens[code[ci - 2]].text.as_str(), "type" | "struct" | "interface");
+        // `function total<T: Money & Node>`: constraints.
+        let constrains = ci >= 2 && tokens[code[ci - 2]].text == "function";
         let mut depth = 0usize;
         let mut found = Vec::new();
         for &j in &code[ci..] {
@@ -306,6 +308,7 @@ fn generic_brackets(tokens: &[Token]) -> std::collections::HashSet<usize> {
                 // `=>`: function types (`list<(int) => bool>`)
                 "," | "|" | "(" | ")" | "." | "=>" => {}
                 "=" if declares && depth == 1 => {}
+                ":" | "&" if constrains && depth == 1 => {}
                 _ if matches!(t.kind, Kind::Word | Kind::Atom) => {}
                 _ => break,
             }
@@ -1496,5 +1499,14 @@ return n;
         let src = "module M {\nfunction f(): int {\nconst a = Json.decode< list<User> >(t);\nconst b = first <int>(xs) + x.f<Map<string,int>>(1);\nconst c = a<b && c>(d);\nreturn List.first<int>([]);\n}\n}\n";
         let want = "module M {\n    function f(): int {\n        const a = Json.decode<list<User>>(t);\n        const b = first<int>(xs) + x.f<Map<string, int>>(1);\n        const c = a < b && c > (d);\n        return List.first<int>([]);\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
+    }
+
+    #[test]
+    fn interfaces() {
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/Interfaces.potion")).unwrap();
+        assert_eq!(format(&src).unwrap(), src);
+        let squashed = "interface Money<A> for T {\nfunction empty(): T;\nfunction label(a: T): string -> \"money\";\n}\nstruct Unit(): Money<int>, Node {\n}\ninterface Store for server {\ncall get(key: string): Option<string>;\n}\nmodule M {\nfunction total<T: Money & Node>(xs: list<T>): T {\nreturn T.empty();\n}\n}\n";
+        let want = "interface Money<A> for T {\n    function empty(): T;\n    function label(a: T): string -> \"money\";\n}\nstruct Unit(): Money<int>, Node {}\ninterface Store for server {\n    call get(key: string): Option<string>;\n}\nmodule M {\n    function total<T: Money & Node>(xs: list<T>): T {\n        return T.empty();\n    }\n}\n";
+        assert_eq!(format(squashed).unwrap(), want);
     }
 }
