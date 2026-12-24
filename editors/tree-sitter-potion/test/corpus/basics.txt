@@ -5295,3 +5295,167 @@ module Area {
           (binary_expression
             (identifier)
             (identifier)))))))
+
+================================================================================
+Keyword lists
+================================================================================
+
+module K {
+    type O = [port: int | string, "x-id": string, :inet];
+    function f(xs: list<int>, o: O): int {
+        const c = [n: int in xs -> n];
+        const d = [(a, b) in m if a > 0 -> b];
+        const e = [port: 4000, :inet, "x-id": "a", [key]: v, ...rest, type: 1];
+        const g: [port: int] = [port: 1];
+        const (h, i) = (1, 2);
+        return match (o) {
+            [port: p, "x": v, [k]: w, ...rest] -> p,
+            [(x: int), y] -> x,
+            [x, ...r] -> 0,
+            _ -> 0,
+        };
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (type_declaration
+        (identifier)
+        (type
+          (keyword_list_type
+            (keyword_type_entry
+              (map_key)
+              (type
+                (union_type
+                  (type
+                    (identifier))
+                  (type
+                    (identifier)))))
+            (keyword_type_entry
+              (string
+                (string_content))
+              (type
+                (identifier)))
+            (type
+              (atom)))))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier)))))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (list_comprehension
+              (for_source
+                (typed_pattern
+                  (identifier)
+                  (type
+                    (identifier)))
+                (identifier))
+              (identifier)))
+          (let_statement
+            (identifier)
+            (list_comprehension
+              (for_source
+                (tuple_pattern
+                  (identifier)
+                  (identifier))
+                (identifier))
+              (binary_expression
+                (identifier)
+                (integer))
+              (identifier)))
+          (let_statement
+            (identifier)
+            (list
+              (keyword_entry
+                (map_key)
+                (integer))
+              (atom)
+              (keyword_entry
+                (string
+                  (string_content))
+                (string
+                  (string_content)))
+              (keyword_entry
+                (computed_key
+                  (identifier))
+                (identifier))
+              (spread
+                (identifier))
+              (keyword_entry
+                (map_key)
+                (integer))))
+          (let_statement
+            (identifier)
+            (type
+              (keyword_list_type
+                (keyword_type_entry
+                  (map_key)
+                  (type
+                    (identifier)))))
+            (list
+              (keyword_entry
+                (map_key)
+                (integer))))
+          (let_statement
+            (tuple_pattern
+              (identifier)
+              (identifier))
+            (tuple
+              (integer)
+              (integer)))
+          (return_statement
+            (match_expression
+              (parenthesized_expression
+                (identifier))
+              (match_arm
+                (list_pattern
+                  (keyword_pattern
+                    (map_key)
+                    (identifier))
+                  (keyword_pattern
+                    (string
+                      (string_content))
+                    (identifier))
+                  (keyword_pattern
+                    (computed_key
+                      (identifier))
+                    (identifier))
+                  (rest_pattern
+                    (identifier)))
+                (identifier))
+              (match_arm
+                (list_pattern
+                  (tuple_pattern
+                    (typed_pattern
+                      (identifier)
+                      (type
+                        (identifier))))
+                  (identifier))
+                (identifier))
+              (match_arm
+                (list_pattern
+                  (identifier)
+                  (rest_pattern
+                    (identifier)))
+                (integer))
+              (match_arm
+                (identifier)
+                (integer)))))))))

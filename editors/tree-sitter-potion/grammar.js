@@ -65,6 +65,10 @@ module.exports = grammar({
     // asks for `(n: int)` there).
     [$._pattern, $.type],
     [$.method_call_expression, $.field_expression],
+    [$.typed_pattern, $._keyword_key],
+    [$.type, $.list_pattern],
+    [$.type, $.list_pattern, $._expression],
+    [$.list_pattern, $._expression],
     [$.assert_statement, $._expression],
     [$.argument_list, $.tuple],
     [$.argument_list, $.parenthesized_expression],
@@ -455,7 +459,13 @@ module.exports = grammar({
       $.union_type,
       $.function_type,
       $.parenthesized_type,
+      $.keyword_list_type,
     ),
+
+    // `[port: int, "x-id": string, :inet]`: `list<(:port, int) | (string, string) | :inet>`.
+    keyword_list_type: $ => seq('[', commaSep1(choice($.keyword_type_entry, $.type)), optional(','), ']'),
+
+    keyword_type_entry: $ => seq(field('key', choice(alias($.identifier, $.map_key), $.string)), ':', field('type', $.type)),
 
     // `(int, int) => int`, `() => void`; grouped inside a union:
     // `((int) => int) | :none`.
@@ -724,14 +734,18 @@ module.exports = grammar({
     parenthesized_pattern: $ => seq('(', $.typed_pattern, ')'),
 
     // `[x, y]`, `[first, ...rest]` (`...rest` only last).
+    // `[port: p, "x": v, [k]: v, ...rest]`: keyword entries (a typed name
+    // is `(x: int)` here).
     list_pattern: $ => seq(
       '[',
       optional(choice(
-        seq(commaSep1($._pattern), optional(seq(',', $.rest_pattern)), optional(',')),
+        seq(commaSep1(choice($.identifier, $._refutable_pattern, $.keyword_pattern)), optional(seq(',', $.rest_pattern)), optional(',')),
         seq($.rest_pattern, optional(',')),
       )),
       ']',
     ),
+
+    keyword_pattern: $ => seq(field('key', $._keyword_key), ':', field('pattern', $._pattern)),
 
     rest_pattern: $ => seq('...', $._pattern),
 
@@ -1120,7 +1134,16 @@ module.exports = grammar({
 
     escape_sequence: _ => token.immediate(/\\[ntr0\\"$]/),
 
-    list: $ => seq('[', commaSep(choice($._expression, $.spread)), optional(','), ']'),
+    // `[port: 4000, :inet, "x-id": "a", [key]: v, ...rest]`: a keyword entry
+    // is the tuple `(:port, 4000)`.
+    list: $ => seq('[', commaSep(choice($._expression, $.spread, $.keyword_entry)), optional(','), ']'),
+
+    // (as weak as a typed name, so `[n: int in xs -> n]` stays a comprehension)
+    keyword_entry: $ => prec(-1, seq(field('key', $._keyword_key), ':', field('value', $._expression))),
+
+    // As in map literals: `port:` is the atom :port, `"x-id":` a string,
+    // `[key]:` computed.
+    _keyword_key: $ => prec(-1, choice(alias($.identifier, $.map_key), $.string, $.computed_key)),
 
     // `bytes[u8(version), u16(size), ...body]`
     bytes_literal: $ => seq(

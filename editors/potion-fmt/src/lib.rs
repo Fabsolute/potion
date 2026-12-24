@@ -1261,6 +1261,14 @@ module I {
     }
 
     #[test]
+    fn keyword_lists() {
+        let src = "module K {\ntype O = [port:int,\"x-id\":string,:inet,flag:int|string];\nfunction f(o: O): int {\nconst a = [port:4000,:inet,\"x-id\":\"a\",[key]:v,...rest];\nconst b = [\nport: 4000,\n:inet,\n];\nconst t = [(x: int), y];\nreturn match (o) {\n[port:p,\"x\":v,[k]:w,...rest] -> p,\n_ -> 0,\n};\n}\n}\n";
+        let want = "module K {\n    type O = [port: int, \"x-id\": string, :inet, flag: int | string];\n    function f(o: O): int {\n        const a = [port: 4000, :inet, \"x-id\": \"a\", [key]: v, ...rest];\n        const b = [\n            port: 4000,\n            :inet,\n        ];\n        const t = [(x: int), y];\n        return match (o) {\n            [port: p, \"x\": v, [k]: w, ...rest] -> p,\n            _ -> 0,\n        };\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
     fn doc_comments() {
         // `///` text stays as written (markdown: spaces, lists, code), only indented.
         let src = "///  Areas,  spaced.\n///\n/// - a list\n///     code block\nmodule Area {\n//// Not a doc.\n        /// The area.\n    export function square(side: int): int -> side * side;\n}\n";
