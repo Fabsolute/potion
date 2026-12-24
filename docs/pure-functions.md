@@ -75,7 +75,7 @@ module Impure {
 
 | | Supported | Not yet | Never |
 |---|---|---|---|
-| Types | `int`, `int64`, `float`, `bool`, `atom`, atom literal types (`:ok`), `string`, `bytes`, tuples, unions, structs (with fields of these types), `Option`, `Result`, lists, recursive types | maps, interfaces, `Json`, `Regex`, `Date`, `DateTime`, `Duration` | `pid`, `server<S>`, `ref<T>`, `Topic<K, M>`, extern types |
+| Types | `int`, `int64`, `float`, `bool`, `atom`, atom literal types (`:ok`), `string`, `bytes`, tuples, unions, structs (with fields of these types), `Option`, `Result`, lists, recursive types | maps, interfaces, structs that hold themselves (`struct Node(next: Option<Node>)`), `Json`, `Regex`, `Date`, `DateTime`, `Duration` | `pid`, `server<S>`, `ref<T>`, `Topic<K, M>`, extern types |
 | Statements | `let`, `const`, assignment (`=`, `+=`, `++`, `p.x += 1.0`, ...), `if`, `return`, `while`, `for (let i = 0; ...; ...)`, `for (const n in 1..9)`, `for (const x in xs)`, `break`, `continue`, labels, `const (a, b) = t;`, `let ... else`, `raise` | `try`, `defer` | `receive`, `send`, `spawn`, `receives` |
 | Expressions | arithmetic, comparisons, `==` on any of these types, `&&`, `!`, `c ? a : b` (also with `raise` on a side), casts, `match` and `if (const ...)` with any pattern on these types (list patterns too), `?`, building structs, fields, `[a, b]`, `[x, ...rest]`, `[...a, ...b]`, `[x in xs -> ...]`, `"${...}"` (of numbers, strings, `bool` and atom literal types), string patterns (`"GET " + path`), building `bytes[...]` (whole bytes), calls of pure functions and of `extern rust` functions (lists are `Vec`s there, strings `String`s), default parameters, named arguments | lambdas, `{x in xs -> [k]: v}`, `"${a}"` of an `atom`, `bytes[...]` patterns, generic pure functions | server calls, topics, timers (`cancel_timer`), extern functions of BEAM modules |
 | Lib `Int` | `abs`, `min`, `max`, `parse`, `to_string` | | |
@@ -85,7 +85,8 @@ module Impure {
 | Lib `List` | `length`, `first`, `last`, `nth`, `reverse`, `contains`, `take`, `drop`, `zip`, `sort`, `unique` | `map`, `filter`, `reduce`, `each`, `any`, `all`, `find`, `sort_by`, `flat_map` | |
 | Lib `String` | `split`, `join`, `contains`, `to_bytes` | `length`, `upper`, `lower`, `trim` | |
 | Lib `Bytes` | `size`, `slice`, `concat`, `to_hex`, `from_hex`, `to_string` | | |
-| Lib, other | | `Map`, `Atom`, `Json`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `DateTime.now`, `Date.today` |
+| Lib `Json` | `decode`, `encode` | of maps, `Json`, `Date`, `DateTime` | |
+| Lib, other | | `Map`, `Atom`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `DateTime.now`, `Date.today` |
 
 - Loops count their rounds like calls (see below), so a long loop moves to
   a dirty scheduler and does not block the normal ones. It has no time
@@ -105,6 +106,15 @@ module Impure {
 - `String.split` and `String.contains` find the separator byte by byte, in
   pure functions and elsewhere: `"\n"` also splits `"\r\n"`, and `"e"`
   is found in `"é"` written as `e` and a combining accent.
+- `Json.decode<T>(text)` and `Json.encode(value)` read and write JSON in
+  Rust, with the same values, errors (`[2].age: expected int, found
+  string`, ``invalid JSON: unexpected `]` ``) and number texts as on the BEAM.
+  What they leave to the BEAM copy, which computes again: a number past 64
+  bits read as `int`, an integer past 2^53 read as `float`, a number of
+  more than 1000 digits, text nested more than 100000 deep (more than 256
+  moves to a dirty scheduler), a union member that is its own type again
+  (the BEAM raises there), and a string to write that is not UTF-8 (the
+  BEAM raises, as `json:encode` does). Long texts take fuel.
 - A generic lib function marked `portable` (`Option.unwrap_or`) is compiled
   once for each set of types it is called with.
 - A list is a chain of shared cells in the NIF, like on the BEAM: `[x,

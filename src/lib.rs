@@ -20,6 +20,7 @@ pub mod release;
 pub mod resolve;
 pub mod rustgen;
 pub mod rusttypes;
+pub mod rustjson;
 pub mod typecheck;
 pub mod version;
 pub mod watch;

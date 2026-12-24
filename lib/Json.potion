@@ -11,8 +11,8 @@ module Json {
 
     // The value of type `T` that `text` holds, or an error naming the
     // place, as `[2].age: expected int, found string`.
-    export function decode<T>(text: string): Result<T, string> -> raise "the compiler replaces each call of Json.decode";
+    export portable function decode<T>(text: string): Result<T, string> -> raise "the compiler replaces each call of Json.decode";
 
     // `value` as JSON text (struct fields in the order they are declared).
-    export function encode<T>(value: T): string -> raise "the compiler replaces each call of Json.encode";
+    export portable function encode<T>(value: T): string -> raise "the compiler replaces each call of Json.encode";
 }

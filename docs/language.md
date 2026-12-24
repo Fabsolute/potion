@@ -2909,8 +2909,9 @@ module Api {
 - JSON of no fixed shape is `Json.decode<Json>(text)`, with the lib's type
   `Json = :null | bool | int | float | string | list<Json> | map<string, Json>`:
   a number with a fraction or an exponent is a `float`, any other an `int`.
-- It uses Erlang's own `json` module (OTP 27 and later). Pure functions
-  cannot use it yet.
+- It uses Erlang's own `json` module (OTP 27 and later). In a [pure
+  function](pure-functions.md) it runs in Rust with the same results, for
+  types without maps, `Json`, `Date` and `DateTime`.
 
 ### Regular expressions
 

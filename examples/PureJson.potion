@@ -1,0 +1,74 @@
+// JSON in pure functions: `Json.decode<T>(text)` and `Json.encode(value)`
+// run in Rust when the NIF is loaded, with the same values and error texts
+// as on the BEAM. A number past 64 bits read as `int` makes the BEAM copy
+// compute.
+// Run: potion run examples/PureJson.potion demo
+
+struct Item(sku: string, qty: int = 1, price: float) {}
+
+struct Order(
+    id: int64,
+    items: list<Item>,
+    note: Option<string>,
+    status: :open | :paid = :open,
+) {}
+
+struct Summary(id: int64, total: float, count: int, paid: bool, note: Option<string>) {}
+
+module PureJson {
+    type Tree = int | list<Tree>;
+
+    pure function total(items: list<Item>): float {
+        let sum = 0.0;
+        for (const item in items) {
+            sum += (float) item.qty * item.price;
+        }
+        return sum;
+    }
+
+    // The summary of each order in `text`, as JSON, or where the text is
+    // wrong (`[1].items[0].price: expected float, found string`).
+    export pure function summarize(text: string): Result<string, string> {
+        const orders = Json.decode<list<Order>>(text)?;
+        const out = [o in orders -> Summary(
+            id: o.id,
+            total: total(o.items),
+            count: List.length(o.items),
+            paid: o.status == :paid,
+            note: o.note
+        )];
+        return (:ok, Json.encode(out));
+    }
+
+    // The sum of the numbers in a tree of arrays (`[1, [2, [3]]]`).
+    export pure function tree_sum(text: string): Result<int, string> {
+        const tree = Json.decode<Tree>(text)?;
+        return (:ok, sum(tree));
+    }
+
+    pure function sum(t: Tree): int {
+        return match (t) {
+            n: int -> n,
+            ts: list<Tree> -> sum_all(ts),
+        };
+    }
+
+    pure function sum_all(ts: list<Tree>): int {
+        let s = 0;
+        for (const t in ts) {
+            s += sum(t);
+        }
+        return s;
+    }
+
+    export function demo(): (Result<string, string>, Result<string, string>, Result<string, string>, Result<int, string>, Result<int, string>) {
+        const orders = "[{\"id\": 1, \"items\": [{\"sku\": \"tea\", \"qty\": 2, \"price\": 3.5}], \"status\": \"paid\"}, {\"id\": 2, \"items\": [{\"sku\": \"cup\", \"price\": 8}], \"note\": \"gift\"}]";
+        return (
+            summarize(orders),
+            summarize("[{\"id\": 1, \"items\": [{\"sku\": \"tea\", \"price\": \"3.5\"}]}]"),
+            summarize("[{\"id\": 1, \"items\": []},]"),
+            tree_sum("[1, [2, [3, 4]], 5]"),
+            tree_sum("[1, 99999999999999999999]"),     // the BEAM copy
+        );
+    }
+}

@@ -18,7 +18,7 @@ Potion is young. Things that do not exist yet:
 - `if` is a statement, not an expression: `let x = if (...) { } else { };`
   does not exist (use `c ? a : b`, or `match`).
 - Pure functions have numbers, booleans, atoms, strings, bytes, tuples,
-  unions, structs, lists, recursive types, loops and `match`, but not yet
+  unions, structs, lists, recursive types, loops, `match` and JSON, but not yet
   maps, lambdas or `bytes[...]` patterns (see
   [what works in pure functions](pure-functions.md#what-works-in-pure-functions)).
 - Values never change: `user.age = 37;` puts a changed copy into `user`,
@@ -37,13 +37,13 @@ Potion is young. Things that do not exist yet:
   a value needs a function type expected where it is used.
 - Functions from Erlang or Elixir are checked only for their number of
   parameters, not what they take or return.
-- Rust functions (`extern rust`) take and return only `int64`, `float` and
-  `bool`, and Erlang or Elixir code reaches them only through an exported
+- Rust functions (`extern rust`) take and return only `int64`, `float`,
+  `bool`, `string`, `bytes` and lists of these, and Erlang or Elixir code reaches them only through an exported
   pure function. A wrong declaration is found when cargo builds the NIF,
   not by `potion check` or the editor.
 - Generics have no constraints (`T: number`), no explicit type arguments
   (`first<int>(...)`), and pure functions cannot be generic.
-- Pure functions have no `string`, `bytes`, maps, lambdas or `try` yet.
+- Pure functions have no maps, lambdas or `try` yet.
 - Reading a missing map key with `m[k]` raises `{badkey, Key}`; `Map.get`
   and `Map.get_or` do not.
 

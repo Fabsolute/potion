@@ -20,6 +20,7 @@ front end (`src/main.rs`).
 | `codegen.rs` | Erlang abstract format and Elixir bridge modules |
 | `rustgen.rs` | Rust code for pure functions |
 | `rusttypes.rs` | Rust types for the tuples, unions and structs of pure functions |
+| `rustjson.rs` | `Json.decode` and `Json.encode` in pure functions |
 | `project.rs` | `potion.toml` |
 | `deps.rs` | Hex packages through a hidden Mix project |
 | `foreign.rs` | a project's `.erl` and `.ex` files, bridges, cleaning stale output |
@@ -127,6 +128,12 @@ into one crate per module under `_build/native/<Module>/`:
   is `Byt`: both a part of a shared byte buffer, never a Rust `String`
   (a string need not be UTF-8). `erl_float` writes a float as
   `float_to_binary(X, [short])` does.
+  `Json.decode`/`Json.encode` (`rustjson.rs`) turn the type description the
+  type checker gives the runtime into Rust: a parser that follows
+  `json:decode/3` step by step (the same positions in its errors), a
+  `jr_<type>`/`jw_<type>` function for each struct and recursive type, and
+  inline code for the rest; what it cannot do the same way is an
+  `Fb::Overflow`, and such functions always have a BEAM copy.
 - Only functions reachable from the BEAM are exported as NIFs. Pure calls to
   other modules are compiled into the same crate.
 - Self tail calls become loops. Functions that are part of a call cycle keep

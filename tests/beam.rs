@@ -462,6 +462,143 @@ fn pure_text_native_and_beam_agree() {
 }
 
 #[test]
+fn pure_json_native_and_beam_agree() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let extra = r#"struct Point(x: float, y: float = 0.0, label: Option<string>) {}
+
+struct Row(id: int64, kind: :a | :b = :a, size: int, tags: list<string> = [], at: Option<Point>) {}
+
+module Json2 {
+    type Tree = int | string | list<Tree>;
+
+    export pure function rows(text: string): Result<list<Row>, string> {
+        return Json.decode<list<Row>>(text);
+    }
+
+    export pure function tree(text: string): Result<Tree, string> {
+        return Json.decode<Tree>(text);
+    }
+
+    export pure function values(text: string): Result<list<int | float | string | bool | :null>, string> {
+        return Json.decode<list<int | float | string | bool | :null>>(text);
+    }
+
+    export pure function floats(text: string): Result<list<float>, string> {
+        return Json.decode<list<float>>(text);
+    }
+
+    export pure function write(rows: list<Row>): string {
+        return Json.encode(rows);
+    }
+
+    export pure function write_tree(t: Tree): string {
+        return Json.encode(t);
+    }
+
+    export pure function write_texts(xs: list<string>): string {
+        return Json.encode(xs);
+    }
+
+    export pure function write_floats(xs: list<float>): string {
+        return Json.encode(xs);
+    }
+}
+"#;
+    let row = |fields: &str| format!("#{{'__struct__' => 'Elixir.Potion.Row', {fields}}}");
+    let checks = vec![
+        "'Potion.PureJson':demo() =:= {{ok, <<\"[{\\\"id\\\":1,\\\"total\\\":7.0,\\\"count\\\":1,\\\"paid\\\":true,\\\"note\\\":null},{\\\"id\\\":2,\\\"total\\\":8.0,\\\"count\\\":1,\\\"paid\\\":false,\\\"note\\\":\\\"gift\\\"}]\">>}, {error, <<\"[0].items[0].price: expected float, found string\">>}, {error, <<\"invalid JSON: unexpected `]`\">>}, {ok, 15}, {ok, 100000000000000000000}}".to_string(),
+        // Defaults, `Option` and `null`, keys it does not know.
+        format!(
+            "'Potion.Json2':rows(<<\"[{{\\\"id\\\": 1, \\\"size\\\": 2, \\\"at\\\": {{\\\"x\\\": 1, \\\"label\\\": \\\"p\\\"}}}}, {{\\\"id\\\": 2, \\\"kind\\\": \\\"b\\\", \\\"size\\\": 3, \\\"tags\\\": [\\\"t\\\"], \\\"at\\\": null, \\\"extra\\\": [1]}}]\">>) =:= {{ok, [{}, {}]}}",
+            row("id => 1, kind => a, size => 2, tags => [], at => {ok, #{'__struct__' => 'Elixir.Potion.Point', x => 1.0, y => 0.0, label => {ok, <<\"p\">>}}}"),
+            row("id => 2, kind => b, size => 3, tags => [<<\"t\">>], at => none")
+        ),
+        // A key given twice: the last one.
+        format!("'Potion.Json2':rows(<<\"[{{\\\"id\\\": 1, \\\"size\\\": 1, \\\"size\\\": 7}}]\">>) =:= {{ok, [{}]}}", row("id => 1, kind => a, size => 7, tags => [], at => none")),
+        // Past 64 bits: the BEAM copy reads it as `int`; `int64` says no.
+        format!("'Potion.Json2':rows(<<\"[{{\\\"id\\\": 1, \\\"size\\\": 99999999999999999999}}]\">>) =:= {{ok, [{}]}}", row("id => 1, kind => a, size => 99999999999999999999, tags => [], at => none")),
+    ];
+    let errors = [
+        (r#"[{"id": 1, "size": 2}, {"id": 2, "size": "3"}]"#, "[1].size: expected int, found string"),
+        (r#"[{"id": 1}]"#, "[0].size: expected int, found nothing (the field is missing)"),
+        (r#"[{"id": 1, "size": 1, "kind": "c"}]"#, r#"[0].kind: expected \"a\" or \"b\", found \"c\""#),
+        (r#"[{"id": 1, "size": 1, "at": 5}]"#, "[0].at: expected object or null, found int"),
+        (r#"[{"id": 1, "size": 1, "at": {"y": 2}}]"#, "[0].at.x: expected float, found nothing (the field is missing)"),
+        (r#"[{"id": 99999999999999999999, "size": 1}]"#, "[0].id: expected int64, found a number out of its range"),
+        (r#"[{"id": 1, "size": 1}"#, "invalid JSON: the text ends before the value does"),
+        (r#"[{"id": 1, "size": 1}] x"#, "invalid JSON: text after the value"),
+        (r#"[{"id": 1, "size": 1},]"#, "invalid JSON: unexpected `]`"),
+        (r#"["\ud800"]"#, "invalid JSON: the text ends before the value does"),
+        (r#"["\ud800\u0041"]"#, r#"invalid JSON: unexpected `\\ud800\\u0041`"#),
+        (r#"[1e999]"#, "invalid JSON: unexpected `1.0e999`"),
+        (r#"tru"#, "invalid JSON: the text ends before the value does"),
+        (r#"trUe "#, "invalid JSON: unexpected `r`"),
+    ];
+    let mut checks = checks;
+    for (text, message) in errors {
+        let text = text.replace('\\', "\\\\").replace('"', "\\\"");
+        checks.push(format!("'Potion.Json2':rows(<<\"{text}\">>) =:= {{error, <<\"{message}\">>}}"));
+    }
+    checks.extend(
+        [
+            "'Potion.Json2':rows(<<\"[\\\"\", 255, \"\\\"]\">>) =:= {error, <<\"invalid JSON: unexpected byte 255\">>}",
+            "'Potion.Json2':values(<<\"[1, 1.5, -0, 2e3, \\\"s\\\\u00e9\\\\n\\\", true, null]\">>) =:= {ok, [1, 1.5, 0, 2.0e3, <<\"sé\\n\"/utf8>>, true, null]}",
+            "'Potion.Json2':values(<<\"[{}]\">>) =:= {error, <<\"[0]: expected null or bool or float or int or string, found object\">>}",
+            // An integer past 2^53 read as a float: the BEAM copy.
+            "'Potion.Json2':floats(<<\"[1, 9007199254740993, 1e2, 0.1]\">>) =:= {ok, [1.0, 9.007199254740992e15, 100.0, 0.1]}",
+            "'Potion.Json2':tree(<<\"[1, [\\\"a\\\", [2, []]]]\">>) =:= {ok, [1, [<<\"a\">>, [2, []]]]}",
+            // Nested deep: a dirty scheduler, then the BEAM copy.
+            "begin N = fun(K, In) -> iolist_to_binary([lists:duplicate(K, $[), In, lists:duplicate(K, $])]) end, W = fun(K) -> lists:foldl(fun(_, A) -> [A] end, 1, lists:seq(1, K)) end, {'Potion.Json2':tree(N(300, \"1\")), 'Potion.Json2':tree(N(5000, \"1\"))} =:= {{ok, W(300)}, {ok, W(5000)}} end",
+            "begin {error, E} = 'Potion.Json2':tree(iolist_to_binary([lists:duplicate(5000, $[), \"true\", lists:duplicate(5000, $])])), E =:= iolist_to_binary([lists:duplicate(5000, \"[0]\"), \": expected int or array or string, found bool\"]) end",
+            "'Potion.Json2':write([#{'__struct__' => 'Elixir.Potion.Row', id => 1, kind => b, size => 2, tags => [<<\"q\\\"\\\\\\n\\x01é\"/utf8>>], at => {ok, #{'__struct__' => 'Elixir.Potion.Point', x => 0.1, y => -0.0, label => none}}}]) =:= <<\"[{\\\"id\\\":1,\\\"kind\\\":\\\"b\\\",\\\"size\\\":2,\\\"tags\\\":[\\\"q\\\\\\\"\\\\\\\\\\\\n\\\\u0001é\\\"],\\\"at\\\":{\\\"x\\\":0.1,\\\"y\\\":-0.0,\\\"label\\\":null}}]\"/utf8>>",
+            "'Potion.Json2':write_tree([1, [<<\"a\">>, []]]) =:= <<\"[1,[\\\"a\\\",[]]]\">>",
+            // Not UTF-8: the BEAM raises, as `json:encode` does.
+            "element(1, element(2, catch 'Potion.Json2':write_texts([<<255>>]))) =:= {invalid_byte, 255}",
+            "'Potion.Json2':write_floats([1.0, 1.0e22, 123456.789, 5.0e-324]) =:= <<\"[1.0,1.0e22,123456.789,5.0e-324]\">>",
+            // Long texts and lists: a dirty scheduler.
+            "byte_size('Potion.Json2':write_floats(lists:duplicate(300000, 0.5))) =:= 1200001",
+            "length(element(2, 'Potion.Json2':floats(iolist_to_binary([\"[\", lists:join(\",\", lists:duplicate(300000, \"2.5\")), \"]\"])))) =:= 300000",
+            // Floats written exactly as the BEAM writes them.
+            "begin rand:seed(exsss, {1, 2, 3}), Fs = [begin <<F:64/float>> = <<(rand:uniform(16#7FEFFFFFFFFFFFFF)):64>>, F end || _ <- lists:seq(1, 3000)] ++ [(rand:uniform(100000000) + 0.25) * math:pow(2, rand:uniform(40)) || _ <- lists:seq(1, 3000)], 'Potion.Json2':write_floats(Fs) =:= iolist_to_binary(json:encode(Fs)) end",
+        ]
+        .map(String::from),
+    );
+    // Types native code cannot read or write yet.
+    let errors: &[(&str, &str)] = &[
+        ("module U { export pure function f(t: string): int64 { const m = Json.decode<map<string, int>>(t); return 1; } }", "cannot use a `map` in a pure function yet"),
+        ("module U { export pure function f(t: string): int64 { const j = Json.decode<Json>(t); return 1; } }", "cannot use the type `Json` in a pure function yet"),
+        ("struct Visit(day: Date) {}\nmodule U { export pure function f(v: Visit): string -> Json.encode(v); }", "cannot read or write a `Date` as JSON in a pure function yet"),
+        ("struct Stamp(at: DateTime) {}\nmodule U { export pure function f(t: string): int64 { const s = Json.decode<Stamp>(t); return 1; } }", "cannot read or write a `DateTime` as JSON in a pure function yet"),
+        ("struct Node(v: int, next: Option<Node>) {}\nmodule U { export pure function f(t: string): int64 { const n = Json.decode<Node>(t); return 1; } }", "cannot use the struct `Node` in a pure function yet: it holds itself"),
+    ];
+    for (src, expected) in errors {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("pure-json-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, ..Default::default() };
+        let sources = vec![(PathBuf::from("PureJson.potion"), read_example("PureJson.potion")), (PathBuf::from("Json2.potion"), extra.to_string())];
+        let outs = potion::compile_sources_with(sources, &[], &options).unwrap_or_else(|e| panic!("{}", e.render()));
+        for out in &outs {
+            let forms = potion::write_forms(out, &dir).unwrap();
+            potion::erlc(&forms, &dir).unwrap();
+        }
+        if mode.native() {
+            for out in outs.iter().filter(|o| o.rust.is_some()) {
+                build_nif(out, &dir);
+            }
+        }
+        let mut all = vec![mode.probe("PureJson"), mode.probe("Json2")];
+        all.extend(checks.iter().cloned());
+        assert_erlang(&dir, &all.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn pure_lists_native_and_beam_agree() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

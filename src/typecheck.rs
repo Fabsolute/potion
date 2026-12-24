@@ -3211,6 +3211,12 @@ impl FnCtx<'_> {
                 };
                 let target = target.ok_or_else(|| CompileError::new(format!("cannot tell the type of this `Json.{f}`"), span))?;
                 let spec = self.json_spec(&target, &mut Vec::new(), &format!("Json.{f}"), span)?;
+                if self.pure {
+                    if mentions_rec(&target, "Json.Json", &mut Vec::new()) {
+                        return Err(CompileError::new("cannot use the type `Json` in a pure function yet", span));
+                    }
+                    crate::rustjson::check(&spec).map_err(|m| CompileError::new(m, span))?;
+                }
                 let mut args = std::mem::take(args);
                 args.push(spec);
                 e.kind = ExprKind::ExternCall(ExternCall {
@@ -7099,6 +7105,24 @@ pub const NATIVE_BUILTINS: &[&str] = &[
     "unicode.characters_to_binary",
 ];
 
+/// Does `t` hold the recursive type `name` (`seen`: the ones looked into)?
+fn mentions_rec(t: &Type, name: &str, seen: &mut Vec<Type>) -> bool {
+    match t {
+        // (The lib's recursive types are defined again in each module.)
+        Type::Rec(n, _) if n == name || n.rsplit('.').next() == name.rsplit('.').next() => true,
+        Type::Rec(..) if seen.contains(t) => false,
+        Type::Rec(..) => {
+            seen.push(t.clone());
+            mentions_rec(&t.unfold(), name, seen)
+        }
+        Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(|m| mentions_rec(m, name, seen)),
+        Type::List(e) => mentions_rec(e, name, seen),
+        Type::Map(k, v) => mentions_rec(k, name, seen) || mentions_rec(v, name, seen),
+        Type::Struct(_, args) => args.iter().any(|a| mentions_rec(a, name, seen)),
+        _ => false,
+    }
+}
+
 /// Whether pure functions can use values of type `t`. `fields` gives a
 /// struct's fields. (A type parameter only occurs in a generic `portable`
 /// lib function: user pure functions cannot be generic.)
@@ -7127,8 +7151,15 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
             seen.push(t.clone());
             pure_type_in(name, &t.unfold(), span, fields, seen)
         }
+        // (Rust would need a box for a struct inside itself.)
+        Type::Struct(..) if seen.contains(t) => Err(CompileError::new(
+            format!("cannot use the struct `{t}` in a pure function yet: it holds itself (a recursive type, `type T = ...;`, can be used) (in `{name}`)"),
+            span,
+        )),
         Type::Struct(s, args) => {
             args.iter().try_for_each(|a| pure_type(name, a, span, fields))?;
+            seen.push(t.clone());
+            let pure_type = |name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Option<Vec<StructField>>| pure_type_in(name, t, span, fields, &mut seen.clone());
             for f in fields(s).unwrap_or_default() {
                 if let Err(e) = pure_type(name, &f.ty, span, fields) {
                     return Err(CompileError::new(format!("{} (the field `{}` of `{t}`)", e.message, f.name), span));

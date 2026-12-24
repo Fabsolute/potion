@@ -330,7 +330,9 @@ fn has_int(t: &Type) -> bool {
 /// Does the function use `int` anywhere (parameters, result, values)?
 fn uses_int(f: &Function) -> bool {
     fn expr(e: &Expr) -> bool {
-        e.ty.as_ref().is_some_and(has_int) || e.children().into_iter().any(expr)
+        // (Native JSON code leaves some texts and values to the BEAM copy.)
+        let json = matches!(&e.kind, ExprKind::ExternCall(c) if c.module == crate::codegen::JSON_MODULE);
+        json || e.ty.as_ref().is_some_and(has_int) || e.children().into_iter().any(expr)
     }
     fn stmts(body: &[Stmt]) -> bool {
         body.iter().any(|s| s.exprs().into_iter().any(expr) || s.blocks().into_iter().any(stmts))
@@ -345,6 +347,7 @@ pub fn plan(module: &Module, program: &[&Module], beam_fallback: bool, no_nif: b
         return plan;
     }
     crate::rusttypes::reset(program);
+    let _ = crate::rustjson::take();
     let graph = call_graph(module, program);
     plan.limited = graph.limited().into_iter().filter(|(m, _)| *m == module.name).map(|(_, f)| f).collect();
     plan.strict = if beam_fallback { rust_functions(module, program) } else { HashSet::new() };
@@ -477,6 +480,7 @@ pub fn generate(module: &Module, program: &[&Module], beam_fallback: bool, plan:
     let limited = graph.limited();
     let needed = graph.nodes.clone();
     crate::rusttypes::reset(program);
+    let _ = crate::rustjson::take();
     let mut out = String::new();
     write!(
         out,
@@ -938,8 +942,129 @@ bits!(Byt);
 
 /// A float as `float_to_binary(X, [short])` writes it: the fewest digits
 /// that read back as the same float, in the shorter of `123.5` and
+/// Can `x` lie exactly between two texts of `len` digits? Only if its exact
+/// decimal digits are `len + 1`, the last a 5 (a quick test before the
+/// exact one: most floats have many more).
+fn erl_tie_possible(x: f64, len: usize) -> bool {{
+    let bits = x.abs().to_bits();
+    let exp = ((bits >> 52) & 0x7ff) as i64;
+    let frac = bits & ((1u64 << 52) - 1);
+    let (mut m, mut e) = if exp == 0 {{ (frac, -1074) }} else {{ (frac | (1u64 << 52), exp - 1075) }};
+    if m == 0 {{
+        return false;
+    }}
+    let tz = m.trailing_zeros();
+    m >>= tz;
+    e += tz as i64;
+    // The exact digits: m * 5^k / 10^k, or m * 2^e without its zeros.
+    let p: u128 = if e < 0 {{
+        if -e > 27 {{
+            return false;
+        }}
+        (m as u128) * 5u128.pow((-e) as u32)
+    }} else {{
+        if e > 70 {{
+            return true;
+        }}
+        let mut v = (m as u128) << e;
+        while v % 10 == 0 {{
+            v /= 10;
+        }}
+        v
+    }};
+    p % 10 == 5 && p.ilog10() as usize + 1 == len + 1
+}}
+
 /// `1.235e2` (`123.5` when as short), and `1.235e2` from 2^53 on.
 fn erl_float(x: f64) -> String {{
+    let mut o = Vec::with_capacity(24);
+    erl_float_to(&mut o, x);
+    String::from_utf8(o).unwrap_or_default()
+}}
+
+/// [`erl_float`], written to `o` (without allocating, but for a tie).
+fn erl_float_to(o: &mut Vec<u8>, x: f64) {{
+    if x == 0.0 {{
+        o.extend_from_slice(if x.is_sign_negative() {{ b"-0.0" }} else {{ b"0.0" }});
+        return;
+    }}
+    let mut buf = [0u8; 40];
+    let n = {{
+        let mut c = std::io::Cursor::new(&mut buf[..]);
+        let _ = std::io::Write::write_fmt(&mut c, format_args!("{{:e}}", x.abs()));
+        c.position() as usize
+    }};
+    let s = &buf[..n];
+    let epos = s.iter().position(|&c| c == b'e').unwrap_or(n);
+    let mut ds = [0u8; 24];
+    let mut dl = 0;
+    for &c in &s[..epos] {{
+        if c != b'.' {{
+            ds[dl] = c;
+            dl += 1;
+        }}
+    }}
+    if erl_tie_possible(x, dl) {{
+        o.extend_from_slice(erl_float_slow(x).as_bytes());
+        return;
+    }}
+    let mut e: i64 = 0;
+    let mut neg = false;
+    for &c in s.get(epos + 1..).unwrap_or(&[]) {{
+        if c == b'-' {{
+            neg = true;
+        }} else {{
+            e = e * 10 + (c - b'0') as i64;
+        }}
+    }}
+    if neg {{
+        e = -e;
+    }}
+    let ds = &ds[..dl];
+    let n = dl as i64;
+    let point = e + 1;
+    let elen = {{
+        let a = e.unsigned_abs();
+        (if e < 0 {{ 1 }} else {{ 0 }}) + if a == 0 {{ 1 }} else {{ a.ilog10() as i64 + 1 }}
+    }};
+    let sci_len = 1 + 1 + if n > 1 {{ n - 1 }} else {{ 1 }} + 1 + elen;
+    let dec_len = if point <= 0 {{ 2 - point + n }} else if point >= n {{ point + 2 }} else {{ n + 1 }};
+    if x < 0.0 {{
+        o.push(b'-');
+    }}
+    if dec_len <= sci_len && x.abs() < 9007199254740992.0 {{
+        if point <= 0 {{
+            o.extend_from_slice(b"0.");
+            for _ in 0..-point {{
+                o.push(b'0');
+            }}
+            o.extend_from_slice(ds);
+        }} else if point >= n {{
+            o.extend_from_slice(ds);
+            for _ in 0..point - n {{
+                o.push(b'0');
+            }}
+            o.extend_from_slice(b".0");
+        }} else {{
+            o.extend_from_slice(&ds[..point as usize]);
+            o.push(b'.');
+            o.extend_from_slice(&ds[point as usize..]);
+        }}
+    }} else {{
+        o.push(ds[0]);
+        o.push(b'.');
+        if n > 1 {{
+            o.extend_from_slice(&ds[1..]);
+        }} else {{
+            o.push(b'0');
+        }}
+        o.push(b'e');
+        o.extend_from_slice(e.to_string().as_bytes());
+    }}
+}}
+
+/// [`erl_float`] the slow way, for a float that may lie between two texts.
+fn erl_float_slow(x: f64) -> String {{
     if x == 0.0 {{
         return if x.is_sign_negative() {{ "-0.0" }} else {{ "0.0" }}.to_string();
     }}
@@ -956,7 +1081,7 @@ fn erl_float(x: f64) -> String {{
     }};
     let len = ds.len();
     let tie = |(d, pe): &(String, i64)| *pe == e && d.as_bytes()[len] == b'5' && d.as_bytes()[len + 1..].iter().all(|c| *c == b'0');
-    if tie(&digits_at(len + 20)) && tie(&digits_at(800)) {{
+    if erl_tie_possible(x, len) && tie(&digits_at(len + 20)) && tie(&digits_at(800)) {{
         let lower = digits_at(len + 20).0[..len].to_string();
         let mut upper = lower.clone().into_bytes();
         let mut k = upper.len();
@@ -1299,7 +1424,7 @@ fn potion_native() -> bool {{
     let beam = crate::codegen::beam_module(&module.name);
     writeln!(out, "\nrustler::init!(\"{}\");", beam.replace('\\', "\\\\").replace('"', "\\\"")).unwrap();
     // The atoms and types the code uses (shims count lines: they come before).
-    let types = crate::rusttypes::take_defs();
+    let types = crate::rusttypes::take_defs() + &crate::rustjson::take();
     let shift = types.matches('\n').count();
     let out = out.replacen("/*ATOMS*/", &crate::rusttypes::atom_list(), 1).replacen("/*TYPES*/", &types, 1);
     for sh in &mut shims {
@@ -2673,6 +2798,16 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
         }
         // The Erlang functions native code has a copy of (in `portable` lib
         // functions).
+        // `Json.decode<T>(text)` and `Json.encode(value)` (src/rustjson.rs).
+        ExprKind::ExternCall(c) if c.module == crate::codegen::JSON_MODULE => {
+            let gen = |d: &Expr| expr(cx, d);
+            let code = if c.function == "decode" {
+                crate::rustjson::decode(&expr(cx, &c.args[0]), &c.args[1], e.ty.as_ref().expect("typed"), &gen)
+            } else {
+                crate::rustjson::encode(&expr(cx, &c.args[0]), &c.args[1], c.args[0].ty.as_ref().expect("typed"))
+            };
+            code.unwrap_or_else(|m| panic!("the type checker keeps this JSON call out of pure functions: {m}"))
+        }
         ExprKind::ExternCall(c) if c.rust.is_none() => {
             let a: Vec<String> = c.args.iter().map(|a| expr(cx, a)).collect();
             let ret = || rust_type(e.ty.as_ref().expect("typed"));
