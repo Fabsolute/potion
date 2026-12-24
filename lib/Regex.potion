@@ -81,34 +81,36 @@ module Regex {
     /// `with` in the syntax of `re:replace`: `$1` is `\1`, and `\` and `&`
     /// are escaped.
     function replacement(with: string): string {
+        // Built backwards and turned around at the end: putting a character
+        // in front takes the same time however long the list is.
         let out: list<int> = [];
         let dollar = false;
         for (const c in unicode.characters_to_list(with)) {
             if (dollar) {
                 dollar = false;
                 if (c == 36) {
-                    out = [...out, 36];
+                    out = [36, ...out];
                     continue;
                 }
                 if (c == 48) {
-                    out = [...out, 38];
+                    out = [38, ...out];
                     continue;
                 }
                 if (c >= 49 && c <= 57) {
-                    out = [...out, 92, c];
+                    out = [c, 92, ...out];
                     continue;
                 }
-                out = [...out, 36];
+                out = [36, ...out];
             }
             if (c == 36) {
                 dollar = true;
             } else if (c == 92 || c == 38) {
-                out = [...out, 92, c];
+                out = [c, 92, ...out];
             } else {
-                out = [...out, c];
+                out = [c, ...out];
             }
         }
-        return unicode.characters_to_binary(dollar ? [...out, 36] : out);
+        return unicode.characters_to_binary(List.reverse(dollar ? [36, ...out] : out));
     }
 
     /// The parts of `text` between the matches of `pattern` (empty parts
@@ -116,15 +118,16 @@ module Regex {
     export function split(text: string, pattern: regex): list<string> {
         return match (Places.run(text, compiled(pattern), [#global, (#capture, #first, #index)])) {
             (#match, found) -> {
+                // Backwards, as in `replacement`.
                 let parts: list<string> = [];
                 let from = 0;
                 for (const m in found) {
                     if (const [(start, length), ..._] = m) {
-                        parts = [...parts, erlang.binary_part(text, from, start - from)];
+                        parts = [erlang.binary_part(text, from, start - from), ...parts];
                         from = start + length;
                     }
                 }
-                return [...parts, erlang.binary_part(text, from, erlang.byte_size(text) - from)];
+                return List.reverse([erlang.binary_part(text, from, erlang.byte_size(text) - from), ...parts]);
             },
             #nomatch -> [text],
         };

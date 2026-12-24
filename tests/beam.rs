@@ -7972,6 +7972,25 @@ module M {
     let outs = build_bodies(&[("M.potion", src)], &potion::Options::default(), &dir2);
     assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
     assert_erlang(&dir2, &["lists:all(fun(X) -> X end, 'Potion.M':all())", "length('Potion.M':all()) =:= 27"]);
+    // `split` and `replace` take time in proportion to the parts and to the
+    // length of `with`: 100,000 parts or characters take well under a
+    // second here (adding each one at the end took over ten).
+    let big = out_dir("regexes_big");
+    build_files(
+        &[(
+            "Big.potion",
+            "module Big {\n    export function parts(text: string): int {\n        return List.length(Regex.split(text, r\",\"));\n    }\n\n    export function replace(with: string): string {\n        return Regex.replace(\"ab\", r\"(b)\", with);\n    }\n}\n",
+        )],
+        &potion::Options::default(),
+        &big,
+    );
+    assert_erlang(
+        &big,
+        &[
+            "begin Text = binary:copy(<<\"a,\">>, 100000), {Us, N} = timer:tc(fun() -> 'Potion.Big':parts(Text) end), {N, Us < 5000000} =:= {100001, true} end",
+            "begin With = binary:copy(<<\"x$1&\">>, 25000), {Us2, R} = timer:tc(fun() -> 'Potion.Big':replace(With) end), {R =:= <<\"a\", (binary:copy(<<\"xb&\">>, 25000))/binary>>, Us2 < 5000000} =:= {true, true} end",
+        ],
+    );
     // Bad literals are errors at build time, at their place in the pattern.
     for (body, expected, col) in [
         (r#"return Regex.matches("a", r"ğğa(");"#, "this regex is not valid: missing closing parenthesis", 40),
