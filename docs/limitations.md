@@ -17,8 +17,9 @@ Potion is young. Things that do not exist yet:
 - Lists cannot be indexed with `xs[i]` (use `List.nth`); only maps can.
 - `if` is a statement, not an expression: `let x = if (...) { } else { };`
   does not exist (use `c ? a : b`, or `match`).
-- Pure functions have numbers, booleans, atoms, tuples, unions, structs,
-  lists, recursive types, loops and `match`, but not yet strings or maps (see
+- Pure functions have numbers, booleans, atoms, strings, bytes, tuples,
+  unions, structs, lists, recursive types, loops and `match`, but not yet
+  maps, lambdas or `bytes[...]` patterns (see
   [what works in pure functions](pure-functions.md#what-works-in-pure-functions)).
 - Values never change: `user.age = 37;` puts a changed copy into `user`,
   and other variables holding the old value keep it. A list cannot be

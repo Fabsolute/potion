@@ -2321,15 +2321,6 @@ impl FnCtx<'_> {
     /// `raise text`: the text is a `string`.
     fn raise(&self, e: &mut Expr, scopes: &Scopes) -> Result<()> {
         let ExprKind::Raise(text) = &mut e.kind else { unreachable!() };
-        // In a pure function, for now, a fixed text.
-        if self.pure {
-            if !matches!(text.kind, ExprKind::Str(_)) {
-                return Err(CompileError::new("cannot use a computed text in `raise` in a pure function yet (a fixed text, `raise \"no stock\";`, works)", text.span));
-            }
-            text.ty = Some(Type::String);
-            e.ty = Some(Type::Void);
-            return Ok(());
-        }
         let t = self.expr(text, scopes)?;
         if t != Type::String {
             return Err(CompileError::new(format!("`raise` takes a `string`, the error's text; found `{t}`"), text.span));
@@ -2386,18 +2377,24 @@ impl FnCtx<'_> {
             ExprKind::For(f) => self.for_expr(f, scopes, span)?,
             ExprKind::Bytes(segs) => {
                 if self.pure {
-                    return Err(CompileError::new("cannot use `bytes` in a pure function yet", span));
+                    if let Some(seg) = segs.iter().find(|s| matches!(s.kind, SegKind::Int { bits, .. } if bits % 8 != 0)) {
+                        return Err(CompileError::new("cannot use an integer segment of a part of a byte (`u4(x)`) in a pure function yet", seg.span));
+                    }
                 }
                 self.bytes_expr(segs, span, scopes)?
             }
             ExprKind::Template(pieces) => {
-                if self.pure {
-                    return Err(CompileError::new("cannot use `${...}` in a pure function yet", span));
-                }
                 for piece in pieces.iter_mut() {
                     if let TemplatePiece::Value(v) = piece {
                         let t = self.expr(v, scopes)?;
                         printable(&t, v.span)?;
+                        // Native code knows an atom's text only from its type.
+                        if self.pure && t.members().contains(&Type::Atom) {
+                            return Err(CompileError::new(
+                                format!("cannot put an `atom` into a string in a pure function yet (`${{...}}` takes atom literals such as `:ok`, and unions of them); found `{t}`"),
+                                v.span,
+                            ));
+                        }
                     }
                 }
                 Type::String
@@ -4318,6 +4315,9 @@ impl FnCtx<'_> {
                 self.bind_pat(rest, &Type::String, scopes)
             }
             Pattern::Bytes(segs, s) => {
+                if self.pure {
+                    return Err(CompileError::new("cannot take `bytes[...]` apart in a pure function yet", *s));
+                }
                 if !t.members().contains(&Type::Bytes) {
                     return Ok(None);
                 }
@@ -7075,7 +7075,26 @@ fn holds_atom(t: &Type, fields: &dyn Fn(&str) -> Option<Vec<StructField>>, seen:
 
 /// The Erlang functions a `portable` lib function can call: native code has
 /// a copy of each with the same results.
-pub const NATIVE_BUILTINS: &[&str] = &["erlang.length", "lists.reverse", "lists.member", "lists.sort", "lists.uniq"];
+pub const NATIVE_BUILTINS: &[&str] = &[
+    "erlang.length",
+    "lists.reverse",
+    "lists.member",
+    "lists.sort",
+    "lists.uniq",
+    "lists.join",
+    "erlang.byte_size",
+    "erlang.binary_part",
+    "erlang.iolist_to_binary",
+    "erlang.integer_to_binary",
+    "erlang.float_to_binary",
+    "binary.split",
+    "binary.encode_hex",
+    "binary.decode_hex",
+    "binary.bin_to_list",
+    "string.to_integer",
+    "string.to_float",
+    "unicode.characters_to_binary",
+];
 
 /// Whether pure functions can use values of type `t`. `fields` gives a
 /// struct's fields. (A type parameter only occurs in a generic `portable`
@@ -7114,7 +7133,8 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
             }
             Ok(())
         }
-        Type::String | Type::Bytes | Type::Map(..) | Type::Fn(..) | Type::Interface(..) | Type::Native(..) | Type::Named(..) => not_yet(t),
+        Type::String | Type::Bytes => Ok(()),
+        Type::Map(..) | Type::Fn(..) | Type::Interface(..) | Type::Native(..) | Type::Named(..) => not_yet(t),
     }
 }
 
@@ -7549,7 +7569,10 @@ mod tests {
             ("module M { function f(): atom { return \"ok\"; } }", "expected `atom`, found `string`"),
             ("module M { function f(x: list<int>): list<float> { return x; } }", "expected `list<float>`, found `list<int>`"),
             ("module M { function f(): bool { return :a < :b; } }", "cannot be applied"),
-            ("module M { pure function f(s: string) { } }", "cannot use `string` in a pure function yet"),
+            ("module M { pure function f(s: map<string, int>) { } }", "cannot use `map<string, int>` in a pure function yet"),
+            ("module M { pure function f(a: atom): string { return \"${a}\"; } }", "cannot put an `atom` into a string in a pure function yet"),
+            ("module M { pure function f(b: bytes): int { return match (b) { bytes[u8(x), ...r] -> x, _ -> 0 }; } }", "cannot take `bytes[...]` apart in a pure function yet"),
+            ("module M { pure function f(x: int): bytes { return bytes[u4(x), u4(1)]; } }", "cannot use an integer segment of a part of a byte"),
             ("module M { pure function f(): int64 { let x = {1: 1}; return 1; } }", "cannot use `map<int, int>` in a pure function yet"),
         ];
         for (src, want) in cases {
@@ -7641,9 +7664,9 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("int64"), "{err}");
         for (src, want) in [
-            ("extern rust module m { pure function f(x: string): float; } module M {}", "parameter `x` of a Rust function must be `int64`, `float`, `bool` or a list of these"),
-            ("extern rust module m { pure function f(x: float): list<int>; } module M {}", "a Rust function must return `int64`, `float`, `bool` or a list of these"),
-            ("extern rust module m { pure function f(x: float): (float, float); } module M {}", "a Rust function must return `int64`, `float`, `bool` or a list of these"),
+            ("extern rust module m { pure function f(x: atom): float; } module M {}", "parameter `x` of a Rust function must be `int64`, `float`, `bool`, `string`, `bytes` or a list of these"),
+            ("extern rust module m { pure function f(x: float): list<int>; } module M {}", "a Rust function must return `int64`, `float`, `bool`, `string`, `bytes` or a list of these"),
+            ("extern rust module m { pure function f(x: float): (float, float); } module M {}", "a Rust function must return `int64`, `float`, `bool`, `string`, `bytes` or a list of these"),
             ("extern rust module m { unchecked pure function f(x: float): float; } module M {}", "leave out `unchecked`"),
             ("extern rust module m { function f(x: float): float; } module M {}", "so they are declared `pure`: write `pure function f(...)`"),
             ("extern rust module m { export function f(x: float): float; } module M {}", "write `export pure function f(...)`"),
@@ -7785,7 +7808,8 @@ mod tests {
         err("type T = T | int; function f(x: T) { }", "refers to itself with nothing in between");
         err("function f(x: Unknown) { }", "unknown type `Unknown`");
         ok("pure function f(x: int64 | :none): int64 { return 1; }");
-        err("pure function f(x: string): int64 { return 1; }", "cannot use `string` in a pure function yet");
+        err("pure function f(x: map<string, int>): int64 { return 1; }", "cannot use `map<string, int>` in a pure function yet");
+        ok("pure function f(x: string, b: bytes): string { return \"${x}!\"; }");
         ok("function f(s: atom): bool { return s == :error; }");
         // match: exhaustiveness and unreachable arms.
         ok("function f(r: R): string { return match (r) { (:ok, 0) -> \"zero\", (:ok, n) if n > 100 -> \"big\", (:ok, _) -> \"small\", (:error, reason) -> reason, }; }");

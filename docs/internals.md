@@ -121,7 +121,12 @@ into one crate per module under `_build/native/<Module>/`:
   deeper. `View` gives a value in the BEAM's term order (for `List.sort`),
   `Same` is `=:=` with a matching hash (`List.unique`). The Erlang calls a
   `portable` lib function may make (`NATIVE_BUILTINS` in the type checker:
-  `erlang:length`, `lists:reverse/member/sort/uniq`) are written as Rust.
+  `erlang:length`, `lists:reverse/member/sort/uniq`, and the binary,
+  `string:to_integer/to_float` and `unicode` calls of `String`, `Bytes`,
+  `Int` and `Float`) are written as Rust. A `string` is `Str` and `bytes`
+  is `Byt`: both a part of a shared byte buffer, never a Rust `String`
+  (a string need not be UTF-8). `erl_float` writes a float as
+  `float_to_binary(X, [short])` does.
 - Only functions reachable from the BEAM are exported as NIFs. Pure calls to
   other modules are compiled into the same crate.
 - Self tail calls become loops. Functions that are part of a call cycle keep

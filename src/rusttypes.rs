@@ -173,6 +173,8 @@ pub fn rust_type(t: &Type) -> String {
         Type::Bool => return "bool".into(),
         Type::Void => return "()".into(),
         Type::Atom => return "rustler::Atom".into(),
+        Type::String => return "Str".into(),
+        Type::Bytes => return "Byt".into(),
         Type::List(e) => return format!("List<{}>", rust_type(e)),
         _ => {}
     }

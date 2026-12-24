@@ -84,8 +84,8 @@ module Greet {
   lists, tuples, maps, `bytes`, `pid`, `server`, `ref`, functions, `void`
   and type parameters.
 - A lone `$` is an ordinary character (`"$5"`), and `\${` writes `${`.
-- Not in patterns (`"user:" + id` matches a prefix), guards and pure
-  functions, nor in atom names (`:"a ${x}"`), quoted map keys (write
+- Not in patterns (`"user:" + id` matches a prefix) and guards (in pure
+  functions only of numbers, strings, `bool` and atom literal types), nor in atom names (`:"a ${x}"`), quoted map keys (write
   `{["a ${x}"]: 1}`) or strings in `bytes[...]`.
 
 ## Tuples
@@ -760,7 +760,7 @@ module Wire {
 - `bytes[...]` patterns work wherever patterns do: `match`, `let ... else`,
   `if (const ...)`, `while (const ...)` and `for`. A `match` on `bytes` needs a `_` arm.
 - `u8`, `u16` and the rest mean something only inside `bytes[...]`. Pure
-  functions cannot use `bytes` yet.
+  functions build `bytes[...]` of whole bytes, but cannot take it apart yet.
 - `==` compares bytes by value.
 
 ## Generics
@@ -2121,7 +2121,7 @@ module Shop {
 ```
 
 - Structs work in pure functions when their fields do (numbers, `bool`,
-  atoms, tuples, unions and other such structs).
+  atoms, strings, bytes, tuples, unions, lists and other such structs).
   Outside a project, a struct in another file is found like a module, by
   the file's name (`User.potion`); in a project, in any file.
 
@@ -2744,6 +2744,8 @@ module LibTour {
 - `Map.keys` is sorted (Erlang's term order), and `Map.values` follows it.
 - `String.length` counts characters as people see them (grapheme
   clusters), not bytes; `upper`, `lower` and `trim` know Unicode.
+  `split` and `contains` find their separator byte by byte (`"\n"` also
+  splits `"\r\n"`).
   `split` keeps empty parts (`split("a,,b", ",")` is `["a", "", "b"]`), and
   an empty separator gives `[s]`.
 - `Int.parse` takes an optional `+` or `-` and digits, nothing else (no

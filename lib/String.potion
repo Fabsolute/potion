@@ -5,8 +5,9 @@ extern module string {
     unchecked function uppercase(s: string): string;
     unchecked function lowercase(s: string): string;
     unchecked function trim(s: string): string;
-    unchecked function split(s: string, separator: string, where: atom): list<string>;
-    unchecked function find(s: string, part: string): string | :nomatch;
+}
+extern module binary {
+    unchecked function split(s: string, separator: string, options: list<atom>): list<string>;
 }
 extern module lists {
     unchecked function join(separator: string, parts: list<string>): list<string>;
@@ -38,28 +39,32 @@ module String {
 
     // The parts between the separators, empty ones included:
     // `split("a,,b", ",")` is `["a", "", "b"]`. An empty separator gives `[s]`.
-    export function split(s: string, separator: string): list<string> {
+    // (The separator is found byte by byte: `"\n"` also splits `"\r\n"`.)
+    export portable function split(s: string, separator: string): list<string> {
         if (separator == "") {
             return [s];
         }
-        return string.split(s, separator, :all);
+        return binary.split(s, separator, [:global]);
     }
 
     // The parts with the separator between them.
-    export inline function join(parts: list<string>, separator: string): string {
+    export portable inline function join(parts: list<string>, separator: string): string {
         return erlang.iolist_to_binary(lists.join(separator, parts));
     }
 
-    // Whether `part` occurs in `s` (always true for `""`).
-    export function contains(s: string, part: string): bool {
-        return match (string.find(s, part)) {
-            :nomatch -> false,
+    // Whether `part` occurs in `s`, byte for byte (always true for `""`).
+    export portable function contains(s: string, part: string): bool {
+        if (part == "") {
+            return true;
+        }
+        return match (binary.split(s, part, [])) {
+            [_] -> false,
             _ -> true,
         };
     }
 
     // The text's UTF-8 bytes (the same binary: no copy).
-    export inline function to_bytes(s: string): bytes {
+    export portable inline function to_bytes(s: string): bytes {
         return erlang.binary_part(s, 0, erlang.byte_size(s));
     }
 }

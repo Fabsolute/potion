@@ -79,6 +79,7 @@ potion run ShoppingCart total 3 9.99         # prints 35.96
 | [examples/PureLoops.potion](examples/PureLoops.potion) | Loops and `match` in pure functions: `while`, `for`, `break`/`continue` with labels, `portable` lib functions, going on from a loop's round past 64 bits |
 | [examples/PureData.potion](examples/PureData.potion) | Tuples, atoms, unions, structs, `Option` and `Result` in pure functions, with `?`, `let ... else`, `raise "text"` and the `portable` `Option.unwrap_or` |
 | [examples/PureLists.potion](examples/PureLists.potion) | Lists and recursive types in pure functions: `for` over a list, `[x in xs -> ...]`, list patterns, a tree type, `portable` List functions, going on from a list loop past 64 bits |
+| [examples/PureText.potion](examples/PureText.potion) | Strings and bytes in pure functions: `String.split`, `Float.parse`, string patterns, `raise` with a computed text, building `bytes[...]`, `"${...}"` with the text kept when the BEAM copy goes on past 64 bits |
 | [examples/Inventory.potion](examples/Inventory.potion) | tuples and maps |
 | [examples/Results.potion](examples/Results.potion) | union types, `match`, `?` and `let ... else` |
 | [examples/Generics.potion](examples/Generics.potion) | generic functions and types, `Result` and `Option` |

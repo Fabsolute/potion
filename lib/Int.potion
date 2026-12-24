@@ -8,13 +8,13 @@ extern module string {
 
 module Int {
     // Decimal digits, with `-` for negative numbers.
-    export inline function to_string(n: int): string {
+    export portable inline function to_string(n: int): string {
         return erlang.integer_to_binary(n);
     }
 
     // The integer `s` spells: an optional `+` or `-`, then digits, and
     // nothing else (no spaces). Otherwise `:none`.
-    export function parse(s: string): Option<int> {
+    export portable function parse(s: string): Option<int> {
         return match (string.to_integer(s)) {
             (n: int, "") -> (:ok, n),
             _ -> :none,

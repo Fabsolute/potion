@@ -500,8 +500,10 @@ enum Fb {{
     Stopped,
     /// An `extern rust` function panicked, with this message.
     Panic(String),
-    /// `raise "text"`.
-    Raise(&'static str),
+    /// `raise text`.
+    Raise(Str),
+    /// An argument the BEAM function would not take (`badarg`).
+    BadArg,
 }}
 type R<T> = Result<T, Fb>;
 
@@ -631,7 +633,7 @@ thread_local! {{
 }}
 
 /// A value seen in the BEAM's term order: numbers < atoms < tuples < maps
-/// < lists; tuples and maps by size first.
+/// < lists < binaries; tuples and maps by size first.
 enum V {{
     I(i64),
     F(f64),
@@ -639,6 +641,7 @@ enum V {{
     T(Vec<V>),
     M(Vec<(&'static str, V)>),
     L(Vec<V>),
+    B(Vec<u8>),
 }}
 trait View {{
     fn view(&self) -> V;
@@ -660,7 +663,7 @@ impl View for rustler::Atom {{
     fn view(&self) -> V {{ unreachable!() }}
 }}
 fn class(v: &V) -> u8 {{
-    match v {{ V::I(_) | V::F(_) => 0, V::A(_) => 1, V::T(_) => 6, V::M(_) => 7, V::L(_) => 9 }}
+    match v {{ V::I(_) | V::F(_) => 0, V::A(_) => 1, V::T(_) => 6, V::M(_) => 7, V::L(_) => 9, V::B(_) => 10 }}
 }}
 /// An integer against a float, exactly (as the BEAM compares them).
 fn cmp_if(i: i64, f: f64) -> std::cmp::Ordering {{
@@ -698,6 +701,7 @@ fn cmp_v(a: &V, b: &V) -> std::cmp::Ordering {{
             Equal
         }}),
         (V::L(x), V::L(y)) => seq(x, y),
+        (V::B(x), V::B(y)) => x.cmp(y),
         _ => class(a).cmp(&class(b)),
     }}
 }}
@@ -825,35 +829,198 @@ impl<'a, T: rustler::Decoder<'a>> rustler::Decoder<'a> for List<T> {{
     }}
 }}
 
+/// Bytes shared between copies: a part of a buffer (a slice, a split part
+/// or a prefix pattern's rest costs nothing).
+#[derive(Clone)]
+struct Bin {{
+    buf: std::sync::Arc<[u8]>,
+    at: usize,
+    len: usize,
+}}
+impl Bin {{
+    fn from_vec(v: Vec<u8>) -> Bin {{
+        let len = v.len();
+        Bin {{ buf: v.into(), at: 0, len }}
+    }}
+    fn bytes(&self) -> &[u8] {{ &self.buf[self.at..self.at + self.len] }}
+    fn part(&self, at: usize, len: usize) -> Bin {{ Bin {{ buf: self.buf.clone(), at: self.at + at, len }} }}
+}}
+/// A `string` and `bytes` value: both are binaries on the BEAM, and a
+/// string need not be valid UTF-8 there, so neither is a Rust `String`.
+trait Bits: Sized {{
+    fn of(b: Bin) -> Self;
+    fn bin(&self) -> &Bin;
+    fn bytes(&self) -> &[u8] {{ self.bin().bytes() }}
+    fn from_vec(v: Vec<u8>) -> Self {{ Self::of(Bin::from_vec(v)) }}
+    fn lit(b: &[u8]) -> Self {{ Self::from_vec(b.to_vec()) }}
+    fn len(&self) -> usize {{ self.bin().len }}
+}}
+macro_rules! bits {{
+    ($name:ident) => {{
+        #[derive(Clone)]
+        struct $name(Bin);
+        impl Bits for $name {{
+            fn of(b: Bin) -> Self {{ $name(b) }}
+            fn bin(&self) -> &Bin {{ &self.0 }}
+        }}
+        impl std::fmt::Debug for $name {{
+            fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {{ write!(f, "{{:?}}", String::from_utf8_lossy(self.bytes())) }}
+        }}
+        impl PartialEq for $name {{
+            fn eq(&self, o: &Self) -> bool {{ self.bytes() == o.bytes() }}
+        }}
+        // The BEAM orders binaries byte by byte, as Rust orders slices.
+        impl PartialOrd for $name {{
+            fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {{ Some(self.bytes().cmp(o.bytes())) }}
+        }}
+        impl Same for $name {{
+            fn same(&self, o: &Self) -> bool {{ self.bytes() == o.bytes() }}
+            fn hash_to(&self, h: &mut std::collections::hash_map::DefaultHasher) {{ self.bytes().hash(h) }}
+        }}
+        impl Shape for $name {{
+            fn shape(t: Term) -> bool {{ t.get_type() == TermType::Binary }}
+        }}
+        impl Depth for $name {{}}
+        impl View for $name {{
+            fn view(&self) -> V {{ V::B(self.bytes().to_vec()) }}
+        }}
+        impl Encoder for $name {{
+            fn encode<'a>(&self, env: Env<'a>) -> Term<'a> {{
+                let mut b = rustler::NewBinary::new(env, self.len());
+                b.as_mut_slice().copy_from_slice(self.bytes());
+                let b: rustler::Binary = b.into();
+                b.to_term(env)
+            }}
+        }}
+        impl<'a> rustler::Decoder<'a> for $name {{
+            fn decode(t: Term<'a>) -> NifResult<Self> {{
+                let b = rustler::Binary::from_term(t)?;
+                Ok($name::from_vec(b.as_slice().to_vec()))
+            }}
+        }}
+    }};
+}}
+bits!(Str);
+bits!(Byt);
+
+/// A float as `float_to_binary(X, [short])` writes it: the fewest digits
+/// that read back as the same float, in the shorter of `123.5` and
+/// `1.235e2` (`123.5` when as short), and `1.235e2` from 2^53 on.
+fn erl_float(x: f64) -> String {{
+    if x == 0.0 {{
+        return if x.is_sign_negative() {{ "-0.0" }} else {{ "0.0" }}.to_string();
+    }}
+    let sci = format!("{{:e}}", x.abs());
+    let (m, e) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let e: i64 = e.parse().unwrap_or(0);
+    let ds: String = m.chars().filter(|c| *c != '.').collect();
+    let n = ds.len() as i64;
+    let point = e + 1;
+    let sci = format!("{{}}.{{}}e{{e}}", &ds[..1], if n > 1 {{ &ds[1..] }} else {{ "0" }});
+    let dec = if point <= 0 {{
+        format!("0.{{}}{{ds}}", "0".repeat((-point) as usize))
+    }} else if point >= n {{
+        format!("{{ds}}{{}}.0", "0".repeat((point - n) as usize))
+    }} else {{
+        format!("{{}}.{{}}", &ds[..point as usize], &ds[point as usize..])
+    }};
+    let sign = if x < 0.0 {{ "-" }} else {{ "" }};
+    if dec.len() <= sci.len() && x.abs() < 9007199254740992.0 {{ format!("{{sign}}{{dec}}") }} else {{ format!("{{sign}}{{sci}}") }}
+}}
+
+/// The integer a whole text spells (`string:to_integer` with nothing
+/// left): an optional sign, then digits. `None` when it is something else.
+fn int_text(s: &[u8]) -> R<Option<i64>> {{
+    let (neg, ds) = match s.first() {{
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    }};
+    if ds.is_empty() || !ds.iter().all(u8::is_ascii_digit) {{
+        return Ok(None);
+    }}
+    let mut n: i64 = 0;
+    for d in ds {{
+        let d = (d - b'0') as i64;
+        // (Built negative: -2^63 fits.)
+        n = n.checked_mul(10).and_then(|n| n.checked_sub(d)).ok_or(Fb::Overflow)?;
+    }}
+    if neg {{ Ok(Some(n)) }} else {{ n.checked_neg().ok_or(Fb::Overflow).map(Some) }}
+}}
+
+/// The float a whole text spells (`string:to_float` with nothing left):
+/// digits, `.` or `,`, digits, then maybe `e` or `E`, a sign and digits.
+/// `None` for anything else, and for a float too big for 64 bits.
+fn float_text(s: &[u8]) -> Option<f64> {{
+    let digits = |s: &[u8], at: usize| s[at..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let mut at = if matches!(s.first(), Some(b'-' | b'+')) {{ 1 }} else {{ 0 }};
+    let n = digits(s, at);
+    if n == 0 {{ return None; }}
+    at += n;
+    if !matches!(s.get(at), Some(b'.' | b',')) {{ return None; }}
+    at += 1;
+    let n = digits(s, at);
+    if n == 0 {{ return None; }}
+    at += n;
+    if matches!(s.get(at), Some(b'e' | b'E')) {{
+        at += 1;
+        if matches!(s.get(at), Some(b'-' | b'+')) {{ at += 1; }}
+        let n = digits(s, at);
+        if n == 0 {{ return None; }}
+        at += n;
+    }}
+    if at != s.len() {{ return None; }}
+    let text: String = s.iter().map(|&c| if c == b',' {{ '.' }} else {{ c as char }}).collect();
+    text.parse::<f64>().ok().filter(|x| x.is_finite())
+}}
+
+/// Where `part` first occurs in `s` (`part` is not empty).
+fn find_bytes(s: &[u8], part: &[u8]) -> Option<usize> {{
+    if part.len() > s.len() {{ return None; }}
+    s.windows(part.len()).position(|w| w == part)
+}}
+
 /// The values `extern rust` functions take and give: `Vec`s for lists.
 trait Plain {{
     type P;
-    fn plain(&self) -> Self::P;
+    fn plain(&self) -> R<Self::P>;
     fn unplain(p: Self::P) -> Self;
     /// No infinite or NaN float in it (the BEAM has neither).
     fn finite(&self) -> bool {{ true }}
 }}
 impl Plain for i64 {{
     type P = i64;
-    fn plain(&self) -> i64 {{ *self }}
+    fn plain(&self) -> R<i64> {{ Ok(*self) }}
     fn unplain(p: i64) -> Self {{ p }}
 }}
 impl Plain for f64 {{
     type P = f64;
-    fn plain(&self) -> f64 {{ *self }}
+    fn plain(&self) -> R<f64> {{ Ok(*self) }}
     fn unplain(p: f64) -> Self {{ p }}
     fn finite(&self) -> bool {{ self.is_finite() }}
 }}
 impl Plain for bool {{
     type P = bool;
-    fn plain(&self) -> bool {{ *self }}
+    fn plain(&self) -> R<bool> {{ Ok(*self) }}
     fn unplain(p: bool) -> Self {{ p }}
 }}
 impl<T: Plain> Plain for List<T> {{
     type P = Vec<T::P>;
-    fn plain(&self) -> Vec<T::P> {{ self.iter().map(Plain::plain).collect() }}
+    fn plain(&self) -> R<Vec<T::P>> {{ self.iter().map(Plain::plain).collect() }}
     fn unplain(p: Vec<T::P>) -> Self {{ List::from_vec(p.into_iter().map(T::unplain).collect()) }}
     fn finite(&self) -> bool {{ self.iter().all(Plain::finite) }}
+}}
+// A `String` holds UTF-8 only: other text is a `badarg`, as when a BEAM
+// function's argument does not decode.
+impl Plain for Str {{
+    type P = String;
+    fn plain(&self) -> R<String> {{ String::from_utf8(self.bytes().to_vec()).map_err(|_| Fb::BadArg) }}
+    fn unplain(p: String) -> Self {{ Str::from_vec(p.into_bytes()) }}
+}}
+impl Plain for Byt {{
+    type P = Vec<u8>;
+    fn plain(&self) -> R<Vec<u8>> {{ Ok(self.bytes().to_vec()) }}
+    fn unplain(p: Vec<u8>) -> Self {{ Byt::from_vec(p) }}
 }}
 
 /// A Rust function's result, if it has no infinite or NaN float.
@@ -904,6 +1071,7 @@ fn raise(e: Fb) -> rustler::Error {{
         Fb::Stopped => rustler::Error::RaiseAtom("killed"),
         Fb::Panic(message) => rustler::Error::RaiseTerm(Box::new((atoms::rust_panic(), message))),
         Fb::Raise(text) => rustler::Error::RaiseTerm(Box::new(text)),
+        Fb::BadArg => rustler::Error::BadArg,
     }}
 }}
 
@@ -994,9 +1162,14 @@ fn potion_native() -> bool {{
         let ret = rust_type(&ret);
         out.push('\n');
         let first = out.matches('\n').count() + 1;
-        writeln!(out, "#[inline(always)]\nfn {}({}) -> {ret} {{", shim_name(&c.module, &c.function), params.join(", ")).unwrap();
-        let plain: Vec<String> = args.iter().map(|a| format!("Plain::plain(&{a})")).collect();
-        writeln!(out, "    <{ret} as Plain>::unplain({}::{}({}))\n}}", c.module, c.function, plain.join(", ")).unwrap();
+        writeln!(out, "#[inline(always)]\nfn {}({}) -> R<{ret}> {{", shim_name(&c.module, &c.function), params.join(", ")).unwrap();
+        // (The values first: a call that does not fit the Rust function
+        // gets rustc's plain "mismatched types".)
+        let plain: Vec<String> = args.iter().map(|a| format!("p{}", &a[1..])).collect();
+        for a in &args {
+            writeln!(out, "    let p{} = Plain::plain(&{a})?;", &a[1..]).unwrap();
+        }
+        writeln!(out, "    Ok(<{ret} as Plain>::unplain({}::{}({})))\n}}", c.module, c.function, plain.join(", ")).unwrap();
         let last = out.matches('\n').count();
         shims.push(Shim { first, last, path: format!("{}::{}", c.module, c.function), decl });
     }
@@ -1045,7 +1218,7 @@ fn potion_native() -> bool {{
         let (c, ret) = extern_calls(&graph.nodes).into_iter().find(|(c, _)| c.module == *path && c.function == *function).expect("a Rust call");
         let params: Vec<String> = (0..c.args.len()).map(|i| format!(", a{i}: {}", rust_type(c.args[i].ty.as_ref().expect("typed")))).collect();
         let args: Vec<String> = (0..c.args.len()).map(|i| format!("a{i}")).collect();
-        let call = format!("ext(|| {}({}))", shim_name(path, function), args.join(", "));
+        let call = format!("ext(|| {}({})).and_then(|r| r)", shim_name(path, function), args.join(", "));
         let call = if has_float(&ret) { format!("{call}.and_then(finite)") } else { call };
         writeln!(out, "\n#[rustler::nif(name = \"{}\")]", rust_nif_name(path, function)).unwrap();
         writeln!(out, "fn nif_{}<'a>(env: Env<'a>{}) -> NifResult<Term<'a>> {{", shim_name(path, function), params.concat()).unwrap();
@@ -1628,6 +1801,7 @@ fn may_match(p: &Pattern, t: &Type) -> bool {
             (lt, m) => crate::rusttypes::fits(lt, m) || crate::rusttypes::fits(m, lt),
         },
         Pattern::Range(..) => matches!(m, Type::Int | Type::Int64 | Type::Float),
+        Pattern::Prefix(..) => *m == Type::String,
         Pattern::List(..) => matches!(m, Type::List(_)),
         Pattern::Tuple(ps, _) => matches!(m, Type::Tuple(ts) if ts.len() == ps.len() && ps.iter().zip(ts).all(|(p, t)| may_match(p, t))),
         Pattern::Struct(n, fields, _) => {
@@ -1736,6 +1910,13 @@ fn pat(cx: &Ctx, p: &Pattern, v: &str, t: &Type, fail: &str, i: &str, s: &mut St
         Pattern::Range(lo, hi, _) => {
             writeln!(s, "{i}if !({} <= ({v}) && ({v}) <= {}) {{ break '{fail}; }}", expr(cx, lo), expr(cx, hi)).unwrap();
             Vec::new()
+        }
+        // `"GET " + path`: the rest shares the bytes.
+        Pattern::Prefix(prefix, rest, _) => {
+            let n = crate::rusttypes::fresh();
+            writeln!(s, "{i}if !({v}).bytes().starts_with({prefix:?}.as_bytes()) {{ break '{fail}; }}").unwrap();
+            writeln!(s, "{i}let sr{n} = Str(({v}).bin().part({}, ({v}).len() - {}));", prefix.len(), prefix.len()).unwrap();
+            pat(cx, rest, &format!("sr{n}"), &Type::String, fail, i, s)
         }
         Pattern::Tuple(ps, _) => {
             let Type::Tuple(ts) = t else { unreachable!("a tuple pattern on `{t}`") };
@@ -2182,10 +2363,74 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                 conv(&y, &it, &ret)
             )
         }
-        ExprKind::Raise(text) => match &text.kind {
-            ExprKind::Str(t) => format!("{{ return Err(Fb::Raise({t:?})); }}"),
-            _ => unreachable!("the type checker keeps computed texts out of pure functions"),
-        },
+        ExprKind::Raise(text) => format!("{{ return Err(Fb::Raise({})); }}", expr(cx, text)),
+        ExprKind::Str(t) => format!("Str::lit({t:?}.as_bytes())"),
+        // `bytes[u8(1), u16(n), ...body]`, segment by segment; a number that
+        // does not fit its segment raises the BEAM's text.
+        ExprKind::Bytes(segs) => {
+            let mut s = String::from("{ let mut bb: Vec<u8> = Vec::new(); ");
+            for seg in segs {
+                let v = expr(cx, &seg.value);
+                match &seg.kind {
+                    SegKind::Byte => write!(s, "bb.push({v} as u8); ").unwrap(),
+                    SegKind::Text | SegKind::Bytes(None) | SegKind::Rest => write!(s, "bb.extend_from_slice({v}.bytes()); ").unwrap(),
+                    SegKind::Bytes(Some(n)) => write!(
+                        s,
+                        "{{ let x = {v}; let n: i64 = {}; if x.len() as i64 != n {{ return Err(Fb::Raise(Str::from_vec(format!(\"bytes(x, {{n}}): x has {{}} bytes\", x.len()).into_bytes()))); }} bb.extend_from_slice(x.bytes()); }} ",
+                        expr(cx, n)
+                    )
+                    .unwrap(),
+                    SegKind::Int { signed, bits, little } => {
+                        let (lo, hi) = match (*signed, *bits) {
+                            (true, b) if b >= 64 => ("i64::MIN".to_string(), "i64::MAX".to_string()),
+                            (true, b) => (format!("-(1i64 << {})", b - 1), format!("(1i64 << {}) - 1", b - 1)),
+                            (false, b) if b >= 64 => ("0".to_string(), "i64::MAX".to_string()),
+                            (false, b) => ("0".to_string(), format!("((1u64 << {b}) - 1) as i64")),
+                        };
+                        let name = format!("{}{bits}", if *signed { "i" } else { "u" });
+                        let order = if *little { "" } else { ".rev()" };
+                        write!(
+                            s,
+                            "{{ let x: i64 = {v}; if x < {lo} || x > {hi} {{ return Err(Fb::Raise(Str::from_vec(format!(\"{{x}} does not fit in {name}\").into_bytes()))); }} \
+                             for k in (0..{}u32){order} {{ bb.push(if 8 * k >= 64 {{ if x < 0 {{ 255 }} else {{ 0 }} }} else {{ (x >> (8 * k)) as u8 }}); }} }} ",
+                            bits / 8
+                        )
+                        .unwrap();
+                    }
+                    SegKind::Float { bits, little } => {
+                        let end = if *little { "le" } else { "be" };
+                        let x = if *bits == 32 { format!("({v} as f32)") } else { v };
+                        write!(s, "bb.extend_from_slice(&{x}.to_{end}_bytes()); ").unwrap();
+                    }
+                }
+            }
+            s.push_str("cx.charge(bb.len())?; Byt::from_vec(bb) }");
+            s
+        }
+        // The text, then each value as text, left to right.
+        ExprKind::Template(pieces) => {
+            let mut s = String::from("{ let mut tb: Vec<u8> = Vec::new(); ");
+            for piece in pieces {
+                match piece {
+                    TemplatePiece::Text(t) => write!(s, "tb.extend_from_slice({t:?}.as_bytes()); ").unwrap(),
+                    TemplatePiece::Value(v) => {
+                        let code = expr(cx, v);
+                        let t = v.ty.as_ref().expect("typed");
+                        let text = match t {
+                            Type::String => format!("tb.extend_from_slice({code}.bytes());"),
+                            Type::Int | Type::Int64 => format!("tb.extend_from_slice({code}.to_string().as_bytes());"),
+                            Type::Float => format!("tb.extend_from_slice(erl_float({code}).as_bytes());"),
+                            // An atom's text: the type tells it (`atom` itself
+                            // is kept out by the type checker).
+                            _ => format!("match {code}.view() {{ V::A(a) => tb.extend_from_slice(a.as_bytes()), _ => unreachable!() }}"),
+                        };
+                        write!(s, "{text} ").unwrap();
+                    }
+                }
+            }
+            s.push_str("cx.charge(tb.len())?; Str::from_vec(tb) }");
+            s
+        }
         // Round-to-nearest, like erlang:float/1.
         ExprKind::ToFloat(a) => format!("({} as f64)", expr(cx, a)),
         ExprKind::Cast(target, a) => match (&a.ty, target) {
@@ -2361,6 +2606,7 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
         // functions).
         ExprKind::ExternCall(c) if c.rust.is_none() => {
             let a: Vec<String> = c.args.iter().map(|a| expr(cx, a)).collect();
+            let ret = || rust_type(e.ty.as_ref().expect("typed"));
             match (c.module.as_str(), c.function.as_str()) {
                 ("erlang", "length") => format!("{{ let xs = {}; cx.charge(xs.len())?; xs.len() as i64 }}", a[0]),
                 ("lists", "reverse") => format!("{{ let xs = {}; cx.charge(xs.len())?; xs.reversed() }}", a[0]),
@@ -2372,6 +2618,93 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                 }
                 ("lists", "sort") => format!("{{ let xs = {}; cx.charge(xs.len() * 8)?; xs.sorted() }}", a[0]),
                 ("lists", "uniq") => format!("{{ let xs = {}; cx.charge(xs.len() * 2)?; xs.uniq() }}", a[0]),
+                // Text and bytes (`string` and `bytes` are both binaries).
+                ("lists", "join") => {
+                    let Some(Type::List(et)) = &c.args[1].ty else { unreachable!("a list") };
+                    let sep = conv(&a[0], c.args[0].ty.as_ref().expect("typed"), et);
+                    format!(
+                        "{{ let sep = {sep}; let xs = {}; cx.charge(xs.len())?; let mut v = Vec::new(); \
+                         for (k, x) in xs.iter().enumerate() {{ if k > 0 {{ v.push(sep.clone()); }} v.push(x.clone()); }} List::from_vec(v) }}",
+                        a[1]
+                    )
+                }
+                ("erlang", "byte_size") => format!("({}.len() as i64)", a[0]),
+                // A negative length counts back from `start`, as on the BEAM.
+                ("erlang", "binary_part") => format!(
+                    "{{ let b = {}; let (st, n) = ({} as i128, {} as i128); let (from, to) = if n >= 0 {{ (st, st + n) }} else {{ (st + n, st) }}; \
+                     if from < 0 || to > b.len() as i128 {{ return Err(Fb::BadArg); }} <{}>::of(b.bin().part(from as usize, (to - from) as usize)) }}",
+                    a[0],
+                    a[1],
+                    a[2],
+                    ret()
+                ),
+                ("erlang", "iolist_to_binary") => format!(
+                    "{{ let xs = {}; let mut v: Vec<u8> = Vec::new(); for x in xs.iter() {{ v.extend_from_slice(x.bytes()); }} cx.charge(v.len())?; <{}>::from_vec(v) }}",
+                    a[0],
+                    ret()
+                ),
+                ("erlang", "integer_to_binary") => format!("Str::from_vec({}.to_string().into_bytes())", a[0]),
+                // (Lib code passes `[:short]`.)
+                ("erlang", "float_to_binary") => format!("Str::from_vec(erl_float({}).into_bytes())", a[0]),
+                ("binary", "encode_hex") => {
+                    let digits = match &c.args[1].kind {
+                        ExprKind::Atom(case) if case == "uppercase" => "0123456789ABCDEF",
+                        _ => "0123456789abcdef",
+                    };
+                    format!(
+                        "{{ let b = {}; cx.charge(b.len())?; let mut v = Vec::with_capacity(b.len() * 2); \
+                         for c in b.bytes() {{ v.push(b\"{digits}\"[(c >> 4) as usize]); v.push(b\"{digits}\"[(c & 15) as usize]); }} Str::from_vec(v) }}",
+                        a[0]
+                    )
+                }
+                ("binary", "decode_hex") => format!(
+                    "{{ let s = {}; cx.charge(s.len())?; let d = |c: u8| match c {{ b'0'..=b'9' => Some(c - b'0'), b'a'..=b'f' => Some(c - b'a' + 10), b'A'..=b'F' => Some(c - b'A' + 10), _ => None }}; \
+                     if s.len() % 2 != 0 {{ return Err(Fb::BadArg); }} let mut v = Vec::with_capacity(s.len() / 2); \
+                     for p in s.bytes().chunks(2) {{ match (d(p[0]), d(p[1])) {{ (Some(h), Some(l)) => v.push(h * 16 + l), _ => return Err(Fb::BadArg) }} }} Byt::from_vec(v) }}",
+                    a[0]
+                ),
+                ("binary", "bin_to_list") => format!("{{ let b = {}; cx.charge(b.len())?; List::from_vec(b.bytes().iter().map(|&c| c as i64).collect()) }}", a[0]),
+                // `split(s, part, [global])`: every part; `[]`: at the first.
+                ("binary", "split") => {
+                    let global = matches!(&c.args[2].kind, ExprKind::List(items) if items.iter().any(|x| matches!(&x.kind, ExprKind::Atom(a) if a == "global")));
+                    format!(
+                        "{{ let s = {}; let p = {}; if p.len() == 0 {{ return Err(Fb::BadArg); }} cx.charge(s.len())?; let mut parts = Vec::new(); let mut at = 0; \
+                         while let Some(k) = find_bytes(&s.bytes()[at..], p.bytes()) {{ parts.push(Str(s.bin().part(at, k))); at += k + p.len(); if !{global} {{ break; }} }} \
+                         parts.push(Str(s.bin().part(at, s.len() - at))); List::from_vec(parts) }}",
+                        a[0], a[1]
+                    )
+                }
+                // The Rust copies of `to_integer` and `to_float` give `(n, "")`
+                // exactly when the BEAM's do, and an error otherwise (where the
+                // BEAM may give a number and the text after it): lib code
+                // takes only a whole text.
+                ("string", "to_integer") | ("string", "to_float") => {
+                    let (num, f, err) = if c.function == "to_integer" { (Type::Int, "int_text({}.bytes())?", "no_integer") } else { (Type::Float, "float_text({}.bytes())", "no_float") };
+                    let ok_t = Type::Tuple(vec![num, Type::String]);
+                    let err_t = Type::Tuple(vec![Type::AtomLit("error".into()), Type::Atom]);
+                    let rt = e.ty.clone().expect("typed");
+                    let ok = conv(&format!("{}(n, Str::lit(b\"\"))", rust_type(&ok_t)), &ok_t, &rt);
+                    let bad = conv(&format!("{}({}, {})", rust_type(&err_t), rust_type(&Type::AtomLit("error".into())), crate::rusttypes::atom(err)), &err_t, &rt);
+                    format!("match {} {{ Some(n) => {ok}, None => {bad} }}", f.replace("{}", &a[0]))
+                }
+                // The text, or where it stops being UTF-8: `(:error, good, rest)`,
+                // `(:incomplete, good, rest)` when it ends inside a character.
+                ("unicode", "characters_to_binary") => {
+                    let rt = e.ty.clone().expect("typed");
+                    let tail = |tag: &str| {
+                        let t = Type::Tuple(vec![Type::AtomLit(tag.into()), Type::String, Type::Bytes]);
+                        conv(&format!("{}({}, good, rest)", rust_type(&t), rust_type(&Type::AtomLit(tag.into()))), &t, &rt)
+                    };
+                    format!(
+                        "{{ let b = {}; cx.charge(b.len())?; match std::str::from_utf8(b.bytes()) {{ Ok(_) => {}, \
+                         Err(e) => {{ let k = e.valid_up_to(); let good = Str(b.bin().part(0, k)); let rest = Byt(b.bin().part(k, b.len() - k)); \
+                         if e.error_len().is_some() {{ {} }} else {{ {} }} }} }} }}",
+                        a[0],
+                        conv("Str(b.bin().clone())", &Type::String, &rt),
+                        tail("error"),
+                        tail("incomplete")
+                    )
+                }
                 (m, f) => unreachable!("the type checker keeps `{m}.{f}` out of pure functions"),
             }
         }
@@ -2382,7 +2715,7 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                 write!(s, "let t{i} = {}; ", expr(cx, a)).unwrap();
                 names.push(format!("t{i}"));
             }
-            let call = format!("ext(|| {}({}))?", shim_name(&c.module, &c.function), names.join(", "));
+            let call = format!("ext(|| {}({}))??", shim_name(&c.module, &c.function), names.join(", "));
             // A Rust float may be infinite or NaN; the BEAM has neither.
             if e.ty.as_ref().is_some_and(has_float) {
                 write!(s, "finite({call})? }}").unwrap();
@@ -2391,7 +2724,7 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             }
             s
         }
-        ExprKind::ExternCall(_) | ExprKind::Str(_) | ExprKind::Regex(..) | ExprKind::Map(_) | ExprKind::Index(..) | ExprKind::MapMerge(..) | ExprKind::Receive(_) | ExprKind::Spawn(_) | ExprKind::Lambda(_) | ExprKind::FnRef(..) | ExprKind::Apply(..) | ExprKind::Pipe(..) | ExprKind::Placeholder | ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::ServerCall(..) | ExprKind::AsConst(_) | ExprKind::TryCatch(_) | ExprKind::Bytes(_) | ExprKind::Template(_) => {
+        ExprKind::ExternCall(_) | ExprKind::Regex(..) | ExprKind::Map(_) | ExprKind::Index(..) | ExprKind::MapMerge(..) | ExprKind::Receive(_) | ExprKind::Spawn(_) | ExprKind::Lambda(_) | ExprKind::FnRef(..) | ExprKind::Apply(..) | ExprKind::Pipe(..) | ExprKind::Placeholder | ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::ServerCall(..) | ExprKind::AsConst(_) | ExprKind::TryCatch(_) => {
             unreachable!("the type checker keeps these out of pure functions: {:?}", e.kind)
         }
     }

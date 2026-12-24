@@ -1,0 +1,65 @@
+// Strings and bytes in pure functions: they run in Rust when the NIF is
+// loaded, and give the same results as on the BEAM.
+module PureText {
+    // `"name=ada;age=36"` is `[("name", "ada"), ("age", "36")]`; a part
+    // without `=` is left out.
+    export pure function fields(line: string): list<(string, string)> {
+        let out: list<(string, string)> = [];
+        for (const part in String.split(line, ";")) {
+            const [key, value] = String.split(part, "=") else {
+                continue;
+            };
+            out = [(key, value), ...out];
+        }
+        return List.reverse(out);
+    }
+
+    // The sum of the numbers in `"3,4.5,x"`: a part that is not a number
+    // counts 0.
+    export pure function total(line: string): float {
+        let sum = 0.0;
+        for (const part in String.split(line, ",")) {
+            sum += match (Float.parse(part)) {
+                (:ok, x) -> x,
+                :none -> 0.0,
+            };
+        }
+        return sum;
+    }
+
+    export pure function command(text: string): string {
+        return match (text) {
+            "GET " + path -> "read ${path}",
+            "PUT " + path -> "write ${path}",
+            _ -> raise "unknown command: ${text}",
+        };
+    }
+
+    // A frame: a version byte, the payload's size in 16 bits, the payload.
+    export pure function frame(payload: string): string {
+        const body = String.to_bytes(payload);
+        return Bytes.to_hex(bytes[u8(1), u16(Bytes.size(body)), ...body]);
+    }
+
+    // `"1-2-6-24-..."` up to `n!`: past 64 bits the BEAM copy goes on, with
+    // the text so far.
+    export pure function factorials(n: int): string {
+        let f = 1;
+        let text = "1";
+        for (const k in 2..n) {
+            f *= k;
+            text = "${text}-${f}";
+        }
+        return text;
+    }
+
+    export function demo(): (list<(string, string)>, float, string, string, string) {
+        return (
+            fields("name=ada;age=36;oops"),
+            total("3,4.5,x,-1"),
+            command("GET /users"),
+            frame("hi"),
+            factorials(22),
+        );
+    }
+}

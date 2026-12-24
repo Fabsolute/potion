@@ -1,7 +1,7 @@
 # Pure functions and native code
 
-A `pure` function has no side effects and computes with numbers and
-booleans (for now: see [what works](#what-works-in-pure-functions)). The compiler turns pure functions into Rust, builds them into a
+A `pure` function has no side effects and computes with numbers, text and
+data (for now without maps: see [what works](#what-works-in-pure-functions)). The compiler turns pure functions into Rust, builds them into a
 NIF (native implemented function) with [rustler](https://github.com/rusterlium/rustler),
 and loads it when the module loads.
 
@@ -48,7 +48,7 @@ pure module Geometry {          // every function of the module is pure
   functions of other modules. Other functions may call anything.
 - Pure functions use numbers (see
   [`int` in pure functions](#int-in-pure-functions)), booleans, atoms,
-  tuples, unions, structs, lists, loops, `match` and the lib functions
+  strings, bytes, tuples, unions, structs, lists, loops, `match` and the lib functions
   marked `portable`. The table below lists what works.
 - An error says whether something can come later ("cannot use X in a pure
   function yet") or never will ("X can never be used in a pure function:
@@ -75,15 +75,17 @@ module Impure {
 
 | | Supported | Not yet | Never |
 |---|---|---|---|
-| Types | `int`, `int64`, `float`, `bool`, `atom`, atom literal types (`:ok`), tuples, unions, structs (with fields of these types), `Option`, `Result`, lists, recursive types | `string`, `bytes`, maps, interfaces, `Json`, `Regex`, `Date`, `DateTime`, `Duration` | `pid`, `server<S>`, `ref<T>`, `Topic<K, M>`, extern types |
-| Statements | `let`, `const`, assignment (`=`, `+=`, `++`, `p.x += 1.0`, ...), `if`, `return`, `while`, `for (let i = 0; ...; ...)`, `for (const n in 1..9)`, `for (const x in xs)`, `break`, `continue`, labels, `const (a, b) = t;`, `let ... else`, `raise` with a fixed text | `raise` with a computed text, `try`, `defer` | `receive`, `send`, `spawn`, `receives` |
-| Expressions | arithmetic, comparisons, `==` on any of these types, `&&`, `!`, `c ? a : b` (also with `raise` on a side), casts, `match` and `if (const ...)` with any pattern on these types (list patterns too), `?`, building structs, fields, `[a, b]`, `[x, ...rest]`, `[...a, ...b]`, `[x in xs -> ...]`, calls of pure functions and of `extern rust` functions (lists are `Vec`s there), default parameters, named arguments | lambdas, `{x in xs -> [k]: v}`, `"${...}"`, generic pure functions | server calls, topics, timers (`cancel_timer`), extern functions of BEAM modules |
-| Lib `Int` | `abs`, `min`, `max` | `parse`, `to_string` | |
-| Lib `Float` | `abs`, `min`, `max` | `parse`, `to_string` | |
+| Types | `int`, `int64`, `float`, `bool`, `atom`, atom literal types (`:ok`), `string`, `bytes`, tuples, unions, structs (with fields of these types), `Option`, `Result`, lists, recursive types | maps, interfaces, `Json`, `Regex`, `Date`, `DateTime`, `Duration` | `pid`, `server<S>`, `ref<T>`, `Topic<K, M>`, extern types |
+| Statements | `let`, `const`, assignment (`=`, `+=`, `++`, `p.x += 1.0`, ...), `if`, `return`, `while`, `for (let i = 0; ...; ...)`, `for (const n in 1..9)`, `for (const x in xs)`, `break`, `continue`, labels, `const (a, b) = t;`, `let ... else`, `raise` | `try`, `defer` | `receive`, `send`, `spawn`, `receives` |
+| Expressions | arithmetic, comparisons, `==` on any of these types, `&&`, `!`, `c ? a : b` (also with `raise` on a side), casts, `match` and `if (const ...)` with any pattern on these types (list patterns too), `?`, building structs, fields, `[a, b]`, `[x, ...rest]`, `[...a, ...b]`, `[x in xs -> ...]`, `"${...}"` (of numbers, strings, `bool` and atom literal types), string patterns (`"GET " + path`), building `bytes[...]` (whole bytes), calls of pure functions and of `extern rust` functions (lists are `Vec`s there, strings `String`s), default parameters, named arguments | lambdas, `{x in xs -> [k]: v}`, `"${a}"` of an `atom`, `bytes[...]` patterns, generic pure functions | server calls, topics, timers (`cancel_timer`), extern functions of BEAM modules |
+| Lib `Int` | `abs`, `min`, `max`, `parse`, `to_string` | | |
+| Lib `Float` | `abs`, `min`, `max`, `parse`, `to_string` | | |
 | Lib `Option` | `unwrap_or` | `map` | |
 | Lib `Result` | `unwrap_or` | `map`, `map_error` | |
 | Lib `List` | `length`, `first`, `last`, `nth`, `reverse`, `contains`, `take`, `drop`, `zip`, `sort`, `unique` | `map`, `filter`, `reduce`, `each`, `any`, `all`, `find`, `sort_by`, `flat_map` | |
-| Lib, other | | `Map`, `String`, `Bytes`, `Atom`, `Json`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `DateTime.now`, `Date.today` |
+| Lib `String` | `split`, `join`, `contains`, `to_bytes` | `length`, `upper`, `lower`, `trim` | |
+| Lib `Bytes` | `size`, `slice`, `concat`, `to_hex`, `from_hex`, `to_string` | | |
+| Lib, other | | `Map`, `Atom`, `Json`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `DateTime.now`, `Date.today` |
 
 - Loops count their rounds like calls (see below), so a long loop moves to
   a dirty scheduler and does not block the normal ones. It has no time
@@ -94,7 +96,15 @@ module Impure {
   match `-0.0`, as on the BEAM.
 - Tuples, unions and structs are Rust types of their own in the NIF; they
   are read from and written to the same BEAM terms (`{ok, 5}`, a struct's
-  map). `raise "text"` raises the same error as on the BEAM.
+  map). `raise text` raises the same error as on the BEAM.
+- A `string` and `bytes` are shared bytes in the NIF, as binaries are on
+  the BEAM: a string need not be UTF-8 (a function that needs UTF-8, such
+  as a Rust function taking a `String`, raises `badarg` for other text),
+  and a prefix pattern's rest or a part of `String.split` is not copied.
+  `"${x}"` writes a float as `Float.to_string` does (`"0.1"`, `"1.0e10"`).
+- `String.split` and `String.contains` find the separator byte by byte, in
+  pure functions and elsewhere: `"\n"` also splits `"\r\n"`, and `"e"`
+  is found in `"é"` written as `e` and a combining accent.
 - A generic lib function marked `portable` (`Option.unwrap_or`) is compiled
   once for each set of types it is called with.
 - A list is a chain of shared cells in the NIF, like on the BEAM: `[x,
@@ -281,8 +291,10 @@ module Stats {
   error that shows the spelling; `pure` in an Erlang or Elixir `extern`
   block is an error too.
 - Parameters and results are `int64` (`i64` in Rust), `float` (`f64`),
-  `bool` (`bool`) and lists of these (`list<float>` is `Vec<f64>`,
-  `list<list<int64>>` is `Vec<Vec<i64>>`). Type parameters and `unchecked`
+  `bool` (`bool`), `string` (`String`), `bytes` (`Vec<u8>`) and lists of
+  these (`list<float>` is `Vec<f64>`, `list<list<int64>>` is
+  `Vec<Vec<i64>>`). A `string` that is not UTF-8 raises `badarg` when it
+  is given to Rust. Type parameters and `unchecked`
   are not allowed; Rust's compiler checks every call.
 - A Rust function can be called from any Potion function, and used as a
   value. From a pure function the call is a direct Rust call. Elsewhere the

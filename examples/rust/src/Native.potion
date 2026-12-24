@@ -1,6 +1,7 @@
 // `extern rust module` declares Rust functions. They take and return
-// int64, float, bool and lists of these (Vec in Rust), and are called from
-// pure functions, which run as a Rust NIF.
+// int64, float, bool, string (String in Rust), bytes (Vec<u8>) and lists
+// of these (Vec), and are called from pure functions, which run as a Rust
+// NIF.
 
 // The standard library: methods of f64 and std::cmp, no dependency needed.
 extern rust module f64 as F64 {
@@ -22,6 +23,7 @@ extern rust module geometry as Geometry {
     pure function hypot(a: float, b: float): float;
     pure function side(area: float): float;
     pure function centered(xs: list<float>): list<float>;
+    pure function label(name: string, x: float): string;
 }
 
 module Native {
@@ -33,6 +35,11 @@ module Native {
 
     export pure function distance(x1: float, y1: float, x2: float, y2: float): float {
         return Geometry.hypot(x2 - x1, y2 - y1);
+    }
+
+    // `label("side", 2.0)` is `"SIDE = 2.00"`.
+    export pure function label(name: string, x: float): string {
+        return Geometry.label(name, x);
     }
 
     export pure function cube_side(volume: float): float {

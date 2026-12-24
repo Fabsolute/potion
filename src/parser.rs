@@ -1686,10 +1686,11 @@ impl Parser {
                 if !type_params.is_empty() {
                     return Err(CompileError::new("a Rust function cannot have type parameters here: declare it with the types it is used with", fspan));
                 }
-                // Types that cross to Rust as i64, f64, bool and `Vec`s of them.
+                // Types that cross to Rust as i64, f64, bool, `String`,
+                // `Vec<u8>` and `Vec`s of them.
                 fn ok(t: &Type) -> bool {
                     match t {
-                        Type::Int64 | Type::Float | Type::Bool => true,
+                        Type::Int64 | Type::Float | Type::Bool | Type::String | Type::Bytes => true,
                         Type::List(e) => ok(e),
                         _ => false,
                     }
@@ -1697,14 +1698,14 @@ impl Parser {
                 for p in &params {
                     if !ok(&p.ty) {
                         return Err(CompileError::new(
-                            format!("parameter `{}` of a Rust function must be `int64`, `float`, `bool` or a list of these (`Vec` in Rust), not `{}`", p.name, p.ty),
+                            format!("parameter `{}` of a Rust function must be `int64`, `float`, `bool`, `string`, `bytes` or a list of these (`Vec` in Rust), not `{}`", p.name, p.ty),
                             p.span,
                         ));
                     }
                 }
                 if !ok(&ret) {
                     return Err(CompileError::new(
-                        format!("a Rust function must return `int64`, `float`, `bool` or a list of these (`Vec` in Rust), not `{ret}`"),
+                        format!("a Rust function must return `int64`, `float`, `bool`, `string`, `bytes` or a list of these (`Vec` in Rust), not `{ret}`"),
                         fspan,
                     ));
                 }

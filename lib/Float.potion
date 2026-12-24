@@ -8,14 +8,14 @@ extern module string {
 
 module Float {
     // The shortest text that reads back as the same float: `"0.1"`, `"1.0e10"`.
-    export inline function to_string(x: float): string {
+    export portable inline function to_string(x: float): string {
         return erlang.float_to_binary(x, [:short]);
     }
 
     // The number `s` spells: `"1.5"`, `"-2.0e3"`, or an integer such as `"3"`
     // (3.0). Nothing else may follow, and spaces are not allowed. Otherwise
     // `:none`.
-    export function parse(s: string): Option<float> {
+    export portable function parse(s: string): Option<float> {
         return match (string.to_float(s)) {
             (x: float, "") -> (:ok, x),
             _ -> match (Int.parse(s)) {

@@ -17,3 +17,8 @@ pub fn centered(xs: Vec<f64>) -> Vec<f64> {
     let mean = xs.iter().sum::<f64>() / xs.len().max(1) as f64;
     xs.into_iter().map(|x| x - mean).collect()
 }
+
+// A string is a String in Rust (bytes are a Vec<u8>).
+pub fn label(name: String, x: f64) -> String {
+    format!("{} = {x:.2}", name.to_uppercase())
+}

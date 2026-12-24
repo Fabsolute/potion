@@ -322,6 +322,116 @@ const CRYPTO_CHECKS: &[&str] = &[
 /// `int` in pure functions: the same results and errors with the NIF, with
 /// `beam_fallback` and without the NIF.
 #[test]
+fn pure_text_native_and_beam_agree() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let extra = r#"module Text2 {
+    export pure function show(n: int, x: float, b: bool, t: :on | :off, s: string): string {
+        return "${n}/${x}/${b}/${t}/${s}";
+    }
+
+    export pure function texts(s: string, sep: string): (list<string>, string, bool, bytes) {
+        const parts = String.split(s, sep);
+        return (parts, String.join(parts, "|"), String.contains(s, sep), String.to_bytes(s));
+    }
+
+    export pure function nums(s: string): (Option<int>, Option<float>, string, string) {
+        const n = Int.parse(s);
+        return (n, Float.parse(s), Int.to_string(Option.unwrap_or(n, -1)), Float.to_string(Option.unwrap_or(Float.parse(s), 0.5)));
+    }
+
+    export pure function bytes_lib(b: bytes, from: int, n: int, hex: string): (int, bytes, bytes, string, Option<bytes>, Option<string>) {
+        return (Bytes.size(b), Bytes.slice(b, from, n), Bytes.concat([b, b]), Bytes.to_hex(b), Bytes.from_hex(hex), Bytes.to_string(b));
+    }
+
+    export pure function build(a: int, b: int, x: float, body: bytes, n: int): bytes {
+        return bytes[0x89, "PNG", u8(a), i16(b), u24le(a), u64(a), i64le(b), f32(x), f64le(x), bytes(body, n), ...body];
+    }
+
+    export pure function sorted(xs: list<string>): (list<string>, list<string>, bool) {
+        return (List.sort(xs), List.unique(xs), List.contains(xs, "b"));
+    }
+
+    export pure function route(s: string): (atom, string) {
+        return match (s) {
+            "" -> raise "empty request",
+            "GET " + path -> (:get, path),
+            "GET" -> (:get, "/"),
+            "PUT " + path if path != "/" -> (:put, path),
+            other -> raise "bad request: ${other}",
+        };
+    }
+
+    export pure function size(s: string): int {
+        return Bytes.size(String.to_bytes(s));
+    }
+
+    export function safe(s: string): Result<(atom, string), Failure> {
+        return try route(s);
+    }
+}
+"#;
+    let checks = [
+        "'Potion.PureText':demo() =:= {[{<<\"name\">>, <<\"ada\">>}, {<<\"age\">>, <<\"36\">>}], 6.5, <<\"read /users\">>, <<\"0100026869\">>, <<\"1-2-6-24-120-720-5040-40320-362880-3628800-39916800-479001600-6227020800-87178291200-1307674368000-20922789888000-355687428096000-6402373705728000-121645100408832000-2432902008176640000-51090942171709440000-1124000727777607680000\">>}",
+        "element(1, element(2, catch 'Potion.PureText':command(<<\"DEL x\">>))) =:= <<\"unknown command: DEL x\">>",
+        "'Potion.Text2':show(-7, 0.1, true, on, <<\"é\"/utf8>>) =:= <<\"-7/0.1/true/on/é\"/utf8>>",
+        "[ 'Potion.Text2':show(0, X, false, off, <<>>) || X <- [1.0e10, 123456.0, 1000.0, 0.0001, 1.0e-5, -0.0, 9007199254740992.0, 1.0e22] ] =:= [<<\"0/1.0e10/false/off/\">>, <<\"0/123456.0/false/off/\">>, <<\"0/1.0e3/false/off/\">>, <<\"0/0.0001/false/off/\">>, <<\"0/1.0e-5/false/off/\">>, <<\"0/-0.0/false/off/\">>, <<\"0/9.007199254740992e15/false/off/\">>, <<\"0/1.0e22/false/off/\">>]",
+        "'Potion.Text2':texts(<<\"a,,b,\">>, <<\",\">>) =:= {[<<\"a\">>, <<>>, <<\"b\">>, <<>>], <<\"a||b|\">>, true, <<\"a,,b,\">>}",
+        "'Potion.Text2':texts(<<>>, <<\",\">>) =:= {[<<>>], <<>>, false, <<>>}",
+        "'Potion.Text2':texts(<<\"ab\">>, <<>>) =:= {[<<\"ab\">>], <<\"ab\">>, true, <<\"ab\">>}",
+        // Not UTF-8, and a separator found byte by byte.
+        "'Potion.Text2':texts(<<255, \",\", 254>>, <<\",\">>) =:= {[<<255>>, <<254>>], <<255, \"|\", 254>>, true, <<255, \",\", 254>>}",
+        "'Potion.Text2':texts(<<\"a\\r\\nb\">>, <<\"\\n\">>) =:= {[<<\"a\\r\">>, <<\"b\">>], <<\"a\\r|b\">>, true, <<\"a\\r\\nb\">>}",
+        "'Potion.Text2':nums(<<\"-42\">>) =:= {{ok, -42}, {ok, -42.0}, <<\"-42\">>, <<\"-42.0\">>}",
+        "'Potion.Text2':nums(<<\"1,5\">>) =:= {none, {ok, 1.5}, <<\"-1\">>, <<\"1.5\">>}",
+        "'Potion.Text2':nums(<<\" 1\">>) =:= {none, none, <<\"-1\">>, <<\"0.5\">>}",
+        "'Potion.Text2':nums(<<\"-9223372036854775808\">>) =:= {{ok, -9223372036854775808}, {ok, -9.223372036854776e18}, <<\"-9223372036854775808\">>, <<\"-9.223372036854776e18\">>}",
+        // Past 64 bits: the BEAM copy.
+        "'Potion.Text2':nums(<<\"123456789012345678901234567890\">>) =:= {{ok, 123456789012345678901234567890}, {ok, 1.2345678901234568e29}, <<\"123456789012345678901234567890\">>, <<\"1.2345678901234568e29\">>}",
+        "'Potion.Text2':nums(<<\"1.0e400\">>) =:= {none, none, <<\"-1\">>, <<\"0.5\">>}",
+        "'Potion.Text2':bytes_lib(<<1, 2, 255>>, 1, 5, <<\"CAfe\">>) =:= {3, <<2, 255>>, <<1, 2, 255, 1, 2, 255>>, <<\"0102ff\">>, {ok, <<202, 254>>}, none}",
+        "'Potion.Text2':bytes_lib(<<\"h\", 195>>, -1, 1, <<\"abc\">>) =:= {2, <<>>, <<\"h\", 195, \"h\", 195>>, <<\"68c3\">>, none, none}",
+        "'Potion.Text2':bytes_lib(<<\"hé\"/utf8>>, 0, 1, <<>>) =:= {3, <<\"h\">>, <<\"héhé\"/utf8>>, <<\"68c3a9\">>, {ok, <<>>}, {ok, <<\"hé\"/utf8>>}}",
+        "'Potion.Text2':build(1, -2, 1.5, <<7, 8>>, 2) =:= <<16#89, \"PNG\", 1, -2:16/signed, 1:24/little, 1:64, -2:64/little-signed, 1.5:32/float, 1.5:64/little-float, 7, 8, 7, 8>>",
+        "element(1, element(2, catch 'Potion.Text2':build(300, 0, 0.0, <<>>, 0))) =:= <<\"300 does not fit in u8\">>",
+        "element(1, element(2, catch 'Potion.Text2':build(1, 40000, 0.0, <<>>, 0))) =:= <<\"40000 does not fit in i16\">>",
+        "element(1, element(2, catch 'Potion.Text2':build(1, 2, 0.0, <<1>>, 3))) =:= <<\"bytes(x, 3): x has 1 bytes\">>",
+        "'Potion.Text2':build(1, 2, 1.0e300, <<>>, 0) =:= <<16#89, \"PNG\", 1, 2:16, 1:24/little, 1:64, 2:64/little, 16#7F800000:32, 1.0e300:64/little-float>>",
+        "'Potion.Text2':sorted([<<\"b\">>, <<\"a\">>, <<\"ab\">>, <<\"b\">>, <<>>, <<255>>]) =:= {[<<>>, <<\"a\">>, <<\"ab\">>, <<\"b\">>, <<\"b\">>, <<255>>], [<<\"b\">>, <<\"a\">>, <<\"ab\">>, <<>>, <<255>>], true}",
+        "{'Potion.Text2':route(<<\"GET /a\">>), 'Potion.Text2':route(<<\"GET\">>), 'Potion.Text2':route(<<\"PUT /b\">>)} =:= {{get, <<\"/a\">>}, {get, <<\"/\">>}, {put, <<\"/b\">>}}",
+        "'Potion.Text2':safe(<<\"PUT /\">>) =:= {error, {error, <<\"bad request: PUT /\">>}}",
+        "'Potion.Text2':safe(<<>>) =:= {error, {error, <<\"empty request\">>}}",
+        // A string of a few megabytes.
+        "'Potion.Text2':size(binary:copy(<<\"abcd\">>, 1000000)) =:= 4000000",
+        "element(3, 'Potion.Text2':texts(<<(binary:copy(<<\"ab\">>, 2000000))/binary, \"!\">>, <<\"b!\">>)) =:= true",
+    ];
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("pure-text-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, ..Default::default() };
+        let sources = vec![(PathBuf::from("PureText.potion"), read_example("PureText.potion")), (PathBuf::from("Text2.potion"), extra.to_string())];
+        let outs = potion::compile_sources_with(sources, &[], &options).unwrap_or_else(|e| panic!("{}", e.render()));
+        for out in &outs {
+            let forms = potion::write_forms(out, &dir).unwrap();
+            potion::erlc(&forms, &dir).unwrap();
+            if out.module.ends_with("PureText") && mode.native() {
+                // The text so far goes to the BEAM copy.
+                assert!(out.forms.contains("'factorials$beam@1'"), "{}", out.forms);
+            }
+        }
+        if mode.native() {
+            for out in outs.iter().filter(|o| o.rust.is_some()) {
+                build_nif(out, &dir);
+            }
+        }
+        let mut all = vec![mode.probe("PureText"), mode.probe("Text2")];
+        all.extend(checks.iter().map(|c| c.to_string()));
+        assert_erlang(&dir, &all.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn pure_lists_native_and_beam_agree() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
@@ -2510,6 +2620,8 @@ fn extern_rust_functions() {
             "'Potion.Native':square_side(16.0) == 4.0",
             "'Potion.Native':spread([1.0, 2.0, 6.0]) == 3.0",
             "'Potion.Native':spread([]) == 0.0",
+            "'Potion.Native':label(<<\"side\">>, 2.0) =:= <<\"SIDE = 2.00\">>",
+            "element(1, element(2, catch 'Potion.Native':label(<<255>>, 2.0))) =:= badarg",
         ],
     );
     let lock = std::fs::read_to_string(root.join("potion.lock")).unwrap();
@@ -2825,7 +2937,7 @@ module Shop {
         ("export function f(u: User): User { return u.guest(); }", "the first parameter of `User.guest` is not a `User`"),
         ("export function f(x: int): int { return x.abs(); }", "unknown module `x`"),
         ("export function f(): int { const g = (x: int) => x; return g(x: 2); }", "a function value takes its arguments by position"),
-        ("export pure function f(u: User): int64 { return 1; }", "cannot use `string` in a pure function yet"),
+        ("export pure function f(u: User, m: map<string, int>): int64 { return 1; }", "cannot use `map<string, int>` in a pure function yet"),
         ("type T = User | map<string, int>; export function f(t: T): int { return 1; }", "cannot be told apart at run time"),
         ("export function f(u: Usr): int { return 1; }", "unknown type `Usr`"),
         ("export function f(u: User): string { return match (u) { User(name, active: true) -> name }; }", "does not cover `User(_, _, false)`"),
@@ -2844,7 +2956,7 @@ module Shop {
         ("struct User(name: string) { export function f(): int { return 1; } age: int } module M { }", "a struct's fields go in its parentheses"),
         ("struct User { name: string, age: int } module M { }", "the fields go in parentheses: `struct User(name: string, age: int) { functions }`"),
         ("struct User(name: string) module M { }", "`{` with the struct's functions, or `;`"),
-        ("struct User(name: string) { pure function f(u: User): int64 { return 1; } } module M { }", "cannot use `string` in a pure function yet"),
+        ("struct User(name: map<string, int>) { pure function f(u: User): int64 { return 1; } } module M { }", "cannot use `map<string, int>` in a pure function yet"),
         ("module M { function f(u: User) { } }", "unknown type `User`"),
     ] {
         let err = compile_error(&[("M.potion", src)], &potion::Options::default());
@@ -4089,7 +4201,6 @@ fn try_and_raise() {
         ("module U { function g(): Result<int, string> { return (:ok, 1); } export function f(): Result<int, Failure> { return try (g()? + 1); } }", "`?` cannot be used inside `try`"),
         ("module U { export function f() { raise 5; } }", "`raise` takes a `string`, the error's text; found `int`"),
         ("module U { export function f(): int { let x = 1 + raise \"a\"; return x; } }", "`raise` is a statement"),
-        ("module U { export pure function f(n: int64): int64 { if (n < 0) { raise \"neg\" + \"ative\"; } return n; } }", "cannot use a computed text in `raise` in a pure function yet"),
         ("module U { export pure function f(n: int64): int64 { let r = try n; return n; } }", "cannot use `try` in a pure function yet"),
     ];
     for (src, expected) in errors {
@@ -4159,7 +4270,7 @@ fn binary_data() {
         ("module U { export function f(): bytes { return bytes[0x100]; } }", "a byte is a number from 0 to 255"),
         ("module U { export function f(x: string | bytes): int { return 1; } }", "`string` and `bytes` cannot be told apart"),
         ("module U { export function f(s: string): bytes { return s; } }", "expected `bytes`, found `string`"),
-        ("module U { export pure function f(b: bytes): int64 { return 1; } }", "cannot use `bytes` in a pure function yet"),
+        ("module U { export pure function f(b: bytes): int64 { return match (b) { bytes[u8(x), ...r] -> 1, _ -> 0 }; } }", "cannot take `bytes[...]` apart in a pure function yet"),
         ("module U { export function f(a: int): bytes { return bytes[u7le(a), u1(0)]; } }", "little-endian takes whole bytes"),
         ("module U { export function f(a: int): bytes { return bytes[w8(a)]; } }", "`w8` is no segment of `bytes[...]`"),
         ("module U { export function f(b: bytes): int { return match (b) { bytes[u8(x), bytes(y, z)] -> x, _ -> 0 }; } }", "unknown variable `z`"),
@@ -4258,7 +4369,7 @@ fn values_in_strings() {
         ("module U { export function f(t: (int, int)): string { return \"${t}\"; } }", "cannot put a `(int, int)` into a string"),
         ("module U { export function f(s: string): int { return match (s) { \"a${s}\" -> 1, _ -> 0 }; } }", "a pattern cannot hold `${...}`"),
         ("module U { export function f(s: string): int { return match (s) { x if x == \"a${s}\" -> 1, _ -> 0 }; } }", "a guard cannot use `${...}`"),
-        ("module U { export pure function f(n: int64): int64 { let s = \"${n}\"; return n; } }", "cannot use `${...}` in a pure function yet"),
+        ("module U { export pure function f(a: atom): int64 { let s = \"${a}\"; return 1; } }", "cannot put an `atom` into a string in a pure function yet"),
         ("module U { export function f(s: string): atom { return :\"a ${s}\"; } }", "an atom's name is fixed"),
         ("module U { export function f(s: string): map<string, int> { return {\"a ${s}\": 1}; } }", "a quoted map key cannot hold `${...}`"),
         ("module U { export function f(s: string): bytes { return bytes[\"a ${s}\"]; } }", "a string in `bytes[...]` cannot hold `${...}`"),
@@ -4357,7 +4468,7 @@ fn recursive_types() {
         ("struct Bad(next: Bad);\nmodule U { export function f(b: Bad): int { return 1; } }", "struct `Bad` can never be built"),
         ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export function f(t: Tree): int { return match (t) { (:node, _, v, _) -> v }; } }", "does not cover `:leaf`"),
         ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export function f(): Tree { let t: Tree = (:node, :leaf, \"x\", :leaf); return t; } }", "expected `U.Tree`, found `(:node, :leaf, string, :leaf)`"),
-        ("module U { type Tree = (:node, Tree, string, Tree) | :leaf; export pure function f(t: Tree): int64 { return 1; } }", "cannot use `string` in a pure function yet"),
+        ("module U { type Tree = (:node, Tree, map<string, int>, Tree) | :leaf; export pure function f(t: Tree): int64 { return 1; } }", "cannot use `map<string, int>` in a pure function yet"),
         // The message names the types the call gives (not `void`).
         ("struct Round<T>(rest: U.Bracket<(T, T)>);\nmodule U { export type Bracket<T> = (:final, T, T) | Round<T>; export function f(): Round<string> { return Round((:final, (\"a\", \"b\"), 3)); } }", "expected `(:final, (string, string), (string, string)) | Round<(string, string)>`"),
     ];
@@ -6504,8 +6615,7 @@ fn conditional_example() {
         assert!(e.contains(want), "{body}: {e}");
     }
     let pure = "module P {\n  export pure function f(c: bool, s: string): int64 { return c ? 1 : raise s; }\n}\n";
-    let e = compile_error(&[("P.potion", pure)], &potion::Options::default());
-    assert!(e.contains("cannot use"), "{e}");
+    potion::compile_sources(vec![(PathBuf::from("P.potion"), pure.to_string())], &[]).unwrap_or_else(|e| panic!("{}", e.render()));
 }
 
 #[test]
