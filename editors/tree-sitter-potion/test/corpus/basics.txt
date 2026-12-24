@@ -3954,168 +3954,6 @@ module M {
                   (integer))))))))))
 
 ================
-Functions with a match body
-================
-
-module M {
-    export function nth<T>(xs: list<T>, index: int): Option<T> match {
-        ([], _) -> :none,
-        ([x, ..._], 0) -> (:ok, x),
-        ([_, ...rest], i) if i > 0 -> nth(rest, i - 1),
-        _ -> :none,
-    }
-    export function classify(n: int): atom match { 0 -> :zero, 1..9 -> :digit, _ -> :other }
-    function log_it(x: int) match {
-        0 -> {
-            log(x);
-        }
-        _ -> log(x),
-    }
-}
-
-server Tally(n: int = 0) {
-    export cast add(state: Tally, by: int): Tally match {
-        _ -> state,
-    }
-}
-
----
-
-(source_file
-  (module_declaration
-    (identifier)
-    (module_body
-      (function_declaration
-        (visibility)
-        (identifier)
-        (type_parameters
-          (identifier))
-        (parameter_list
-          (parameter
-            (identifier)
-            (type
-              (generic_type
-                (identifier)
-                (type
-                  (identifier)))))
-          (parameter
-            (identifier)
-            (type
-              (identifier))))
-        (type
-          (generic_type
-            (identifier)
-            (type
-              (identifier))))
-        (match_body
-          (match_arm
-            (tuple_pattern
-              (list_pattern)
-              (identifier))
-            (atom))
-          (match_arm
-            (tuple_pattern
-              (list_pattern
-                (identifier)
-                (rest_pattern
-                  (identifier)))
-              (integer))
-            (tuple
-              (atom)
-              (identifier)))
-          (match_arm
-            (tuple_pattern
-              (list_pattern
-                (identifier)
-                (rest_pattern
-                  (identifier)))
-              (identifier))
-            (binary_expression
-              (identifier)
-              (integer))
-            (call_expression
-              (identifier)
-              (argument_list
-                (identifier)
-                (binary_expression
-                  (identifier)
-                  (integer)))))
-          (match_arm
-            (identifier)
-            (atom))))
-      (function_declaration
-        (visibility)
-        (identifier)
-        (parameter_list
-          (parameter
-            (identifier)
-            (type
-              (identifier))))
-        (type
-          (identifier))
-        (match_body
-          (match_arm
-            (integer)
-            (atom))
-          (match_arm
-            (range_pattern
-              (integer)
-              (integer))
-            (atom))
-          (match_arm
-            (identifier)
-            (atom))))
-      (function_declaration
-        (identifier)
-        (parameter_list
-          (parameter
-            (identifier)
-            (type
-              (identifier))))
-        (match_body
-          (match_arm
-            (integer)
-            (block
-              (expression_statement
-                (call_expression
-                  (identifier)
-                  (argument_list
-                    (identifier))))))
-          (match_arm
-            (identifier)
-            (call_expression
-              (identifier)
-              (argument_list
-                (identifier))))))))
-  (server_declaration
-    (identifier)
-    (server_fields
-      (struct_field
-        (field_name)
-        (type
-          (identifier))
-        (integer)))
-    (server_body
-      (handler_declaration
-        (visibility)
-        (identifier)
-        (parameter_list
-          (parameter
-            (identifier)
-            (type
-              (identifier)))
-          (parameter
-            (identifier)
-            (type
-              (identifier))))
-        (type
-          (identifier))
-        (match_body
-          (match_arm
-            (identifier)
-            (identifier)))))))
-
-================
 Defaults and named arguments
 ================
 
@@ -4289,3 +4127,202 @@ module M {
                 (argument_list
                   (regex)
                   (identifier))))))))))
+
+================
+Clauses and arrow bodies
+================
+
+module M {
+    export function nth<T>(xs: list<T>, index: int = 0): Option<T>;
+    function nth([], _) -> :none;
+    function nth(_, i) if (i < 0) -> :none;
+    function nth([x, ..._], 0) -> (:ok, x);
+    function kind(Rect(w: 0) | Rect(h: 0)) -> :flat;
+    function classify(1..9) -> :digit;
+    function done((:error, reason)) {
+        return (:error, reason);
+    }
+    export function label(n: int): string -> "a number";
+    export function double(n: int): int -> n * 2;
+}
+
+server Tally(count: int = 0) {
+    export cast add(state: Tally, by: int): Tally;
+    cast add(state, 0) -> state;
+    cast add(state, by) -> {...state, count: state.count + by};
+    receive(state, :tick) -> state;
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (visibility)
+        (identifier)
+        (type_parameters
+          (identifier))
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier)))))
+          (parameter
+            (identifier)
+            (type
+              (identifier))
+            (integer)))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier)))))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (list_pattern)
+          (identifier))
+        (arrow_body
+          (atom)))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (identifier)
+          (identifier))
+        (parenthesized_expression
+          (binary_expression
+            (identifier)
+            (integer)))
+        (arrow_body
+          (atom)))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (list_pattern
+            (identifier)
+            (rest_pattern
+              (identifier)))
+          (integer))
+        (arrow_body
+          (tuple
+            (atom)
+            (identifier))))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (or_pattern
+            (struct_pattern
+              (identifier)
+              (struct_pattern_field
+                (field_name)
+                (integer)))
+            (struct_pattern
+              (identifier)
+              (struct_pattern_field
+                (field_name)
+                (integer)))))
+        (arrow_body
+          (atom)))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (range_pattern
+            (integer)
+            (integer)))
+        (arrow_body
+          (atom)))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (tuple_pattern
+            (atom)
+            (identifier)))
+        (block
+          (return_statement
+            (tuple
+              (atom)
+              (identifier)))))
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (arrow_body
+          (string
+            (string_content))))
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (arrow_body
+          (binary_expression
+            (identifier)
+            (integer))))))
+  (server_declaration
+    (identifier)
+    (server_fields
+      (struct_field
+        (field_name)
+        (type
+          (identifier))
+        (integer)))
+    (server_body
+      (handler_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier)))
+      (handler_declaration
+        (identifier)
+        (parameter_list
+          (identifier)
+          (integer))
+        (arrow_body
+          (identifier)))
+      (handler_declaration
+        (identifier)
+        (parameter_list
+          (identifier)
+          (identifier))
+        (arrow_body
+          (map
+            (spread
+              (identifier))
+            (map_entry
+              (map_key)
+              (binary_expression
+                (field_expression
+                  (identifier)
+                  (field_name))
+                (identifier))))))
+      (handler_declaration
+        (parameter_list
+          (identifier)
+          (atom))
+        (arrow_body
+          (identifier))))))

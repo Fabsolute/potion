@@ -196,25 +196,28 @@ module.exports = grammar({
         field('parameters', $.parameter_list),
         optional(seq(':', field('return_type', $.type))),
         optional(seq('timeout', field('timeout', $.integer))),
-        field('body', choice($.block, $.match_body)),
+        $._function_end,
       ),
       seq(
         field('kind', 'receive'),
         field('parameters', $.parameter_list),
-        ':',
-        field('return_type', $.type),
-        field('body', choice($.block, $.match_body)),
+        optional(seq(':', field('return_type', $.type))),
+        $._function_end,
       ),
     ),
 
-    // `...): atom match { 0 -> :zero, _ -> :other }`: a function's body that
-    // matches its parameters (one pattern, or a tuple of them, per arm).
-    match_body: $ => seq(
-      'match',
-      '{',
-      repeat(seq($.match_arm, optional(','))),
-      '}',
+    // A signature ends in `;` (its clauses follow); a clause may have a
+    // guard; the body is a block or `-> value;`.
+    _function_end: $ => choice(
+      ';',
+      seq(
+        optional(seq('if', field('guard', $.parenthesized_expression))),
+        field('body', choice($.block, $.arrow_body)),
+      ),
     ),
+
+    // `function double(n: int): int -> n * 2;`
+    arrow_body: $ => seq('->', field('value', $._expression), ';'),
 
     // `supervisor App(strategy: :one_for_one) { Cache(); Cache() as Sessions; }`
     supervisor_declaration: $ => seq(
@@ -328,8 +331,9 @@ module.exports = grammar({
       optional(seq(':', field('return_type', $.type))),
       // `receives T`: the messages its process takes.
       optional(seq('receives', field('receives', $.type))),
-      // `native function send<T>(...): void;`: built in (Core only).
-      choice(field('body', choice($.block, $.match_body)), ';'),
+      // `native function send<T>(...): void;` (built in, Core only), or a
+      // signature whose clauses follow.
+      $._function_end,
     ),
 
     // `<T, U>` after a function or type name.
@@ -356,7 +360,8 @@ module.exports = grammar({
     // `export function inline()` is a plain name.
     inline: _ => 'inline',
 
-    parameter_list: $ => seq('(', commaSep($.parameter), ')'),
+    // A clause's parameters are patterns: `function nth([x, ..._], 0)`.
+    parameter_list: $ => seq('(', commaSep(choice($.parameter, $.identifier, $._refutable_pattern)), ')'),
 
     // `area((w, h): (int, int))`: any pattern with a type.
     parameter: $ => seq(
