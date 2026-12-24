@@ -2602,7 +2602,7 @@ fn self_message_type(tokens: &[potion_fmt::Token], at: usize) -> Option<String> 
                     }
                     out
                 };
-                if let Some(sp) = head.iter().rposition(|t| *t == "spawn") {
+                if let Some(sp) = head.iter().rposition(|t| matches!(*t, "spawn" | "spawn_link")) {
                     return Some(match head.get(sp + 1) {
                         Some(&"receives") => type_after(sp + 2),
                         _ => "void".into(),
@@ -3761,9 +3761,9 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
 
 // ---------- completion ----------
 
-const KEYWORDS: [&str; 31] = [
+const KEYWORDS: [&str; 32] = [
     "module", "struct", "extern", "unchecked", "export", "portable", "pure", "inline", "function", "return", "let", "if", "else", "true", "false",
-    "namespace", "use", "match", "type", "receive", "receives", "spawn", "after", "for", "in", "while", "const", "break", "continue", "try", "raise",
+    "namespace", "use", "match", "type", "receive", "receives", "spawn", "spawn_link", "after", "for", "in", "while", "const", "break", "continue", "try", "raise",
 ];
 /// In a Potion body of an `extern rust` function: the block's functions
 /// by bare name, in place of the Potion module's (those need `Module.f`).
@@ -4327,6 +4327,11 @@ mod tests {
         let tok = |n: usize, needle: &str| r.token_at(n, line(n).find(needle).unwrap()).unwrap();
         assert_eq!(r.symbols[r.refs[&tok(6, "me,")]].def, tok(4, "me"));
         assert_eq!(r.symbols[r.refs[&tok(6, "id)")]].def, tok(3, "id"));
+        // `spawn_link` blocks likewise
+        let linked = src.replace("spawn {", "spawn_link {").replace("spawn receives", "spawn_link receives");
+        assert!(hover_text(&linked, 7, 28).unwrap().starts_with("self(): pid<void>"));
+        assert!(hover_text(&linked, 10, 25).unwrap().starts_with("self(): pid<Msg>"));
+        assert!(KEYWORDS.contains(&"spawn_link"));
     }
 
     #[test]
