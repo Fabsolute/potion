@@ -314,6 +314,11 @@ fn is_keyword(tokens: &[Token], idx: usize) -> bool {
         return false;
     }
     let prev = tokens[..idx].iter().rev().find(|t| t.kind != Kind::Comment);
+    // `{match: 1}`: a map key
+    let next = tokens[idx + 1..].iter().find(|t| t.kind != Kind::Comment);
+    if next.is_some_and(|n| n.text == ":" && n.kind == Kind::Punct) && prev.is_some_and(|p| matches!(p.text.as_str(), "{" | ",")) {
+        return false;
+    }
     // `m.try`, `x.match(...)`: a field or function named like a keyword.
     !(prev.is_some_and(|p| p.text == ".") || (t.text == "match" && prev.is_some_and(|p| p.text == "function")))
 }
@@ -603,7 +608,8 @@ pub fn modernize(tokens: Vec<Token>) -> Vec<Token> {
             }
         }
         let head = matches!(t, "if" | "while" | "for") && stmt_start || (t == "match" && prev != "." && prev != "function");
-        if !head {
+        // `{match: 1}`, `m.match`: names
+        if !head || txt(c + 1) == ":" {
             continue;
         }
         let Some(open) = block_of(c + 1) else { continue };
@@ -1418,6 +1424,7 @@ return n;
     #[test]
     fn old_spelling_is_rewritten() {
         let src = "module M {\n    function f(xs: list<int>, m: map<string, int>): int {\n        if xs == [] || (a) {\n            return 0;\n        } else if let [x, ..._] = xs {\n            return x;\n        }\n        outer: for (k, v) in {\"a\": 1} {\n            while v > 0 {\n            }\n        }\n        for x in xs, y in xs if x > y {\n        }\n        let d = [for n in xs if n > 1 => (y) => n];\n        let e = {for (k, v) in m => [k]: v};\n        return match f(xs) {\n            n if n > 1 -> n,\n            _ -> 0,\n        };\n    }\n}\n";
+        assert_eq!(format("module M {\n    function f(): int {\n        let y = {match: 1, if: 2}.match;\n        return 0;\n    }\n}\n").unwrap(), "module M {\n    function f(): int {\n        let y = {match: 1, if: 2}.match;\n        return 0;\n    }\n}\n");
         let want = "module M {\n    function f(xs: list<int>, m: map<string, int>): int {\n        if (xs == [] || (a)) {\n            return 0;\n        } else if (const [x, ..._] = xs) {\n            return x;\n        }\n        outer: for (const (k, v) in {\"a\": 1}) {\n            while (v > 0) {}\n        }\n        for (const x in xs, y in xs if x > y) {}\n        let d = [n in xs if n > 1 -> (y) => n];\n        let e = {(k, v) in m -> [k]: v};\n        return match (f(xs)) {\n            n if n > 1 -> n,\n            _ -> 0,\n        };\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);

@@ -27,6 +27,26 @@ module.exports = grammar({
   word: $ => $.identifier,
 
   conflicts: $ => [
+    // A comprehension starts with a pattern where a list or map starts with
+    // an expression (`[n in xs -> n]` vs `[n]`), and a `for` or `if` head
+    // with a binding where it has an expression: decided by what follows.
+    [$.type, $._expression, $.lambda_parameter],
+    [$.type, $._literal_pattern, $._expression],
+    [$.type, $._pattern, $._expression, $.lambda_parameter],
+    [$.type, $._expression],
+    [$.binding, $.counter],
+    [$.generic_type, $._expression],
+    [$.qualified_type, $._expression, $.remote_function],
+    [$.struct_pattern, $.argument_list],
+    [$.struct_pattern, $._expression],
+    [$.bytes_pattern, $.bytes_literal],
+    [$.negative_number, $._expression],
+    [$.list_pattern, $.list],
+    [$._pattern, $._expression, $.lambda_parameter],
+    [$.map_pattern_entry, $.map_entry],
+    [$._literal_pattern, $._expression],
+    [$._pattern, $._expression],
+    [$.prefix_pattern, $._expression],
     // After `x?`: the postfix `?` (`f(x)? - 1`, `xs?[0]`) or a conditional
     // (`f(x)? -1 : 2`), decided by what follows.
     [$._expression, $.conditional_expression],
@@ -403,12 +423,17 @@ module.exports = grammar({
       $.expression_statement,
     ),
 
-    // `total = total + n;`
-    assignment_statement: $ => seq(
-      field('name', $.identifier),
-      '=',
-      field('value', $._expression),
-      ';',
+    // `total = total + n;`, `total += n;`, `n++;`
+    assignment_statement: $ => seq($._assignment, ';'),
+
+    // Also a `for`'s step. The target may be a field or an element
+    // (`user.age += 1`, `m["tea"] = 3`), which the compiler reports.
+    _assignment: $ => seq(
+      field('name', choice($.identifier, $.field_expression, $.index_expression)),
+      choice(
+        seq(field('operator', choice('=', '+=', '-=', '*=', '/=')), field('value', $._expression)),
+        field('operator', choice('++', '--')),
+      ),
     ),
 
     // `break;`, `break outer;`
@@ -416,23 +441,49 @@ module.exports = grammar({
 
     continue_statement: $ => seq('continue', optional(field('label', $.identifier)), ';'),
 
-    // `for n in xs { ... }`, `for row in 1..2, seat in seats if ok { ... }`
-    // `outer: for row in rows { ... }`
+    // `for (const n in xs) { ... }`, `for (let row in 1..2, seat in seats if ok) { ... }`,
+    // `outer: for (let i = 0; i < n; i++) { ... }`
     for_statement: $ => seq(
       optional(seq(field('label', $.label), ':')),
       'for',
-      $._for_head,
+      '(',
+      choice(
+        seq(field('binding', $.binding), $._for_head),
+        seq(
+          field('initializer', $.counter),
+          ';',
+          field('condition', $._expression),
+          ';',
+          field('step', $.step),
+        ),
+      ),
+      ')',
       field('body', $.block),
     ),
 
-    // `while n != 1 { ... }`, `outer: while let [x, ...rest] = xs { ... }`
+    // `let` (the names can be assigned) or `const`.
+    binding: _ => choice('let', 'const'),
+
+    // `let i = 0` in `for (let i = 0; i < n; i++)`.
+    counter: $ => seq('let', field('name', $.identifier), optional(seq(':', field('type', $.type))), '=', field('value', $._expression)),
+
+    step: $ => $._assignment,
+
+    // `if (x > 0)`, `while (const [x, ...rest] = xs)`
+    _condition_head: $ => seq(
+      '(',
+      choice(
+        field('condition', $._expression),
+        seq(field('binding', $.binding), field('pattern', $._pattern), '=', field('value', $._expression)),
+      ),
+      ')',
+    ),
+
+    // `while (n != 1) { ... }`, `outer: while (const [x, ...rest] = xs) { ... }`
     while_statement: $ => seq(
       optional(seq(field('label', $.label), ':')),
       'while',
-      choice(
-        field('condition', $._expression),
-        seq('let', field('pattern', $._pattern), '=', field('value', $._expression)),
-      ),
+      $._condition_head,
       field('body', $.block),
       optional(';'),
     ),
@@ -455,22 +506,20 @@ module.exports = grammar({
     // `n as const`: a lambda reads the value the variable has when it is made.
     as_const: $ => prec(PREC.unary + 1, seq(field('name', $.identifier), 'as', 'const')),
 
-    // `[for n in xs if n > 1 => n * 2]`
+    // `[n in xs if n > 1 -> n * 2]`
     list_comprehension: $ => seq(
       '[',
-      'for',
       $._for_head,
-      '=>',
+      '->',
       field('body', $._expression),
       ']',
     ),
 
-    // `{for (k, v) in m => [k]: v}`
+    // `{(k, v) in m -> [k]: v}`
     map_comprehension: $ => seq(
       '{',
-      'for',
       $._for_head,
-      '=>',
+      '->',
       field('key', $._map_key),
       ':',
       field('value', $._expression),
@@ -620,11 +669,8 @@ module.exports = grammar({
 
     if_statement: $ => seq(
       'if',
-      choice(
-        field('condition', $._expression),
-        // `if let [first, ..._] = xs { ... }`
-        seq('let', field('pattern', $._pattern), '=', field('value', $._expression)),
-      ),
+      // `if (x > 0)`, `if (const [first, ..._] = xs)`
+      $._condition_head,
       field('consequence', $.block),
       optional(field('alternative', $.else_clause)),
     ),
@@ -728,11 +774,11 @@ module.exports = grammar({
       field('arguments', $.argument_list),
     )),
 
-    // `match (value) { pattern if guard -> result, ... }`
-    // `match (x) { ... }` or `match x { ... }`
+    // `match (value) { pattern if guard -> result, ... }`; `match (a, b)`
+    // matches the tuple.
     match_expression: $ => seq(
       'match',
-      field('value', $._expression),
+      field('value', choice($.parenthesized_expression, $.tuple)),
       '{',
       repeat(seq($.match_arm, optional(','))),
       '}',
