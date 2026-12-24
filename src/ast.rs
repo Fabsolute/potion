@@ -622,6 +622,10 @@ pub struct Module {
     pub tests: Tests,
     /// The `///` documentation of the declaration and its items.
     pub docs: Docs,
+    /// Declared in the lib (lib/*.potion). Where a short name could mean it
+    /// or a module of the program (`Math` with `use System;` and a
+    /// `System.Math`), the program's wins.
+    pub lib: bool,
 }
 
 /// `///` lines: the documentation of the declaration right below them.

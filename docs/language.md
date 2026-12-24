@@ -3655,6 +3655,12 @@ module App {
   namespace always wins, so files of one namespace call each other by short
   name without `use`. Otherwise exactly one candidate must exist; if several
   do, the compiler lists them and asks for the full name, which always works.
+- A module of the program wins over a lib module of the same short name:
+  with `use System;`, `Math.square` above means `System.Math.square`,
+  although the lib has a `Math` too. The lib's module is then out of reach
+  in that file, as a program's own module `Math` (without a namespace) puts
+  it out of reach in the whole program. The same holds for structs (`Date`
+  with a `System.Date`) and for the module in a type or pattern name.
 - Extern module names (see [interop](interop.md)) are global and are not
   affected by namespaces. An extern name that could also mean a module is an
   ambiguity error.

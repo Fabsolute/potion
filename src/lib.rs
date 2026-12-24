@@ -540,6 +540,7 @@ fn compile_units(
     for (file, text) in &options.extra_lib {
         for mut u in parse_group(vec![(builtin::path_of(file), text.clone())])? {
             u.lib = true;
+            u.module.lib = true;
             lib.push(u);
         }
     }
@@ -587,6 +588,7 @@ fn compile_units(
         let result = resolve::resolve(
             &mut u.module,
             &|c| names.iter().any(|n| n == c) && sees(lib, package, c) && !hidden(c),
+            &|c| lib_names.iter().any(|n| n == c),
             &|n| shared_extern(n) || locals.iter().any(|l| l == n),
             project.is_some().then_some(names.as_slice()),
         );
@@ -791,6 +793,7 @@ fn compile_units(
         let result = resolve::resolve(
             &mut m,
             &|c| names.iter().any(|n| n == c),
+            &|c| lib_names.iter().any(|n| n == c),
             &|n| shared.modules.contains_key(n) || locals.iter().any(|l| l == n),
             project.is_some().then_some(names.as_slice()),
         )
@@ -1079,13 +1082,13 @@ pub fn check_lib_file(source: &str) -> Result<ast::Module, CompileError> {
         .map(|m| {
             let mut m = m.clone();
             let locals: Vec<String> = m.externs.iter().map(|e| e.name.clone()).collect();
-            resolve::resolve(&mut m, &|c| names.iter().any(|n| n == c), &|n| locals.iter().any(|l| l == n), None)?;
+            resolve::resolve(&mut m, &|c| names.iter().any(|n| n == c), &|_| true, &|n| locals.iter().any(|l| l == n), None)?;
             Ok(m)
         })
         .collect::<Result<_, CompileError>>()?;
     let load = |n: &str| resolved.iter().find(|m| m.name == n).cloned();
     let locals: Vec<String> = module.externs.iter().map(|e| e.name.clone()).collect();
-    resolve::resolve(&mut module, &|c| names.iter().any(|n| n == c), &|n| locals.iter().any(|l| l == n), None)?;
+    resolve::resolve(&mut module, &|c| names.iter().any(|n| n == c), &|_| true, &|n| locals.iter().any(|l| l == n), None)?;
     resolve::qualified_types(&mut module, &load)?;
     let mut others: typecheck::Interfaces = typecheck::Interfaces::new();
     for m in resolved.iter().filter(|m| m.name != module.name) {
@@ -1348,6 +1351,7 @@ fn check_declaration(
     resolve::resolve(
         &mut module,
         &|c| found.contains_key(c) || lib_module(c).is_some() || sibling(c).is_some(),
+        &|c| lib_module(c).is_some() && sibling(c).is_none(),
         &|n| shared.modules.contains_key(n) || module_has_extern(source, n) || me.externs.iter().any(|e| e.name == n),
         index.by_content.then_some(all.as_slice()),
     )?;

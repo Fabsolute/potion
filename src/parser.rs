@@ -112,7 +112,11 @@ const ONLY_BUILT_IN_SIGILS: &str =
     "there are only the built-in sigils, such as `r\"\\d+\"` for a regex: they are declared with `native sigil` in the `Core` module (lib/Core.potion), and other modules cannot declare one";
 
 fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
-    let module = parse_tokens(tokens, lib)?;
+    let mut module = parse_tokens(tokens, lib)?;
+    module.lib = lib;
+    for s in module.structs.iter_mut() {
+        s.lib = lib;
+    }
     for f in module.natives.iter().filter(|f| f.native) {
         if !lib || module.name != "Core" {
             return Err(CompileError::new(
@@ -218,7 +222,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            patterns: Vec::new(), sigils: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(),
+            patterns: Vec::new(), sigils: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(), lib: false,
         };
         return Ok(module);
     }
@@ -1436,6 +1440,7 @@ impl Parser {
             implements: Vec::new(),
             tests: Default::default(),
             docs: Default::default(),
+            lib: false,
         })
     }
 
@@ -1682,7 +1687,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            patterns: Vec::new(), sigils: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(),
+            patterns: Vec::new(), sigils: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(), lib: false,
         })
     }
 
@@ -1912,7 +1917,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations,
-            patterns, sigils, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(),
+            patterns, sigils, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(), lib: false,
         })
     }
 

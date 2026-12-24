@@ -46,13 +46,15 @@ pub fn candidates_in(module: &Module, reference: &str, file: Option<u32>) -> Vec
 
 /// Rewrites the module of every remote call to its full name and marks the
 /// `use` lines that were needed. `is_module` says whether a full name is a
-/// known Potion module (the module itself counts), `is_extern` whether a name
+/// known Potion module (the module itself counts), `is_lib` whether it is a
+/// lib module (one the program does not replace), `is_extern` whether a name
 /// is an extern module this file can call. `all_modules`, when the whole set
 /// is known (a project), marks `use` lines that name no namespace.
 /// Unknown names are left alone: the type checker reports them.
 pub fn resolve(
     module: &mut Module,
     is_module: &dyn Fn(&str) -> bool,
+    is_lib: &dyn Fn(&str) -> bool,
     is_extern: &dyn Fn(&str) -> bool,
     all_modules: Option<&[String]>,
 ) -> Result<(), CompileError> {
@@ -77,6 +79,11 @@ pub fn resolve(
             if found.contains(&local) {
                 found = vec![local];
             }
+        }
+        // Then a module of the program wins over the lib's: with `use
+        // System;`, `Math` is `System.Math` though the lib has a `Math`.
+        if found.len() > 1 && found.iter().any(|c| !is_lib(c)) {
+            found.retain(|c| !is_lib(c));
         }
         let ext = !m.contains('.') && is_extern(m);
         if found.len() + ext as usize > 1 {
@@ -521,6 +528,11 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
             structs = vec![structs.swap_remove(pos)];
         }
     }
+    // A struct of the program wins over the lib's (`Date` with `use Shop;`
+    // and a `Shop.Date`), as for calls.
+    if structs.len() > 1 && structs.iter().any(|m| !m.lib) {
+        structs.retain(|m| !m.lib);
+    }
     if structs.len() > 1 {
         let list: Vec<String> = structs.iter().map(|m| format!("struct `{}`", m.name)).collect();
         return Err(format!("`{name}` is ambiguous: it can mean {}; write the full name", list.join(" or ")));
@@ -567,6 +579,9 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
         if let Some(pos) = found.iter().position(|m| m.name == local) {
             found = vec![found.swap_remove(pos)];
         }
+    }
+    if found.len() > 1 && found.iter().any(|m| !m.lib) {
+        found.retain(|m| !m.lib);
     }
     let target = match found.len() {
         0 => return Err(format!("unknown module `{mref}` in type `{name}`")),

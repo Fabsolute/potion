@@ -219,6 +219,10 @@ impl<'a> Finder<'a> {
                 found = vec![found.swap_remove(pos)];
             }
         }
+        // A module of the program wins over the lib's, as for calls.
+        if found.len() > 1 && found.iter().any(|m| !m.lib) {
+            found.retain(|m| !m.lib);
+        }
         let target = match found.len() {
             0 => return Ok(None),
             1 => found.pop().unwrap(),

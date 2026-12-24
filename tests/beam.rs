@@ -1734,6 +1734,51 @@ fn namespaces_without_a_project() {
 }
 
 #[test]
+fn lib_modules_give_way_to_the_program() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `use Shop;` with a `Shop.List` and a struct `Shop.Date`: the short names
+    // mean the program's, though the lib has a `List` and a `Date`.
+    let dir = out_dir("lib-gives-way");
+    let src = dir.join("src");
+    let _ = std::fs::remove_dir_all(&src);
+    std::fs::create_dir_all(src.join("Shop")).unwrap();
+    std::fs::write(src.join("Shop/List.potion"), "namespace Shop;\nmodule List { export function first(xs: list<int>): int { return 42; } }").unwrap();
+    std::fs::write(src.join("Shop/Date.potion"), "namespace Shop;\nstruct Date(day: int);").unwrap();
+    let app = "use Shop;\nmodule App {\n    export function f(): int { return List.first([1, 2]); }\n    \
+               export function day(d: Date): int { return d.day; }\n    export function g(): int { return day(Date(day: 5)); }\n}";
+    let main = src.join("App.potion");
+    std::fs::write(&main, app).unwrap();
+    let outs = potion::compile_files(&[main.clone()], &[]).unwrap_or_else(|e| panic!("{}", e.render()));
+    let mut names: Vec<String> = outs.iter().map(|o| o.beam()).collect();
+    names.sort();
+    assert_eq!(names, ["Potion.App", "Potion.Shop.Date", "Potion.Shop.List"]);
+    for o in &outs {
+        assert!(o.warnings.is_empty(), "{:?}", o.warnings);
+        let forms = potion::write_forms(o, &dir).unwrap();
+        potion::erlc(&forms, &dir).unwrap();
+    }
+    assert_erlang(&dir, &["'Potion.App':f() =:= 42", "'Potion.App':g() =:= 5"]);
+    // The editor check resolves the same way.
+    let m = potion::check_file(&main, app, &[]).unwrap_or_else(|e| panic!("{}", e.message));
+    assert!(potion::typecheck::warnings(&m).is_empty());
+    // In a project too.
+    let root = dir.join("shop");
+    let _ = std::fs::remove_dir_all(&root);
+    copy_dir(&src, &root.join("src"));
+    std::fs::write(root.join("potion.toml"), "[project]\nname = \"shop\"\n[build]\nsource = [\"src\"]\noutput = \"out\"\n").unwrap();
+    let out = build_project(&root, potion::Options::default()).unwrap_or_else(|e| panic!("{e}"));
+    assert_erlang(&out, &["'Potion.App':f() =:= 42", "'Potion.App':g() =:= 5"]);
+    // Two modules of the program stay ambiguous.
+    std::fs::write(root.join("src/Stock.potion"), "namespace Stock;\nmodule List { export function first(xs: list<int>): int { return 7; } }").unwrap();
+    std::fs::write(root.join("src/App.potion"), app.replace("use Shop;", "use Shop;\nuse Stock;")).unwrap();
+    let err = build_project(&root, potion::Options::default()).err().expect("compiled");
+    assert!(err.contains("`List` is ambiguous: it can mean module `Shop.List` or module `Stock.List`"), "{err}");
+}
+
+#[test]
 fn tuples_and_maps() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
