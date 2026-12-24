@@ -728,6 +728,9 @@ pub fn format(src: &str) -> Result<String, FormatError> {
     let mut prev_block_close = false;
     let mut prev_inline_open = false;
     let mut prev_unary = false;
+    // `receive { ... } == 42`: a `}` that a binary operator goes on after.
+    let mut prev_expr_close = false;
+    let binary_after = |i: usize| tokens.get(i + 1).is_some_and(|n| n.kind == Kind::Punct && matches!(n.text.as_str(), "==" | "!=" | "<=" | ">=" | "<" | ">" | "+" | "-" | "*" | "/" | "%" | "&&" | "||"));
     // `<`/`>` pairs of type arguments and parameters (`list<int>`,
     // `first<T>(`), told apart from comparisons up front.
     let generics = generic_brackets(&tokens);
@@ -752,6 +755,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
             version_header = false;
         }
         let mut unary = false;
+        let mut expr_close = false;
 
         if tok.kind == Kind::Comment {
             if tok.newlines_before == 0 && !out.at_line_start() {
@@ -824,10 +828,12 @@ pub fn format(src: &str) -> Result<String, FormatError> {
             }
             "}" if !map_close => {
                 braces.pop();
+                // (not before the next arm of a match: `} ==id -> ...`)
+                expr_close = binary_after(idx) && braces.last() != Some(&Brace::Match);
                 // After `}` the enclosing expression may go on (`},` `})`
-                // `};`); otherwise the statement ended with the block.
+                // `};` `} == 42`); otherwise the statement ended with the block.
                 let (saved_brackets, saved_cont, extra) = saved.pop().unwrap_or_default();
-                let goes_on = tokens
+                let goes_on = expr_close || tokens
                     .get(idx + 1)
                     .is_some_and(|n| matches!(n.text.as_str(), "," | ")" | "]" | ";" | "." | "|>"));
                 (brackets, stmt_cont) = if goes_on { (saved_brackets, saved_cont) } else { (Vec::new(), false) };
@@ -842,7 +848,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 out.indent = out.indent.saturating_sub(extra);
                 out.cont = stmt_cont as usize + brackets.iter().filter(|b| **b).count();
                 let next = tokens.get(idx + 1);
-                let joins = next.is_some_and(|n| {
+                let joins = expr_close || next.is_some_and(|n| {
                     n.kind != Kind::Comment && matches!(n.text.as_str(), "else" | ")" | "," | ";")
                 }) || next.is_some_and(|n| n.kind == Kind::Comment && n.newlines_before == 0);
                 if !joins {
@@ -926,7 +932,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     true
                 };
                 // `-x`, and `==id` in patterns: `(:user, ==id)`.
-                if matches!(t, "-" | "==") && is_unary_minus(&tokens, idx) {
+                if matches!(t, "-" | "==") && is_unary_minus(&tokens, idx) && !prev_expr_close {
                     unary = true;
                 }
                 if t == "!" {
@@ -975,6 +981,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     "}" => {
                         brackets.pop();
                         braces.pop();
+                        expr_close = binary_after(idx) && braces.last() != Some(&Brace::Match);
                         // A one-line function body: the declaration ends here.
                         if inline_close && inline_fn_body.pop() == Some(true) {
                             stmt_cont = false;
@@ -992,6 +999,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
         prev_block_close = block_close;
         prev_inline_open = inline_match;
         prev_unary = unary;
+        prev_expr_close = expr_close;
     }
     out.newline();
     let formatted = out.buf.trim_start_matches('\n').to_string();
@@ -1239,6 +1247,15 @@ module I {
     fn spawn_link_blocks() {
         let src = "module P {\nfunction f():int receives int {\nspawn_link { send(me, 1); };\nconst w=spawn_link receives (:say,string) {\nreceive {\n(:say,s)->send(me,s),\n}\n};\nconst x = spawn_link receives(1);\nlink(w);\nreturn 0;\n}\n}\n";
         let want = "module P {\n    function f(): int receives int {\n        spawn_link {\n            send(me, 1);\n        };\n        const w = spawn_link receives (:say, string) {\n            receive {\n                (:say, s) -> send(me, s),\n            }\n        };\n        const x = spawn_link receives(1);\n        link(w);\n        return 0;\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn tests_and_asserts() {
+        // `} == 42`: the comparison goes on after a receive or match.
+        let src = "module M {\n    test \"a\" receives int {\n        assert receive { n -> n, after 10 -> 0 } == 42;\n        assert match (x) {\n1 -> 2,\n_ -> 3\n} ==2;\n        assert const (:ok, n)=lookup(\"a\");\nassert let [first, ...rest] = xs;\n        assert(x);\n        const y = receive { n -> n } ==42;\n    }\n}\n";
+        let want = "module M {\n    test \"a\" receives int {\n        assert receive {\n            n -> n,\n            after 10 -> 0\n        } == 42;\n        assert match (x) {\n            1 -> 2,\n            _ -> 3\n        } == 2;\n        assert const (:ok, n) = lookup(\"a\");\n        assert let [first, ...rest] = xs;\n        assert(x);\n        const y = receive { n -> n } == 42;\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
     }

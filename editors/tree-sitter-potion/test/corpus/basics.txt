@@ -5183,3 +5183,78 @@ module L {
                   (match_arm
                     (atom)
                     (map)))))))))))
+
+================================================================================
+Tests and asserts
+================================================================================
+
+partial module Bank {
+    test "takes the fee too" {
+        assert fee(300) == 4;
+        assert const (:error, (_, text)) = try withdraw(100, -5);
+        assert receive { n -> n } == 42;
+    }
+
+    test "hears" receives int {
+        assert(1);
+        const test = assert + 1;
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (partial)
+    (identifier)
+    (module_body
+      (test_declaration
+        (string
+          (string_content))
+        (block
+          (assert_statement
+            (assert)
+            (binary_expression
+              (call_expression
+                (identifier)
+                (argument_list
+                  (integer)))
+              (integer)))
+          (assert_statement
+            (assert)
+            (tuple_pattern
+              (atom)
+              (tuple_pattern
+                (identifier)
+                (identifier)))
+            (catch_expression
+              (call_expression
+                (identifier)
+                (argument_list
+                  (integer)
+                  (unary_expression
+                    (integer))))))
+          (assert_statement
+            (assert)
+            (binary_expression
+              (receive_expression
+                (match_arm
+                  (identifier)
+                  (identifier)))
+              (integer)))))
+      (test_declaration
+        (string
+          (string_content))
+        (type
+          (identifier))
+        (block
+          (expression_statement
+            (call_expression
+              (identifier)
+              (argument_list
+                (integer))))
+          (let_statement
+            (identifier)
+            (binary_expression
+              (identifier)
+              (integer))))))))

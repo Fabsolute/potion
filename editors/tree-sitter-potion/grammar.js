@@ -65,6 +65,9 @@ module.exports = grammar({
     // asks for `(n: int)` there).
     [$._pattern, $.type],
     [$.method_call_expression, $.field_expression],
+    [$.assert_statement, $._expression],
+    [$.argument_list, $.tuple],
+    [$.argument_list, $.parenthesized_expression],
     [$.type, $._expression, $.cast_expression, $.lambda_parameter],
     [$.type, $._pattern, $._expression, $.cast_expression, $.lambda_parameter],
     [$._expression, $.cast_expression],
@@ -162,7 +165,16 @@ module.exports = grammar({
       field('body', $.module_body),
     ),
 
-    module_body: $ => seq('{', repeat(choice($.function_declaration, $.type_declaration, $.struct_declaration)), '}'),
+    module_body: $ => seq('{', repeat(choice($.function_declaration, $.type_declaration, $.struct_declaration, $.test_declaration)), '}'),
+
+    // `test "adds" { ... }`, `test "hears" receives int { ... }` (in
+    // `*.test.potion` files; `test` is contextual).
+    test_declaration: $ => seq(
+      'test',
+      field('name', $.string),
+      optional(seq('receives', field('receives', $.type))),
+      field('body', $.block),
+    ),
 
     // `struct User(name: string, active: bool = true) { function* }`,
     // `struct Point(x: int, y: int);` (`struct` is contextual).
@@ -228,7 +240,7 @@ module.exports = grammar({
 
     server_body: $ => seq(
       '{',
-      repeat(choice($.function_declaration, $.type_declaration, $.handler_declaration, $.migrate_block)),
+      repeat(choice($.function_declaration, $.type_declaration, $.handler_declaration, $.migrate_block, $.test_declaration)),
       '}',
     ),
 
@@ -302,7 +314,7 @@ module.exports = grammar({
 
     struct_body: $ => seq(
       '{',
-      repeat(choice($.function_declaration, $.type_declaration, $.struct_declaration, $.migrate_block)),
+      repeat(choice($.function_declaration, $.type_declaration, $.struct_declaration, $.migrate_block, $.test_declaration)),
       '}',
     ),
 
@@ -497,7 +509,19 @@ module.exports = grammar({
       $.break_statement,
       $.continue_statement,
       $.defer_statement,
+      $.assert_statement,
       $.expression_statement,
+    ),
+
+    // `assert total == 5;`, `assert const (:ok, n) = lookup("a");` (test
+    // code; `assert` is contextual: `assert(x);` is a call).
+    assert_statement: $ => seq(
+      alias('assert', $.assert),
+      choice(
+        seq(field('kind', choice('const', 'let')), field('pattern', $._pattern), '=', field('value', $._expression)),
+        field('value', $._expression),
+      ),
+      ';',
     ),
 
     // `defer close(file);`, `defer { ... }`: runs when the block ends.
@@ -775,6 +799,9 @@ module.exports = grammar({
       $.spawn_expression,
       $.spawn_block,
       alias($._spawn_call, $.call_expression),
+      alias($._assert_call, $.call_expression),
+      // `assert + 1`: a variable named `assert`.
+      alias('assert', $.identifier),
       $.try_expression,
       $.conditional_expression,
       $.catch_expression,
@@ -934,6 +961,12 @@ module.exports = grammar({
       // `spawn receives(x)`: a function named `receives`, not a block.
       alias($._receives_call, $.call_expression),
     )))),
+
+    // `assert(x)`: a function named `assert`.
+    _assert_call: $ => prec.dynamic(1, prec(PREC.call, seq(
+      field('function', alias('assert', $.identifier)),
+      field('arguments', $.argument_list),
+    ))),
 
     // `spawn(x)`, `spawn_link(x)`: a function of that name.
     _spawn_call: $ => prec(PREC.call, seq(
