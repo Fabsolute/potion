@@ -3866,3 +3866,89 @@ module M {
             (block))
           (return_statement
             (integer)))))))
+
+================
+Defer
+================
+
+module M {
+    function f(): int {
+        defer close(file);
+        defer {
+            close(file);
+        }
+        defer file |> close();
+        defer try close(file);
+        defer log("${step as const}");
+        let defer = 1;
+        defer = 2;
+        defer += 1;
+        return defer + defer(1);
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier))
+        (block
+          (defer_statement
+            (defer)
+            (call_expression
+              (identifier)
+              (argument_list
+                (identifier))))
+          (defer_statement
+            (defer)
+            (block
+              (expression_statement
+                (call_expression
+                  (identifier)
+                  (argument_list
+                    (identifier))))))
+          (defer_statement
+            (defer)
+            (binary_expression
+              (identifier)
+              (call_expression
+                (identifier)
+                (argument_list))))
+          (defer_statement
+            (defer)
+            (catch_expression
+              (call_expression
+                (identifier)
+                (argument_list
+                  (identifier)))))
+          (defer_statement
+            (defer)
+            (call_expression
+              (identifier)
+              (argument_list
+                (string
+                  (interpolation
+                    (as_const
+                      (identifier)))))))
+          (let_statement
+            (identifier)
+            (integer))
+          (assignment_statement
+            (identifier)
+            (integer))
+          (assignment_statement
+            (identifier)
+            (integer))
+          (return_statement
+            (binary_expression
+              (identifier)
+              (call_expression
+                (identifier)
+                (argument_list
+                  (integer))))))))))

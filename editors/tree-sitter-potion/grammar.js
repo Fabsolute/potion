@@ -420,7 +420,15 @@ module.exports = grammar({
       $.assignment_statement,
       $.break_statement,
       $.continue_statement,
+      $.defer_statement,
       $.expression_statement,
+    ),
+
+    // `defer close(file);`, `defer { ... }`: runs when the block ends.
+    // (`defer` is a keyword only here; elsewhere it is a name.)
+    defer_statement: $ => seq(
+      alias('defer', $.defer),
+      choice(seq(field('value', $._expression), ';'), field('body', $.block)),
     ),
 
     // `total = total + n;`, `total += n;`, `n++;`
@@ -429,7 +437,8 @@ module.exports = grammar({
     // Also a `for`'s step. The target may be a field or an element
     // (`user.age += 1`, `m["tea"] = 3`), which the compiler reports.
     _assignment: $ => seq(
-      field('name', choice($.identifier, $.field_expression, $.index_expression)),
+      // (`defer = 2;`: a variable named `defer`)
+      field('name', choice($.identifier, alias('defer', $.identifier), $.field_expression, $.index_expression)),
       choice(
         seq(field('operator', choice('=', '+=', '-=', '*=', '/=')), field('value', $._expression)),
         field('operator', choice('++', '--')),
