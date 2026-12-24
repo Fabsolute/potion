@@ -2422,6 +2422,14 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
     if r.tokens[tok].text == "number" && tok > 0 && matches!(r.tokens[tok - 1].text.as_str(), ":" | "&") && !r.refs.contains_key(&tok) {
         return Some(markdown("number\n\n`int`, `int64` or `float`: a `T` of it has `+`, `-`, `*`, `/`, comparisons and casts (`(T) n`).".into()));
     }
+    // `self()`: the pid of the process it runs in (a spawn block's, or
+    // the function's), then Core's doc.
+    if r.tokens[tok].text == "self" && r.tokens.get(tok + 1).is_some_and(|t| t.text == "(") && !r.refs.contains_key(&tok) {
+        if let Some(msg) = self_message_type(&r.tokens, tok) {
+            let doc = remote_target(docs, path, text, line0, col).map(|(_, tt, tr, sym)| doc_comment(&tt, &tr, sym)).unwrap_or_default();
+            return Some(markdown(format!("self(): pid<{msg}>{doc}")));
+        }
+    }
     let Some(&sym_id) = r.refs.get(&tok) else {
         // Declared in another file, or in lib.
         let (_, target_text, tr, sym) = remote_target(docs, path, text, line0, col)?;
@@ -2455,6 +2463,51 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
         _ => item_hover(text, &r, sym_id)? + &doc_comment(text, &r, sym_id),
     };
     Some(markdown(shown))
+}
+
+/// The messages of the process that the code at `at` runs in: `void` in a
+/// `spawn { ... }`, `T` in a `spawn receives T { ... }` or in a function
+/// that `receives T`. None outside a function, or in one that takes none.
+fn self_message_type(tokens: &[potion_fmt::Token], at: usize) -> Option<String> {
+    let code: Vec<usize> = (0..at).filter(|&i| tokens[i].kind != potion_fmt::Kind::Comment).collect();
+    let mut depth = 0i32;
+    for (ci, &i) in code.iter().enumerate().rev() {
+        match tokens[i].text.as_str() {
+            "}" if tokens[i].kind == potion_fmt::Kind::Punct => depth += 1,
+            "{" if tokens[i].kind == potion_fmt::Kind::Punct => {
+                if depth > 0 {
+                    depth -= 1;
+                    continue;
+                }
+                // An open `{`: what heads it, back to the last `;`, `{` or `}`.
+                let start = code[..ci].iter().rposition(|&j| matches!(tokens[j].text.as_str(), ";" | "{" | "}")).map_or(0, |p| p + 1);
+                let head: Vec<&str> = code[start..ci].iter().map(|&j| tokens[j].text.as_str()).collect();
+                let type_after = |from: usize| -> String {
+                    let mut out = String::new();
+                    for t in &head[from..] {
+                        match *t {
+                            "," => out.push_str(", "),
+                            "|" => out.push_str(" | "),
+                            t => out.push_str(t),
+                        }
+                    }
+                    out
+                };
+                if let Some(sp) = head.iter().rposition(|t| *t == "spawn") {
+                    return Some(match head.get(sp + 1) {
+                        Some(&"receives") => type_after(sp + 2),
+                        _ => "void".into(),
+                    });
+                }
+                if head.contains(&"function") {
+                    let rc = head.iter().position(|t| *t == "receives")?;
+                    return Some(type_after(rc + 1));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// After a function name, `<list<User>, int>(`: the types, as written.
@@ -4044,6 +4097,24 @@ mod tests {
     }
 
     #[test]
+    fn spawn_blocks() {
+        let src = "module P {\n    type Msg = (:print, string) | :stop;\n\n    export function f(id: int): pid<Msg> receives (:loaded, int) {\n        const me = self();\n        spawn {\n            send(me, (:loaded, id));\n            const inner = self();\n        }\n        const worker = spawn receives Msg {\n            const mine = self();\n            receive {\n                (:print, text) -> send(me, (:loaded, String.length(text))),\n                :stop -> {}\n            }\n        };\n        return worker;\n    }\n}\n";
+        // `self()`: the function's process, a block's, a receiving block's
+        assert!(hover_text(src, 4, 20).unwrap().starts_with("self(): pid<(:loaded, int)>"));
+        assert!(hover_text(src, 7, 28).unwrap().starts_with("self(): pid<void>"));
+        assert!(hover_text(src, 10, 25).unwrap().starts_with("self(): pid<Msg>"));
+        assert_eq!(hover_text(src, 7, 19).as_deref(), Some("inner: pid<void>"));
+        assert_eq!(hover_text(src, 9, 15).as_deref(), Some("worker: pid<(:print, string) | :stop>"));
+        assert_eq!(hover_text(src, 12, 26).as_deref(), Some("text: string"));
+        // outer names inside the block
+        let r = resolve::resolve(src).unwrap();
+        let line = |n: usize| src.lines().nth(n).unwrap();
+        let tok = |n: usize, needle: &str| r.token_at(n, line(n).find(needle).unwrap()).unwrap();
+        assert_eq!(r.symbols[r.refs[&tok(6, "me,")]].def, tok(4, "me"));
+        assert_eq!(r.symbols[r.refs[&tok(6, "id)")]].def, tok(3, "id"));
+    }
+
+    #[test]
     fn clauses() {
         let src = "module M {\n    export type Tree = (:node, Tree, Tree) | :leaf;\n    export function size(t: Tree, extra: int): int;\n    function size(:leaf, e) -> e;\n    function size((:node, l, r), e) if (e > 0) -> size(l, e) + size(r, e);\n    function size(_, _) -> 0;\n    export function one(t: Tree): int;\n    function one(\n    export function double(n: int): int -> n * 2;\n    export function double(x: float): float -> x * 2.0;\n    function g(): float -> double(1.5);\n}\n";
         let r = resolve::resolve(src).unwrap();
@@ -4343,7 +4414,7 @@ mod tests {
     fn hover_native_functions() {
         let src = "module M {\n    function f(p: pid<int>): void receives int {\n        send(p, 1);\n        send(self(), 2);\n    }\n}\n";
         assert_eq!(hover_text(src, 2, 9).as_deref(), Some("export native function send<T>(to: pid<T>, message: T): void"));
-        assert_eq!(hover_text(src, 3, 16).as_deref(), Some("export native function self<T>(): pid<T> receives T"));
+        assert!(hover_text(src, 3, 16).unwrap().starts_with("self(): pid<int>"));
         // the module's own `send` wins
         let own = "module M {\n    function send(x: int): int {\n        return send(x);\n    }\n}\n";
         assert_eq!(hover_text(own, 2, 17).as_deref(), Some("function send(x: int): int"));
