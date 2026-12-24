@@ -3212,10 +3212,10 @@ impl FnCtx<'_> {
                 let target = target.ok_or_else(|| CompileError::new(format!("cannot tell the type of this `Json.{f}`"), span))?;
                 let spec = self.json_spec(&target, &mut Vec::new(), &format!("Json.{f}"), span)?;
                 if self.pure {
-                    if mentions_rec(&target, "Json.Json", &mut Vec::new()) {
-                        return Err(CompileError::new("cannot use the type `Json` in a pure function yet", span));
+                    if let Err(m) = crate::rustjson::check(&spec) {
+                        let m = if mentions_rec(&target, "Json.Json", &mut Vec::new()) { "cannot use the type `Json` in a pure function yet".to_string() } else { m };
+                        return Err(CompileError::new(m, span));
                     }
-                    crate::rustjson::check(&spec).map_err(|m| CompileError::new(m, span))?;
                 }
                 let mut args = std::mem::take(args);
                 args.push(spec);
@@ -7147,7 +7147,10 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
         Type::Tuple(ts) | Type::Union(ts) => ts.iter().try_for_each(|m| pure_type(name, m, span, fields)),
         Type::List(e) => pure_type(name, e, span, fields),
         Type::Rec(..) if seen.contains(t) => Ok(()),
+        // (A struct inside a recursive type inside the struct is fine: the
+        // recursive type is the box.)
         Type::Rec(..) => {
+            seen.retain(|s| matches!(s, Type::Rec(..)));
             seen.push(t.clone());
             pure_type_in(name, &t.unfold(), span, fields, seen)
         }

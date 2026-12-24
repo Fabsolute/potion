@@ -98,8 +98,8 @@ fn spec(e: &Expr) -> Result<Spec, String> {
             "string" => Spec::Str,
             "null" => Spec::Null,
             "json" => return Err("cannot use the type `Json` in a pure function yet".into()),
-            "date" => return Err("cannot read or write a `Date` as JSON in a pure function yet".into()),
-            "datetime" => return Err("cannot read or write a `DateTime` as JSON in a pure function yet".into()),
+            "date" => return Err("cannot use `Date` in JSON in a pure function yet".into()),
+            "datetime" => return Err("cannot use `DateTime` in JSON in a pure function yet".into()),
             _ => return bad(),
         });
     }
@@ -399,7 +399,7 @@ fn read(s: &Spec, t: &Type, j: &str, gen: Gen) -> Result<String, String> {
                 };
                 let value = if matches!(t, Type::Rec(..)) { conv("x", &inner, t) } else { "x".into() };
                 let code = format!(
-                    "\nfn {f}(cx: &mut Cx, depth: u32, j: &J, path: &mut Vec<Seg>) -> R<Result<{name}, Box<JErr>>> {{\n    cx.tick(depth)?;\n    Ok(match {body} {{ Ok(x) => Ok({value}), Err(e) => Err(e) }})\n}}\n"
+                    "\nfn {f}(cx: &mut Cx, depth: u32, j: &J, path: &mut Vec<Seg>) -> R<Result<{name}, Box<JErr>>> {{\n    jdepth(cx, depth)?;\n    Ok(match {body} {{ Ok(x) => Ok({value}), Err(e) => Err(e) }})\n}}\n"
                 );
                 REG.with(|r| r.borrow_mut().fns.push_str(&code));
             }
@@ -501,7 +501,7 @@ fn write(s: &Spec, t: &Type, v: &str) -> Result<String, String> {
                     Type::Rec(..) => write(d, &unfold(t), "&*v.0")?,
                     _ => write(d, t, "v")?,
                 };
-                let code = format!("\nfn {f}(cx: &mut Cx, depth: u32, v: &{name}, o: &mut Vec<u8>) -> R<()> {{\n    cx.tick(depth)?;\n    {body}\n    Ok(())\n}}\n");
+                let code = format!("\nfn {f}(cx: &mut Cx, depth: u32, v: &{name}, o: &mut Vec<u8>) -> R<()> {{\n    jdepth(cx, depth)?;\n    {body}\n    Ok(())\n}}\n");
                 REG.with(|r| r.borrow_mut().fns.push_str(&code));
             }
             format!("jw_{name}(cx, depth + 1, {v}, o)?;")
@@ -581,6 +581,16 @@ impl J {
             J::Obj(_) => b"object",
         }
     }
+}
+
+/// A reading or writing function's call: past the depth a value of a
+/// recursive type can have in native code, the BEAM copy computes (on a
+/// normal scheduler, a dirty one tries first).
+fn jdepth(cx: &mut Cx, depth: u32) -> R<()> {
+    if depth > 4 * REC_DEPTH {
+        return Err(if cx.stop.is_none() { Fb::Limit } else { Fb::Overflow });
+    }
+    cx.tick(depth)
 }
 
 /// A step of the place of an error: a key or an index.

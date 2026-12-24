@@ -570,14 +570,18 @@ module Json2 {
     let errors: &[(&str, &str)] = &[
         ("module U { export pure function f(t: string): int64 { const m = Json.decode<map<string, int>>(t); return 1; } }", "cannot use a `map` in a pure function yet"),
         ("module U { export pure function f(t: string): int64 { const j = Json.decode<Json>(t); return 1; } }", "cannot use the type `Json` in a pure function yet"),
-        ("struct Visit(day: Date) {}\nmodule U { export pure function f(v: Visit): string -> Json.encode(v); }", "cannot read or write a `Date` as JSON in a pure function yet"),
-        ("struct Stamp(at: DateTime) {}\nmodule U { export pure function f(t: string): int64 { const s = Json.decode<Stamp>(t); return 1; } }", "cannot read or write a `DateTime` as JSON in a pure function yet"),
+        ("struct Visit(day: Date) {}\nmodule U { export pure function f(v: Visit): string -> Json.encode(v); }", "cannot use `Date` in JSON in a pure function yet"),
+        ("struct Stamp(at: DateTime) {}\nmodule U { export pure function f(t: string): int64 { const s = Json.decode<Stamp>(t); return 1; } }", "cannot use `DateTime` in JSON in a pure function yet"),
         ("struct Node(v: int, next: Option<Node>) {}\nmodule U { export pure function f(t: string): int64 { const n = Json.decode<Node>(t); return 1; } }", "cannot use the struct `Node` in a pure function yet: it holds itself"),
     ];
     for (src, expected) in errors {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
         assert!(message.contains(expected), "{src}: {message}");
     }
+    // A struct inside itself through a recursive type is fine (the type is
+    // the box), and so is a type of one's own named `Json`.
+    let fine = "struct Link(v: int, more: U.Chain) {}\nmodule U { export type Chain = :end | (Link, Chain); type Json = int | list<Json>; export pure function f(c: Chain): int -> 0; export pure function g(t: string): Result<Json, string> -> Json.decode<Json>(t); }";
+    potion::compile_sources_with(vec![(PathBuf::from("U.potion"), fine.to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
     for mode in ALL_MODES {
         let dir = out_dir(&format!("pure-json-{mode:?}"));
         let options = potion::Options { beam_fallback: mode != Mode::Native, ..Default::default() };
