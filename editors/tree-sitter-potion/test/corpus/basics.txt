@@ -4880,3 +4880,68 @@ module Int {
           (identifier))
         (arrow_body
           (identifier))))))
+
+================================================================================
+Stream types
+================================================================================
+
+module S {
+    function evens(): stream<int> -> Stream.range(1, 9);
+    function f(s: stream<int>, r: regex): int {
+        for (const x in s) {
+            total += x;
+        }
+        return 0;
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list)
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier))))
+        (arrow_body
+          (call_expression
+            (remote_function
+              (identifier)
+              (identifier))
+            (argument_list
+              (integer)
+              (integer)))))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier)))))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (for_statement
+            (binding)
+            (for_source
+              (identifier)
+              (identifier))
+            (block
+              (assignment_statement
+                (identifier)
+                (identifier))))
+          (return_statement
+            (integer)))))))
