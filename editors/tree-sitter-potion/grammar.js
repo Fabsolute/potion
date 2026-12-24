@@ -58,13 +58,14 @@ module.exports = grammar({
     // `((n: int))`: a parenthesized typed pattern vs a tuple of one.
     [$._pattern, $.parenthesized_pattern],
     // `(x)` / `(x, y)`: an expression or tuple, or lambda parameters if `=>` follows.
-    [$._expression, $.lambda_parameter],
     // `(int, int)`: a tuple type, or the parameters of a function type.
     [$.function_type, $.tuple_type],
     // `Cat(name: n as m)`: a named field, not a typed name (the compiler
     // asks for `(n: int)` there).
     [$._pattern, $.type],
     [$.method_call_expression, $.field_expression],
+    [$._expression, $.lambda_parameter],
+    [$.typed_pattern, $.lambda_parameter],
     [$.typed_pattern, $._keyword_key],
     [$.type, $.list_pattern],
     [$.type, $.list_pattern, $._expression],
@@ -1090,7 +1091,8 @@ module.exports = grammar({
       ')',
     ),
 
-    lambda_parameter: $ => seq(field('name', $.identifier), optional(seq(':', field('type', $.type)))),
+    // (as weak as a typed pattern: `[(k: atom, v) in xs -> v]` is a comprehension)
+    lambda_parameter: $ => choice(field('name', $.identifier), prec(-1, seq(field('name', $.identifier), ':', field('type', $.type)))),
 
     identifier: _ => /[A-Za-z_][A-Za-z0-9_]*/,
 

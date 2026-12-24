@@ -5459,3 +5459,54 @@ module K {
               (match_arm
                 (identifier)
                 (integer)))))))))
+
+================================================================================
+Comprehension over typed tuples
+================================================================================
+
+module K {
+    function f(xs: list<(atom, int)>): list<int> {
+        return [(k: atom, value) in xs if k == :a -> value];
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (tuple_type
+                    (type
+                      (identifier))
+                    (type
+                      (identifier))))))))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier))))
+        (block
+          (return_statement
+            (list_comprehension
+              (for_source
+                (tuple_pattern
+                  (typed_pattern
+                    (identifier)
+                    (type
+                      (identifier)))
+                  (identifier))
+                (identifier))
+              (binary_expression
+                (identifier)
+                (atom))
+              (identifier))))))))
