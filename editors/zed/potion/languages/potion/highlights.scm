@@ -51,7 +51,7 @@
   (#any-of? @type.builtin "int" "int64" "float" "bool" "void" "atom" "string" "pid" "bytes" "regex"))
 (generic_type name: (identifier) @type)
 ((generic_type name: (identifier) @type.builtin)
-  (#any-of? @type.builtin "list" "map" "pid" "Result" "Option" "server" "Topic" "ref" "stream"))
+  (#any-of? @type.builtin "list" "map" "pid" "Result" "Option" "server" "Topic" "ref" "stream" "task"))
 ((type (identifier) @type.builtin)
   (#any-of? @type.builtin "Result" "Option"))
 (type_parameters (identifier) @type)
