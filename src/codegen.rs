@@ -370,6 +370,7 @@ fn type_spec(l: usize, ty: &Type) -> String {
         Type::Native(n, _) if n == "Topic" => format!("{{type,{l},atom,[]}}"),
         Type::Native(n, _) if n == "regex" => format!("{{type,{l},tuple,any}}"),
         Type::Native(n, _) if n == "stream" => format!("{{type,{l},function,[]}}"),
+        Type::Native(n, _) if n == "task" => format!("{{type,{l},pid,[]}}"),
         Type::Native(..) => format!("{{type,{l},reference,[]}}"),
         Type::Int => format!("{{type,{l},integer,[]}}"),
         Type::Int64 => format!(
@@ -522,6 +523,7 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::Native(n, _) if n == "Topic" => bif("is_atom"),
         Type::Native(n, _) if n == "regex" => regex_test(l, &var_v),
         Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, 0)]),
+        Type::Native(n, _) if n == "task" => bif("is_pid"),
         Type::Native(..) => bif("is_reference"),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, &var_v)),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, ps.len() as i128)]),
@@ -584,6 +586,7 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::Native(n, _) if n == "Topic" => bif("is_atom"),
         Type::Native(n, _) if n == "regex" => regex_test(l, v),
         Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},0}}")]),
+        Type::Native(n, _) if n == "task" => bif("is_pid"),
         Type::Native(..) => bif("is_reference"),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, v)),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},{}}}", ps.len())]),
@@ -1271,6 +1274,9 @@ pub const NUM_MODULE: &str = "Potion.num@";
 pub const NUM_FORMS: &str = include_str!("runtime/num.forms");
 pub const IFACE_MODULE: &str = "Potion.iface@";
 pub const IFACE_FORMS: &str = include_str!("runtime/iface.forms");
+/// The runtime of lib `Task` (src/runtime/task.erl).
+pub const TASK_MODULE: &str = "Potion.task@";
+pub const TASK_FORMS: &str = include_str!("runtime/task.forms");
 pub const JSON_MODULE: &str = "Potion.json@";
 pub const JSON_FORMS: &str = include_str!("runtime/json.forms");
 

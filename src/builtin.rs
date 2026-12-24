@@ -33,6 +33,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("Result.potion", include_str!("../lib/Result.potion")),
     ("String.potion", include_str!("../lib/String.potion")),
     ("Stream.potion", include_str!("../lib/Stream.potion")),
+    ("Task.potion", include_str!("../lib/Task.potion")),
 ];
 
 /// The path a lib file is reported under (in errors and in the `-file`

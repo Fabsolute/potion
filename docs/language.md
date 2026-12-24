@@ -1169,6 +1169,57 @@ module Loader {
   or guards. `self()` and `receive` stay forbidden in lambdas, also in one
   inside the block. As a statement it needs no `;` after its `}`.
 
+### Tasks
+
+A `task<T>` is work running in another process whose result is asked for
+later (lib `Task`, built on `export native type task<T>;` in Core):
+
+```potion
+module Prices {
+    function price_of(item: string): int -> String.length(item) * 100;
+
+    export function total(a: string, b: string): int {
+        const first = Task.start(() => price_of(a));      // task<int>
+        const second = Task.start(() => price_of(b));
+        return Task.await(first) + Task.await(second);
+    }
+
+    export function all(items: list<string>): list<int> {
+        return Task.map_limit(items, 4, price_of);
+    }
+}
+```
+
+- `Task.start(work)` runs `work` (a function of no parameters) in a new
+  process. `Task.await(t)` waits for its result with no time limit;
+  `Task.await_within(t, ms)` waits at most `ms` milliseconds and gives
+  `(:ok, value)` or `:none`, after which the task goes on and can be
+  awaited again. `Task.stop(t)` stops it (a finished one too).
+- An error in the work is raised where the task is awaited, with the same
+  class and text, so `try Task.await(t)` is a `Result<T, Failure>`; it is
+  never raised in the starter by itself.
+- When the process that started a task ends, also normally, the task is
+  stopped. An error in a finished task nobody awaited is logged then.
+- The result waits in the task until it is asked for: nothing comes to the
+  starter's mailbox, also not a result that comes after `await_within`'s
+  time, so no `receives` is needed. A result is taken once: a second
+  `await`, or one after `stop`, raises an `:exit` with "noproc".
+- Any process may await a task; its life still follows its starter.
+- `Task.map(xs, f)` runs `f` on all elements in parallel and gives the
+  results in order; `Task.map_limit(xs, limit, f)` runs at most `limit` at
+  once (`limit < 1` raises `:badarg`). The first element whose `f` fails,
+  in list order, raises at the call, and the rest are stopped.
+- A `task<void>` is work without a value: `await` gives none, and
+  `await_within` gives `:ok` or `:none`.
+- `Task.start(...)` as a statement gets a warning: to run work without
+  waiting for it, use [`spawn { ... }`](#spawn-blocks).
+- `task<T>` has the limits of `pid<T>`: two task types (or a task and a
+  pid) cannot form a union, and tasks are not usable in pure functions or
+  extern declarations, nor in JSON.
+- Awaiting blocks the process. In a server, which then answers nothing
+  else, start the work with `spawn { ... send(me, ...) }` and take the
+  answer in its `receive`.
+
 ### Monitors
 
 `monitor(process, key)` watches another process: when it ends, the
@@ -2783,6 +2834,7 @@ module LibTour {
 | `DateTime` | struct `DateTime(unix_ms)`; `DateTime.now()`; `DateTime.parse(text)`, `DateTime.from(date, hour, minute, second)`: `Option<DateTime>`; `t.to_string()`, `t.to_string_at(offset)`, `t.add(duration)`, `t.diff_ms(other)`, `t.is_after(other)`, `t.is_before(other)`, `t.date()`, `t.date_at(offset)`, `t.local_offset()` |
 | `Duration` | struct `Duration(days = 0, hours = 0, minutes = 0, seconds = 0, ms = 0)`; `d.to_ms()` |
 | `Json` | `Json.decode<T>(text)`: `Result<T, string>`; `Json.encode(value)`: `string`; the type `Json` (see [JSON](#json)) |
+| `Task` | work in another process: `start(work)`, `await(t)`, `await_within(t, ms)`, `stop(t)`, `map(xs, f)`, `map_limit(xs, limit, f)` (see [tasks](#tasks)) |
 | `Stream` | lazy streams: `from(xs)`, `range(from, to)`, `iterate(start, next)`, `unfold(start, step)`; `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`; `to_list`, `reduce`, `each`, `first`, `find` (see [streams](#streams)) |
 | `Regex` | `matches(text, re)`: `bool`; `find(text, re)`: `Option<string>`; `find_all(text, re)`: `list<string>`; `replace(text, re, with)`, `split(text, re)`; `captures(text, re)`: `Option<list<string>>`; `parse(pattern, flags = "")`: `Option<regex>` (see [regular expressions](#regular-expressions)) |
 | `Option` | `unwrap_or(o, default)`, `map(o, f)` |

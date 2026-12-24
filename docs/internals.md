@@ -105,6 +105,14 @@ Details:
 - A `stream<T>` is a fun of no arguments giving `done` or `{Element,
   Next}` (lib/Stream.potion, written in Potion; it turns its own fun type
   into the native `stream` type with an `erlang:element` cast).
+- A `task<T>` is the pid of a holder process (src/runtime/task.erl,
+  `Potion.task@`, built along when a module uses it): it runs the work in
+  a linked worker, monitors the starter, and keeps the result until an
+  `await` asks for it with a monitor that is also an alias. lib/Task.potion
+  reaches it as `extern module "Potion.task@" as Run`, a form only lib
+  files may use.
+- `spawn { ... }` is `erlang:spawn` of a fun of no arguments
+  (`ExprKind::SpawnBlock`).
 - In a project with `elixir = true`, `codegen::bridge` writes
   `'Elixir.Potion.X'`: delegating functions with specs, plus the
   `__info__/1` that Elixir tooling expects.

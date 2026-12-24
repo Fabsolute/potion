@@ -79,7 +79,7 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 16] = [
+pub const NATIVE_TYPES: [(&str, usize); 17] = [
     ("int", 0),
     ("int64", 0),
     ("float", 0),
@@ -96,6 +96,7 @@ pub const NATIVE_TYPES: [(&str, usize); 16] = [
     ("Topic", 2),
     ("regex", 0),
     ("stream", 1),
+    ("task", 1),
 ];
 
 /// The functions the compiler implements itself (checked and compiled by
@@ -103,7 +104,7 @@ pub const NATIVE_TYPES: [(&str, usize); 16] = [
 pub const NATIVE_FUNCTIONS: [&str; 6] = ["send", "self", "send_after", "cancel_timer", "monitor", "demonitor"];
 
 fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
-    let module = parse_tokens(tokens)?;
+    let module = parse_tokens(tokens, lib)?;
     for f in module.natives.iter().filter(|f| f.native) {
         if !lib || module.name != "Core" {
             return Err(CompileError::new(
@@ -123,20 +124,22 @@ fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     Ok(module)
 }
 
-/// Whether `t` has a `stream<T>` in it.
-pub fn holds_stream(t: &Type) -> bool {
+/// The first `stream<T>` or `task<T>` in `t`: "stream" or "task".
+pub fn held_lib_type(t: &Type) -> Option<&'static str> {
     match t {
-        Type::Native(n, ts) => n == "stream" || ts.iter().any(holds_stream),
-        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) | Type::Rec(_, ts) => ts.iter().any(holds_stream),
-        Type::List(e) | Type::Pid(e) | Type::Server(e) => holds_stream(e),
-        Type::Map(k, v) => holds_stream(k) || holds_stream(v),
-        Type::Fn(ps, r) => ps.iter().any(holds_stream) || holds_stream(r),
-        _ => false,
+        Type::Native(n, _) if n == "stream" => Some("stream"),
+        Type::Native(n, _) if n == "task" => Some("task"),
+        Type::Native(_, ts) | Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) | Type::Rec(_, ts) => ts.iter().find_map(held_lib_type),
+        Type::List(e) | Type::Pid(e) | Type::Server(e) => held_lib_type(e),
+        Type::Map(k, v) => held_lib_type(k).or_else(|| held_lib_type(v)),
+        Type::Fn(ps, r) => ps.iter().find_map(held_lib_type).or_else(|| held_lib_type(r)),
+        _ => None,
     }
 }
 
-fn parse_tokens(tokens: Vec<Token>) -> Result<Module> {
+fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     let mut p = Parser::new(tokens, false);
+    p.lib = lib;
     // `namespace` and `use` are only words here, so they stay usable as names.
     let mut namespace = None;
     if p.word("namespace") {
@@ -371,7 +374,7 @@ fn upper_first(s: &str) -> String {
     c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
 }
 
-const BUILTIN_TYPES: [&str; 15] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "ref", "regex", "stream"];
+const BUILTIN_TYPES: [&str; 16] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "ref", "regex", "stream", "task"];
 
 /// Replaces `type` names with their definitions everywhere in the file, and
 /// checks every union.
@@ -702,6 +705,8 @@ struct Parser {
     extra: Vec<Function>,
     /// Reading the definitions of typed clauses after the first.
     in_typed: bool,
+    /// Reading a file of lib/.
+    lib: bool,
     /// Inside an `interface`: a signature with no clauses under it is a
     /// function each implementation writes (`required` is then set).
     in_interface: bool,
@@ -756,7 +761,7 @@ fn body_calls(body: &mut [Stmt], block: &str, own: &[String]) -> Result<()> {
 
 impl Parser {
     fn new(tokens: Vec<Token>, in_server: bool) -> Parser {
-        Parser { tokens, pos: 0, in_server, partial_struct: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, iface_target: String::new(), required: false, current_fn: String::new() }
+        Parser { tokens, pos: 0, in_server, partial_struct: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false }
     }
 
     /// `user?` as a value: the lexer keeps a `?` right after a name in the
@@ -1608,6 +1613,20 @@ impl Parser {
             return Err(self.unexpected("`module` (write `extern module name { ... }` or `extern elixir module Name { ... }`)"));
         }
         self.advance();
+        // `extern module "Potion.task@" as Run`: a run-time module of the
+        // compiler, only in lib.
+        if let Tok::Str(module) = self.peek().clone() {
+            if !self.lib {
+                return Err(CompileError::new("an extern module is named by its name, not a string: `extern module lists { ... }`", self.span()));
+            }
+            self.advance();
+            if !self.word("as") {
+                return Err(self.unexpected("`as` and a name"));
+            }
+            self.advance();
+            let (name, _) = self.ident()?;
+            return self.extern_body(span, module, name, elixir, rust);
+        }
         let (mut target, _) = self.ident()?;
         let mut last = target.clone();
         // A Rust path: `std::cmp`, `my_crate::geometry`.
@@ -1640,6 +1659,11 @@ impl Parser {
         } else {
             last
         };
+        self.extern_body(span, target, name, elixir, rust)
+    }
+
+    /// The `{ ... }` of an extern module: its functions.
+    fn extern_body(&mut self, span: Span, target: String, name: String, elixir: bool, rust: bool) -> Result<ExternModule> {
         self.expect(Tok::LBrace)?;
         let mut functions = Vec::new();
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
@@ -2498,6 +2522,13 @@ impl Parser {
                 }
                 self.expect(Tok::Gt)?;
                 Ok(Type::Native("stream".into(), vec![elem]))
+            }
+            // `task<int>`, `task<void>`: `task` is a type only before `<`.
+            "task" if *self.peek() == Tok::Lt => {
+                self.advance();
+                let result = self.ty()?;
+                self.expect(Tok::Gt)?;
+                Ok(Type::Native("task".into(), vec![result]))
             }
             "pid" => {
                 if !self.eat(&Tok::Lt) {

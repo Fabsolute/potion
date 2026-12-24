@@ -769,6 +769,10 @@ fn compile_units(
     if outputs.iter().any(|o| o.forms.contains(&json)) {
         runtimes.push(runtime(codegen::JSON_MODULE, codegen::JSON_FORMS, "json.erl"));
     }
+    let task = format!("'{}'", codegen::TASK_MODULE);
+    if outputs.iter().any(|o| o.forms.contains(&task)) {
+        runtimes.push(runtime(codegen::TASK_MODULE, codegen::TASK_FORMS, "task.erl"));
+    }
     let topic = format!("'{}'", codegen::TOPIC_MODULE);
     if outputs.iter().any(|o| o.forms.contains(&topic)) {
         runtimes.push(runtime(codegen::TOPIC_MODULE, codegen::TOPIC_FORMS, "topic.erl"));

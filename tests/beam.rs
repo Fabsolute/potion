@@ -3817,7 +3817,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("num", potion::codegen::NUM_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("num", potion::codegen::NUM_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("task", potion::codegen::TASK_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
@@ -4430,6 +4430,140 @@ fn spawn_blocks() {
     let Err(e) = potion::compile_sources_with(vec![(PathBuf::from("U.potion"), src.to_string())], &[], &potion::Options::default()) else { panic!("compiled") };
     let message = e.render();
     assert!(message.contains("`stream<int>` is not one") && message.contains("U.potion:4:16"), "{message}");
+}
+
+#[test]
+fn tasks() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("Tasks.potion");
+    let extra = r#"extern module timer {
+    function sleep(ms: int): :ok;
+}
+
+module T {
+    function later(ms: int, v: int): int {
+        timer.sleep(ms);
+        return v;
+    }
+
+    // A failing element raises at the call (the first in list order, once
+    // those before it are in), and the rest are stopped: 4 never tells
+    // `log`.
+    export function failing(log: pid<int>): Result<list<int>, Failure> {
+        return try Task.map([1, 2, 3, 4], (x) => {
+            if (x == 3) {
+                raise "three";
+            }
+            if (x == 4) {
+                timer.sleep(250);
+                send(log, 4);
+                return 4;
+            }
+            timer.sleep(x == 1 ? 30 : 100);
+            send(log, x);
+            return x;
+        });
+    }
+
+    export function limited(): list<int> -> Task.map_limit([40, 40, 40, 40], 2, (ms) => later(ms, ms));
+
+    export function bad_limit(): Result<list<int>, Failure> {
+        return try Task.map_limit([1], 0, (x) => x);
+    }
+
+    export function empty(): list<int> -> Task.map([], (x: int) => x);
+
+    // A result is taken once.
+    export function twice(): (int, Result<int, Failure>) {
+        const t = Task.start(() => 5);
+        const first = Task.await(t);
+        return (first, try Task.await(t));
+    }
+
+    // A late result does not come to the mailbox; the task is awaited again.
+    export function late(): (Option<int>, int) {
+        const t = Task.start(() => later(30, 7));
+        const early = Task.await_within(t, 1);
+        timer.sleep(50);
+        return (early, Task.await(t));
+    }
+
+    export function stopped(): (Result<int, Failure>, Result<int, Failure>) {
+        const running = Task.start(() => later(1000, 1));
+        const finished = Task.start(() => 2);
+        timer.sleep(10);
+        Task.stop(running);
+        Task.stop(finished);
+        return (try Task.await(running), try Task.await(finished));
+    }
+
+    export function nothing(): :ok {
+        const t = Task.start(() => {
+            timer.sleep(1);
+        });
+        Task.await(t);
+        return :ok;
+    }
+
+    export function start(ms: int): task<int> -> Task.start(() => later(ms, ms));
+
+    export function await(t: task<int>): int -> Task.await(t);
+
+    // The task of a process that ended: stopped with it.
+    export function orphan(to: pid<task<int>>): void {
+        send(to, start(1000));
+    }
+
+    // An error nobody awaited is logged when the starter ends.
+    export function unawaited(): void {
+        const t = Task.start(() => 1 / 0);
+        timer.sleep(10);
+    }
+}
+"#;
+    let dir = out_dir("tasks");
+    build_files(&[("Tasks.potion", &example), ("T.potion", extra)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "begin {Us1, V1} = timer:tc(fun() -> 'Potion.Tasks':total(<<\"tea\">>, <<\"coffee\">>) end), {V1, Us1 < 38000} end =:= {900, true}",
+            "'Potion.Tasks':patient() =:= {none, 300}",
+            "'Potion.Tasks':divided(4) =:= {ok, 25} andalso 'Potion.Tasks':divided(0) =:= {error, {error, <<\"badarith\">>}}",
+            "'Potion.Tasks':prices([<<\"a\">>, <<\"bb\">>, <<\"ccc\">>]) =:= {[100, 200, 300], [100, 200, 300]}",
+            "'Potion.Tasks':stopped() =:= {ok, {error, {exit, <<\"noproc\">>}}}",
+            "begin R2 = 'Potion.T':failing(self()), timer:sleep(300), {R2, [receive X2 -> X2 after 0 -> none end || _ <- [1, 2, 3]]} end =:= {{error, {error, <<\"three\">>}}, [1, 2, none]}",
+            "begin {Us3, V3} = timer:tc(fun() -> 'Potion.T':limited() end), {V3, Us3 >= 75000, Us3 < 150000} end =:= {[40, 40, 40, 40], true, true}",
+            "'Potion.T':bad_limit() =:= {error, {error, <<\"badarg\">>}}",
+            "'Potion.T':empty() =:= []",
+            "'Potion.T':twice() =:= {5, {error, {exit, <<\"noproc\">>}}}",
+            // Also where exits are trapped (a server): nothing is left in the mailbox.
+            "begin process_flag(trap_exit, true), R4 = {'Potion.T':late(), 'Potion.T':limited()}, process_flag(trap_exit, false), {messages, Ms4} = process_info(self(), messages), {R4, Ms4} end =:= {{{none, 7}, [40, 40, 40, 40]}, []}",
+            "'Potion.T':stopped() =:= {{error, {exit, <<\"noproc\">>}}, {error, {exit, <<\"noproc\">>}}}",
+            "'Potion.T':nothing() =:= ok",
+            // Any process may await a task.
+            "begin T5 = 'Potion.T':start(5), {_, M5} = spawn_monitor(fun() -> exit({got, 'Potion.T':await(T5)}) end), receive {'DOWN', M5, _, _, R5} -> R5 end end =:= {got, 5}",
+            "begin Me6 = self(), spawn(fun() -> 'Potion.T':orphan(Me6) end), T6 = receive X6 -> X6 end, timer:sleep(20), is_process_alive(T6) end =:= false",
+        ],
+    );
+    let cases: &[(&str, &str)] = &[
+        ("module U { export function f(a: task<int> | task<string>): int { return 1; } }", "cannot be told apart at run time"),
+        ("module U { export function f(a: task<int> | pid<int>): int { return 1; } }", "cannot be told apart at run time"),
+        ("extern module m { function g(s: task<int>): int; }\nmodule U { export function f(): int { return 1; } }", "cannot use a `task` in an `extern` declaration yet"),
+        ("module U { export pure function f(a: task<int>): int64 { return 1; } }", "`task<int>` can never be used in a pure function"),
+        ("module U { export function f(): string { return Json.encode(Task.start(() => 1)); } }", "has no JSON form"),
+        ("module U { export function f(): string { const t = Task.start(() => {}); return Task.await_within(t, 1); } }", "found `:ok | :none`"),
+        ("extern module \"Potion.task@\" as R { function start(): int; }\nmodule U { export function f(): int { return 1; } }", "an extern module is named by its name, not a string"),
+    ];
+    for (src, expected) in cases {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+    let warned = potion::compile_sources_with(vec![(PathBuf::from("U.potion"), "module U { export function f() { Task.start(() => 1); } }".to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    let warnings: Vec<String> = warned.iter().flat_map(|o| o.warnings.iter().map(|w| w.message.clone())).collect();
+    assert!(warnings.iter().any(|w| w.contains("use `spawn { ... }`")), "{warnings:?}");
 }
 
 #[test]

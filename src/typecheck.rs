@@ -381,10 +381,11 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
                 }
             }
             generic_signature(&f.type_params, &f.params, &f.ret, false, &f.name, f.span)?;
-            // How a stream works at run time is the lib's own business yet.
+            // How a stream or a task works at run time is the lib's own
+            // business yet.
             let lib = crate::builtin::FILES.iter().any(|(file, _)| file.strip_suffix(".potion") == Some(module.name.as_str()));
-            if !lib && f.params.iter().map(|p| &p.ty).chain(std::iter::once(&f.ret)).any(crate::parser::holds_stream) {
-                return Err(CompileError::new(format!("cannot use a `stream` in an `extern` declaration yet (`{}`)", f.name), f.span));
+            if let Some(held) = f.params.iter().map(|p| &p.ty).chain(std::iter::once(&f.ret)).find_map(crate::parser::held_lib_type).filter(|_| !lib) {
+                return Err(CompileError::new(format!("cannot use a `{held}` in an `extern` declaration yet (`{}`)", f.name), f.span));
             }
             // A run-time check sees a reference, not its tag.
             if !ext.rust && !f.unchecked {
@@ -1405,6 +1406,12 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
                 if let Some(Type::Struct(name, _)) = &expr.ty {
                     out.push(Warning::new(
                         format!("this `{name}` is not used: a call does not change a struct, it gives a new one (write `let x = ...;`)"),
+                        *span,
+                    ));
+                }
+                if matches!(&expr.ty, Some(Type::Native(n, _)) if n == "task") {
+                    out.push(Warning::new(
+                        "the result of this task is never asked for: to run work without waiting for it, use `spawn { ... }`",
                         *span,
                     ));
                 }
@@ -3222,6 +3229,26 @@ impl FnCtx<'_> {
                         format!("`{func}` is a {} of server `{m}`: call it on a running server, as in `let s = {m}.start(); s.{func}(...)`", handler_word(h)),
                         span,
                     ));
+                }
+                // `Task.await_within` of a `task<void>`: `:ok | :none`.
+                if sig.lib && m == "Task" && func == "await_within" && args.len() == 2 {
+                    if let Type::Native(n, ts) = self.expr(&mut args[0].clone(), scopes)? {
+                        if n == "task" && ts[0] == Type::Void {
+                            self.expr(&mut args[0], scopes)?;
+                            let mt = self.expr(&mut args[1], scopes)?;
+                            coerce(&Type::Int, &mut args[1], &mt)?;
+                            e.kind = ExprKind::ExternCall(ExternCall {
+                                module: crate::codegen::TASK_MODULE.into(),
+                                function: "await_within_void".into(),
+                                args: std::mem::take(args),
+                                check: false,
+                                rust: None,
+                            });
+                            let t = Type::Union(vec![Type::AtomLit("ok".into()), Type::AtomLit("none".into())]);
+                            e.ty = Some(t.clone());
+                            return Ok(t);
+                        }
+                    }
                 }
                 let ty = self.call(&format!("{m}.{func}"), sig, args, scopes, span)?;
                 if let Some(ext) = &sig.external {
@@ -5835,7 +5862,7 @@ impl FnCtx<'_> {
             coerce(&want, arg, at)?;
         }
         let ret = subst(&sig.ret)?;
-        if sig.ret != Type::Void && !unknown_ok(&ret) {
+        if sig.ret != Type::Void && !unknown_ok(&ret) && !(ret == Type::Void && sig.type_params.iter().all(|p| bound.contains_key(p))) {
             let missing: Vec<&String> = sig.type_params.iter().filter(|p| !bound.contains_key(*p)).collect();
             let what = missing.first().map(|p| format!("`{p}`")).unwrap_or_else(|| "a type parameter".into());
             return Err(CompileError::new(
@@ -5996,6 +6023,11 @@ fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut HashMap<String, V
         (Type::Rec(..), a) => collect_vars(&p.unfold(), a, vars, out),
         (p, Type::Rec(..)) if !matches!(p, Type::Var(_)) => collect_vars(p, &a.unfold(), vars, out),
         (Type::List(pe), Type::List(ae)) => collect_vars(pe, ae, vars, out),
+        // A `task<void>` is a real one: its `T` is `void`.
+        (Type::Native(pn, ps), Type::Native(an, az)) if pn == "task" && an == "task" && matches!(&ps[0], Type::Var(n) if vars.contains(n)) && az[0] == Type::Void => {
+            let Type::Var(n) = &ps[0] else { unreachable!() };
+            out.entry(n.clone()).or_default().push(Type::Void);
+        }
         (Type::Native(pn, ps), Type::Native(an, az)) if pn == an && ps.len() == az.len() => {
             ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
         }
@@ -7472,7 +7504,7 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
         (Type::Map(..), Type::Map(bk, _)) if **bk == Type::Void => true,
         (Type::List(a), Type::List(b)) => fits(a, b),
         // A stream only gives its elements.
-        (Type::Native(a, xs), Type::Native(b, ys)) if a == "stream" && b == "stream" => fits(&xs[0], &ys[0]),
+        (Type::Native(a, xs), Type::Native(b, ys)) if a == b && (a == "stream" || a == "task") => fits(&xs[0], &ys[0]),
         (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| fits(a, b)),
         (Type::Map(ak, av), Type::Map(bk, bv)) => fits(ak, bk) && fits(av, bv),
         (Type::Struct(a, xs), Type::Struct(b, ys)) => a == b && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| fits(x, y)),

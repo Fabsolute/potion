@@ -73,6 +73,12 @@ module Core {
     // functions yet.
     export native type stream<T>;
 
+    // Work running in another process, whose result of type `T` is asked
+    // for later (see lib/Task.potion): `Task.start(() => ...)`. Like a
+    // `pid<T>`, two task types cannot form a union, and a task is not
+    // usable in pure functions.
+    export native type task<T>;
+
     // Sends `message` to the process `to` after `ms` milliseconds (as
     // `erlang:send_after`). Checked like `send`. Gives the timer, for
     // `cancel_timer`; it may be left unused.
