@@ -5009,6 +5009,63 @@ fn defer_cleanup() {
 }
 
 #[test]
+fn match_body() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("match_body");
+    let outs = build_bodies(&[("MatchBody.potion", &read_example("MatchBody.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &["'Potion.MatchBody':demo() =:= {[zero, digit, other], {ok, <<\"c\">>}, [<<\"got 1\">>, <<\"failed: no\">>], true, [flat, square, oblong], 5}"],
+    );
+    // `inline`, `void` (a `match` statement), `receives`, a tuple parameter,
+    // `|` across parameters, the parameter names in arms.
+    let src = "module M {\n\
+        inline function double(n: int): int match { x -> x * 2 }\n\
+        function tell(n: int) receives string match {\n\
+            0 -> send(self(), \"zero\"),\n\
+            _ -> {\n\
+                send(self(), \"other ${n}\");\n\
+            },\n\
+        }\n\
+        export function pick(a: int, b: int): int match { (1, x) | (x, 1) -> x, _ -> a + b }\n\
+        export function unwrap(r: (:ok, int) | (:error, string)): int match { (:ok, n) -> n, (:error, e) -> -String.length(e) }\n\
+        export function run(): (int, list<int>, list<int>, list<string>) receives string {\n\
+            tell(0);\n\
+            tell(3);\n\
+            const got = [receive { m -> m }, receive { m -> m }];\n\
+            return (double(4), [pick(1, 7), pick(7, 1), pick(2, 3)], [unwrap((:ok, 3)), unwrap((:error, \"abc\"))], got);\n\
+        }\n\
+    }\n";
+    let dir2 = out_dir("match_body_more");
+    let outs = build_bodies(&[("M.potion", src)], &potion::Options::default(), &dir2);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(&dir2, &["'Potion.M':run() =:= {8, [7, 7, 5], [3, -3], [<<\"zero\">>, <<\"other 3\">>]}"]);
+    let errors = [
+        ("function f(a: int, b: int): int match { (1, 2, 3) -> 1, _ -> 0 }", "this arm has 3 patterns for the 2 parameters (a, b)"),
+        ("function f(a: int, b: int): int match { x -> 1 }", "one pattern per parameter, as in `(a, b)`"),
+        ("function f(a: int, b: int): int match { (1, _) as t -> 1, _ -> 0 }", "one pattern per parameter"),
+        ("function f(): int match { _ -> 1 }", "this one has none"),
+        ("function f((a, b): (int, int)): int match { _ -> 1 }", "plain names"),
+        ("function f(a: int): int match (a) { _ -> 1 }", "no value in parentheses"),
+        ("function f(a: int): int match { _ -> 1 };", "without `;`"),
+        ("function f(a: int): int match { 1 -> 1 }", "does not cover every `int`"),
+        ("function f(a: int): int match { _ -> 1, 2 -> 2 }", "can never run"),
+        ("function f(a: int): int match { _ -> 1 }\nfunction f(b: int): int match { _ -> 2 }", "defined twice"),
+        ("function f(a: int): int match { _ -> { a; } }", "return"),
+        ("pure function f(a: int64): int64 match { _ -> 1 }", "cannot use `match`"),
+    ];
+    for (body, expected) in errors {
+        let src = format!("module Q {{ {body}\n export function z(): int {{ return 0; }} }}");
+        let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
+        assert!(message.contains(expected), "{body}: {message}");
+    }
+}
+
+#[test]
 fn file_and_path() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

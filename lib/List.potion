@@ -19,30 +19,24 @@ extern module erlang {
 
 module List {
     // The first element, or `:none` for an empty list.
-    export function first<T>(xs: list<T>): Option<T> {
-        return match (xs) {
-            [] -> :none,
-            [x, ..._] -> (:ok, x),
-        };
+    export function first<T>(xs: list<T>): Option<T> match {
+        [] -> :none,
+        [x, ..._] -> (:ok, x),
     }
 
     // The last element, or `:none` for an empty list.
-    export function last<T>(xs: list<T>): Option<T> {
-        return match (xs) {
-            [] -> :none,
-            [x] -> (:ok, x),
-            [_, ...rest] -> last(rest),
-        };
+    export function last<T>(xs: list<T>): Option<T> match {
+        [] -> :none,
+        [x] -> (:ok, x),
+        [_, ...rest] -> last(rest),
     }
 
     // The element at `index` (0 is the first), or `:none` if there is none.
-    export function nth<T>(xs: list<T>, index: int): Option<T> {
-        return match (xs) {
-            [] -> :none,
-            _ if index < 0 -> :none,
-            [x, ..._] if index == 0 -> (:ok, x),
-            [_, ...rest] -> nth(rest, index - 1),
-        };
+    export function nth<T>(xs: list<T>, index: int): Option<T> match {
+        ([], _) -> :none,
+        (_, i) if i < 0 -> :none,
+        ([x, ..._], 0) -> (:ok, x),
+        ([_, ...rest], i) -> nth(rest, i - 1),
     }
 
     // The number of elements.

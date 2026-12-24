@@ -1,0 +1,60 @@
+// Functions whose body is a `match` on their parameters: `match { ... }`
+// after the signature, one pattern per parameter in each arm.
+// Run: potion run examples/MatchBody.potion demo
+
+struct Rect(w: int, h: int) {
+    // One parameter: each arm is its pattern.
+    export function kind(r: Rect): atom match {
+        Rect(w: 0) | Rect(h: 0) -> :flat,
+        Rect(w, h) if w == h -> :square,
+        _ -> :oblong,
+    }
+}
+
+server Tally(count: int = 0) {
+    // Several parameters: one pattern each, in order; the names stay usable.
+    export cast add(state: Tally, by: int): Tally match {
+        (_, 0) -> state,
+        _ -> {...state, count: state.count + by},
+    }
+
+    export call get(state: Tally): (int, Tally) {
+        return (state.count, state);
+    }
+}
+
+module MatchBody {
+    export function classify(n: int): atom match { 0 -> :zero, 1..9 -> :digit, _ -> :other }
+
+    export function nth<T>(xs: list<T>, index: int): Option<T> match {
+        ([], _) -> :none,
+        ([x, ..._], 0) -> (:ok, x),
+        ([_, ...rest], i) if i > 0 -> nth(rest, i - 1),
+        _ -> :none,
+    }
+
+    // A block arm returns like a function body.
+    export function describe(r: Result<int, string>): string match {
+        (:ok, n) -> "got ${n}",
+        (:error, reason) -> {
+            const short = String.length(reason) < 10;
+            return short ? "failed: ${reason}" : "failed";
+        },
+    }
+
+    // `==a`: the second argument equals the first.
+    export function same(a: int, b: int): bool match {
+        (_, ==a) -> true,
+        _ -> false,
+    }
+
+    export function demo(): (list<atom>, Option<string>, list<string>, bool, list<atom>, int) {
+        const tally = Tally.start();
+        tally.add(2);
+        tally.add(0);
+        tally.add(3);
+        return ([classify(0), classify(7), classify(42)], nth(["a", "b", "c"], 2),
+            [describe((:ok, 1)), describe((:error, "no"))], same(4, 4),
+            [Rect(w: 0, h: 3).kind(), Rect(w: 2, h: 2).kind(), Rect(w: 2, h: 5).kind()], tally.get());
+    }
+}

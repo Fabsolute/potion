@@ -1022,6 +1022,55 @@ module Functions {
 - Functions may be recursive and call each other in any order.
 - A call whose result is not used is a statement (`twice(n);`).
 
+### Functions with a `match` body
+
+```potion
+module Shapes {
+    export function classify(n: int): atom match { 0 -> :zero, 1..9 -> :digit, _ -> :other }
+
+    export function nth<T>(xs: list<T>, index: int): Option<T> match {
+        ([], _) -> :none,
+        ([x, ..._], 0) -> (:ok, x),
+        ([_, ...rest], i) if i > 0 -> nth(rest, i - 1),
+        _ -> :none,
+    }
+
+    export function area(shape: (:circle, float) | (:rect, float, float)): float match {
+        (:circle, r) -> 3.14159 * r * r,
+        (:rect, w, h) -> w * h,
+    }
+
+    function log(code: int) match {
+        0 -> File.append("log.txt", "ok\n"),
+        _ -> {
+            File.append("log.txt", "failed ${code}\n");
+        },
+    }
+}
+```
+
+- `match { ... }` after the signature, in place of the body, matches the
+  parameters: it is the body `return match (n) { ... };` with one
+  parameter, and `return match (a, b) { ... };` with several (no tuple is
+  built at run time). In a function without a return type it is a `match`
+  statement.
+- With one parameter each arm is that parameter's pattern (a tuple
+  parameter matches as `(:ok, n)`). With several, each arm has one pattern
+  per parameter, in parentheses and in order; `_` alone matches them all.
+  Another number of patterns, or a single name or `as` for the whole
+  group, is an error.
+- Everything about `match` holds: arms must cover every value, an arm that
+  can never run is an error, guards, `|`, `as` and `==id` work, a block arm
+  must `return`, and the arm types come from the return type.
+- The parameter names stay usable in guards and arms (`_ -> (:other,
+  reason)`). The parameters must be plain names (no `(w, h): (int, int)`),
+  and there is at least one.
+- It works for every Potion function with a body: in modules, structs and
+  servers (`call`, `cast`, `receive`), `inline` ones and ones that
+  `receives`; not lambdas. There is no `;` after the `}`. A name still has
+  one definition: a second `function nth` is an error, not another case.
+- Pure functions cannot have one yet, as they cannot use `match`.
+
 ### `inline` functions
 
 An `inline function` is copied into every call, and the function itself is

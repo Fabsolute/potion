@@ -1621,6 +1621,8 @@ impl Parser {
                 return Err(CompileError::new(format!("the compiler has no built-in function `{name}`"), span));
             }
             Vec::new()
+        } else if *self.peek() == Tok::Match {
+            self.match_body(&with_patterns, &ret)?
         } else {
             self.block()?
         };
@@ -1638,6 +1640,63 @@ impl Parser {
             return Err(CompileError::new("an `inline` function cannot take messages (`receives`): it has no process of its own", span));
         }
         Ok(Function { visibility, pure, native, inline, name, type_params, params, ret, receives, handler, body, span })
+    }
+
+    /// `match { ... }` in place of a function's body: the body `return
+    /// match (a, b) { ... };` (a `match` statement in a `void` function),
+    /// with one pattern per parameter in each arm, or the parameter's own
+    /// pattern when there is one parameter.
+    fn match_body(&mut self, params: &[(Param, Option<Pattern>)], ret: &Type) -> Result<Vec<Stmt>> {
+        let span = self.advance().span;
+        if params.is_empty() {
+            return Err(CompileError::new("a function with a `match` body matches its parameters, and this one has none: write a `{ ... }` body", span));
+        }
+        if let Some((p, _)) = params.iter().find(|(_, pat)| pat.is_some()) {
+            return Err(CompileError::new(
+                "a function with a `match` body takes its parameters by plain names: take this one apart in the arms instead",
+                p.span,
+            ));
+        }
+        if *self.peek() != Tok::LBrace {
+            return Err(self.unexpected("`{` after `match`: a function's `match` body has no value in parentheses, it matches the parameters"));
+        }
+        self.advance();
+        let names: Vec<String> = params.iter().map(|(p, _)| p.name.clone()).collect();
+        let var = |p: &Param| Expr::new(ExprKind::Var(p.name.clone()), p.span);
+        let value = match params {
+            [(p, _)] => var(p),
+            _ => Expr::new(ExprKind::Tuple(params.iter().map(|(p, _)| var(p)).collect()), span),
+        };
+        let m = self.arms(value, span, false)?;
+        if names.len() > 1 {
+            let ExprKind::Match(_, arms) = &m.kind else { unreachable!() };
+            let shown = format!("({})", names.join(", "));
+            for arm in arms {
+                for alt in arm.pattern.alternatives() {
+                    match &alt {
+                        Pattern::Skip => {}
+                        Pattern::Tuple(items, _) if items.len() == names.len() => {}
+                        Pattern::Tuple(items, s) => {
+                            return Err(CompileError::new(
+                                format!("this arm has {} patterns for the {} parameters {shown}: one pattern each, in order", items.len(), names.len()),
+                                *s,
+                            ))
+                        }
+                        p => {
+                            return Err(CompileError::new(
+                                format!("an arm of a `match` body takes one pattern per parameter, as in `{}`; the parameters' own names stay usable in the arm", shown),
+                                p.span().unwrap_or(arm.span),
+                            ))
+                        }
+                    }
+                }
+            }
+        }
+        if *self.peek() == Tok::Semi {
+            return Err(CompileError::new("a `match` body ends with its `}`, without `;`", self.span()));
+        }
+        let stmt_span = m.span;
+        Ok(vec![if *ret == Type::Void { Stmt::Expr { expr: m, span: stmt_span } } else { Stmt::Return { value: Some(m), span: stmt_span } }])
     }
 
     /// `<T, U>` after the name of a function or a type, if present.
