@@ -1212,6 +1212,15 @@ fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<C
                     ..Default::default()
                 });
             }
+            // `call get(key: string): T` of a server interface: as written
+            if interface && c.kind == SymbolKind::METHOD && !ctor {
+                return Some(CompletionItem {
+                    label: c.name.clone(),
+                    kind: Some(if dot { CompletionItemKind::METHOD } else { CompletionItemKind::FUNCTION }),
+                    detail: Some(detail),
+                    ..Default::default()
+                });
+            }
             if ctor || c.kind != SymbolKind::FUNCTION {
                 return None;
             }
@@ -1973,6 +1982,8 @@ fn missing_interface_functions(text: &str, path: Option<&Path>, tdp: &TextDocume
         // The word after `for`: what stands for the struct.
         let Some(f) = (id.span.0..id.span.1).find(|&k| r.tokens[k].text == "for") else { continue };
         let me = r.tokens[f + 1].text.clone();
+        // A server writes `export call`/`export cast` with its state first.
+        let for_server = me == "server";
         for (fname, sym) in &id.functions {
             let def = r.symbols[*sym].def;
             // Only those without a body: the head ends in `;`.
@@ -1991,6 +2002,38 @@ fn missing_interface_functions(text: &str, path: Option<&Path>, tdp: &TextDocume
                 continue;
             }
             let Some(sig) = entry.children.as_deref().unwrap_or_default().iter().find(|c| &c.name == fname).and_then(|c| c.detail.clone()) else { continue };
+            // `call (key: string): T timeout 1000` (a server interface)
+            let (kind, sig) = match sig.split_once(' ').filter(|(k, _)| matches!(*k, "call" | "cast")) {
+                Some((k, rest)) => (k.to_string(), rest.to_string()),
+                None => ("function".to_string(), sig),
+            };
+            let server = sd.kind == resolve::DeclKind::Server;
+            let sig = if server {
+                // the state first: in place of the `T` of an ordinary
+                // interface, or added to a server interface's call
+                let state = format!("state: {name}");
+                let inner = sig.strip_prefix('(').unwrap_or(&sig);
+                let inner = if for_server {
+                    inner.to_string()
+                } else {
+                    // without the first parameter (the `T`)
+                    match inner.find([',', ')']) {
+                        Some(e) if inner[e..].starts_with(',') => inner[e + 1..].trim_start().to_string(),
+                        Some(e) => inner[e..].to_string(),
+                        None => inner.to_string(),
+                    }
+                };
+                let sep = if inner.starts_with(')') { "" } else { ", " };
+                let mut s = format!("({state}{sep}{inner}");
+                // a cast gives the new state
+                if kind == "cast" && !s.ends_with(&format!(": {name}")) {
+                    s.push_str(&format!(": {name}"));
+                }
+                s
+            } else {
+                sig
+            };
+            let kind = if server && kind == "function" { "call".to_string() } else { kind };
             // `(s: T): float` → `(s: Circle): float`
             let mut out = String::new();
             let mut word = String::new();
@@ -2005,11 +2048,11 @@ fn missing_interface_functions(text: &str, path: Option<&Path>, tdp: &TextDocume
             }
             let sig = out.trim_end().to_string();
             items.push(CompletionItem {
-                label: format!("export function {fname}"),
+                label: format!("export {kind} {fname}"),
                 kind: Some(CompletionItemKind::SNIPPET),
                 detail: Some(format!("{sig} (for {i})")),
                 filter_text: Some(fname.clone()),
-                insert_text: Some(format!("export function {fname}{sig} -> ")),
+                insert_text: Some(format!("export {kind} {fname}{sig} -> ")),
                 sort_text: Some(format!("0{fname}")),
                 ..Default::default()
             });
@@ -3044,7 +3087,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 children: None,
             });
         }
-        let handler_head = in_kind(SymbolKind::CLASS)
+        let handler_head = (in_kind(SymbolKind::CLASS) || in_kind(SymbolKind::INTERFACE))
             && i > 0
             && matches!(toks[i - 1].text.as_str(), "{" | "}" | ";" | "export")
             && ((matches!(t, "call" | "cast") && name.kind == potion_fmt::Kind::Word && next(i + 2) == "(") || (t == "receive" && next(i + 1) == "("));
@@ -3849,6 +3892,34 @@ mod tests {
         assert_eq!(labels, ["empty", "add", "name"]);
         let header = "module M {\n    function f<T: Mo\n}\n";
         assert_eq!(bound_completions(header, &tdp(1, 20)).len(), 1);
+    }
+
+    #[test]
+    fn server_interfaces() {
+        let src = "interface Store for server {\n    call get(key: string): Option<string>;\n    cast put(key: string, value: string);\n    call size(): int timeout 1000;\n}\n\ninterface Describe for T {\n    function describe(d: T): string;\n}\n\nserver Mem(items: map<string, string> = {}): Store, Describe {\n    export call get(state: Mem, key: string): Option<string> -> Map.get(state.items, key);\n    \n}\n\nmodule M {\n    function fill(s: Store): Option<string> {\n        s.put(\"a\", \"1\");\n        return s.get(\"a\");\n    }\n}\n";
+        let r = resolve_typed(None, src).unwrap();
+        let line = |n: usize| src.lines().nth(n).unwrap();
+        let tok = |n: usize, needle: &str| r.token_at(n, line(n).find(needle).unwrap()).unwrap();
+        let def = |n: usize, needle: &str| r.tokens[r.symbols[r.refs[&tok(n, needle)]].def].line - 1;
+        assert_eq!(def(17, "put"), 2);
+        assert_eq!(def(18, "get"), 1);
+        assert_eq!(item_hover(src, &r, r.refs[&tok(3, "size")]).unwrap(), "call size(): int timeout 1000");
+        let labels = |items: Vec<CompletionItem>| items.into_iter().map(|i| i.label).collect::<Vec<_>>();
+        assert_eq!(labels(members_anywhere(src, None, &r, "Store", true, false).unwrap()), ["get", "put", "size"]);
+        // in the server: `export call`/`export cast`, the state first
+        let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///M.potion".parse().unwrap() }, position: Position::new(12, 4) };
+        let texts: Vec<String> = missing_interface_functions(src, None, &tdp)
+            .into_iter()
+            .filter_map(|i| match i.text_edit? { CompletionTextEdit::Edit(e) => Some(e.new_text), _ => None })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "export cast put(state: Mem, key: string, value: string): Mem -> ",
+                "export call size(state: Mem): int timeout 1000 -> ",
+                "export call describe(state: Mem): string -> ",
+            ]
+        );
     }
 
     #[test]

@@ -1248,7 +1248,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
     // walked like functions. Gives the token of the handler's name (or of
     // `receive`).
     let handler_at = |structs: &HashMap<String, StructDecl>, i: usize| -> Option<usize> {
-        let in_server = struct_at(structs, i).is_some_and(|s| structs[&s].kind == DeclKind::Server);
+        // (also `call get(key: string): T;` in `interface Store for server`)
+        let in_server = struct_at(structs, i).is_some_and(|s| matches!(structs[&s].kind, DeclKind::Server | DeclKind::Interface));
         let head = i > 0 && matches!(txt(i - 1), "{" | "}" | ";" | "export");
         if !(in_server && head) {
             return None;
