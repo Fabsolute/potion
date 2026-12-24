@@ -152,7 +152,17 @@ module.exports = grammar({
     // Contextual: only a keyword right after `extern`.
     elixir: _ => 'elixir',
 
-    extern_body: $ => seq('{', repeat($.extern_function), '}'),
+    extern_body: $ => seq('{', repeat(choice($.extern_function, $.extern_struct)), '}'),
+
+    // `export struct Conn(method: string, status: int | #nil);` in an
+    // `extern elixir module`: an Elixir struct's listed fields.
+    extern_struct: $ => seq(
+      optional(field('visibility', $.visibility)),
+      'struct',
+      field('name', $.identifier),
+      field('fields', alias($.server_fields, $.struct_fields)),
+      ';',
+    ),
 
     extern_function: $ => seq(
       // `export`: shared with every file of the project.

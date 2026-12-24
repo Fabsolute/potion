@@ -64,6 +64,12 @@
   ("as" @context.extra
    alias: (identifier) @context.extra)?) @item
 
+(extern_struct
+  (visibility)? @context
+  "struct" @context
+  name: (identifier) @name
+  fields: (struct_fields) @context.extra) @item
+
 (extern_function
   (visibility)? @context
   (unchecked)? @context

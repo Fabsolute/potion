@@ -5983,3 +5983,71 @@ module Core {
           (identifier))
         (arrow_body
           (identifier))))))
+
+================================================================================
+Extern structs
+================================================================================
+
+extern elixir module Plug.Conn as PlugConn {
+    export struct Conn(method: string, path_info: list<string>, status: int | #nil);
+    struct Upload(path: string);
+    function send_resp(conn: Conn, status: int, body: string): Conn;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (extern_module
+    (elixir)
+    (dotted_name
+      (identifier)
+      (identifier))
+    (identifier)
+    (extern_body
+      (extern_struct
+        (visibility)
+        (identifier)
+        (struct_fields
+          (struct_field
+            (field_name)
+            (type
+              (identifier)))
+          (struct_field
+            (field_name)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier)))))
+          (struct_field
+            (field_name)
+            (type
+              (union_type
+                (type
+                  (identifier))
+                (type
+                  (atom)))))))
+      (extern_struct
+        (identifier)
+        (struct_fields
+          (struct_field
+            (field_name)
+            (type
+              (identifier)))))
+      (extern_function
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))))))
