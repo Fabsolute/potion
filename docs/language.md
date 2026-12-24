@@ -2485,6 +2485,7 @@ module LibTour {
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
 | `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `:ok \| (:error, FileError)`; `exists(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
 | `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)` |
+| `Regex` | `matches(text, re)`: `bool`; `find(text, re)`: `Option<string>`; `find_all(text, re)`: `list<string>`; `replace(text, re, with)`, `split(text, re)`; `captures(text, re)`: `Option<list<string>>`; `parse(pattern, flags = "")`: `Option<regex>` (see [regular expressions](#regular-expressions)) |
 | `Option` | `unwrap_or(o, default)`, `map(o, f)` |
 | `Result` | `map(r, f)`, `map_error(r, f)`, `unwrap_or(r, default)` |
 
@@ -2570,6 +2571,58 @@ module Notes {
   part (`"."` for a bare name).
 - Reading a big file in parts (line by line) is not there yet. Pure
   functions cannot use `File` or `Path`.
+
+### Regular expressions
+
+```potion
+module Dates {
+    export function parts(text: string): Option<list<string>> {
+        return Regex.captures(text, r"(\d{4})-(\d{2})-(\d{2})");
+    }
+
+    export function shout(text: string): string {
+        return text |> Regex.replace(r"\b(tea|coffee)\b"i, "$1!");
+    }
+
+    export function has_word(text: string, word: string): bool {
+        const (:ok, re) = Regex.parse("\\b${word}\\b", "i") else {
+            return false;
+        };
+        return Regex.matches(text, re);
+    }
+}
+```
+
+- `r"\d+"` is a value of type `regex`. Nothing inside is an escape and
+  there is no `${...}`: the pattern goes to the regex engine as written,
+  so `r"\d"` is a digit. `\"` writes a `"` (the engine reads it as `"`).
+- Flags follow the closing quote, with no space: `i` ignores case, `m`
+  makes `^` and `$` match at each line, `s` lets `.` match a newline, as
+  in `r"^hello"im`. Another letter, or one written twice, is an error;
+  there is no `g` (the functions say whether they take every match).
+  `(?i)` in the pattern works too.
+- The engine is Erlang's `re` (PCRE, and PCRE2 from OTP 28), with Unicode
+  on: `.` is a character, and `\w` and `\d` know letters and digits beyond
+  ASCII. A literal that is not a valid pattern is an error when the
+  program is built, pointing at the place in the pattern.
+- The functions take the text first, so they chain with `|>`:
+  `matches` says whether the pattern matches anywhere; `find` gives the
+  first match and `find_all` every match (not overlapping); `split` gives
+  the parts between the matches (empty ones too, without the matches or
+  their groups); `captures` gives the groups of the first match (`""` for a
+  group that took no part, `[]` for a pattern without groups).
+- `replace(text, re, with)` replaces every match; in `with`, `$0` is the
+  whole match, `$1` to `$9` its groups and `$$` a `$`.
+- `Regex.parse(pattern, flags)` makes a regex from text known only when
+  the program runs, with flags as a string (`"im"`), or gives `:none` for
+  a bad pattern or flag. Its text is a normal string, so a backslash is
+  written `\\` there: `Regex.parse("\\d+")`.
+- Regexes cannot be compared with `==` and are not patterns of `match`.
+  Pure functions cannot use them.
+- A literal is compiled the first time it is used on each node and kept
+  (in `persistent_term`), so a program built with one Erlang/OTP version
+  runs on another. A regex from `parse` is compiled for the node that made
+  it: send its text, not the regex, to another node.
 
 `lib/Core.potion` also declares the types the compiler implements itself,
 as `export native type int;`, `export native type list<T>;` and so on, so

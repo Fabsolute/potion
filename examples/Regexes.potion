@@ -1,0 +1,39 @@
+// Regular expressions: `r"..."` literals (checked when the program is
+// built), flags after the closing quote, and the functions of `Regex`.
+// Run: potion run examples/Regexes.potion demo
+
+module Regexes {
+    // A literal may be a default, like any constant.
+    export function words(text: string, word: regex = r"\w+"): list<string> {
+        return Regex.find_all(text, word);
+    }
+
+    // `(year, month, day)` from text such as "due 2025-03-14".
+    export function date(text: string): Option<(int, int, int)> {
+        const [y, m, d] = Regex.captures(text, r"(\d{4})-(\d{2})-(\d{2})")? else {
+            return :none;
+        };
+        return (:ok, (Int.parse(y)?, Int.parse(m)?, Int.parse(d)?));
+    }
+
+    // A pattern known only when the program runs.
+    export function count(text: string, word: string): int {
+        const (:ok, re) = Regex.parse("\\b${word}\\b", "i") else {
+            return 0;
+        };
+        return List.length(Regex.find_all(text, re));
+    }
+
+    export function demo(): (bool, list<string>, Option<(int, int, int)>, string, list<string>, int, Option<string>) {
+        const text = "Tea at 4, coffee at 10. TEA again!";
+        return (
+            text |> Regex.matches(r"^tea"i),
+            words("Çay ve kahve"),
+            date("due 2025-03-14"),
+            text |> Regex.replace(r"(\d+)", "[$1]"),
+            "a, b;c" |> Regex.split(r"[,;]\s*"),
+            count(text, "tea"),
+            "line one\nline two" |> Regex.find(r"^line t\w+$"m),
+        );
+    }
+}

@@ -1,0 +1,208 @@
+// Regular expressions: `r"\d+"` (with flags after it: `r"^hi"i`), or
+// `Regex.parse(text)` for a pattern known only when the program runs. The
+// text comes first, so the functions chain with `|>`.
+//
+// A regex value is `{'$potion_regex', Pattern, Options, Compiled}`: a
+// literal leaves `Compiled` as `none` and is compiled where it is first
+// used, then kept in `persistent_term` (one entry for each literal), so
+// it works on any Erlang/OTP version and node; `parse` compiles at once.
+extern module re {
+    unchecked function compile(pattern: string, options: list<atom>): (:ok, regex) | (:error, (list<int>, int));
+    unchecked function replace(text: string, pattern: regex, with: string, options: list<atom | (atom, atom)>): string;
+}
+extern module re as Test {
+    unchecked function run(text: string, pattern: regex, options: list<(atom, atom)>): :match | :nomatch;
+}
+extern module re as Parts {
+    unchecked function run(text: string, pattern: regex, options: list<(atom, atom, atom)>): (:match, list<string>) | :nomatch;
+}
+extern module re as All {
+    unchecked function run(text: string, pattern: regex, options: list<atom | (atom, atom, atom)>): (:match, list<list<string>>) | :nomatch;
+}
+extern module re as Places {
+    unchecked function run(text: string, pattern: regex, options: list<atom | (atom, atom, atom)>): (:match, list<list<(int, int)>>) | :nomatch;
+}
+extern module erlang {
+    unchecked function element(n: int, value: regex): string;
+    unchecked function byte_size(text: string): int;
+    unchecked function binary_part(text: string, start: int, length: int): string;
+    unchecked function error(reason: (:bad_regex, string, string)): void;
+}
+extern module erlang as Options {
+    unchecked function element(n: int, value: regex): list<atom>;
+}
+extern module erlang as Compiled {
+    unchecked function element(n: int, value: regex): :none | regex;
+    unchecked function hd(values: list<(atom, string, list<atom>, regex)>): regex;
+}
+// A compiled pattern is not a regex value (it is what `re` makes), so the
+// arms below take it as it is.
+extern module erlang as Found {
+    unchecked function hd(values: list<:none | regex>): regex;
+}
+extern module unicode {
+    unchecked function characters_to_list(text: string): list<int>;
+    unchecked function characters_to_binary(chars: list<int>): string;
+}
+extern module persistent_term {
+    unchecked function get(key: (atom, string, list<atom>), default: :none): :none | regex;
+    unchecked function put(key: (atom, string, list<atom>), value: regex): void;
+}
+
+module Regex {
+    // Whether `pattern` matches somewhere in `text`.
+    export function matches(text: string, pattern: regex): bool {
+        return Test.run(text, compiled(pattern), [(:capture, :none)]) == :match;
+    }
+
+    // The first part of `text` that `pattern` matches.
+    export function find(text: string, pattern: regex): Option<string> {
+        return match (Parts.run(text, compiled(pattern), [(:capture, :first, :binary)])) {
+            (:match, [found, ..._]) -> (:ok, found),
+            _ -> :none,
+        };
+    }
+
+    // Every part of `text` that `pattern` matches, in order, not
+    // overlapping.
+    export function find_all(text: string, pattern: regex): list<string> {
+        return match (All.run(text, compiled(pattern), [:global, (:capture, :first, :binary)])) {
+            (:match, found) -> [m in found -> List.first(m) |> Option.unwrap_or("")],
+            :nomatch -> [],
+        };
+    }
+
+    // `text` with every match of `pattern` replaced by `with`, in which
+    // `$0` is the whole match, `$1` to `$9` are its groups and `$$` is a
+    // `$`; everything else is taken as it is.
+    export function replace(text: string, pattern: regex, with: string): string {
+        return re.replace(text, compiled(pattern), replacement(with), [:global, (:return, :binary)]);
+    }
+
+    // `with` in the syntax of `re:replace`: `$1` is `\1`, and `\` and `&`
+    // are escaped.
+    function replacement(with: string): string {
+        let out: list<int> = [];
+        let dollar = false;
+        for (const c in unicode.characters_to_list(with)) {
+            if (dollar) {
+                dollar = false;
+                if (c == 36) {
+                    out = [...out, 36];
+                    continue;
+                }
+                if (c == 48) {
+                    out = [...out, 38];
+                    continue;
+                }
+                if (c >= 49 && c <= 57) {
+                    out = [...out, 92, c];
+                    continue;
+                }
+                out = [...out, 36];
+            }
+            if (c == 36) {
+                dollar = true;
+            } else if (c == 92 || c == 38) {
+                out = [...out, 92, c];
+            } else {
+                out = [...out, c];
+            }
+        }
+        return unicode.characters_to_binary(dollar ? [...out, 36] : out);
+    }
+
+    // The parts of `text` between the matches of `pattern` (empty parts
+    // too); the matches themselves are left out, also their groups.
+    export function split(text: string, pattern: regex): list<string> {
+        return match (Places.run(text, compiled(pattern), [:global, (:capture, :first, :index)])) {
+            (:match, found) -> {
+                let parts: list<string> = [];
+                let from = 0;
+                for (const m in found) {
+                    if (const [(start, length), ..._] = m) {
+                        parts = [...parts, erlang.binary_part(text, from, start - from)];
+                        from = start + length;
+                    }
+                }
+                return [...parts, erlang.binary_part(text, from, erlang.byte_size(text) - from)];
+            },
+            :nomatch -> [text],
+        };
+    }
+
+    // The groups of the first match: `captures("2024-05", r"(\d+)-(\d+)")`
+    // is `(:ok, ["2024", "05"])`. A group that took no part is `""`; a
+    // pattern without groups gives `(:ok, [])` when it matches.
+    export function captures(text: string, pattern: regex): Option<list<string>> {
+        // An empty group at the end: `re` leaves out the groups after the
+        // last one that took part.
+        const source = erlang.element(2, pattern);
+        const key = (:potion_regex_groups, "(?:${source}\\E)()", Options.element(3, pattern));
+        // A literal's is kept; one of `parse` is made each time (any
+        // number of them may be made).
+        const grouped = Compiled.element(4, pattern) == :none ? compile_once(key) : compile_now(key);
+        return match (Parts.run(text, grouped, [(:capture, :all_but_first, :binary)])) {
+            (:match, groups) -> (:ok, List.take(groups, List.length(groups) - 1)),
+            :nomatch -> :none,
+        };
+    }
+
+    // A regex from text known only when the program runs, with flags as
+    // after a literal (`"im"`); `:none` for a bad pattern or an unknown or
+    // repeated flag. It is compiled for the node that made it.
+    export function parse(pattern: string, flags: string = ""): Option<regex> {
+        let options = [:unicode, :ucp];
+        for (const f in unicode.characters_to_list(flags)) {
+            const option = match (f) {
+                105 -> :caseless,
+                109 -> :multiline,
+                115 -> :dotall,
+                _ -> :bad,
+            };
+            if (option == :bad || List.contains(options, option)) {
+                return :none;
+            }
+            options = [...options, option];
+        }
+        return match (re.compile(pattern, options)) {
+            (:ok, c) -> (:ok, Compiled.hd([(:"$potion_regex", pattern, options, c)])),
+            (:error, _) -> :none,
+        };
+    }
+
+    // The compiled pattern: a literal's is made once on each node.
+    function compiled(pattern: regex): regex {
+        return match (Compiled.element(4, pattern)) {
+            :none -> cached(pattern),
+            c -> Found.hd([c]),
+        };
+    }
+
+    function cached(pattern: regex): regex {
+        return compile_once((:potion_regex, erlang.element(2, pattern), Options.element(3, pattern)));
+    }
+
+    // Compiles a pattern once on each node and keeps it.
+    function compile_once(key: (atom, string, list<atom>)): regex {
+        return match (persistent_term.get(key, :none)) {
+            :none -> {
+                const c = compile_now(key);
+                persistent_term.put(key, c);
+                return c;
+            },
+            c -> Found.hd([c]),
+        };
+    }
+
+    function compile_now(key: (atom, string, list<atom>)): regex {
+        const (_, source, options) = key;
+        // A literal was checked when the program was built, maybe on
+        // another version of Erlang/OTP.
+        const (:ok, c) = re.compile(source, options) else {
+            erlang.error((:bad_regex, source, "this Erlang/OTP version cannot compile it"));
+            raise "bad regex";
+        };
+        return c;
+    }
+}

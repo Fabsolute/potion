@@ -79,7 +79,7 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 14] = [
+pub const NATIVE_TYPES: [(&str, usize); 15] = [
     ("int", 0),
     ("int64", 0),
     ("float", 0),
@@ -94,6 +94,7 @@ pub const NATIVE_TYPES: [(&str, usize); 14] = [
     ("server", 1),
     ("ref", 1),
     ("Topic", 2),
+    ("regex", 0),
 ];
 
 /// The functions the compiler implements itself (checked and compiled by
@@ -333,7 +334,7 @@ fn upper_first(s: &str) -> String {
     c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
 }
 
-const BUILTIN_TYPES: [&str; 13] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "ref"];
+const BUILTIN_TYPES: [&str; 14] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "ref", "regex"];
 
 /// Replaces `type` names with their definitions everywhere in the file, and
 /// checks every union.
@@ -1874,6 +1875,7 @@ impl Parser {
             "atom" => Ok(Type::Atom),
             "string" => Ok(Type::String),
             "bytes" => Ok(Type::Bytes),
+            "regex" => Ok(Type::Native("regex".into(), Vec::new())),
             "list" => {
                 if !self.eat(&Tok::Lt) {
                     return Err(CompileError::new("`list` needs an element type: `list<int>`", self.span()));
@@ -2402,6 +2404,10 @@ impl Parser {
                 self.expect(Tok::RParen)?;
                 Ok(Pattern::Struct(name, fields, start))
             }
+            Tok::Regex(..) => Err(CompileError::new(
+                "a regex is not a pattern: test the text with `Regex.matches(text, r\"...\")` before the `match`, as in `if (Regex.matches(s, r\"^\\d+$\")) { ... }`",
+                self.span(),
+            )),
             _ => {
                 let (name, span) = self.ident().map_err(|_| self.unexpected("a pattern (a name, `_`, a literal, `(`, `[` or `{`)"))?;
                 let p = if name == "_" { Pattern::Skip } else { self.name_pattern(name, span)? };
@@ -3300,6 +3306,10 @@ impl Parser {
                 self.advance();
                 Ok(Expr::new(ExprKind::Str(s), span))
             }
+            Tok::Regex(pattern, flags) => {
+                self.advance();
+                Ok(Expr::new(ExprKind::Regex(pattern, flags), span))
+            }
             Tok::Template(parts) => {
                 self.advance();
                 let mut pieces = Vec::new();
@@ -3612,6 +3622,7 @@ mod tests {
             }
             ExprKind::Atom(a) => format!(":{a}"),
             ExprKind::Str(s) => format!("{s:?}"),
+            ExprKind::Regex(p, f) => format!("r\"{p}\"{f}"),
             ExprKind::List(items) => format!("[{}]", items.iter().map(show).collect::<Vec<_>>().join(", ")),
             ExprKind::Tuple(items) if items.len() == 1 => format!("({},)", show(&items[0])),
             ExprKind::Tuple(items) => format!("({})", items.iter().map(show).collect::<Vec<_>>().join(", ")),

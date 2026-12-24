@@ -847,7 +847,7 @@ fn named_in(t: &Type, out: &mut Vec<String>) {
 /// A constant: a literal, or a list, tuple or map of constants.
 fn constant(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Atom(_) | ExprKind::Bool(_) => true,
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Atom(_) | ExprKind::Bool(_) | ExprKind::Regex(..) => true,
         ExprKind::Unary(UnOp::Neg, inner) => matches!(inner.kind, ExprKind::Int(_) | ExprKind::Float(_)),
         ExprKind::List(items) | ExprKind::Tuple(items) => items.iter().all(constant),
         ExprKind::Map(entries) => entries.iter().all(|(k, v)| constant(k) && constant(v)),
@@ -2085,6 +2085,12 @@ impl FnCtx<'_> {
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Atom(a) => Type::AtomLit(a.clone()),
             ExprKind::Str(_) => Type::String,
+            ExprKind::Regex(..) => {
+                if self.pure {
+                    return Err(CompileError::new(format!("pure function `{}` cannot use a regex (pure functions run natively)", self.name), span));
+                }
+                Type::Native("regex".into(), Vec::new())
+            }
             ExprKind::List(items) => {
                 let elem = self.unify(items.iter_mut().collect(), scopes, "a list")?;
                 Type::list(elem)
@@ -5844,6 +5850,10 @@ fn binary_type(op: BinOp, lt: &Type, rt: &Type, span: Span) -> Result<Type> {
         Eq | Ne if matches!(lt, Type::Fn(..)) || matches!(rt, Type::Fn(..)) => {
             Err(CompileError::new(format!("functions cannot be compared with `{op}`"), span))
         }
+        Eq | Ne if [lt, rt].iter().any(|t| matches!(t, Type::Native(n, _) if n == "regex")) => Err(CompileError::new(
+            format!("regexes cannot be compared with `{op}`: two regexes that match the same texts can be written differently"),
+            span,
+        )),
         Eq | Ne if comparable(lt, rt) && *lt != Type::Void => Ok(Type::Bool),
         And | Or if *lt == Type::Bool && *rt == Type::Bool => Ok(Type::Bool),
         _ => Err(mismatch()),

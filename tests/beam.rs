@@ -5010,6 +5010,73 @@ fn defer_cleanup() {
 }
 
 #[test]
+fn regexes() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("regexes");
+    let outs = build_bodies(&[("Regexes.potion", &read_example("Regexes.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &["'Potion.Regexes':demo() =:= {true, [<<\"Çay\"/utf8>>, <<\"ve\">>, <<\"kahve\">>], {ok, {2025, 3, 14}}, <<\"Tea at [4], coffee at [10]. TEA again!\">>, [<<\"a\">>, <<\"b\">>, <<\"c\">>], 2, {ok, <<\"line two\">>}}"],
+    );
+    let src = r#"struct Rule(name: string, pattern: regex = r"^\d+$") {}
+module M {
+    export function all(): list<bool> {
+        const date = r"(\d{4})-(\d{2})(x)?";
+        const quoted = r"say \"hi\"";
+        const (:ok, p) = Regex.parse("ğ+", "i") else {
+            return [false];
+        };
+        const rule = Rule(name: "digits");
+        return [
+            Regex.matches("Hello", r"^hello"i), !Regex.matches("Hello", r"^hello"),
+            Regex.matches("a\nb", r"^b$"m), !Regex.matches("a\nb", r"^b$"),
+            Regex.matches("a\nb", r"a.b"s), !Regex.matches("a\nb", r"a.b"),
+            Regex.find("a 12 b 345", r"\d+") == (:ok, "12"), Regex.find("ab", r"\d") == :none,
+            Regex.find_all("a 12 b 345", r"\d+") == ["12", "345"], Regex.find_all("ab", r"\d") == [],
+            Regex.replace("a 12 b & 3", r"(\d)(\d*)", "<$2$1|$0|$$|\\|$x>") == "a <21|12|$|\\|$x> b & <3|3|$|\\|$x>",
+            Regex.split("a, b,,c", r",\s*") == ["a", "b", "", "c"], Regex.split("a1b", r"(\d)") == ["a", "b"],
+            Regex.split("abc", r"x") == ["abc"],
+            Regex.captures("on 2024-05!", date) == (:ok, ["2024", "05", ""]), Regex.captures("none", date) == :none,
+            Regex.captures("abc", r"b") == (:ok, []),
+            Regex.matches("say \"hi\"", quoted),
+            Regex.find("aĞğb", p) == (:ok, "Ğğ"), Regex.find_all("çay ÇAY", r"\w+") == ["çay", "ÇAY"],
+            Regex.parse("a(") == :none, Regex.parse("a", "ix") == :none, Regex.parse("a", "ii") == :none,
+            Regex.parse("a", "ims") != :none,
+            Regex.matches("2024", rule.pattern), !Regex.matches("20x", rule.pattern),
+            Regex.matches("x", r"(?i)X"),
+        ];
+    }
+}
+"#;
+    let dir2 = out_dir("regexes_more");
+    let outs = build_bodies(&[("M.potion", src)], &potion::Options::default(), &dir2);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(&dir2, &["lists:all(fun(X) -> X end, 'Potion.M':all())", "length('Potion.M':all()) =:= 27"]);
+    // Bad literals are errors at build time, at their place in the pattern.
+    for (body, expected, col) in [
+        (r#"return Regex.matches("a", r"ğğa(");"#, "this regex is not valid: missing closing parenthesis", 40),
+        (r#"return Regex.matches("a", r"a)b");"#, "unmatched closing parenthesis", 38),
+        (r#"return Regex.matches("a", r"x"q);"#, "unknown regex flag `q`", 39),
+        (r#"return Regex.matches("a", r"x"ii);"#, "regex flag `i` is written twice", 40),
+        (r#"return r"a" == r"a";"#, "regexes cannot be compared", 16),
+        (r#"return match ("a") { r"a" -> true, _ -> false };"#, "a regex is not a pattern", 30),
+    ] {
+        let src = format!("module Q {{\n    export function z(): bool {{\n        {body}\n    }}\n}}\n");
+        let sources = vec![(PathBuf::from("Q.potion"), src.clone())];
+        let e = potion::compile_sources_with(sources, &[], &potion::Options::default()).err().unwrap_or_else(|| panic!("expected an error: {body}"));
+        assert!(e.error.message.contains(expected), "{body}: {}", e.error.message);
+        assert_eq!((e.error.span.line, e.error.span.col), (3, col), "{body}");
+    }
+    let src = "module Q { pure function z(x: int64): bool { const r = r\"a\"; return true; } }";
+    let message = compile_error(&[("Q.potion", src)], &potion::Options::default());
+    assert!(message.contains("cannot use a regex"), "{message}");
+}
+
+#[test]
 fn defaults_and_named_arguments() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

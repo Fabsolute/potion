@@ -62,6 +62,10 @@ module Core {
     // other tags cannot be members of one union.
     export native type ref<T>;
 
+    // A regular expression: `r"\d+"`, with flags after it (`r"^hi"i`), or
+    // `Regex.parse(text)`. Used with the functions of `Regex`.
+    export native type regex;
+
     // Sends `message` to the process `to` after `ms` milliseconds (as
     // `erlang:send_after`). Checked like `send`. Gives the timer, for
     // `cancel_timer`; it may be left unused.

@@ -320,6 +320,7 @@ fn spec(f: &Function, name: &str) -> String {
 fn type_spec(l: usize, ty: &Type) -> String {
     match ty {
         Type::Native(n, _) if n == "Topic" => format!("{{type,{l},atom,[]}}"),
+        Type::Native(n, _) if n == "regex" => format!("{{type,{l},tuple,any}}"),
         Type::Native(..) => format!("{{type,{l},reference,[]}}"),
         Type::Int => format!("{{type,{l},integer,[]}}"),
         Type::Int64 => format!(
@@ -419,6 +420,7 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         // what a function takes and gives: only its number of parameters.
         Type::Pid(_) => bif("is_pid"),
         Type::Native(n, _) if n == "Topic" => bif("is_atom"),
+        Type::Native(n, _) if n == "regex" => regex_test(l, &var_v),
         Type::Native(..) => bif("is_reference"),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, &var_v)),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, ps.len() as i128)]),
@@ -472,6 +474,7 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::Map(..) => bif("is_map"),
         Type::Pid(_) => bif("is_pid"),
         Type::Native(n, _) if n == "Topic" => bif("is_atom"),
+        Type::Native(n, _) if n == "regex" => regex_test(l, v),
         Type::Native(..) => bif("is_reference"),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, v)),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},{}}}", ps.len())]),
@@ -1505,6 +1508,44 @@ pub fn atom(name: &str) -> String {
 }
 
 /// A constant (a field's default) as an expression.
+/// A guard: `V` is a `regex` value.
+fn regex_test(l: usize, v: &str) -> String {
+    let tuple = remote(l, "erlang", "is_tuple", &[v.to_string()]);
+    let size = op2(l, "=:=", remote(l, "erlang", "tuple_size", &[v.to_string()]), format!("{{integer,{l},4}}"));
+    let tag = op2(l, "=:=", remote(l, "erlang", "element", &[format!("{{integer,{l},1}}"), v.to_string()]), format!("{{atom,{l},{}}}", atom(REGEX_TAG)));
+    op2(l, "andalso", tuple, op2(l, "andalso", size, tag))
+}
+
+/// The atom a `regex` value is tagged with at run time.
+pub const REGEX_TAG: &str = "$potion_regex";
+
+/// The options `re:compile` takes for a regex's flags: Unicode always.
+pub fn regex_options(flags: &str) -> Vec<&'static str> {
+    let mut out = vec!["unicode", "ucp"];
+    for f in flags.chars() {
+        out.push(match f {
+            'i' => "caseless",
+            'm' => "multiline",
+            _ => "dotall",
+        });
+    }
+    out
+}
+
+/// A `regex` value: `{'$potion_regex', Pattern, Options, none}`. The
+/// pattern is compiled where it is used, on the node that runs it (a
+/// compiled pattern is a reference from OTP 28 on, which cannot be a
+/// literal), and kept in `persistent_term` (see lib/Regex.potion).
+fn regex_code(l: usize, pattern: &str, flags: &str) -> String {
+    let options: Vec<String> = regex_options(flags).iter().map(|o| format!("{{atom,{l},{o}}}")).collect();
+    format!(
+        "{{tuple,{l},[{{atom,{l},{}}},{},{},{{atom,{l},none}}]}}",
+        atom(REGEX_TAG),
+        binary_lit(l, pattern),
+        list_of(l, &options)
+    )
+}
+
 fn const_code(l: usize, e: &Expr) -> String {
     match &e.kind {
         ExprKind::Int(s) => format!("{{integer,{l},{s}}}"),
@@ -1516,6 +1557,7 @@ fn const_code(l: usize, e: &Expr) -> String {
         ExprKind::Bool(b) => format!("{{atom,{l},{b}}}"),
         ExprKind::Atom(a) => format!("{{atom,{l},{}}}", atom(a)),
         ExprKind::Str(text) => binary_lit(l, text),
+        ExprKind::Regex(pattern, flags) => regex_code(l, pattern, flags),
         ExprKind::Unary(UnOp::Neg, inner) => format!("{{op,{l},'-',{}}}", const_code(l, inner)),
         ExprKind::List(items) => items.iter().rev().fold(format!("{{nil,{l}}}"), |acc, x| format!("{{cons,{l},{},{acc}}}", const_code(l, x))),
         ExprKind::Tuple(items) => format!("{{tuple,{l},[{}]}}", items.iter().map(|x| const_code(l, x)).collect::<Vec<_>>().join(",")),
@@ -3110,6 +3152,7 @@ impl FnGen {
             ExprKind::Bool(b) => format!("{{atom,{l},{b}}}"),
             ExprKind::Atom(a) => format!("{{atom,{l},{}}}", atom(a)),
             ExprKind::Str(text) => binary_lit(l, text),
+            ExprKind::Regex(pattern, flags) => regex_code(l, pattern, flags),
             ExprKind::List(items) => {
                 let mut list = format!("{{nil,{l}}}");
                 for item in items.iter().rev() {

@@ -15,6 +15,7 @@ pub mod lock;
 pub mod parser;
 pub mod partial;
 pub mod project;
+pub mod regex;
 pub mod release;
 pub mod resolve;
 pub mod rustgen;
@@ -540,6 +541,15 @@ fn compile_units(
         if let Err(error) = migrate::check(&u.module, options.version.as_deref()) {
             return Err(u.err(error));
         }
+    }
+    // Regex literals: compiled once by Erlang's `re`, all of them at once.
+    let mut literals: Vec<(usize, regex::Literal)> = Vec::new();
+    for (k, u) in units.iter().enumerate().filter(|(_, u)| !u.lib) {
+        literals.extend(regex::literals(&u.module).into_iter().map(|l| (k, l)));
+    }
+    let only: Vec<regex::Literal> = literals.iter().map(|(_, l)| l.clone()).collect();
+    if let Err((i, error)) = regex::check(&only) {
+        return Err(units[literals[i].0].err(error));
     }
     // The Potion bodies of a shared declaration file, on their own (they are
     // checked again in each module that calls them).

@@ -1274,6 +1274,9 @@ pub enum ExprKind {
     Atom(String),
     /// `"text"` (escapes already resolved)
     Str(String),
+    /// `r"\d+"i`: a regular expression of type `regex`, its pattern as
+    /// written and its flags (`i`, `m`, `s`).
+    Regex(String, String),
     /// `[a, b, c]`
     List(Vec<Expr>),
     /// `[a, b, ...tail]`: cons cells in front of `tail`, which is not copied.
@@ -1537,7 +1540,7 @@ impl Expr {
             ExprKind::MapUpdate(base, entries) => {
                 std::iter::once(&**base).chain(entries.iter().flat_map(|(k, v)| [k, v])).collect()
             }
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Var(_) | ExprKind::AsConst(_) | ExprKind::Atom(_) | ExprKind::Str(_) => {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Var(_) | ExprKind::AsConst(_) | ExprKind::Atom(_) | ExprKind::Str(_) | ExprKind::Regex(..) => {
                 vec![]
             }
         }
@@ -1631,7 +1634,7 @@ impl Expr {
             ExprKind::MapUpdate(base, entries) => {
                 std::iter::once(&mut **base).chain(entries.iter_mut().flat_map(|(k, v)| [k, v])).collect()
             }
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Var(_) | ExprKind::AsConst(_) | ExprKind::Atom(_) | ExprKind::Str(_) => {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Var(_) | ExprKind::AsConst(_) | ExprKind::Atom(_) | ExprKind::Str(_) | ExprKind::Regex(..) => {
                 vec![]
             }
         }

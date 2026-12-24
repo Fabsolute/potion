@@ -9,6 +9,9 @@ pub enum Tok {
     Float(String),
     /// A string literal, escapes resolved.
     Str(String),
+    /// `r"\d+"i`: a regular expression, its pattern as written (`\"` stays
+    /// `\"`) and its flags.
+    Regex(String, String),
     /// A string with values in it, `"Hello ${name}"`: its text parts
     /// (escapes resolved) and the tokens of each `${...}` (ending in `Eof`).
     Template(Vec<TemplatePart>),
@@ -81,6 +84,7 @@ impl Tok {
             Tok::Ident(s) => format!("identifier `{s}`"),
             Tok::Int(s) | Tok::Float(s) => format!("number `{s}`"),
             Tok::Str(_) | Tok::Template(_) => "string literal".to_string(),
+            Tok::Regex(..) => "regex literal".to_string(),
             Tok::Eof => "end of file".to_string(),
             other => format!("`{}`", other.symbol()),
         }
@@ -148,7 +152,7 @@ impl Tok {
             Tok::FatArrow => "=>",
             Tok::PipeGt => "|>",
             Tok::Question => "?",
-            Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Eof => "?",
+            Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Regex(..) | Tok::Eof => "?",
         }
     }
 }
@@ -261,6 +265,45 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             while i < chars.len() && chars[i] != '\n' {
                 bump!();
             }
+            continue;
+        }
+        // `r"\d+"i`: a regular expression. Nothing is an escape, except that
+        // `\"` does not end it (the regex engine reads it as `"`).
+        if c == 'r' && chars.get(i + 1) == Some(&'"') {
+            bump!();
+            bump!();
+            let mut pattern = String::new();
+            loop {
+                if i >= chars.len() || chars[i] == '\n' {
+                    return Err(CompileError::new("unterminated regex literal: end it with `\"` on its line", span));
+                }
+                let ch = bump!();
+                match ch {
+                    '"' => break,
+                    '\\' if i < chars.len() && chars[i] != '\n' => {
+                        pattern.push(ch);
+                        pattern.push(bump!());
+                    }
+                    other => pattern.push(other),
+                }
+            }
+            // Flags right after the closing quote.
+            let mut flags = String::new();
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                let at = Span::new(line, col);
+                let f = bump!();
+                if !matches!(f, 'i' | 'm' | 's') {
+                    return Err(CompileError::new(
+                        format!("unknown regex flag `{f}`: the flags are `i` (ignore case), `m` (`^` and `$` at each line) and `s` (`.` matches a newline)"),
+                        at,
+                    ));
+                }
+                if flags.contains(f) {
+                    return Err(CompileError::new(format!("regex flag `{f}` is written twice"), at));
+                }
+                flags.push(f);
+            }
+            out.push(Token { tok: Tok::Regex(pattern, flags), span });
             continue;
         }
         if c.is_ascii_alphabetic() || c == '_' {
