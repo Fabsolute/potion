@@ -1509,4 +1509,12 @@ return n;
         let want = "interface Money<A> for T {\n    function empty(): T;\n    function label(a: T): string -> \"money\";\n}\nstruct Unit(): Money<int>, Node {}\ninterface Store for server {\n    call get(key: string): Option<string>;\n}\nmodule M {\n    function total<T: Money & Node>(xs: list<T>): T {\n        return T.empty();\n    }\n}\n";
         assert_eq!(format(squashed).unwrap(), want);
     }
+
+    #[test]
+    fn constraints() {
+        let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/Constraints.potion")).unwrap();
+        assert_eq!(format(&src).unwrap(), src);
+        let src = "module M {\n    export function all<T: Bag<A>, A>(bag: T, start: T = 0): list<A> -> (T) start;\n}\n";
+        assert_eq!(format(src).unwrap(), src);
+    }
 }
