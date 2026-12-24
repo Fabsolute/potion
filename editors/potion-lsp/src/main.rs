@@ -3309,6 +3309,76 @@ fn infer_type_arguments(code: &str, arg_types: &[Option<String>]) -> Option<Vec<
 /// Matches type `pattern` (with type parameters `names`) against `ty`,
 /// recording what each parameter stands for.
 fn match_type(pattern: &str, ty: &str, names: &[String], found: &mut [Option<String>]) {
+    // `list<(atom, T) | atom>` against `list<(atom, int) | (atom, string)>`:
+    // each member of the type against the pattern's members, and `T` the
+    // union of what they give (`int | string`).
+    let (pattern, ty) = (pattern.trim(), ty.trim());
+    if let (Some((pn, pi)), Some((tn, ti))) = (generic_parts(pattern), generic_parts(ty)) {
+        if pn == tn {
+            let (ps, ts) = (split_top(pi, ','), split_top(ti, ','));
+            if ps.len() == ts.len() {
+                for (p, t) in ps.iter().zip(&ts) {
+                    match_type(p, t, names, found);
+                }
+            }
+            return;
+        }
+    }
+    let (pm, tm) = (split_top(pattern, '|'), split_top(ty, '|'));
+    if pm.len() > 1 || tm.len() > 1 {
+        let mut pieces: Vec<Vec<String>> = vec![Vec::new(); names.len()];
+        for t in &tm {
+            for p in &pm {
+                let mut one: Vec<Option<String>> = vec![None; names.len()];
+                match_type(p, t, names, &mut one);
+                for (n, f) in one.into_iter().enumerate() {
+                    if let Some(f) = f.filter(|f| !pieces[n].contains(f)) {
+                        pieces[n].push(f);
+                    }
+                }
+            }
+        }
+        for (n, ps) in pieces.into_iter().enumerate() {
+            if !ps.is_empty() && found[n].is_none() {
+                found[n] = Some(ps.join(" | "));
+            }
+        }
+        return;
+    }
+    match_tokens(pattern, ty, names, found);
+}
+
+/// `list<(atom, T)>` → (`list`, `(atom, T)`).
+fn generic_parts(t: &str) -> Option<(&str, &str)> {
+    let open = t.find('<')?;
+    let name = &t[..open];
+    (t.ends_with('>') && !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') && split_top(t, '|').len() == 1)
+        .then(|| (name, &t[open + 1..t.len() - 1]))
+}
+
+/// `t` split at `sep` outside brackets (`=>` is not a closer).
+fn split_top(t: &str, sep: char) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut d = 0i32;
+    for c in t.chars() {
+        match c {
+            '(' | '<' | '[' | '{' => d += 1,
+            '>' if cur.ends_with('=') => {}
+            ')' | '>' | ']' | '}' => d -= 1,
+            _ if c == sep && d == 0 => {
+                out.push(std::mem::take(&mut cur).trim().to_string());
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    out.push(cur.trim().to_string());
+    out
+}
+
+fn match_tokens(pattern: &str, ty: &str, names: &[String], found: &mut [Option<String>]) {
     let (Ok(p), Ok(t)) = (potion_fmt::tokenize(pattern), potion_fmt::tokenize(ty)) else { return };
     let tchars: Vec<char> = ty.chars().collect();
     let (mut pi, mut ti) = (0, 0);
@@ -4858,6 +4928,16 @@ mod tests {
         let labels: Vec<String> = struct_members(&merged, "Counter", true, false).unwrap().into_iter().map(|i| i.label).collect();
         assert!(labels.contains(&"get".to_string()) && labels.contains(&"add".to_string()), "{labels:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn type_arguments_from_unions() {
+        // `Keyword.get(opts, #port)` with `opts: list<(atom, int) | (atom, string)>`
+        let code = "export function get<T>(options: list<(atom, T) | atom>, key: atom): Option<T>";
+        let args = [Some("list<(atom, int) | (atom, string)>".to_string()), Some("atom".to_string())];
+        assert_eq!(infer_type_arguments(code, &args), Some(vec!["int | string".to_string()]));
+        let args = [Some("list<(atom, int)>".to_string()), None];
+        assert_eq!(infer_type_arguments(code, &args), Some(vec!["int".to_string()]));
     }
 
     #[test]
