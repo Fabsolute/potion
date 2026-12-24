@@ -376,6 +376,7 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                 let after_dot = p.context.as_ref().and_then(|c| c.trigger_character.as_deref()) == Some(".");
                 let items = in_string_text(text, tdp).then(Vec::new)
                     .or_else(|| match_case_completions(text, here.as_deref(), tdp))
+                    .or_else(|| spread_completions(text, here.as_deref(), tdp))
                     .or_else(|| keyword_completions(text, here.as_deref(), tdp))
                     .or_else(|| namespace_completions(text, tdp, here.as_deref()))
                     .or_else(|| {
@@ -408,7 +409,20 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     }
                     // Shared extern modules of the project, callable as `name.f(...)`.
                     if let Some(here) = uri_to_path(&tdp.text_document.uri) {
-                        for (name, sm) in project::shared(&here, text).modules {
+                        let shared = project::shared(&here, text);
+                        // and their `export struct`s, named bare (`Day`)
+                        for (name, (st, _)) in &shared.structs {
+                            if !items.iter().any(|i| &i.label == name) {
+                                let fields: Vec<String> = st.fields.iter().map(|f| format!("{}: {}", f.name, type_name(&f.ty))).collect();
+                                items.push(CompletionItem {
+                                    label: name.clone(),
+                                    kind: Some(CompletionItemKind::STRUCT),
+                                    detail: Some(format!("struct ({})", fields.join(", "))),
+                                    ..Default::default()
+                                });
+                            }
+                        }
+                        for (name, sm) in shared.modules {
                             if !items.iter().any(|i| i.label == name) {
                                 items.push(CompletionItem {
                                     label: name,
@@ -642,7 +656,9 @@ fn resolve_typed(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
         w[0].kind == potion_fmt::Kind::Word && w[0].text.starts_with(|c: char| c.is_ascii_uppercase()) && w[1].text == "("
     });
     let capitalized_type = r.remote.values().any(|(_, f)| f.is_none());
-    if r.structs.is_empty() && !capitalized_call && !capitalized_type && !sup_paths {
+    // (`later.year` with `later` an extern struct of another file)
+    let shared_structs = || path.is_some_and(|p| !project::shared(p, text).structs.is_empty());
+    if r.structs.is_empty() && !capitalized_call && !capitalized_type && !sup_paths && !shared_structs() {
         return Some(r);
     }
     let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, text));
@@ -818,7 +834,18 @@ fn binding_type<'a>(
 /// The struct that member `f` of struct `st` (of another file) gives: what
 /// a function returns, a field's type, a supervisor child's server.
 fn other_struct_return(path: Option<&Path>, r: &resolve::Resolved, st: &str, f: &str) -> Option<String> {
-    let (_, tr) = struct_file(path, r, st)?;
+    let Some((_, tr)) = struct_file(path, r, st) else {
+        // `Links.parse(text)`: a function of another module.
+        let here = path?;
+        let modules = project::modules(here);
+        let full = r.qualify_name(st, &|m| modules.iter().any(|(n, _)| n == m));
+        let text = file_text_plain(&project::module_file(here, &full)?)?;
+        let tr = resolve::resolve(&text)?;
+        let def = tr.symbols[*tr.functions.get(f)?].def;
+        let name = tr.return_type_of(def)?;
+        // (a struct of that file by its full name; an extern one as is)
+        return Some(tr.struct_full(&name).filter(|_| tr.extern_struct_module(&name).is_none()).unwrap_or(name));
+    };
     let id = tr.member(st.rsplit('.').next().unwrap_or(st), f)?;
     tr.member_type(id)
 }
@@ -855,13 +882,38 @@ fn interface_text(text: &str, path: Option<&Path>, r: &resolve::Resolved, name: 
     tr.local_struct(name).is_some_and(|d| d.kind == resolve::DeclKind::Interface).then_some((t, tr))
 }
 
+/// The file of extern struct `name`: an `export struct` of the project's
+/// extern blocks, else one a file keeps to itself (a value of it can come
+/// from that file's functions). Extern struct names are global.
+fn shared_extern_struct(here: &Path, name: &str) -> Option<PathBuf> {
+    let text = file_text_plain(here).unwrap_or_default();
+    if let Some((_, p)) = project::shared(here, &text).structs.get(name) {
+        return Some(p.clone());
+    }
+    let mut seen = std::collections::HashSet::new();
+    project::modules(here).into_iter().map(|(_, p)| p).filter(|p| seen.insert(p.clone())).find(|p| {
+        file_text_plain(p).is_some_and(|t| t.contains("extern") && resolve::resolve(&t).is_some_and(|tr| tr.extern_struct_module(name).is_some()))
+    })
+}
+
 fn struct_file(path: Option<&Path>, r: &resolve::Resolved, name: &str) -> Option<(String, resolve::Resolved)> {
     let here = path;
     let modules = here.map(project::modules).unwrap_or_default();
     let full = r.qualify_name(name, &|m| modules.iter().any(|(n, _)| n == m));
     // The project's own first, then a lib struct (`Date`, `Duration`).
     let Some(file) = here.and_then(|h| project::module_file(h, &full)) else {
-        let text = std::fs::read_to_string(lib_file(name)?).ok()?;
+        // a lib struct, else an extern struct of the project (their names
+        // cannot be the same)
+        let lib = lib_file(name).and_then(|f| std::fs::read_to_string(f).ok()).and_then(|text| {
+            let tr = resolve::resolve(&text)?;
+            tr.local_struct(name)?;
+            Some((text, tr))
+        });
+        if lib.is_some() {
+            return lib;
+        }
+        let file = shared_extern_struct(here?, name)?;
+        let text = file_text_plain(&file)?;
         let tr = resolve::resolve(&text)?;
         tr.local_struct(name)?;
         return Some((text, tr));
@@ -1002,11 +1054,17 @@ fn remote_definition(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<Ve
 /// in a merged view: every part's name. Empty for anything else.
 fn partial_decls(r: &resolve::Resolved, def: usize) -> Vec<usize> {
     let txt = |i: usize| r.tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
-    let decl = |k: usize| k > 0 && matches!(txt(k - 1), "struct" | "server" | "module") && !(k > 1 && txt(k - 2) == "extern");
+    // (not `extern elixir module URI` and its `struct URI(...)`: two kinds)
+    let decl = |k: usize| {
+        k > 0
+            && matches!(txt(k - 1), "struct" | "server" | "module")
+            && !(k > 1 && txt(k - 2) == "extern")
+            && !(k > 2 && txt(k - 3) == "extern")
+    };
     if !decl(def) {
         return Vec::new();
     }
-    let all: Vec<usize> = (0..r.tokens.len()).filter(|&k| decl(k) && r.tokens[k].text == r.tokens[def].text).collect();
+    let all: Vec<usize> = (0..r.tokens.len()).filter(|&k| decl(k) && txt(k - 1) == txt(def - 1) && r.tokens[k].text == r.tokens[def].text).collect();
     if all.len() > 1 { all } else { Vec::new() }
 }
 
@@ -1087,6 +1145,16 @@ fn remote_target(
             let sym = match &function {
                 Some(f) => *tr.extern_fns.get(&(module.clone(), f.clone()))?,
                 None => *tr.extern_modules.get(&module)?,
+            };
+            return Some((path, target_text, tr, sym));
+        }
+        // `Day`: an `export struct` of an extern block in another file.
+        // (`later.year`: one of its fields)
+        if let Some(file) = module_file(&module).is_none().then(|| shared_extern_struct(here, &module)).flatten() {
+            let (path, target_text, tr) = open(file)?;
+            let sym = match &function {
+                Some(f) => tr.member(&module, f)?,
+                None => tr.structs.get(&module)?.sym,
             };
             return Some((path, target_text, tr, sym));
         }
@@ -1491,6 +1559,84 @@ fn in_string_text(text: &str, tdp: &TextDocumentPositionParams) -> bool {
     })
 }
 
+/// `{...uri, |}`: the fields of the struct being copied, not yet written.
+/// (On one line: completed as `uri.|` would be.)
+fn spread_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
+    let line0 = tdp.position.line as usize;
+    let line = text.lines().nth(line0)?;
+    let chars: Vec<char> = line.chars().collect();
+    let col = utf16_to_char_col(line, tdp.position.character as usize).min(chars.len());
+    let mut start = col;
+    while start > 0 && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_') {
+        start -= 1;
+    }
+    // a field name's place: right after `,` (or `{...x,` itself)
+    let mut p = start;
+    while p > 0 && chars[p - 1] == ' ' {
+        p -= 1;
+    }
+    if p == 0 || chars[p - 1] != ',' {
+        return None;
+    }
+    // the `{` of the copy, and the value after its `...`
+    let mut depth = 0i32;
+    let mut k = p - 1;
+    let open = loop {
+        if k == 0 {
+            return None;
+        }
+        k -= 1;
+        match chars[k] {
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' if depth == 0 => return None,
+            '{' if depth == 0 => break k,
+            '(' | '[' | '{' => depth -= 1,
+            '"' => return None,
+            _ => {}
+        }
+    };
+    let inner: String = chars[open + 1..p - 1].iter().collect();
+    let value = inner.trim_start().strip_prefix("...")?;
+    // up to the first `,` outside brackets
+    let mut d = 0i32;
+    let end = value.char_indices().find(|&(_, c)| {
+        match c {
+            '(' | '[' | '{' => d += 1,
+            ')' | ']' | '}' => d -= 1,
+            ',' if d == 0 => return true,
+            _ => {}
+        }
+        false
+    }).map(|(i, _)| i).unwrap_or(value.len());
+    let value = value[..end].trim();
+    if value.is_empty() {
+        return None;
+    }
+    let written: Vec<String> = inner.split(',').skip(1).filter_map(|f| f.split(':').next()).map(|f| f.trim().to_string()).collect();
+    let partial: String = chars[start..col].iter().collect();
+    // `uri = uri.po;`: completed as a member
+    let head: String = chars[..open].iter().collect();
+    let probe_line = format!("{head}{value}.{partial}");
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    lines[line0] = probe_line.clone();
+    let probe = lines.join("\n");
+    let at = TextDocumentPositionParams {
+        text_document: tdp.text_document.clone(),
+        position: Position { line: tdp.position.line, character: probe_line.encode_utf16().count() as u32 },
+    };
+    let items = dot_completions(&probe, path, &at)?;
+    Some(
+        items
+            .into_iter()
+            .filter(|i| i.kind == Some(CompletionItemKind::FIELD) && !written.contains(&i.label))
+            .map(|mut i| {
+                i.insert_text = Some(format!("{}: ", i.label));
+                i
+            })
+            .collect(),
+    )
+}
+
 fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
     let line0 = tdp.position.line as usize;
     let line = text.lines().nth(line0).unwrap_or("");
@@ -1562,6 +1708,12 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
     };
     if let Some(ifs) = bounded {
         return members_anywhere(text, path, &r, &ifs, false, false);
+    }
+    // `URI.` with `extern elixir module URI { struct URI(...); ... }`: the
+    // module's functions (`remote_completions`), not the struct's.
+    // (the `.` is cut here, so `URI` alone may read as the struct)
+    if r.extern_modules.contains_key(&tok.text) && (k == 0 || r.tokens[k - 1].text != ".") {
+        return None;
     }
     // `User.`: a struct's functions.
     if tok.text.starts_with(|c: char| c.is_ascii_uppercase()) && !r.refs.get(&k).is_some_and(|&s| r.symbols[s].kind != resolve::SymKind::Type) {
@@ -2184,6 +2336,8 @@ fn remote_completions(text: &str, tdp: &TextDocumentPositionParams) -> Option<Ve
             m.children
                 .unwrap_or_default()
                 .into_iter()
+                // (not its struct: `URI.` gives functions)
+                .filter(|f| f.kind != SymbolKind::STRUCT)
                 .map(|f| CompletionItem {
                     label: f.name,
                     kind: Some(CompletionItemKind::FUNCTION),
@@ -3523,6 +3677,18 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
             if let Some(fields) = detail.strip_prefix("extern ") {
                 return Some(format!("extern server {}{}", c.name, fields.trim_end()));
             }
+            // `struct Day(...)` of an `extern elixir module Date` block
+            let (export, detail) = match detail.strip_prefix("export ") {
+                Some(rest) => ("export ", rest.to_string()),
+                None => ("", detail),
+            };
+            if c.kind == SymbolKind::STRUCT {
+                let txt = |k: usize| r.tokens.get(k).map(|t| t.text.as_str()).unwrap_or("");
+                if let Some(m) = resolve::extern_block_module(&txt, sym.def) {
+                    let lang = (0..sym.def).rev().find(|&k| txt(k) == "module").map(|k| txt(k - 1)).filter(|l| *l != "extern").map(|l| format!("{l} ")).unwrap_or_default();
+                    return Some(format!("extern {lang}module {m}\n{export}struct {}{detail}", c.name));
+                }
+            }
             return Some(format!("{kind} {}{detail}", c.name));
         }
         SymbolKind::OBJECT => return Some(format!("supervisor {}{}", c.name, c.detail.unwrap_or_default())),
@@ -3930,7 +4096,11 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
         }
         // (`extern server Rooms(...)` too)
         let decl_head = name.kind == potion_fmt::Kind::Word
-            && (i == 0 || matches!(toks[i - 1].text.as_str(), "{" | "}" | ";") || (t == "server" && toks[i - 1].text == "extern"));
+            && (i == 0
+                || matches!(toks[i - 1].text.as_str(), "{" | "}" | ";")
+                || (t == "server" && toks[i - 1].text == "extern")
+                // `export struct Day(...);` in an extern block
+                || (t == "struct" && toks[i - 1].text == "export" && (i == 1 || matches!(toks[i - 2].text.as_str(), "{" | "}" | ";"))));
         let next = |k: usize| toks.get(k).map(|t| t.text.as_str()).unwrap_or("");
         let top_kind = stack.last().map(|(s, _)| s.kind);
         let in_kind = |k: SymbolKind| top_kind == Some(k);
@@ -4286,7 +4456,13 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             }
             let r = token_range(text, name);
             // `extern server Rooms(...)`: `extern (size: int)`.
-            let external = if t == "server" && i > 0 && toks[i - 1].text == "extern" { "extern " } else { "" };
+            let external = if t == "server" && i > 0 && toks[i - 1].text == "extern" {
+                "extern "
+            } else if t == "struct" && i > 0 && toks[i - 1].text == "export" {
+                "export "
+            } else {
+                ""
+            };
             #[allow(deprecated)]
             let sym = DocumentSymbol {
                 name: name.text.clone(),
@@ -4785,6 +4961,12 @@ fn completions(text: &str) -> Vec<CompletionItem> {
             continue;
         }
         if m.detail.as_deref().is_some_and(|d| d.starts_with("extern")) {
+            // Its struct (`struct Day(...)`): a type and a pattern.
+            for c in m.children.iter().flatten().filter(|c| c.kind == SymbolKind::STRUCT && c.name != m.name) {
+                let mut c = c.clone();
+                c.detail = c.detail.map(|d| d.trim_start_matches("export ").to_string());
+                items.push(struct_item(c));
+            }
             // Called as `name.function(...)`.
             items.push(CompletionItem {
                 label: m.name,
@@ -5372,6 +5554,74 @@ mod tests {
         let text = "module App {\n    export function f(): float -> Math.sqrt(2.0);\n}\n";
         let labels: Vec<String> = potion_module_completions(text, &app, "Math").unwrap().into_iter().map(|i| i.label).collect();
         assert!(labels.contains(&"sqrt".to_string()) && !labels.contains(&"square".to_string()), "{labels:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn extern_structs() {
+        // examples/elixir_structs: `export struct Day(...)` in elixir.potion,
+        // used bare in Schedule.potion and App.potion; `URI` kept to Links.potion.
+        let dir = std::env::temp_dir().join(format!("potion-lsp-extern-structs-{}", std::process::id()));
+        let root = env!("CARGO_MANIFEST_DIR").to_string() + "/../../examples/elixir_structs/";
+        for f in ["potion.toml", "src/elixir.potion", "src/Schedule.potion", "src/Links.potion", "src/App.potion"] {
+            std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            std::fs::copy(format!("{root}{f}"), dir.join(f)).unwrap();
+        }
+        let file = |n: &str| (dir.join("src").join(n), std::fs::read_to_string(dir.join("src").join(n)).unwrap());
+        let shown = |path: &Path, text: &str, needle: &str, nth: usize| -> String {
+            let line = text.lines().enumerate().filter(|(_, l)| l.contains(needle) && !l.trim_start().starts_with("//")).nth(nth).unwrap().0;
+            let col = text.lines().nth(line).unwrap().find(needle).unwrap();
+            let docs = Docs::from([(path_to_uri(path).unwrap().to_string(), text.to_string())]);
+            match hover(&docs, Some(path), text, line, col + 1).map(|h| h.contents) {
+                Some(HoverContents::Markup(m)) => m.value,
+                _ => String::new(),
+            }
+        };
+        let (elixir, et) = file("elixir.potion");
+        assert_eq!(shown(&elixir, &et, "Day(year", 0), "```potion\nextern elixir module Date\nexport struct Day(year: int, month: int, day: int)\n```");
+        let (schedule, st) = file("Schedule.potion");
+        assert!(shown(&schedule, &st, "Day)", 0).contains("export struct Day(year: int"));
+        assert!(shown(&schedule, &st, "month}", 0).starts_with("```potion\nDay.month: int"));
+        let docs = Docs::new();
+        let line = st.lines().position(|l| l.contains("next_week(day: Day")).unwrap();
+        let col = st.lines().nth(line).unwrap().find("Day").unwrap();
+        let (path, _, _, _) = remote_target(&docs, Some(&schedule), &st, line, col + 1).unwrap();
+        assert!(path.ends_with("elixir.potion"));
+        let (app, at) = file("App.potion");
+        assert!(shown(&app, &at, "year,", 0).starts_with("```potion\nDay.year: int"));
+        // a struct of another file, from its function's result
+        assert!(shown(&app, &at, "port,", 0).starts_with("```potion\nURI.port: int | #nil"));
+        let (links, lt) = file("Links.potion");
+        assert!(shown(&links, &lt, "host)", 0).starts_with("```potion\nURI.host: string | #nil"));
+        assert!(shown(&links, &lt, "parse(text).host", 0).starts_with("```potion\nfunction parse(text: string): URI"));
+        // completion: fields only, the module's functions, the copy's fields, the names
+        let complete = |path: &Path, text: &str, old: &str, new: &str| -> Vec<String> {
+            let edited = text.replacen(old, new, 1);
+            let line = edited.lines().position(|l| l.contains('@')).unwrap();
+            let col = edited.lines().nth(line).unwrap().find('@').unwrap();
+            let edited = edited.replacen('@', "", 1);
+            let uri = path_to_uri(path).unwrap();
+            let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri }, position: Position::new(line as u32, col as u32) };
+            let items = spread_completions(&edited, Some(path), &tdp)
+                .or_else(|| dot_completions(&edited, Some(path), &tdp))
+                .or_else(|| remote_completions(&edited, &tdp))
+                .unwrap_or_else(|| {
+                    let mut items = completions(&edited);
+                    let shared = project::shared(path, &edited);
+                    items.extend(shared.structs.keys().map(|k| CompletionItem { label: k.clone(), ..Default::default() }));
+                    items
+                });
+            let mut labels: Vec<String> = items.into_iter().map(|i| i.label).collect();
+            labels.sort();
+            labels
+        };
+        assert_eq!(complete(&app, &at, "later.year,", "later.@,"), ["day", "month", "year"]);
+        assert_eq!(complete(&links, &lt, "return URI.text(uri);", "return URI.@;"), ["parse", "text"]);
+        assert_eq!(complete(&links, &lt, "uri = {...uri, port: 8443};", "uri = {...uri, port: 8443, @};"), ["host", "path", "scheme"]);
+        let names = complete(&links, &lt, "return URI.text(uri);", "return @;");
+        assert!(names.contains(&"URI".to_string()) && names.contains(&"Day".to_string()), "{names:?}");
+        let names = complete(&elixir, &et, "export function add(", "export function add(date: D@, x: Day): Day;\n    export function add2(");
+        assert!(names.contains(&"Day".to_string()) && names.contains(&"DateRange".to_string()), "{names:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

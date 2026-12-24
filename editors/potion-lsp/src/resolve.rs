@@ -286,6 +286,13 @@ impl Resolved {
     }
 
     /// The struct declared here whose short name ends `full` (`Structs.Tally`).
+    /// `struct Day(...)` in `extern elixir module Date as ExDate { ... }`:
+    /// the Elixir module it belongs to (`Date`).
+    pub fn extern_struct_module(&self, name: &str) -> Option<String> {
+        let sd = self.structs.get(name).filter(|sd| sd.kind == DeclKind::Struct)?;
+        extern_block_module(&|k| self.tokens.get(k).map(|t| t.text.as_str()).unwrap_or(""), sd.span.0)
+    }
+
     pub fn local_struct(&self, full: &str) -> Option<&StructDecl> {
         self.structs.get(full.rsplit('.').next().unwrap_or(full))
     }
@@ -1045,7 +1052,11 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             DeclKind::Interface => matches!(txt(i + 2), "<" | "for"),
         };
         // (`extern server Rooms(...)`: a server whose process a library starts)
-        let head = i == 0 || matches!(txt(i - 1), "{" | "}" | ";") || (kind == DeclKind::Server && txt(i - 1) == "extern");
+        // (`export struct Day(...);` in an `extern elixir module` block)
+        let starts = |k: usize| k == 0 || matches!(txt(k - 1), "{" | "}" | ";");
+        let head = starts(i)
+            || (kind == DeclKind::Server && txt(i - 1) == "extern")
+            || (kind == DeclKind::Struct && i > 0 && txt(i - 1) == "export" && starts(i - 1));
         if !(opens && tokens.get(i + 1).is_some_and(is_ident) && head) {
             continue;
         }
@@ -1991,7 +2002,9 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     let module = segs.iter().map(|&s| txt(s)).collect::<Vec<_>>().join(".");
                     let mtok = segs[segs.len() - 1];
                     let function = func.map(|f| (f, tokens[f].text.clone()));
-                    if let Some(sd) = structs.get(&module).filter(|_| segs.len() == 1) {
+                    // (`URI.parse`: the extern module, not its struct `URI`,
+                    // which has no functions)
+                    if let Some(sd) = structs.get(&module).filter(|_| segs.len() == 1 && !extern_modules.contains_key(&module)) {
                         // `User.guest()`, `User.birthday` (a value).
                         refs.insert(mtok, sd.sym);
                         if let Some((ft, f)) = &function {
@@ -2474,4 +2487,39 @@ module M {
         let lines: Vec<_> = r.occurrences(s).iter().map(|&t| r.tokens[t].line).collect();
         assert_eq!(lines, [2, 3, 5]);
     }
+}
+
+/// The Elixir (or Erlang) module of the `extern ... module M { }` block
+/// holding token `i` (`M.N` for a dotted name), if it is directly in one.
+pub fn extern_block_module<'a>(txt: &dyn Fn(usize) -> &'a str, i: usize) -> Option<String> {
+    // the `{` that opens the block
+    let mut depth = 0i32;
+    let mut k = i;
+    let open = loop {
+        if k == 0 {
+            return None;
+        }
+        k -= 1;
+        match txt(k) {
+            "}" => depth += 1,
+            "{" if depth == 0 => break k,
+            "{" => depth -= 1,
+            _ => {}
+        }
+    };
+    let mut start = open;
+    while start > 0 && !matches!(txt(start - 1), "{" | "}" | ";") {
+        start -= 1;
+    }
+    if txt(start) != "extern" {
+        return None;
+    }
+    let m = (start..open).find(|&k| txt(k) == "module")?;
+    let mut name = String::new();
+    let mut k = m + 1;
+    while k < open && txt(k) != "as" {
+        name.push_str(txt(k));
+        k += 1;
+    }
+    (!name.is_empty()).then_some(name)
 }
