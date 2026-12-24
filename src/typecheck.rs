@@ -2513,9 +2513,10 @@ impl FnCtx<'_> {
                 }
                 t
             }
-            ExprKind::Spawn(call) => {
+            ExprKind::Spawn(call, linked) => {
+                let word = if *linked { "spawn_link" } else { "spawn" };
                 if self.pure {
-                    return Err(CompileError::new("`spawn` can never be used in a pure function: it has side effects", span));
+                    return Err(CompileError::new(format!("`{word}` can never be used in a pure function: it has side effects"), span));
                 }
                 let before = self.spawning.replace(true);
                 let result = self.expr(call, scopes);
@@ -2527,11 +2528,11 @@ impl FnCtx<'_> {
                     _ => None,
                 };
                 let Some(sig) = sig else {
-                    return Err(CompileError::new("`spawn` starts a Potion function, not an extern one", call.span));
+                    return Err(CompileError::new(format!("`{word}` starts a Potion function, not an extern one"), call.span));
                 };
                 if sig.inline {
                     return Err(CompileError::new(
-                        "`spawn` cannot start an `inline` function, which has no BEAM function of its own: spawn a function that calls it",
+                        format!("`{word}` cannot start an `inline` function, which has no BEAM function of its own: start a function that calls it"),
                         call.span,
                     ));
                 }
@@ -2616,6 +2617,17 @@ impl FnCtx<'_> {
                     let args = std::mem::take(args);
                     e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::MONITOR_MODULE.into(), function: "monitor".into(), args, check: false, rust: None });
                     tagged_ref("monitor")
+                } else if name == "link" || name == "unlink" {
+                    if args.len() != 1 {
+                        return Err(CompileError::new(format!("`{name}` takes a process: `{name}(worker)`"), span));
+                    }
+                    let pt = self.expr(&mut args[0], scopes)?;
+                    if !matches!(pt, Type::Pid(_) | Type::Server(_)) {
+                        return Err(CompileError::new(format!("`{name}` takes a process, a `pid<T>` or a server; found `{pt}`"), args[0].span));
+                    }
+                    let args = std::mem::take(args);
+                    e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::MONITOR_MODULE.into(), function: name.clone(), args, check: false, rust: None });
+                    Type::Void
                 } else if name == "demonitor" {
                     if args.len() != 1 {
                         return Err(CompileError::new("`demonitor` takes the `ref<:monitor>` that `monitor` gave", span));
@@ -5598,9 +5610,10 @@ impl FnCtx<'_> {
     fn spawn_block(&self, e: &mut Expr, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
         if self.pure {
-            return Err(CompileError::new("`spawn` can never be used in a pure function: it has side effects", span));
+            return Err(CompileError::new(format!("`{}` can never be used in a pure function: it has side effects", if matches!(e.kind, ExprKind::SpawnBlock(_, _, true)) { "spawn_link" } else { "spawn" }), span));
         }
-        let ExprKind::SpawnBlock(receives, lam) = &mut e.kind else { unreachable!() };
+        let ExprKind::SpawnBlock(receives, lam, linked) = &mut e.kind else { unreachable!() };
+        let word = if *linked { "spawn_link" } else { "spawn" };
         if let Some(t) = receives {
             let mut vars = Vec::new();
             t.vars(&mut vars);
@@ -5611,7 +5624,7 @@ impl FnCtx<'_> {
                 ));
             }
             if *t == Type::Void {
-                return Err(CompileError::new("a `spawn` block that takes no messages has no `receives`: `spawn { ... }`", span));
+                return Err(CompileError::new(format!("a `{word}` block that takes no messages has no `receives`: `{word} {{ ... }}`"), span));
             }
         }
         let mut inner = scopes.clone();
@@ -6350,7 +6363,7 @@ fn lost_changes(body: &[Stmt], names: Vec<(String, bool)>, out: &mut Vec<Warning
     }
     fn exprs<'a>(e: &'a Expr, top: bool, stack: &mut Vec<Frame<'a>>, out: &mut Vec<Warning>) {
         match &e.kind {
-            ExprKind::Lambda(l) | ExprKind::SpawnBlock(_, l) => {
+            ExprKind::Lambda(l) | ExprKind::SpawnBlock(_, l, _) => {
                 let names = l.params.iter().map(|(n, _, _)| (n.clone(), true)).collect();
                 walk(&l.body, names, false, false, &mut Vec::new(), out);
                 return;
@@ -6769,7 +6782,7 @@ fn guard_safe(e: &Expr) -> Result<()> {
         ExprKind::MapUpdate(..) | ExprKind::MapMerge(..) => return bad("`{...m}`"),
         ExprKind::Match(..) => return bad("`match` or `receive`"),
         ExprKind::Cond(..) => return bad("`c ? a : b`"),
-        ExprKind::Spawn(_) | ExprKind::SpawnBlock(..) => return bad("`spawn`"),
+        ExprKind::Spawn(..) | ExprKind::SpawnBlock(..) => return bad("`spawn`"),
         ExprKind::Apply(..) | ExprKind::Lambda(_) => return bad("function values"),
         ExprKind::Try(_) => return bad("`?`"),
         ExprKind::TryCatch(_) | ExprKind::Raise(_) => return bad("`try` or `raise`"),

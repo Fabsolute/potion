@@ -27,10 +27,10 @@ Potion is young. Things that do not exist yet:
 - `i++`, `i--`, `+=`, `-=`, `*=` and `/=` are statements: they give no value.
 - A `for (let i = 0; ...; ...)` declares one counter; its step is one
   assignment.
-- Processes have `spawn` (a function or a block), `send`, `receive`,
-  monitors, timers, servers, supervisors, servers opened per key and
-  topics: no separate links, supervisors only start the children they list
-  (or open per key), and servers cannot be generic.
+- Processes have `spawn` and `spawn_link` (a function or a block), `send`,
+  `receive`, links, monitors, timers, servers, supervisors, servers opened
+  per key and topics: no `trap_exit`, supervisors only start the children
+  they list (or open per key), and servers cannot be generic.
 - `receives` functions and the built-in `send` and `self` cannot be used
   as values without wrapping them in a lambda; a lowercase extern module's
   function (`lists.reverse`) needs a lambda too. A generic function used as

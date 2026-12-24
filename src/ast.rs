@@ -1420,12 +1420,14 @@ pub enum ExprKind {
     /// `receive { ... }` is parsed into, with the `after` time if any (the
     /// `after` arm has the pattern [`Pattern::After`]).
     Receive(Option<Box<Expr>>),
-    /// `spawn f(args)`: the call (`Call` or `RemoteCall`) runs in a new process.
-    Spawn(Box<Expr>),
+    /// `spawn f(args)`: the call (`Call` or `RemoteCall`) runs in a new
+    /// process; linked to this one for `spawn_link` (true).
+    Spawn(Box<Expr>, bool),
     /// `spawn { ... }`, `spawn receives Msg { ... }`: the block runs in a new
     /// process (a `Lambda` of no parameters returning `void`); the type is
     /// what `self()` is in it, `void` without `receives`.
-    SpawnBlock(Option<Type>, Box<Lambda>),
+    /// Linked for `spawn_link { ... }` (true).
+    SpawnBlock(Option<Type>, Box<Lambda>, bool),
     /// `(x: int) => x * 2`, `(x) => { ... }`. The type checker also turns a
     /// named function used as a value into one.
     Lambda(Box<Lambda>),
@@ -1596,7 +1598,7 @@ impl Expr {
     /// The direct subexpressions, in evaluation order.
     pub fn children(&self) -> Vec<&Expr> {
         match &self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) => vec![a],
             ExprKind::Receive(after) => after.iter().map(|a| &**a).collect(),
             ExprKind::Template(pieces) => pieces
                 .iter()
@@ -1657,7 +1659,7 @@ impl Expr {
                     ArmBody::Expr(_) => None,
                 })
                 .collect(),
-            ExprKind::Lambda(l) | ExprKind::SpawnBlock(_, l) => vec![l.body.as_slice()],
+            ExprKind::Lambda(l) | ExprKind::SpawnBlock(_, l, _) => vec![l.body.as_slice()],
             ExprKind::For(f) => match &f.body {
                 ForBody::Each(b) => vec![b.as_slice()],
                 _ => vec![],
@@ -1675,7 +1677,7 @@ impl Expr {
                     ArmBody::Expr(_) => None,
                 })
                 .collect(),
-            ExprKind::Lambda(l) | ExprKind::SpawnBlock(_, l) => vec![&mut l.body],
+            ExprKind::Lambda(l) | ExprKind::SpawnBlock(_, l, _) => vec![&mut l.body],
             ExprKind::For(f) => match &mut f.body {
                 ForBody::Each(b) => vec![b],
                 _ => vec![],
@@ -1687,7 +1689,7 @@ impl Expr {
     /// The direct subexpressions, mutable.
     pub fn children_mut(&mut self) -> Vec<&mut Expr> {
         match &mut self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) => vec![a],
             ExprKind::Receive(after) => after.iter_mut().map(|a| &mut **a).collect(),
             ExprKind::Template(pieces) => pieces
                 .iter_mut()
@@ -1855,7 +1857,7 @@ fn expr_blocks_mut<'a>(e: &'a mut Expr, out: &mut Vec<&'a mut Vec<Stmt>>) {
         return;
     }
     match &mut e.kind {
-        ExprKind::Lambda(l) | ExprKind::SpawnBlock(_, l) => out.push(&mut l.body),
+        ExprKind::Lambda(l) | ExprKind::SpawnBlock(_, l, _) => out.push(&mut l.body),
         ExprKind::For(f) => {
             let For { sources, filter, body, .. } = &mut **f;
             for s in sources.iter_mut() {

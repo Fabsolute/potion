@@ -112,6 +112,15 @@ module Core {
     // Stops a watch: no message of it comes after, not even one waiting.
     export native function demonitor(monitor: ref<:monitor>): void;
 
+    // Links this process with `target` (a server: the one running now):
+    // when one of them ends with any reason but `:normal`, the other ends
+    // too. If `target` is not running, this process ends with `:noproc`;
+    // `spawn_link` starts a process linked from its first moment.
+    export native function link<T>(target: pid<T>): void;
+
+    // Takes the link away: neither ends because of the other after it.
+    export native function unlink<T>(target: pid<T>): void;
+
     // A topic: messages of type `M` sent to every process that joined a
     // key of type `K`. A supervisor's child, `Topic<string, ChatMsg>() as
     // Chat;`, reached as `App.Chat`: `App.Chat.join(key, pid)`,

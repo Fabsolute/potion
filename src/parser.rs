@@ -101,7 +101,7 @@ pub const NATIVE_TYPES: [(&str, usize); 17] = [
 
 /// The functions the compiler implements itself (checked and compiled by
 /// name): what `native function` may declare.
-pub const NATIVE_FUNCTIONS: [&str; 6] = ["send", "self", "send_after", "cancel_timer", "monitor", "demonitor"];
+pub const NATIVE_FUNCTIONS: [&str; 8] = ["send", "self", "send_after", "cancel_timer", "monitor", "demonitor", "link", "unlink"];
 
 fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     let module = parse_tokens(tokens, lib)?;
@@ -599,7 +599,7 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
                     fix(t, span)?;
                 }
             }
-            ExprKind::SpawnBlock(Some(t), _) => fix(t, span)?,
+            ExprKind::SpawnBlock(Some(t), _, _) => fix(t, span)?,
             ExprKind::Lambda(l) => {
                 for (_, t, pspan) in l.params.iter_mut() {
                     if let Some(t) = t {
@@ -4031,10 +4031,11 @@ impl Parser {
             // `spawn { ... }`, `spawn receives Msg { ... }` (`spawn receives(x)`
             // calls a function `receives`).
             Tok::Ident(name)
-                if name == "spawn"
+                if (name == "spawn" || name == "spawn_link")
                     && (self.tok_at(1) == Some(&Tok::LBrace)
                         || (self.word_at(1, "receives") && self.spawn_type_at(2))) =>
             {
+                let linked = name == "spawn_link";
                 self.advance();
                 let receives = if self.word("receives") {
                     self.advance();
@@ -4044,15 +4045,16 @@ impl Parser {
                 };
                 let body = self.block()?;
                 let lambda = Lambda { params: vec![], ret: Some(Type::Void), body, expr_body: false };
-                Ok(Expr::new(ExprKind::SpawnBlock(receives, Box::new(lambda)), span))
+                Ok(Expr::new(ExprKind::SpawnBlock(receives, Box::new(lambda), linked), span))
             }
-            Tok::Ident(name) if name == "spawn" && matches!(self.tok_at(1), Some(Tok::Ident(_))) => {
+            Tok::Ident(name) if (name == "spawn" || name == "spawn_link") && matches!(self.tok_at(1), Some(Tok::Ident(_))) => {
+                let word = name.clone();
                 self.advance();
                 let call = self.primary()?;
                 if !matches!(call.kind, ExprKind::Call(..) | ExprKind::RemoteCall(..)) {
-                    return Err(CompileError::new("`spawn` takes a function call: `spawn counter(0)`", call.span));
+                    return Err(CompileError::new(format!("`{word}` takes a function call: `{word} counter(0)`"), call.span));
                 }
-                Ok(Expr::new(ExprKind::Spawn(Box::new(call)), span))
+                Ok(Expr::new(ExprKind::Spawn(Box::new(call), word == "spawn_link"), span))
             }
             // `user?`: the lexer keeps a `?` right after a name in the name.
             Tok::Ident(name) if name.ends_with('?') && !matches!(self.tok_at(1), Some(Tok::LParen | Tok::Dot)) => {
@@ -4326,8 +4328,8 @@ mod tests {
                 })
                 .collect(),
             ExprKind::Receive(_) => "receive".to_string(),
-            ExprKind::Spawn(a) => format!("spawn {}", show(a)),
-            ExprKind::SpawnBlock(..) => "spawn { ... }".to_string(),
+            ExprKind::Spawn(a, linked) => format!("{} {}", if *linked { "spawn_link" } else { "spawn" }, show(a)),
+            ExprKind::SpawnBlock(_, _, linked) => format!("{} {{ ... }}", if *linked { "spawn_link" } else { "spawn" }),
             ExprKind::Lambda(l) => format!("lambda/{}", l.params.len()),
             ExprKind::FnRef(m, f) => format!("{m}.{f}"),
             ExprKind::Apply(f, args) => format!("{}({})", show(f), args.iter().map(show).collect::<Vec<_>>().join(", ")),

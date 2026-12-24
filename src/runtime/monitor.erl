@@ -10,7 +10,34 @@
 %% The compiler embeds this module as abstract format (monitor.forms, made
 %% from this file; tests/beam.rs checks the two agree).
 -module('Potion.monitor@').
--export([monitor/2, demonitor/1, 'down@'/1, 'reason@'/1, 'text@'/1]).
+-export([monitor/2, demonitor/1, link/1, unlink/1, 'down@'/1, 'reason@'/1, 'text@'/1]).
+
+%% `link(target)`: a server is the process running now; one not running
+%% ends the caller with noproc, as erlang:link/1 does for a pid that is
+%% gone.
+link(Target) ->
+    case running(Target) of
+        undefined -> erlang:exit(noproc);
+        Pid -> true = erlang:link(Pid), ok
+    end.
+
+%% `unlink(target)`: where exits are trapped (a server with `terminate`),
+%% an 'EXIT' of the link already waiting is taken too, so it does not end
+%% the server after all.
+unlink(Target) ->
+    case running(Target) of
+        undefined -> ok;
+        Pid ->
+            true = erlang:unlink(Pid),
+            receive
+                {'EXIT', Pid, _} -> ok
+            after 0 -> ok
+            end
+    end.
+
+running({via, Module, Name}) -> Module:'lookup@'(Name);
+running(Name) when is_atom(Name) -> erlang:whereis(Name);
+running(Pid) -> Pid.
 
 %% Target is a pid, a registered name (a supervisor's child: the process
 %% registered now, or DOWN with noproc at once), or a server opened per

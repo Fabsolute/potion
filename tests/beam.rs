@@ -4575,6 +4575,128 @@ module T {
 }
 
 #[test]
+fn links() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("Links.potion");
+    let extra = r#"extern module timer {
+    function sleep(ms: int): :ok;
+}
+
+server Keeper(log: pid<string>, count: int = 0) {
+    export call bump(state: Keeper): (int, Keeper) {
+        return (state.count + 1, {...state, count: state.count + 1});
+    }
+
+    export cast attach(state: Keeper, other: pid<void>): Keeper {
+        link(other);
+        return state;
+    }
+
+    export cast detach(state: Keeper, other: pid<void>): Keeper {
+        timer.sleep(30);
+        unlink(other);
+        return state;
+    }
+
+    function terminate(state: Keeper, reason: ExitReason) {
+        send(state.log, match (reason) {
+            (:crash, text) -> "crash: ${text}",
+            _ -> "other",
+        });
+    }
+}
+
+module T {
+    function crasher(ms: int): void {
+        timer.sleep(ms);
+        raise "boom";
+    }
+
+    function quitter(ms: int): void {
+        timer.sleep(ms);
+    }
+
+    export function linked_crash(): pid<void> {
+        return spawn_link crasher(10);
+    }
+
+    export function block(): pid<void> {
+        return spawn_link {
+            timer.sleep(10);
+            raise "block";
+        };
+    }
+
+    export function keeper(log: pid<string>): server<Keeper> -> Keeper.start_detached(log);
+
+    export function attach_crash(k: server<Keeper>, ms: int): void {
+        k.attach(spawn crasher(ms));
+    }
+
+    export function attach_quit(k: server<Keeper>): void {
+        k.attach(spawn quitter(5));
+    }
+
+    // Linked, crashes while the server sleeps, then unlinked: the waiting
+    // exit is dropped.
+    export function attach_detach(k: server<Keeper>): void {
+        const p = spawn crasher(10);
+        k.attach(p);
+        k.detach(p);
+    }
+
+    export function gone(): void {
+        const p = spawn quitter(0);
+        timer.sleep(10);
+        link(p);
+    }
+
+    export function named(): int {
+        const link = 3;
+        return link;
+    }
+}
+"#;
+    let dir = out_dir("links");
+    build_files(&[("Links.potion", &example), ("T.potion", extra)], &potion::Options::default(), &dir);
+    // How a process started to run `F` ended (`{returned, V}` if it did).
+    let ended = "W = fun(F) -> {_, R} = spawn_monitor(fun() -> exit({returned, F()}) end), receive {'DOWN', R, _, _, X} -> X end end";
+    assert_erlang(
+        &dir,
+        &[
+            &format!("begin {ended}, W(fun() -> 'Potion.Links':finished() end) end =:= {{returned, 25}}"),
+            &format!("begin {ended}, element(1, W(fun() -> 'Potion.Links':crashed() end)) end =:= badarith"),
+            &format!("begin {ended}, W(fun() -> 'Potion.Links':unlinked() end) end =:= {{returned, 1}}"),
+            "begin Me1 = self(), {_, R1} = spawn_monitor(fun() -> 'Potion.Links':tied(Me1), timer:sleep(1000) end), receive {'DOWN', R1, _, _, X1} -> X1 after 50 -> running end end =:= running",
+            &format!("begin {ended}, element(1, W(fun() -> 'Potion.T':linked_crash(), timer:sleep(100) end)) end =:= <<\"boom\">>"),
+            &format!("begin {ended}, element(1, W(fun() -> 'Potion.T':block(), timer:sleep(100) end)) end =:= <<\"block\">>"),
+            &format!("begin {ended}, element(1, W(fun() -> 'Potion.T':gone() end)) end =:= noproc"),
+            // A server with `terminate`: a linked crash ends it ...
+            "begin Me2 = self(), Log2 = spawn(fun() -> receive X2 -> Me2 ! {log, X2} end end), K2 = 'Potion.T':keeper(Log2), 'Potion.T':attach_crash(K2, 10), timer:sleep(50), {is_process_alive(K2), receive {log, A2} -> A2 after 100 -> none end} end =:= {false, <<\"crash: boom\">>}",
+            // ... a linked normal end does not ...
+            "begin K3 = 'Potion.T':keeper(self()), 'Potion.T':attach_quit(K3), timer:sleep(50), 'Potion.Keeper':bump(K3) end =:= 1",
+            // ... nor an exit already waiting when it unlinks.
+            "begin K4 = 'Potion.T':keeper(self()), 'Potion.T':attach_detach(K4), timer:sleep(80), 'Potion.Keeper':bump(K4) end =:= 1",
+            "'Potion.T':named() =:= 3",
+        ],
+    );
+    let cases: &[(&str, &str)] = &[
+        ("module U { export pure function f(): int64 { link(self()); return 1; } }", "can never be used in a pure function"),
+        ("module U { export function f(): void { link(3); } }", "`link` takes a process, a `pid<T>` or a server; found `int`"),
+        ("module U { export pure function f(): int64 { spawn_link { }; return 1; } }", "`spawn_link` can never be used in a pure function"),
+        ("extern module m { function g(): int; }\nmodule U { export function f(): void { spawn_link m.g(); } }", "`spawn_link` starts a Potion function, not an extern one"),
+        ("module U { export function f(): void { spawn_link { send(self(), 1); } } }", "as in `const me = self();`"),
+    ];
+    for (src, expected) in cases {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+}
+
+#[test]
 fn for_ranges_are_lazy() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

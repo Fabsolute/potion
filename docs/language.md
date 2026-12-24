@@ -1113,14 +1113,62 @@ module Ping {
   returns a `pid<T>` (anywhere in its result) must be declared
   `unchecked function`, and two `pid` types cannot form a union
   (`pid<int> | :undefined` can).
-- `spawn`, `send`, `self`, `receive`, `receives` and `after` stay usable as
-  names: `receive` is special only before `{`, `spawn` only before a
-  function name, `{` or `receives` and a type, `after` only at the start of an arm followed by a time, and
-  a module's own function (or a variable) named `send`, `self`, `monitor`
-  or `demonitor` replaces the built-in one.
-- Not in pure functions. Links are not part of Potion yet; call Erlang or
-  Elixir for them. For servers and supervisors, see
-  [below](#servers-and-supervisors).
+- `spawn`, `spawn_link`, `send`, `self`, `receive`, `receives` and `after`
+  stay usable as names: `receive` is special only before `{`, `spawn` and
+  `spawn_link` only before a function name, `{` or `receives` and a type,
+  `after` only at the start of an arm followed by a time, and a module's
+  own function (or a variable) named `send`, `self`, `monitor`,
+  `demonitor`, `link` or `unlink` replaces the built-in one.
+- Not in pure functions. For links, see [below](#links); for servers and
+  supervisors, [further below](#servers-and-supervisors).
+
+### Links
+
+```potion
+module Pair {
+    type Job = (:work, int) | :done;
+
+    function worker(boss: pid<int>): void receives Job {
+        receive {
+            (:work, n) -> {
+                send(boss, 100 / n);
+                worker(boss);
+            }
+            :done -> {}
+        }
+    }
+
+    export function half(n: int): int receives int {
+        const w = spawn_link worker(self());   // pid<Job>, linked
+        send(w, (:work, n));                   // n = 0: both processes end
+        const answer = receive { x -> x };
+        send(w, :done);                        // a normal end: this one goes on
+        return answer;
+    }
+}
+```
+
+- Two linked processes end together: when one of them ends with any reason
+  but `:normal` (`:shutdown` too), the other ends with that reason. One
+  that ends normally does not affect the other. Potion has no
+  `trap_exit`: to be told about an end instead, use
+  [`monitor`](#monitors).
+- `spawn_link f(args)` starts `f` linked to the caller, in one step
+  (`erlang:spawn_link`), with every rule of `spawn` (a named Potion
+  function, not an extern one; a `pid<T>` or `pid<void>`).
+  `spawn_link { ... }` and `spawn_link receives T { ... }` are the
+  [spawn blocks](#spawn-blocks), linked. `spawn` stays unlinked, and a
+  server's `start` and `start_detached` do not change.
+- `link(process)` and `unlink(process)` link and unlink a running process,
+  a `pid<T>` or a server (the process running now, as for `monitor`;
+  after a restart, link again). `link` to a process that is not running
+  ends the caller with `noproc`, as on the BEAM; `spawn_link` cannot
+  miss that way.
+- A server with `terminate` traps exits, but behaves as without: a linked
+  process that crashes ends it (`terminate` gets `(:crash, text)`), one
+  that ends normally is ignored, and after `unlink` an exit already
+  waiting does not end it.
+- Not in pure functions.
 
 ### Spawn blocks
 
@@ -1164,7 +1212,8 @@ module Loader {
 - The block is like the body of a `void` function: no `?`, `return;` ends
   the process, and `break`/`continue` cannot leave it for a loop around it.
   An error ends only that process and is logged; the new process is not
-  linked, so it does not end with the one that started it.
+  linked, so it does not end with the one that started it
+  (`spawn_link { ... }` links it).
 - It works in functions, servers, loops and lambdas; not in pure functions
   or guards. `self()` and `receive` stay forbidden in lambdas, also in one
   inside the block. As a statement it needs no `;` after its `}`.
@@ -2424,7 +2473,7 @@ module Site {
   `Payments.start()`, `Payments.Ledger`. Each started supervisor runs once
   at a time: its servers' names are fixed.
 - Servers and supervisors are real OTP modules: see [interop](interop.md).
-- Not yet: generic servers and `link`.
+- Not yet: generic servers.
 
 ### Servers opened per key
 

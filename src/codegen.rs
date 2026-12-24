@@ -3352,13 +3352,13 @@ impl FnGen {
                 format!("{{block,{l},[{}]}}", body.join(","))
             }
             // fun(P1, ...) -> <body> end; the body may use the names around it.
-            ExprKind::SpawnBlock(_, lam) => {
+            ExprKind::SpawnBlock(_, lam, linked) => {
                 // erlang:spawn(fun() -> Body end): not linked, so an error
                 // ends only the new process (and is logged).
                 let loops = std::mem::take(&mut self.loops);
                 let fun = self.lambda_code(l, lam, env);
                 self.loops = loops;
-                remote(l, "erlang", "spawn", &[fun])
+                remote(l, "erlang", if *linked { "spawn_link" } else { "spawn" }, &[fun])
             }
             ExprKind::Lambda(lam) => {
                 // A lambda's body is not part of the loops around it.
@@ -3426,7 +3426,7 @@ impl FnGen {
                 let args: Vec<String> = args.iter().map(|a| self.expr(a, env)).collect();
                 format!("{{call,{l},{fc},[{}]}}", args.join(","))
             }
-            ExprKind::Spawn(call) => {
+            ExprKind::Spawn(call, linked) => {
                 // Arg = <value>, ..., erlang:spawn(fun() -> f(Arg, ...) end)
                 let mut call = (**call).clone();
                 let mut env2 = env.clone();
@@ -3447,7 +3447,7 @@ impl FnGen {
                 }
                 let body = self.expr(&call, &env2);
                 let fun = format!("{{'fun',{l},{{clauses,[{{clause,{l},[],[],[{body}]}}]}}}}");
-                code.push(remote(l, "erlang", "spawn", &[fun]));
+                code.push(remote(l, "erlang", if *linked { "spawn_link" } else { "spawn" }, &[fun]));
                 format!("{{block,{l},[{}]}}", code.join(","))
             }
             ExprKind::Tuple(items) => {

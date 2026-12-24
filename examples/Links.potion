@@ -1,0 +1,59 @@
+// Links: two linked processes end together when one of them crashes; one
+// that ends normally does not affect the other. `spawn_link` starts a
+// process linked from its first moment, `link` and `unlink` link and
+// unlink a running one. To be told about an end instead, use `monitor`.
+extern module timer {
+    function sleep(ms: int): :ok;
+}
+
+module Links {
+    type Job = (:work, int) | :done;
+
+    function worker(boss: pid<int>): void receives Job {
+        receive {
+            (:work, n) -> {
+                send(boss, 100 / n);        // n = 0 crashes the worker
+                worker(boss);
+            }
+            :done -> {}
+        }
+    }
+
+    // The worker ends normally: this process goes on.
+    export function finished(): int receives int {
+        const w = spawn_link worker(self());
+        send(w, (:work, 4));
+        const answer = receive { n -> n };
+        send(w, :done);
+        return answer;
+    }
+
+    // The worker crashes and takes this process with it, with the worker's
+    // reason. (A `try` does not catch it: it is no error of this process.)
+    export function crashed(): int receives int {
+        const w = spawn_link worker(self());
+        send(w, (:work, 0));
+        return receive {
+            n -> n,
+            after 1000 -> 0
+        };
+    }
+
+    // A block, linked; `unlink` before it fails keeps this process.
+    export function unlinked(): int {
+        const p = spawn_link {
+            timer.sleep(10);
+            raise "too late";
+        };
+        unlink(p);
+        timer.sleep(30);
+        return 1;
+    }
+
+    // `link` to a running process: a server too (the one running now).
+    export function tied(boss: pid<int>): pid<Job> {
+        const w = spawn worker(boss);
+        link(w);
+        return w;
+    }
+}
