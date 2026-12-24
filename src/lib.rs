@@ -1368,11 +1368,19 @@ fn check_declaration(
     give_shared_structs(&mut module, &shared);
     // Its extern structs: declared once, and not named like a Potion
     // declaration or a lib module.
+    // Those of the other files, `export` or not (and this file's, as they come).
+    let mut elsewhere: std::collections::HashMap<String, (ast::ExternStruct, PathBuf)> = index
+        .structs
+        .iter()
+        .filter(|(_, p)| !externs_same_path(p, path) && !module.parts.iter().any(|q| externs_same_path(p, q)))
+        .map(|(s, p)| (s.name.clone(), (s.clone(), p.clone())))
+        .collect();
     for (st, part) in module.externs.iter().filter_map(|e| e.structure.as_ref().map(|s| (s, e.span.file))) {
         let here = module.parts.get(part as usize).map_or(path, |p| p.as_path());
-        if let Some(c) = externs::struct_collision(&shared.structs, st, here) {
+        if let Some(c) = externs::struct_collision(&elsewhere, st, here) {
             return Err(CompileError::new(c.message, c.span));
         }
+        elsewhere.insert(st.name.clone(), (st.clone(), here.to_path_buf()));
         let lib = builtin::modules().iter().any(|m| m.name == st.name);
         let other = if lib {
             None

@@ -1725,10 +1725,65 @@ fn elixir_structs() {
             ),
         ],
     );
+    // Without a potion.toml, `export struct` is found next to the file.
+    let loose = dir.join("loose");
+    std::fs::create_dir_all(&loose).unwrap();
+    std::fs::write(
+        loose.join("dates.potion"),
+        "extern elixir module Date as ExDate { export struct Day(year: int, month: int, day: int); export function new! as make(year: int, month: int, day: int): Day; }",
+    )
+    .unwrap();
+    std::fs::write(loose.join("Main.potion"), "module Main { export function year(): int { const d: Day = ExDate.make(2024, 2, 29); return d.year; } }").unwrap();
+    potion::compile_files(&[loose.join("Main.potion")], &[]).unwrap_or_else(|e| panic!("{}", e.render()));
+    // A package's struct values in the program, which cannot name them:
+    // nested fields read and changed, and the value given back.
+    let kit = dir.join("kit");
+    write_project(
+        &kit,
+        &[
+            (
+                "src/elixir.potion",
+                "extern elixir module Date as KitDate {
+                     export struct Day(year: int, month: int, day: int);
+                     export function new! as make(year: int, month: int, day: int): Day;
+                     export function range(first: Day, last: Day): DateRange;
+                 }
+                 extern elixir module Date.Range { export struct DateRange(first: Day, last: Day); }",
+            ),
+            (
+                "src/cal.potion",
+                "namespace Kit;
+                 module Cal {
+                     export function span(): DateRange { return KitDate.range(KitDate.make(2024, 2, 27), KitDate.make(2024, 3, 2)); }
+                     export function last_month(r: DateRange): int { return r.last.month; }
+                     export function first_day(r: DateRange): Day { return r.first; }
+                 }",
+            ),
+        ],
+    );
+    std::fs::write(kit.join("potion.toml"), "[project]\nname = \"kit\"\nversion = \"0.1.0\"\n[package]\ndescription = \"x\"\nlicenses = [\"Apache-2.0\"]\n").unwrap();
+    let app = dir.join("app");
+    write_project(
+        &app,
+        &[(
+            "src/Main.potion",
+            "module Main {
+                 export function demo(): (int, int, int, int, int) {
+                     const r = Kit.Cal.span();
+                     let moved = {...r, first: r.last};
+                     moved.last = Kit.Cal.first_day(r);
+                     return (r.first.day, r.last.month, moved.first.day, moved.last.day, Kit.Cal.last_month(moved));
+                 }
+             }",
+        )],
+    );
+    std::fs::write(app.join("potion.toml"), "[project]\nname = \"app\"\n[build]\nelixir = true\n[dependencies]\nkit = { path = \"../kit\" }\n").unwrap();
     let elixir = potion::deps::elixir_paths();
     if !have_erlang() {
-        let project = potion::project::Project::find(&root).unwrap().unwrap();
-        potion::compile_project(&project, &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+        for root in [&root, &app] {
+            let project = potion::project::Project::find(root).unwrap().unwrap();
+            potion::compile_project(&project, &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+        }
         return;
     }
     let out = build_project(&root, potion::Options::default()).unwrap_or_else(|e| panic!("{e}"));
@@ -1769,6 +1824,10 @@ fn elixir_structs() {
     }
     let run = cmd.args(["-eval", &script]).output().unwrap();
     assert!(run.status.success(), "{script}\n{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    let run = Command::new(env!("CARGO_BIN_EXE_potion")).args(["run", "Main", "demo"]).current_dir(&app).output().unwrap();
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success(), "{stdout}{}", String::from_utf8_lossy(&run.stderr));
+    assert_eq!(stdout.lines().last(), Some("{27,3,2,27,2}"), "{stdout}");
     // The example, as its potion.toml says to run it.
     let example = dir.join("example");
     copy_dir(Path::new("examples/elixir_structs"), &example);
@@ -1873,6 +1932,14 @@ fn elixir_struct_errors() {
     assert!(err.message.contains("`Links` is Elixir's `URI` struct, which Potion cannot build"), "{}", err.message);
     let err = potion::check_file(&b, "extern elixir module URI as U2 { struct Links(port: int); }\nmodule B { export function g(): int { return 1; } }", &[]).unwrap_err();
     assert!(err.message.contains("extern struct `Links` is declared twice"), "{}", err.message);
+    // Those of other files without `export` too, and two in one file.
+    std::fs::write(root.join("src/C.potion"), "extern elixir module Date as D { struct Day(year: int); }\nmodule C { export function h(): int { return 1; } }").unwrap();
+    let err = potion::check_file(&b, "extern elixir module Date as D2 { struct Day(year: int); }\nmodule B { export function g(): int { return 1; } }", &[]).unwrap_err();
+    assert!(err.message.contains("extern struct `Day` is declared twice: here and in") && err.message.contains("C.potion"), "{}", err.message);
+    let err = potion::check_file(&b, "extern elixir module Date as D2 { struct Today(year: int); }\nmodule B { export function g(): int { return 1; } }", &[]).unwrap_err();
+    assert!(err.message.contains("Elixir's `Date` struct is declared twice: as `Today` here and as `Day`"), "{}", err.message);
+    let err = potion::check_file(&b, "extern elixir module Version as V1 { struct Ver(major: int); }\nextern elixir module Version as V2 { struct Ver(major: int); }\nmodule B { export function g(): int { return 1; } }", &[]).unwrap_err();
+    assert!(err.message.contains("extern struct `Ver` is declared twice: here and in") && err.message.contains("B.potion:1:"), "{}", err.message);
     // A package and the program: one name, one struct.
     let kit = dir.join("kit");
     write_project(&kit, &[("src/web.potion", "namespace Kit;\nextern elixir module URI as KitURI { struct Conn(host: string | #nil); function parse(t: string): Conn; }\nmodule Web { export function host(t: string): string | #nil { return KitURI.parse(t).host; } }")]);

@@ -898,6 +898,10 @@ fn round_entry(f: &Function, lp: &crate::rustgen::LoopRound) -> Function {
 /// `'f$nif'` answering `'$potion_fallback'` and a `'f$nif_dirty'` that raises.
 /// `warn`: a library that does not load is logged (once, by `on_load`).
 pub fn nif_forms(module: &Module, nif: &str, beam_fallback: bool, plan: &crate::rustgen::Plan, warn: bool) -> String {
+    with_extern_structs(extern_structs_of(module), || nif_module_forms(module, nif, beam_fallback, plan, warn))
+}
+
+fn nif_module_forms(module: &Module, nif: &str, beam_fallback: bool, plan: &crate::rustgen::Plan, warn: bool) -> String {
     let l = module.span.line.max(1);
     let (entries, limited, strict) = (&plan.entries, &plan.limited, &plan.strict);
     let me = beam_module(nif);

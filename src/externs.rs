@@ -33,6 +33,9 @@ pub struct ExternIndex {
     pub by_content: bool,
     /// Every Potion module of a project scan, with its file.
     pub modules: Vec<(String, PathBuf)>,
+    /// Every extern struct of the files read, `export` or not, with its file
+    /// (each is declared once among them).
+    pub structs: Vec<(ExternStruct, PathBuf)>,
 }
 
 /// One shared module: every exported function declared for it, merged.
@@ -186,6 +189,7 @@ impl ExternIndex {
                     for s in &module.structs {
                         index.modules.push((s.name.clone(), path.clone()));
                     }
+                    index.structs.extend(module.externs.iter().filter_map(|e| e.structure.clone()).map(|st| (st, path.clone())));
                     index.files.push((path, exported_only(&module)));
                 }
                 Err(e) => index.skipped.push((path, e)),
@@ -204,6 +208,8 @@ impl ExternIndex {
         let mut out = self.clone();
         out.files.retain(|(p, _)| !same_path(p, path));
         out.skipped.retain(|(p, _)| !same_path(p, path));
+        out.structs.retain(|(_, p)| !same_path(p, path));
+        out.structs.extend(module.externs.iter().filter_map(|e| e.structure.clone()).map(|st| (st, path.to_path_buf())));
         out.files.push((path.to_path_buf(), exported_only(module)));
         if out.by_content {
             out.modules.retain(|(_, p)| !same_path(p, path));
