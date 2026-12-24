@@ -4,6 +4,7 @@
 (identifier) @variable
 
 (comment) @comment
+(doc_comment) @comment.doc
 
 [
   "module"
