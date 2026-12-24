@@ -913,7 +913,42 @@ fn erl_float(x: f64) -> String {{
     let sci = format!("{{:e}}", x.abs());
     let (m, e) = sci.split_once('e').unwrap_or((&sci, "0"));
     let e: i64 = e.parse().unwrap_or(0);
-    let ds: String = m.chars().filter(|c| *c != '.').collect();
+    let mut ds: String = m.chars().filter(|c| *c != '.').collect();
+    // When the float lies exactly between two shortest texts (`...284.25`
+    // between `.2` and `.3`), the BEAM (Ryu) takes the even one.
+    let digits_at = |prec: usize| {{
+        let t = format!("{{:.*e}}", prec, x.abs());
+        let (m, e) = t.split_once('e').unwrap_or((&t, "0"));
+        (m.chars().filter(|c| *c != '.').collect::<String>(), e.parse::<i64>().unwrap_or(0))
+    }};
+    let len = ds.len();
+    let tie = |(d, pe): &(String, i64)| *pe == e && d.as_bytes()[len] == b'5' && d.as_bytes()[len + 1..].iter().all(|c| *c == b'0');
+    if tie(&digits_at(len + 20)) && tie(&digits_at(800)) {{
+        let lower = digits_at(len + 20).0[..len].to_string();
+        let mut upper = lower.clone().into_bytes();
+        let mut k = upper.len();
+        while k > 0 && upper[k - 1] == b'9' {{
+            upper[k - 1] = b'0';
+            k -= 1;
+        }}
+        let upper = if k > 0 {{
+            upper[k - 1] += 1;
+            Some(String::from_utf8(upper).unwrap_or_default())
+        }} else {{
+            None
+        }};
+        let back = |d: &str| format!("{{}}.{{}}e{{e}}", &d[..1], &d[1..]).parse::<f64>().ok() == Some(x.abs());
+        let even = |d: &str| (d.as_bytes()[d.len() - 1] - b'0') % 2 == 0;
+        if even(&lower) && back(&lower) {{
+            ds = lower;
+        }} else if let Some(u) = upper.filter(|u| even(u) && back(u)) {{
+            ds = u;
+        }}
+        ds = ds.trim_end_matches('0').to_string();
+        if ds.is_empty() {{
+            ds = "0".to_string();
+        }}
+    }}
     let n = ds.len() as i64;
     let point = e + 1;
     let sci = format!("{{}}.{{}}e{{e}}", &ds[..1], if n > 1 {{ &ds[1..] }} else {{ "0" }});
@@ -1777,7 +1812,8 @@ fn has_loop(f: &Function) -> bool {
     }
     fn expr(e: &Expr) -> bool {
         let list_work = match &e.kind {
-            ExprKind::ListConcat(..) => true,
+            // (Work that grows with the data: it takes fuel.)
+            ExprKind::ListConcat(..) | ExprKind::Template(_) | ExprKind::Bytes(_) => true,
             ExprKind::ExternCall(c) => c.rust.is_none(),
             _ => false,
         };

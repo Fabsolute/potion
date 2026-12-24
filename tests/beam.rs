@@ -368,6 +368,30 @@ fn pure_text_native_and_beam_agree() {
         return Bytes.size(String.to_bytes(s));
     }
 
+    // No loop, but work that grows with the text: a big one moves to a
+    // dirty scheduler.
+    export pure function wrap(s: string, b: bytes): (string, bytes) {
+        return ("<${s}>", bytes[1, ...b]);
+    }
+
+    type Tree = (:node, Tree, string, Tree) | :leaf;
+
+    export pure function walk(t: Tree, o: Option<string>): string {
+        const first = match (o) {
+            (:ok, "GET " + rest) -> rest,
+            (:ok, s) -> s,
+            :none -> "",
+        };
+        return match (t) {
+            :leaf -> first,
+            (:node, l, s, r) -> "${walk(l, :none)}${s}${walk(r, o)}",
+        };
+    }
+
+    export pure function floats(xs: list<float>): list<string> {
+        return [x in xs -> Float.to_string(x)];
+    }
+
     export function safe(s: string): Result<(atom, string), Failure> {
         return try route(s);
     }
@@ -403,6 +427,12 @@ fn pure_text_native_and_beam_agree() {
         "{'Potion.Text2':route(<<\"GET /a\">>), 'Potion.Text2':route(<<\"GET\">>), 'Potion.Text2':route(<<\"PUT /b\">>)} =:= {{get, <<\"/a\">>}, {get, <<\"/\">>}, {put, <<\"/b\">>}}",
         "'Potion.Text2':safe(<<\"PUT /\">>) =:= {error, {error, <<\"bad request: PUT /\">>}}",
         "'Potion.Text2':safe(<<>>) =:= {error, {error, <<\"empty request\">>}}",
+        "begin {W, B} = 'Potion.Text2':wrap(binary:copy(<<\"ab\">>, 1000000), binary:copy(<<7>>, 2000000)), {byte_size(W), byte_size(B)} end =:= {2000002, 2000001}",
+        "'Potion.Text2':walk({node, {node, leaf, <<\"a\">>, leaf}, <<\"b\">>, leaf}, {ok, <<\"GET /c\">>}) =:= <<\"ab/c\">>",
+        // Byte by byte: `e` is found before a combining accent.
+        "element(3, 'Potion.Text2':texts(<<\"e\", 16#CC, 16#81>>, <<\"e\">>)) =:= true",
+        // Floats written exactly as the BEAM writes them.
+        "begin rand:seed(exsss, {7, 8, 9}), Fs = [begin <<F:64/float>> = <<(rand:uniform(1 bsl 62) + (rand:uniform(2) - 1) * (1 bsl 63)):64>>, F end || _ <- lists:seq(1, 3000)] ++ [float(rand:uniform(1 bsl 60)) / 1000 || _ <- lists:seq(1, 3000)] ++ [math:pow(10, E) || E <- lists:seq(-30, 30)], 'Potion.Text2':floats(Fs) =:= [float_to_binary(F, [short]) || F <- Fs] end",
         // A string of a few megabytes.
         "'Potion.Text2':size(binary:copy(<<\"abcd\">>, 1000000)) =:= 4000000",
         "element(3, 'Potion.Text2':texts(<<(binary:copy(<<\"ab\">>, 2000000))/binary, \"!\">>, <<\"b!\">>)) =:= true",

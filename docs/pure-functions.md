@@ -112,7 +112,8 @@ module Impure {
   A `for` over a list that a BEAM copy goes on from (a number left 64 bits)
   gives it the rest of the list, from the round's element on.
 - `List.sort` sorts in the BEAM's term order (numbers by value, then atoms,
-  tuples, maps, lists), and keeps equal elements in their order. It cannot
+  tuples, maps, lists, then strings and bytes byte by byte), and keeps
+  equal elements in their order. It cannot
   sort lists whose elements hold `atom` values in a pure function yet (an
   atom literal type such as `:ok` is fine). `List.contains` and
   `List.unique` compare with `=:=`, so `1` and `1.0` differ.

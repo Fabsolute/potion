@@ -3892,6 +3892,9 @@ impl FnCtx<'_> {
                 Ok(())
             }
             Pattern::Bytes(segs, s) => {
+                if self.pure {
+                    return Err(CompileError::new("cannot take `bytes[...]` apart in a pure function yet", *s));
+                }
                 if *t != Type::Bytes {
                     return Err(CompileError::new(format!("a `bytes[...]` pattern needs `bytes`, found `{t}`"), *s));
                 }
