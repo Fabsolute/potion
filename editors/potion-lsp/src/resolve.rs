@@ -740,7 +740,8 @@ fn bind_pattern(
             k += 1;
             continue;
         }
-        let entry_start = stack.last() == Some(&"{") && k > 0 && matches!(txt(k - 1), "{" | ",");
+        // (a list pattern's entries too: `[port: p, [k]: v, ...rest]`)
+        let entry_start = matches!(stack.last(), Some(&"{") | Some(&"[")) && k > 0 && matches!(txt(k - 1), "{" | "[" | ",");
         match s {
             // `bytes[u8(v), ...]`: segments, not struct patterns.
             "[" if k > start && txt(k - 1) == "bytes" => stack.push("B["),
@@ -832,7 +833,7 @@ fn bind_pattern(
                 }
             }
             _ if is_ident(&tokens[k]) && !matches!(s, "_" | "true" | "false") => {
-                if entry_start && matches!(txt(k + 1), "," | "}") {
+                if entry_start && stack.last() == Some(&"{") && matches!(txt(k + 1), "," | "}") {
                     shorthand.insert(k);
                 }
                 let id = symbols.len();

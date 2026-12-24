@@ -374,6 +374,7 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                 let after_dot = p.context.as_ref().and_then(|c| c.trigger_character.as_deref()) == Some(".");
                 let items = in_string_text(text, tdp).then(Vec::new)
                     .or_else(|| match_case_completions(text, here.as_deref(), tdp))
+                    .or_else(|| keyword_completions(text, here.as_deref(), tdp))
                     .or_else(|| namespace_completions(text, tdp, here.as_deref()))
                     .or_else(|| {
                         // (in a pure function: fields, and only pure functions)
@@ -1615,6 +1616,290 @@ fn state_fields(text: &str, path: Option<&Path>, r: &resolve::Resolved, name: &s
 /// Inside `User(`: the struct's fields, as `name: `.
 /// At the start of an arm of `match x {`: the cases of `x`'s type, also
 /// through a recursive type (`:leaf`, `(:node, _, _, _)`, `folder: Folder`).
+/// At an entry of a keyword list whose type is known (`const o: Options = [`,
+/// `return [`, an argument of a function of this file): its keys
+/// (`port: `, `"x-id": `) and atoms (`:inet`).
+fn keyword_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
+    let line0 = tdp.position.line as usize;
+    let col = utf16_to_char_col(text.lines().nth(line0)?, tdp.position.character as usize);
+    let toks = potion_fmt::tokenize(text).ok()?;
+    let toks: Vec<&potion_fmt::Token> = toks.iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
+    let before = |t: &potion_fmt::Token| (t.line, t.col + t.text.chars().count()) <= (line0 + 1, col);
+    let mut k = toks.iter().rposition(|t| before(t))?;
+    // the word being typed (`po`, `:in`)
+    // (the typed word's start: an atom's `:` too)
+    let mut word_start = col;
+    if (matches!(toks[k].kind, potion_fmt::Kind::Word | potion_fmt::Kind::Atom) || toks[k].text == ":") && (toks[k].line, toks[k].col + toks[k].text.chars().count()) == (line0 + 1, col) {
+        word_start = toks[k].col;
+        k = k.checked_sub(1)?;
+    }
+    let line_text = text.lines().nth(line0)?;
+    {
+        // (also inside a word: `:po|rt`)
+        let chars: Vec<char> = line_text.chars().collect();
+        let mut st = col.min(chars.len());
+        while st > 0 && (chars[st - 1].is_alphanumeric() || chars[st - 1] == '_') {
+            st -= 1;
+        }
+        if st > 0 && chars[st - 1] == ':' && !(st > 1 && (chars[st - 2].is_alphanumeric() || chars[st - 2] == '_')) {
+            st -= 1;
+        }
+        word_start = word_start.min(st);
+    }
+    let utf16 = |c: usize| line_text.chars().take(c).map(char::len_utf16).sum::<usize>() as u32;
+    let replace = Range::new(Position::new(line0 as u32, utf16(word_start)), Position::new(line0 as u32, utf16(col)));
+    let edit = |new_text: String| Some(CompletionTextEdit::Edit(TextEdit { range: replace, new_text }));
+    // `Keyword.get(options, :` : the atom keys of the list's type
+    if k >= 5 && toks[k].text == "," && toks[k - 2].text == "(" && matches!(toks[k - 3].text.as_str(), "get" | "get_all" | "has") && toks[k - 4].text == "." && toks[k - 5].text == "Keyword" {
+        let var = toks[k - 1];
+        let r = resolve::resolve(text)?;
+        let at = r.tokens.iter().position(|t| (t.line, t.col) == (var.line, var.col))?;
+        let sym = *r.refs.get(&at)?;
+        let ty = declared_type(&r.tokens, r.symbols[sym].def).or_else(|| {
+            // from the compiler, with this line left out (the key being typed)
+            let mut blank: Vec<&str> = text.split('\n').collect();
+            blank[line0] = "";
+            let blank = blank.join("\n");
+            let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, &blank));
+            binding_type(&r, &bindings, sym).map(|t| t.to_string())
+        })?;
+        let has = toks[k - 3].text == "has";
+        let items: Vec<CompletionItem> = keyword_entries(text, path, &ty, 0)?
+            .into_iter()
+            .filter_map(|(key, ty)| match ty {
+                Some(ty) if !key.starts_with('"') => Some(CompletionItem { text_edit: edit(format!(":{key}")), label: format!(":{key}"), detail: Some(ty), kind: Some(CompletionItemKind::ENUM_MEMBER), ..Default::default() }),
+                None if has => Some(CompletionItem { text_edit: edit(key.clone()), label: key, kind: Some(CompletionItemKind::ENUM_MEMBER), ..Default::default() }),
+                _ => None,
+            })
+            .collect();
+        return (!items.is_empty()).then_some(items);
+    }
+    if !matches!(toks[k].text.as_str(), "[" | ",") {
+        return None;
+    }
+    // the list's `[`
+    let mut d = 0i32;
+    let open = loop {
+        match toks[k].text.as_str() {
+            ")" | "]" | "}" => d += 1,
+            "(" | "{" if d == 0 => return None,
+            "[" if d == 0 => break k,
+            "(" | "[" | "{" => d -= 1,
+            ";" => return None,
+            _ => {}
+        }
+        k = k.checked_sub(1)?;
+    };
+    let tx = |i: usize| toks.get(i).map(|t| t.text.as_str()).unwrap_or("");
+    // the type's tokens, from `[from, to)`
+    let type_text = |from: usize, to: usize| -> String {
+        let mut out = String::new();
+        for i in from..to {
+            if !out.is_empty() && !matches!(tx(i), "," | ">" | ")" | "]") && !matches!(tx(i - 1), "<" | "(" | "[") && tx(i) != "<" {
+                out.push(' ');
+            }
+            out.push_str(tx(i));
+            if tx(i) == "," {
+                // (a space follows from the next token)
+            }
+        }
+        out
+    };
+    let expected: String = if open >= 1 && tx(open - 1) == "=" {
+        // `const o: Options = [`
+        let colon = (0..open - 1).rev().take_while(|&i| !matches!(tx(i), ";" | "{" | "}")).find(|&i| tx(i) == ":" && i >= 2 && matches!(tx(i - 2), "const" | "let"))?;
+        type_text(colon + 1, open - 1)
+    } else if open >= 1 && tx(open - 1) == "return" {
+        // the enclosing function's `): T {`
+        let f = (0..open).rev().find(|&i| tx(i) == "function")?;
+        let mut d = 0i32;
+        let close = (f + 2..open).find(|&i| {
+            match tx(i) {
+                "(" => d += 1,
+                ")" => d -= 1,
+                _ => {}
+            }
+            d == 0 && tx(i) == ")"
+        })?;
+        if tx(close + 1) != ":" {
+            return None;
+        }
+        let end = (close + 2..open).find(|&i| matches!(tx(i), "{" | "->"))?;
+        type_text(close + 2, end)
+    } else if open >= 1 && matches!(tx(open - 1), "(" | ",") {
+        // an argument: which one, and the callee
+        let mut d = 0i32;
+        let mut index = 0;
+        let mut i = open - 1;
+        let paren = loop {
+            match tx(i) {
+                ")" | "]" | "}" => d += 1,
+                "(" if d == 0 => break i,
+                "(" | "[" | "{" => d -= 1,
+                "," if d == 0 => index += 1,
+                ";" => return None,
+                _ => {}
+            }
+            i = i.checked_sub(1)?;
+        };
+        let name = tx(paren.checked_sub(1)?);
+        // `function name(a: A, b: B)` in this file
+        let def = (1..toks.len()).find(|&i| tx(i) == name && tx(i - 1) == "function" && tx(i + 1) == "(")?;
+        let mut d = 0i32;
+        let mut n = 0;
+        let mut start = None;
+        let mut j = def + 2;
+        loop {
+            match tx(j) {
+                "(" | "[" | "<" => d += 1,
+                ")" | "]" | ">" if d > 0 => d -= 1,
+                ")" if d == 0 => break,
+                "," if d == 0 => n += 1,
+                ":" if d == 0 && n == index && start.is_none() => start = Some(j + 1),
+                "" => return None,
+                _ => {}
+            }
+            if d == 0 && n > index {
+                break;
+            }
+            j += 1;
+        }
+        let from = start?;
+        // up to the parameter's `,`, `=` or `)`
+        let mut d = 0i32;
+        let to = (from..j + 1).find(|&i| {
+            match tx(i) {
+                "(" | "[" | "<" => d += 1,
+                ")" | "]" | ">" if d > 0 => d -= 1,
+                _ => {}
+            }
+            d == 0 && matches!(tx(i), "," | ")" | "=")
+        })?;
+        type_text(from, to)
+    } else {
+        return None;
+    };
+    let entries = keyword_entries(text, path, expected.trim(), 0)?;
+    let items = entries
+        .into_iter()
+        .map(|(key, ty)| match ty {
+            Some(ty) => CompletionItem {
+                text_edit: edit(format!("{key}: ")),
+                label: key,
+                detail: Some(ty),
+                kind: Some(CompletionItemKind::PROPERTY),
+                ..Default::default()
+            },
+            None => CompletionItem { text_edit: edit(key.clone()), label: key, kind: Some(CompletionItemKind::ENUM_MEMBER), ..Default::default() },
+        })
+        .collect::<Vec<_>>();
+    (!items.is_empty()).then_some(items)
+}
+
+/// The entries of a keyword list type: (`port`, Some("int")), (`"x-id"`,
+/// Some("string")), (`:inet`, None). `ty` is written `[port: int, :inet]`,
+/// `list<(:port, int) | :inet>` or names a `type` of this file (or of a
+/// project module: `Mod.Options`).
+fn keyword_entries(text: &str, path: Option<&Path>, ty: &str, depth: usize) -> Option<Vec<(String, Option<String>)>> {
+    if depth > 4 {
+        return None;
+    }
+    // top-level splits of `s` at `sep`
+    fn split(s: &str, sep: char) -> Vec<String> {
+        let (mut out, mut cur, mut d, mut quoted) = (Vec::new(), String::new(), 0i32, false);
+        for c in s.chars() {
+            match c {
+                '"' => quoted = !quoted,
+                '(' | '[' | '<' | '{' if !quoted => d += 1,
+                ')' | ']' | '>' | '}' if !quoted => d -= 1,
+                c if c == sep && d == 0 && !quoted => {
+                    out.push(cur.trim().to_string());
+                    cur.clear();
+                    continue;
+                }
+                _ => {}
+            }
+            cur.push(c);
+        }
+        if !cur.trim().is_empty() {
+            out.push(cur.trim().to_string());
+        }
+        out
+    }
+    // the `:` after a key (`port:`, `"a:b":`)
+    fn key_colon(e: &str) -> Option<usize> {
+        let mut quoted = false;
+        for (i, c) in e.char_indices() {
+            match c {
+                '"' => quoted = !quoted,
+                ':' if !quoted && i > 0 => return Some(i),
+                _ => {}
+            }
+        }
+        None
+    }
+    let ty = ty.trim();
+    let mut out = Vec::new();
+    if let Some(inner) = ty.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+        for e in split(inner, ',') {
+            if e.starts_with(':') {
+                out.push((e, None));
+            } else if let Some(at) = key_colon(&e) {
+                out.push((e[..at].trim().to_string(), Some(e[at + 1..].trim().to_string())));
+            }
+        }
+        return Some(out);
+    }
+    if let Some(inner) = ty.strip_prefix("list<").and_then(|t| t.strip_suffix('>')) {
+        for m in split(inner, '|') {
+            if m.starts_with(':') {
+                out.push((m, None));
+            } else if let Some(tuple) = m.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+                let parts = split(tuple, ',');
+                if let [k, v] = parts.as_slice() {
+                    if let Some(atom) = k.strip_prefix(':') {
+                        out.push((atom.to_string(), Some(v.clone())));
+                    }
+                }
+            }
+        }
+        return (!out.is_empty()).then_some(out);
+    }
+    // a `type` alias: in this file, else `Mod.Name` in the project
+    let (module, name) = match ty.rsplit_once('.') {
+        Some((m, n)) => (Some(m), n),
+        None => (None, ty),
+    };
+    if !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let find = |src: &str| -> Option<String> {
+        let toks = potion_fmt::tokenize(src).ok()?;
+        let at = (1..toks.len()).find(|&i| toks[i].text == name && toks[i - 1].text == "type" && toks.get(i + 1).is_some_and(|t| t.text == "="))?;
+        let end = (at + 2..toks.len()).find(|&i| toks[i].text == ";")?;
+        let (a, b) = (&toks[at + 2], &toks[end]);
+        let lines: Vec<&str> = src.lines().collect();
+        // the type's text as written (one or several lines)
+        let mut s = String::new();
+        for l in a.line..=b.line {
+            let line = lines.get(l - 1)?;
+            let from = if l == a.line { a.col } else { 0 };
+            let to = if l == b.line { b.col } else { line.chars().count() };
+            s.push_str(&line.chars().skip(from).take(to.saturating_sub(from)).collect::<String>());
+            s.push(' ');
+        }
+        Some(s)
+    };
+    let written = match module {
+        None => find(text),
+        Some(m) => {
+            let file = path.and_then(|p| project::module_file(p, m)).or_else(|| lib_file(m))?;
+            find(&std::fs::read_to_string(file).ok()?)
+        }
+    }?;
+    keyword_entries(text, path, &written, depth + 1)
+}
+
 fn match_case_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
     use potion::ast::Type;
     let line0 = tdp.position.line as usize;
@@ -3777,8 +4062,9 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             while j < toks.len() && toks[j].text != ";" {
                 let s = toks[j].text.as_str();
                 // `server<T>: pid<T.receive>` (a native type's conversion)
-                let glue = matches!(s, ")" | "," | ">" | "<" | "." | ":")
-                    || detail.ends_with(['(', '<', '.', ' '])
+                // (`[port: int, :inet]`: no space inside the brackets)
+                let glue = matches!(s, ")" | "," | ">" | "<" | "." | ":" | "]")
+                    || detail.ends_with(['(', '<', '.', ' ', '['])
                     || detail.is_empty();
                 if !glue {
                     detail.push(' ');
@@ -4579,6 +4865,33 @@ mod tests {
         };
         assert_eq!(lines(1, 14), [2, 2]);
         assert_eq!(lines(2, 34), [1, 2, 2]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn keyword_lists() {
+        let src = "module KC {\n    export type Options = [port: int, \"x-id\": string, :inet];\n\n    export function f(o: Options): int {\n        const a: Options = [port: 1, ];\n        const p = Keyword.get(a, :port);\n        return match (o) {\n            [port: n, ...rest] -> n,\n            _ -> 0,\n        };\n    }\n}\n";
+        let dir = std::env::temp_dir().join(format!("potion-lsp-keywords-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("KC.potion"), src).unwrap();
+        let path = dir.join("KC.potion");
+        let uri = path_to_uri(&path).unwrap();
+        let tdp = |line: u32, character: u32| TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(line, character) };
+        let at = |line: usize, needle: &str, off: usize| (line as u32, (src.lines().nth(line).unwrap().find(needle).unwrap() + off) as u32);
+        let labels = |(l, c): (u32, u32)| keyword_completions(src, Some(&path), &tdp(l, c)).unwrap_or_default().into_iter().map(|i| (i.label, i.detail.unwrap_or_default())).collect::<Vec<_>>();
+        let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+        // the keys of the expected type
+        assert_eq!(labels(at(4, "1, ", 3)), [s("port", "int"), s("\"x-id\"", "string"), s(":inet", "")]);
+        // `Keyword.get(a, :`: its atom keys
+        assert_eq!(labels(at(5, ":port", 3)), [s(":port", "int")]);
+        // the type as written; a keyword pattern binds its value
+        let shown = |line: usize, needle: &str, off: usize| match hover(&Docs::new(), Some(&path), src, line, src.lines().nth(line).unwrap().find(needle).unwrap() + off + 1).map(|h| h.contents) {
+            Some(HoverContents::Markup(m)) => m.value,
+            _ => String::new(),
+        };
+        assert!(shown(1, "Options", 0).contains("export type Options = [port: int, \"x-id\": string, :inet]"));
+        assert!(shown(7, "n,", 0).contains("n: int"), "{}", shown(7, "n,", 0));
+        assert!(shown(5, "p =", 0).contains("p: (:ok, int) | :none"), "{}", shown(5, "p =", 0));
         std::fs::remove_dir_all(&dir).ok();
     }
 
