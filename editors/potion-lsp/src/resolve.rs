@@ -1054,10 +1054,11 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         let (close, end) = match txt(paren) {
             "(" => {
                 let close = scan_to(&tokens, paren + 1, &[]);
-                (close, if txt(close + 1) == "{" { scan_to(&tokens, close + 2, &[]) } else { close + 1 })
+                // (a body may hold signatures ending in `;`)
+                (close, if txt(close + 1) == "{" { matching_close(&tokens, close + 1) } else { close + 1 })
             }
             // another part: no fields
-            "{" => (paren, scan_to(&tokens, paren + 1, &[])),
+            "{" => (paren, matching_close(&tokens, paren)),
             _ => continue,
         };
         let sym = symbols.len();
@@ -1241,6 +1242,18 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 last
             };
             let name = tokens[def].text.clone();
+            // A clause (`function nth([], _) -> :none;`) or a typed clause
+            // after the first: the same function as the one before.
+            if kind == SymKind::Function && current_extern.is_none() {
+                let earlier = match struct_at(&structs, i) {
+                    Some(s) => structs[&s].functions.iter().find(|(n, _)| *n == name).map(|&(_, id)| id),
+                    None => functions.get(&name).copied(),
+                };
+                if let Some(id) = earlier {
+                    refs.insert(def, id);
+                    continue;
+                }
+            }
             let id = symbols.len();
             symbols.push(Symbol { name: name.clone(), kind, def });
             refs.insert(def, id);
@@ -1321,8 +1334,12 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         // `function first<T>(...)`: type parameters, in scope up to the end
         // of the function (its body, or the `;` of an extern).
         if txt(j) == "<" {
-            let head = scan_to(&tokens, j, &["{", ";"]);
-            let end = if txt(head) == "{" { scan_to(&tokens, head + 1, &[]) } else { head };
+            let head = scan_to(&tokens, j, &["{", ";", "->"]);
+            let end = match txt(head) {
+                "{" => scan_to(&tokens, head + 1, &[]),
+                "->" => scan_to(&tokens, head, &[";"]),
+                _ => head,
+            };
             j = define_type_params(&tokens, j, end, &mut symbols, &mut refs, &mut type_params);
         }
         if txt(j) == "(" {
@@ -1349,13 +1366,21 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             }
             j = close;
         }
-        // Skip the return type up to the body; extern functions end in `;`.
-        while j < tokens.len() && !matches!(txt(j), "{" | ";") {
+        // Skip the return type up to the body; extern functions and
+        // signatures end in `;`. A clause's guard `if (...)` and a `-> value;`
+        // body are walked up to that `;`.
+        while j < tokens.len() && !matches!(txt(j), "{" | ";" | "->" | "if") {
             j += 1;
         }
         if txt(j) == ";" {
             i = j + 1;
             continue;
+        }
+        // (after a guard: a block, or `->`)
+        let after_guard = if txt(j) == "if" && txt(j + 1) == "(" { scan_to(&tokens, j + 2, &[")"]) + 1 } else { j };
+        let arrow_end = (txt(after_guard) == "->").then(|| scan_to(&tokens, after_guard, &[";"]));
+        if txt(j) == "->" {
+            j += 1;
         }
         let mut depth = 0usize;
         // Open braces of the body: true for a map literal.
@@ -1405,6 +1430,9 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         // `outer: for ...`: (name, symbol, end of the loop).
         let mut labels: Vec<(String, usize, usize)> = Vec::new();
         while j < tokens.len() {
+            if arrow_end.is_some_and(|e| j >= e) {
+                break;
+            }
             while let Some(&(end, keep)) = lambdas.last() {
                 if j < end {
                     break;
@@ -1676,7 +1704,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     braces.pop();
                     scopes.pop();
                     depth -= 1;
-                    if depth == 0 {
+                    if depth == 0 && arrow_end.is_none() {
                         break;
                     }
                     // A block arm without a comma after it: the next arm.
