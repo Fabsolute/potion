@@ -38,6 +38,8 @@ pub enum DeclKind {
     /// `supervisor App(options) { child name = ...; }`: the children are
     /// its fields.
     Supervisor,
+    /// `interface Money for T { function add(a: T, b: T): T; }`
+    Interface,
 }
 
 /// `struct User(name: string) { functions }` in this file; also a server
@@ -58,6 +60,8 @@ pub struct StructDecl {
     pub top: bool,
     /// A supervisor's entries, in order.
     pub children: Vec<Child>,
+    /// `struct Euro(...): Money, Node`: the interfaces it implements.
+    pub implements: Vec<String>,
 }
 
 /// `Counter(count: 100) as Clicks;` or `Payments();` in a supervisor.
@@ -321,7 +325,23 @@ impl Resolved {
             let path = supervisor_path(&self.structs, short, &segs);
             return (path.len() == segs.len()).then(|| path.last().copied()).flatten();
         }
-        sd.fields.iter().chain(sd.functions.iter()).find(|(n, _)| n == name).map(|(_, s)| *s)
+        sd.fields.iter().chain(sd.functions.iter()).find(|(n, _)| n == name).map(|(_, s)| *s).or_else(|| {
+            // A default function of an interface it implements (of this file).
+            sd.implements.iter().find_map(|i| {
+                let id = self.structs.get(i).filter(|d| d.kind == DeclKind::Interface)?;
+                id.functions.iter().find(|(n, _)| n == name).map(|(_, s)| *s)
+            })
+        })
+    }
+
+    /// Inside `interface Shape for T`: the interface whose `T` the token is.
+    pub fn interface_self(&self, k: usize) -> Option<String> {
+        let t = self.tokens.get(k)?;
+        let (name, _) = self.structs.iter().find(|(_, sd)| sd.kind == DeclKind::Interface && sd.span.0 < k && k < sd.span.1)?;
+        let sd = &self.structs[name];
+        // `interface Name<..> for T {`: the word after `for`
+        let f = (sd.span.0..sd.span.1).find(|&i| self.tokens[i].text == "for")?;
+        (self.tokens.get(f + 1)?.text == t.text).then(|| name.clone())
     }
 
     /// The supervisor entry whose field is `sym`.
@@ -477,8 +497,10 @@ impl Resolved {
             return;
         }
         match self.local_struct(st) {
-            Some(sd) => {
-                if let Some(&(_, id)) = sd.fields.iter().chain(sd.functions.iter()).find(|(n, _)| n == name) {
+            Some(_) => {
+                // (its own, or an interface's default)
+                let short = st.rsplit('.').next().unwrap_or(st).to_string();
+                if let Some(id) = self.member(&short, name) {
                     self.refs.insert(t, id);
                 }
             }
@@ -925,6 +947,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             "struct" => DeclKind::Struct,
             "server" => DeclKind::Server,
             "supervisor" => DeclKind::Supervisor,
+            "interface" => DeclKind::Interface,
             _ => continue,
         };
         let opens = match kind {
@@ -932,11 +955,35 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             DeclKind::Struct => matches!(txt(i + 2), "(" | "<" | "{"),
             DeclKind::Server => matches!(txt(i + 2), "(" | "{"),
             DeclKind::Supervisor => matches!(txt(i + 2), "(" | "{"),
+            DeclKind::Interface => matches!(txt(i + 2), "<" | "for"),
         };
         if !(opens && tokens.get(i + 1).is_some_and(is_ident) && (i == 0 || matches!(txt(i - 1), "{" | "}" | ";"))) {
             continue;
         }
         let paren = if txt(i + 2) == "<" { scan_to(&tokens, i + 3, &[">"]) + 1 } else { i + 2 };
+        if kind == DeclKind::Interface {
+            // `interface Bag<Item> for T {`: `T` stands for the struct, in
+            // scope in the body like a type parameter.
+            if txt(paren) != "for" || txt(paren + 2) != "{" {
+                continue;
+            }
+            let end = matching_close(&tokens, paren + 2);
+            let sym = symbols.len();
+            symbols.push(Symbol { name: tokens[i + 1].text.clone(), kind: SymKind::Type, def: i + 1 });
+            refs.insert(i + 1, sym);
+            define_type_params(&tokens, i + 2, end, &mut symbols, &mut refs, &mut type_params);
+            if tokens.get(paren + 1).is_some_and(is_ident) && txt(paren + 1) != "server" {
+                let id = symbols.len();
+                symbols.push(Symbol { name: tokens[paren + 1].text.clone(), kind: SymKind::Type, def: paren + 1 });
+                refs.insert(paren + 1, id);
+                type_params.push((paren, end, vec![(tokens[paren + 1].text.clone(), id)]));
+            }
+            structs.insert(
+                tokens[i + 1].text.clone(),
+                StructDecl { kind, sym, fields: Vec::new(), functions: Vec::new(), span: (i, end), more: Vec::new(), top: brace_depth == 0, children: Vec::new(), implements: Vec::new() },
+            );
+            continue;
+        }
         if kind == DeclKind::Supervisor {
             // `supervisor App(strategy: :one_for_one) { child clicks = Counter(); }`
             let open = if txt(paren) == "(" { scan_to(&tokens, paren + 1, &[]) + 1 } else { paren };
@@ -1047,15 +1094,33 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             }
             structs.insert(
                 tokens[i + 1].text.clone(),
-                StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), more: Vec::new(), top: brace_depth == 0, children },
+                StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), more: Vec::new(), top: brace_depth == 0, children, implements: Vec::new() },
             );
             continue;
         }
+        // `struct Euro(cents: int): Money, Bag<int> {`: the interfaces.
+        let mut implements = Vec::new();
         let (close, end) = match txt(paren) {
             "(" => {
                 let close = scan_to(&tokens, paren + 1, &[]);
+                let mut body = close + 1;
+                if txt(body) == ":" {
+                    body = scan_to(&tokens, close + 2, &["{", ";"]);
+                    let mut k = close + 2;
+                    while k < body {
+                        if is_ident(&tokens[k]) && matches!(txt(k - 1), ":" | ",") {
+                            // `Shop.Money`: the last segment
+                            let mut last = k;
+                            while txt(last + 1) == "." && tokens.get(last + 2).is_some_and(is_ident) {
+                                last += 2;
+                            }
+                            implements.push(txt(last).to_string());
+                        }
+                        k += 1;
+                    }
+                }
                 // (a body may hold signatures ending in `;`)
-                (close, if txt(close + 1) == "{" { matching_close(&tokens, close + 1) } else { close + 1 })
+                (close, if txt(body) == "{" { matching_close(&tokens, body) } else { body })
             }
             // another part: no fields
             "{" => (paren, matching_close(&tokens, paren)),
@@ -1083,7 +1148,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 sd.fields.extend(fields);
             }
             _ => {
-                structs.insert(tokens[i + 1].text.clone(), StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), more: Vec::new(), top: brace_depth == 0, children: Vec::new() });
+                structs.insert(tokens[i + 1].text.clone(), StructDecl { kind, sym, fields, functions: Vec::new(), span: (i, end), more: Vec::new(), top: brace_depth == 0, children: Vec::new(), implements });
             }
         }
     }

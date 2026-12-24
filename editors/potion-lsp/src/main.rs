@@ -344,6 +344,7 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     .or_else(|| after_dot.then(Vec::new))
                     .unwrap_or_else(|| {
                     let mut items = named_argument_completions(docs, tdp);
+                    items.extend(missing_interface_functions(text, tdp));
                     items.extend(ctor_completions(text, here.as_deref(), tdp).unwrap_or_default());
                     items.extend(completions(text));
                     extern_body_completions(text, tdp.position, &mut items);
@@ -572,7 +573,17 @@ fn resolve_typed(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
     }
     let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, text));
     let types: Vec<Option<String>> = (0..r.symbols.len())
-        .map(|s| struct_type_name(binding_type(&r, &bindings, s)?))
+        .map(|s| {
+            // `s: T` in an interface: the interface (the compiler sees each
+            // struct's copy of a default body).
+            let def = r.symbols[s].def;
+            if matches!(r.symbols[s].kind, resolve::SymKind::Parameter) && r.tokens.get(def + 1).is_some_and(|c| c.text == ":") {
+                if let Some(i) = r.interface_self(def + 2) {
+                    return Some(i);
+                }
+            }
+            struct_type_name(binding_type(&r, &bindings, s)?)
+        })
         .collect();
     // The struct a function of another file's struct returns.
     let ret_cache = std::cell::RefCell::new(HashMap::<(String, String), Option<String>>::new());
@@ -595,6 +606,8 @@ fn resolve_typed(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
 fn struct_type_name(ty: &potion::ast::Type) -> Option<String> {
     match ty {
         potion::ast::Type::Struct(full, _) => Some(full.clone()),
+        // `m: Money`: the interface's functions
+        potion::ast::Type::Interface(name, _) => Some(name.clone()),
         potion::ast::Type::Server(inner) => struct_type_name(inner),
         // `type Node = Branch`, recursive: what it stands for.
         potion::ast::Type::Rec(..) => match ty.unfold_known()? {
@@ -1015,7 +1028,7 @@ fn members_anywhere(text: &str, path: Option<&Path>, r: &resolve::Resolved, name
 fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<CompletionItem>> {
     fn find(syms: Vec<DocumentSymbol>, name: &str) -> Option<DocumentSymbol> {
         syms.into_iter().find_map(|s| {
-            if matches!(s.kind, SymbolKind::STRUCT | SymbolKind::CLASS | SymbolKind::OBJECT) && s.name == name {
+            if matches!(s.kind, SymbolKind::STRUCT | SymbolKind::CLASS | SymbolKind::OBJECT | SymbolKind::INTERFACE) && s.name == name {
                 Some(s)
             } else {
                 find(s.children.unwrap_or_default(), name)
@@ -1077,12 +1090,26 @@ fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<C
         }
         return (!ctor).then_some(items);
     }
-    if s.kind != SymbolKind::STRUCT {
+    if !matches!(s.kind, SymbolKind::STRUCT | SymbolKind::INTERFACE) {
         return Some(process_members(s, dot, ctor));
     }
-    let items = s
-        .children
-        .unwrap_or_default()
+    let interface = s.kind == SymbolKind::INTERFACE;
+    // `struct Drawing(...): Bag<Shape>`: the interfaces' functions it does
+    // not write itself (their defaults) come with it.
+    let mut children = s.children.clone().unwrap_or_default();
+    let mut inherited: Vec<String> = Vec::new();
+    if let Some((_, after)) = s.detail.as_deref().and_then(|d| d.rsplit_once("):")) {
+        for i in after.split(',').map(|i| i.split('<').next().unwrap_or("").trim().rsplit('.').next().unwrap_or("").to_string()) {
+            let Some(id) = find(all.clone(), &i).filter(|d| d.kind == SymbolKind::INTERFACE) else { continue };
+            for f in id.children.unwrap_or_default() {
+                if f.kind == SymbolKind::FUNCTION && !children.iter().any(|c| c.name == f.name) {
+                    inherited.push(f.name.clone());
+                    children.push(f);
+                }
+            }
+        }
+    }
+    let items = children
         .into_iter()
         .filter_map(|c| {
             let detail = c.detail.clone().unwrap_or_default();
@@ -1100,7 +1127,10 @@ fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<C
             }
             // `(user: User, ...)`: also called on a value; `User.f` takes any.
             let first_ty = detail.split_once('(').filter(|(_, a)| !a.starts_with(')')).and_then(|(_, a)| a.split_once(':')).map(|(_, t)| t.trim_start());
-            let takes_it = first_ty.is_some_and(|t| t.starts_with(&s.name) && !t[s.name.len()..].starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'));
+            // (an interface's functions, or its defaults on a struct, take `T`)
+            let takes_it = interface
+                || inherited.contains(&c.name)
+                || first_ty.is_some_and(|t| t.starts_with(&s.name) && !t[s.name.len()..].starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'));
             (takes_it || !dot).then(|| CompletionItem {
                 label: c.name.clone(),
                 kind: Some(if dot { CompletionItemKind::METHOD } else { CompletionItemKind::FUNCTION }),
@@ -1787,6 +1817,89 @@ fn module_exports(target: &Path) -> Option<Vec<CompletionItem>> {
 }
 
 /// An open document's text, else the file on disk.
+/// At the start of a line in a struct that implements interfaces of this
+/// file: the functions they need that it does not write yet, ready to fill.
+fn missing_interface_functions(text: &str, tdp: &TextDocumentPositionParams) -> Vec<CompletionItem> {
+    let line0 = tdp.position.line as usize;
+    let Some(line) = text.lines().nth(line0) else { return Vec::new() };
+    let col = utf16_to_char_col(line, tdp.position.character as usize);
+    let before: String = line.chars().take(col).collect();
+    if !before.trim().chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return Vec::new();
+    }
+    let Some(r) = resolve::resolve(text) else { return Vec::new() };
+    let here = (line0 + 1, col);
+    let at = |k: usize| r.tokens.get(k).map(|t| (t.line, t.col)).unwrap_or((usize::MAX, 0));
+    let Some((name, sd)) = r
+        .structs
+        .iter()
+        .filter(|(_, sd)| matches!(sd.kind, resolve::DeclKind::Struct | resolve::DeclKind::Server) && !sd.implements.is_empty())
+        .find(|(_, sd)| at(sd.span.0) < here && here < at(sd.span.1))
+    else {
+        return Vec::new();
+    };
+    let outline = document_symbols(text);
+    fn find(syms: &[DocumentSymbol], name: &str) -> Option<DocumentSymbol> {
+        syms.iter().find_map(|s| if s.kind == SymbolKind::INTERFACE && s.name == name { Some(s.clone()) } else { find(s.children.as_deref().unwrap_or_default(), name) })
+    }
+    let mut items = Vec::new();
+    for i in &sd.implements {
+        let Some(id) = r.structs.get(i).filter(|d| d.kind == resolve::DeclKind::Interface) else { continue };
+        let Some(entry) = find(&outline, i) else { continue };
+        // The word after `for`: what stands for the struct.
+        let Some(f) = (id.span.0..id.span.1).find(|&k| r.tokens[k].text == "for") else { continue };
+        let me = r.tokens[f + 1].text.clone();
+        for (fname, sym) in &id.functions {
+            let def = r.symbols[*sym].def;
+            // Only those without a body: the head ends in `;`.
+            let mut d = 0i32;
+            let mut e = def + 1;
+            while e < r.tokens.len() {
+                match r.tokens[e].text.as_str() {
+                    "(" | "[" | "<" => d += 1,
+                    ")" | "]" | ">" => d -= 1,
+                    "{" | "->" | ";" if d == 0 => break,
+                    _ => {}
+                }
+                e += 1;
+            }
+            if r.tokens.get(e).is_none_or(|t| t.text != ";") || sd.functions.iter().any(|(n, _)| n == fname) {
+                continue;
+            }
+            let Some(sig) = entry.children.as_deref().unwrap_or_default().iter().find(|c| &c.name == fname).and_then(|c| c.detail.clone()) else { continue };
+            // `(s: T): float` → `(s: Circle): float`
+            let mut out = String::new();
+            let mut word = String::new();
+            for ch in sig.chars().chain(std::iter::once(' ')) {
+                if ch.is_alphanumeric() || ch == '_' {
+                    word.push(ch);
+                } else {
+                    out.push_str(if word == me { name } else { &word });
+                    word.clear();
+                    out.push(ch);
+                }
+            }
+            let sig = out.trim_end().to_string();
+            items.push(CompletionItem {
+                label: format!("export function {fname}"),
+                kind: Some(CompletionItemKind::SNIPPET),
+                detail: Some(format!("{sig} (for {i})")),
+                filter_text: Some(fname.clone()),
+                insert_text: Some(format!("export function {fname}{sig} -> ")),
+                sort_text: Some(format!("0{fname}")),
+                ..Default::default()
+            });
+        }
+    }
+    // (replacing the word typed)
+    let word = before.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').count() as u32;
+    for it in &mut items {
+        let start = Position::new(tdp.position.line, tdp.position.character - word);
+        it.text_edit = Some(CompletionTextEdit::Edit(TextEdit { range: Range::new(start, tdp.position), new_text: it.insert_text.take().unwrap_or_default() }));
+    }
+    items
+}
+
 /// A parameter of a function, as found from a call.
 struct Param {
     name: String,
@@ -2191,6 +2304,11 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
     if sym.kind == resolve::SymKind::Type && sym.def > 0 && matches!(r.tokens[sym.def - 1].text.as_str(), "<" | ",") {
         return Some(format!("type parameter {}", sym.name));
     }
+    // `interface Shape for T`: the struct implementing it
+    if sym.kind == resolve::SymKind::Type && sym.def >= 2 && r.tokens[sym.def - 1].text == "for" {
+        let interface = (0..sym.def).rev().find(|&k| r.tokens[k].text == "interface").map(|k| r.tokens[k + 1].text.clone()).unwrap_or_default();
+        return Some(format!("{}: the struct that implements {interface}", sym.name));
+    }
     let range = token_range(text, def);
     // The outline entry at `range`, with its parent's name.
     fn find(syms: Vec<DocumentSymbol>, parent: Option<&str>, range: Range) -> Option<(DocumentSymbol, Option<String>)> {
@@ -2228,6 +2346,7 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
             return Some(format!("{kind} {}{}", c.name, detail.unwrap_or_default()));
         }
         SymbolKind::OBJECT => return Some(format!("supervisor {}{}", c.name, c.detail.unwrap_or_default())),
+        SymbolKind::INTERFACE => return Some(format!("interface {}{}", c.name, c.detail.unwrap_or_default())),
         SymbolKind::METHOD => {
             // `export call (state: Cache): int` → `export call reads(state: Cache): int`
             let d = c.detail.unwrap_or_default();
@@ -2828,6 +2947,34 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 children: None,
             }); }
         }
+        // `interface Bag<Item> for T { ... }`: its functions as children.
+        if t == "interface" && decl_head && name.kind == potion_fmt::Kind::Word && matches!(next(i + 2), "<" | "for") {
+            let mut detail = String::new();
+            let mut j = i + 2;
+            while j < toks.len() && toks[j].text != "{" {
+                let s = toks[j].text.as_str();
+                if !detail.is_empty() && !matches!(s, "<" | ">" | ",") && !detail.ends_with(['<']) {
+                    detail.push(' ');
+                }
+                detail.push_str(s);
+                j += 1;
+            }
+            let r = token_range(text, name);
+            #[allow(deprecated)]
+            let sym = DocumentSymbol {
+                name: name.text.clone(),
+                detail: Some(if detail.starts_with('<') { detail } else { format!(" {detail}") }),
+                kind: SymbolKind::INTERFACE,
+                tags: None,
+                deprecated: None,
+                range: r,
+                selection_range: r,
+                children: Some(Vec::new()),
+            };
+            pending = Some(sym);
+            i = j;
+            continue;
+        }
         // `partial struct User { ... }`: another part of a struct or server.
         if matches!(t, "struct" | "server") && decl_head && next(i + 2) == "{" && name.kind == potion_fmt::Kind::Word {
             let r = token_range(text, name);
@@ -2908,6 +3055,17 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 j += 1;
                 if d == 0 && s == ")" {
                     break;
+                }
+            }
+            // `: Shape, Bag<int>`: the interfaces it implements.
+            if toks.get(j).is_some_and(|c| c.text == ":") {
+                while j < toks.len() && !matches!(toks[j].text.as_str(), "{" | ";") {
+                    let s = toks[j].text.as_str();
+                    if !matches!(s, "<" | ">" | "," | ":" | ".") && !detail.ends_with(['<', '.']) {
+                        detail.push(' ');
+                    }
+                    detail.push_str(s);
+                    j += 1;
                 }
             }
             let r = token_range(text, name);
@@ -3472,6 +3630,33 @@ mod tests {
         let toks = potion_fmt::tokenize("const c = a < b && c > d;").unwrap();
         let a = toks.iter().position(|t| t.text == "a").unwrap();
         assert_eq!(type_arguments_at(&toks, a), None);
+    }
+
+    #[test]
+    fn interfaces() {
+        let src = "interface Shape for T {\n    function area(s: T): float;\n    function name(s: T): string;\n    function describe(s: T): string -> s.name();\n}\n\nstruct Circle(r: float): Shape {\n    export function area(c: Circle): float -> c.r;\n    \n}\n\nmodule M {\n    function f(s: Shape, c: Circle): string -> s.describe() + c.describe();\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        let line = |n: usize| src.lines().nth(n).unwrap();
+        let tok = |n: usize, needle: &str, off: usize| r.token_at(n, line(n).find(needle).unwrap() + off).unwrap();
+        // `T` and `s.name()` in a default body: the interface's own
+        assert_eq!(r.symbols[r.refs[&tok(1, "T)", 0)]].def, tok(0, "T {", 0));
+        let typed = resolve_typed(None, src).unwrap();
+        assert_eq!(typed.symbols[typed.refs[&tok(3, "name()", 0)]].def, tok(2, "name", 0));
+        // on a `Shape` value, and an inherited default on a `Circle`
+        assert_eq!(typed.symbols[typed.refs[&tok(12, "describe() +", 0)]].def, tok(3, "describe", 0));
+        assert_eq!(typed.symbols[typed.refs[&tok(12, "describe();", 0)]].def, tok(3, "describe", 0));
+        // outline and hover
+        let outline = document_symbols(src);
+        assert_eq!(outline[0].kind, SymbolKind::INTERFACE);
+        assert_eq!(item_hover(src, &r, r.refs[&tok(0, "Shape", 0)]).unwrap(), "interface Shape for T");
+        let labels = |items: Vec<CompletionItem>| items.into_iter().map(|i| i.label).collect::<Vec<_>>();
+        assert_eq!(labels(members_anywhere(src, None, &r, "Circle", true, false).unwrap()), ["r", "area", "name", "describe"]);
+        // the missing one, in the struct's body
+        let tdp = TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: "file:///M.potion".parse().unwrap() },
+            position: Position::new(8, 4),
+        };
+        assert_eq!(labels(missing_interface_functions(src, &tdp)), ["export function name"]);
     }
 
     #[test]
