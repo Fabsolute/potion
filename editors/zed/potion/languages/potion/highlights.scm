@@ -74,6 +74,7 @@
 (path (identifier) @type)
 (remote_function name: (identifier) @function)
 (parameter name: (identifier) @variable.parameter)
+(parameter_list (identifier) @variable.parameter)
 (let_statement name: (identifier) @variable)
 
 ; Only the text: code inside `${...}` keeps its own colours.

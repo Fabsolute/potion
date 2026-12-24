@@ -13,4 +13,3 @@
 (map_comprehension "}" @end) @indent
 (migrate_block "}" @end) @indent
 (match_expression "}" @end) @indent
-(match_body "}" @end) @indent
