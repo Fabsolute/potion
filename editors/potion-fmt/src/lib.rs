@@ -1307,6 +1307,14 @@ module I {
     }
 
     #[test]
+    fn extern_servers() {
+        let src = "extern   server Db( url:string ,pool_size :int=10 ){\nfunction start(state:Db,name:atom):Result<pid<void>,string> -> pg.start_link(name);\n  export function size(name:atom,extra:int):int{\nreturn extra;}\n}\n";
+        let want = "extern server Db(url: string, pool_size: int = 10) {\n    function start(state: Db, name: atom): Result<pid<void>, string> -> pg.start_link(name);\n    export function size(name: atom, extra: int): int {\n        return extra;\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
     fn named_patterns() {
         // Declarations, pattern types and parameters; `(#ok, n)` stays the shape.
         let src = "module M {\nexport   pattern Circle( r : float )->( #circle , r ) ;\n  pattern Empty()->#empty;\nexport type S=Circle(float)|Shapes.Rect(float,float);\nfunction f(Ok(n):Ok(int)) -> (#ok, n);\n}\n";

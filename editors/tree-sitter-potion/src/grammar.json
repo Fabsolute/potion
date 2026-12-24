@@ -56,6 +56,10 @@
               },
               {
                 "type": "SYMBOL",
+                "name": "extern_server"
+              },
+              {
+                "type": "SYMBOL",
                 "name": "config_block"
               }
             ]
@@ -1291,6 +1295,51 @@
                   ]
                 }
               ]
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "FIELD",
+          "name": "body",
+          "content": {
+            "type": "SYMBOL",
+            "name": "server_body"
+          }
+        }
+      ]
+    },
+    "extern_server": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "extern"
+        },
+        {
+          "type": "STRING",
+          "value": "server"
+        },
+        {
+          "type": "FIELD",
+          "name": "name",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
+          }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
+              "name": "fields",
+              "content": {
+                "type": "SYMBOL",
+                "name": "server_fields"
+              }
             },
             {
               "type": "BLANK"

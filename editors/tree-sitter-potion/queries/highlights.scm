@@ -209,6 +209,7 @@
 "server" @keyword
 "supervisor" @keyword
 (server_declaration name: (identifier) @type)
+(extern_server name: (identifier) @type)
 (supervisor_declaration name: (identifier) @type)
 (handler_declaration kind: _ @keyword)
 (handler_declaration name: (identifier) @function)

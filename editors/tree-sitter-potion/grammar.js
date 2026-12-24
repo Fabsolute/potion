@@ -104,6 +104,7 @@ module.exports = grammar({
         $.server_declaration,
         $.supervisor_declaration,
         $.extern_module,
+        $.extern_server,
         $.config_block,
       )),
     ),
@@ -268,6 +269,17 @@ module.exports = grammar({
       field('name', $.identifier),
       // (not in another part of a `partial server`)
       optional(seq(field('fields', $.server_fields), optional($._implements))),
+      field('body', $.server_body),
+    ),
+
+    // `extern server Database(url: string) { function start(state:
+    // Database, name: atom): Result<pid<void>, string> -> ...; export
+    // function size(name: atom): int ... }`: a library's process.
+    extern_server: $ => seq(
+      'extern',
+      'server',
+      field('name', $.identifier),
+      optional(field('fields', $.server_fields)),
       field('body', $.server_body),
     ),
 

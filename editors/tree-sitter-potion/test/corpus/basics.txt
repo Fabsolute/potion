@@ -5823,3 +5823,121 @@ module M {
                 (identifier)
                 (argument_list
                   (integer))))))))))
+
+================================================================================
+Extern servers
+================================================================================
+
+extern module pg {
+    function start_link(scope: atom): Result<pid<void>, string>;
+}
+
+extern server Rooms(size: int = 100) {
+    function start(state: Rooms, name: atom): Result<pid<void>, string> -> pg.start_link(name);
+    export function members(rooms: atom, room: string): int -> 0;
+}
+
+extern module gen_event {
+    function stop(name: atom): #ok;
+}
+
+supervisor App {
+    Rooms() as Support;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (extern_module
+    (identifier)
+    (extern_body
+      (extern_function
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))))
+            (type
+              (identifier)))))))
+  (extern_server
+    (identifier)
+    (server_fields
+      (struct_field
+        (field_name)
+        (type
+          (identifier))
+        (integer)))
+    (server_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))))
+            (type
+              (identifier))))
+        (arrow_body
+          (call_expression
+            (remote_function
+              (identifier)
+              (identifier))
+            (argument_list
+              (identifier)))))
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (arrow_body
+          (integer)))))
+  (extern_module
+    (identifier)
+    (extern_body
+      (extern_function
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (atom)))))
+  (supervisor_declaration
+    (identifier)
+    (supervisor_body
+      (supervisor_child
+        (call_expression
+          (identifier)
+          (argument_list))
+        (identifier)))))

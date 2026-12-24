@@ -66,6 +66,11 @@
   (":" @context.extra
    return_type: (type) @context.extra)?) @item
 
+(extern_server
+  "extern" @context
+  "server" @context
+  name: (identifier) @name) @item
+
 (server_declaration
   (partial)? @context
   "server" @context

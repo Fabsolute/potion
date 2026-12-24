@@ -18,5 +18,8 @@
 (server_declaration
   body: (server_body "{" (_)* @class.inside "}")) @class.around
 
+(extern_server
+  body: (server_body "{" (_)* @class.inside "}")) @class.around
+
 (handler_declaration
   body: (block "{" (_)* @function.inside "}")) @function.around
