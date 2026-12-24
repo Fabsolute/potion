@@ -40,6 +40,19 @@ pub const FORMS: &str = include_str!("runtime/repl.forms");
 /// The name of the value in the generated code.
 const VALUE: &str = "potion_repl_value";
 
+/// What is put before the input's last expression, to keep its value.
+const KEEP: &str = "const potion_repl_value = ";
+
+/// The text with `KEEP` before the last statement, an expression at `span`
+/// (of the text wrapped by `Session::statements`).
+fn keeping(text: &str, span: &crate::error::Span) -> String {
+    let mut body = text.to_string();
+    let offset: usize = body.split_inclusive('\n').take(span.line - 3).map(str::len).sum::<usize>()
+        + body.split_inclusive('\n').nth(span.line - 3).unwrap_or("").chars().take(span.col - 1).map(char::len_utf8).sum::<usize>();
+    body.insert_str(offset, KEEP);
+    body
+}
+
 /// A variable of the prompt.
 #[derive(Debug, Clone)]
 pub struct Var {
@@ -119,6 +132,9 @@ pub struct Session {
     loaded: HashMap<String, String>,
     /// The fields of the structs the inputs met, as they were then.
     structs: HashMap<String, Vec<(String, Type)>>,
+    /// How the program's pure functions were built (`no_nif`,
+    /// `beam_fallback`); the prompt's own run as BEAM code.
+    pub native: (bool, bool),
 }
 
 /// The structs a type names.
@@ -168,9 +184,9 @@ fn prompt_message(message: &str) -> String {
 /// (`let n = n + 1`).
 const NEXT: &str = "potion_repl_next_";
 
-/// The input with each of `names` written `NEXT` + name from the `let` or
-/// `const` that declares it again on (not after a `.`, nor before a `:`,
-/// where it is a field's name).
+/// The input with each of `names` written `NEXT` + name after the `let` or
+/// `const` that declares it again (not where it is a field's name, after a
+/// `.` or before a `:` in a struct or call, nor in an atom, `:n`).
 fn rename_redeclared(text: &str, names: &[String]) -> String {
     use crate::lexer::{Tok, TemplatePart, Token};
     fn flatten<'a>(tokens: &'a [Token], out: &mut Vec<&'a Token>) {
@@ -206,8 +222,13 @@ fn rename_redeclared(text: &str, names: &[String]) -> String {
             }
             end += 1;
         }
+        // A value ends at such a token: a `:` after it is not an atom's.
+        let ends = |t: &Tok| matches!(t, Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::True | Tok::False | Tok::RParen | Tok::RBracket | Tok::RBrace);
         for i in end..all.len() {
-            let field = all[i - 1].tok == Tok::Dot || all.get(i + 1).is_some_and(|n| n.tok == Tok::Colon);
+            let before = &all[i - 1].tok;
+            let named = all.get(i + 1).is_some_and(|n| n.tok == Tok::Colon) && matches!(before, Tok::LParen | Tok::Comma | Tok::LBrace);
+            let atom = *before == Tok::Colon && (i < 2 || !ends(&all[i - 2].tok));
+            let field = *before == Tok::Dot || named || atom;
             if ident(all[i]) && !field {
                 at.push((all[i].span.line, all[i].span.col, name.as_str()));
             }
@@ -393,6 +414,7 @@ impl Session {
             work: work.to_path_buf(),
             loaded: HashMap::new(),
             structs: HashMap::new(),
+            native: (false, false),
         })
     }
 
@@ -456,8 +478,8 @@ impl Session {
 
     fn options(&self, prompt: PromptTypes, extra: Vec<(PathBuf, String)>, keep_ast: bool) -> Options {
         Options {
-            beam_fallback: true,
-            no_nif: true,
+            no_nif: self.native.0,
+            beam_fallback: self.native.1,
             rust: self.rust.clone(),
             tests: Tests::Leave,
             keep_ast,
@@ -493,8 +515,8 @@ impl Session {
                     // declared again.
                     let at = line - p.line + 1;
                     let typed: String = p.text.lines().nth(at - 1).unwrap_or("").chars().take(e.error.span.col.saturating_sub(1)).collect();
-                    let col = e.error.span.col - typed.matches(NEXT).count() * NEXT.len();
-                    return render(&message, &p.text.replace(NEXT, ""), at, col);
+                    let col = e.error.span.col - typed.matches(NEXT).count() * NEXT.len() - typed.matches(KEEP).count() * KEEP.len();
+                    return render(&message, &p.text.replace(NEXT, "").replace(KEEP, ""), at, col);
                 }
             }
             return format!("error: {message}\n");
@@ -517,8 +539,18 @@ impl Session {
         let trimmed = text.trim_end();
         if !trimmed.ends_with(';') {
             let with = format!("{trimmed};");
-            if let Ok(stmts) = parse(&with) {
-                return Ok((with, stmts));
+            match parse(&with) {
+                Ok(stmts) => return Ok((with, stmts)),
+                // `c ? a : b` last: its value is kept, so it is used.
+                Err(e) if e.message.contains("gives a value, and this one is not used") => {
+                    let kept = keeping(&with, &e.span);
+                    if let Ok(stmts) = parse(&kept) {
+                        if matches!(stmts.last(), Some(Stmt::Let { name, .. }) if name == VALUE) {
+                            return Ok((kept, stmts));
+                        }
+                    }
+                }
+                Err(_) => {}
             }
         }
         match parse(trimmed) {
@@ -567,6 +599,7 @@ impl Session {
         let (text, stmts) = Self::statements(text)?;
         match stmts.last() {
             Some(Stmt::Expr { .. }) if stmts.len() == 1 => {}
+            Some(Stmt::Let { name, .. }) if stmts.len() == 1 && name == VALUE => {}
             _ => return Err("error: `/type` takes an expression\n".into()),
         }
         self.count += 1;
@@ -577,6 +610,25 @@ impl Session {
     /// The first compilation of an input: the type of its last expression
     /// and of each of `new` (names it binds).
     fn check(&self, text: &str, stmts: &[Stmt], new: &[String]) -> Result<(Option<Type>, Vec<Type>), String> {
+        // The last expression kept in a `const`, so one that must be used
+        // is.
+        match stmts.last() {
+            // Not every expression can be kept (`void`, a `for` written as
+            // a statement): then the input is checked as it is.
+            Some(Stmt::Expr { span, .. }) => {
+                if let Ok(checked) = self.check_as(&keeping(text, span), None, new) {
+                    return Ok(checked);
+                }
+            }
+            Some(Stmt::Let { name, .. }) if name == VALUE => return self.check_as(text, None, new),
+            _ => {}
+        }
+        self.check_as(text, stmts.last(), new)
+    }
+
+    /// `check` of the text as it is: `last` is its last statement when that
+    /// is an expression left as it is.
+    fn check_as(&self, text: &str, last: Option<&Stmt>, new: &[String]) -> Result<(Option<Type>, Vec<Type>), String> {
         let mut tail = String::new();
         for (i, n) in new.iter().enumerate() {
             tail.push_str(&format!("        const potion_repl_keep{i} = {n};\n"));
@@ -593,7 +645,7 @@ impl Session {
             .ok_or("error: the prompt's module was not compiled\n")?;
         let body_line = files.last().unwrap().parts.last().map(|p| p.line).unwrap_or(0);
         // The last statement, where it is in the generated file.
-        let value = match stmts.last() {
+        let value = match last {
             Some(Stmt::Expr { span, .. }) => {
                 let at = (body_line + span.line - 3, span.col);
                 run.body.iter().find_map(|s| match s {
@@ -601,7 +653,11 @@ impl Session {
                     _ => None,
                 })
             }
-            _ => None,
+            Some(_) => None,
+            None => run.body.iter().find_map(|s| match s {
+                Stmt::Let { name, value, ty, .. } if name == VALUE => ty.clone().or_else(|| value.ty.clone()),
+                _ => None,
+            }),
         };
         let value = value.filter(|t| *t != Type::Void);
         let mut types = Vec::new();
@@ -623,6 +679,7 @@ impl Session {
         let mut constant: Vec<bool> = Vec::new();
         for s in stmts {
             let names: Vec<(String, bool)> = match s {
+                Stmt::Let { name, .. } if name == VALUE => Vec::new(),
                 Stmt::Let { name, constant, .. } => vec![(name.clone(), *constant)],
                 Stmt::LetPattern { pattern, constant, .. } => pattern.names().into_iter().map(|(n, _)| (n.to_string(), *constant)).collect(),
                 Stmt::Return { span, .. } => return Err(render("`return` has no function to leave at the prompt", text, span.line - 2, span.col)),
@@ -677,9 +734,7 @@ impl Session {
         let mut body = text.clone();
         if value.is_some() && shown_name.is_none() {
             if let Some(Stmt::Expr { span, .. }) = stmts.last() {
-                let offset: usize = body.split_inclusive('\n').take(span.line - 3).map(str::len).sum::<usize>()
-                    + body.split_inclusive('\n').nth(span.line - 3).unwrap_or("").chars().take(span.col - 1).map(char::len_utf8).sum::<usize>();
-                body.insert_str(offset, &format!("const {VALUE} = "));
+                body = keeping(&text, span);
             }
         }
         // The variables after the input, each with its name in the code.

@@ -439,7 +439,12 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         // code did not change is not compiled again.
         let stamp = out_dir.join(".repl").join(format!("{}.stamp", out.beam()));
         let beam_file = out_dir.join(format!("{}.beam", out.beam()));
-        let same = cmd == "repl" && beam_file.is_file() && std::fs::read_to_string(&stamp).is_ok_and(|s| s == out.forms);
+        // (A beam written after its stamp, by `/reload` or `potion build`,
+        // is not trusted.)
+        let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let same = cmd == "repl"
+            && matches!((modified(&beam_file), modified(&stamp)), (Some(b), Some(s)) if b <= s)
+            && std::fs::read_to_string(&stamp).is_ok_and(|s| s == out.forms);
         let beam = if same { beam_file } else { potion::erlc(&forms_path, out_dir)? };
         if cmd == "repl" && !same {
             let _ = std::fs::create_dir_all(out_dir.join(".repl"));
@@ -562,7 +567,8 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         let search: Vec<PathBuf> = if project.is_some() { Vec::new() } else { opts.search.clone() };
         // The prompt's own files, apart from those of another prompt.
         let own = out_dir.join(".repl").join(std::process::id().to_string());
-        let session = potion::repl::Session::new(project.clone(), &opts.files, &search, &own.join("work")).map_err(|e| format!("error: {e}"))?;
+        let mut session = potion::repl::Session::new(project.clone(), &opts.files, &search, &own.join("work")).map_err(|e| format!("error: {e}"))?;
+        session.native = (options.no_nif, options.beam_fallback);
         let start = if opts.rest.iter().any(|a| a == "--no-start") { String::new() } else { start_app.unwrap_or_default() };
         let result = potion::repl::run(potion::repl::Setup { erl, out_dir: out_dir.clone(), own: own.clone(), dep_paths: dep_paths.clone(), env_vars, start, options, session });
         let _ = std::fs::remove_dir_all(&own);

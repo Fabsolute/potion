@@ -831,7 +831,7 @@ fn compile_units(
         .collect();
     let mut body_notes: Vec<Vec<String>> = Vec::new();
     for (k, u) in units.iter_mut().enumerate() {
-        match lower_rust_calls(&mut u.module, options, &bodies) {
+        match lower_rust_calls(&mut u.module, &unit_options(options, &u.path), &bodies) {
             Ok((ws, used)) => {
                 warnings[k].extend(ws);
                 body_notes.push(used);
@@ -891,6 +891,8 @@ fn compile_units(
                     ast: None,
                 }];
             }
+            let unit = unit_options(options, &u.path);
+            let options: &Options = &unit;
             let plan = rustgen::plan(&u.module, &program, options.beam_fallback, options.no_nif);
             let native = rustgen::generate(&u.module, &program, options.beam_fallback, &plan, &rusts[u.package]);
             let (rust, rust_shims) = match native {
@@ -2007,6 +2009,16 @@ fn bodies_module(file: &ast::Module, shared: &externs::Shared) -> Result<Option<
     m.functions.clear();
     inject_extern_bodies(&mut m, shared)?;
     Ok(Some(m))
+}
+
+/// The options a unit is compiled with: those given, but the prompt's own
+/// declarations (`potion repl`) build no native code.
+fn unit_options<'a>(options: &'a Options, path: &Path) -> std::borrow::Cow<'a, Options> {
+    if options.prompt.is_some() && path.starts_with(repl::PROMPT_DIR) && !options.no_nif {
+        std::borrow::Cow::Owned(Options { no_nif: true, beam_fallback: true, ..options.clone() })
+    } else {
+        std::borrow::Cow::Borrowed(options)
+    }
 }
 
 /// Decides what each `extern rust` call of the compiled functions becomes:

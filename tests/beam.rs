@@ -8433,9 +8433,8 @@ fn potion_publish() {
 }
 
 /// `potion repl` with its input from a pipe, in `dir`; `steps` are written
-/// one after another, each after the answers it waits for (lines of
-/// output) have come, and a `None` step sends Ctrl-C (SIGINT) after a
-/// moment. Returns standard output and standard error.
+/// one after another, each followed by the lines of output it waits for;
+/// a `None` step sends Ctrl-C (SIGINT). Returns standard output and standard error.
 fn repl(dir: &Path, args: &[&str], steps: &[(Option<&str>, usize)]) -> (String, String) {
     use std::io::{BufRead, Write};
     let mut child = Command::new(env!("CARGO_BIN_EXE_potion"))
@@ -8461,7 +8460,7 @@ fn repl(dir: &Path, args: &[&str], steps: &[(Option<&str>, usize)]) -> (String, 
         match step {
             Some(text) => stdin.write_all(text.as_bytes()).unwrap(),
             None => {
-                std::thread::sleep(std::time::Duration::from_millis(1500));
+                std::thread::sleep(std::time::Duration::from_millis(200));
                 Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap();
             }
         }
@@ -8494,6 +8493,9 @@ let n = 40;
 n + 2
 // A comment is skipped.
 let n = n + 1; let m = n * 2; (n, m)
+let m = m + 1; m > 0 ? m : 0
+let ok = 1
+let ok = ok + 1; (:ok, ok)
 let n = "now a string ${n}"
 const c = (1, [:ok, :"hi there"], {"tea": 3})
 c = c
@@ -8537,6 +8539,8 @@ Task.await(t)
         "40 : int",
         "42 : int",
         "(41, 82) : (int, int)",
+        "83 : int",
+        "(:ok, 2) : (:ok, int)",
         "\"now a string 41\" : string",
         "(1, [:ok, :\"hi there\"], {\"tea\": 3}) : (int, list<atom>, map<string, int>)",
         "\"now a string 41\" : string",
@@ -8576,13 +8580,14 @@ Task.await(t)
 
     // An input that runs on: Ctrl-C stops it, and only it.
     let steps = [
-        (Some("let n = 5\nextern module timer { function sleep(ms: int): atom; }\n"), 1),
-        (Some("timer.sleep(60000)\n"), 0),
+        (Some("let n = 5\nextern module timer { function sleep(ms: int): atom; }\nextern module io { function format(text: string): void; }\n"), 1),
+        // Ctrl-C once the input says it runs.
+        (Some("io.format(\"sleeping~n\"); timer.sleep(60000)\n"), 1),
         (None, 0),
         (Some("n + 1\n"), 1),
     ];
     let (out, err) = repl(&base, &[], &steps);
-    assert_eq!(out, "5 : int\n6 : int\n");
+    assert_eq!(out, "5 : int\nsleeping\n6 : int\n");
     assert_eq!(err, "interrupted\n");
 
     // A project: its application runs; `/reload` loads a change, keeps the
