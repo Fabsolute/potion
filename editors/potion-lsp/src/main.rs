@@ -846,8 +846,15 @@ fn remote_target(
             })
             .or_else(|| lib_file(module))
     };
-    if let Some((module, ty)) = r.remote_types.get(&tok).or_else(|| r.lib_types.get(&tok)) {
+    if let Some((module, ty)) = r.remote_types.get(&tok) {
         let (path, target_text, tr) = open(module_file(module)?)?;
+        let sym = *tr.types.get(ty)?;
+        return Some((path, target_text, tr, sym));
+    }
+    // `FileError`: a prelude type, in lib even when the project has its own
+    // module of that name (`File`).
+    if let Some((module, ty)) = r.lib_types.get(&tok) {
+        let (path, target_text, tr) = open(lib_file(module)?)?;
         let sym = *tr.types.get(ty)?;
         return Some((path, target_text, tr, sym));
     }
