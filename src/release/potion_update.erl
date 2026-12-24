@@ -275,7 +275,9 @@ install(Node, Root, Work, Name, App, Current, New, NewEbin, Added, Changed, Remo
                    %% soft_purge: processes on the code before (`spawn`ed
                    %% ones) go on running it, until the next update.
                    [{load_module, M, soft_purge, soft_purge, []} || M <- Changed] ++
-                   [{delete_module, M, soft_purge, soft_purge, []} || M <- Removed],
+                   %% (The low-level form: `delete_module` takes no purge
+                   %% options, and would kill such processes.)
+                   [{remove, {M, soft_purge, soft_purge}} || M <- Removed],
     %% Going back is an update too (with the older package): no down part.
     Appup = {New, [{Current, Instructions}], []},
     ok = file:write_file(filename:join(NewEbin, Name ++ ".appup"), io_lib:format("~p.~n", [Appup])),

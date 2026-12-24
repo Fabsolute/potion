@@ -4167,6 +4167,11 @@ fn extern_servers() {
              Wait = fun W(0) -> undefined; W(N) -> case whereis('Potion.App.Rooms') of Q when is_pid(Q), Q =/= P1 -> Q; _ -> timer:sleep(10), W(N - 1) end end, \
              is_pid(Wait(200)) andalso 'Potion.Probe':join() =:= 1 andalso 'Potion.Lobby':enter('Potion.App.Lobby', self()) =:= 1 end",
             "'Potion.Probe':nested() =:= {1, []}",
+            // Started again when Potion did the registering (gen_event
+            // takes no name here).
+            "begin E1 = whereis('Potion.Top.Eu.Events'), exit(E1, kill), \
+             Again = fun A(0) -> undefined; A(K) -> case whereis('Potion.Top.Eu.Events') of E when is_pid(E), E =/= E1 -> E; _ -> timer:sleep(10), A(K - 1) end end, \
+             is_pid(Again(200)) andalso 'Potion.Events':handlers('Potion.Top.Eu.Events') =:= [] end",
         ],
     );
     let errors: &[(&str, &str)] = &[
@@ -8458,7 +8463,9 @@ fn release_update() {
     // `count` became `total` both ways (with a function of an unchanged
     // module); Meter's block raises on its state; Cache's `n` became a
     // string with no block. The tags tell the code apart.
-    let common = |tag: &str| {
+    // 0.2 also has an extern server: its child starts, its modules
+    // (and the run time's) come in with the update.
+    let common = |tag: &str, extra_child: &str| {
         format!(
             "module Trial {{\n\
                  export function fill(): int {{ App.Cart(1).add(\"tea\"); return App.Cart(1).add(\"milk\"); }}\n\
@@ -8470,13 +8477,13 @@ fn release_update() {
                  export function setting(): Option<string> {{ return Env.get(\"UPD_SETTING\"); }}\n\
                  export function wait() receives int {{ receive {{ _ -> {{ wait(); }} }} }}\n\
              }}\n\
-             supervisor App {{ Counter(); Meter(); Cart(user_id: _); }}\n"
+             supervisor App {{ Counter(); Meter(); Cart(user_id: _);{extra_child} }}\n"
         )
     };
     let v1 = project(
         "v1",
         "0.1.0",
-        &(common("v1")
+        &(common("v1", "")
             + "server Cart(user_id: int, items: list<string> = []) {\n\
                    export call add(c: Cart, item: string): (int, Cart) { let items = [item, ...c.items]; return (List.length(items), {...c, items: items}); }\n\
                    export call tag(c: Cart): string { return \"v1\"; }\n\
@@ -8492,8 +8499,16 @@ fn release_update() {
     let v2 = project(
         "v2",
         "0.2.0",
-        &(common("v2")
-            + "server Cart(user_id: int, items: list<string> = [], count: int = 0) {\n\
+        &(common("v2", " Groups();")
+            + "extern module pg {\n\
+                   unchecked function start_link(scope: atom): Result<pid<void>, (#already_started, pid<void>)>;\n\
+                   unchecked function get_members(scope: atom, group: string): list<pid<string>>;\n\
+               }\n\
+               extern server Groups() {\n\
+                   function start(state: Groups, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(name);\n\
+                   export function members(groups: atom, group: string): list<pid<string>> -> pg.get_members(groups, group);\n\
+               }\n\
+               server Cart(user_id: int, items: list<string> = [], count: int = 0) {\n\
                    migrate 0.1 to 0.2 { upgrade count(items: list<string>): int { return List.length(items); } }\n\
                    export call add(c: Cart, item: string): (int, Cart) { let items = [item, ...c.items]; return (List.length(items), {...c, items: items, count: c.count + 1}); }\n\
                    export call tag(c: Cart): string { return \"v2\"; }\n\
@@ -8641,6 +8656,8 @@ fn release_update() {
     assert_eq!(call("rpc:call(N, 'Potion.Trial', tag, [])"), "{<<118,50>>,<<118,50>>}");
     assert!(out.contains("Meter: restarted 1 server(s)"), "{out}");
     assert_eq!(call("rpc:call(N, 'Potion.Trial', value, [])"), "50");
+    assert!(out.contains("started child Groups"), "{out}");
+    assert_eq!(call("rpc:call(N, 'Potion.Groups', members, ['Potion.App.Groups', <<\"x\">>])"), "[]");
     assert_eq!(call("rpc:call(N, os, getpid, [])"), os_pid);
     assert_eq!(call("maps:get(count, sys:get_state(rpc:call(N, 'Potion.keyed@', 'lookup@', [{'Potion.App.Cart', 1}])))"), "2");
     assert_eq!(std::fs::read_to_string(pkg.join("releases/start_erl.data")).unwrap().split_whitespace().nth(1), Some("0.2.0"));
@@ -8660,6 +8677,9 @@ fn release_update() {
     let (ok, out) = update(&[v1.to_str().unwrap(), "--allow-restart"]);
     assert!(ok, "{out}");
     assert_eq!(call("rpc:call(N, 'Potion.Trial', tag, [])"), "{<<118,49>>,<<118,49>>}");
+    // The extern server's child stopped, its module gone.
+    assert!(out.contains("stopped child Groups"), "{out}");
+    assert_eq!(call("{rpc:call(N, erlang, whereis, ['Potion.App.Groups']), rpc:call(N, code, is_loaded, ['Potion.Groups'])}"), "{undefined,false}");
     // Counter's state went back with its `downgrade`.
     assert_eq!(call("rpc:call(N, 'Potion.Trial', value, [])"), "5");
     // The spawned process still runs 0.2's code: the next update stops.
