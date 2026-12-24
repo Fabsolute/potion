@@ -925,24 +925,34 @@ impl Parser {
             }
             t
         };
-        if server {
-            return Err(CompileError::new("`interface ... for server` is not supported yet", span));
-        }
         self.expect(Tok::LBrace)?;
         let mut functions: Vec<Function> = Vec::new();
         let mut natives: Vec<Function> = Vec::new();
         let outer = std::mem::replace(&mut self.in_interface, true);
+        // `for server`: its `call`s and `cast`s, written without the state.
+        let outer_server = std::mem::replace(&mut self.in_server, server);
         self.iface_target = target.clone();
         let result = (|| -> Result<()> {
             while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
                 if *self.peek() == Tok::Export {
                     return Err(CompileError::new("an interface's functions are not marked `export`: every implementation exports them", self.span()));
                 }
-                if !matches!(self.peek(), Tok::Function) {
+                if server {
+                    if !(self.word("call") || self.word("cast")) {
+                        return Err(self.unexpected("`call` or `cast`: an interface `for server` lists what its servers take, as in `call get(key: string): string;`"));
+                    }
+                } else if !matches!(self.peek(), Tok::Function) {
                     return Err(self.unexpected("`function`"));
                 }
                 self.required = false;
                 let mut f = self.function()?;
+                if server {
+                    if !self.required {
+                        return Err(CompileError::new(format!("`{}`: an interface `for server` has no default bodies: each server writes its own", f.name), f.span));
+                    }
+                    // The server it is called on comes first.
+                    f.params.insert(0, Param { name: "server@".into(), ty: Type::Var(target.clone()), span: f.span, default: None, label: None });
+                }
                 if !self.extra.is_empty() {
                     return Err(CompileError::new(format!("`{}` cannot have typed clauses in an interface: give it one signature", f.name), f.span));
                 }
@@ -968,6 +978,7 @@ impl Parser {
             Ok(())
         })();
         self.in_interface = outer;
+        self.in_server = outer_server;
         result?;
         self.expect(Tok::RBrace)?;
         let mut m = self.bodyless_struct(name, span, None, type_params)?;

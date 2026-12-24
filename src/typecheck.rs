@@ -60,6 +60,8 @@ pub struct IfaceSig {
     pub defaults: Vec<Function>,
     /// A struct's interfaces, `Container<A>` with the struct's parameters.
     pub implements: Vec<(Type, Span)>,
+    /// `interface Store for server`: only servers implement it.
+    pub server: bool,
 }
 
 /// The key of an interface's own entry in its interface.
@@ -226,6 +228,7 @@ pub fn interface(module: &Module) -> Interface {
                 required: module.natives.iter().filter(|f| f.body.is_empty()).map(|f| f.name.clone()).collect(),
                 defaults: module.functions.iter().chain(&module.natives).filter(|f| !f.body.is_empty()).cloned().collect(),
                 implements: Vec::new(),
+                server: decl.server,
             }),
             bounds: Vec::new(),
         };
@@ -595,13 +598,12 @@ fn check_interface(module: &mut Module, _others: &Interfaces) -> Result<()> {
                 return Err(CompileError::new(format!("parameter `{}` cannot have type `void`", p.name), p.span));
             }
         }
-        if f.handler.is_some() || f.receives.is_some() || f.inline || f.pure {
+        if (f.handler.is_some() && !decl.server) || f.receives.is_some() || f.inline || f.pure {
             return Err(CompileError::new(format!("`{}`: an interface's functions are plain functions", f.name), f.span));
         }
         if let Some(b) = f.bounds.first() {
             return Err(CompileError::new(format!("`{}`: a function of an interface has no constraints yet (`<{}: ...>`)", f.name, b.param), b.span));
         }
-        let _ = &decl;
     }
     module.lints.clear();
     Ok(())
@@ -628,14 +630,37 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
             return Err(CompileError::new(format!("`{t}` is not an interface: after `:` come the interfaces it implements"), span));
         };
         let short = iname.rsplit('.').next().unwrap_or(iname);
-        if module.server {
-            return Err(CompileError::new("a server cannot implement interfaces yet", span));
-        }
         let Some(iface) = others.get(iname.as_str()) else {
             return Err(CompileError::new(format!("unknown interface `{short}`"), span));
         };
         let head = &iface[INTERFACE];
         let info = head.iface.as_ref().expect("an interface entry");
+        let kind = if module.server { "server" } else { "struct" };
+        let mine = module.name.rsplit('.').next().unwrap_or(&module.name).to_string();
+        if info.server && !module.server {
+            return Err(CompileError::new(format!("`{short}` is an interface `for server`: only a server implements it, and `{mine}` is a {kind}"), span));
+        }
+        // A server implements an ordinary interface with `call`s: each
+        // function takes the `T` first, and only there.
+        if module.server && !info.server {
+            let target = Type::Var(info.target.clone());
+            for (n, sig) in iface_functions(iname, others) {
+                let mentions = |t: &Type| {
+                    let mut vs = Vec::new();
+                    t.vars(&mut vs);
+                    vs.contains(&info.target)
+                };
+                if sig.params.first() != Some(&target) || sig.params[1..].iter().any(mentions) || mentions(&sig.ret) {
+                    return Err(CompileError::new(
+                        format!(
+                            "a server implements `{short}` only if each of its functions takes the `{}` first and only there (not in other parameters or the result): `{n}` does not",
+                            info.target
+                        ),
+                        span,
+                    ));
+                }
+            }
+        }
         let me = me.clone().expect("a struct");
         let iparams = head.type_params.clone();
         let subst_of = |own: &[String], theirs: &[String]| {
@@ -670,6 +695,36 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
             let want_ret = sig.ret.subst(&f).map_err(|m| CompileError::new(m, span))?;
             let names: Vec<String> = if sig.names.is_empty() { (1..=want.len()).map(|i| format!("arg{i}")).collect() } else { sig.names.clone() };
             let expected = shown_signature(name, &own, &names.iter().cloned().zip(want.iter().cloned()).collect::<Vec<_>>(), &want_ret);
+            // A server's: `call get(state: S, key: string): R` (or `(R, S)`),
+            // `cast put(state: S, ...): S`.
+            if module.server {
+                let handler = sig.handler.clone().unwrap_or(Handler::Call { timeout: 5000 });
+                let state = me.clone();
+                let shown_params = |ps: &[(String, Type)]| ps.iter().map(|(n, t)| format!("{n}: {t}")).collect::<Vec<_>>().join(", ");
+                let mut wanted: Vec<(String, Type)> = vec![("state".into(), state.clone())];
+                wanted.extend(names.iter().cloned().zip(want.iter().cloned()).skip(1));
+                let expected = match handler {
+                    Handler::Cast => format!("export cast {name}({}): {mine}", shown_params(&wanted)),
+                    _ if want_ret == Type::Void => format!("export call {name}({})", shown_params(&wanted)),
+                    _ => format!("export call {name}({}): {want_ret}", shown_params(&wanted)),
+                };
+                let Some(w) = written else {
+                    return Err(CompileError::new(format!("`{mine}` implements `{short}`, so it writes `{expected}`"), span));
+                };
+                let got: Vec<Type> = w.params.iter().map(|p| p.ty.clone()).collect();
+                let fits = match (&w.handler, &handler) {
+                    (Some(Handler::Call { .. }), Handler::Call { .. }) => w.call_reply(&module.name).0 == want_ret,
+                    (Some(Handler::Cast), Handler::Cast) => w.ret == state,
+                    _ => false,
+                };
+                if !fits || got != want {
+                    return Err(CompileError::new(format!("`{name}` implements `{short}`, so it is `{expected}`"), w.span));
+                }
+                if w.visibility != Visibility::Export {
+                    return Err(CompileError::new(format!("`{name}` implements `{short}`, so it is exported: mark it `export`"), w.span));
+                }
+                continue;
+            }
             match written {
                 Some(w) => {
                     let got: Vec<Type> = w.params.iter().map(|p| p.ty.clone()).collect();
@@ -3393,7 +3448,7 @@ impl FnCtx<'_> {
             Some(_) => own.to_vec(),
             None => iparams.iter().chain(own).cloned().collect(),
         };
-        Ok(Sig { type_params, params: sig.params.iter().map(sub).collect::<Result<_>>()?, ret: sub(&sig.ret)?, exported: true, ..sig.clone() })
+        Ok(Sig { type_params, params: sig.params.iter().map(sub).collect::<Result<_>>()?, ret: sub(&sig.ret)?, exported: true, handler: None, ..sig.clone() })
     }
 
     /// Function `f` of the interfaces type parameter `v` is constrained to,
@@ -4283,6 +4338,9 @@ impl FnCtx<'_> {
                 let mut matched: Vec<Type> = t.members().into_iter().filter(|m| !Type::disjoint(m, want)).collect();
                 // `e: Euro` on a `Money`: picks the values of that struct.
                 for m in matched.iter_mut() {
+                    if let (Type::Interface(..), Type::Server(_) | Type::Pid(_)) = (&*m, &*want) {
+                        return Err(CompileError::new(format!("a `match` cannot tell servers apart: a `{m}` that is a server has no struct to look at"), *s));
+                    }
                     if let (Type::Interface(i, iargs), Type::Struct(n, wargs)) = (&*m, &*want) {
                         match implemented(n, wargs, i) {
                             Some(zs) if zs == *iargs => *m = want.clone(),
@@ -5162,6 +5220,19 @@ impl FnCtx<'_> {
                 self.want.borrow_mut().take();
                 t
             }
+            // `[Note("hi"), store]` where a `list<Describe>` is expected: each
+            // value converts on its own (servers form no union).
+            ExprKind::List(_) if matches!(expected, Some(Type::List(elem)) if matches!(**elem, Type::Interface(..))) => {
+                let Some(Type::List(elem)) = expected else { unreachable!() };
+                let ExprKind::List(items) = &mut e.kind else { unreachable!() };
+                for item in items.iter_mut() {
+                    let t = self.expr_expecting(item, Some(elem), scopes)?;
+                    coerce(elem, item, &t)?;
+                }
+                let t = Type::List(elem.clone());
+                e.ty = Some(t.clone());
+                Ok(t)
+            }
             // A list or map literal where a recursive type is expected: its
             // values are checked against what it holds (`[[1], ["a"]]` is a
             // `Json`, not a list of two kinds of lists).
@@ -5711,6 +5782,22 @@ impl FnCtx<'_> {
                                 ),
                                 span,
                             ));
+                        }
+                        continue;
+                    }
+                    // A server that implements them: its functions all take
+                    // the `T` first, so nothing more is passed.
+                    Type::Server(st) if matches!(&**st, Type::Struct(..)) => {
+                        let Type::Struct(sn, sargs) = &**st else { unreachable!() };
+                        let short = sn.rsplit('.').next().unwrap_or(sn);
+                        for w in &wants {
+                            let Type::Interface(i, iargs) = w else { continue };
+                            if !implemented(sn, sargs, i).is_some_and(|zs| zs == *iargs) {
+                                return Err(CompileError::new(format!("`{name}` needs `{p}` to implement `{}`, and server `{short}` does not", shown(w)), span));
+                            }
+                        }
+                        if need {
+                            return Err(CompileError::new(format!("`{p}` of `{name}` cannot be a server: a function of its interfaces takes no `{p}` first"), span));
                         }
                         continue;
                     }
@@ -7139,6 +7226,8 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
     match (expected, found) {
         (Type::Int, Type::Int64) => true,
         (Type::Atom, Type::AtomLit(_)) => true,
+        // A server that implements the interface.
+        (Type::Interface(i, args), Type::Server(st)) if matches!(&**st, Type::Struct(s, sargs) if implemented(s, sargs, i).is_some_and(|zs| zs == *args)) => true,
         // A `T` of `<T: Money>` is a `Money`.
         (Type::Interface(..), Type::Var(v)) if bound_of(v).is_some_and(|b| b.interfaces.contains(expected)) => true,
         (_, Type::Union(fs)) => fs.iter().all(|f| fits(expected, f)),

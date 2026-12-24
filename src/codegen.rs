@@ -412,7 +412,13 @@ fn interface_forms(module: &Module, source: &str) -> String {
     for f in &fs {
         let l = f.span.line.max(1);
         let vars: Vec<String> = (0..f.params.len()).map(|i| var(l, &format!("A{i}"))).collect();
-        let call = remote(l, IFACE_MODULE, "call", &[vars[0].clone(), format!("{{atom,{l},{}}}", atom(&f.name)), list_of(l, &vars[1..])]);
+        let name = format!("{{atom,{l},{}}}", atom(&f.name));
+        // `for server`: a `call` waits its `timeout`, a `cast` does not.
+        let call = match &f.handler {
+            Some(Handler::Call { timeout }) => remote(l, IFACE_MODULE, "server_call", &[vars[0].clone(), name, list_of(l, &vars[1..]), int_lit(l, *timeout as i128)]),
+            Some(Handler::Cast) => remote(l, IFACE_MODULE, "server_cast", &[vars[0].clone(), name, list_of(l, &vars[1..])]),
+            _ => remote(l, IFACE_MODULE, "call", &[vars[0].clone(), name, list_of(l, &vars[1..])]),
+        };
         forms.push(format!("{{function,{l},{},{},[{{clause,{l},[{}],[],[{call}]}}]}}", atom(&f.name), f.params.len(), vars.join(",")));
     }
     let last = module.functions.iter().chain(&module.natives).map(|f| f.span.line).max().unwrap_or(l) + 1;
@@ -494,10 +500,12 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::AtomLit(a) => op2(l, "=:=", var_v.clone(), format!("{{atom,{l},{}}}", atom(a))),
         Type::Union(ms) => ms.iter().map(|m| type_test(l, m, v, checkers)).reduce(|a, b| op2(l, "orelse", a, b)).unwrap(),
         Type::Struct(n, _) => struct_test(l, n, &var_v),
-        // Some struct (which one implements it is not checked).
+        // Some struct (which one implements it is not checked), or a server.
         Type::Interface(..) => {
             let key = format!("{{atom,{l},'__struct__'}}");
-            op2(l, "andalso", bif("is_map"), remote(l, "erlang", "is_map_key", &[key, var_v.clone()]))
+            let a_struct = op2(l, "andalso", bif("is_map"), remote(l, "erlang", "is_map_key", &[key, var_v.clone()]));
+            let a_server = op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, &var_v));
+            op2(l, "orelse", a_struct, a_server)
         }
         Type::Named(..) => unreachable!("the parser resolves type names"),
     }
@@ -560,7 +568,7 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::Union(ms) => ms.iter().map(|m| guard_test(l, m, v)).reduce(|a, b| op2(l, "orelse", a, b)).unwrap(),
         Type::Var(_) => format!("{{atom,{l},true}}"),
         Type::Struct(n, _) => struct_test(l, n, v),
-        Type::Interface(..) => bif("is_map"),
+        Type::Interface(..) => op2(l, "orelse", op2(l, "orelse", op2(l, "orelse", bif("is_map"), bif("is_pid")), bif("is_atom")), via_test(l, v)),
         Type::Named(..) => unreachable!("the parser resolves type names"),
     }
 }

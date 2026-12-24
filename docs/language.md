@@ -939,6 +939,48 @@ module Drawing {
 - Interfaces cannot be read or written as [JSON](#json), nor used in pure
   functions.
 
+### Interfaces and servers
+
+```potion
+interface Store for server {
+    call get(key: string): Option<string>;
+    cast put(key: string, value: string);
+}
+
+interface Describe for T {
+    function describe(d: T): string;
+}
+
+server MemoryStore(items: map<string, string> = {}): Store, Describe {
+    export call get(state: MemoryStore, key: string): Option<string> -> Map.get(state.items, key);
+    export cast put(state: MemoryStore, key: string, value: string): MemoryStore -> {...state, items: {...state.items, [key]: value}};
+    export call describe(state: MemoryStore): string -> "a store";
+}
+
+module Stores {
+    export function fill(s: Store): Option<string> {
+        s.put("a", "1");
+        return s.get("a");
+    }
+
+    export function demo(): Option<string> -> fill(MemoryStore.start());
+}
+```
+
+- `interface Name for server { ... }` lists `call`s and `cast`s, written
+  without the state: a `call` with its reply type only (also when a server
+  returns `(reply, state)`), a `cast` with no result. A `call` may have a
+  `timeout`, which calls through the interface wait (5000 by default). Only
+  servers implement it, and it has no default bodies.
+- A server implements an ordinary interface too, with `call`s, if each of
+  its functions takes the `T` first and nowhere else (not as a result, not
+  as another parameter, no `empty(): T`). It writes every function itself.
+- A `server<MemoryStore>` converts to `Store` and `Describe`, and a
+  `list<Describe>` may hold structs and servers. A call through the
+  interface is a `gen_server:call` (or `cast`), so it works on a started
+  server, a supervisor's child (`App.Cache`) and a key's server
+  (`App.Cart(42)`) alike. A `match` cannot tell servers apart.
+
 ### Constraints
 
 ```potion

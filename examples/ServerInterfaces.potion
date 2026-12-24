@@ -1,0 +1,46 @@
+// Interfaces and servers: an interface `for server` lists `call`s and
+// `cast`s (without the state), and any server that takes them implements
+// it. A server also implements an ordinary interface whose functions take
+// the `T` first and only there, with `call`s; a `list<Describe>` may then
+// hold structs and servers.
+// Run: potion run examples/ServerInterfaces.potion demo
+
+interface Store for server {
+    call get(key: string): Option<string>;
+    cast put(key: string, value: string);
+    call size(): int timeout 1000;                  // used through `Store`
+}
+
+interface Describe for T {
+    function describe(d: T): string;
+}
+
+struct Note(text: string): Describe {
+    export function describe(n: Note): string -> "note: ${n.text}";
+}
+
+server MemoryStore(items: map<string, string> = {}): Store, Describe {
+    export call get(state: MemoryStore, key: string): Option<string> -> Map.get(state.items, key);
+    export cast put(state: MemoryStore, key: string, value: string): MemoryStore -> {...state, items: {...state.items, [key]: value}};
+    // A `call` that also gives the new state is still `size(): int` in `Store`.
+    export call size(state: MemoryStore): (int, MemoryStore) -> (Map.size(state.items), state);
+    export call describe(state: MemoryStore): string -> "a store of ${Map.size(state.items)}";
+}
+
+module ServerInterfaces {
+    // Any store: the calls go to whatever server it is.
+    function fill(s: Store): Option<string> {
+        s.put("a", "1");
+        s.put("b", "2");
+        return s.get("a");
+    }
+
+    function names<T: Describe>(xs: list<T>): list<string> -> List.map(xs, (x) => x.describe());
+
+    export function demo(): (Option<string>, int, list<string>, list<string>) {
+        const memory = MemoryStore.start();
+        const store: Store = memory;
+        const all: list<Describe> = [Note("hi"), memory];
+        return (fill(store), store.size(), List.map(all, Describe.describe), names([memory]));
+    }
+}

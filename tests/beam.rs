@@ -5389,6 +5389,72 @@ fn constraints() {
 }
 
 #[test]
+fn server_interfaces() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("server_interfaces");
+    let outs = build_bodies(&[("ServerInterfaces.potion", &read_example("ServerInterfaces.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.ServerInterfaces':demo() =:= {{ok, <<\"1\">>}, 2, [<<\"note: hi\">>, <<\"a store of 2\">>], [<<\"a store of 2\">>]}",
+            // The interface's module sends the call on, also from Erlang.
+            "begin P = 'Potion.MemoryStore':start_detached(#{'__struct__' => 'Elixir.Potion.MemoryStore', items => #{}}), ok = 'Potion.Store':put(P, <<\"k\">>, <<\"v\">>), {ok, <<\"v\">>} = 'Potion.Store':get(P, <<\"k\">>), 'Potion.Describe':describe(P) =:= <<\"a store of 1\">> end",
+        ],
+    );
+    // A registered name and a key's `{via, ...}` handle, through an interface.
+    let src = "interface Counter for server { call bump(by: int): int; }\n\
+        server Tally(n: int = 0): Counter {\n\
+            export call bump(state: Tally, by: int): (int, Tally) -> (state.n + by, {...state, n: state.n + by});\n\
+        }\n\
+        server Cart(user_id: int, n: int = 0): Counter {\n\
+            export call bump(state: Cart, by: int): (int, Cart) -> (state.n + by * 10, {...state, n: state.n + by * 10});\n\
+        }\n\
+        supervisor App(strategy: :one_for_one) {\n\
+            Tally();\n\
+            Cart(user_id: _);\n\
+        }\n\
+        module Shop {\n\
+            function twice(c: Counter): int {\n\
+                c.bump(1);\n\
+                return c.bump(1);\n\
+            }\n\
+            export function demo(): list<int> {\n\
+                App.start();\n\
+                const cs: list<Counter> = [App.Tally, App.Cart(7)];\n\
+                const first = List.map(cs, twice);\n\
+                return [...first, twice(App.Cart(7))];\n\
+            }\n\
+        }\n";
+    let dir2 = out_dir("server_interfaces_names");
+    let outs = build_bodies(&[("Shop.potion", src)], &potion::Options::default(), &dir2);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(&dir2, &["'Potion.Shop':demo() =:= [2, 20, 40]"]);
+    let example = read_example("ServerInterfaces.potion");
+    let errors = [
+        ("struct X(a: int): Store { }\nmodule Q { export function f(): int -> 0; }", "`Store` is an interface `for server`: only a server implements it, and `X` is a struct"),
+        ("interface Money for T { function empty(): T; }\nserver X(a: int): Money { export call empty(state: X): X -> state; }\nmodule Q { export function f(): int -> 0; }", "a server implements `Money` only if each of its functions takes the `T` first and only there"),
+        ("server X(a: int): Store { export call get(state: X, key: string): Option<string> -> :none; export cast put(state: X, key: string, value: string): X -> state; }\nmodule Q { export function f(): int -> 0; }", "`X` implements `Store`, so it writes `export call size(state: X): int`"),
+        ("server X(a: int): Store { export call get(state: X, key: string): string -> \"\"; export cast put(state: X, key: string, value: string): X -> state; export call size(state: X): int -> 0; }\nmodule Q { export function f(): int -> 0; }", "`get` implements `Store`, so it is `export call get(state: X, key: string): "),
+        ("server X(a: int): Store { export call get(state: X, key: string): Option<string> -> :none; export call put(state: X, key: string, value: string): X -> state; export call size(state: X): int -> 0; }\nmodule Q { export function f(): int -> 0; }", "`put` implements `Store`, so it is `export cast put(state: X, key: string, value: string): X`"),
+        ("server X(a: int): Describe { export cast describe(state: X): X -> state; }\nmodule Q { export function f(): int -> 0; }", "`describe` implements `Describe`, so it is `export call describe(state: X): string`"),
+        ("server X(a: int): Describe { call describe(state: X): string -> \"\"; }\nmodule Q { export function f(): int -> 0; }", "`describe` implements `Describe`, so it is exported"),
+        ("interface B for server { function f(): int; }\nmodule Q { export function f(): int -> 0; }", "expected `call` or `cast`"),
+        ("interface B for server { call f(): int -> 1; }\nmodule Q { export function f(): int -> 0; }", "an interface `for server` has no default bodies"),
+        ("module Q { export function f(s: Store): int -> match (s) { m: server<MemoryStore> -> 1, _ -> 0 }; }", "a `match` cannot tell servers apart"),
+        ("module Q { export function f(s: Store | pid<int>): int -> 0; }", "cannot be told apart at run time"),
+        ("module Q { export function f(n: Note): Store -> n; }", "type mismatch"),
+    ];
+    for (body, expected) in errors {
+        let message = compile_error(&[("Q.potion", body), ("ServerInterfaces.potion", &example)], &potion::Options::default());
+        assert!(message.contains(expected), "{body}: {message}");
+    }
+}
+
+#[test]
 fn interfaces_from_elixir() {
     let elixir = potion::deps::elixir_paths();
     if !have_erlang() || elixir.is_empty() {
@@ -5396,7 +5462,10 @@ fn interfaces_from_elixir() {
         return;
     }
     let dir = out_dir("interfaces_elixir");
-    let sources = vec![(PathBuf::from("Constraints.potion"), read_example("Constraints.potion"))];
+    let sources = vec![
+        (PathBuf::from("Constraints.potion"), read_example("Constraints.potion")),
+        (PathBuf::from("ServerInterfaces.potion"), read_example("ServerInterfaces.potion")),
+    ];
     let outs = potion::compile_sources_with(sources, &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
     for out in &outs {
         potion::erlc(&potion::write_forms(out, &dir).unwrap(), &dir).unwrap();
@@ -5409,7 +5478,7 @@ fn interfaces_from_elixir() {
     }
     // `Potion.Money.cents(euro)` passes the call on to the struct, and a
     // constrained function takes the struct last.
-    let code = r#"400 = Potion.Money.cents(%Potion.Euro{amount: 400}); "euro" = Potion.Named.name(%Potion.Euro{amount: 1}); %Potion.Euro{amount: 3} = Potion.Constraints.total([%Potion.Euro{amount: 1}, %Potion.Euro{amount: 2}], Potion.Euro); 3 = Potion.Constraints.sum([1, 2], 0); IO.write("ok")"#;
+    let code = r#"400 = Potion.Money.cents(%Potion.Euro{amount: 400}); "euro" = Potion.Named.name(%Potion.Euro{amount: 1}); %Potion.Euro{amount: 3} = Potion.Constraints.total([%Potion.Euro{amount: 1}, %Potion.Euro{amount: 2}], Potion.Euro); 3 = Potion.Constraints.sum([1, 2], 0); p = :"Potion.MemoryStore".start_detached(%Potion.MemoryStore{}); :ok = Potion.Store.put(p, "k", "v"); {:ok, "v"} = Potion.Store.get(p, "k"); IO.write("ok")"#;
     let out = Command::new("elixir").args(["-pa"]).arg(&dir).args(["-e", &format!("Code.eval_string(~S|{code}|)")]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "ok", "{}", String::from_utf8_lossy(&out.stderr));
 }

@@ -3,8 +3,8 @@
 Potion is young. Things that do not exist yet:
 
 - Structs and interfaces cannot be used in pure functions, and generic
-  functions (also with constraints) cannot be pure. Servers do not implement
-  interfaces yet, and built-in types cannot implement them. A parameter pattern in a function's
+  functions (also with constraints) cannot be pure. Built-in types cannot
+  implement interfaces. A parameter pattern in a function's
   own head must fit every value of its type; to choose between cases,
   write the function as [clauses](language.md#clauses-and---bodies).
   `==id` takes only a variable (no `==f(x)`, `>10` or `!=id`).
