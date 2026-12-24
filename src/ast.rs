@@ -213,8 +213,9 @@ impl Type {
             // type arguments does not.
             (Type::Struct(x, _), Type::Struct(y, _)) => x != y,
             // Any struct may implement an interface.
-            (Type::Interface(..), Type::Struct(..) | Type::Interface(..) | Type::Map(..))
-            | (Type::Struct(..) | Type::Map(..), Type::Interface(..)) => false,
+            // (A server may implement one too.)
+            (Type::Interface(..), Type::Struct(..) | Type::Interface(..) | Type::Map(..) | Type::Pid(_) | Type::Server(_))
+            | (Type::Struct(..) | Type::Map(..) | Type::Pid(_) | Type::Server(_), Type::Interface(..)) => false,
             // A server may be a pid.
             (Type::Server(_), Type::Pid(_)) | (Type::Pid(_), Type::Server(_)) => false,
             // A server opened per key is `{via, Module, {Pool, Key}}`.

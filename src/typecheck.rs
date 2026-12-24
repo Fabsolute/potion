@@ -672,6 +672,22 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
                     if w.visibility != Visibility::Export {
                         return Err(CompileError::new(format!("`{name}` implements `{short}`, so it is exported: mark it `export`"), w.span));
                     }
+                    // A call through the interface takes the interface's defaults.
+                    for (k, p) in w.params.iter().enumerate() {
+                        let theirs = sig.defaults.get(k).cloned().flatten();
+                        let same = match (&p.default, &theirs) {
+                            (None, None) => true,
+                            (Some(a), Some(b)) => same_constant(a, b),
+                            _ => false,
+                        };
+                        if !same {
+                            let shown = |d: &Option<Expr>| if d.is_some() { "the same default" } else { "no default" };
+                            return Err(CompileError::new(
+                                format!("parameter `{}` of `{name}` must have {} as in `{short}`: a call through `{short}` uses the interface's", p.shown(), shown(&theirs)),
+                                p.span,
+                            ));
+                        }
+                    }
                 }
                 None if info.required.contains(name) => {
                     return Err(CompileError::new(
@@ -714,8 +730,9 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
 }
 
 /// The functions a struct gets from the default bodies of its interfaces,
-/// in its interface (as [`implement`] copies them in).
-fn default_sigs(all: &mut Interfaces) {
+/// in its interface (as [`implement`] copies them in). Editors may call it
+/// on the interfaces they gathered.
+pub fn default_sigs(all: &mut Interfaces) {
     let mut add: Vec<(String, String, Sig)> = Vec::new();
     for (sname, iface) in all.iter() {
         let Some(info) = iface.get(STRUCT).and_then(|s| s.iface.as_ref().map(|i| (s, i))) else { continue };
@@ -858,7 +875,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 Type::List(e) | Type::Pid(e) => find(e, ok),
                 Type::Map(k, v) => find(k, ok).or_else(|| find(v, ok)),
                 Type::Fn(ps, r) => ps.iter().find_map(|p| find(p, ok)).or_else(|| find(r, ok)),
-                Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Named(_, ts) => ts.iter().find_map(|t| find(t, ok)),
+                Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) => ts.iter().find_map(|t| find(t, ok)),
                 _ => None,
             }
         }
@@ -1097,6 +1114,7 @@ fn struct_names(t: &Type, out: &mut Vec<String>) {
             out.push(n.clone());
             args.iter().for_each(|t| struct_names(t, out));
         }
+        Type::Interface(_, args) => args.iter().for_each(|t| struct_names(t, out)),
         Type::List(e) | Type::Pid(e) | Type::Server(e) => struct_names(e, out),
         Type::Map(k, v) => {
             struct_names(k, out);
@@ -1124,7 +1142,7 @@ fn named_in(t: &Type, out: &mut Vec<String>) {
             ps.iter().for_each(|t| named_in(t, out));
             named_in(r, out);
         }
-        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) => ts.iter().for_each(|t| named_in(t, out)),
+        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) => ts.iter().for_each(|t| named_in(t, out)),
         _ => {}
     }
 }
@@ -1136,6 +1154,20 @@ fn constant(e: &Expr) -> bool {
         ExprKind::Unary(UnOp::Neg, inner) => matches!(inner.kind, ExprKind::Int(_) | ExprKind::Float(_)),
         ExprKind::List(items) | ExprKind::Tuple(items) => items.iter().all(constant),
         ExprKind::Map(entries) => entries.iter().all(|(k, v)| constant(k) && constant(v)),
+        _ => false,
+    }
+}
+
+/// Whether two constants (parameter defaults) are written the same.
+fn same_constant(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::Int(x), ExprKind::Int(y)) | (ExprKind::Float(x), ExprKind::Float(y)) | (ExprKind::Str(x), ExprKind::Str(y)) | (ExprKind::Atom(x), ExprKind::Atom(y)) => {
+            x.replace('_', "") == y.replace('_', "")
+        }
+        (ExprKind::Bool(x), ExprKind::Bool(y)) => x == y,
+        (ExprKind::Unary(UnOp::Neg, x), ExprKind::Unary(UnOp::Neg, y)) => same_constant(x, y),
+        (ExprKind::List(xs), ExprKind::List(ys)) | (ExprKind::Tuple(xs), ExprKind::Tuple(ys)) => xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| same_constant(x, y)),
+        (ExprKind::Map(xs), ExprKind::Map(ys)) => xs.len() == ys.len() && xs.iter().zip(ys).all(|((a, b), (c, d))| same_constant(a, c) && same_constant(b, d)),
         _ => false,
     }
 }
@@ -1537,7 +1569,7 @@ fn holds_recursive(t: &Type) -> bool {
         Type::List(e) | Type::Pid(e) | Type::Server(e) => holds_recursive(e),
         Type::Map(k, v) => holds_recursive(k) || holds_recursive(v),
         Type::Fn(ps, r) => ps.iter().any(holds_recursive) || holds_recursive(r),
-        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Native(_, ts) | Type::Named(_, ts) => ts.iter().any(holds_recursive),
+        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Native(_, ts) | Type::Named(_, ts) => ts.iter().any(holds_recursive),
         _ => false,
     }
 }
@@ -5421,7 +5453,7 @@ fn infer_var(ts: &[Type]) -> Option<Type> {
 fn untestable_in(t: &Type) -> Option<Type> {
     match t {
         Type::Native(..) | Type::Pid(_) | Type::Server(_) => Some(t.clone()),
-        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Named(_, ts) => ts.iter().find_map(untestable_in),
+        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) => ts.iter().find_map(untestable_in),
         Type::List(e) => untestable_in(e),
         Type::Map(k, v) => untestable_in(k).or_else(|| untestable_in(v)),
         Type::Fn(ps, r) => ps.iter().find_map(untestable_in).or_else(|| untestable_in(r)),
@@ -6304,6 +6336,18 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
                 _ => None,
             }
         };
+        // `other: Money` on a `Money` is `_`.
+        let whole = |p: &P| *p == P::Any || matches!(p, P::Typed(Type::Interface(..)));
+        let any_first = |r: &Vec<P>| {
+            let mut r = r.clone();
+            if whole(&r[0]) {
+                r[0] = P::Any;
+            }
+            r
+        };
+        let rows: Vec<Vec<P>> = rows.iter().map(any_first).collect();
+        let rows = &rows[..];
+        let q = &any_first(&q.to_vec())[..];
         return match pick(&q[0]) {
             Some((n, st)) => {
                 let rows2: Vec<Vec<P>> = rows.iter().filter(|r| r[0] == P::Any || pick(&r[0]).is_some_and(|(m, _)| m == n)).cloned().collect();

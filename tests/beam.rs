@@ -5220,12 +5220,13 @@ fn interfaces() {
         function name(Lira(kurus)) -> \"L${kurus}\";\n\
         function name(_) -> \"?\";\n\
         function pages(cs: list<Container<int>>): int -> List.reduce(cs, 0, (n, c) => n + c.size());\n\
+        function kind(m: Money): int -> match (m) { _: Euro -> 1, other: Money -> 2 };\n\
         export function demo(): (list<string>, list<int>, bool, list<string>, Option<Money>, int, list<int>) {\n\
             const ms: list<Money> = [Euro(150), Lira(900)];\n\
             const first: Option<Money> = List.first(ms);\n\
             const c: Container<int> = Page(rows: [4, 5]);\n\
             const size = c.size;\n\
-            return (List.map(ms, Money.label), List.map(ms, (m) => m.total()), Euro(5).is_more(Lira(30)), [...List.map(ms, Money.describe), ...List.map(ms, name)], first, pages([Page(rows: [1]), c]) + size(), Page(rows: [7]).items());\n\
+            return (List.map(ms, Money.label), List.map(ms, kind), Euro(5).is_more(Lira(30)), [...List.map(ms, Money.describe), ...List.map(ms, name)], first, pages([Page(rows: [1]), c]) + size(), Page(rows: [7]).items());\n\
         }\n\
     }\n";
     let dir2 = out_dir("interfaces_more");
@@ -5233,7 +5234,7 @@ fn interfaces() {
     assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
     assert_erlang(
         &dir2,
-        &["'Potion.Shop':demo() =:= {[<<\"euro\">>, <<\"money\">>], [150, 30], true, [<<\"euro: 150\">>, <<\"money: 30\">>, <<\"E150\">>, <<\"L900\">>], {ok, #{'__struct__' => 'Elixir.Potion.Euro', cents => 150}}, 5, [7]}"],
+        &["'Potion.Shop':demo() =:= {[<<\"euro\">>, <<\"money\">>], [1, 2], true, [<<\"euro: 150\">>, <<\"money: 30\">>, <<\"E150\">>, <<\"L900\">>], {ok, #{'__struct__' => 'Elixir.Potion.Euro', cents => 150}}, 5, [7]}"],
     );
     let errors = [
         ("module Q { export function f(m: Money, n: Money): Money -> m.add(n); }", "`Money.add` cannot be called on a `Money` value: its parameter `b` is a `T` too"),
@@ -5256,6 +5257,10 @@ fn interfaces() {
         ("interface W for T { function g(a: T): int -> 1; function g(b: string): int -> 2; }\nmodule Q { export function f(): int -> 0; }", "typed clauses"),
         ("struct X(): Money { }\nmodule Q { export function f(): int -> 0; }", "so it writes"),
         ("struct X() { }\nmodule Q { export function f(): int -> 0; }", "a struct has at least one field"),
+        ("module Q { export function f(m: Money | pid<int>): int -> 0; }", "cannot be told apart at run time"),
+        ("server S() { export call ping(s: S): int -> 1; }\nmodule Q { export function f(m: Money | server<S>): int -> 0; }", "cannot be told apart at run time"),
+        ("interface D for T { function d(s: T, prefix: string = \"a\"): string; }\nstruct X(): D { export function d(s: X, prefix: string = \"b\"): string -> prefix; }\nmodule Q { export function f(): int -> 0; }", "parameter `prefix` of `d` must have the same default as in `D`"),
+        ("module Q { export function f(m: Container<Nope>): int -> 0; }", "unknown type `Nope`"),
     ];
     let euro = "struct Euro(cents: int): Money {\n export function empty(): Euro -> Euro(0);\n export function add(a: Euro, b: Euro): Euro -> Euro(a.cents + b.cents);\n export function total(a: Euro): int -> a.cents;\n export function is_more(a: Euro, other: Money): bool -> a.cents > other.total();\n}\n";
     for (body, expected) in errors {

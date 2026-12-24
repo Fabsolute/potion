@@ -923,8 +923,11 @@ module Drawing {
   part of the interface but cannot be called on an interface value: which
   struct it is about cannot be told from one value.
 - A `match` on an interface value takes structs apart (`_: Circle`,
-  `Square(side)`), and needs `_`: more structs may implement it. An
-  interface cannot form a union with a struct, a map or another interface.
+  `Square(side)`), and needs `_` (or `other: Shape`): more structs may
+  implement it. An interface cannot form a union with a struct, a map, a
+  `pid`, a server or another interface.
+- A parameter default of an interface's function is used by calls through
+  the interface, so an implementation writes the same one.
 - Generic interfaces: `interface Bag<Item> for T { function items(b: T):
   list<Item>; }`, implemented as `struct Page<A>(rows: list<A>): Bag<A>`.
 - Default bodies and implementations may be written as
