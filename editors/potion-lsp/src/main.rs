@@ -1059,6 +1059,9 @@ fn remote_target(
         return Some((path, target_text, tr, sym));
     }
     let (module, function) = match r.lib_calls.get(&tok) {
+        // `Error("x")`: a struct of the project named like one of Core's
+        // patterns comes first.
+        Some((m, f)) if m == "Core" && resolve::lib_pattern(f) && here.and_then(|h| project::module_file(h, f)).is_some() => (f.clone(), None),
         Some((m, f)) => (m.clone(), Some(f.clone())),
         None => r.remote.get(&tok)?.clone(),
     };
