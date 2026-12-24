@@ -56,6 +56,12 @@ module PC {
 
     export function param(Pair(n, _): Pair(int, string)): int -> n;
 
+    // In a pattern: named arguments, and a parameter left out matches anything.
+    export function named_arm(p: (#pair, int, string)): int -> match (p) {
+        Pair(s: "x", n: n) -> n,
+        Pair(n) -> -n,
+    };
+
     export function guarded(p: (#pair, int, string)): string -> match (p) {
         x if x == Pair(1, "a") -> "one",
         Pair(n, _) if n > 10 -> "big",

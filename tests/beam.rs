@@ -2544,6 +2544,8 @@ module Draw {
             &c("clause({ok, 4})", "4"),
             &c("clause({error, <<\"e\">>})", "-1"),
             &c("param({pair, 9, <<\"s\">>})", "9"),
+            &c("named_arm({pair, 3, <<\"x\">>})", "3"),
+            &c("named_arm({pair, 3, <<\"y\">>})", "-3"),
             "[ 'Potion.PC':guarded({pair, N, <<\"a\">>}) || N <- [1, 11, 2]] =:= [<<\"one\">>, <<\"big\">>, <<\"other\">>]",
             &c("same()", "true"),
             &c("with_default()", "5"),
@@ -2682,6 +2684,58 @@ module PurePatterns {
     let input = "pattern Pt(x: int, y: int) -> (#pt, x, y);\nPt(1, 2)\nconst Pt(a, b) = Pt(y: 4, x: 3);\na + b\nOk(1)\n";
     let (out, err) = repl(&base, &[], &[(Some(input), 0)]);
     assert_eq!(out, "(#pt, 1, 2) : (#pt, int, int)\n7 : int\n(#ok, 1) : (#ok, int)\n", "{err}");
+}
+
+/// The lib's own names (an extern block's `as Places` in lib/Regex.potion, a
+/// call to `Error(...)`) never meet the program's modules and structs.
+#[test]
+fn lib_names_stay_in_the_lib() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // A module of the program for each name of an extern block in the lib.
+    let aliases = ["Test", "Parts", "All", "Places", "Options", "Compiled", "Found", "Wrap", "Unwrap", "Run"];
+    let mut files: Vec<(String, String)> =
+        aliases.iter().map(|a| (format!("{a}.potion"), format!("module {a} {{\n    export function name(): string -> \"{a}\";\n}}\n"))).collect();
+    // Structs named like `Core`'s patterns, which the lib uses.
+    files.push(("Error.potion".into(), "struct Error(code: int) {}\n".into()));
+    files.push(("Ok.potion".into(), "struct Ok(v: int) {}\n".into()));
+    files.push((
+        "Uses.potion".into(),
+        r#"module Uses {
+    export function regex(): (bool, Option<string>, list<string>, list<string>, Option<list<string>>, bool) {
+        return (
+            Regex.matches("tea", r"[a-z]+"),
+            Regex.find("12 tea", r"[a-z]+"),
+            Regex.find_all("tea and milk", r"[a-z]+"),
+            Regex.split("a,b", r","),
+            Regex.captures("2024-05", r"(\d+)-(\d+)"),
+            Regex.parse("a+") != #none,
+        );
+    }
+    export function streamed(): list<int> -> Stream.to_list(Stream.take(Stream.range(1, 10), 3));
+    export function tasked(): int -> Task.await(Task.start(() => 6 * 7));
+    function failed(): Result<int, string> -> Core.Error("x");
+    export function results(): (Result<int, int>, Option<int>, Option<int>) -> (Result.map_error(failed(), (e) => 1), Int.parse("12"), Option.map(Int.parse("2"), (n) => n + 1));
+    export function own(): (Error, Ok, string) -> (Error(code: 1), Ok(v: 2), Places.name());
+}
+"#
+        .into(),
+    ));
+    let refs: Vec<(&str, &str)> = files.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+    let dir = out_dir("lib_names");
+    build_files(&refs, &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Uses':regex() =:= {true, {ok, <<\"tea\">>}, [<<\"tea\">>, <<\"and\">>, <<\"milk\">>], [<<\"a\">>, <<\"b\">>], {ok, [<<\"2024\">>, <<\"05\">>]}, true}",
+            "'Potion.Uses':streamed() =:= [1, 2, 3]",
+            "'Potion.Uses':tasked() =:= 42",
+            "'Potion.Uses':results() =:= {{error, 1}, {ok, 12}, {ok, 3}}",
+            "element(3, 'Potion.Uses':own()) =:= <<\"Places\">>",
+        ],
+    );
 }
 
 #[test]
@@ -8448,6 +8502,17 @@ fn potion_packages() {
     assert_eq!(code, Some(0), "{stderr}");
     assert!(!stderr.contains("warning"), "{stderr}");
     std::fs::remove_file(lib_dir.join("src/unused.potion")).unwrap();
+    // A package's extern blocks and its uses of `Error(...)` are its own:
+    // the project's module `Places` and struct `Error` do not meet them.
+    let find = "namespace GeoTools;\n\nextern module re as Places {\n    function run(text: string, pattern: string, options: list<atom>): (#match, list<list<(int, int)>>) | #nomatch;\n}\n\nmodule Find {\n    export function at(text: string, word: string): Result<int, string> -> match (Places.run(text, word, [#global])) {\n        (#match, [[(at, _), ..._], ..._]) -> Ok(at),\n        _ -> Error(\"not found\"),\n    };\n}\n";
+    std::fs::write(lib_dir.join("src/find.potion"), find).unwrap();
+    std::fs::write(app.join("src/places.potion"), "module Places {\n    export function at(text: string): Result<int, string> -> GeoTools.Find.at(text, \"b\");\n}\n").unwrap();
+    std::fs::write(app.join("src/error.potion"), "struct Error(code: int) {}\n").unwrap();
+    let (code, stdout, stderr) = potion(&app, &["run", "Places", "at", "<<\"abc\">>"]);
+    assert_eq!((code, stdout.trim()), (Some(0), "{ok,1}"), "{stderr}");
+    for f in [lib_dir.join("src/find.potion"), app.join("src/places.potion"), app.join("src/error.potion")] {
+        std::fs::remove_file(f).unwrap();
+    }
     // A package's declarations are in its namespace.
     std::fs::write(lib_dir.join("src/lone.potion"), "module Lone {\n    export function f(): int -> 1;\n}\n").unwrap();
     for dir in [&lib_dir, &app] {

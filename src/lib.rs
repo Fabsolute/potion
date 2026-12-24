@@ -549,6 +549,9 @@ fn compile_units(
             return Err(u.err(CompileError::new(PORTABLE_LIB_ONLY, f.span)));
         }
     }
+    // The lib's module names, also those the program replaces (`module
+    // List` of its own): the lib calls them by these names.
+    let lib_origin: Vec<String> = lib.iter().map(|u| u.module.name.clone()).collect();
     for u in lib {
         if !units.iter().any(|v| v.module.name == u.module.name) {
             units.push(u);
@@ -557,15 +560,34 @@ fn compile_units(
     // Calls name modules by their full names from here on.
     let names: Vec<String> = units.iter().filter(|u| !u.module.is_extern_only()).map(|u| u.module.name.clone()).collect();
     let lib_names: Vec<String> = units.iter().filter(|u| u.lib).map(|u| u.module.name.clone()).collect();
+    let packages_of: std::collections::HashMap<String, usize> = units.iter().map(|u| (u.module.name.clone(), u.package)).collect();
+    // What a declaration sees of the others by name: the lib sees the lib
+    // only, and a package the lib and the packages, so that their names (an
+    // extern block's `as Places` in lib/Regex.potion, a struct `Error`)
+    // never meet the program's.
+    let sees = |lib: bool, package: usize, name: &str| -> bool {
+        if lib {
+            lib_origin.iter().any(|n| n == name)
+        } else if package > 0 {
+            lib_origin.iter().any(|n| n == name) || packages_of.get(name).is_some_and(|&p| p > 0)
+        } else {
+            true
+        }
+    };
     for u in &mut units {
         let locals: Vec<String> = u.module.externs.iter().map(|e| e.name.clone()).collect();
+        // Shared extern declarations: a package's own, the program's own, none
+        // for the lib.
+        let own_shared = &shareds[u.package];
+        let shared_extern = |c: &str| !u.lib && own_shared.modules.contains_key(c);
         // An extern module of the same name hides a lib module (`extern elixir
         // module String` keeps meaning Elixir's `String`).
-        let hidden = |c: &str| lib_names.iter().any(|n| n == c) && (shared.modules.contains_key(c) || locals.iter().any(|l| l == c));
+        let hidden = |c: &str| lib_names.iter().any(|n| n == c) && (shared_extern(c) || locals.iter().any(|l| l == c));
+        let (lib, package) = (u.lib, u.package);
         let result = resolve::resolve(
             &mut u.module,
-            &|c| names.iter().any(|n| n == c) && !hidden(c),
-            &|n| shared.modules.contains_key(n) || locals.iter().any(|l| l == n),
+            &|c| names.iter().any(|n| n == c) && sees(lib, package, c) && !hidden(c),
+            &|n| shared_extern(n) || locals.iter().any(|l| l == n),
             project.is_some().then_some(names.as_slice()),
         );
         if let Err(error) = result {
@@ -616,7 +638,8 @@ fn compile_units(
     // Other modules' types by their definitions.
     let snapshot: Vec<ast::Module> = units.iter().map(|u| u.module.clone()).collect();
     for u in &mut units {
-        let result = resolve::qualified_types(&mut u.module, &|n| snapshot.iter().find(|m| m.name == n && !m.is_extern_only()).cloned());
+        let (lib, package) = (u.lib, u.package);
+        let result = resolve::qualified_types(&mut u.module, &|n| snapshot.iter().find(|m| m.name == n && !m.is_extern_only() && sees(lib, package, n)).cloned());
         if let Err(error) = result {
             return Err(u.err(error));
         }
@@ -691,22 +714,22 @@ fn compile_units(
         }
     }
 
-    let modules: typecheck::Interfaces = units
-        .iter()
-        .flat_map(|u| {
-            let mut ifaces = typecheck::interfaces_of(&u.module);
-            if u.lib {
-                ifaces.iter_mut().for_each(|(_, i)| typecheck::mark_lib(i));
-            }
-            ifaces
-        })
-        .collect();
+    let interface = |u: &Unit| {
+        let mut ifaces = typecheck::interfaces_of(&u.module);
+        if u.lib {
+            ifaces.iter_mut().for_each(|(_, i)| typecheck::mark_lib(i));
+        }
+        ifaces
+    };
+    // The lib sees the lib, and a package the lib and the packages (see `sees`).
+    let lib_modules: typecheck::Interfaces = units.iter().filter(|u| sees(true, 0, &u.module.name)).flat_map(interface).collect();
     // Each package sees its own shared externs.
     let interfaces: Vec<typecheck::Interfaces> = shareds
         .iter()
-        .map(|s| {
+        .enumerate()
+        .map(|(k, s)| {
             let mut i = s.interfaces();
-            i.extend(modules.clone());
+            i.extend(units.iter().filter(|u| sees(false, k, &u.module.name)).flat_map(interface));
             i
         })
         .collect();
@@ -717,7 +740,7 @@ fn compile_units(
         .map(|u| (u.module.name.clone(), u.path.clone(), u.source.clone(), u.module.span))
         .collect();
     for u in &mut units {
-        let interfaces = if u.lib { &modules } else { &interfaces[u.package] };
+        let interfaces = if u.lib { &lib_modules } else { &interfaces[u.package] };
         if let Err(error) = typecheck::check_with(&mut u.module, interfaces) {
             // A lib module that uses another lib module the program replaced
             // (`DateTime` uses `Date`).
