@@ -573,6 +573,11 @@ pub struct Module {
     /// `struct Page<T, E = string>`: the default of each type parameter
     /// (empty, or one per parameter; defaults come last).
     pub type_defaults: Vec<Option<Type>>,
+    /// Extern structs declared in other files (see [`ExternStruct`]): before
+    /// type checking, the shared ones (`export struct`), which this
+    /// declaration can name; the type checker adds the others it meets in
+    /// other declarations' types, for the code generator.
+    pub extern_structs: Vec<ExternStruct>,
     /// The file's other declarations (its `struct`s), on the declaration
     /// [`crate::parser::parse`] returns: the file's `module`, or its first
     /// struct. [`Module::split`] separates them.
@@ -778,6 +783,23 @@ pub struct StructField {
 }
 
 impl Module {
+    /// The extern structs this declaration can name: its file's own (in its
+    /// extern blocks) and the shared ones of other files.
+    pub fn visible_extern_structs(&self) -> impl Iterator<Item = &ExternStruct> {
+        self.externs.iter().filter_map(|e| e.structure.as_ref()).chain(self.extern_structs.iter().filter(|s| s.export))
+    }
+
+    /// The extern struct `name` this declaration can name.
+    pub fn extern_struct(&self, name: &str) -> Option<&ExternStruct> {
+        self.visible_extern_structs().find(|s| s.name == name)
+    }
+
+    /// Every extern struct this declaration knows: those it can name and
+    /// those the type checker found in other declarations' types.
+    pub fn known_extern_structs(&self) -> impl Iterator<Item = &ExternStruct> {
+        self.externs.iter().filter_map(|e| e.structure.as_ref()).chain(self.extern_structs.iter())
+    }
+
     /// Every declaration of the file: this one, then its structs.
     pub fn split(mut self) -> Vec<Module> {
         let rest = std::mem::take(&mut self.structs);
@@ -858,6 +880,26 @@ pub struct ExternModule {
     /// functions only (`target` is the Rust path, `std::cmp`).
     pub rust: bool,
     pub functions: Vec<ExternFunction>,
+    /// `struct Conn(method: string, ...)`: the struct of an `extern elixir
+    /// module` (at most one).
+    pub structure: Option<ExternStruct>,
+    pub span: Span,
+}
+
+/// `struct Conn(method: string, status: int | #nil);` in `extern elixir
+/// module Plug.Conn`: the struct of an Elixir module, its values maps with
+/// `'__struct__' => 'Elixir.Plug.Conn'`. Only the fields Potion code uses
+/// are listed; it cannot be built in Potion (the others would be missing)
+/// and has no functions of its own. Its name is global, like an extern
+/// module's: written as is in every file that sees it.
+#[derive(Debug, Clone)]
+pub struct ExternStruct {
+    pub name: String,
+    /// The `__struct__` atom: `Elixir.Plug.Conn`.
+    pub tag: String,
+    pub fields: Vec<StructField>,
+    /// `export struct`: other files of the program can use it too.
+    pub export: bool,
     pub span: Span,
 }
 

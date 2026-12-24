@@ -58,6 +58,36 @@ use crate::ast::*;
 /// when the NIF is not loaded.
 #[allow(clippy::too_many_arguments)]
 pub fn generate(module: &Module, source: &str, beam_fallback: bool, plan: &crate::rustgen::Plan, version: Option<&str>, nif: Option<&str>) -> String {
+    with_extern_structs(extern_structs_of(module), || generate_forms(module, source, beam_fallback, plan, version, nif))
+}
+
+thread_local! {
+    /// The extern structs of the declaration being compiled (see
+    /// [`ExternStruct`]), by name: their `__struct__` atom and the fields
+    /// they list.
+    static EXTERN_STRUCTS: std::cell::RefCell<HashMap<String, (String, Vec<StructField>)>> = Default::default();
+}
+
+/// Runs `f` with `structs` as the extern structs (see [`extern_struct`]).
+pub fn with_extern_structs<R>(structs: HashMap<String, (String, Vec<StructField>)>, f: impl FnOnce() -> R) -> R {
+    let outer = EXTERN_STRUCTS.with(|e| e.replace(structs));
+    let result = f();
+    EXTERN_STRUCTS.with(|e| e.replace(outer));
+    result
+}
+
+/// The extern structs `module` knows, for [`with_extern_structs`].
+pub fn extern_structs_of(module: &Module) -> HashMap<String, (String, Vec<StructField>)> {
+    module.known_extern_structs().map(|s| (s.name.clone(), (s.tag.clone(), s.fields.clone()))).collect()
+}
+
+/// Extern struct `name`'s `__struct__` atom and listed fields, if it is one.
+pub fn extern_struct(name: &str) -> Option<(String, Vec<StructField>)> {
+    EXTERN_STRUCTS.with(|e| e.borrow().get(name).cloned())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &crate::rustgen::Plan, version: Option<&str>, nif: Option<&str>) -> String {
     let (limited, strict) = (&plan.limited, &plan.strict);
     if module.interface.is_some() {
         return interface_forms(module, source);
@@ -479,9 +509,10 @@ fn interface_forms(module: &Module, source: &str) -> String {
 }
 
 /// The `__struct__` of a struct's values: the name of its Elixir module
-/// (`'Elixir.Potion.User'`), as in Elixir.
+/// (`'Elixir.Potion.User'`), as in Elixir; an extern struct's own
+/// (`'Elixir.Plug.Conn'`).
 pub fn struct_atom(name: &str) -> String {
-    bridge_module(name)
+    extern_struct(name).map(|(tag, _)| tag).unwrap_or_else(|| bridge_module(name))
 }
 
 /// `is_map(V) andalso is_map_key('__struct__', V) andalso map_get('__struct__', V) =:= 'Elixir.Potion.User'`:
@@ -548,6 +579,8 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         }
         Type::AtomLit(a) => op2(l, "=:=", var_v.clone(), format!("{{atom,{l},{}}}", atom(a))),
         Type::Union(ms) => ms.iter().map(|m| type_test(l, m, v, checkers)).reduce(|a, b| op2(l, "orelse", a, b)).unwrap(),
+        // An extern struct: its tag and the fields it lists, each of its type.
+        Type::Struct(n, _) if extern_struct(n).is_some() => local(l, &checker_name(checker_index(checkers, ty)), &[var_v.clone()]),
         Type::Struct(n, _) => struct_test(l, n, &var_v),
         // Some struct (which one implements it is not checked), or a server.
         Type::Interface(..) => {
@@ -685,7 +718,26 @@ fn checker(l: usize, k: usize, ty: &Type, checkers: &Checkers) -> Vec<String> {
                 v = var(l, "V"),
             )]
         }
-        _ => unreachable!("only lists, tuples, maps and recursive types have checker functions"),
+        Type::Struct(n, _) => {
+            // '$potion_is_<k>'(#{'__struct__' := Tag, f1 := E1, ...}) -> <E1 ok> andalso ...;
+            // '$potion_is_<k>'(_) -> false.
+            let (tag, fields) = extern_struct(n).expect("an extern struct");
+            let names: Vec<String> = (1..=fields.len()).map(|i| format!("E{i}")).collect();
+            let mut keys = vec![format!("{{map_field_exact,{l},{{atom,{l},'__struct__'}},{{atom,{l},{}}}}}", atom(&tag))];
+            for (f, n) in fields.iter().zip(&names) {
+                keys.push(format!("{{map_field_exact,{l},{{atom,{l},{}}},{}}}", atom(&f.name), var(l, n)));
+            }
+            let tests: Vec<String> = fields.iter().zip(&names).map(|(f, n)| type_test(l, &f.ty, n, checkers)).collect();
+            let body = tests.into_iter().reduce(|a, b| op2(l, "andalso", a, b)).unwrap_or(format!("{{atom,{l},true}}"));
+            vec![format!(
+                "{{function,{l},{name},1,[\
+                 {{clause,{l},[{{map,{l},[{keys}]}}],[],[{body}]}},\
+                 {{clause,{l},[{{var,{l},'_'}}],[],[{{atom,{l},false}}]}}]}}",
+                name = atom(&checker_name(k)),
+                keys = keys.join(","),
+            )]
+        }
+        _ => unreachable!("only lists, tuples, maps, recursive types and extern structs have checker functions"),
     }
 }
 
@@ -942,6 +994,10 @@ pub fn bridge_module(name: &str) -> String {
 /// its `-spec`, calls the Potion module; `__info__/1` answers what Elixir asks
 /// of a module (`import`, `alias`, compile-time checks).
 pub fn bridge(module: &Module, source: &str) -> String {
+    with_extern_structs(extern_structs_of(module), || bridge_forms(module, source))
+}
+
+fn bridge_forms(module: &Module, source: &str) -> String {
     // An interface: its functions that a value finds (as `interface_forms`).
     if module.interface.is_some() {
         let mut m = module.clone();

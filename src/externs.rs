@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::ast::{ExternFunction, ExternModule, Module};
+use crate::ast::{ExternFunction, ExternModule, ExternStruct, Module};
 use crate::error::{CompileError, Span};
 use crate::typecheck::{External, Interfaces, Sig};
 use crate::{lexer, parser};
@@ -63,6 +63,8 @@ pub struct Collision {
 #[derive(Debug, Clone, Default)]
 pub struct Shared {
     pub modules: HashMap<String, SharedModule>,
+    /// `export struct` declarations, by name, with their file.
+    pub structs: HashMap<String, (ExternStruct, PathBuf)>,
     pub collisions: Vec<Collision>,
 }
 
@@ -76,7 +78,8 @@ fn exported_only(module: &Module) -> Vec<ExternModule> {
         .iter()
         .filter_map(|e| {
             let functions: Vec<ExternFunction> = e.functions.iter().filter(|f| f.export).cloned().collect();
-            (!functions.is_empty()).then(|| ExternModule { functions, ..e.clone() })
+            let structure = e.structure.clone().filter(|s| s.export);
+            (!functions.is_empty() || structure.is_some()).then(|| ExternModule { functions, structure, ..e.clone() })
         })
         .collect()
 }
@@ -219,6 +222,17 @@ impl ExternIndex {
         let mut shared = Shared::default();
         for (path, externs) in &self.files {
             for ext in externs {
+                if let Some(st) = &ext.structure {
+                    if let Some(c) = struct_collision(&shared.structs, st, path) {
+                        shared.collisions.push(Collision { module: ext.name.clone(), ..c });
+                    } else {
+                        shared.structs.insert(st.name.clone(), (st.clone(), path.clone()));
+                    }
+                }
+                // A block that shares only its struct shares no module name.
+                if ext.functions.is_empty() {
+                    continue;
+                }
                 let beam = ext.beam_name();
                 let module = shared.modules.entry(ext.name.clone()).or_insert_with(|| SharedModule {
                     name: ext.name.clone(),
@@ -279,7 +293,32 @@ impl ExternIndex {
     }
 }
 
+/// Where `st` (declared in `path`) clashes with a struct of `known`: the
+/// same name, or the same Elixir struct under another name.
+pub fn struct_collision(known: &HashMap<String, (ExternStruct, PathBuf)>, st: &ExternStruct, path: &Path) -> Option<Collision> {
+    let same = |o: &ExternStruct, p: &Path| o.span == st.span && same_path(p, path);
+    let message = if let Some((o, p)) = known.get(&st.name).filter(|(o, p)| !same(o, p)) {
+        (format!("extern struct `{}` is declared twice: here and in {}:{}:{} (declare it once, with `export struct`, to use it in several files)", st.name, p.display(), o.span.line, o.span.col), p)
+    } else if let Some((o, p)) = known.values().find(|(o, p)| o.tag == st.tag && !same(o, p)) {
+        let elixir = st.tag.strip_prefix("Elixir.").unwrap_or(&st.tag);
+        (format!("Elixir's `{elixir}` struct is declared twice: as `{}` here and as `{}` in {}:{}:{} (declare it once, with `export struct`, to use it in several files)", st.name, o.name, p.display(), o.span.line, o.span.col), p)
+    } else {
+        return None;
+    };
+    Some(Collision { module: st.name.clone(), message: message.0, path: path.to_path_buf(), span: st.span, other: message.1.clone() })
+}
+
 impl Shared {
+    /// `t` with the names of shared extern structs as their types: their
+    /// names are global, so every file that sees a declaration sees them.
+    fn with_structs(&self, t: &crate::ast::Type) -> crate::ast::Type {
+        use crate::ast::Type;
+        t.resolve(&|n, a| {
+            Ok(if a.is_empty() && self.structs.contains_key(n) { Type::Struct(n.to_string(), Vec::new()) } else { Type::Named(n.to_string(), a) })
+        })
+        .unwrap_or_else(|_| t.clone())
+    }
+
     /// The shared modules as callable interfaces.
     pub fn interfaces(&self) -> Interfaces {
         self.modules
@@ -291,8 +330,8 @@ impl Shared {
                     .map(|(f, path)| {
                         let sig = Sig {
                             type_params: f.type_params.clone(),
-                            params: f.params.iter().map(|p| p.ty.clone()).collect(),
-                            ret: f.ret.clone(),
+                            params: f.params.iter().map(|p| self.with_structs(&p.ty)).collect(),
+                            ret: self.with_structs(&f.ret),
                             pure: m.beam.starts_with(crate::ast::RUST_PREFIX),
                             exported: true,
                             external: Some(External::new(

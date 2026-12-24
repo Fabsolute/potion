@@ -1,0 +1,7 @@
+# Structs of Elixir modules: Elixir's `URI`, `Date` and `Date.Range`.
+# Run: potion run App demo
+[project]
+name = "elixir_structs"
+
+[build]
+elixir = true            # Elixir's modules on the code path for `potion run`

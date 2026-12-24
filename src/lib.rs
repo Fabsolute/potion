@@ -575,6 +575,47 @@ fn compile_units(
             true
         }
     };
+    // Extern structs: one declaration of each name, and of each Elixir
+    // struct, among a package's files; not the name of a Potion declaration
+    // or of the lib's. Packages that declare one name declare one struct:
+    // values of one may reach the other's code.
+    let mut everywhere: std::collections::HashMap<String, (ast::ExternStruct, PathBuf)> = std::collections::HashMap::new();
+    for package in 0..=packages.len() {
+        let mut known = shareds[package].structs.clone();
+        for u in units.iter().filter(|u| !u.lib && u.package == package) {
+            for (st, file) in u.module.externs.iter().filter_map(|e| e.structure.as_ref().map(|s| (s, e.span.file))) {
+                let path = u.parts.get(file as usize).map_or(&u.path, |(p, _)| p);
+                let fail = |path: &Path, error: CompileError| {
+                    let source = u.parts.iter().find(|(p, _)| p == path).map(|(_, t)| t.clone()).unwrap_or_else(|| {
+                        units.iter().find(|v| v.path == path).map(|v| v.source.clone()).unwrap_or_else(|| std::fs::read_to_string(path).unwrap_or_default())
+                    });
+                    FileError { path: path.to_path_buf(), source, error }
+                };
+                if let Some(c) = externs::struct_collision(&known, st, path) {
+                    return Err(fail(&c.path, CompileError::new(c.message, c.span)));
+                }
+                known.insert(st.name.clone(), (st.clone(), path.clone()));
+                let fields = |s: &ast::ExternStruct| s.fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect::<Vec<_>>();
+                if let Some((o, p)) = everywhere.get(&st.name).filter(|(o, _)| o.tag != st.tag || fields(o) != fields(st)) {
+                    let message = format!(
+                        "extern struct `{}` is declared differently in another package, in {}:{}: values of one would be taken for the other; give one of them another name",
+                        st.name,
+                        p.display(),
+                        o.span.line
+                    );
+                    return Err(fail(path, CompileError::new(message, st.span)));
+                }
+                everywhere.entry(st.name.clone()).or_insert_with(|| (st.clone(), path.clone()));
+                let lib = builtin::modules().iter().any(|m| m.name == st.name);
+                let potion = units.iter().find(|v| v.module.name == st.name && !v.lib && !v.module.is_extern_only());
+                let other = potion.filter(|_| !lib).map(|v| (v.module.kind().to_string(), Some((v.path.clone(), v.module.span.line))));
+                if let Some(error) = extern_struct_name_error(st, other, lib) {
+                    return Err(fail(path, error));
+                }
+            }
+        }
+    }
+
     for u in &mut units {
         let locals: Vec<String> = u.module.externs.iter().map(|e| e.name.clone()).collect();
         // Shared extern declarations: a package's own, the program's own, none
@@ -585,6 +626,9 @@ fn compile_units(
         // module String` keeps meaning Elixir's `String`).
         let hidden = |c: &str| lib_names.iter().any(|n| n == c) && (shared_extern(c) || locals.iter().any(|l| l == c));
         let (lib, package) = (u.lib, u.package);
+        if !lib {
+            give_shared_structs(&mut u.module, own_shared);
+        }
         let result = resolve::resolve(
             &mut u.module,
             &|c| names.iter().any(|n| n == c) && sees(lib, package, c) && !hidden(c),
@@ -733,6 +777,13 @@ fn compile_units(
         .map(|(k, s)| {
             let mut i = s.interfaces();
             i.extend(units.iter().filter(|u| sees(false, k, &u.module.name)).flat_map(interface));
+            // The extern structs of the files it sees: their values may reach
+            // it through other declarations' functions (its own come last).
+            let mut files: Vec<&Unit> = units.iter().filter(|u| !u.lib && (k == 0 || u.package > 0)).collect();
+            files.sort_by_key(|u| u.package == k);
+            for u in files {
+                typecheck::add_extern_structs(&mut i, &u.module);
+            }
             i
         })
         .collect();
@@ -1292,9 +1343,14 @@ fn check_declaration(
     file: &[ast::Module],
 ) -> Result<ast::Module, CompileError> {
     let own_name = module.name.clone();
-    let sibling = |c: &str| file.iter().find(|m| m.name == c && m.name != own_name).cloned();
     let index = index.clone();
     let shared = index.shared();
+    // Another declaration, with the shared extern structs it can name.
+    let given = |mut m: ast::Module| {
+        give_shared_structs(&mut m, &shared);
+        m
+    };
+    let sibling = |c: &str| file.iter().find(|m| m.name == c && m.name != own_name).cloned().map(given);
     let calls = remote_modules(&module);
     let used: Vec<String> = calls.iter().map(|(n, _)| n.clone()).collect();
     let mut named = calls.clone();
@@ -1309,6 +1365,27 @@ fn check_declaration(
         module = m;
     }
     inject_extern_bodies(&mut module, &shared)?;
+    give_shared_structs(&mut module, &shared);
+    // Its extern structs: declared once, and not named like a Potion
+    // declaration or a lib module.
+    for (st, part) in module.externs.iter().filter_map(|e| e.structure.as_ref().map(|s| (s, e.span.file))) {
+        let here = module.parts.get(part as usize).map_or(path, |p| p.as_path());
+        if let Some(c) = externs::struct_collision(&shared.structs, st, here) {
+            return Err(CompileError::new(c.message, c.span));
+        }
+        let lib = builtin::modules().iter().any(|m| m.name == st.name);
+        let other = if lib {
+            None
+        } else if let Some(m) = file.iter().find(|m| m.name == st.name) {
+            Some((m.kind().to_string(), None))
+        } else {
+            let found = if index.by_content { index.module_files(&st.name).first().map(|p| p.to_path_buf()) } else { find_declared(path, &module, &st.name, search) };
+            found.map(|p| ("a declaration".to_string(), Some((p, 0))))
+        };
+        if let Some(error) = extern_struct_name_error(st, other, lib) {
+            return Err(error);
+        }
+    }
     if index.by_content {
         let files = index.module_files(&module.name);
         if let Some(other) = files.iter().find(|p| !externs_same_path(p, path) && !((module.partial || module.tests.part.is_some()) && partial::same_group(p, path))) {
@@ -1383,7 +1460,7 @@ fn check_declaration(
         });
         let m = match file {
             Some(f) => {
-                let decls = partial::read_group(&f, builtin::prelude()).unwrap_or_default();
+                let decls: Vec<ast::Module> = partial::read_group(&f, builtin::prelude()).unwrap_or_default().into_iter().map(given).collect();
                 // The file's other declarations are found from here on too
                 // (`supervisor Payments` next to `supervisor App`), as a
                 // whole-folder build finds them.
@@ -1444,6 +1521,7 @@ fn check_declaration(
                 ifaces.iter_mut().for_each(|(_, i)| typecheck::mark_lib(i));
             }
             interfaces.extend(ifaces);
+            typecheck::add_extern_structs(&mut interfaces, &dep);
         }
     }
     typecheck::check_with(&mut module, &interfaces)
@@ -2042,6 +2120,36 @@ pub fn inject_extern_bodies(module: &mut ast::Module, shared: &externs::Shared) 
 /// The name of the module [`bodies_module`] makes; `@` keeps it from
 /// meaning a Potion module.
 const BODIES_MODULE: &str = "ExternBodies@";
+
+/// The shared extern structs (`export struct`) a declaration can name, but
+/// those its own file declares.
+pub fn give_shared_structs(module: &mut ast::Module, shared: &externs::Shared) {
+    let own: Vec<String> = module.externs.iter().filter_map(|e| e.structure.as_ref()).map(|s| s.name.clone()).collect();
+    let mut structs: Vec<ast::ExternStruct> = shared.structs.values().filter(|(s, _)| !own.contains(&s.name)).map(|(s, _)| s.clone()).collect();
+    structs.sort_by(|a, b| a.name.cmp(&b.name));
+    module.extern_structs = structs;
+}
+
+/// An extern struct named like a Potion declaration (`other`: its kind and
+/// where it is) or like a lib module (`lib`).
+fn extern_struct_name_error(st: &ast::ExternStruct, other: Option<(String, Option<(PathBuf, usize)>)>, lib: bool) -> Option<CompileError> {
+    let message = if let Some((kind, at)) = other {
+        let at = match at {
+            Some((p, 0)) => format!(" in {}", p.display()),
+            Some((p, line)) => format!(" in {}:{line}", p.display()),
+            None => String::new(),
+        };
+        format!("extern struct `{}` has the name of {kind} `{}`{at}: rename one of them", st.name, st.name)
+    } else if lib {
+        format!(
+            "extern struct `{}` has the name of the lib's `{}`, so the two would be mixed up: give it another name, as in `struct Ex{}(...)`",
+            st.name, st.name, st.name
+        )
+    } else {
+        return None;
+    };
+    Some(CompileError::new(message, st.span))
+}
 
 /// For a file of shared extern declarations whose Rust functions have Potion
 /// bodies: a module holding those bodies, to type-check them on their own.

@@ -572,10 +572,20 @@ impl Session {
                     if let Some(fields) = &m.fields {
                         known.insert(m.name.clone(), fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect());
                     }
+                    // An extern struct shows the fields it lists.
+                    for s in m.known_extern_structs() {
+                        known.entry(s.name.clone()).or_insert_with(|| s.fields.iter().map(|f| (f.name.clone(), f.ty.clone())).collect());
+                    }
                 }
             }
         }
         known
+    }
+
+    /// The extern structs the outputs know, for `struct_atom` (see
+    /// [`crate::codegen::with_extern_structs`]).
+    fn extern_structs(outputs: &[CompileOutput]) -> HashMap<String, (String, Vec<crate::ast::StructField>)> {
+        outputs.iter().filter_map(|o| o.ast.as_deref()).flat_map(|m| std::iter::once(m).chain(m.structs.iter())).flat_map(crate::codegen::extern_structs_of).collect()
     }
 
     /// The prompt's modules (and run-time modules) to load from `outputs`.
@@ -765,7 +775,8 @@ impl Session {
             self.structs.insert(k.clone(), v.clone());
         }
         let mut structs = BTreeMap::new();
-        let shown = value.as_ref().map(|t| shape(t, &known, &mut structs)).unwrap_or_else(|| "none".into());
+        let shown = crate::codegen::with_extern_structs(Self::extern_structs(&outputs), || value.as_ref().map(|t| shape(t, &known, &mut structs)))
+            .unwrap_or_else(|| "none".into());
         let structs = format!("#{{{}}}", structs.iter().map(|(k, v)| format!("{k} => {v}")).collect::<Vec<_>>().join(", "));
         let module = self.module_name();
         let run = Run {

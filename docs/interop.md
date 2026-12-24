@@ -125,6 +125,103 @@ module Totals {
   [examples/lists.potion](../examples/lists.potion)) produces no `.beam`.
 - Extern names are global: `namespace` does not apply to them.
 
+### Elixir structs
+
+An `extern elixir module` block can declare its module's struct, with the
+fields Potion uses:
+
+```potion
+extern elixir module URI {
+    struct URI(scheme: string | #nil, host: string | #nil, port: int | #nil);
+    function parse(text: string): URI;
+    function to_string as text(uri: URI): string;
+}
+
+module Links {
+    export function host(text: string): string {
+        return match (URI.parse(text).host) {
+            #nil -> "none",
+            h: string -> h,
+        };
+    }
+
+    export function secure(text: string): string {
+        let uri = URI.parse(text);
+        uri.scheme = "https";
+        return URI.text({...uri, port: 8443});
+    }
+}
+```
+
+- `struct URI(...)` names the struct of the block's module, `%URI{}`
+  (`'__struct__' => 'Elixir.URI'`): one per block, and only in
+  `extern elixir module` (Erlang and Rust modules have no structs). Its
+  Potion name is free (`extern elixir module Plug.Conn as PlugConn { struct
+  Conn(...); }`) and global like an extern module's: `Conn`, not
+  `PlugConn.Conn`.
+- Only the listed fields exist for Potion, with their types; Elixir's `nil`
+  is `#nil`. They have no defaults, and the struct has no type parameters,
+  functions or interfaces.
+- A value an extern function returns is checked like other results: its
+  `__struct__`, and each listed field with its type (other structs, lists
+  and maps inside it too). A wrong one raises `{bad_return_type, ...}`;
+  `unchecked function` passes it through.
+- Listed fields are read (`uri.host`), matched (`URI(host: #nil)`) and
+  changed (`{...uri, port: 8443}`, `uri.port = 8443;`) with type checks; the
+  fields the block does not list stay as they are. Reading or changing an
+  unlisted field is an error: add it to the declaration.
+- Potion cannot build one, because the fields it does not list would be
+  missing: values come from functions of its module.
+- It has no functions of its own (no `uri.f()`), and no JSON form or text
+  form (`"${uri}"`); pure functions cannot take one, since native code would
+  keep only the listed fields.
+
+```potion
+// error: which Potion cannot build
+extern elixir module URI {
+    struct URI(host: string | #nil);
+}
+
+module Links {
+    export function make(): URI {
+        return URI(host: "example.com");
+    }
+}
+```
+
+`export struct` shares a struct with the other files, as `export function`
+does:
+
+```potion
+// file: dates.potion
+extern elixir module Date as ExDate {
+    export struct Day(year: int, month: int, day: int);
+    export function new! as make(year: int, month: int, day: int): Day;
+    export function add(date: Day, days: int): Day;
+}
+```
+
+```potion
+// file: Schedule.potion
+module Schedule {
+    export function next_week(year: int, month: int, day: int): Day {
+        const later = ExDate.add(ExDate.make(year, month, day), 7);
+        return later;
+    }
+}
+```
+
+- Without `export`, only its own file names the struct. Other files can
+  still hold one that a function of that file gives, and read its fields.
+  An exported function or struct of the file cannot use it.
+- A struct is declared once among the files compiled together: one
+  declaration for each name, and for each Elixir struct. Its name cannot be
+  the name of a Potion declaration or of a lib module: Elixir's `%Date{}`
+  is `Day` here, since the lib's `Date` is another struct. A clash is an
+  error that shows both places.
+- [examples/elixir_structs](../examples/elixir_structs) uses Elixir's
+  `URI`, `Date` and `Date.Range` structs.
+
 ### Hex packages
 
 Package functions are declared the same way; see [projects](projects.md) for
@@ -234,6 +331,7 @@ both is `'Potion.extern@'`, in `potion_lib`.
 | `(T1, T2)` | tuple `{A, B}` | tuple `{a, b}` |
 | `map<K, V>` | map | map |
 | struct `User` | map with `'__struct__' => 'Elixir.Potion.User'` | `%Potion.User{}` |
+| extern struct `Conn` of `Plug.Conn` | map with `'__struct__' => 'Elixir.Plug.Conn'` | `%Plug.Conn{}` |
 | `ref<T>` | reference (`ref<#monitor>` from `erlang:monitor/2`, `ref<#timer>` from `erlang:send_after/3`) | reference |
 | `Topic<K, M>` | the atom it is registered under (`'Potion.App.Chat'`) | atom |
 | `server<Cache>` | pid, registered name (atom), or `{via, 'Potion.keyed@', {Pool, Key}}` for a server opened per key | pid, atom or `{:via, :"Potion.keyed@", {pool, key}}` |

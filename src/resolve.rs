@@ -61,6 +61,9 @@ pub fn resolve(
     let me = module.clone();
     let own = me.name.clone();
     let known = |c: &str| c == own || is_module(c);
+    // Extern struct names are global, as extern module names are.
+    let extern_structs: Vec<String> = me.visible_extern_structs().map(|s| s.name.clone()).collect();
+    let is_extern = |m: &str| is_extern(m) || extern_structs.iter().any(|s| s == m);
     let mut used = vec![false; module.uses.len()];
     let mut err = None;
     // Returns whether `m` names a module (or struct) or an extern module.
@@ -89,7 +92,7 @@ pub fn resolve(
         if found.len() + ext as usize > 1 {
             let mut list: Vec<String> = found.iter().map(|c| format!("module `{c}`")).collect();
             if ext {
-                list.push(format!("extern module `{m}`"));
+                list.push(if extern_structs.iter().any(|s| s == m) { format!("extern struct `{m}`") } else { format!("extern module `{m}`") });
             }
             err = Some(CompileError::new(
                 format!("`{m}` is ambiguous: it can mean {}; write the full name", list.join(" or ")),
@@ -547,6 +550,20 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
     // A struct: `User`, `Shop.Item`.
     let lookup = |c: &str| if c == from.name { Some(from.clone()) } else { modules(c) };
     let mut structs: Vec<Module> = candidates(from, name).iter().filter_map(|c| lookup(c)).filter(|m| m.fields.is_some() || m.interface.is_some()).collect();
+    // An extern struct: its name is global, as an extern module's is, so a
+    // struct of a namespace that the name could mean too makes it ambiguous.
+    if let Some(ext) = from.extern_struct(name) {
+        if let Some(other) = structs.first() {
+            return Err(format!(
+                "`{name}` is ambiguous: it can mean struct `{}` or extern struct `{name}`; write the full name of the first, or rename the second",
+                other.name
+            ));
+        }
+        if !args.is_empty() {
+            return Err(format!("extern struct `{name}` takes no type arguments"));
+        }
+        return Ok(Type::Struct(ext.name.clone(), Vec::new()));
+    }
     if let Some(pos) = structs.iter().position(|m| from.private_structs.iter().any(|s| format!("{}.{s}", from.name) == m.name)) {
         structs = vec![structs.swap_remove(pos)];
     } else if let Some(ns) = &from.namespace {
@@ -610,6 +627,10 @@ fn expand(from: &Module, name: &str, args: Vec<Type>, modules: &dyn Fn(&str) -> 
     }
     if found.len() > 1 && found.iter().any(|m| !m.lib) {
         found.retain(|m| !m.lib);
+    }
+    // `PlugConn.Conn`: an extern struct by its block's name.
+    if found.is_empty() && from.extern_struct(tname).is_some() {
+        return Err(format!("write `{tname}`: an extern struct's name is global, as an extern module's, and is written without its block's"));
     }
     let target = match found.len() {
         0 => return Err(format!("unknown module `{mref}` in type `{name}`")),

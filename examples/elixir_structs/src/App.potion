@@ -1,0 +1,17 @@
+module App {
+    export function demo(): (int, int, bool, list<string>, int, string, string, string, int | #nil) {
+        const later = Schedule.next_week(ExDate.make(2026, 12, 25));
+        const leap = ExDate.range(ExDate.make(2024, 2, 27), ExDate.make(2024, 3, 2));
+        return (
+            later.year,
+            later.day,
+            Schedule.weekend(later),
+            Schedule.days(leap.first, leap.last),
+            Schedule.third(leap),
+            Links.host("https://elixir-lang.org/docs"),
+            Links.secure("http://example.com/search?q=potion"),
+            Links.kind("/docs/start"),
+            Links.parse("https://hex.pm:8443").port,
+        );
+    }
+}

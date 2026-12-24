@@ -192,6 +192,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         externs.push(p.extern_module()?);
     }
     if *p.peek() == Tok::Eof && !externs.is_empty() {
+        check_extern_structs(&externs)?;
         let span = externs[0].span;
         if namespace.is_some() || !uses.is_empty() {
             return Err(CompileError::new(
@@ -213,6 +214,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             type_params: Vec::new(),
             type_defaults: Vec::new(),
             structs: Vec::new(),
+            extern_structs: Vec::new(),
             private_to: None,
             private_structs: Vec::new(),
             server: false,
@@ -327,6 +329,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         externs.push(p.extern_module()?);
     }
     p.expect(Tok::Eof)?;
+    check_extern_structs(&externs)?;
     let stray = attach_docs(&p.tokens, &mut decls);
     // The file's module comes first; it holds the file's extern declarations.
     let main = decls
@@ -351,6 +354,57 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     Ok(module)
 }
 
+/// A file's extern structs: their fields' types, and those of what the file
+/// shares with other files (`export function`, `export struct`), which
+/// cannot name a struct only the file sees.
+fn check_extern_structs(externs: &[ExternModule]) -> Result<()> {
+    fn names(t: &Type, out: &mut Vec<String>) {
+        match t {
+            Type::Named(n, ts) => {
+                out.push(n.clone());
+                ts.iter().for_each(|t| names(t, out));
+            }
+            Type::Native(_, ts) | Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Rec(_, ts) => ts.iter().for_each(|t| names(t, out)),
+            Type::List(e) | Type::Pid(e) | Type::Server(e) => names(e, out),
+            Type::Map(k, v) => {
+                names(k, out);
+                names(v, out);
+            }
+            Type::Fn(ps, r) => {
+                ps.iter().for_each(|t| names(t, out));
+                names(r, out);
+            }
+            _ => {}
+        }
+    }
+    let structs: Vec<&ExternStruct> = externs.iter().filter_map(|e| e.structure.as_ref()).collect();
+    for f in structs.iter().flat_map(|s| &s.fields) {
+        if f.ty == Type::Void {
+            return Err(CompileError::new(format!("field `{}` cannot have type `void`", f.name), f.span));
+        }
+        if let Some(held) = held_lib_type(&f.ty) {
+            return Err(CompileError::new(format!("an extern struct cannot hold a `{held}` (field `{}`): its values come from Elixir", f.name), f.span));
+        }
+    }
+    let private: Vec<&str> = structs.iter().filter(|s| !s.export).map(|s| s.name.as_str()).collect();
+    let shared = externs.iter().flat_map(|e| &e.functions).filter(|f| f.export).map(|f| {
+        let types: Vec<&Type> = f.params.iter().map(|p| &p.ty).chain(std::iter::once(&f.ret)).collect();
+        (format!("exported function `{}`", f.name), types, f.span)
+    });
+    let shared = shared.chain(structs.iter().filter(|s| s.export).map(|s| (format!("exported struct `{}`", s.name), s.fields.iter().map(|f| &f.ty).collect(), s.span)));
+    for (what, types, span) in shared {
+        let mut used = Vec::new();
+        types.into_iter().for_each(|t| names(t, &mut used));
+        if let Some(n) = used.iter().find(|n| private.contains(&n.as_str())) {
+            return Err(CompileError::new(
+                format!("{what} uses extern struct `{n}`, which only this file sees: declare it `export struct {n}(...)` to share both"),
+                span,
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The module a `config { ... }` block becomes: its function `apply()` sets
 /// the applications' environments (see `potion run`).
 pub const CONFIG_MODULE: &str = "Config@";
@@ -366,6 +420,7 @@ fn config_extern(span: Span) -> ExternModule {
         target: "application".into(),
         elixir: false,
         rust: false,
+        structure: None,
         functions: vec![ExternFunction {
             name: "set_env".into(),
             target: "set_env".into(),
@@ -796,6 +851,13 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
             }
             f(&mut func.ret, func.span, &func.type_params)?;
         }
+        for field in ext.structure.iter_mut().flat_map(|s| s.fields.iter_mut()) {
+            f(&mut field.ty, field.span, &[])?;
+        }
+    }
+    // The shared extern structs' fields, as this declaration sees them.
+    for field in module.extern_structs.iter_mut().flat_map(|s| s.fields.iter_mut()) {
+        f(&mut field.ty, field.span, &[])?;
     }
     for p in module.patterns.iter_mut() {
         for param in p.params.iter_mut() {
@@ -1423,6 +1485,7 @@ impl Parser {
             type_params: Vec::new(),
             type_defaults: Vec::new(),
             structs: Vec::new(),
+            extern_structs: Vec::new(),
             private_to: None,
             private_structs: Vec::new(),
             server: false,
@@ -1678,6 +1741,7 @@ impl Parser {
             type_params,
             type_defaults: Vec::new(),
             structs: Vec::new(),
+            extern_structs: Vec::new(),
             private_to: None,
             private_structs: Vec::new(),
             server: false,
@@ -1908,6 +1972,7 @@ impl Parser {
             type_params,
             type_defaults: Vec::new(),
             structs: nested,
+            extern_structs: Vec::new(),
             private_to: None,
             private_structs: Vec::new(),
             server: false,
@@ -2082,10 +2147,28 @@ impl Parser {
     fn extern_body(&mut self, span: Span, target: String, name: String, elixir: bool, rust: bool) -> Result<ExternModule> {
         self.expect(Tok::LBrace)?;
         let mut functions = Vec::new();
+        let mut structure: Option<ExternStruct> = None;
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
             let fspan = self.span();
             let export = self.eat(&Tok::Export);
+            if self.word("struct") && matches!(self.tok_at(1), Some(Tok::Ident(_))) {
+                let s = self.extern_struct(export, &target, elixir, rust)?;
+                if let Some(first) = &structure {
+                    return Err(CompileError::new(
+                        format!(
+                            "an extern block declares one struct, its module's own (`%{target}{{}}`), and `{}` is declared on line {}",
+                            first.name, first.span.line
+                        ),
+                        s.span,
+                    ));
+                }
+                structure = Some(s);
+                continue;
+            }
             let unchecked = self.eat(&Tok::Unchecked);
+            if self.word("struct") && matches!(self.tok_at(1), Some(Tok::Ident(_))) {
+                return Err(CompileError::new("`unchecked` is for functions: a struct's values are checked where a function gives them", fspan));
+            }
             if *self.peek() == Tok::Export {
                 return Err(CompileError::new("write `export unchecked function`, not `unchecked export function`", self.span()));
             }
@@ -2203,7 +2286,74 @@ impl Parser {
                 body_calls(body, &name, &own)?;
             }
         }
-        Ok(ExternModule { name, target, elixir, rust, functions, span })
+        Ok(ExternModule { name, target, elixir, rust, functions, structure, span })
+    }
+
+    /// `export? struct Conn(method: string, status: int | #nil);` in an
+    /// `extern elixir module`, at `struct`: the struct of that module.
+    fn extern_struct(&mut self, export: bool, target: &str, elixir: bool, rust: bool) -> Result<ExternStruct> {
+        let span = self.advance().span;
+        let (name, nspan) = self.ident()?;
+        if !elixir {
+            let what = if rust { "a Rust module" } else { "an Erlang module" };
+            return Err(CompileError::new(
+                format!("a struct is declared only in an `extern elixir module` block: it names the struct of an Elixir module, and {what} has none"),
+                span,
+            ));
+        }
+        if target == "Potion" || target.starts_with("Potion.") {
+            return Err(CompileError::new(format!("`{target}` is a module of Potion's: use a Potion struct by its own name"), span));
+        }
+        if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            return Err(CompileError::new(format!("a struct name starts with an uppercase letter: `{}`", upper_first(&name)), nspan));
+        }
+        if *self.peek() == Tok::Lt {
+            return Err(CompileError::new("an extern struct takes no type parameters: write its fields' types as Elixir gives them", self.span()));
+        }
+        if *self.peek() != Tok::LParen {
+            return Err(self.unexpected(&format!("`(` and the fields Potion uses, as in `struct {name}(name: string, count: int);`")));
+        }
+        self.advance();
+        let mut fields: Vec<StructField> = Vec::new();
+        while *self.peek() != Tok::RParen {
+            if !(matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Colon)) {
+                return Err(self.unexpected("a field (`name: type`)"));
+            }
+            let (fname, fspan) = self.ident()?;
+            self.advance();
+            if fname == "__struct__" {
+                return Err(CompileError::new("`__struct__` is the struct's tag, which Potion checks and keeps by itself: list only the other fields", fspan));
+            }
+            if fields.iter().any(|f| f.name == fname) {
+                return Err(CompileError::new(format!("field `{fname}` is declared twice"), fspan));
+            }
+            let ty = self.ty()?;
+            if *self.peek() == Tok::Assign {
+                return Err(CompileError::new(
+                    "an extern struct's fields have no defaults: Potion does not build its values (the fields it does not list would be missing)",
+                    self.span(),
+                ));
+            }
+            fields.push(StructField { name: fname, ty, default: None, span: fspan });
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RParen)?;
+        match self.peek() {
+            Tok::Colon => {
+                return Err(CompileError::new("an extern struct cannot implement an interface: it has no functions of its own", self.span()));
+            }
+            Tok::LBrace => {
+                return Err(CompileError::new(
+                    format!("an extern struct has no functions of its own: declare functions of `{target}` in the block, as in `function f(value: {name}): int;`"),
+                    self.span(),
+                ));
+            }
+            _ => {}
+        }
+        self.expect(Tok::Semi)?;
+        Ok(ExternStruct { name, tag: format!("Elixir.{target}"), fields, export, span })
     }
 
     /// `pattern Name<T>(p: T, ...) -> shape;`, after `export`: checked by

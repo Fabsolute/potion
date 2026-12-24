@@ -1,0 +1,41 @@
+// Elixir's `URI` struct, for this file only. The block lists the fields
+// Potion uses; Elixir's `nil` is `#nil`. A value an extern function gives
+// is checked: its `__struct__` is `'Elixir.URI'`, and each listed field has
+// its type.
+extern elixir module URI {
+    struct URI(scheme: string | #nil, host: string | #nil, port: int | #nil, path: string | #nil);
+    function parse(text: string): URI;
+    function to_string as text(uri: URI): string;
+}
+
+module Links {
+    export function host(text: string): string {
+        return match (URI.parse(text).host) {
+            #nil -> "none",
+            h: string -> h,
+        };
+    }
+
+    // A field changes as in a Potion struct; the fields the block does not
+    // list (`query`, `fragment`, ...) stay as they are.
+    export function secure(text: string): string {
+        let uri = URI.parse(text);
+        uri.scheme = "https";
+        uri = {...uri, port: 8443};
+        return URI.text(uri);
+    }
+
+    // Struct patterns match listed fields.
+    export function kind(text: string): string {
+        return match (URI.parse(text)) {
+            URI(scheme: "https", host: h: string) -> "secure ${h}",
+            URI(scheme: #nil, path: p: string) -> "relative ${p}",
+            _ -> "other",
+        };
+    }
+
+    // Other files can hold a `URI` and read its fields, but not name it.
+    export function parse(text: string): URI {
+        return URI.parse(text);
+    }
+}

@@ -2459,6 +2459,9 @@ module Shop {
   atoms, strings, bytes, tuples, unions, lists and other such structs).
   Outside a project, a struct in another file is found like a module, by
   the file's name (`User.potion`); in a project, in any file.
+- The struct of an Elixir module (`%URI{}`, `%Plug.Conn{}`) is declared in
+  its `extern elixir module` block, with the fields Potion uses (see
+  [Elixir structs](interop.md#elixir-structs)).
 
 ## Servers and supervisors
 

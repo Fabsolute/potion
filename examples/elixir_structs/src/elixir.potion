@@ -1,0 +1,21 @@
+// Elixir's `Date` and `Date.Range` structs, shared with every file of the
+// project (`export struct`, as `export function`). The struct is named
+// `Day`: the lib has a `Date` of its own, and the two would be mixed up.
+extern elixir module Date as ExDate {
+    export struct Day(year: int, month: int, day: int);
+    export function new! as make(year: int, month: int, day: int): Day;
+    export function add(date: Day, days: int): Day;
+    export function day_of_week(date: Day): int;
+    export function range(first: Day, last: Day): DateRange;
+}
+
+// A struct's fields may be other extern structs: each is checked.
+extern elixir module Date.Range {
+    export struct DateRange(first: Day, last: Day);
+}
+
+extern elixir module Enum {
+    export function to_list as days(range: DateRange): list<Day>;
+    // A result trusted without the check: Elixir's own function gives a `Date`.
+    export unchecked function at(range: DateRange, index: int): Day | #nil;
+}

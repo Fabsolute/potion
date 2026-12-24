@@ -314,6 +314,59 @@ pub fn interfaces_of(module: &Module) -> Vec<(String, Interface)> {
     }
 }
 
+/// The `STRUCT` entry of an extern struct: its listed fields, and its
+/// `__struct__` atom as the `external` module (see [`extern_tag`]).
+pub fn extern_struct_sig(s: &ExternStruct) -> Sig {
+    Sig {
+        type_params: Vec::new(),
+        params: s.fields.iter().map(|f| f.ty.clone()).collect(),
+        ret: Type::Struct(s.name.clone(), Vec::new()),
+        pure: false,
+        exported: true,
+        external: Some(External { module: s.tag.clone(), function: String::new(), unchecked: false, rust: None }),
+        lib: false,
+        receives: None,
+        inline: false,
+        fields: Some(s.fields.clone()),
+        handler: None,
+        names: Vec::new(),
+        defaults: Vec::new(),
+        overloads: Vec::new(),
+        iface: None,
+        bounds: Vec::new(),
+    }
+}
+
+/// The `__struct__` atom of an extern struct's `STRUCT` entry, `None` for
+/// a Potion struct.
+fn extern_tag(sig: &Sig) -> Option<&str> {
+    sig.fields.as_ref().and(sig.external.as_ref()).map(|e| e.module.as_str())
+}
+
+/// Adds the extern structs of `module`'s file to `ifaces`: their values
+/// may reach other declarations, through its functions.
+pub fn add_extern_structs(ifaces: &mut Interfaces, module: &Module) {
+    for s in module.externs.iter().filter_map(|e| e.structure.as_ref()) {
+        ifaces.entry(s.name.clone()).or_default().insert(STRUCT.to_string(), extern_struct_sig(s));
+    }
+}
+
+/// The extern structs `module` knows (its file's own and those given to
+/// it, then those of `others`), by name: their `__struct__` atoms and
+/// listed fields.
+fn known_extern_structs(module: &Module, others: &Interfaces) -> HashMap<String, (String, Vec<StructField>)> {
+    let mut out: HashMap<String, (String, Vec<StructField>)> = HashMap::new();
+    for (name, sig) in others.iter().filter_map(|(n, i)| i.get(STRUCT).map(|s| (n, s))) {
+        if let Some(tag) = extern_tag(sig) {
+            out.insert(name.clone(), (tag.to_string(), sig.fields.clone().unwrap_or_default()));
+        }
+    }
+    for s in module.known_extern_structs() {
+        out.insert(s.name.clone(), (s.tag.clone(), s.fields.clone()));
+    }
+    out
+}
+
 /// Whether an interface is a shared `extern module` (not a Potion module).
 fn is_extern_interface(iface: &Interface) -> bool {
     iface.values().any(|s| s.external.is_some())
@@ -418,6 +471,10 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
         let mut local = extern_interface(ext);
         local.values_mut().for_each(|s| s.exported = true);
         all.entry(ext.name.clone()).or_default().extend(local);
+    }
+    // The extern structs it can name, with their fields as it sees them.
+    for st in module.visible_extern_structs() {
+        all.entry(st.name.clone()).or_default().insert(STRUCT.to_string(), extern_struct_sig(st));
     }
     Ok(all)
 }
@@ -993,9 +1050,20 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
         .collect();
     let outer = RECEIVES.with(|r| r.replace(receives));
     let outer_externs = EXTERN_SERVERS.with(|e| e.replace(externs));
-    let result = check_module(module, others);
+    let known = known_extern_structs(module, others);
+    let result = crate::codegen::with_extern_structs(known.clone(), || check_module(module, others));
     RECEIVES.with(|r| r.replace(outer));
     EXTERN_SERVERS.with(|e| e.replace(outer_externs));
+    // The extern structs other declarations' types bring: the code
+    // generator needs their `__struct__` atoms too.
+    let mut names: Vec<&String> = known.keys().collect();
+    names.sort();
+    for name in names {
+        if !module.known_extern_structs().any(|s| s.name == *name) {
+            let (tag, fields) = known[name].clone();
+            module.extern_structs.push(ExternStruct { name: name.clone(), tag, fields, export: false, span: Span::default() });
+        }
+    }
     result
 }
 
@@ -3037,7 +3105,7 @@ impl FnCtx<'_> {
                 let bt = self.expr(base, scopes)?;
                 if let Type::Struct(s, args) = &bt {
                     // `{...user, age: 37}`: the same struct, some fields replaced.
-                    let sig = self.struct_sig(s).cloned().expect("a known struct");
+                    let sig = self.struct_sig(s).cloned().ok_or_else(|| unknown_struct(s, base.span))?;
                     let fields = sig.fields.as_ref().unwrap();
                     let mut seen: Vec<String> = Vec::new();
                     for (k, v) in entries.iter_mut() {
@@ -3114,7 +3182,7 @@ impl FnCtx<'_> {
                 *self.want.borrow_mut() = want;
                 match &tt {
                     Type::Struct(s, args) => {
-                        let sig = self.struct_sig(s).cloned().expect("a known struct");
+                        let sig = self.struct_sig(s).cloned().ok_or_else(|| unknown_struct(s, span))?;
                         let fields = sig.fields.as_ref().unwrap();
                         match fields.iter().find(|f| f.name == *field) {
                             Some(f) => field_type(&sig, f, args, span)?,
@@ -3332,10 +3400,7 @@ impl FnCtx<'_> {
                         span,
                     )
                 })?;
-                let sig = iface
-                    .get(f.as_str())
-                    .cloned()
-                    .ok_or_else(|| CompileError::new(format!("module `{m}` has no function `{f}`"), span))?;
+                let sig = iface.get(f.as_str()).cloned().ok_or_else(|| no_function(&m, &f, iface, span))?;
                 if !sig.exported {
                     return Err(CompileError::new(format!("function `{f}` is not exported by module `{m}` (mark it `export`)"), span));
                 }
@@ -3498,9 +3563,7 @@ impl FnCtx<'_> {
                 let iface = self.others.get(m.as_str()).ok_or_else(|| {
                     CompileError::new(format!("unknown module `{m}` (no `{m}.potion` found)"), span)
                 })?;
-                let sig = iface
-                    .get(func.as_str())
-                    .ok_or_else(|| CompileError::new(format!("module `{m}` has no function `{func}`"), span))?;
+                let sig = iface.get(func.as_str()).ok_or_else(|| no_function(m, func, iface, span))?;
                 if !sig.exported {
                     return Err(CompileError::new(
                         format!("function `{func}` is not exported by module `{m}` (mark it `export`)"),
@@ -3737,6 +3800,16 @@ impl FnCtx<'_> {
         let name = name.clone();
         self.check_private(&name, span)?;
         let sig = self.struct_sig(&name).cloned().unwrap();
+        if let Some(tag) = extern_tag(&sig) {
+            let elixir = tag.strip_prefix("Elixir.").unwrap_or(tag);
+            return Err(CompileError::new(
+                format!(
+                    "`{name}` is Elixir's `{elixir}` struct, which Potion cannot build: the fields it does not list would be missing. \
+                     Get one from a function of its module, and change it with `{{...value, field: x}}`"
+                ),
+                span,
+            ));
+        }
         let fields = sig.fields.clone().unwrap();
         let mut slots: Vec<Option<Expr>> = vec![None; fields.len()];
         let mut named = false;
@@ -4147,6 +4220,15 @@ impl FnCtx<'_> {
                 return Ok(ty);
             }
         }
+        if let Type::Struct(s, _) = &rt {
+            if let Some(tag) = self.struct_sig(s).and_then(extern_tag) {
+                let elixir = tag.strip_prefix("Elixir.").unwrap_or(tag);
+                return Err(CompileError::new(
+                    format!("`{s}` is an extern struct, with no functions of its own: call a function of `{elixir}` declared in an extern block, as in `Module.{f}(value)`"),
+                    span,
+                ));
+            }
+        }
         let (s, sig) = match &rt {
             Type::Struct(s, _) => (s, self.method_sig(s, &f, span)?),
             Type::Interface(i, iargs) => (i, self.iface_fn_sig(i, &f, Some(iargs), span)?),
@@ -4175,6 +4257,11 @@ impl FnCtx<'_> {
         let ExprKind::Field(recv, f) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
         let recv = *recv;
         let rt = recv.ty.clone().expect("typed");
+        if let Type::Struct(s, _) = &rt {
+            if let Some(sig) = self.struct_sig(s).filter(|sig| extern_tag(sig).is_some()) {
+                return Err(CompileError::new(no_field(s, &f, sig.fields.as_deref().unwrap_or_default()), span));
+            }
+        }
         let (s, sig) = match &rt {
             Type::Struct(s, _) => (s, self.method_sig(s, &f, span)?),
             Type::Interface(i, iargs) => (i, self.iface_fn_sig(i, &f, Some(iargs), span)?),
@@ -6132,6 +6219,9 @@ impl FnCtx<'_> {
             Type::Struct(name, args) => {
                 let iface = if name == self.module { Some(self.sigs) } else { self.others.get(name.as_str()) };
                 let sig = iface.and_then(|i| i.get(STRUCT)).ok_or_else(|| CompileError::new(format!("`{what}`: unknown struct `{name}`"), span))?;
+                if extern_tag(sig).is_some() {
+                    return none("an extern struct lists only some of its fields: build a Potion struct or a map from the ones you need");
+                }
                 if sig.lib && (name == "Date" || name == "DateTime") {
                     return Ok(atom(if name == "Date" { "date" } else { "datetime" }));
                 }
@@ -6541,12 +6631,23 @@ fn infer_var(ts: &[Type]) -> Option<Type> {
 /// union, tuple, list, map, a struct's type arguments. An extern function
 /// that gives one must be `unchecked`.
 fn untestable_in(t: &Type) -> Option<Type> {
+    untestable_seen(t, &mut Vec::new())
+}
+
+/// [`untestable_in`]; `seen`: the extern structs looked into already (their
+/// fields are checked too).
+fn untestable_seen(t: &Type, seen: &mut Vec<String>) -> Option<Type> {
     match t {
         Type::Native(..) | Type::Pid(_) | Type::Server(_) => Some(t.clone()),
-        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) => ts.iter().find_map(untestable_in),
-        Type::List(e) => untestable_in(e),
-        Type::Map(k, v) => untestable_in(k).or_else(|| untestable_in(v)),
-        Type::Fn(ps, r) => ps.iter().find_map(untestable_in).or_else(|| untestable_in(r)),
+        Type::Struct(n, _) if !seen.contains(n) && crate::codegen::extern_struct(n).is_some() => {
+            seen.push(n.clone());
+            let (_, fields) = crate::codegen::extern_struct(n).unwrap();
+            fields.iter().find_map(|f| untestable_seen(&f.ty, seen))
+        }
+        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) => ts.iter().find_map(|t| untestable_seen(t, seen)),
+        Type::List(e) => untestable_seen(e, seen),
+        Type::Map(k, v) => untestable_seen(k, seen).or_else(|| untestable_seen(v, seen)),
+        Type::Fn(ps, r) => ps.iter().find_map(|t| untestable_seen(t, seen)).or_else(|| untestable_seen(r, seen)),
         _ => None,
     }
 }
@@ -6886,6 +6987,10 @@ fn printable(t: &Type, span: Span) -> Result<()> {
             };
             Err(CompileError::new(format!("`${{...}}` cannot put a `{t}` into a string: {hint}"), span))
         }
+        Type::Struct(n, _) if crate::codegen::extern_struct(n).is_some() => Err(CompileError::new(
+            format!("`${{...}}` cannot put a `{t}` into a string: put in its fields (`${{value.field}}`), or the text a function of its module gives"),
+            span,
+        )),
         Type::Struct(..) => Err(CompileError::new(
             format!("`${{...}}` cannot put a `{t}` into a string: it calls no function by itself; write `${{value.to_string()}}` (with a `to_string` of your own)"),
             span,
@@ -7622,9 +7727,31 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
     }
 }
 
+/// "module `m` has no function `f`"; an extern struct `m` has none.
+fn no_function(m: &str, f: &str, iface: &Interface, span: Span) -> CompileError {
+    if let Some(tag) = iface.get(STRUCT).and_then(extern_tag).filter(|_| !iface.keys().any(|k| k != STRUCT)) {
+        let elixir = tag.strip_prefix("Elixir.").unwrap_or(tag);
+        return CompileError::new(
+            format!("`{m}` is an extern struct, with no functions of its own: declare `{f}` in the extern block of `{elixir}` and call it by the block's name"),
+            span,
+        );
+    }
+    CompileError::new(format!("module `{m}` has no function `{f}`"), span)
+}
+
+/// A struct value whose declaration this module does not see (a struct
+/// its file alone names, reached through other declarations).
+fn unknown_struct(s: &str, span: Span) -> CompileError {
+    CompileError::new(format!("the fields of struct `{s}` are not known here: its declaration is not visible from this file"), span)
+}
+
 /// "struct `User` has no field `x`", with the fields it has.
 fn no_field(s: &str, f: &str, fields: &[StructField]) -> String {
     let names: Vec<String> = fields.iter().map(|f| format!("`{}`", f.name)).collect();
+    if crate::codegen::extern_struct(s).is_some() {
+        let listed = if names.is_empty() { "none".to_string() } else { names.join(", ") };
+        return format!("extern struct `{s}` lists no field `{f}` (it lists: {listed}): add `{f}: <type>` to its declaration in the extern block to use it");
+    }
     format!("struct `{s}` has no field or function `{f}` (its fields: {})", names.join(", "))
 }
 
@@ -7777,6 +7904,10 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
         // (Rust would need a box for a struct inside itself.)
         Type::Struct(..) if seen.contains(t) => Err(CompileError::new(
             format!("cannot use the struct `{t}` in a pure function yet: it holds itself (a recursive type, `type T = ...;`, can be used) (in `{name}`)"),
+            span,
+        )),
+        Type::Struct(s, _) if crate::codegen::extern_struct(s).is_some() => Err(CompileError::new(
+            format!("cannot use the extern struct `{t}` in a pure function: native code would keep only the fields it lists (in `{name}`)"),
             span,
         )),
         Type::Struct(s, args) => {

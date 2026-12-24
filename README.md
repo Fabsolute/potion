@@ -144,6 +144,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/shop](examples/shop) | a project: modules found by content, shared externs |
 | [examples/hex_json](examples/hex_json) | Hex packages (`jason`, `jsx`) |
 | [examples/mixed](examples/mixed) | Potion, Erlang, Elixir and Rust files in one project |
+| [examples/elixir_structs](examples/elixir_structs) | structs of Elixir modules in `extern elixir module` blocks: Elixir's `URI` (for one file) and `Date` / `Date.Range` (shared with `export struct`), field reads, changes, patterns, checked results and `unchecked` |
 | [examples/namespaces](examples/namespaces) | `namespace` and `use` |
 | [examples/native_off](examples/native_off) | `no_nif = true` |
 | [examples/rust](examples/rust) | pure functions calling Rust: std, a crate, the project's `.rs` files |
