@@ -3110,37 +3110,8 @@ fn check(path: Option<&Path>, text: &str) -> Result<Vec<potion::Warning>, potion
     }
     if let Some(path) = path.filter(|p| !is_lib_file(p)) {
         replaces_used_lib(path, &module)?;
-        if module.parts.is_empty() || own_span(&module, name) {
-            package_namespace(path, &module)?;
-        }
     }
     Ok(potion::typecheck::warnings(&module).into_iter().filter(own).collect())
-}
-
-fn own_span(module: &potion::ast::Module, name: Option<&std::ffi::OsStr>) -> bool {
-    module.parts.get(module.span.file as usize).map(|p| p.file_name()) == Some(name)
-}
-
-/// A package's declarations are in its namespace (`namespace GeoTools;`), as
-/// `potion build` checks; the error is on the declaration.
-fn package_namespace(path: &Path, module: &potion::ast::Module) -> Result<(), potion::CompileError> {
-    let Some(Ok(p)) = project::toml_project(path) else { return Ok(()) };
-    if p.package.is_none() || module.is_extern_only() || p.in_test_dir(path) || potion::partial::is_test_file(path) {
-        return Ok(());
-    }
-    let ns = p.namespace();
-    let name = &module.name;
-    let inside = name == &ns || name.starts_with(&format!("{ns}.")) && module.namespace.is_some();
-    if inside {
-        return Ok(());
-    }
-    Err(potion::CompileError::new(
-        format!(
-            "`{name}` is outside the namespace of package `{}`: its declarations are in `namespace {ns};` or below it (`namespace {ns}.Shapes;`), or one module is named `{ns}`",
-            p.name
-        ),
-        module.span,
-    ))
 }
 
 /// The file's module as the compiler checked it.
@@ -3194,12 +3165,8 @@ pub fn diagnostics_for(path: Option<&Path>, text: &str) -> Vec<Diagnostic> {
             })
             .collect(),
         Err(e) => {
-            let range = match e.message.contains("is outside the namespace of package") {
-                true => declaration_name_range(text, e.span.line, e.span.col),
-                false => None,
-            };
             let mut d = Diagnostic {
-                range: range.unwrap_or_else(|| span_range(text, e.span.line, e.span.col)),
+                range: span_range(text, e.span.line, e.span.col),
                 severity: Some(DiagnosticSeverity::ERROR),
                 source: Some("potion".into()),
                 message: e.message,
@@ -3260,16 +3227,6 @@ fn warning_range(text: &str, line: usize, col: usize) -> Range {
             .unwrap_or_else(|| span_range(text, line, col)),
         Some(_) => span_range(text, line, col),
     }
-}
-
-/// A declaration's span points at `module` (or `partial`, `struct`...): its name.
-fn declaration_name_range(text: &str, line: usize, col: usize) -> Option<Range> {
-    let tokens = potion_fmt::tokenize(text).ok()?;
-    let start = tokens.iter().position(|t| (t.line, t.col + 1) == (line, col))?;
-    let name = tokens[start..].iter().take(3).find(|t| {
-        t.kind == potion_fmt::Kind::Word && !matches!(t.text.as_str(), "partial" | "module" | "struct" | "server" | "supervisor" | "interface")
-    })?;
-    Some(token_range(text, name))
 }
 
 /// A function's span points at its first modifier; underline its name.
@@ -4606,7 +4563,6 @@ mod tests {
         assert_eq!(hover_text_full(src, 11, col("old")), "```potion\nexport function old(n: int): int\n```");
         assert_eq!(compiler_doc(src, 4).as_deref(), Some("Areas.\n\nOf figures."));
         assert_eq!(compiler_doc(src, 12), None);
-        assert_eq!(declaration_name_range("/// x\npartial module Stray {\n}\n", 2, 1), Some(Range::new(Position::new(1, 15), Position::new(1, 20))));
         // a `///` above nothing documentable: the warning covers the comment
         let stray = "module W {\n    export function f(): int {\n        /// Not here.\n        return 1;\n    }\n}\n";
         let d = diagnostics(stray);
