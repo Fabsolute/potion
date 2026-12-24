@@ -934,8 +934,20 @@ fn uri_to_path(uri: &Uri) -> Option<PathBuf> {
 }
 
 fn path_to_uri(path: &Path) -> Option<Uri> {
+    // `geo_app/../geo_tools/src/area.potion` (a package's path): one URI for
+    // a file, so the editor opens it once.
+    let mut clean = PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::ParentDir if clean.file_name().is_some() => {
+                clean.pop();
+            }
+            std::path::Component::CurDir => {}
+            c => clean.push(c),
+        }
+    }
     let mut s = String::from("file://");
-    for b in path.to_str()?.bytes() {
+    for b in clean.to_str()?.bytes() {
         if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
             s.push(b as char);
         } else {
@@ -1131,12 +1143,20 @@ fn members_anywhere(text: &str, path: Option<&Path>, r: &resolve::Resolved, name
         return Some(items);
     }
     let (other, otr) = struct_file(path, r, name)?;
-    // From another file: not the functions it keeps to itself.
+    // From another file: not the functions it keeps to itself. (Its own
+    // functions only: an interface in the same file has no `export`.)
+    let short = name.rsplit('.').next().unwrap_or(name);
+    let own_fns = otr.local_struct(name).or_else(|| otr.local_struct(short)).map(|d| d.functions.clone()).unwrap_or_default();
     let exported = |f: &str| {
-        !other.lines().any(|l| {
-            let l = l.trim_start();
-            !l.starts_with("export ") && [format!("function {f}("), format!("function {f}<")].iter().any(|d| l.starts_with(d.as_str()) || l.contains(&format!(" {d}")))
-        })
+        let defs: Vec<usize> = own_fns.iter().filter(|(n, _)| n == f).map(|&(_, id)| otr.symbols[id].def).collect();
+        defs.is_empty()
+            || defs.iter().any(|&def| {
+                otr.tokens[..def]
+                    .iter()
+                    .rev()
+                    .take_while(|t| matches!(t.text.as_str(), "export" | "function" | "call" | "cast" | "portable" | "pure" | "inline"))
+                    .any(|t| t.text == "export")
+            })
     };
     let mut items = struct_members(&other, name, dot, ctor)?;
     // (an interface's functions have no `export`: all are public)
@@ -3090,8 +3110,37 @@ fn check(path: Option<&Path>, text: &str) -> Result<Vec<potion::Warning>, potion
     }
     if let Some(path) = path.filter(|p| !is_lib_file(p)) {
         replaces_used_lib(path, &module)?;
+        if module.parts.is_empty() || own_span(&module, name) {
+            package_namespace(path, &module)?;
+        }
     }
     Ok(potion::typecheck::warnings(&module).into_iter().filter(own).collect())
+}
+
+fn own_span(module: &potion::ast::Module, name: Option<&std::ffi::OsStr>) -> bool {
+    module.parts.get(module.span.file as usize).map(|p| p.file_name()) == Some(name)
+}
+
+/// A package's declarations are in its namespace (`namespace GeoTools;`), as
+/// `potion build` checks; the error is on the declaration.
+fn package_namespace(path: &Path, module: &potion::ast::Module) -> Result<(), potion::CompileError> {
+    let Some(Ok(p)) = project::toml_project(path) else { return Ok(()) };
+    if p.package.is_none() || module.is_extern_only() || p.in_test_dir(path) || potion::partial::is_test_file(path) {
+        return Ok(());
+    }
+    let ns = p.namespace();
+    let name = &module.name;
+    let inside = name == &ns || name.starts_with(&format!("{ns}.")) && module.namespace.is_some();
+    if inside {
+        return Ok(());
+    }
+    Err(potion::CompileError::new(
+        format!(
+            "`{name}` is outside the namespace of package `{}`: its declarations are in `namespace {ns};` or below it (`namespace {ns}.Shapes;`), or one module is named `{ns}`",
+            p.name
+        ),
+        module.span,
+    ))
 }
 
 /// The file's module as the compiler checked it.
@@ -3145,8 +3194,12 @@ pub fn diagnostics_for(path: Option<&Path>, text: &str) -> Vec<Diagnostic> {
             })
             .collect(),
         Err(e) => {
+            let range = match e.message.contains("is outside the namespace of package") {
+                true => declaration_name_range(text, e.span.line, e.span.col),
+                false => None,
+            };
             let mut d = Diagnostic {
-                range: span_range(text, e.span.line, e.span.col),
+                range: range.unwrap_or_else(|| span_range(text, e.span.line, e.span.col)),
                 severity: Some(DiagnosticSeverity::ERROR),
                 source: Some("potion".into()),
                 message: e.message,
@@ -3207,6 +3260,16 @@ fn warning_range(text: &str, line: usize, col: usize) -> Range {
             .unwrap_or_else(|| span_range(text, line, col)),
         Some(_) => span_range(text, line, col),
     }
+}
+
+/// A declaration's span points at `module` (or `partial`, `struct`...): its name.
+fn declaration_name_range(text: &str, line: usize, col: usize) -> Option<Range> {
+    let tokens = potion_fmt::tokenize(text).ok()?;
+    let start = tokens.iter().position(|t| (t.line, t.col + 1) == (line, col))?;
+    let name = tokens[start..].iter().take(3).find(|t| {
+        t.kind == potion_fmt::Kind::Word && !matches!(t.text.as_str(), "partial" | "module" | "struct" | "server" | "supervisor" | "interface")
+    })?;
+    Some(token_range(text, name))
 }
 
 /// A function's span points at its first modifier; underline its name.
@@ -4495,6 +4558,45 @@ mod tests {
     }
 
     #[test]
+    fn packages() {
+        // examples/geo_app uses examples/geo_tools: `geo_tools = { path = "../geo_tools" }`
+        let dir = std::env::temp_dir().join(format!("potion-lsp-packages-{}", std::process::id()));
+        let root = env!("CARGO_MANIFEST_DIR").to_string() + "/../../examples/";
+        for f in ["geo_app/potion.toml", "geo_app/src/plan.potion", "geo_tools/potion.toml", "geo_tools/src/area.potion", "geo_tools/src/math.potion", "geo_tools/src/shapes.potion", "geo_tools/src/ruler.potion"] {
+            std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            std::fs::copy(format!("{root}{f}"), dir.join(f)).unwrap();
+        }
+        let plan = dir.join("geo_app/src/plan.potion");
+        let text = std::fs::read_to_string(&plan).unwrap().replace("        const room", "        const probe = GeoTools.Area.\n        const room");
+        std::fs::write(&plan, &text).unwrap();
+        let uri = path_to_uri(&plan).unwrap();
+        let docs = Docs::from([(uri.to_string(), text.clone())]);
+        let line = text.lines().position(|l| l.contains("GeoTools.Area.square")).unwrap();
+        let col = text.lines().nth(line).unwrap().find("square").unwrap();
+        let shown = match hover(&docs, Some(&plan), &text, line, col + 1).map(|h| h.contents) {
+            Some(HoverContents::Markup(m)) => m.value,
+            _ => String::new(),
+        };
+        assert!(shown.starts_with("```potion\nexport function square(side: int): int\n```\n\nThe area of a square"), "{shown}");
+        // only what the package exports
+        let probe = text.lines().position(|l| l.contains("probe")).unwrap();
+        let end = text.lines().nth(probe).unwrap().len() as u32;
+        let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(probe as u32, end) };
+        let labels: Vec<String> = namespace_completions(&text, &tdp, Some(&plan)).or_else(|| remote_completions(&text, &tdp)).unwrap_or_default().into_iter().map(|i| i.label).collect();
+        assert!(labels.contains(&"square".to_string()) && labels.contains(&"Size".to_string()), "{labels:?}");
+        assert!(!labels.contains(&"half".to_string()), "{labels:?}");
+        // a declaration outside the package's namespace
+        let stray = dir.join("geo_tools/src/stray.potion");
+        let src = "// A helper.\nmodule Stray {\n    export function f(): int -> 1;\n}\n";
+        std::fs::write(&stray, src).unwrap();
+        project::invalidate();
+        let d = diagnostics_for(Some(&stray), src);
+        assert!(d.len() == 1 && d[0].message.contains("outside the namespace of package `geo_tools`"), "{d:?}");
+        assert_eq!(d[0].range, Range::new(Position::new(1, 7), Position::new(1, 12)));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn doc_comments() {
         // `///` as the compiler's lexer attaches it
         let src = "/// Areas.\n///\n/// Of figures.\nmodule Area {\n    /// The area of a square.\n    export function square(side: int): int -> side * side;\n\n    // Old style.\n    export function old(n: int): int -> n;\n\n    //// Not a doc.\n    export function none(n: int): int -> square(n) + old(n);\n}\n";
@@ -4504,6 +4606,7 @@ mod tests {
         assert_eq!(hover_text_full(src, 11, col("old")), "```potion\nexport function old(n: int): int\n```");
         assert_eq!(compiler_doc(src, 4).as_deref(), Some("Areas.\n\nOf figures."));
         assert_eq!(compiler_doc(src, 12), None);
+        assert_eq!(declaration_name_range("/// x\npartial module Stray {\n}\n", 2, 1), Some(Range::new(Position::new(1, 15), Position::new(1, 20))));
         // a `///` above nothing documentable: the warning covers the comment
         let stray = "module W {\n    export function f(): int {\n        /// Not here.\n        return 1;\n    }\n}\n";
         let d = diagnostics(stray);

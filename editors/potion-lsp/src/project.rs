@@ -50,6 +50,10 @@ pub fn index(path: &Path) -> Result<ExternIndex, String> {
     if let Some(i) = INDEXES.with(|c| c.borrow().get(&key).cloned()) {
         return Ok(i);
     }
+    // A dependency that is not a package (`path = "../nope"`), as `potion build` says.
+    if let Some(Ok(p)) = toml_project(path) {
+        p.packages().map_err(|e| format!("invalid potion.toml: {e}"))?;
+    }
     let i = build();
     INDEXES.with(|c| c.borrow_mut().insert(key, i.clone()));
     Ok(i)
