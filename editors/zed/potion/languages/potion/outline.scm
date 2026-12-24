@@ -23,6 +23,14 @@
   kind: _ @context
   name: (identifier) @name) @item
 
+(sigil_declaration
+  (visibility)? @context
+  (native) @context
+  "sigil" @context
+  name: (identifier) @name
+  ":" @context.extra
+  type: (type) @context.extra) @item
+
 (pattern_declaration
   (visibility)? @context
   "pattern" @context
