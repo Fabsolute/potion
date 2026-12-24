@@ -109,7 +109,8 @@ module.exports = grammar({
       'module',
       // `Date.Range` (Elixir only), `std::cmp` (Rust only); without `as`,
       // code uses the last segment.
-      field('name', choice($.identifier, $.dotted_name, $.rust_path)),
+      // `"Potion.task@"` (lib only): an Erlang module named by a string.
+      field('name', choice($.identifier, $.dotted_name, $.rust_path, $.string)),
       // `extern module math as Math`: only the alias is usable in code.
       optional(seq('as', field('alias', $.identifier))),
       field('body', $.extern_body),

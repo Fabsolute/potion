@@ -5029,3 +5029,73 @@ module P {
                   (match_arm
                     (atom)
                     (map)))))))))))
+
+================================================================================
+Tasks and string-named extern modules
+================================================================================
+
+extern module "Potion.task@" as Run {
+    unchecked function await<T>(t: task<T>): T;
+}
+
+module T {
+    function f(): int {
+        const t: task<int> = Task.start(() => 1);
+        return Task.await(t);
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (extern_module
+    (string
+      (string_content))
+    (identifier)
+    (extern_body
+      (extern_function
+        (unchecked)
+        (identifier)
+        (type_parameters
+          (identifier))
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))))))
+        (type
+          (identifier)))))
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))))
+            (call_expression
+              (remote_function
+                (identifier)
+                (identifier))
+              (argument_list
+                (lambda
+                  (lambda_parameters)
+                  (integer)))))
+          (return_statement
+            (call_expression
+              (remote_function
+                (identifier)
+                (identifier))
+              (argument_list
+                (identifier)))))))))

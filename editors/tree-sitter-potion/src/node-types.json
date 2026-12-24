@@ -3143,6 +3143,10 @@
           {
             "type": "rust_path",
             "named": true
+          },
+          {
+            "type": "string",
+            "named": true
           }
         ]
       },
