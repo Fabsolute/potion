@@ -3645,6 +3645,10 @@
           {
             "type": "block",
             "named": true
+          },
+          {
+            "type": "match_body",
+            "named": true
           }
         ]
       },
@@ -3794,6 +3798,10 @@
         "types": [
           {
             "type": "block",
+            "named": true
+          },
+          {
+            "type": "match_body",
             "named": true
           }
         ]
@@ -6494,6 +6502,21 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "match_body",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "match_arm",
+          "named": true
+        }
+      ]
     }
   },
   {

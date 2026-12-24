@@ -196,15 +196,24 @@ module.exports = grammar({
         field('parameters', $.parameter_list),
         optional(seq(':', field('return_type', $.type))),
         optional(seq('timeout', field('timeout', $.integer))),
-        field('body', $.block),
+        field('body', choice($.block, $.match_body)),
       ),
       seq(
         field('kind', 'receive'),
         field('parameters', $.parameter_list),
         ':',
         field('return_type', $.type),
-        field('body', $.block),
+        field('body', choice($.block, $.match_body)),
       ),
+    ),
+
+    // `...): atom match { 0 -> :zero, _ -> :other }`: a function's body that
+    // matches its parameters (one pattern, or a tuple of them, per arm).
+    match_body: $ => seq(
+      'match',
+      '{',
+      repeat(seq($.match_arm, optional(','))),
+      '}',
     ),
 
     // `supervisor App(strategy: :one_for_one) { Cache(); Cache() as Sessions; }`
@@ -320,7 +329,7 @@ module.exports = grammar({
       // `receives T`: the messages its process takes.
       optional(seq('receives', field('receives', $.type))),
       // `native function send<T>(...): void;`: built in (Core only).
-      choice(field('body', $.block), ';'),
+      choice(field('body', choice($.block, $.match_body)), ';'),
     ),
 
     // `<T, U>` after a function or type name.
