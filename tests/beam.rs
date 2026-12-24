@@ -322,6 +322,108 @@ const CRYPTO_CHECKS: &[&str] = &[
 /// `int` in pure functions: the same results and errors with the NIF, with
 /// `beam_fallback` and without the NIF.
 #[test]
+fn pure_lists_native_and_beam_agree() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let extra = r#"module Lists2 {
+    export pure function sum(xs: list<int64>): int64 {
+        let total: int64 = 0;
+        for (const x in xs) {
+            total += x;
+        }
+        return total;
+    }
+
+    export pure function pairs(n: int): list<(int, int)> {
+        return [a in 1..n, b in a..n -> (a, b)];
+    }
+
+    export pure function second(xs: list<int64>): int64 {
+        const [_, b, ...rest] = xs else {
+            return -1;
+        };
+        return b + (int64)List.length(rest);
+    }
+
+    export pure function libs(xs: list<int64>): (int, list<int64>, bool, list<int64>, list<int64>, list<int64>) {
+        return (List.length(xs), List.reverse(xs), List.contains(xs, 3), List.sort(xs), List.unique(xs), List.take(xs, 2));
+    }
+
+    export pure function libs2(xs: list<int64>): (Option<int64>, Option<int64>, Option<int64>, Option<int64>, list<int64>, list<(int64, float)>) {
+        return (List.first(xs), List.last(xs), List.nth(xs, 2), List.nth(xs, -1), List.drop(xs, 3), List.zip(xs, [0.5, 1.5]));
+    }
+
+    export pure function sorts(xs: list<Option<float>>, ys: list<(int64, float)>, zs: list<list<int64>>): (list<Option<float>>, list<(int64, float)>, list<list<int64>>) {
+        return (List.sort(xs), List.sort(ys), List.sort(zs));
+    }
+
+    export pure function eq(xs: list<Option<float>>, ys: list<Option<float>>): (bool, bool, list<atom>) {
+        return (xs == ys, List.contains(xs, :none), List.unique([:a, :b, :a]));
+    }
+
+    export pure function nested(xs: list<list<int64>>): list<int64> {
+        return [...[x in xs -> (int64)List.length(x)], ...[0]];
+    }
+
+    // The loop's state holds a list: the BEAM copy goes on with the rest.
+    export pure function weave(xs: list<int>): (int, list<int>) {
+        let total = 0;
+        let seen: list<int> = [];
+        for (const x in xs) {
+            total = total * 3 + x;
+            seen = [x, ...seen];
+        }
+        return (total, seen);
+    }
+}
+"#;
+    let checks = [
+        "'Potion.PureLists':demo() =:= {[4, 16], falling, [1, 3, 4, 5, 8], 1000000002000000003000000004, {5, {ok, 1}, [1, 2, 4], [1, 9, 4, 2], [{4, a}, {2, b}]}}",
+        "'Potion.PureLists':describe([]) =:= empty",
+        "length('Potion.PureLists':tree_sort(lists:seq(1500, 1, -1))) =:= 1500",
+        "length('Potion.PureLists':in_order(lists:foldl(fun(X, T) -> {node, T, X, leaf} end, leaf, lists:seq(1, 1500)))) =:= 1500",
+        "{'Potion.Lists2':sum([1, 2, 3]), 'Potion.Lists2':sum([])} =:= {6, 0}",
+        "'Potion.Lists2':sum(lists:seq(1, 300000)) =:= 45000150000",
+        "'Potion.Lists2':pairs(3) =:= [{1,1},{1,2},{1,3},{2,2},{2,3},{3,3}]",
+        "{'Potion.Lists2':second([1, 2, 3, 4]), 'Potion.Lists2':second([1])} =:= {4, -1}",
+        "'Potion.Lists2':libs([3, 1, 2, 3, 1]) =:= {5, [1, 3, 2, 1, 3], true, [1, 1, 2, 3, 3], [3, 1, 2], [3, 1]}",
+        "'Potion.Lists2':libs2([1, 2, 3, 4, 5]) =:= {{ok, 1}, {ok, 5}, {ok, 3}, none, [4, 5], [{1, 0.5}, {2, 1.5}]}",
+        "'Potion.Lists2':libs2([]) =:= {none, none, none, none, [], []}",
+        "'Potion.Lists2':sorts([{ok, 1.5}, none, {ok, -0.5}], [{2, 1.0}, {1, 3.0}, {1, 2.0}], [[2], [1, 5], [], [1]]) =:= {[none, {ok, -0.5}, {ok, 1.5}], [{1, 2.0}, {1, 3.0}, {2, 1.0}], [[], [1], [1, 5], [2]]}",
+        "'Potion.Lists2':eq([{ok, 0.0}, none], [{ok, -0.0}, none]) =:= {false, true, [a, b]}",
+        "'Potion.Lists2':eq([{ok, 1.0}], [{ok, 1.0}]) =:= {true, false, [a, b]}",
+        "'Potion.Lists2':nested([[1, 2], [], [3]]) =:= [2, 0, 1, 0]",
+        "'Potion.Lists2':weave(lists:seq(1, 60)) =:= {31793368706412152635720824870, lists:seq(60, 1, -1)}",
+        "'Potion.Lists2':weave([1, 100000000000000000000000, 2]) =:= {300000000000000000000011, [2, 100000000000000000000000, 1]}",
+        "'Potion.Lists2':libs([5 | lists:seq(1, 300000)]) =:= {300001, lists:reverse([5 | lists:seq(1, 300000)]), true, [1, 2, 3, 4, 5, 5 | lists:seq(6, 300000)], [5 | lists:seq(1, 4) ++ lists:seq(6, 300000)], [5, 1]}",
+    ];
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("pure-lists-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, ..Default::default() };
+        let sources = vec![(PathBuf::from("PureLists.potion"), read_example("PureLists.potion")), (PathBuf::from("Lists2.potion"), extra.to_string())];
+        let outs = potion::compile_sources_with(sources, &[], &options).unwrap_or_else(|e| panic!("{}", e.render()));
+        for out in &outs {
+            let forms = potion::write_forms(out, &dir).unwrap();
+            potion::erlc(&forms, &dir).unwrap();
+            if out.module.ends_with("Lists2") && mode.native() {
+                // The list loop's round keeps the rest of the list.
+                assert!(out.forms.contains("'weave$beam@1'"), "{}", out.forms);
+            }
+        }
+        if mode.native() {
+            for out in outs.iter().filter(|o| o.rust.is_some()) {
+                build_nif(out, &dir);
+            }
+        }
+        let mut all = vec![mode.probe("PureLists"), mode.probe("Lists2")];
+        all.extend(checks.iter().map(|c| c.to_string()));
+        assert_erlang(&dir, &all.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+}
+
+#[test]
 fn pure_data_native_and_beam_agree() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
@@ -2387,6 +2489,8 @@ fn extern_rust_functions() {
             "(catch 'Potion.Native':factorial(200.0)) =:= {'EXIT', badarith} orelse element(1, element(2, catch 'Potion.Native':factorial(200.0))) =:= badarith",
             "element(1, element(2, catch 'Potion.Native':square_side(-1.0))) =:= {rust_panic, <<\"negative area: -1\">>}",
             "'Potion.Native':square_side(16.0) == 4.0",
+            "'Potion.Native':spread([1.0, 2.0, 6.0]) == 3.0",
+            "'Potion.Native':spread([]) == 0.0",
         ],
     );
     let lock = std::fs::read_to_string(root.join("potion.lock")).unwrap();
@@ -3687,7 +3791,7 @@ fn for_loops() {
         ("module U { export function f(): list<int> { return [(:ok, x) in [1] -> x]; } }", "this pattern can never match a `int`"),
         ("module U { export function f() { let xs = for x in [1] => x; } }", "expected an expression"),
         ("module U { export function f(): list<int> { return [for x in [1] => x]; } }", "a comprehension is written without `for`, with `->` before what it makes: `[x in xs if x > 0 -> x * 2]`"),
-        ("module U { export pure function f(): int64 { let xs = [x in [1] -> x]; return 1; } }", "cannot use `[x in xs -> ...]` in a pure function yet"),
+        ("module U { export pure function f(): int64 { let m = {x in [1] -> [x]: x}; return 1; } }", "cannot use `{x in xs -> [key]: value}` in a pure function yet"),
         ("module U { export function f(): list<int> { return [x in [1] -> x] ; } export function g(): int { return x; } }", "unknown"),
     ];
     for (src, expected) in cases {
@@ -4234,7 +4338,7 @@ fn recursive_types() {
         ("struct Bad(next: Bad);\nmodule U { export function f(b: Bad): int { return 1; } }", "struct `Bad` can never be built"),
         ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export function f(t: Tree): int { return match (t) { (:node, _, v, _) -> v }; } }", "does not cover `:leaf`"),
         ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export function f(): Tree { let t: Tree = (:node, :leaf, \"x\", :leaf); return t; } }", "expected `U.Tree`, found `(:node, :leaf, string, :leaf)`"),
-        ("module U { type Tree = (:node, Tree, int, Tree) | :leaf; export pure function f(t: Tree): int64 { return 1; } }", "cannot use `U.Tree` in a pure function yet"),
+        ("module U { type Tree = (:node, Tree, string, Tree) | :leaf; export pure function f(t: Tree): int64 { return 1; } }", "cannot use `string` in a pure function yet"),
         // The message names the types the call gives (not `void`).
         ("struct Round<T>(rest: U.Bracket<(T, T)>);\nmodule U { export type Bracket<T> = (:final, T, T) | Round<T>; export function f(): Round<string> { return Round((:final, (\"a\", \"b\"), 3)); } }", "expected `(:final, (string, string), (string, string)) | Round<(string, string)>`"),
     ];

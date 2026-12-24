@@ -46,9 +46,10 @@ pure module Geometry {          // every function of the module is pure
 - The keyword order is `export pure function`.
 - A pure function may only call pure functions, including exported pure
   functions of other modules. Other functions may call anything.
-- Pure functions use `int`, `int64`, `float` and `bool` (see
-  [`int` in pure functions](#int-in-pure-functions)), loops, `match` and
-  the lib functions marked `portable`. The table below lists what works.
+- Pure functions use numbers (see
+  [`int` in pure functions](#int-in-pure-functions)), booleans, atoms,
+  tuples, unions, structs, lists, loops, `match` and the lib functions
+  marked `portable`. The table below lists what works.
 - An error says whether something can come later ("cannot use X in a pure
   function yet") or never will ("X can never be used in a pure function:
   it has side effects").
@@ -74,14 +75,15 @@ module Impure {
 
 | | Supported | Not yet | Never |
 |---|---|---|---|
-| Types | `int`, `int64`, `float`, `bool`, `atom`, atom literal types (`:ok`), tuples, unions, structs (with fields of these types), `Option`, `Result` | `string`, `bytes`, lists, maps, recursive types, interfaces, `Json`, `Regex`, `Date`, `DateTime`, `Duration` | `pid`, `server<S>`, `ref<T>`, `Topic<K, M>`, extern types |
-| Statements | `let`, `const`, assignment (`=`, `+=`, `++`, `p.x += 1.0`, ...), `if`, `return`, `while`, `for (let i = 0; ...; ...)`, `for (const n in 1..9)`, `break`, `continue`, labels, `const (a, b) = t;`, `let ... else`, `raise` with a fixed text | `raise` with a computed text, `try`, `defer`, `for` over a list | `receive`, `send`, `spawn`, `receives` |
-| Expressions | arithmetic, comparisons, `==` on any of these types, `&&`, `!`, `c ? a : b` (also with `raise` on a side), casts, `match` and `if (const ...)` with any pattern on these types, `?`, building structs, fields, calls of pure functions, default parameters, named arguments | lambdas, `[x in xs -> ...]`, `"${...}"`, generic pure functions | server calls, topics, timers (`cancel_timer`), extern functions of BEAM modules |
+| Types | `int`, `int64`, `float`, `bool`, `atom`, atom literal types (`:ok`), tuples, unions, structs (with fields of these types), `Option`, `Result`, lists, recursive types | `string`, `bytes`, maps, interfaces, `Json`, `Regex`, `Date`, `DateTime`, `Duration` | `pid`, `server<S>`, `ref<T>`, `Topic<K, M>`, extern types |
+| Statements | `let`, `const`, assignment (`=`, `+=`, `++`, `p.x += 1.0`, ...), `if`, `return`, `while`, `for (let i = 0; ...; ...)`, `for (const n in 1..9)`, `for (const x in xs)`, `break`, `continue`, labels, `const (a, b) = t;`, `let ... else`, `raise` with a fixed text | `raise` with a computed text, `try`, `defer` | `receive`, `send`, `spawn`, `receives` |
+| Expressions | arithmetic, comparisons, `==` on any of these types, `&&`, `!`, `c ? a : b` (also with `raise` on a side), casts, `match` and `if (const ...)` with any pattern on these types (list patterns too), `?`, building structs, fields, `[a, b]`, `[x, ...rest]`, `[...a, ...b]`, `[x in xs -> ...]`, calls of pure functions and of `extern rust` functions (lists are `Vec`s there), default parameters, named arguments | lambdas, `{x in xs -> [k]: v}`, `"${...}"`, generic pure functions | server calls, topics, timers (`cancel_timer`), extern functions of BEAM modules |
 | Lib `Int` | `abs`, `min`, `max` | `parse`, `to_string` | |
 | Lib `Float` | `abs`, `min`, `max` | `parse`, `to_string` | |
 | Lib `Option` | `unwrap_or` | `map` | |
 | Lib `Result` | `unwrap_or` | `map`, `map_error` | |
-| Lib, other | | `List`, `Map`, `String`, `Bytes`, `Atom`, `Json`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `DateTime.now`, `Date.today` |
+| Lib `List` | `length`, `first`, `last`, `nth`, `reverse`, `contains`, `take`, `drop`, `zip`, `sort`, `unique` | `map`, `filter`, `reduce`, `each`, `any`, `all`, `find`, `sort_by`, `flat_map` | |
+| Lib, other | | `Map`, `String`, `Bytes`, `Atom`, `Json`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `DateTime.now`, `Date.today` |
 
 - Loops count their rounds like calls (see below), so a long loop moves to
   a dirty scheduler and does not block the normal ones. It has no time
@@ -95,6 +97,18 @@ module Impure {
   map). `raise "text"` raises the same error as on the BEAM.
 - A generic lib function marked `portable` (`Option.unwrap_or`) is compiled
   once for each set of types it is called with.
+- A list is a chain of shared cells in the NIF, like on the BEAM: `[x,
+  ...rest]` and the rest of a list cost nothing, `[...a, ...b]` copies `a`.
+  A `for` over a list that a BEAM copy goes on from (a number left 64 bits)
+  gives it the rest of the list, from the round's element on.
+- `List.sort` sorts in the BEAM's term order (numbers by value, then atoms,
+  tuples, maps, lists), and keeps equal elements in their order. It cannot
+  sort lists whose elements hold `atom` values in a pure function yet (an
+  atom literal type such as `:ok` is fine). `List.contains` and
+  `List.unique` compare with `=:=`, so `1` and `1.0` differ.
+- A value of a recursive type nests at most 1000 levels deep in the NIF:
+  a deeper one, given or built, makes the BEAM copy compute (a function
+  that uses a recursive type always has one, as for `int`).
 - A lib function marked `export portable function` (or `export portable
   inline function`) runs in Rust when a pure function calls it, and stays
   BEAM code everywhere else. `portable` is only for lib functions.
@@ -266,9 +280,10 @@ module Stats {
   since it runs natively like a pure function. Leaving `pure` out is an
   error that shows the spelling; `pure` in an Erlang or Elixir `extern`
   block is an error too.
-- Parameters and results are the types pure functions have: `int64` is `i64`,
-  `float` is `f64`, `bool` is `bool`. Type parameters and `unchecked` are not
-  allowed; Rust's compiler checks every call.
+- Parameters and results are `int64` (`i64` in Rust), `float` (`f64`),
+  `bool` (`bool`) and lists of these (`list<float>` is `Vec<f64>`,
+  `list<list<int64>>` is `Vec<Vec<i64>>`). Type parameters and `unchecked`
+  are not allowed; Rust's compiler checks every call.
 - A Rust function can be called from any Potion function, and used as a
   value. From a pure function the call is a direct Rust call. Elsewhere the
   compiler makes a private pure function that does the call (one per Rust

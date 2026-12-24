@@ -1,6 +1,6 @@
-// `extern rust module` declares Rust functions. They take and return the
-// types of pure functions (int64, float, bool) and are called from pure
-// functions only, which run as a Rust NIF.
+// `extern rust module` declares Rust functions. They take and return
+// int64, float, bool and lists of these (Vec in Rust), and are called from
+// pure functions, which run as a Rust NIF.
 
 // The standard library: methods of f64 and std::cmp, no dependency needed.
 extern rust module f64 as F64 {
@@ -21,6 +21,7 @@ extern rust module libm as Libm {
 extern rust module geometry as Geometry {
     pure function hypot(a: float, b: float): float;
     pure function side(area: float): float;
+    pure function centered(xs: list<float>): list<float>;
 }
 
 module Native {
@@ -44,6 +45,16 @@ module Native {
 
     export pure function larger(a: int64, b: int64): int64 {
         return Cmp.max(a, b);
+    }
+
+    // Lists cross as Vecs: centered([1.0, 2.0, 6.0]) is [-2.0, -1.0, 3.0],
+    // so spread([1.0, 2.0, 6.0]) is 3.0.
+    export pure function spread(xs: list<float>): float {
+        let widest = 0.0;
+        for (const y in Geometry.centered(xs)) {
+            widest = Float.max(widest, Float.abs(y));
+        }
+        return widest;
     }
 
     // A panic in Rust is an ordinary error: side(-1.0) raises

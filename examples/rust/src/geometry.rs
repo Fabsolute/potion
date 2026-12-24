@@ -11,3 +11,9 @@ pub fn side(area: f64) -> f64 {
     }
     area.sqrt()
 }
+
+// A list<float> is a Vec<f64> in Rust, both ways.
+pub fn centered(xs: Vec<f64>) -> Vec<f64> {
+    let mean = xs.iter().sum::<f64>() / xs.len().max(1) as f64;
+    xs.into_iter().map(|x| x - mean).collect()
+}

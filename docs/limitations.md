@@ -18,7 +18,7 @@ Potion is young. Things that do not exist yet:
 - `if` is a statement, not an expression: `let x = if (...) { } else { };`
   does not exist (use `c ? a : b`, or `match`).
 - Pure functions have numbers, booleans, atoms, tuples, unions, structs,
-  loops and `match`, but not yet strings, lists or maps (see
+  lists, recursive types, loops and `match`, but not yet strings or maps (see
   [what works in pure functions](pure-functions.md#what-works-in-pure-functions)).
 - Values never change: `user.age = 37;` puts a changed copy into `user`,
   and other variables holding the old value keep it. A list cannot be
@@ -42,8 +42,7 @@ Potion is young. Things that do not exist yet:
   not by `potion check` or the editor.
 - Generics have no constraints (`T: number`), no explicit type arguments
   (`first<int>(...)`), and pure functions cannot be generic.
-- Pure functions only use `int64`, `float` and `bool`: no unions, `bytes`,
-  `match`, `?`, loops, `try` or `raise` there yet.
+- Pure functions have no `string`, `bytes`, maps, lambdas or `try` yet.
 - Reading a missing map key with `m[k]` raises `{badkey, Key}`; `Map.get`
   and `Map.get_or` do not.
 

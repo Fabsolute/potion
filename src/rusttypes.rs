@@ -10,7 +10,13 @@
 //! - a union is an enum `U<n>` with a variant `V<i>` per member, in the
 //!   order of [`Type::Union`];
 //! - a struct is `S<n>` with a field `f_<name>` per field (on the BEAM a map
-//!   with `__struct__`, like an Elixir struct).
+//!   with `__struct__`, like an Elixir struct);
+//! - a list is a `List<T>` of shared cells (the crate's header), so a copy
+//!   and the rest of a list cost nothing;
+//! - a recursive type is `R<n>(Arc<..>)` around its definition.
+//!
+//! Each has `Same` (`=:=`, with its hash) and `View` (the BEAM's term order,
+//! for sorting).
 //!
 //! A value converts between types that fit each other with [`conv`] (`:ok`
 //! into `atom`, a member into its union, a union into a larger one, and back
@@ -120,6 +126,8 @@ fn norm(t: &Type) -> Type {
         Type::Tuple(ts) => Type::Tuple(ts.iter().map(norm).collect()),
         Type::Union(ts) => Type::Union(ts.iter().map(norm).collect()),
         Type::Struct(n, ts) => Type::Struct(n.clone(), ts.iter().map(norm).collect()),
+        Type::Rec(n, ts) => Type::Rec(n.clone(), ts.iter().map(norm).collect()),
+        Type::List(e) => Type::list(norm(e)),
         t => t.clone(),
     }
 }
@@ -152,6 +160,11 @@ pub fn is_copy(t: &Type) -> bool {
     }
 }
 
+/// A recursive type's definition (one level).
+pub fn unfold(t: &Type) -> Type {
+    t.unfold()
+}
+
 /// The Rust type of values of type `t`.
 pub fn rust_type(t: &Type) -> String {
     match t {
@@ -160,6 +173,7 @@ pub fn rust_type(t: &Type) -> String {
         Type::Bool => return "bool".into(),
         Type::Void => return "()".into(),
         Type::Atom => return "rustler::Atom".into(),
+        Type::List(e) => return format!("List<{}>", rust_type(e)),
         _ => {}
     }
     let key = format!("{:?}", norm(t));
@@ -172,6 +186,7 @@ pub fn rust_type(t: &Type) -> String {
         Type::Tuple(_) => format!("T{n}"),
         Type::Union(_) => format!("U{n}"),
         Type::Struct(..) => format!("S{n}"),
+        Type::Rec(..) => format!("R{n}"),
         _ => unreachable!("the type checker keeps `{t}` out of pure functions"),
     };
     // Named before its parts, so a type that contains itself would end.
@@ -179,7 +194,32 @@ pub fn rust_type(t: &Type) -> String {
     // (`==` is written by hand: a float in it compares by its bits.)
     let derive = if is_copy(t) { "#[derive(Clone, Copy)]" } else { "#[derive(Clone)]" };
     let mut d = String::new();
+    let (hash, view) = match t {
+        Type::AtomLit(a) => (String::new(), format!("V::A({a:?})")),
+        Type::Tuple(ts) => (
+            (0..ts.len()).map(|i| format!("self.{i}.hash_to(h); ")).collect(),
+            format!("V::T(vec![{}])", (0..ts.len()).map(|i| format!("self.{i}.view()")).collect::<Vec<_>>().join(", ")),
+        ),
+        Type::Union(ms) => (
+            format!("match self {{ {}}}", (0..ms.len()).map(|i| format!("{name}::V{i}(x) => {{ {i}u8.hash(h); x.hash_to(h) }} ")).collect::<String>()),
+            format!("match self {{ {}}}", (0..ms.len()).map(|i| format!("{name}::V{i}(x) => x.view(), ")).collect::<String>()),
+        ),
+        Type::Struct(s, _) => {
+            let fs = fields(t);
+            // A map: its keys in term order (atoms: by text), `__struct__` among them.
+            let mut keys: Vec<(String, String)> = fs.iter().map(|(f, _)| (f.clone(), format!("self.f_{f}.view()"))).collect();
+            keys.push(("__struct__".into(), format!("V::A({:?})", crate::codegen::struct_atom(s))));
+            keys.sort();
+            (
+                fs.iter().map(|(f, _)| format!("self.f_{f}.hash_to(h); ")).collect(),
+                format!("V::M(vec![{}])", keys.iter().map(|(k, v)| format!("({k:?}, {v})")).collect::<Vec<_>>().join(", ")),
+            )
+        }
+        Type::Rec(..) => ("self.0.hash_to(h);".to_string(), "self.0.view()".to_string()),
+        _ => unreachable!(),
+    };
     let same = match t {
+        Type::Rec(..) => "std::sync::Arc::ptr_eq(&self.0, &o.0) || self.0.same(&o.0)".to_string(),
         Type::AtomLit(_) => "true".to_string(),
         Type::Tuple(ts) => {
             let parts: Vec<String> = (0..ts.len()).map(|i| format!("self.{i}.same(&o.{i})")).collect();
@@ -195,7 +235,17 @@ pub fn rust_type(t: &Type) -> String {
         }
         _ => unreachable!(),
     };
-    writeln!(d, "impl Same for {name} {{\n    fn same(&self, o: &Self) -> bool {{ {same} }}\n}}").unwrap();
+    writeln!(d, "impl Same for {name} {{\n    fn same(&self, o: &Self) -> bool {{ {same} }}\n    fn hash_to(&self, h: &mut std::collections::hash_map::DefaultHasher) {{ {hash} }}\n}}").unwrap();
+    writeln!(d, "impl View for {name} {{\n    fn view(&self) -> V {{ {view} }}\n}}").unwrap();
+    let depth = match t {
+        Type::AtomLit(_) => "0".to_string(),
+        Type::Tuple(ts) => (0..ts.len()).map(|i| format!("self.{i}.rdepth()")).fold("0".to_string(), |a, b| format!("{a}.max({b})")),
+        Type::Union(ms) => format!("match self {{ {}}}", (0..ms.len()).map(|i| format!("{name}::V{i}(x) => x.rdepth(), ")).collect::<String>()),
+        Type::Struct(..) => fields(t).iter().map(|(f, _)| format!("self.f_{f}.rdepth()")).fold("0".to_string(), |a, b| format!("{a}.max({b})")),
+        Type::Rec(..) => "self.1".to_string(),
+        _ => unreachable!(),
+    };
+    writeln!(d, "impl Depth for {name} {{\n    fn rdepth(&self) -> u32 {{ {depth} }}\n}}").unwrap();
     writeln!(d, "impl PartialEq for {name} {{\n    fn eq(&self, o: &Self) -> bool {{ self.same(o) }}\n}}").unwrap();
     match t {
         Type::AtomLit(a) => {
@@ -257,6 +307,22 @@ pub fn rust_type(t: &Type) -> String {
             )
             .unwrap();
         }
+        Type::Rec(..) => {
+            let inner = rust_type(&unfold(t));
+            // The definition, and how deep the value nests.
+            writeln!(d, "#[derive(Clone)]\nstruct {name}(std::sync::Arc<{inner}>, u32);").unwrap();
+            writeln!(
+                d,
+                "impl {name} {{\n    fn new(x: {inner}) -> R<Self> {{\n        let depth = x.rdepth() + 1;\n        if depth > REC_DEPTH {{ return Err(Fb::Overflow); }}\n        Ok({name}(std::sync::Arc::new(x), depth))\n    }}\n}}"
+            )
+            .unwrap();
+            writeln!(d, "impl Encoder for {name} {{\n    fn encode<'a>(&self, env: Env<'a>) -> Term<'a> {{ self.0.encode(env) }}\n}}").unwrap();
+            writeln!(
+                d,
+                "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{\n        let level = DECODING.with(|d| d.get()) + 1;\n        if level > REC_DEPTH {{ return Err(rustler::Error::BadArg); }}\n        DECODING.with(|d| d.set(level));\n        let x = t.decode();\n        DECODING.with(|d| d.set(level - 1));\n        {name}::new(x?).map_err(|_| rustler::Error::BadArg)\n    }}\n}}"
+            )
+            .unwrap();
+        }
         _ => unreachable!(),
     }
     REG.with(|r| {
@@ -271,6 +337,7 @@ pub fn rust_type(t: &Type) -> String {
 pub fn members(t: &Type) -> Vec<Type> {
     match t {
         Type::Union(ms) => ms.clone(),
+        Type::Rec(..) => members(&unfold(t)),
         t => vec![t.clone()],
     }
 }
@@ -289,6 +356,9 @@ pub fn fits(from: &Type, to: &Type) -> bool {
     match (from, to) {
         (Type::AtomLit(_), Type::Atom) => true,
         (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| fits(x, y)),
+        (Type::List(a), Type::List(b)) => **a == Type::Void || fits(a, b),
+        (Type::Rec(..), _) => fits(&unfold(from), to),
+        (_, Type::Rec(..)) => fits(from, &unfold(to)),
         (Type::Union(fs), _) => fs.iter().any(|f| fits(f, to)),
         (_, Type::Union(ms)) => ms.iter().any(|m| fits(from, m)),
         _ => false,
@@ -306,6 +376,13 @@ pub fn conv(code: &str, from: &Type, to: &Type) -> String {
         return code.to_string();
     }
     match (from, to) {
+        (Type::Rec(..), _) => conv(&format!("(*({code}).0).clone()"), &unfold(from), to),
+        (_, Type::Rec(..)) => format!("{}::new({})?", rust_type(to), conv(code, from, &unfold(to))),
+        (Type::List(a), Type::List(_)) if **a == Type::Void => format!("{{ let _ = {code}; List::nil() }}"),
+        (Type::List(a), Type::List(b)) => {
+            let x = format!("x{}", fresh());
+            format!("({code}).try_map(|{x}: &{}| Ok({}))?", rust_type(a), conv(&format!("{x}.clone()"), a, b))
+        }
         (Type::AtomLit(_), Type::Atom) => format!("{{ let _ = {code}; {} }}", atom(match from {
             Type::AtomLit(a) => a,
             _ => unreachable!(),

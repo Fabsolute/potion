@@ -1079,6 +1079,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 ret: Type::Void,
                 name: &name,
                 pure: false,
+                portable: false,
                 try_ok: std::cell::Cell::new(true),
                 receives: None,
                 server_self: None,
@@ -1146,6 +1147,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             ret: f.ret.clone(),
             name: &f.name,
             pure: (f.pure || f.portable),
+            portable: f.portable,
             try_ok: std::cell::Cell::new(true),
             receives: f.receives.clone(),
             // In a server, its handlers and private functions run in its process.
@@ -1867,6 +1869,9 @@ struct FnCtx<'a> {
     ret: Type,
     name: &'a str,
     pure: bool,
+    /// A `portable` lib function: it may call the Erlang functions that
+    /// native code has a copy of ([`NATIVE_BUILTINS`]).
+    portable: bool,
     /// False while checking a place where `?` cannot be compiled (the right
     /// side of `&&`/`||`, a guard, a `match` arm's value).
     try_ok: std::cell::Cell<bool>,
@@ -4549,13 +4554,8 @@ impl FnCtx<'_> {
     /// `[for ... => value]` (a list), `{for ... => [k]: v}` (a map), or a
     /// `for` statement (`void`). The body runs in this function: not a lambda.
     fn for_expr(&self, f: &mut For, scopes: &Scopes, span: Span) -> Result<Type> {
-        if self.pure {
-            if !matches!(f.body, ForBody::Each(_)) {
-                return Err(CompileError::new("cannot use `[x in xs -> ...]` in a pure function yet", span));
-            }
-            if f.sources.iter().any(|s| s.to.is_none()) {
-                return Err(CompileError::new("cannot use a `for` over a list in a pure function yet (a range, `for (const n in 1..9)`, works)", span));
-            }
+        if self.pure && matches!(f.body, ForBody::Map(..)) {
+            return Err(CompileError::new("cannot use `{x in xs -> [key]: value}` in a pure function yet (maps)", span));
         }
         if let ForBody::Each(_) = f.body {
             if let Some(l) = &f.label {
@@ -5004,13 +5004,13 @@ impl FnCtx<'_> {
         // A Rust function from code on the BEAM goes through a generated pure
         // function (see `rust_wrappers`).
         let rust = sig.external.as_ref().is_some_and(|e| e.rust.is_some());
-        if self.pure && sig.external.is_some() && !rust {
+        if self.pure && sig.external.is_some() && !rust && !(self.portable && NATIVE_BUILTINS.contains(&name)) {
             return Err(CompileError::new(
                 format!("the extern function `{name}` can never be used in a pure function: it may have side effects (a Rust function, from `extern rust module`, can be)"),
                 span,
             ));
         }
-        if self.pure && !sig.pure {
+        if self.pure && !sig.pure && !(self.portable && NATIVE_BUILTINS.contains(&name)) {
             let effects = ["File.", "Env."].iter().any(|m| name.starts_with(m)) || name == "DateTime.now" || name == "Date.today";
             let message = if sig.lib && effects {
                 format!("`{name}` can never be used in a pure function: it has side effects")
@@ -5059,7 +5059,17 @@ impl FnCtx<'_> {
             }
         }
         if !sig.type_params.is_empty() {
-            return self.generic_call(name, sig, args, scopes, span, explicit);
+            let ret = self.generic_call(name, sig, args, scopes, span, explicit)?;
+            // Native code sorts in the BEAM's term order, which for atoms is
+            // their text: an atom's text is not at hand there.
+            if self.pure && name == "List.sort" {
+                if let Some(Type::List(e)) = args.first().and_then(|a| a.ty.as_ref()) {
+                    if holds_atom(e, &|n| self.struct_sig(n).and_then(|s| s.fields.clone()), &mut Vec::new()) {
+                        return Err(CompileError::new(format!("cannot sort a `list<{e}>` in a pure function yet: its elements hold `atom` values"), span));
+                    }
+                }
+            }
+            return Ok(ret);
         }
         if !sig.overloads.is_empty() {
             let mut ats = Vec::new();
@@ -5424,6 +5434,7 @@ impl FnCtx<'_> {
             ret,
             name: self.name,
             pure: false,
+            portable: false,
             try_ok: std::cell::Cell::new(true),
             receives: None,
             server_self: None,
@@ -7044,11 +7055,38 @@ fn has_unknown(t: &Type) -> bool {
     }
 }
 
-/// Pure functions run natively: only `int`, `int64`, `float`, `bool` and `void`.
+/// Values of type `t` can hold an `atom` (not an atom literal type).
+fn holds_atom(t: &Type, fields: &dyn Fn(&str) -> Option<Vec<StructField>>, seen: &mut Vec<Type>) -> bool {
+    match t {
+        Type::Atom => true,
+        Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(|t| holds_atom(t, fields, seen)),
+        Type::Struct(n, ts) => {
+            ts.iter().any(|t| holds_atom(t, fields, seen)) || fields(n).unwrap_or_default().iter().any(|f| holds_atom(&f.ty, fields, seen))
+        }
+        Type::List(e) => holds_atom(e, fields, seen),
+        Type::Rec(..) if seen.contains(t) => false,
+        Type::Rec(..) => {
+            seen.push(t.clone());
+            holds_atom(&t.unfold(), fields, seen)
+        }
+        _ => false,
+    }
+}
+
+/// The Erlang functions a `portable` lib function can call: native code has
+/// a copy of each with the same results.
+pub const NATIVE_BUILTINS: &[&str] = &["erlang.length", "lists.reverse", "lists.member", "lists.sort", "lists.uniq"];
+
 /// Whether pure functions can use values of type `t`. `fields` gives a
 /// struct's fields. (A type parameter only occurs in a generic `portable`
 /// lib function: user pure functions cannot be generic.)
 fn pure_type(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Option<Vec<StructField>>) -> Result<()> {
+    pure_type_in(name, t, span, fields, &mut Vec::new())
+}
+
+/// [`pure_type`]; `seen`: the recursive types looked into already.
+fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Option<Vec<StructField>>, seen: &mut Vec<Type>) -> Result<()> {
+    let pure_type = |name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Option<Vec<StructField>>| pure_type_in(name, t, span, fields, &mut seen.clone());
     let never = |t: &Type| Err(CompileError::new(format!("`{t}` can never be used in a pure function: it has side effects"), span));
     let not_yet = |t: &Type| {
         Err(CompileError::new(
@@ -7061,6 +7099,12 @@ fn pure_type(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Option<V
         Type::Native(n, _) if n != "regex" => never(t),
         Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Void | Type::Atom | Type::AtomLit(_) | Type::Var(_) => Ok(()),
         Type::Tuple(ts) | Type::Union(ts) => ts.iter().try_for_each(|m| pure_type(name, m, span, fields)),
+        Type::List(e) => pure_type(name, e, span, fields),
+        Type::Rec(..) if seen.contains(t) => Ok(()),
+        Type::Rec(..) => {
+            seen.push(t.clone());
+            pure_type_in(name, &t.unfold(), span, fields, seen)
+        }
         Type::Struct(s, args) => {
             args.iter().try_for_each(|a| pure_type(name, a, span, fields))?;
             for f in fields(s).unwrap_or_default() {
@@ -7070,7 +7114,7 @@ fn pure_type(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Option<V
             }
             Ok(())
         }
-        Type::String | Type::Bytes | Type::List(_) | Type::Map(..) | Type::Fn(..) | Type::Interface(..) | Type::Native(..) | Type::Rec(..) | Type::Named(..) => not_yet(t),
+        Type::String | Type::Bytes | Type::Map(..) | Type::Fn(..) | Type::Interface(..) | Type::Native(..) | Type::Named(..) => not_yet(t),
     }
 }
 
@@ -7506,7 +7550,7 @@ mod tests {
             ("module M { function f(x: list<int>): list<float> { return x; } }", "expected `list<float>`, found `list<int>`"),
             ("module M { function f(): bool { return :a < :b; } }", "cannot be applied"),
             ("module M { pure function f(s: string) { } }", "cannot use `string` in a pure function yet"),
-            ("module M { pure function f(): int64 { let x = [1]; return 1; } }", "cannot use `list<int>` in a pure function yet"),
+            ("module M { pure function f(): int64 { let x = {1: 1}; return 1; } }", "cannot use `map<int, int>` in a pure function yet"),
         ];
         for (src, want) in cases {
             let err = check_src(src).unwrap_err();
@@ -7597,8 +7641,9 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("int64"), "{err}");
         for (src, want) in [
-            ("extern rust module m { pure function f(x: string): float; } module M {}", "parameter `x` of a Rust function must be `int64`, `float` or `bool`"),
-            ("extern rust module m { pure function f(x: float): list<int>; } module M {}", "a Rust function must return `int64`, `float` or `bool`"),
+            ("extern rust module m { pure function f(x: string): float; } module M {}", "parameter `x` of a Rust function must be `int64`, `float`, `bool` or a list of these"),
+            ("extern rust module m { pure function f(x: float): list<int>; } module M {}", "a Rust function must return `int64`, `float`, `bool` or a list of these"),
+            ("extern rust module m { pure function f(x: float): (float, float); } module M {}", "a Rust function must return `int64`, `float`, `bool` or a list of these"),
             ("extern rust module m { unchecked pure function f(x: float): float; } module M {}", "leave out `unchecked`"),
             ("extern rust module m { function f(x: float): float; } module M {}", "so they are declared `pure`: write `pure function f(...)`"),
             ("extern rust module m { export function f(x: float): float; } module M {}", "write `export pure function f(...)`"),

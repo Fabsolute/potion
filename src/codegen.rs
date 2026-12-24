@@ -743,7 +743,7 @@ fn dispatch_back(f: &Function, nif: &str, retry: bool, resume: Option<&crate::ru
         Some(crate::rustgen::Rounds::Tail) => goes_on.push((0, n, beam_name(&f.name))),
         Some(crate::rustgen::Rounds::Loops(loops)) => {
             for lp in loops {
-                goes_on.push((lp.k, lp.vars.len() + if lp.range.is_some() { 2 } else { 0 }, format!("{}@{}", beam_name(&f.name), lp.k)));
+                goes_on.push((lp.k, lp.vars.len() + lp.extra().len(), format!("{}@{}", beam_name(&f.name), lp.k)));
             }
         }
         None => {}
@@ -784,6 +784,14 @@ fn round_entry(f: &Function, lp: &crate::rustgen::LoopRound) -> Function {
     let mut first = f.body[lp.at].clone();
     match &mut first {
         Stmt::While { init, .. } => init.clear(),
+        // A list: the rest, from the round's element on.
+        Stmt::Expr { expr: Expr { kind: ExprKind::For(fr), .. }, .. } if lp.list.is_some() => {
+            let t = lp.list.clone().expect("a list");
+            params.push(Param { name: "list@rest".into(), ty: t.clone(), span, default: None, label: None });
+            let mut v = Expr::new(ExprKind::Var("list@rest".into()), span);
+            v.ty = Some(t);
+            fr.sources[0].from = v;
+        }
         Stmt::Expr { expr: Expr { kind: ExprKind::For(fr), .. }, .. } => {
             let t = lp.range.clone().expect("a range");
             for (name, which) in [("range@from", 0), ("range@to", 1)] {

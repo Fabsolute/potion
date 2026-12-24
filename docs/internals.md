@@ -113,6 +113,15 @@ into one crate per module under `_build/native/<Module>/`:
   floats by their bits. Union subtyping is an explicit `conv` in the code.
   A generic `portable` lib function gets one Rust copy (`..__m<n>`) for each
   set of types it is called with.
+- A list is the header's `List<T>`, a chain of `Arc` cells (a copy and the
+  rest of a list are free; `Drop` walks the chain without recursing). A
+  recursive type is `R<n>(Arc<..>, depth)`: building or reading one deeper
+  than `REC_DEPTH` (1000) is an `Fb::Overflow`, so the BEAM copy computes,
+  and the code that encodes, compares and drops values never recurses
+  deeper. `View` gives a value in the BEAM's term order (for `List.sort`),
+  `Same` is `=:=` with a matching hash (`List.unique`). The Erlang calls a
+  `portable` lib function may make (`NATIVE_BUILTINS` in the type checker:
+  `erlang:length`, `lists:reverse/member/sort/uniq`) are written as Rust.
 - Only functions reachable from the BEAM are exported as NIFs. Pure calls to
   other modules are compiled into the same crate.
 - Self tail calls become loops. Functions that are part of a call cycle keep

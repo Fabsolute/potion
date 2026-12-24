@@ -19,35 +19,43 @@ extern module erlang {
 
 module List {
     // The first element, or `:none` for an empty list.
-    export function first<T>(xs: list<T>): Option<T>;
+    export portable function first<T>(xs: list<T>): Option<T>;
     function first([]) -> :none;
     function first([x, ..._]) -> (:ok, x);
 
     // The last element, or `:none` for an empty list.
-    export function last<T>(xs: list<T>): Option<T>;
-    function last([]) -> :none;
-    function last([x]) -> (:ok, x);
-    function last([_, ...rest]) -> last(rest);
+    export portable function last<T>(xs: list<T>): Option<T> {
+        let found: Option<T> = :none;
+        for (const x in xs) {
+            found = (:ok, x);
+        }
+        return found;
+    }
 
     // The element at `index` (0 is the first), or `:none` if there is none.
-    export function nth<T>(xs: list<T>, index: int): Option<T>;
-    function nth([], _) -> :none;
-    function nth(_, i) if (i < 0) -> :none;
-    function nth([x, ..._], 0) -> (:ok, x);
-    function nth([_, ...rest], i) -> nth(rest, i - 1);
+    export portable function nth<T>(xs: list<T>, index: int): Option<T> {
+        let i = index;
+        for (const x in xs) {
+            if (i == 0) {
+                return (:ok, x);
+            }
+            i -= 1;
+        }
+        return :none;
+    }
 
     // The number of elements.
-    export inline function length<T>(xs: list<T>): int {
+    export portable inline function length<T>(xs: list<T>): int {
         return erlang.length(xs);
     }
 
     // The elements in the opposite order.
-    export inline function reverse<T>(xs: list<T>): list<T> {
+    export portable inline function reverse<T>(xs: list<T>): list<T> {
         return lists.reverse(xs);
     }
 
     // Whether `x` is an element (compared with `==`).
-    export inline function contains<T>(xs: list<T>, x: T): bool {
+    export portable inline function contains<T>(xs: list<T>, x: T): bool {
         return lists.member(x, xs);
     }
 
@@ -98,7 +106,7 @@ module List {
 
     // The elements in increasing order (the BEAM's term order: numbers,
     // atoms, tuples, maps, lists, strings). Equal elements keep their order.
-    export inline function sort<T>(xs: list<T>): list<T> {
+    export portable inline function sort<T>(xs: list<T>): list<T> {
         return lists.sort(xs);
     }
 
@@ -114,11 +122,17 @@ module List {
 
     // Pairs of the elements at the same positions, as long as the shorter
     // list: `zip([1, 2, 3], ["a", "b"])` is `[(1, "a"), (2, "b")]`.
-    export function zip<A, B>(xs: list<A>, ys: list<B>): list<(A, B)> {
-        return match ((xs, ys)) {
-            ([x, ...xs2], [y, ...ys2]) -> [(x, y), ...zip(xs2, ys2)],
-            _ -> [],
-        };
+    export portable function zip<A, B>(xs: list<A>, ys: list<B>): list<(A, B)> {
+        let pairs: list<(A, B)> = [];
+        let rest = ys;
+        for (const x in xs) {
+            const [y, ...more] = rest else {
+                break;
+            };
+            pairs = [(x, y), ...pairs];
+            rest = more;
+        }
+        return reverse(pairs);
     }
 
     // The lists `f` gives for each element, joined: `flat_map([1, 2], (x) => [x, x])`
@@ -129,25 +143,37 @@ module List {
 
     // The first `n` elements (all of them if there are fewer; none if `n`
     // is 0 or negative).
-    export function take<T>(xs: list<T>, n: int): list<T> {
-        return match (xs) {
-            [x, ...rest] if n > 0 -> [x, ...take(rest, n - 1)],
-            _ -> [],
-        };
+    export portable function take<T>(xs: list<T>, n: int): list<T> {
+        let taken: list<T> = [];
+        let left = n;
+        for (const x in xs) {
+            if (left <= 0) {
+                break;
+            }
+            taken = [x, ...taken];
+            left -= 1;
+        }
+        return reverse(taken);
     }
 
     // The elements after the first `n` (none if there are fewer; all of
     // them if `n` is 0 or negative).
-    export function drop<T>(xs: list<T>, n: int): list<T> {
-        return match (xs) {
-            [_, ...rest] if n > 0 -> drop(rest, n - 1),
-            _ -> xs,
-        };
+    export portable function drop<T>(xs: list<T>, n: int): list<T> {
+        let rest = xs;
+        let left = n;
+        while (left > 0) {
+            const [_, ...more] = rest else {
+                break;
+            };
+            rest = more;
+            left -= 1;
+        }
+        return rest;
     }
 
     // The elements without repeats (compared with `==`), each where it first
     // appears.
-    export inline function unique<T>(xs: list<T>): list<T> {
+    export portable inline function unique<T>(xs: list<T>): list<T> {
         return lists.uniq(xs);
     }
 }
