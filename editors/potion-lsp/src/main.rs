@@ -676,10 +676,16 @@ fn other_struct_return(path: Option<&Path>, r: &resolve::Resolved, st: &str, f: 
 /// The text and resolution of the file declaring struct `name` (as written
 /// in `r`'s file, or full), in the project of `path`.
 fn struct_file(path: Option<&Path>, r: &resolve::Resolved, name: &str) -> Option<(String, resolve::Resolved)> {
-    let here = path?;
-    let modules = project::modules(here);
+    let here = path;
+    let modules = here.map(project::modules).unwrap_or_default();
     let full = r.qualify_name(name, &|m| modules.iter().any(|(n, _)| n == m));
-    let file = project::module_file(here, &full)?;
+    // The project's own first, then a lib struct (`Date`, `Duration`).
+    let Some(file) = here.and_then(|h| project::module_file(h, &full)) else {
+        let text = std::fs::read_to_string(lib_file(name)?).ok()?;
+        let tr = resolve::resolve(&text)?;
+        tr.local_struct(name)?;
+        return Some((text, tr));
+    };
     let text = std::fs::read_to_string(&file).ok()?;
     // A partial struct or server: all its parts.
     let text = with_parts(&Docs::new(), &file, &text).map(|(merged, _)| merged).unwrap_or(text);
@@ -937,7 +943,16 @@ fn members_anywhere(text: &str, path: Option<&Path>, r: &resolve::Resolved, name
         return struct_members(text, name, dot, ctor);
     }
     let (other, _) = struct_file(path, r, name)?;
-    struct_members(&other, name, dot, ctor)
+    // From another file: not the functions it keeps to itself.
+    let exported = |f: &str| {
+        !other.lines().any(|l| {
+            let l = l.trim_start();
+            !l.starts_with("export ") && [format!("function {f}("), format!("function {f}<")].iter().any(|d| l.starts_with(d.as_str()) || l.contains(&format!(" {d}")))
+        })
+    };
+    let mut items = struct_members(&other, name, dot, ctor)?;
+    items.retain(|i| !matches!(i.kind, Some(CompletionItemKind::METHOD | CompletionItemKind::FUNCTION)) || exported(&i.label));
+    Some(items)
 }
 
 fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<CompletionItem>> {
@@ -1465,7 +1480,23 @@ fn ctor_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionP
             if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
                 return None;
             }
-            return members_anywhere(text, path, &r, name, false, true);
+            // Not the fields given already (`Duration(hours: 1, `).
+            let mut given = Vec::new();
+            let mut depth = 0i32;
+            for j in k + 1..r.tokens.len() {
+                match r.tokens[j].text.as_str() {
+                    "(" | "[" | "{" => depth += 1,
+                    ")" | "]" | "}" if depth == 0 => break,
+                    ")" | "]" | "}" => depth -= 1,
+                    ":" if depth == 0 && r.tokens[j - 1].kind == potion_fmt::Kind::Word && matches!(r.tokens[j - 2].text.as_str(), "(" | ",") => {
+                        given.push(r.tokens[j - 1].text.clone());
+                    }
+                    _ => {}
+                }
+            }
+            let mut items = members_anywhere(text, path, &r, name, false, true)?;
+            items.retain(|i| !given.contains(&i.label));
+            return Some(items);
         }
     }
     None
@@ -2081,6 +2112,38 @@ thread_local! {
     static REGEX_RUN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// A project module that replaces a lib one (`Date`) while the project
+/// uses another lib module that needs the lib's (`DateTime`): the build's
+/// error, on the project's module.
+fn replaces_used_lib(path: &Path, module: &potion::ast::Module) -> Result<(), potion::CompileError> {
+    let lib = potion::builtin::modules();
+    let name = &module.name;
+    if !lib.iter().any(|m| &m.name == name) {
+        return Ok(());
+    }
+    let words = |text: &str, w: &str| text.split(|c: char| !c.is_alphanumeric() && c != '_').any(|x| x == w);
+    let own: Vec<String> = project::modules(path).into_iter().map(|(n, _)| n).collect();
+    let users: Vec<&str> = lib
+        .iter()
+        .filter(|m| &m.name != name && !own.contains(&m.name))
+        .filter(|m| potion::builtin::source_of(&m.name).is_some_and(|(_, src)| words(src, name)))
+        .map(|m| m.name.as_str())
+        .collect();
+    if users.is_empty() {
+        return Ok(());
+    }
+    let texts: Vec<String> = project::files(path).iter().filter_map(|f| file_text_plain(f)).collect();
+    let Some(user) = users.iter().find(|u| texts.iter().any(|t| words(t, u))) else { return Ok(()) };
+    Err(potion::CompileError::new(
+        format!("the lib's `{user}` uses the lib's `{name}`, which your `{name}` ({}) replaces: rename yours to use `{user}`", path.display()),
+        module.span,
+    ))
+}
+
+fn file_text_plain(path: &Path) -> Option<String> {
+    OPEN.with(|o| o.borrow().iter().find(|(p, _)| p == path).map(|(_, t)| t.clone())).or_else(|| std::fs::read_to_string(path).ok())
+}
+
 /// The regex literals of `module` that Erlang's `re` rejects (the first
 /// one), as a build reports it. Runs `erl` only when allowed and the
 /// literals changed; without `erl` nothing is reported.
@@ -2153,6 +2216,9 @@ fn check(path: Option<&Path>, text: &str) -> Result<Vec<potion::Warning>, potion
     // (a partial declaration's literals may be in other parts: not here)
     if module.parts.is_empty() {
         check_regexes(&module)?;
+    }
+    if let Some(path) = path.filter(|p| !is_lib_file(p)) {
+        replaces_used_lib(path, &module)?;
     }
     Ok(potion::typecheck::warnings(&module).into_iter().filter(own).collect())
 }
@@ -3144,6 +3210,23 @@ mod tests {
         // not offered as members
         let labels: Vec<String> = struct_members(src, "Cart", false, false).unwrap().into_iter().map(|i| i.label).collect();
         assert!(!labels.iter().any(|l| l.contains("upgrade") || l.contains("migrate")), "{labels:?}");
+    }
+
+    #[test]
+    fn lib_structs_complete_like_project_ones() {
+        let src = "module M {\n    export function f(d: Date): int {\n        const t = Duration(hours: 1, );\n        return 1;\n    }\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        let labels = |items: Vec<CompletionItem>| items.into_iter().map(|i| i.label).collect::<Vec<_>>();
+        // after `d.`: the fields and the exported functions taking a `Date`
+        let dot = labels(members_anywhere(src, None, &r, "Date", true, false).unwrap());
+        assert!(dot.contains(&"add_days".to_string()) && dot.contains(&"year".to_string()), "{dot:?}");
+        assert!(!dot.contains(&"days".to_string()), "a private function: {dot:?}");
+        // inside `Duration(hours: 1, `: the other fields
+        let tdp = TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: "file:///M.potion".parse().unwrap() },
+            position: Position::new(2, 37),
+        };
+        assert_eq!(labels(ctor_completions(src, None, &tdp).unwrap()), ["days", "minutes", "seconds", "ms"]);
     }
 
     #[test]
