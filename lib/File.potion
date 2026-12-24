@@ -104,18 +104,16 @@ module File {
         };
     }
 
-    function done(result: :ok | (:error, atom)): :ok | (:error, FileError) match {
-        :ok -> :ok,
-        (:error, reason) -> (:error, error_of(reason)),
-    }
+    function done(result: :ok | (:error, atom)): :ok | (:error, FileError);
+    function done(:ok) -> :ok;
+    function done((:error, reason)) -> (:error, error_of(reason));
 
-    function error_of(reason: atom): FileError match {
-        :enoent -> :not_found,
-        :eacces | :eperm -> :no_access,
-        :eexist -> :exists,
-        :eisdir -> :is_directory,
-        :enotdir -> :not_directory,
-        :enospc -> :no_space,
-        _ -> (:other, Atom.to_string(reason)),
-    }
+    function error_of(reason: atom): FileError;
+    function error_of(:enoent) -> :not_found;
+    function error_of(:eacces | :eperm) -> :no_access;
+    function error_of(:eexist) -> :exists;
+    function error_of(:eisdir) -> :is_directory;
+    function error_of(:enotdir) -> :not_directory;
+    function error_of(:enospc) -> :no_space;
+    function error_of(other) -> (:other, Atom.to_string(other));
 }

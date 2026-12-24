@@ -305,6 +305,29 @@ pub fn arity_error(name: &str, params: &[String], defaults: &[Option<Type>]) -> 
     format!("`{name}` takes {count} type argument(s): `{name}<{}>`", shown.join(", "))
 }
 
+/// `-> value;` as a body: `return value;`, or the value as a statement in a
+/// `void` function (and for `raise`).
+fn arrow_stmt(value: Expr, ret: &Type) -> Stmt {
+    let span = value.span;
+    if *ret == Type::Void || matches!(value.kind, ExprKind::Raise(_)) {
+        Stmt::Expr { expr: value, span }
+    } else {
+        Stmt::Return { value: Some(value), span }
+    }
+}
+
+/// The place of an `==x` pattern inside `p`, if any.
+fn equal_in(p: &Pattern) -> Option<Span> {
+    match p {
+        Pattern::Equal(e) => Some(e.span),
+        Pattern::Tuple(ps, _) | Pattern::Or(ps, _) => ps.iter().find_map(equal_in),
+        Pattern::List(ps, rest, _) => ps.iter().chain(rest.as_deref()).find_map(equal_in),
+        Pattern::Map(entries, rest, _) => entries.iter().map(|(_, p)| p).chain(rest.as_deref()).find_map(equal_in),
+        Pattern::Typed(inner, _, _) | Pattern::Prefix(_, inner, _) | Pattern::As(inner, _, _) => equal_in(inner),
+        _ => None,
+    }
+}
+
 /// The error for a type name nothing declares.
 pub fn unknown_type(name: &str) -> String {
     format!(
@@ -639,6 +662,13 @@ struct Parser {
     /// to a field or key (`user.age += 1;`): a `+=` after that target ends
     /// the expression instead of being an error.
     assign_at: Option<Span>,
+    /// Functions read along with the last one (the definitions of typed
+    /// clauses, `label@1`, ...), for the module.
+    extra: Vec<Function>,
+    /// Reading the definitions of typed clauses after the first.
+    in_typed: bool,
+    /// The function whose parameters are being read (for errors).
+    current_fn: String,
 }
 
 type CondTry = std::result::Result<(Expr, Expr, usize), (CompileError, bool)>;
@@ -679,7 +709,7 @@ fn body_calls(body: &mut [Stmt], block: &str, own: &[String]) -> Result<()> {
 
 impl Parser {
     fn new(tokens: Vec<Token>, in_server: bool) -> Parser {
-        Parser { tokens, pos: 0, in_server, partial_struct: false, cond_memo: std::collections::HashMap::new(), assign_at: None }
+        Parser { tokens, pos: 0, in_server, partial_struct: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, current_fn: String::new() }
     }
 
     /// `user?` as a value: the lexer keeps a `?` right after a name in the
@@ -988,6 +1018,7 @@ impl Parser {
                     ret: ty.clone(),
                     receives: None,
                     handler: None,
+                    clauses: Clauses::None,
                     body: Vec::new(),
                     span: cspan,
                 });
@@ -1071,12 +1102,13 @@ impl Parser {
                 inline: false,
                 name: format!("child@{cname}"),
                 type_params: Vec::new(),
-                params: std::iter::once(Param { name: "prefix@".into(), ty: Type::String, span: cspan, default: None })
-                    .chain(keys.iter().map(|k| Param { name: k.clone(), ty: Type::Void, span: cspan, default: None }))
+                params: std::iter::once(Param { name: "prefix@".into(), ty: Type::String, span: cspan, default: None, label: None })
+                    .chain(keys.iter().map(|k| Param { name: k.clone(), ty: Type::Void, span: cspan, default: None, label: None }))
                     .collect(),
                 ret: Type::Named(ty.clone(), Vec::new()),
                 receives: None,
                 handler: None,
+                clauses: Clauses::None,
                 body: vec![Stmt::Return { value: Some(value), span: cspan }],
                 span: cspan,
             });
@@ -1219,6 +1251,7 @@ impl Parser {
             }
             f.pure |= pure;
             functions.push(f);
+            functions.append(&mut self.extra);
         }
         self.expect(Tok::RBrace)?;
         if is_struct && f_pure(&functions) {
@@ -1337,6 +1370,7 @@ impl Parser {
                 ret,
                 receives: None,
                 handler: None,
+                clauses: Clauses::None,
                 body,
                 span: fspan,
             });
@@ -1534,11 +1568,24 @@ impl Parser {
                             pspan,
                         ));
                     }
-                    params.push((Param { name, ty, span: pspan, default: None }, Some(pattern)));
+                    params.push((Param { name, ty, span: pspan, default: None, label: None }, Some(pattern)));
                     if !self.eat(&Tok::Comma) {
                         break;
                     }
                     continue;
+                }
+                // `function f(0) -> ...;` or `function f(x) -> ...;`: a clause
+                // with no signature above it.
+                let named = matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Colon);
+                if !named && !self.current_fn.is_empty() {
+                    let f = &self.current_fn;
+                    return Err(CompileError::new(
+                        format!(
+                            "a parameter has a name and a type (`x: int`); for clauses with patterns, write a signature ending in `;` right above them, \
+                             as in `function {f}(x: int): string;` then `function {f}(0) -> \"zero\";` and `function {f}(_) -> \"other\";`"
+                        ),
+                        self.span(),
+                    ));
                 }
                 let (pname, pspan) = self.ident()?;
                 self.expect(Tok::Colon)?;
@@ -1553,7 +1600,7 @@ impl Parser {
                         ));
                     }
                 }
-                params.push((Param { name: pname, ty, span: pspan, default }, None));
+                params.push((Param { name: pname, ty, span: pspan, default, label: None }, None));
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
@@ -1618,7 +1665,10 @@ impl Parser {
         if handler.is_some() && !type_params.is_empty() {
             return Err(CompileError::new("a server's `call`, `cast` and `receive` cannot take type parameters", span));
         }
-        let with_patterns = self.params_with_patterns()?;
+        self.current_fn = name.clone();
+        let with_patterns = self.params_with_patterns();
+        self.current_fn.clear();
+        let with_patterns = with_patterns?;
         if let Some((p, _)) = with_patterns.iter().find(|(p, _)| p.default.is_some()) {
             let fixed = if handler == Some(Handler::Receive) {
                 Some("`receive`")
@@ -1653,6 +1703,7 @@ impl Parser {
         } else {
             None
         };
+        let mut clauses = Clauses::None;
         let mut body = if native {
             self.expect(Tok::Semi).map_err(|_| self.unexpected("`;`: a `native function` has no body"))?;
             if !NATIVE_FUNCTIONS.contains(&name.as_str()) {
@@ -1660,16 +1711,40 @@ impl Parser {
             }
             Vec::new()
         } else if *self.peek() == Tok::Match {
-            self.match_body(&with_patterns, &ret)?
+            let shown: Vec<String> = with_patterns.iter().map(|(p, _)| p.name.clone()).collect();
+            return Err(CompileError::new(
+                format!(
+                    "a function's body is no longer `match {{ ... }}`: end the signature with `;` and write one clause per case under it, \
+                     as in `function {name}({}) -> ...;`, each with one pattern per parameter (and `if (...)` for a guard)",
+                    shown.iter().map(|_| "_").collect::<Vec<_>>().join(", ")
+                ),
+                self.span(),
+            ));
+        } else if *self.peek() == Tok::Semi {
+            // A signature: the clauses follow.
+            let semi = self.advance().span;
+            clauses = Clauses::Signature;
+            self.clauses(&name, handler.as_ref(), &with_patterns, &ret, span, semi)?
+        } else if *self.peek() == Tok::Arrow {
+            self.advance();
+            let value = self.arrow_value()?;
+            vec![arrow_stmt(value, &ret)]
         } else {
             self.block()?
         };
         let mut params = Vec::new();
         let mut taking_apart = Vec::new();
-        for (p, pattern) in with_patterns {
+        for (i, (mut p, pattern)) in with_patterns.into_iter().enumerate() {
             if let Some(pattern) = pattern {
+                if clauses == Clauses::Signature {
+                    return Err(CompileError::new("a signature names its parameters: the clauses under it take them apart", p.span));
+                }
                 let value = Expr::new(ExprKind::Var(p.name.clone()), p.span);
                 taking_apart.push(Stmt::LetPattern { pattern, value, else_body: None, constant: false, span: p.span });
+            }
+            if clauses == Clauses::Signature {
+                // The clauses see only their own names.
+                p.label = Some(std::mem::replace(&mut p.name, format!("arg@{}", i + 1)));
             }
             params.push(p);
         }
@@ -1677,64 +1752,273 @@ impl Parser {
         if inline && receives.is_some() {
             return Err(CompileError::new("an `inline` function cannot take messages (`receives`): it has no process of its own", span));
         }
-        Ok(Function { visibility, pure, native, inline, name, type_params, params, ret, receives, handler, body, span })
+        let mut f = Function { visibility, pure, native, inline, name, type_params, params, ret, receives, handler, clauses, body, span };
+        // `function label(n: int): string -> ...;` and another `label` right
+        // after it: typed clauses.
+        if clauses == Clauses::None && !native && f.handler.is_none() && !self.in_typed && self.same_function_ahead(&f.name) {
+            f = self.typed_clauses(f)?;
+        }
+        Ok(f)
     }
 
-    /// `match { ... }` in place of a function's body: the body `return
-    /// match (a, b) { ... };` (a `match` statement in a `void` function),
-    /// with one pattern per parameter in each arm, or the parameter's own
-    /// pattern when there is one parameter.
-    fn match_body(&mut self, params: &[(Param, Option<Pattern>)], ret: &Type) -> Result<Vec<Stmt>> {
-        let span = self.advance().span;
-        if params.is_empty() {
-            return Err(CompileError::new("a function with a `match` body matches its parameters, and this one has none: write a `{ ... }` body", span));
+    /// Whether the next item is a `function` (with any modifiers) named `name`.
+    fn same_function_ahead(&self, name: &str) -> bool {
+        let mut i = 0;
+        while matches!(self.tok_at(i), Some(Tok::Export | Tok::Pure)) || self.word_at(i, "inline") {
+            i += 1;
         }
-        if let Some((p, _)) = params.iter().find(|(_, pat)| pat.is_some()) {
+        self.tok_at(i) == Some(&Tok::Function) && matches!(self.tok_at(i + 1), Some(Tok::Ident(n)) if n == name)
+    }
+
+    /// Whether the next item is a clause of `name` (with any modifiers, which
+    /// are then an error): `function name(`, `call name(`, `receive(`.
+    fn clause_ahead(&self, name: &str, handler: Option<&Handler>) -> bool {
+        let mut i = 0;
+        while matches!(self.tok_at(i), Some(Tok::Export | Tok::Pure)) || self.word_at(i, "inline") {
+            i += 1;
+        }
+        let named = |at: usize| matches!(self.tok_at(at), Some(Tok::Ident(n)) if n == name);
+        match handler {
+            None => self.tok_at(i) == Some(&Tok::Function) && named(i + 1),
+            Some(Handler::Call { .. }) => self.word_at(i, "call") && named(i + 1),
+            Some(Handler::Cast) => self.word_at(i, "cast") && named(i + 1),
+            Some(Handler::Receive) => self.word_at(i, "receive") && self.tok_at(i + 1) == Some(&Tok::LParen),
+        }
+    }
+
+    /// The clauses under a signature: the body `return match (arg@1, ...)
+    /// { ... };` (a `match` statement in a `void` function), one arm per
+    /// clause, with one pattern per parameter (the pattern itself when there
+    /// is one parameter).
+    fn clauses(&mut self, name: &str, handler: Option<&Handler>, params: &[(Param, Option<Pattern>)], ret: &Type, span: Span, semi: Span) -> Result<Vec<Stmt>> {
+        let kind = match handler {
+            None => "function",
+            Some(Handler::Call { .. }) => "call",
+            Some(Handler::Cast) => "cast",
+            Some(Handler::Receive) => "receive",
+        };
+        let head = if kind == "receive" { "receive".to_string() } else { format!("{kind} {name}") };
+        if params.is_empty() {
             return Err(CompileError::new(
-                "a function with a `match` body takes its parameters by plain names: take this one apart in the arms instead",
-                p.span,
+                format!("`{name}` has no parameters, so it has nothing to match: give it a body, as in `{head}() -> ...;` or `{head}() {{ ... }}`"),
+                semi,
             ));
         }
-        if *self.peek() != Tok::LBrace {
-            return Err(self.unexpected("`{` after `match`: a function's `match` body has no value in parentheses, it matches the parameters"));
+        if !self.clause_ahead(name, handler) {
+            let shown = params.iter().map(|_| "_").collect::<Vec<_>>().join(", ");
+            return Err(CompileError::new(
+                format!("this signature of `{name}` has no clauses: write them right under it, as in `{head}({shown}) -> ...;`, or give it a body"),
+                span,
+            ));
         }
-        self.advance();
-        let names: Vec<String> = params.iter().map(|(p, _)| p.name.clone()).collect();
-        let var = |p: &Param| Expr::new(ExprKind::Var(p.name.clone()), p.span);
-        let value = match params {
-            [(p, _)] => var(p),
-            _ => Expr::new(ExprKind::Tuple(params.iter().map(|(p, _)| var(p)).collect()), span),
-        };
-        let m = self.arms(value, span, false)?;
-        if names.len() > 1 {
-            let ExprKind::Match(_, arms) = &m.kind else { unreachable!() };
-            let shown = format!("({})", names.join(", "));
-            for arm in arms {
-                for alt in arm.pattern.alternatives() {
-                    match &alt {
-                        Pattern::Skip => {}
-                        Pattern::Tuple(items, _) if items.len() == names.len() => {}
-                        Pattern::Tuple(items, s) => {
-                            return Err(CompileError::new(
-                                format!("this arm has {} patterns for the {} parameters {shown}: one pattern each, in order", items.len(), names.len()),
-                                *s,
-                            ))
-                        }
-                        p => {
-                            return Err(CompileError::new(
-                                format!("an arm of a `match` body takes one pattern per parameter, as in `{}`; the parameters' own names stay usable in the arm", shown),
-                                p.span().unwrap_or(arm.span),
-                            ))
-                        }
+        let mut arms = Vec::new();
+        while self.clause_ahead(name, handler) {
+            let cspan = self.span();
+            if let Some(word) = match self.peek() {
+                Tok::Export => Some("export"),
+                Tok::Pure => Some("pure"),
+                _ if self.word("inline") => Some("inline"),
+                _ => None,
+            } {
+                return Err(CompileError::new(format!("`{word}` stands only in the signature: a clause starts with `{head}(`"), cspan));
+            }
+            self.advance();
+            if kind != "receive" {
+                self.advance();
+            }
+            if *self.peek() == Tok::Lt {
+                return Err(CompileError::new("type parameters stand only in the signature", self.span()));
+            }
+            self.expect(Tok::LParen)?;
+            let mut patterns = Vec::new();
+            if *self.peek() != Tok::RParen {
+                loop {
+                    let p = self.pattern()?;
+                    if self.eat(&Tok::Assign) {
+                        return Err(CompileError::new("defaults stand only in the signature", p.span().unwrap_or(cspan)));
+                    }
+                    patterns.push(p);
+                    if !self.eat(&Tok::Comma) {
+                        break;
                     }
                 }
             }
+            let close = self.expect(Tok::RParen)?;
+            if patterns.len() != params.len() {
+                let names: Vec<&str> = params.iter().map(|(p, _)| p.name.as_str()).collect();
+                return Err(CompileError::new(
+                    format!(
+                        "this clause has {} pattern(s) for the {} parameter(s) of `{name}` ({}): one pattern each, in order (a tuple keeps its own parentheses)",
+                        patterns.len(),
+                        params.len(),
+                        names.join(", ")
+                    ),
+                    cspan,
+                ));
+            }
+            for p in &patterns {
+                if let Some(at) = equal_in(p) {
+                    return Err(CompileError::new(
+                        format!("`==` does not go in a clause's patterns: compare in a guard, as in `{head}(a, b) if (a == b) -> ...;`"),
+                        at,
+                    ));
+                }
+            }
+            if *self.peek() == Tok::Colon {
+                return Err(CompileError::new("the return type stands only in the signature", self.span()));
+            }
+            if self.word("timeout") || self.word("receives") {
+                return Err(CompileError::new(format!("`{}` stands only in the signature", if self.word("timeout") { "timeout" } else { "receives" }), self.span()));
+            }
+            let guard = if self.eat(&Tok::If) {
+                if *self.peek() != Tok::LParen {
+                    return Err(CompileError::new(format!("the guard of a clause goes in parentheses: `{head}(x) if (x > 0) -> ...;`"), self.span()));
+                }
+                self.advance();
+                let g = self.expr()?;
+                self.expect(Tok::RParen).map_err(|_| self.unexpected("`)` at the end of the guard"))?;
+                Some(g)
+            } else {
+                None
+            };
+            let body = if self.eat(&Tok::Arrow) {
+                let value = self.arrow_value()?;
+                ArmBody::Block(vec![arrow_stmt(value, ret)])
+            } else if *self.peek() == Tok::LBrace {
+                ArmBody::Block(self.block()?)
+            } else {
+                return Err(self.unexpected("`->` and a value, or a `{ ... }` body, after the clause's head"));
+            };
+            let pattern = match patterns.len() {
+                1 => patterns.pop().unwrap(),
+                _ => Pattern::Tuple(patterns, Span { col: cspan.col, ..close }),
+            };
+            arms.push(MatchArm { pattern, assignable: true, guard, body, span: cspan });
         }
-        if *self.peek() == Tok::Semi {
-            return Err(CompileError::new("a `match` body ends with its `}`, without `;`", self.span()));
+        let var = |i: usize, p: &Param| Expr::new(ExprKind::Var(format!("arg@{}", i + 1)), p.span);
+        let value = match params {
+            [(p, _)] => var(0, p),
+            _ => Expr::new(ExprKind::Tuple(params.iter().enumerate().map(|(i, (p, _))| var(i, p)).collect()), span),
+        };
+        let m = Expr::new(ExprKind::Match(Box::new(value), arms), span);
+        Ok(vec![if *ret == Type::Void { Stmt::Expr { expr: m, span } } else { Stmt::Return { value: Some(m), span } }])
+    }
+
+    /// Typed clauses without a signature: `first` and the definitions of
+    /// the same name right after it, as one function.
+    fn typed_clauses(&mut self, first: Function) -> Result<Function> {
+        let mut defs = vec![first];
+        self.in_typed = true;
+        while self.same_function_ahead(&defs[0].name) {
+            let d = self.function();
+            if d.is_err() {
+                self.in_typed = false;
+            }
+            defs.push(d?);
         }
-        let stmt_span = m.span;
-        Ok(vec![if *ret == Type::Void { Stmt::Expr { expr: m, span: stmt_span } } else { Stmt::Return { value: Some(m), span: stmt_span } }])
+        self.in_typed = false;
+        let f0 = &defs[0];
+        let name = f0.name.clone();
+        let refuse = |what: &str, at: Span| -> Result<Function> {
+            Err(CompileError::new(
+                format!(
+                    "typed clauses of `{name}` (definitions told apart by the types of their parameters) cannot {what}: \
+                     write a signature ending in `;` and clauses under it"
+                ),
+                at,
+            ))
+        };
+        for d in &defs {
+            if d.clauses != Clauses::None {
+                return refuse("mix with a signature", d.span);
+            }
+            if !d.type_params.is_empty() {
+                return refuse("take type parameters", d.span);
+            }
+            if d.inline || d.pure || d.receives.is_some() {
+                return refuse("be `inline`, `pure` or take messages", d.span);
+            }
+            if let Some(p) = d.params.iter().find(|p| p.default.is_some()) {
+                return refuse("have defaults", p.span);
+            }
+            if let Some(p) = d.params.iter().find(|p| p.name.contains('@')) {
+                return refuse("take a parameter apart in its head (take it apart in the body)", p.span);
+            }
+            if d.params.len() != f0.params.len() {
+                return Err(CompileError::new(
+                    format!("every typed clause of `{name}` takes the same number of parameters: the first takes {}, this one {}", f0.params.len(), d.params.len()),
+                    d.span,
+                ));
+            }
+                if d.visibility != f0.visibility {
+                return Err(CompileError::new(format!("`export` goes on every typed clause of `{name}` or on none"), d.span));
+            }
+        }
+        if f0.params.is_empty() {
+            return Err(CompileError::new(format!("function `{name}` is defined twice"), defs[1].span));
+        }
+        let span = f0.span;
+        let n = f0.params.len();
+        let union = |ts: Vec<Type>| {
+            let mut members: Vec<Type> = Vec::new();
+            for t in ts {
+                if !members.contains(&t) {
+                    members.push(t);
+                }
+            }
+            if members.len() == 1 { members.pop().unwrap() } else { Type::Union(members) }
+        };
+        let params: Vec<Param> = (0..n)
+            .map(|i| Param {
+                name: format!("arg@{}", i + 1),
+                ty: union(defs.iter().map(|d| d.params[i].ty.clone()).collect()),
+                span: f0.params[i].span,
+                default: None,
+                label: None,
+            })
+            .collect();
+        let ret = union(defs.iter().map(|d| d.ret.clone()).collect());
+        // Each definition becomes `label@1`, ... (inline, so the BEAM has one
+        // function), with its own return type; the arm for it calls it.
+        let mut arms = Vec::new();
+        for (i, d) in defs.iter().enumerate() {
+            let helper = format!("{name}@{}", i + 1);
+            let mut patterns: Vec<Pattern> = d
+                .params
+                .iter()
+                .map(|p| Pattern::Typed(Box::new(Pattern::Name(p.name.clone(), p.span)), p.ty.clone(), p.span))
+                .collect();
+            let pattern = if n == 1 { patterns.pop().unwrap() } else { Pattern::Tuple(patterns, d.span) };
+            let call = Expr::new(ExprKind::Call(helper.clone(), d.params.iter().map(|p| Expr::new(ExprKind::Var(p.name.clone()), p.span)).collect()), d.span);
+            arms.push(MatchArm { pattern, assignable: false, guard: None, body: ArmBody::Block(vec![arrow_stmt(call, &d.ret)]), span: d.span });
+        }
+        let value = match n {
+            1 => Expr::new(ExprKind::Var("arg@1".into()), span),
+            _ => Expr::new(ExprKind::Tuple((1..=n).map(|i| Expr::new(ExprKind::Var(format!("arg@{i}")), span)).collect()), span),
+        };
+        let m = Expr::new(ExprKind::Match(Box::new(value), arms), span);
+        let body = vec![if ret == Type::Void { Stmt::Expr { expr: m, span } } else { Stmt::Return { value: Some(m), span } }];
+        let main = Function { params, body, clauses: Clauses::Typed, ret, ..defs[0].clone() };
+        for (i, d) in defs.into_iter().enumerate() {
+            self.extra.push(Function { name: format!("{name}@{}", i + 1), visibility: Visibility::Private, inline: true, ..d });
+        }
+        Ok(main)
+    }
+
+    /// The value after `->` (a function's body or a clause's), and its `;`.
+    fn arrow_value(&mut self) -> Result<Expr> {
+        if *self.peek() == Tok::LBrace {
+            let at = self.span();
+            if self.tok_at(1) == Some(&Tok::RBrace) {
+                return Err(CompileError::new("after `->` comes a value, and `{}` is not one here: write `-> ({});` for an empty map, or `{ }` without `->` for an empty body", at));
+            }
+            if matches!(self.tok_at(1), Some(Tok::Return | Tok::Let | Tok::Const | Tok::If | Tok::For | Tok::While)) {
+                return Err(CompileError::new("after `->` comes a value, not a block: write the block without `->`, as in `function f(x: int): int { return x; }`", at));
+            }
+        }
+        let value = self.expr()?;
+        self.expect(Tok::Semi).map_err(|_| self.unexpected("`;` after the value of `->`"))?;
+        Ok(value)
     }
 
     /// `<T, U>` after the name of a function or a type, if present.

@@ -5220,54 +5220,132 @@ fn defaults_and_named_arguments() {
 }
 
 #[test]
-fn match_body() {
+fn clauses() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
         return;
     }
-    let dir = out_dir("match_body");
-    let outs = build_bodies(&[("MatchBody.potion", &read_example("MatchBody.potion"))], &potion::Options::default(), &dir);
+    let dir = out_dir("clauses");
+    let outs = build_bodies(&[("Clauses.potion", &read_example("Clauses.potion"))], &potion::Options::default(), &dir);
     assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
     assert_erlang(
         &dir,
-        &["'Potion.MatchBody':demo() =:= {[zero, digit, other], {ok, <<\"c\">>}, [<<\"got 1\">>, <<\"failed: no\">>], true, [flat, square, oblong], 5}"],
+        &["'Potion.Clauses':demo() =:= {[zero, digit, other], [{ok, <<\"c\">>}, {ok, <<\"a\">>}, none], [<<\"got 1\">>, <<\"failed: no\">>], true, [flat, square, oblong], 5, {6, 3.0, <<\"abab\">>}, [2, 4]}"],
     );
-    // `inline`, `void` (a `match` statement), `receives`, a tuple parameter,
-    // `|` across parameters, the parameter names in arms.
-    let src = "module M {\n\
-        inline function double(n: int): int match { x -> x * 2 }\n\
-        function tell(n: int) receives string match {\n\
-            0 -> send(self(), \"zero\"),\n\
-            _ -> {\n\
-                send(self(), \"other ${n}\");\n\
-            },\n\
-        }\n\
-        export function pick(a: int, b: int): int match { (1, x) | (x, 1) -> x, _ -> a + b }\n\
-        export function unwrap(r: (:ok, int) | (:error, string)): int match { (:ok, n) -> n, (:error, e) -> -String.length(e) }\n\
-        export function run(): (int, list<int>, list<int>, list<string>) receives string {\n\
-            tell(0);\n\
-            tell(3);\n\
-            const got = [receive { m -> m }, receive { m -> m }];\n\
-            return (double(4), [pick(1, 7), pick(7, 1), pick(2, 3)], [unwrap((:ok, 3)), unwrap((:error, \"abc\"))], got);\n\
-        }\n\
-    }\n";
-    let dir2 = out_dir("match_body_more");
+    // `inline`, `void`, `receives`, a server's `receive`, a typed pattern, assigning a clause's name, `?` and `raise` after `->`,
+    // `-> match`, typed clauses with several parameters and a union.
+    let src = r#"server Ticker(n: int = 0) {
+    receive(state: Ticker, message: :tick | :reset): Ticker;
+    receive(state, :tick) -> {...state, n: state.n + 1};
+    receive(state, :reset) -> {...state, n: 0};
+
+    export call count(state: Ticker): (int, Ticker) -> (state.n, state);
+}
+module M {
+    inline function double(n: int): int;
+    function double(x) -> x * 2;
+
+    function tell(n: int) receives string;
+    function tell(0) -> send(self(), "zero");
+    function tell(n) {
+        send(self(), "other ${n}");
+    }
+
+    export function pick(a: int, b: int): int;
+    function pick(1, x) -> x;
+    function pick(x, 1) -> x;
+    function pick(a: int, b) -> a + b;
+
+    function bump(n: int): int;
+    function bump(n) {
+        n += 1;
+        return n;
+    }
+
+    function parse(text: string): Option<int>;
+    function parse("") -> :none;
+    function parse(text) -> (:ok, Int.parse(text)? * 10);
+
+    function must(x: Option<int>): int;
+    function must((:ok, n)) -> n;
+    function must(:none) -> raise "missing";
+
+    function sign(n: int): atom -> match (n) { 0 -> :zero, _ -> n > 0 ? :plus : :minus };
+
+    function join(a: int, b: int): string -> "ints";
+    function join(a: string, b: string): string -> "${a}${b}";
+    function join(a: string, b: int): int -> b;
+
+    function size(x: int | string): int -> 1;
+
+    function wide(n: int): int -> n;
+    function wide(x: float): float -> x;
+    function wide(s: string): string -> s;
+
+    function half(x: float): float -> x / 2.0;
+    function half(s: string): string -> s;
+
+    export function run(): (int, list<int>, list<string>, int, list<Option<int>>, int, list<atom>, int, bool, float) receives string {
+        tell(0);
+        tell(3);
+        const got = [receive { m -> m }, receive { m -> m }];
+        const t = Ticker.start();
+        send(t, :tick);
+        send(t, :tick);
+        send(t, :reset);
+        send(t, :tick);
+        const v: int | float = got == [] ? 1 : 2.5;
+        const w: int | float = wide(v);
+        return (
+            double(4), [pick(1, 7), pick(7, 1), pick(2, 3)], got, bump(1),
+            [parse(""), parse("4"), parse("x")], must((:ok, 2)), [sign(0), sign(5), sign(-5)],
+            t.count(), join("a", "b") == "ab" && join(1, 2) == "ints" && join("a", 3) == 3 && size(1) == 1,
+            half(3),
+        );
+    }
+}
+"#;
+    let dir2 = out_dir("clauses_more");
     let outs = build_bodies(&[("M.potion", src)], &potion::Options::default(), &dir2);
     assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
-    assert_erlang(&dir2, &["'Potion.M':run() =:= {8, [7, 7, 5], [3, -3], [<<\"zero\">>, <<\"other 3\">>]}"]);
+    assert_erlang(
+        &dir2,
+        &["'Potion.M':run() =:= {8, [7, 7, 5], [<<\"zero\">>, <<\"other 3\">>], 2, [none, {ok, 40}, none], 2, [zero, plus, minus], 1, true, 1.5}"],
+    );
     let errors = [
-        ("function f(a: int, b: int): int match { (1, 2, 3) -> 1, _ -> 0 }", "this arm has 3 patterns for the 2 parameters (a, b)"),
-        ("function f(a: int, b: int): int match { x -> 1 }", "one pattern per parameter, as in `(a, b)`"),
-        ("function f(a: int, b: int): int match { (1, _) as t -> 1, _ -> 0 }", "one pattern per parameter"),
-        ("function f(): int match { _ -> 1 }", "this one has none"),
-        ("function f((a, b): (int, int)): int match { _ -> 1 }", "plain names"),
-        ("function f(a: int): int match (a) { _ -> 1 }", "no value in parentheses"),
-        ("function f(a: int): int match { _ -> 1 };", "without `;`"),
-        ("function f(a: int): int match { 1 -> 1 }", "does not cover every `int`"),
-        ("function f(a: int): int match { _ -> 1, 2 -> 2 }", "can never run"),
-        ("function f(a: int): int match { _ -> 1 }\nfunction f(b: int): int match { _ -> 2 }", "defined twice"),
-        ("function f(a: int): int match { _ -> { a; } }", "return"),
-        ("pure function f(a: int64): int64 match { _ -> 1 }", "cannot use `match`"),
+        ("function f(a: int, b: int): int match { _ -> 0 }", "no longer `match { ... }`"),
+        ("function f(a: int, b: int): int;\nfunction f(1, 2, 3) -> 1;", "this clause has 3 pattern(s) for the 2 parameter(s) of `f` (a, b)"),
+        ("function f(a: int): int;\nexport function f(1) -> 1;", "`export` stands only in the signature"),
+        ("function f(a: int): int;\nfunction f(x): int -> 1;", "the return type stands only in the signature"),
+        ("function f(a: int): int;\nfunction f(x = 1) -> 1;", "defaults stand only in the signature"),
+        ("function f(a: int): int;\nfunction f<T>(x) -> 1;", "type parameters stand only in the signature"),
+        ("function f(a: int): int;\nfunction g(a: int): int -> 1;", "has no clauses"),
+        ("function f(a: int): int;", "has no clauses"),
+        ("function f(0) -> 1;", "write a signature ending in `;` right above them"),
+        ("function f(a: int): int;\nfunction f(0) -> 1;\nfunction g(): int -> 2;\nfunction f(_) -> 3;", "write a signature ending in `;`"),
+        ("function f(): int;\nfunction f() -> 1;", "has no parameters"),
+        ("function f((a, b): (int, int)): int;\nfunction f(_) -> 1;", "a signature names its parameters"),
+        ("function f(a: int): int;\nfunction f(1) -> 1;", "the clauses of `f` do not cover `f(_)`"),
+        ("function f(a: int, b: int): int;\nfunction f(1, _) -> 1;", "do not cover `f(_, _)`"),
+        ("function f(a: int): int;\nfunction f(_) -> 1;\nfunction f(2) -> 2;", "this clause of `f` can never run"),
+        ("function f(a: int, b: int): bool;\nfunction f(_, ==a) -> true;\nfunction f(_, _) -> false;", "compare in a guard, as in `function f(a, b) if (a == b)"),
+        ("function f(a: int): int;\nfunction f(x) if x > 0 -> 1;\nfunction f(_) -> 0;", "the guard of a clause goes in parentheses"),
+        ("function f(a: int): int;\nfunction f(x) -> a;", "unknown"),
+        ("function f(a: int): int;\nfunction f(_) 1;", "`->` and a value"),
+        ("function f(a: int): int -> 1", "`;` after the value of `->`"),
+        ("function f(a: int): map<atom, int> -> {};", "`-> ({});` for an empty map"),
+        ("function f(a: int): int -> { return a; };", "not a block"),
+        ("function f(a: int): int -> 1;\nfunction f(b: int): int -> 2;", "can never run: the ones before it take every argument"),
+        ("function f(a: list<int>): int -> 1;\nfunction f(b: list<string>): int -> 2;", "cannot be told apart"),
+        ("function f(a: int): int -> 1;\nfunction f(b: int, c: int): int -> 2;", "the same number of parameters"),
+        ("function f(a: int): int -> 1;\nexport function f(b: string): int -> 2;", "`export` goes on every typed clause"),
+        ("function f(a: int = 1): int -> 1;\nfunction f(b: string): int -> 2;", "cannot have defaults"),
+        ("function f<T>(a: T): int -> 1;\nfunction f(b: string): int -> 2;", "cannot take type parameters"),
+        ("function f(a: int, b: int): int -> 1;\nfunction f(a: string, b: string): int -> 2;\nfunction g(): int { return f(1, \"a\"); }", "no definition of `f` takes `(int, string)`"),
+        ("function f(a: int): int -> 1;\nfunction f(b: string): int -> 2;\nfunction g(): int { return f(a: 1); }", "takes no named arguments"),
+        ("function f(a: int): int -> 1;\nfunction f(b: string): int -> 2;\nfunction g(): int { const h = f; return 0; }", "has several definitions"),
+        ("function f(a: int): list<int> -> [1];\nfunction f(b: string): list<string> -> [\"a\"];", "cannot be told apart"),
+        ("pure function f(a: int64): int64;\nfunction f(_) -> 1;", "cannot use `match`"),
     ];
     for (body, expected) in errors {
         let src = format!("module Q {{ {body}\n export function z(): int {{ return 0; }} }}");

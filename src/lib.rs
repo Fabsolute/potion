@@ -1606,6 +1606,7 @@ pub fn inject_extern_bodies(module: &mut ast::Module, shared: &externs::Shared) 
             ret: f.ret.clone(),
             receives: None,
             handler: None,
+            clauses: ast::Clauses::None,
             body: f.body.clone().unwrap_or_default(),
             span: f.span,
         });
@@ -1919,7 +1920,7 @@ fn rust_wrappers(module: &mut ast::Module) {
     for (_, name, template, span) in w.made {
         let decl = template.rust.clone().expect("rust call");
         let params: Vec<ast::Param> =
-            decl.params.iter().enumerate().map(|(i, t)| ast::Param { name: format!("a{i}"), ty: t.clone(), span, default: None }).collect();
+            decl.params.iter().enumerate().map(|(i, t)| ast::Param { name: format!("a{i}"), ty: t.clone(), span, default: None, label: None }).collect();
         let args = params
             .iter()
             .map(|p| {
@@ -1941,6 +1942,7 @@ fn rust_wrappers(module: &mut ast::Module) {
             ret: decl.ret.clone(),
             receives: None,
             handler: None,
+            clauses: ast::Clauses::None,
             body: vec![Stmt::Return { value: Some(call), span }],
             span,
         });

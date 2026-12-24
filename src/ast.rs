@@ -761,6 +761,32 @@ pub struct Param {
     /// `greeting: string = "Hello"`: a constant, used when a call leaves
     /// the parameter out.
     pub default: Option<Expr>,
+    /// The name a signature gives the parameter of a function written as
+    /// clauses (its own name is then hidden, `arg@1`): named arguments and
+    /// hover use it, and the clauses do not see it.
+    pub label: Option<String>,
+}
+
+impl Param {
+    /// The name callers use (in named arguments).
+    pub fn shown(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.name)
+    }
+}
+
+/// How a function's body was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clauses {
+    /// A body (`{ ... }` or `-> value;`).
+    None,
+    /// A signature ending in `;` and clauses under it: the body is a
+    /// `match` of the (hidden) parameters, one arm per clause.
+    Signature,
+    /// Typed clauses without a signature (`function label(n: int)` and
+    /// `function label(s: string)`): the parameters' types are the unions
+    /// of the clauses', the body a `match` with one arm per clause, and a
+    /// call's arguments must fit one clause as a whole.
+    Typed,
 }
 
 #[derive(Debug, Clone)]
@@ -785,6 +811,7 @@ pub struct Function {
     pub receives: Option<Type>,
     /// A `call`, `cast` or `receive` of a `server`.
     pub handler: Option<Handler>,
+    pub clauses: Clauses,
     pub body: Vec<Stmt>,
     pub span: Span,
 }

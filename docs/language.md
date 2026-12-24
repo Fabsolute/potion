@@ -1048,7 +1048,7 @@ module Greetings {
   type. Parameters with a default come last.
 - Defaults work for every Potion function with a body: in modules,
   structs and servers (`call`, `cast`), generic, `inline` and `pure`
-  ones, and ones with a `match` body. Not for lambdas, extern functions,
+  ones, and ones written as clauses (in the signature). Not for lambdas, extern functions,
   a server's `init`, `receive` and `terminate`, a parameter that is a
   pattern, or a parameter whose type is a type parameter (`x: T = ...`).
 - A call names arguments as a struct construction does: values by
@@ -1076,54 +1076,83 @@ module Greetings {
 - A name still has one definition: `greet(name)` and `greet(name,
   greeting)` cannot both be written.
 
-### Functions with a `match` body
+### Clauses and `->` bodies
 
 ```potion
 module Shapes {
-    export function classify(n: int): atom match { 0 -> :zero, 1..9 -> :digit, _ -> :other }
+    export function classify(n: int): atom;
+    function classify(0) -> :zero;
+    function classify(1..9) -> :digit;
+    function classify(_) -> :other;
 
-    export function nth<T>(xs: list<T>, index: int): Option<T> match {
-        ([], _) -> :none,
-        ([x, ..._], 0) -> (:ok, x),
-        ([_, ...rest], i) if i > 0 -> nth(rest, i - 1),
-        _ -> :none,
+    export function nth<T>(xs: list<T>, index: int = 0): Option<T>;
+    function nth([], _) -> :none;
+    function nth(_, i) if (i < 0) -> :none;
+    function nth([x, ..._], 0) -> (:ok, x);
+    function nth([_, ...rest], i) -> nth(rest, i - 1);
+
+    function log(code: int);
+    function log(0) -> File.append("log.txt", "ok\n");
+    function log(code) {
+        File.append("log.txt", "failed ${code}\n");
     }
 
-    export function area(shape: (:circle, float) | (:rect, float, float)): float match {
-        (:circle, r) -> 3.14159 * r * r,
-        (:rect, w, h) -> w * h,
-    }
+    export function area(w: float, h: float): float -> w * h;
 
-    function log(code: int) match {
-        0 -> File.append("log.txt", "ok\n"),
-        _ -> {
-            File.append("log.txt", "failed ${code}\n");
-        },
-    }
+    export function double(n: int): int -> n * 2;
+    export function double(x: float): float -> x * 2.0;
 }
 ```
 
-- `match { ... }` after the signature, in place of the body, matches the
-  parameters: it is the body `return match (n) { ... };` with one
-  parameter, and `return match (a, b) { ... };` with several (no tuple is
-  built at run time). In a function without a return type it is a `match`
-  statement.
-- With one parameter each arm is that parameter's pattern (a tuple
-  parameter matches as `(:ok, n)`). With several, each arm has one pattern
-  per parameter, in parentheses and in order; `_` alone matches them all.
-  Another number of patterns, or a single name or `as` for the whole
-  group, is an error.
-- Everything about `match` holds: arms must cover every value, an arm that
-  can never run is an error, guards, `|`, `as` and `==id` work, a block arm
-  must `return`, and the arm types come from the return type.
-- The parameter names stay usable in guards and arms (`_ -> (:other,
-  reason)`). The parameters must be plain names (no `(w, h): (int, int)`),
-  and there is at least one.
-- It works for every Potion function with a body: in modules, structs and
-  servers (`call`, `cast`, `receive`), `inline` ones and ones that
-  `receives`; not lambdas. Parameters may have defaults. There is no `;` after the `}`. A name still has
-  one definition: a second `function nth` is an error, not another case.
-- Pure functions cannot have one yet, as they cannot use `match`.
+- `-> value;` is a body: the same as `{ return value; }` (in a function
+  without a return type, the value is run as a statement, as in `-> log(x);`).
+  It ends with `;`, also after `-> match (x) { ... };`. After `->` comes a
+  value, never a block: `-> {...state, count: 0};` is a map, and `-> {}` or
+  `-> { return x; }` are errors. `?` works as in `return f()?;`, and
+  `-> raise "...";` raises. Lambdas keep `=>`.
+- **Clauses under a signature.** A signature ending in `;` is followed
+  directly (only comments between) by clauses: `function name(patterns)`,
+  one pattern per parameter in order, then `if (guard)` if needed, then
+  `-> value;` or a `{ ... }` body. A clause takes every pattern of `match`:
+  literals, ranges, lists, maps, structs, `|`, `as`, and `n: int` to split
+  a union; a tuple keeps its own parentheses (`function done((:error, r))`).
+- The clauses are tried in order. As in `match`, they must cover every
+  value, a clause that can never run is an error, and the guard follows the
+  rules of `match` guards. No tuple is built at run time: on the BEAM the
+  function is one `case` of its arguments.
+- `export`, `inline`, `pure`, type parameters, types, the return type,
+  defaults, `receives` and `timeout` stand only in the signature. A
+  signature without clauses, a clause without a signature, and anything
+  else between the clauses are errors.
+- A clause sees only its own names, not the signature's: those serve named
+  arguments (`nth(xs, index: 2)`), defaults and hover. A clause's names
+  can be assigned, like parameters. `==id` does not go in a clause head:
+  compare in a guard, `function same(a, b) if (a == b) -> true;`.
+- Clauses work in modules, structs and servers (`call add(state, 0) ->
+  state;`, `cast`, `receive(state, :tick) -> ...;`), and for `inline`
+  functions and ones that `receives`; not lambdas. Pure functions cannot
+  have them yet, as they cannot use `match`.
+- **Typed clauses.** Definitions of the same name, one right after the
+  other, each with full types (`double` above), are told apart by the
+  types of their parameters. They take the same number of parameters and
+  are all `export` or none. Each may have its own return type. They have
+  no guards or value patterns (those need a signature), no defaults, no
+  type parameters, and are not `inline` or `pure`.
+- A call takes the definition its arguments fit, as a whole: with
+  `(int, int)` and `(string, string)`, `f(1, "a")` is an error. One whose
+  types fit exactly wins; `int` converts to `float` only when no definition
+  fits without it, so `double(3)` is an `int`. An argument of a union type
+  that several definitions cover together (`int | float`) gives the union
+  of their return types.
+- Two definitions with the same types, or types that cannot be told apart
+  at run time (`list<int>` and `list<string>`), are errors, and so are
+  return types that cannot be told apart.
+- Used as a value, the definition comes from the function type expected
+  there: `List.map([1, 2], double)` takes the `int` one. With no type
+  expected it is an error; write a lambda. Named arguments are not taken
+  (each definition names its parameters its own way).
+- On the BEAM typed clauses are one function, its clauses chosen by
+  guards on the arguments' types.
 
 ### `inline` functions
 

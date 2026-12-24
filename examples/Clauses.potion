@@ -1,0 +1,74 @@
+// Functions written as clauses: a signature ending in `;`, then one clause
+// per case with one pattern per parameter; typed clauses without a
+// signature; and `-> value;` as a short body.
+// Run: potion run examples/Clauses.potion demo
+
+struct Rect(w: int, h: int) {
+    // One parameter: each clause has one pattern; `|` and guards work.
+    export function kind(r: Rect): atom;
+    function kind(Rect(w: 0) | Rect(h: 0)) -> :flat;
+    function kind(Rect(w, h)) if (w == h) -> :square;
+    function kind(_) -> :oblong;
+
+    export function area(r: Rect): int -> r.w * r.h;
+}
+
+server Tally(count: int = 0) {
+    // Handlers too: the signature, then the clauses.
+    export cast add(state: Tally, by: int): Tally;
+    cast add(state, 0) -> state;
+    cast add(state, by) -> {...state, count: state.count + by};
+
+    export call get(state: Tally): (int, Tally) -> (state.count, state);
+}
+
+module Clauses {
+    export function classify(n: int): atom;
+    function classify(0) -> :zero;
+    function classify(1..9) -> :digit;
+    function classify(_) -> :other;
+
+    // Several parameters: one pattern each, in order; a clause sees only its
+    // own names (the signature's serve named arguments and defaults).
+    export function nth<T>(xs: list<T>, index: int = 0): Option<T>;
+    function nth([], _) -> :none;
+    function nth(_, i) if (i < 0) -> :none;
+    function nth([x, ..._], 0) -> (:ok, x);
+    function nth([_, ...rest], i) -> nth(rest, i - 1);
+
+    // A clause may have a block for its body; a tuple keeps its parentheses.
+    export function describe(r: Result<int, string>): string;
+    function describe((:ok, n)) -> "got ${n}";
+    function describe((:error, reason)) {
+        const short = String.length(reason) < 10;
+        return short ? "failed: ${reason}" : "failed";
+    }
+
+    // Comparing two parameters is a guard.
+    export function same(a: int, b: int): bool;
+    function same(a, b) if (a == b) -> true;
+    function same(_, _) -> false;
+
+    // Typed clauses: definitions told apart by their parameter types, each
+    // with its own return type; a call takes the one its arguments fit.
+    export function double(n: int): int -> n * 2;
+    export function double(x: float): float -> x * 2.0;
+    export function double(s: string): string -> "${s}${s}";
+
+    export function demo(): (list<atom>, list<Option<string>>, list<string>, bool, list<atom>, int, (int, float, string), list<int>) {
+        const tally = Tally.start();
+        tally.add(2);
+        tally.add(0);
+        tally.add(3);
+        return (
+            [classify(0), classify(7), classify(42)],
+            [nth(["a", "b", "c"], 2), nth(["a"]), nth(["a"], index: -1)],
+            [describe((:ok, 1)), describe((:error, "no"))],
+            same(4, 4),
+            [Rect(w: 0, h: 3).kind(), Rect(w: 2, h: 2).kind(), Rect(w: 2, h: 5).kind()],
+            tally.get(),
+            (double(3), double(1.5), double("ab")),
+            List.map([1, 2], double),                     // the `int` definition
+        );
+    }
+}

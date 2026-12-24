@@ -37,6 +37,9 @@ pub struct Sig {
     /// The parameters' defaults (`greeting: string = "Hello"`), parsed and
     /// not yet checked; empty when none has one.
     pub defaults: Vec<Option<Expr>>,
+    /// For typed clauses: each definition's parameter types and return type
+    /// (a call takes the one its arguments fit).
+    pub overloads: Vec<(Vec<Type>, Type)>,
 }
 
 /// The key of a struct's own entry in its interface (no function has a
@@ -128,8 +131,17 @@ pub fn interface(module: &Module) -> Interface {
                 inline: f.inline,
                 fields: None,
                 handler: f.handler.clone(),
-                names: f.params.iter().map(|p| p.name.clone()).collect(),
+                // Each typed clause names its parameters its own way.
+                names: if f.clauses == Clauses::Typed { Vec::new() } else { f.params.iter().map(|p| p.shown().to_string()).collect() },
                 defaults: defaults_of(&f.params),
+                overloads: if f.clauses == Clauses::Typed {
+                    (1..)
+                        .map_while(|i| module.functions.iter().find(|g| g.name == format!("{}@{i}", f.name)))
+                        .map(|g| (g.params.iter().map(|p| p.ty.clone()).collect(), g.ret.clone()))
+                        .collect()
+                } else {
+                    Vec::new()
+                },
             };
             (f.name.clone(), sig)
         })
@@ -150,6 +162,7 @@ pub fn interface(module: &Module) -> Interface {
             handler: None,
             names: Vec::new(),
             defaults: Vec::new(),
+            overloads: Vec::new(),
         };
         if module.server {
             out.insert(SERVER.to_string(), sig.clone());
@@ -199,6 +212,7 @@ pub fn interface(module: &Module) -> Interface {
             handler: None,
             names: Vec::new(),
             defaults: Vec::new(),
+            overloads: Vec::new(),
         };
         out.insert("start".to_string(), base.clone());
         out.insert(SUPERVISOR.to_string(), Sig { fields: Some(children), ..base });
@@ -255,8 +269,9 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
                 inline: false,
                 fields: None,
                 handler: None,
-                names: f.params.iter().map(|p| p.name.clone()).collect(),
+                names: f.params.iter().map(|p| p.shown().to_string()).collect(),
                 defaults: Vec::new(),
+                overloads: Vec::new(),
             };
             (f.name.clone(), sig)
         })
@@ -713,6 +728,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 infer: None,
                 pipe: Default::default(),
                 want: Default::default(),
+                clauses: None,
             };
             let t = ctx.expr(d, &Scopes::new())?;
             coerce(&ty, d, &t)?;
@@ -775,6 +791,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             infer: None,
             pipe: Default::default(),
             want: Default::default(),
+            clauses: (f.clauses != Clauses::None).then_some((f.span, f.clauses)),
         };
         // The body shares the parameters' scope: `let n` cannot redeclare one.
         LETS.with(|l| l.borrow_mut().clear());
@@ -1304,6 +1321,9 @@ struct FnCtx<'a> {
     /// The function type expected where a named function is used as a value
     /// (gives a generic function's type parameters).
     want: std::cell::RefCell<Option<Type>>,
+    /// The span of the `match` a function written as clauses has for its
+    /// body, and how it was written.
+    clauses: Option<(Span, Clauses)>,
 }
 
 /// Whether `e` holds a `_` other than as a direct argument of a `|>` call
@@ -3896,6 +3916,11 @@ impl FnCtx<'_> {
             scopes.push(bound.into_iter().collect());
             if arm.assignable {
                 declare_kinds(scopes, Binding::Let, &names, arm.span);
+                // A clause's names are like parameters: assignable, without
+                // a hint to use `const`.
+                if self.clauses.is_some_and(|(s, _)| s == span) && !names.is_empty() {
+                    LETS.with(|l| l.borrow_mut().pop());
+                }
             }
             let result = (|| -> Result<()> {
                 if let Some(g) = &mut arm.guard {
@@ -3939,19 +3964,37 @@ impl FnCtx<'_> {
             result?;
         }
         // Arms that can never run, and values no arm matches.
+        let clauses = self.clauses.filter(|(s, _)| *s == span).map(|(_, c)| c);
         let mut rows: Vec<Vec<P>> = Vec::new();
         // The `after` arm of a `receive` takes no message.
         for arm in arms.iter().filter(|a| !matches!(a.pattern, Pattern::After(_))) {
             let p = to_p(&arm.pattern);
             if useful(&rows, std::slice::from_ref(&p), std::slice::from_ref(&vt)).is_none() {
-                return Err(CompileError::new("this arm can never run: the arms before it match every value it matches", arm.span));
+                let message = match clauses {
+                    Some(Clauses::Typed) => format!(
+                        "this definition of `{}` can never run: the ones before it take every argument it takes (two definitions with the same types, or types that cannot be told apart at run time)",
+                        self.name
+                    ),
+                    Some(_) => format!("this clause of `{}` can never run: the clauses before it match every value it matches", self.name),
+                    None => "this arm can never run: the arms before it match every value it matches".to_string(),
+                };
+                return Err(CompileError::new(message, arm.span));
             }
             if arm.guard.is_none() {
                 rows.push(vec![p]);
             }
         }
-        if let Some(w) = useful(&rows, &[P::Any], std::slice::from_ref(&vt)) {
+        // A call to typed clauses has arguments that fit one of them.
+        let open = if clauses == Some(Clauses::Typed) { None } else { useful(&rows, &[P::Any], std::slice::from_ref(&vt)) };
+        if let Some(w) = open {
             let missing = w[0].to_string();
+            if clauses.is_some() {
+                let shown = missing.strip_prefix('(').and_then(|m| m.strip_suffix(')')).filter(|_| matches!(vt, Type::Tuple(_))).unwrap_or(&missing);
+                return Err(CompileError::new(
+                    format!("the clauses of `{}` do not cover `{}({shown})`: add a clause for it, or one with `_`", self.name, self.name),
+                    span,
+                ));
+            }
             let msg = if missing == "_" {
                 format!("this `{kw}` does not cover every `{vt}`: add a `_ -> ...` arm")
             } else {
@@ -4136,6 +4179,21 @@ impl FnCtx<'_> {
         }
         if !sig.type_params.is_empty() {
             return self.generic_call(name, sig, args, scopes, span);
+        }
+        if !sig.overloads.is_empty() {
+            let mut ats = Vec::new();
+            for (arg, pt) in args.iter_mut().zip(&sig.params) {
+                ats.push(self.expr_expecting(arg, Some(pt), scopes)?);
+            }
+            let (k, ret) = pick_overload(name, &sig.overloads, &ats, span)?;
+            // A definition taken after converting (`int` to `float`): the
+            // arguments are converted, so the right clause runs.
+            if let Some(k) = k {
+                for ((arg, at), pt) in args.iter_mut().zip(&ats).zip(&sig.overloads[k].0) {
+                    coerce(pt, arg, at)?;
+                }
+            }
+            return Ok(ret);
         }
         for (arg, pt) in args.iter_mut().zip(&sig.params) {
             let at = self.expr_expecting(arg, Some(pt), scopes)?;
@@ -4330,7 +4388,35 @@ impl FnCtx<'_> {
             Some(Type::Fn(ps, _)) if ps.len() >= required && ps.len() < sig.params.len() => ps.len(),
             _ => sig.params.len(),
         };
-        let (params, ret) = if sig.type_params.is_empty() {
+        let (params, ret) = if !sig.overloads.is_empty() {
+            // Typed clauses: the definition comes from the expected type.
+            match &want {
+                Some(Type::Fn(ps, _)) if ps.len() == sig.params.len() && !ps.iter().any(has_unknown_var) => {
+                    let (k, _) = pick_overload(&shown, &sig.overloads, ps, span)?;
+                    let k = k.unwrap_or_else(|| {
+                        let fits = |(params, _): &&(Vec<Type>, Type)| params.iter().zip(ps).all(|(p, a)| fits_type(p, a, true));
+                        sig.overloads.iter().position(|o| fits(&o)).unwrap_or(0)
+                    });
+                    // One definition only: a union argument covered by several
+                    // definitions needs a lambda.
+                    if !sig.overloads[k].0.iter().zip(ps).all(|(p, a)| fits_type(p, a, false)) {
+                        return Err(CompileError::new(
+                            format!("no single definition of `{shown}` takes `({})`: write a lambda that calls it", ps.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ")),
+                            span,
+                        ));
+                    }
+                    sig.overloads[k].clone()
+                }
+                _ => {
+                    return Err(CompileError::new(
+                        format!(
+                            "`{shown}` has several definitions, told apart by their parameter types: use it where the function type is known, as in `List.map([1, 2], {shown})`, or write a lambda"
+                        ),
+                        span,
+                    ))
+                }
+            }
+        } else if sig.type_params.is_empty() {
             (sig.params.clone(), sig.ret.clone())
         } else {
             // The type parameters come from the expected function type.
@@ -4450,6 +4536,7 @@ impl FnCtx<'_> {
             infer: infer.then(|| std::cell::RefCell::new(Vec::new())),
             pipe: Default::default(),
             want: Default::default(),
+            clauses: None,
         };
         let known = lam.ret.clone().or(exp_ret.filter(|t| !has_unknown_var(t)));
         let ret = match known {
@@ -5099,6 +5186,71 @@ fn shorthand_hint(mut err: CompileError, entries: &[(Expr, Expr)]) -> CompileErr
 /// their common type (numbers mix to float), else the union of their types if
 /// it is allowed. With `widen_first`, atom literal types count as `atom` first
 /// (`[:a, :b]` is a `list<atom>`).
+/// Whether a value of type `got` fits a parameter of type `want`; with
+/// `loose`, also after a conversion (`int` to `float`).
+fn fits_type(want: &Type, got: &Type, loose: bool) -> bool {
+    let mut probe = Expr::new(ExprKind::Var("probe@".into()), Span::default());
+    probe.ty = Some(got.clone());
+    coerce(want, &mut probe, got).is_ok() && (loose || matches!(probe.kind, ExprKind::Var(_)))
+}
+
+/// The definition of typed clauses a call with arguments of types `args`
+/// takes, for each combination of the members of union arguments: one
+/// whose types fit exactly, or else one that fits after converting `int`
+/// to `float`. Gives the result type (the union of the definitions'
+/// return types) and, when the arguments must be converted, the one
+/// definition they convert to.
+fn pick_overload(name: &str, overloads: &[(Vec<Type>, Type)], args: &[Type], span: Span) -> Result<(Option<usize>, Type)> {
+    let mut combos: Vec<Vec<Type>> = vec![Vec::new()];
+    for a in args {
+        let members = a.members();
+        combos = combos.iter().flat_map(|c| members.iter().map(move |m| [c.clone(), vec![m.clone()]].concat())).collect();
+        if combos.len() > 256 {
+            return Err(CompileError::new(format!("the arguments of this call of `{name}` have too many combinations of types to check: give them narrower types"), span));
+        }
+    }
+    let shown = |ts: &[Type]| ts.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ");
+    let mut rets: Vec<Type> = Vec::new();
+    let mut converted = None;
+    for combo in &combos {
+        let fit = |loose: bool| overloads.iter().position(|(ps, _)| ps.iter().zip(combo).all(|(p, c)| fits_type(p, c, loose)));
+        let k = match fit(false) {
+            Some(k) => k,
+            None => match fit(true) {
+                Some(k) if combos.len() == 1 => {
+                    converted = Some(k);
+                    k
+                }
+                _ => {
+                    let takes: Vec<String> = overloads.iter().map(|(ps, _)| format!("`({})`", shown(ps))).collect();
+                    let whole = if combos.len() > 1 { format!(" (for the `({})` among its arguments' types)", shown(combo)) } else { String::new() };
+                    return Err(CompileError::new(
+                        format!("no definition of `{name}` takes `({})`{whole}: its definitions take {}", shown(combo), takes.join(", ")),
+                        span,
+                    ));
+                }
+            },
+        };
+        if !rets.contains(&overloads[k].1) {
+            rets.push(overloads[k].1.clone());
+        }
+    }
+    let ret = if rets.len() == 1 {
+        rets.pop().unwrap()
+    } else {
+        Type::union(rets.clone()).map_err(|_| {
+            CompileError::new(
+                format!(
+                    "the definitions of `{name}` this call can take return types that cannot be told apart at run time: {}",
+                    rets.iter().map(|t| format!("`{t}`")).collect::<Vec<_>>().join(", ")
+                ),
+                span,
+            )
+        })?
+    };
+    Ok((converted, ret))
+}
+
 fn join(items: &mut [&mut Expr], types: &[Type], widen_first: bool) -> Result<Type> {
     if items.is_empty() {
         return Ok(Type::Void);

@@ -952,6 +952,7 @@ fn server_module(module: &Module) -> Module {
                     ret,
                     receives: None,
                     handler: None,
+                    clauses: Clauses::None,
                     body: vec![Stmt::Return { value: Some(call), span }],
                     span,
                 });
