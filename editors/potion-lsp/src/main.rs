@@ -340,7 +340,7 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     .or_else(|| match_case_completions(text, here.as_deref(), tdp))
                     .or_else(|| namespace_completions(text, tdp, here.as_deref()))
                     .or_else(|| dot_completions(text, here.as_deref(), tdp))
-                    .or_else(|| remote_completions(text, tdp))
+                    .or_else(|| remote_completions(text, tdp).map(|items| if in_pure_function(text, tdp.position) { pure_remote_items(text, tdp, items) } else { items }))
                     .or_else(|| after_dot.then(Vec::new))
                     .unwrap_or_else(|| {
                     let mut items = named_argument_completions(docs, tdp);
@@ -349,6 +349,10 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     items.extend(ctor_completions(text, here.as_deref(), tdp).unwrap_or_default());
                     items.extend(completions(text));
                     extern_body_completions(text, tdp.position, &mut items);
+                    // In a pure function: only the functions that work there.
+                    if in_pure_function(text, tdp.position) {
+                        items.retain(|i| !matches!(i.kind, Some(CompletionItemKind::FUNCTION | CompletionItemKind::METHOD)) || callable_from_pure(i.detail.as_deref()));
+                    }
                     if let Some(here) = &here {
                         items.extend(module_completions(text, here));
                     }
@@ -1784,6 +1788,79 @@ fn remote_completions(text: &str, tdp: &TextDocumentPositionParams) -> Option<Ve
     potion_module_completions(text, &here, &module)
 }
 
+/// Whether `pos` is in the body of a `pure function`.
+fn in_pure_function(text: &str, pos: Position) -> bool {
+    let Some(r) = resolve::resolve(text) else { return false };
+    let here = (pos.line as usize + 1, pos.character as usize);
+    let at = |k: usize| r.tokens.get(k).map(|t| (t.line, t.col)).unwrap_or((usize::MAX, 0));
+    let txt = |k: usize| r.tokens.get(k).map(|t| t.text.as_str()).unwrap_or("");
+    for i in 1..r.tokens.len() {
+        if txt(i) != "function" || txt(i - 1) != "pure" {
+            continue;
+        }
+        // the body: `{ ... }` or `-> ...;`, after the parameters
+        let mut d = 0i32;
+        let mut k = i + 1;
+        while k < r.tokens.len() {
+            match txt(k) {
+                "(" | "[" | "<" => d += 1,
+                ")" | "]" | ">" => d -= 1,
+                "{" | "->" | ";" if d <= 0 => break,
+                _ => {}
+            }
+            k += 1;
+        }
+        let end = match txt(k) {
+            "{" => {
+                let mut d = 0i32;
+                let mut e = k;
+                while e < r.tokens.len() {
+                    match txt(e) {
+                        "{" => d += 1,
+                        "}" => {
+                            d -= 1;
+                            if d == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    e += 1;
+                }
+                e
+            }
+            "->" => (k..r.tokens.len()).find(|&e| txt(e) == ";").unwrap_or(r.tokens.len()),
+            _ => continue,
+        };
+        // (the end token's own line counts, for a line being typed)
+        if at(k) < here && (here <= at(end) || end >= r.tokens.len()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A function's detail as completion shows it: pure, or a lib function
+/// marked `portable`.
+fn callable_from_pure(detail: Option<&str>) -> bool {
+    detail.is_some_and(|d| d.split_whitespace().take_while(|w| !w.starts_with(['(', '<'])).any(|w| matches!(w, "pure" | "portable")))
+}
+
+/// After `Int.` in a pure function: portable or pure functions, or all of
+/// an `extern rust` module of this file.
+fn pure_remote_items(text: &str, tdp: &TextDocumentPositionParams, mut items: Vec<CompletionItem>) -> Vec<CompletionItem> {
+    let line = text.lines().nth(tdp.position.line as usize).unwrap_or("");
+    let col = utf16_to_char_col(line, tdp.position.character as usize);
+    let before: String = line.chars().take(col).collect();
+    let before = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').strip_suffix('.').unwrap_or("");
+    let module: String = before.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<Vec<_>>().into_iter().rev().collect();
+    let rust = document_symbols(text).into_iter().any(|m| m.name == module && m.detail.as_deref().is_some_and(|d| d.starts_with("extern rust")));
+    if !rust {
+        items.retain(|i| !matches!(i.kind, Some(CompletionItemKind::FUNCTION | CompletionItemKind::METHOD)) || callable_from_pure(i.detail.as_deref()));
+    }
+    items
+}
+
 /// After `Math.` / `System.Math.` / `System.`: the exported functions of the
 /// Potion module it means, and the modules and namespaces inside the
 /// namespace it means.
@@ -1916,7 +1993,8 @@ fn module_exports(target: &Path) -> Option<Vec<CompletionItem>> {
                     label: f.name.clone(),
                     kind: Some(CompletionItemKind::FUNCTION),
                     detail: Some(format!(
-                        "{}({}): {}",
+                        "{}{}({}): {}",
+                        if f.portable { "portable " } else { "" },
                         if f.pure { "pure " } else { "" },
                         params.join(", "),
                         type_name(&f.ret)
@@ -2773,7 +2851,7 @@ fn warning_range(text: &str, line: usize, col: usize) -> Range {
             let (a, b) = (token_range(text, &tokens[i]), token_range(text, &tokens[end]));
             Range::new(a.start, b.end)
         }
-        Some((_, "export" | "pure" | "inline" | "function")) | None => function_name_range(text, line, col)
+        Some((_, "export" | "portable" | "pure" | "inline" | "function")) | None => function_name_range(text, line, col)
             .unwrap_or_else(|| span_range(text, line, col)),
         Some(_) => span_range(text, line, col),
     }
@@ -3366,7 +3444,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             // Modifiers before `function`: `export`? `pure`/`native`/`inline`?
             let mut visibility = String::new();
             for k in i.saturating_sub(2)..i {
-                if matches!(toks[k].text.as_str(), "export" | "pure" | "unchecked" | "native" | "inline") {
+                if matches!(toks[k].text.as_str(), "export" | "portable" | "pure" | "unchecked" | "native" | "inline") {
                     visibility.push_str(&toks[k].text);
                     visibility.push(' ');
                 }
@@ -3407,8 +3485,8 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
 
 // ---------- completion ----------
 
-const KEYWORDS: [&str; 30] = [
-    "module", "struct", "extern", "unchecked", "export", "pure", "inline", "function", "return", "let", "if", "else", "true", "false",
+const KEYWORDS: [&str; 31] = [
+    "module", "struct", "extern", "unchecked", "export", "portable", "pure", "inline", "function", "return", "let", "if", "else", "true", "false",
     "namespace", "use", "match", "type", "receive", "receives", "spawn", "after", "for", "in", "while", "const", "break", "continue", "try", "raise",
 ];
 /// In a Potion body of an `extern rust` function: the block's functions
@@ -3920,6 +3998,23 @@ mod tests {
                 "export call describe(state: Mem): string -> ",
             ]
         );
+    }
+
+    #[test]
+    fn pure_completion() {
+        let src = "module R {\n    function log(x: int): int -> x;\n\n    export pure function helper(x: int): int -> x * 2;\n\n    export pure function f(a: int): int {\n        \n        return a;\n    }\n\n    export function g(a: int): int {\n        \n        return log(a);\n    }\n}\n";
+        assert!(in_pure_function(src, Position::new(6, 8)));
+        assert!(!in_pure_function(src, Position::new(11, 8)));
+        assert!(!in_pure_function(src, Position::new(1, 30)));
+        assert!(in_pure_function(src, Position::new(3, 50)));
+        assert!(callable_from_pure(Some("portable (n: int): int")));
+        assert!(callable_from_pure(Some("export pure (x: int): int")));
+        assert!(!callable_from_pure(Some("(s: string): Option<pure>")));
+        assert!(!callable_from_pure(Some("export (x: int): int")));
+        // lib functions show the mark
+        let int = module_exports(&lib_file("Int").unwrap()).unwrap();
+        let abs = int.iter().find(|i| i.label == "abs").unwrap();
+        assert!(abs.detail.as_deref().unwrap().starts_with("portable "));
     }
 
     #[test]
