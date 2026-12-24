@@ -439,8 +439,26 @@ fn pure_data_native_and_beam_agree() {
         }
         return best;
     }
+
+    // `==` on compound values tells 0.0 and -0.0 apart, as `=:=` does.
+    export function eqt(a: float, b: float): bool {
+        return (a, 1) == (b, 1) && Pt(a, y: 1.0) == Pt(b, y: 1.0);
+    }
+
+    export function later(t: (int, int), n: int): int {
+        const (a, b) = t;
+        let x = a;
+        for (const i in 1..n) {
+            x *= 3;
+        }
+        return x + b;
+    }
 }
-struct Pt(x: float, y: float);
+struct Pt(x: float, y: float) {
+    export pure function norm(p: Pt): float {
+        return Float.abs(p.x) + Float.abs(p.y);
+    }
+}
 "#;
     let checks = [
         "'Potion.PureData':demo() =:= {6.0, {ok, 30}, {error, division_by_zero}, 7, 3, #{'__struct__' => 'Elixir.Potion.Vec2', x => 1.5, y => 0.0}, first, 0}",
@@ -461,6 +479,9 @@ struct Pt(x: float, y: float);
         "'Potion.Data2':inc({ok, 1180591620717411303424}) =:= 1180591620717411303425",
         "'Potion.Data2':grow(3) =:= {ok, 27}",
         "'Potion.Data2':grow(60) =:= {ok, 42391158275216203514294433201}",
+        "{'Potion.Data2':eqt(0.0, -0.0), 'Potion.Data2':eqt(1.5, 1.5)} =:= {false, true}",
+        "{'Potion.Data2':later({1, 7}, 50), 'Potion.Data2':later({2, 7}, 3)} =:= {717897987691852588770256, 61}",
+        "'Potion.Pt':norm(#{'__struct__' => 'Elixir.Potion.Pt', x => -3.0, y => 4.0}) =:= 7.0",
     ];
     for mode in ALL_MODES {
         let dir = out_dir(&format!("pure-data-{mode:?}"));
@@ -476,7 +497,7 @@ struct Pt(x: float, y: float);
                 build_nif(out, &dir);
             }
         }
-        let mut all = vec![mode.probe("PureData"), mode.probe("Data2")];
+        let mut all = vec![mode.probe("PureData"), mode.probe("Data2"), mode.probe("Pt")];
         all.extend(checks.iter().map(|c| c.to_string()));
         assert_erlang(&dir, &all.iter().map(String::as_str).collect::<Vec<_>>());
     }
@@ -2700,7 +2721,7 @@ module Shop {
         ("struct User(name: string) { export function f(): int { return 1; } age: int } module M { }", "a struct's fields go in its parentheses"),
         ("struct User { name: string, age: int } module M { }", "the fields go in parentheses: `struct User(name: string, age: int) { functions }`"),
         ("struct User(name: string) module M { }", "`{` with the struct's functions, or `;`"),
-        ("struct User(name: string) { pure function f(): int64 { return 1; } } module M { }", "a struct's functions cannot be `pure` yet"),
+        ("struct User(name: string) { pure function f(u: User): int64 { return 1; } } module M { }", "cannot use `string` in a pure function yet"),
         ("module M { function f(u: User) { } }", "unknown type `User`"),
     ] {
         let err = compile_error(&[("M.potion", src)], &potion::Options::default());

@@ -176,8 +176,27 @@ pub fn rust_type(t: &Type) -> String {
     };
     // Named before its parts, so a type that contains itself would end.
     REG.with(|r| r.borrow_mut().names.insert(key, name.clone()));
-    let derive = if is_copy(t) { "#[derive(Clone, Copy, PartialEq)]" } else { "#[derive(Clone, PartialEq)]" };
+    // (`==` is written by hand: a float in it compares by its bits.)
+    let derive = if is_copy(t) { "#[derive(Clone, Copy)]" } else { "#[derive(Clone)]" };
     let mut d = String::new();
+    let same = match t {
+        Type::AtomLit(_) => "true".to_string(),
+        Type::Tuple(ts) => {
+            let parts: Vec<String> = (0..ts.len()).map(|i| format!("self.{i}.same(&o.{i})")).collect();
+            if parts.is_empty() { "true".to_string() } else { parts.join(" && ") }
+        }
+        Type::Union(ms) => {
+            let arms: String = (0..ms.len()).map(|i| format!("({name}::V{i}(a), {name}::V{i}(b)) => a.same(b), ")).collect();
+            format!("match (self, o) {{ {arms}_ => false }}")
+        }
+        Type::Struct(..) => {
+            let parts: Vec<String> = fields(t).iter().map(|(f, _)| format!("self.f_{f}.same(&o.f_{f})")).collect();
+            if parts.is_empty() { "true".to_string() } else { parts.join(" && ") }
+        }
+        _ => unreachable!(),
+    };
+    writeln!(d, "impl Same for {name} {{\n    fn same(&self, o: &Self) -> bool {{ {same} }}\n}}").unwrap();
+    writeln!(d, "impl PartialEq for {name} {{\n    fn eq(&self, o: &Self) -> bool {{ self.same(o) }}\n}}").unwrap();
     match t {
         Type::AtomLit(a) => {
             let atom = atom(a);

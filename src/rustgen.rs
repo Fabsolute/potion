@@ -526,6 +526,23 @@ impl Cx {{
     }}
 }}
 
+/// `=:=`: floats are the same when their bits are (`0.0` is not `-0.0`).
+trait Same {{
+    fn same(&self, o: &Self) -> bool;
+}}
+impl Same for f64 {{
+    fn same(&self, o: &Self) -> bool {{ self.to_bits() == o.to_bits() }}
+}}
+impl Same for i64 {{
+    fn same(&self, o: &Self) -> bool {{ self == o }}
+}}
+impl Same for bool {{
+    fn same(&self, o: &Self) -> bool {{ self == o }}
+}}
+impl Same for rustler::Atom {{
+    fn same(&self, o: &Self) -> bool {{ self == o }}
+}}
+
 #[inline(always)]
 fn fin(x: f64) -> R<f64> {{
     if x.is_finite() {{ Ok(x) }} else {{ Err(Fb::BadArith) }}
@@ -1687,8 +1704,15 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
         },
         ExprKind::Float(text) => format!("{text}_f64"),
         ExprKind::Bool(b) => b.to_string(),
-        ExprKind::Var(name) if crate::rusttypes::is_copy(&ty()) => var(name),
-        ExprKind::Var(name) => format!("{}.clone()", var(name)),
+        // (From the type the variable was given here, should the type
+        // checker have narrowed it otherwise.)
+        ExprKind::Var(name) => {
+            let code = if crate::rusttypes::is_copy(&ty()) { var(name) } else { format!("{}.clone()", var(name)) };
+            match cx.var_type(name) {
+                Some(t) => conv(&code, &t, &ty()),
+                None => code,
+            }
+        }
         ExprKind::Atom(a) => match ty() {
             Type::Atom => crate::rusttypes::atom(a),
             t => rust_type(&t),

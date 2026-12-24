@@ -353,10 +353,6 @@ pub fn unknown_type(name: &str) -> String {
     )
 }
 
-fn f_pure(functions: &[Function]) -> bool {
-    functions.iter().any(|f| f.pure)
-}
-
 fn upper_first(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
@@ -1435,10 +1431,6 @@ impl Parser {
             functions.append(&mut self.extra);
         }
         self.expect(Tok::RBrace)?;
-        if is_struct && f_pure(&functions) {
-            let f = functions.iter().find(|f| f.pure).unwrap();
-            return Err(CompileError::new("a struct's functions cannot be `pure` yet: pure functions run natively, without structs", f.span));
-        }
         Ok(Module {
             name,
             namespace: None,

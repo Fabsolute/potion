@@ -19,6 +19,7 @@ front end (`src/main.rs`).
 | `externs.rs` | finds and merges shared `extern` declarations |
 | `codegen.rs` | Erlang abstract format and Elixir bridge modules |
 | `rustgen.rs` | Rust code for pure functions |
+| `rusttypes.rs` | Rust types for the tuples, unions and structs of pure functions |
 | `project.rs` | `potion.toml` |
 | `deps.rs` | Hex packages through a hidden Mix project |
 | `foreign.rs` | a project's `.erl` and `.ex` files, bridges, cleaning stale output |
@@ -106,6 +107,12 @@ into one crate per module under `_build/native/<Module>/`:
   `p_<Module>__<function>` (dots in the module name become `_`) that returns
   a `Result`. Integer arithmetic uses checked operations; float results are
   checked for being finite.
+- Atom literal types, tuples, unions and structs become Rust types of their
+  own (`rusttypes.rs`: `L<n>`, `T<n>`, `U<n>` enums, `S<n>`), each with an
+  `Encoder` and `Decoder` for the same BEAM term, and an `==` that compares
+  floats by their bits. Union subtyping is an explicit `conv` in the code.
+  A generic `portable` lib function gets one Rust copy (`..__m<n>`) for each
+  set of types it is called with.
 - Only functions reachable from the BEAM are exported as NIFs. Pure calls to
   other modules are compiled into the same crate.
 - Self tail calls become loops. Functions that are part of a call cycle keep
