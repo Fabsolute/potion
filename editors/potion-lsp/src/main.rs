@@ -339,7 +339,15 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                 let items = in_string_text(text, tdp).then(Vec::new)
                     .or_else(|| match_case_completions(text, here.as_deref(), tdp))
                     .or_else(|| namespace_completions(text, tdp, here.as_deref()))
-                    .or_else(|| dot_completions(text, here.as_deref(), tdp))
+                    .or_else(|| {
+                        // (in a pure function: fields, and only pure functions)
+                        dot_completions(text, here.as_deref(), tdp).map(|mut items| {
+                            if in_pure_function(text, tdp.position) {
+                                items.retain(|i| !matches!(i.kind, Some(CompletionItemKind::FUNCTION | CompletionItemKind::METHOD)) || callable_from_pure(i.detail.as_deref()));
+                            }
+                            items
+                        })
+                    })
                     .or_else(|| remote_completions(text, tdp).map(|items| if in_pure_function(text, tdp.position) { pure_remote_items(text, tdp, items) } else { items }))
                     .or_else(|| after_dot.then(Vec::new))
                     .unwrap_or_else(|| {
@@ -4015,6 +4023,12 @@ mod tests {
         let int = module_exports(&lib_file("Int").unwrap()).unwrap();
         let abs = int.iter().find(|i| i.label == "abs").unwrap();
         assert!(abs.detail.as_deref().unwrap().starts_with("portable "));
+        // `p.` on a struct in a pure function: what the filter keeps
+        let st = "struct Vec2(x: float) {\n    export pure function length(v: Vec2): float -> v.x;\n    export function show(v: Vec2): string -> \"\";\n}\n\nmodule D {\n    export pure function f(p: Vec2): float {\n        p.\n        return 0.0;\n    }\n}\n";
+        let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///D.potion".parse().unwrap() }, position: Position::new(7, 10) };
+        assert!(in_pure_function(st, tdp.position));
+        let kept: Vec<String> = dot_completions(st, None, &tdp).unwrap().into_iter().filter(|i| !matches!(i.kind, Some(CompletionItemKind::FUNCTION | CompletionItemKind::METHOD)) || callable_from_pure(i.detail.as_deref())).map(|i| i.label).collect();
+        assert_eq!(kept, ["x", "length"]);
     }
 
     #[test]
