@@ -86,7 +86,24 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
         let starts_atom = c == ':'
             && atom_context
             && chars.get(i + 1).is_some_and(|n| n.is_alphabetic() || *n == '_' || *n == '"');
-        let kind = if c == '"' || (starts_atom && chars[i + 1] == '"') {
+        let kind = if c == 'r' && chars.get(i + 1) == Some(&'"') {
+            // `r"\d+"i`: a regex, raw (only `\"` does not end it), and its
+            // flags right after the closing quote.
+            i += 2;
+            loop {
+                match chars.get(i) {
+                    None | Some('\n') => return Err(FormatError { message: "unterminated regex literal".into(), line }),
+                    Some('"') => break,
+                    Some('\\') if chars.get(i + 1).is_some_and(|n| *n != '\n') => i += 2,
+                    _ => i += 1,
+                }
+            }
+            i += 1;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            Kind::Str
+        } else if c == '"' || (starts_atom && chars[i + 1] == '"') {
             if c == ':' {
                 i += 1;
             }
@@ -1465,5 +1482,12 @@ return n;
         let want = "module M {\n    export function nth<T>(xs: list<T>, index: int): Option<T> match {\n        ([], _) -> :none,\n        ([x, ..._], 0) -> (:ok, x),\n        _ -> :none,\n    }\n    export function classify(n: int): atom match { 0 -> :zero, 1..9 -> :digit, _ -> :other } // c\n    function g(x: int) match {\n        0 -> {\n            log(x);\n        }\n        _ -> log(x),\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn regex_literals() {
+        let src = "module M {\nexport function f(word: regex = r\"\\w+\"): bool {\nreturn \"a\" |> Regex.matches(r\"^te\\\"a${x}\\\\\"im) && g(r\"[,;]\\s*\");\n}\n}\n";
+        let want = "module M {\n    export function f(word: regex = r\"\\w+\"): bool {\n        return \"a\" |> Regex.matches(r\"^te\\\"a${x}\\\\\"im) && g(r\"[,;]\\s*\");\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
     }
 }
