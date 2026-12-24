@@ -3806,3 +3806,63 @@ module M {
             (integer))
           (return_statement
             (integer)))))))
+
+================
+Assigning fields and keys
+================
+
+module M {
+    function f(): int {
+        order.user.age = 37;
+        state.by_name[name] += 1;
+        state.count++;
+        for (let i = 0; i < 3; m[i]--) {
+        }
+        return 0;
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier))
+        (block
+          (assignment_statement
+            (field_expression
+              (field_expression
+                (identifier)
+                (field_name))
+              (field_name))
+            (integer))
+          (assignment_statement
+            (index_expression
+              (field_expression
+                (identifier)
+                (field_name))
+              (identifier))
+            (integer))
+          (assignment_statement
+            (field_expression
+              (identifier)
+              (field_name)))
+          (for_statement
+            (counter
+              (identifier)
+              (integer))
+            (binary_expression
+              (identifier)
+              (integer))
+            (step
+              (index_expression
+                (identifier)
+                (identifier)))
+            (block))
+          (return_statement
+            (integer)))))))

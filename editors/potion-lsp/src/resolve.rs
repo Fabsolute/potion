@@ -1421,11 +1421,62 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             // `for p in xs, q in 1..3 if c { ... }`, `[for ... => e]`,
             // `{for ... => [k]: v}`: the patterns' names last until the end
             // of the body, or of the brackets.
-            if t.text == "for" && t.kind == Kind::Word && !(j > 0 && matches!(txt(j - 1), "." | "function")) {
-                let bracketed = j > 0 && matches!(txt(j - 1), "[" | "{");
+            let is_for = t.text == "for" && t.kind == Kind::Word && !(j > 0 && matches!(txt(j - 1), "." | "function"));
+            // `for (let i = 0; i < n; i++) { ... }`: the counter lasts
+            // until the end of the body.
+            if is_for && txt(j + 1) == "(" && txt(j + 2) == "let" && tokens.get(j + 3).is_some_and(is_ident) && matches!(txt(j + 4), "=" | ":") {
+                let keep = scopes.len();
+                let id = symbols.len();
+                symbols.push(Symbol { name: tokens[j + 3].text.clone(), kind: SymKind::Variable, def: j + 3 });
+                refs.insert(j + 3, id);
+                scopes.push(HashMap::from([(tokens[j + 3].text.clone(), id)]));
+                let close = matching_close(&tokens, j + 1);
+                let end = if txt(close + 1) == "{" { matching_close(&tokens, close + 1) + 1 } else { close };
+                lambdas.push((end, keep));
+                if j >= 2 && txt(j - 1) == ":" && tokens.get(j - 2).is_some_and(is_ident) {
+                    let id = symbols.len();
+                    symbols.push(Symbol { name: tokens[j - 2].text.clone(), kind: SymKind::Label, def: j - 2 });
+                    refs.insert(j - 2, id);
+                    labels.push((tokens[j - 2].text.clone(), id, end));
+                }
+                j += 4;
+                continue;
+            }
+            // `[x in xs -> v]`, `{(k, v) in m -> [k]: v}`
+            let comprehension = matches!(t.text.as_str(), "[" | "{") && t.kind == Kind::Punct && {
+                let close = matching_close(&tokens, j);
+                let mut k = j + 1;
+                let mut seen_in = false;
+                let mut found = false;
+                while k < close {
+                    match txt(k) {
+                        "(" | "[" | "{" => k = matching_close(&tokens, k),
+                        "in" if tokens[k].kind == Kind::Word => seen_in = true,
+                        "->" if seen_in => {
+                            found = true;
+                            break;
+                        }
+                        "," | ";" | "=>" | "->" if !seen_in => break,
+                        _ => {}
+                    }
+                    k += 1;
+                }
+                found
+            };
+            if is_for || comprehension {
+                // (old spelling: `[for ...]`)
+                let bracketed = comprehension || (j > 0 && matches!(txt(j - 1), "[" | "{"));
+                let open_at = if comprehension { j } else { j.saturating_sub(1) };
                 let keep = scopes.len();
                 scopes.push(HashMap::new());
-                let mut p = j + 1;
+                // `for (const x in xs)`: past the binding.
+                let mut p = if !comprehension && txt(j + 1) == "(" && matches!(txt(j + 2), "let" | "const") {
+                    // (the binding word is not a `let` statement)
+                    for_skips.insert(j + 2, j + 3);
+                    j + 3
+                } else {
+                    j + 1
+                };
                 let mut end = None;
                 loop {
                     let inn = scan_to(&tokens, p, &["in"]);
@@ -1439,7 +1490,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     let mut d = 0usize;
                     while k < tokens.len() {
                         let s = txt(k);
-                        if d == 0 && (matches!(s, "," | "if" | "=>" | ";") || (s == "{" && !opens_map(txt(k - 1)))) {
+                        if d == 0 && (matches!(s, "," | "if" | "=>" | "->" | ";") || (s == "{" && !opens_map(txt(k - 1)))) {
                             break;
                         }
                         match s {
@@ -1461,14 +1512,18 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     }
                     if !bracketed {
                         // The body: after `if filter`, the block.
-                        let body = if txt(k) == "{" { k } else { scan_to(&tokens, k, &["{"]) };
+                        let mut body = if txt(k) == "{" { k } else { scan_to(&tokens, k, &["{"]) };
+                        // `for (const x in xs if c) {`: past the `)`
+                        if txt(body) == ")" {
+                            body += 1;
+                        }
                         if txt(body) == "{" {
                             end = Some(matching_close(&tokens, body) + 1);
                         }
                     }
                     break;
                 }
-                let end = if bracketed { matching_close(&tokens, j - 1) } else { end.unwrap_or(tokens.len()) };
+                let end = if bracketed { matching_close(&tokens, open_at) } else { end.unwrap_or(tokens.len()) };
                 lambdas.push((end, keep));
                 if !bracketed && j >= 2 && txt(j - 1) == ":" && tokens.get(j - 2).is_some_and(is_ident) {
                     let id = symbols.len();
@@ -1638,10 +1693,19 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 // `if let pattern = value { ... }`: the names are visible in
                 // the first block only.
                 // `while let pattern = value { ... }` likewise.
-                "let" if j > 0 && matches!(txt(j - 1), "if" | "while") => {
+                // `if (const p = v) {`, `while (let p = v) {` likewise.
+                "let" | "const"
+                    if j > 0
+                        && (matches!(txt(j - 1), "if" | "while")
+                            || (j > 1 && txt(j - 1) == "(" && matches!(txt(j - 2), "if" | "while"))) =>
+                {
                     let eq = scan_to(&tokens, j + 1, &["="]);
                     let names = bind_pattern(&tokens, j + 1, eq, SymKind::Variable, &mut symbols, &mut refs, &mut shorthand, &scopes, &structs, &mut remote);
-                    let block = scan_to(&tokens, eq + 1, &["{"]);
+                    let mut block = scan_to(&tokens, eq + 1, &["{"]);
+                    // `if (const p = v) {`: past the `)`
+                    if txt(block) == ")" {
+                        block += 1;
+                    }
                     if_let.push((block, names));
                     j = eq;
                     continue;

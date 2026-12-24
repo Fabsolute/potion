@@ -21,7 +21,7 @@ use lsp_types::notification::{
     PublishDiagnostics,
 };
 use lsp_types::request::{
-    Completion, DocumentHighlightRequest, DocumentSymbolRequest, Formatting, GotoDefinition,
+    CodeActionRequest, Completion, DocumentHighlightRequest, DocumentSymbolRequest, Formatting, GotoDefinition,
     HoverRequest, References, Rename, Request as _,
 };
 use lsp_types::*;
@@ -52,6 +52,7 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
         document_highlight_provider: Some(OneOf::Left(true)),
         rename_provider: Some(OneOf::Left(true)),
         hover_provider: Some(HoverProviderCapability::Simple(true)),
+        code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
         ..Default::default()
     };
     let init = serde_json::json!({
@@ -304,6 +305,10 @@ fn handle_with_parts(docs: &Docs, req: Request) -> Response {
 fn handle_request(docs: &Docs, req: Request) -> Response {
     let id = req.id.clone();
     let result = match req.method.as_str() {
+        CodeActionRequest::METHOD => serde_json::from_value::<CodeActionParams>(req.params).ok().map(|p| {
+            let text = docs.get(&p.text_document.uri.to_string()).map(String::as_str).unwrap_or("");
+            serde_json::to_value(const_actions(text, &p.text_document.uri, &p.context.diagnostics)).unwrap()
+        }),
         Formatting::METHOD => {
             serde_json::from_value::<DocumentFormattingParams>(req.params).ok().map(|p| {
                 let edits = docs
@@ -1326,11 +1331,15 @@ fn match_case_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPos
         }
         k = k.checked_sub(1)?;
     }
-    // `match x {`
-    if k < 2 || r.tokens[k - 2].text != "match" {
+    // `match (x) {` (and the old `match x {`)
+    let var = if k >= 4 && r.tokens[k - 1].text == ")" && r.tokens[k - 3].text == "(" && r.tokens[k - 4].text == "match" {
+        k - 2
+    } else if k >= 2 && r.tokens[k - 2].text == "match" {
+        k - 1
+    } else {
         return None;
-    }
-    let sym = *r.refs.get(&(k - 1))?;
+    };
+    let sym = *r.refs.get(&var)?;
     let lines: Vec<&str> = text.lines().collect();
     let edited = |with: &str| {
         let mut ls: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
@@ -2579,6 +2588,42 @@ fn extern_body_completions(text: &str, pos: Position, items: &mut Vec<Completion
     }
 }
 
+/// On "`x` is never reassigned, use `const`": a quick fix turning the
+/// declaration's `let` into `const` (also in an `if`, `while` or `for` head).
+fn const_actions(text: &str, uri: &Uri, diagnostics: &[Diagnostic]) -> Vec<CodeActionOrCommand> {
+    let Ok(tokens) = potion_fmt::tokenize(text) else { return Vec::new() };
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    for d in diagnostics.iter().filter(|d| d.message.ends_with("reassigned, use `const`")) {
+        let line = d.range.start.line as usize;
+        let col = utf16_to_char_col(lines.get(line).copied().unwrap_or(""), d.range.start.character as usize);
+        let code: Vec<&potion_fmt::Token> = tokens.iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
+        let is_let = |t: &&&potion_fmt::Token| t.kind == potion_fmt::Kind::Word && t.text == "let";
+        let at = code.iter().position(|t| (t.line, t.col) >= (line + 1, col)).unwrap_or(code.len());
+        // The first `let` at or after the warning's start, before its
+        // statement ends, or (in a head, `if (let p = v)`) the one just before.
+        let after = code[at..].iter().take_while(|t| !matches!(t.text.as_str(), ";" | "{")).find(is_let);
+        let before = || code[..at].iter().rev().take_while(|t| !matches!(t.text.as_str(), ";" | "{" | "}")).find(is_let);
+        let Some(t) = after.or_else(before) else {
+            continue;
+        };
+        let l = lines.get(t.line - 1).copied().unwrap_or("");
+        let start = l.chars().take(t.col).map(char::len_utf16).sum::<usize>() as u32;
+        let range = Range::new(Position::new(t.line as u32 - 1, start), Position::new(t.line as u32 - 1, start + 3));
+        #[allow(clippy::mutable_key_type)]
+        let changes = HashMap::from([(uri.clone(), vec![TextEdit { range, new_text: "const".into() }])]);
+        out.push(CodeActionOrCommand::CodeAction(CodeAction {
+            title: "Use `const`".into(),
+            kind: Some(CodeActionKind::QUICKFIX),
+            diagnostics: Some(vec![d.clone()]),
+            edit: Some(WorkspaceEdit { changes: Some(changes), ..Default::default() }),
+            is_preferred: Some(true),
+            ..Default::default()
+        }));
+    }
+    out
+}
+
 fn completions(text: &str) -> Vec<CompletionItem> {
     let mut items: Vec<CompletionItem> = KEYWORDS
         .iter()
@@ -2813,6 +2858,44 @@ mod tests {
     }
 
     #[test]
+    fn new_heads_bind_names() {
+        let src = "module M {\n    function f(xs: list<int>, m: map<string, int>): int {\n        let t = 0;\n        if (const [a, ..._] = xs) {\n            t += a;\n        }\n        for (const n in xs if n > 1) {\n            t += n;\n        }\n        for (let i = 0; i < 3; i++) {\n            t += i;\n        }\n        const c = [k in xs -> k * 2];\n        const d = {(name, p) in m -> [name]: p};\n        return t;\n    }\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        let def = |line: usize, needle: &str, off: usize| {
+            let l = src.lines().nth(line).unwrap();
+            let k = r.token_at(line, l.find(needle).unwrap() + off).unwrap();
+            r.symbols[*r.refs.get(&k).unwrap_or_else(|| panic!("{needle} on {line}"))].def
+        };
+        assert_eq!(def(4, "+= a", 3), def(3, "[a", 1));
+        assert_eq!(def(7, "+= n", 3), def(6, "n in", 0));
+        assert_eq!(def(6, "n > 1", 0), def(6, "n in", 0));
+        assert_eq!(def(10, "+= i", 3), def(9, "i = 0", 0));
+        assert_eq!(def(9, "i++", 0), def(9, "i = 0", 0));
+        assert_eq!(def(12, "k * 2", 0), def(12, "[k", 1));
+        assert_eq!(def(13, "p}", 0), def(13, "p)", 0));
+        assert_eq!(def(13, "[name]", 1), def(13, "(name", 1));
+    }
+
+    #[test]
+    fn let_to_const_quick_fix() {
+        let src = "module W {\n    export function f(xs: list<int>): int {\n        let a = 1;\n        for (let x in xs) {\n            return x;\n        }\n        return a;\n    }\n}\n";
+        let uri: Uri = "file:///W.potion".parse().unwrap();
+        let diags: Vec<Diagnostic> = diagnostics(src).into_iter().filter(|d| d.message.contains("use `const`")).collect();
+        assert_eq!(diags.len(), 2, "{diags:?}");
+        let fixed: Vec<String> = const_actions(src, &uri, &diags)
+            .into_iter()
+            .map(|a| {
+                let CodeActionOrCommand::CodeAction(a) = a else { panic!() };
+                let e = &a.edit.unwrap().changes.unwrap()[&uri][0];
+                let l = src.lines().nth(e.range.start.line as usize).unwrap();
+                let c = e.range.start.character as usize;
+                format!("{}{}{}", &l[..c], e.new_text, &l[c + 3..])
+            })
+            .collect();
+        assert_eq!(fixed, ["        const a = 1;", "        for (const x in xs) {"]);
+    }
+
+    #[test]
     fn extern_rust_bodies() {
         // A body calls the block's functions by bare name; the block still
         // ends at its `}` (bodies have `;` and braces), so `Geo` is the module's.
@@ -2857,7 +2940,7 @@ mod tests {
 
     #[test]
     fn recursive_types() {
-        let src = "module M {\n    export type Tree<T> = (:node, Tree<T>, T, Tree<T>) | :leaf;\n    export function size(t: Tree<int>): int {\n        return match t {\n            :le\n        };\n    }\n}\n";
+        let src = "module M {\n    export type Tree<T> = (:node, Tree<T>, T, Tree<T>) | :leaf;\n    export function size(t: Tree<int>): int {\n        return match (t) {\n            :le\n        };\n    }\n}\n";
         let tdp = TextDocumentPositionParams {
             text_document: TextDocumentIdentifier { uri: "file:///M.potion".parse().unwrap() },
             position: Position::new(4, 15),
@@ -3068,7 +3151,7 @@ mod tests {
             .iter()
             .map(|p| std::fs::read_to_string(p).unwrap())
             .collect();
-        inputs.push("module M{function f(a:int):int{let x=-a*(2+3)-g(a,-1);if !b&&x>=1{return x;}\nelse if x<0{return -x;}else{return 0;}}}".into());
+        inputs.push("module M{function f(a:int):int{let x=-a*(2+3)-g(a,-1);if(!b&&x>=1){x+=1;x++;return x;}\nelse if(x<0){return -x;}else{for(let i=0;i<3;i--){x-=-1;}return 0;}}}".into());
         inputs.push("// c\nmodule M { // x\n\n\n function f(): float { return 1.5e-3*2.0; } // y\n}".into());
         for src in inputs {
             let toks = |s: &str| potion::lexer::lex(s).unwrap().into_iter().map(|t| t.tok).collect::<Vec<_>>();
@@ -3196,7 +3279,7 @@ mod cross_module_tests {
 
     #[test]
     fn only_unused_warnings_fade() {
-        let src = "module M {\n    export function f(x: int): int {\n        spin: while x > 0 {\n            let y = 1;\n        }\n        return x;\n    }\n}\n";
+        let src = "module M {\n    export function f(x: int): int {\n        spin: while (x > 0) {\n            const y = 1;\n        }\n        return x;\n    }\n}\n";
         let d = diagnostics(src);
         let faded: Vec<bool> = d.iter().map(|d| d.tags.is_some()).collect();
         assert!(d.iter().any(|d| d.message.starts_with("label `spin` is never used") && d.tags.is_some()), "{d:?}");
