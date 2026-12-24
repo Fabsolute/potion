@@ -643,8 +643,8 @@ fn binding_type<'a>(
     let def = &r.tokens[sym.def];
     let at = |line: usize, col0: usize| (line, col0 + 1);
     let name_at = at(def.line, def.col);
-    // A plain `let x` is recorded at its `let`.
-    let let_at = (sym.def > 0 && r.tokens[sym.def - 1].text == "let")
+    // A plain `let x` (or `const x`) is recorded at its `let`.
+    let let_at = (sym.def > 0 && matches!(r.tokens[sym.def - 1].text.as_str(), "let" | "const"))
         .then(|| at(r.tokens[sym.def - 1].line, r.tokens[sym.def - 1].col));
     bindings
         .iter()
@@ -2855,6 +2855,16 @@ mod tests {
         // not offered as members
         let labels: Vec<String> = struct_members(src, "Cart", false, false).unwrap().into_iter().map(|i| i.label).collect();
         assert!(!labels.iter().any(|l| l.contains("upgrade") || l.contains("migrate")), "{labels:?}");
+    }
+
+    #[test]
+    fn const_bindings_and_defer_have_types() {
+        let src = "module H {\n    function g(): Result<string, string> {\n        return (:ok, \"f\");\n    }\n\n    function close(f: string) {\n    }\n\n    export function f(): Result<int, string> {\n        const file = g()?;\n        defer close(file);\n        defer {\n            close(file);\n        }\n        return (:ok, 1);\n    }\n}\n";
+        for (line, col) in [(10, 20), (12, 19)] {
+            let h = hover(&Docs::new(), None, src, line, col).unwrap();
+            let HoverContents::Markup(m) = h.contents else { panic!() };
+            assert!(m.value.contains("file: string"), "{}", m.value);
+        }
     }
 
     #[test]
