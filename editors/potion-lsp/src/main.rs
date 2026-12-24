@@ -2850,28 +2850,11 @@ fn match_type(pattern: &str, ty: &str, names: &[String], found: &mut [Option<Str
     }
 }
 
-/// The `//` comment lines right above a declaration, as "\n\n" + text, or
+/// The `///` documentation of a declaration, as "\n\n" + text, or
 /// "" when there are none.
 fn doc_comment(text: &str, r: &resolve::Resolved, sym_id: usize) -> String {
     let line = r.tokens[r.symbols[sym_id].def].line;
-    if let Some(doc) = compiler_doc(text, line) {
-        return format!("\n\n{doc}");
-    }
-    // Until lib uses `///` everywhere: the `//` lines above it too.
-    let lines: Vec<&str> = text.lines().collect();
-    let mut i = line - 1;
-    let mut doc = Vec::new();
-    while i > 0 {
-        i -= 1;
-        let t = lines[i].trim();
-        let Some(c) = t.strip_prefix("///").filter(|c| !c.starts_with('/')).or_else(|| t.strip_prefix("//")) else { break };
-        doc.push(c.strip_prefix(' ').unwrap_or(c));
-    }
-    if doc.is_empty() {
-        return String::new();
-    }
-    doc.reverse();
-    format!("\n\n{}", doc.join("\n"))
+    compiler_doc(text, line).map(|doc| format!("\n\n{doc}")).unwrap_or_default()
 }
 
 /// The `///` documentation, as the compiler's lexer gives it, of the
@@ -3811,12 +3794,16 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 j += 1;
             }
             // Modifiers before `function`: `export`? `pure`/`native`/`inline`?
+            // (all of them: `export portable inline function`)
+            let modifier = |k: usize| matches!(toks[k].text.as_str(), "export" | "portable" | "pure" | "unchecked" | "native" | "inline");
+            let mut first = i;
+            while first > 0 && modifier(first - 1) {
+                first -= 1;
+            }
             let mut visibility = String::new();
-            for k in i.saturating_sub(2)..i {
-                if matches!(toks[k].text.as_str(), "export" | "portable" | "pure" | "unchecked" | "native" | "inline") {
-                    visibility.push_str(&toks[k].text);
-                    visibility.push(' ');
-                }
+            for k in first..i {
+                visibility.push_str(&toks[k].text);
+                visibility.push(' ');
             }
             if aliased {
                 visibility.push_str(&target);
@@ -4383,6 +4370,12 @@ mod tests {
         // lib functions show the mark
         let int = module_exports(&lib_file("Int").unwrap()).unwrap();
         let abs = int.iter().find(|i| i.label == "abs").unwrap();
+        // every modifier: `export portable inline function length`
+        let list = lib_file("List").unwrap();
+        let list_text = std::fs::read_to_string(&list).unwrap();
+        let length = document_symbols(&list_text).into_iter().filter(|m| m.name == "List").flat_map(|m| m.children.unwrap_or_default()).find(|f| f.name == "length").unwrap();
+        let d = length.detail.unwrap();
+        assert!(d.starts_with("export portable inline "), "{d}");
         assert!(abs.detail.as_deref().unwrap().starts_with("portable "));
         // `p.` on a struct in a pure function: what the filter keeps
         let st = "struct Vec2(x: float) {\n    export pure function length(v: Vec2): float -> v.x;\n    export function show(v: Vec2): string -> \"\";\n}\n\nmodule D {\n    export pure function f(p: Vec2): float {\n        p.\n        return 0.0;\n    }\n}\n";
@@ -4503,11 +4496,12 @@ mod tests {
 
     #[test]
     fn doc_comments() {
-        // `///` as the compiler's lexer attaches it; `//` until lib is converted
+        // `///` as the compiler's lexer attaches it
         let src = "/// Areas.\n///\n/// Of figures.\nmodule Area {\n    /// The area of a square.\n    export function square(side: int): int -> side * side;\n\n    // Old style.\n    export function old(n: int): int -> n;\n\n    //// Not a doc.\n    export function none(n: int): int -> square(n) + old(n);\n}\n";
         let col = |needle: &str| src.lines().nth(11).unwrap().find(needle).unwrap() + 1;
         assert_eq!(hover_text_full(src, 11, col("square")), "```potion\nexport function square(side: int): int\n```\n\nThe area of a square.");
-        assert_eq!(hover_text_full(src, 11, col("old")), "```potion\nexport function old(n: int): int\n```\n\nOld style.");
+        // a `//` comment is not documentation
+        assert_eq!(hover_text_full(src, 11, col("old")), "```potion\nexport function old(n: int): int\n```");
         assert_eq!(compiler_doc(src, 4).as_deref(), Some("Areas.\n\nOf figures."));
         assert_eq!(compiler_doc(src, 12), None);
         // a `///` above nothing documentable: the warning covers the comment
