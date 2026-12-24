@@ -142,6 +142,7 @@ impl ExternIndex {
     pub fn scan_project(project: &crate::project::Project) -> ExternIndex {
         // The `test/` folder too: its files are checked as the others.
         let mut files = project.files();
+        files.retain(|p| !project.in_test_dir(p));
         files.extend(project.test_files());
         Self::read(files, true)
     }

@@ -14,7 +14,8 @@
 -define(LIMIT, 60000).
 -define(GONE_WITHIN, 5000).
 
-%% Tests: [{Module, Function, DeclarationName, TestName}], names as binaries.
+%% Tests: [{Module, Function}]. Each result names its test by its place in
+%% the list (from 1).
 main(Tests) ->
     main(Tests, ?LIMIT).
 
@@ -23,10 +24,10 @@ main(Tests, Limit) ->
     %% A failure is shown by its test: OTP's own reports (a crash, a
     %% supervisor ending) would only repeat it.
     logger:add_primary_filter(potion_test, {fun logger_filters:domain/2, {stop, sub, [otp]}}),
-    lists:foreach(fun(T) -> run(T, Limit) end, Tests),
+    lists:foldl(fun(T, I) -> run(T, I, Limit), I + 1 end, 1, Tests),
     halt(0).
 
-run({Module, Function, Decl, Name}, Limit) ->
+run({Module, Function}, Index, Limit) ->
     Before = registered(),
     Runner = self(),
     {Pid, Ref} = spawn_monitor(fun() -> body(Runner, Module, Function) end),
@@ -40,7 +41,7 @@ run({Module, Function, Decl, Name}, Limit) ->
             #{result => timeout, ms => Limit}
         end,
     gone(Before, erlang:monotonic_time(millisecond) + ?GONE_WITHIN),
-    emit(Result#{module => Decl, name => Name}).
+    emit(Result#{index => Index}).
 
 %% The test's process: the result, then the end that takes the processes it
 %% linked along.
@@ -49,14 +50,31 @@ body(Runner, Module, Function) ->
         try Module:Function() of
             _ -> #{result => pass}
         catch
-            error:{'$potion_assert', File, Line, Col, Detail} ->
-                (detail(Detail))#{result => assert, file => File, line => Line, col => Col};
             Class:Reason:Stack ->
-                (place(Stack))#{result => error, class => Class, reason => 'Potion.monitor@':'text@'(Reason)}
+                case failed_assert(Reason, 4) of
+                    {ok, Assert} -> Assert;
+                    none -> (place(Stack))#{result => error, class => Class, reason => 'Potion.monitor@':'text@'(Reason)}
+                end
         end,
     {links, Links} = process_info(self(), links),
     Runner ! {result, self(), Result, [P || P <- Links, is_pid(P)]},
     exit(shutdown).
+
+%% A failed `assert`, maybe inside another error (an `assert` that failed in
+%% a linked process, or in a task that was awaited).
+failed_assert({'$potion_assert', File, Line, Col, Detail}, _) ->
+    {ok, (detail(Detail))#{result => assert, file => File, line => Line, col => Col}};
+failed_assert(_, 0) ->
+    none;
+failed_assert(T, Depth) when is_tuple(T) ->
+    failed_assert(tuple_to_list(T), Depth);
+failed_assert([H | T], Depth) ->
+    case failed_assert(H, Depth - 1) of
+        none -> failed_assert(T, Depth);
+        Found -> Found
+    end;
+failed_assert(_, _) ->
+    none.
 
 detail({compare, Op, Left, Right}) -> #{kind => compare, op => Op, left => show(Left), right => show(Right)};
 detail({no_match, Value}) -> #{kind => no_match, value => show(Value)};
@@ -85,7 +103,10 @@ ended(Pid, Reason) ->
             wait_for(Links),
             Result
     after 0 ->
-        #{result => linked, reason => 'Potion.monitor@':'text@'(Reason)}
+        case failed_assert(Reason, 4) of
+            {ok, Assert} -> Assert;
+            none -> #{result => linked, reason => 'Potion.monitor@':'text@'(Reason)}
+        end
     end.
 
 flush(Pid) ->
@@ -103,10 +124,11 @@ wait_for(Pids) ->
         Refs
     ).
 
-%% Until the names registered during the test are free again (the next test
-%% may start the same servers); past the deadline, their processes are killed.
+%% Until the names of Potion servers and supervisors registered during the
+%% test are free again (the next test may start the same ones); past the
+%% deadline, their processes are killed. Other names (OTP's own) stay.
 gone(Before, Deadline) ->
-    case registered() -- Before of
+    case [N || N <- registered() -- Before, lists:prefix("Potion.", atom_to_list(N))] of
         [] ->
             ok;
         Names ->
@@ -146,8 +168,12 @@ escape($\\) -> "\\\\";
 escape($\n) -> "\\n";
 escape($\r) -> "\\r";
 escape($\t) -> "\\t";
-escape(C) when C < 32 -> io_lib:format("\\u~4.16.0b", [C]);
-escape(C) -> <<C/utf8>>.
+escape(C) when C < 32; C > 126, C < 16#10000 -> io_lib:format("\\u~4.16.0b", [C]);
+escape(C) when C >= 16#10000 ->
+    %% Plain ASCII on any terminal: a pair of UTF-16 halves.
+    D = C - 16#10000,
+    [io_lib:format("\\u~4.16.0b", [16#D800 + (D bsr 10)]), io_lib:format("\\u~4.16.0b", [16#DC00 + (D band 16#3FF)])];
+escape(C) -> [C].
 
 %% A value as Potion writes it: `"text"`, `:ok`, `(1, "a")`, `[1, 2]`,
 %% `User(name: "Ada")`.

@@ -2843,7 +2843,10 @@ partial module Fees {
 - `assert` works anywhere in test files and in the `test/` folder, helper
   functions included, but not in pure functions; elsewhere it is an error.
   `try` does not catch a failed `assert`: to expect an error, take it
-  apart from `try`, as above.
+  apart from `try`, as above. An `assert` that fails in another process
+  fails the test when that process is linked to it (`spawn_link`) or its
+  result awaited (`Task.await`); in a plain `spawn` it ends only that
+  process.
 - Each test runs in a process of its own, one after another. The servers
   and supervisors it starts are linked to it and stop when it ends, before
   the next test starts (their names are fixed). A failed `assert`, an

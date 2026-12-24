@@ -228,7 +228,9 @@ pub fn compile_sources_with(
 /// `source` directories only. One output per file, sorted by path.
 pub fn compile_project(project: &project::Project, options: &Options) -> Result<Vec<CompileOutput>, FileError> {
     let mut sources = Vec::new();
+    // (`test/` is only for tests, also when a source directory holds it.)
     let mut files = project.files();
+    files.retain(|p| !project.in_test_dir(p));
     match options.tests {
         Tests::Leave => files.retain(|p| !partial::is_test_file(p)),
         Tests::Check | Tests::Run => files.extend(project.test_files()),

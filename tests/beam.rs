@@ -4610,6 +4610,33 @@ fn potion_test() {
     assert!(!stderr.contains("warning"), "{stderr}");
     assert!(stdout.contains("Potion.Bank.beam") && !stdout.contains("CheckoutTest") && !stdout.contains("Fixtures"), "{stdout}");
     assert!(root.join("_build/test/Potion.CheckoutTest.beam").is_file());
+    let (_, stdout, _) = potion(&["test", "test/checkout.test.potion"]);
+    assert!(stdout.ends_with("\n2 tests, all passed\n"), "{stdout}");
+    // A struct's test part; a private function only a test calls: no
+    // warning in a build, and not in its output.
+    std::fs::write(
+        root.join("src/point.potion"),
+        "struct Point(x: int, y: int) {\n    export function moved(p: Point, dx: int): Point {\n        return {...p, x: p.x + dx};\n    }\n\n    function twice(n: int): int {\n        return n * 2;\n    }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/point.test.potion"),
+        "partial struct Point {\n    test \"moves\" {\n        const p = Point(x: 1, y: 2);\n        assert moved(p, twice(2)) == Point(x: 5, y: 2);\n    }\n}\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = potion(&["test", "src/point.potion"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("PASS  Point: moves\n"), "{stdout}");
+    let (code, _, stderr) = potion(&["build"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!stderr.contains("warning"), "{stderr}");
+    let out = Command::new("erl")
+        .args(["-noshell", "-pa"])
+        .arg(root.join("_build"))
+        .args(["-eval", "io:format(\"~p\", [lists:keymember(twice, 1, 'Potion.Point':module_info(functions))]), halt()."])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "false");
 
     // Failures: an `assert` (both sides, each computed once), a pattern, a
     // raise, a linked crash; the servers a failed test started are gone
@@ -4651,9 +4678,38 @@ fn potion_test() {
         assert App.Counter.get() == 0;
     }
 
+    test "assert in a linked process" receives int {
+        spawn_link {
+            assert 1 + 1 == 3;
+        }
+        receive {
+            _ -> {},
+            after 1000 -> {}
+        };
+    }
+
+    test "assert in a task" {
+        const t = Task.start(() => check(4));
+        assert Task.await(t) == 4;
+    }
+
+    test "printé sans fin de ligne ✓" {
+        io.put_chars("no line break");
+        assert "çay ☕" == "tea";
+    }
+
+    function check(n: int): int {
+        assert n == 5;
+        return n;
+    }
+
     function fail(): int {
         raise "boom";
     }
+}
+
+extern module io {
+    function put_chars(text: string): atom;
 }
 "#;
     std::fs::write(root.join("src/counter.test.potion"), failing).unwrap();
@@ -4665,10 +4721,17 @@ fn potion_test() {
     );
     assert!(stdout.contains("PASS  Counter: starts App again\n"), "{stdout}");
     assert!(stdout.contains("FAIL  Counter: no match\n") && stdout.contains("  the pattern does not match: (:error, (:error, \"boom\"))\n"), "{stdout}");
-    assert!(stdout.contains("FAIL  Counter: raises\n  --> src/counter.test.potion:39\n") && stdout.contains("  error: boom\n"), "{stdout}");
+    assert!(stdout.contains("FAIL  Counter: raises\n  --> src/counter.test.potion:64\n") && stdout.contains("  error: boom\n"), "{stdout}");
     assert!(stdout.contains("FAIL  Counter: linked crash\n  --> src/counter.test.potion:22:5\n") && stdout.contains("  a linked process ended: boom\n"), "{stdout}");
     assert!(stdout.contains("PASS  Counter: starts App once more\n"), "{stdout}");
-    assert!(stdout.ends_with("\n6 tests, 4 failed\n"), "{stdout}");
+    assert!(stdout.contains("FAIL  Counter: assert in a linked process\n  --> src/counter.test.potion:40:13\n") && stdout.contains("  left:  2\n  right: 3\n"), "{stdout}");
+    assert!(stdout.contains("FAIL  Counter: assert in a task\n  --> src/counter.test.potion:59:9\n") && stdout.contains("  left:  4\n  right: 5\n"), "{stdout}");
+    assert!(stdout.contains("no line break\n\nFAIL  Counter: printé sans fin de ligne ✓\n  --> src/counter.test.potion:55:9\n") && stdout.contains("  left:  \"çay ☕\"\n  right: \"tea\"\n"), "{stdout}");
+    assert!(stdout.ends_with("\n9 tests, 7 failed\n"), "{stdout}");
+    // The same with a terminal that is not UTF-8: the runner writes ASCII.
+    let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(["test", "src/counter.potion"]).env("LC_ALL", "C").env("LANG", "C").current_dir(&root).output().unwrap();
+    let c_stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(c_stdout.contains("  left:  \"çay ☕\"\n") && c_stdout.ends_with("\n9 tests, 7 failed\n"), "{c_stdout}");
     // A test file that does not compile fails `potion test` and `check`, not `build`.
     std::fs::write(root.join("src/bank.test.potion"), "partial module Bank { test \"x\" { assert fee(1) == ; } }").unwrap();
     assert_eq!(potion(&["build"]).0, Some(0));
@@ -4679,8 +4742,8 @@ fn potion_test() {
 
     // A test past its time limit is stopped (the limit given to the runner).
     let dir = out_dir("potion-test-limit");
-    let slow = "module Slow { export function f(): int { return 1; } }";
-    let slow_test = "partial module Slow { test \"sleeps\" receives int { receive { _ -> {}, after 5000 -> {} }; } test \"next\" { assert f() == 1; } }";
+    let slow = "module Slow { export function f(): int { return 1; } }\nserver Tick(n: int = 0) { export call get(s: Tick): int { return s.n; } }\nsupervisor Clock { Tick(); }";
+    let slow_test = "partial module Slow { test \"sleeps\" receives int { Clock.start(); receive { _ -> {}, after 5000 -> {} }; } test \"next\" { Clock.start(); assert Clock.Tick.get() == f() - 1; } }";
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("Slow.potion"), slow).unwrap();
     std::fs::write(dir.join("Slow.test.potion"), slow_test).unwrap();
@@ -4691,7 +4754,7 @@ fn potion_test() {
     }
     let tests = &outs.iter().find(|o| o.module == "Slow").unwrap().tests;
     assert_eq!(tests.iter().map(|t| (t.name.as_str(), t.line)).collect::<Vec<_>>(), [("sleeps", 1), ("next", 1)]);
-    let list: Vec<String> = tests.iter().map(|t| format!("{{'Potion.Slow', '{}', <<\"Slow\">>, <<\"{}\">>}}", t.function, t.name)).collect();
+    let list: Vec<String> = tests.iter().map(|t| format!("{{'Potion.Slow', '{}'}}", t.function)).collect();
     let out = Command::new("erl")
         .args(["-noshell", "-pa"])
         .arg(&dir)
@@ -4699,7 +4762,7 @@ fn potion_test() {
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("\"result\":\"timeout\"") && text.contains("\"ms\":200") && text.contains("\"result\":\"pass\""), "{text}");
+    assert!(text.contains("\"index\":1,\"ms\":200,\"result\":\"timeout\"") && text.contains("\"index\":2,\"result\":\"pass\""), "{text}");
 
     // Where tests and `assert` may be, and what test files hold.
     let errors = out_dir("potion-test-errors");

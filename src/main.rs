@@ -542,18 +542,10 @@ fn select_tests(outputs: &[potion::CompileOutput], opts: &Opts) -> Result<Vec<Se
 /// src/runtime/test.erl), and shows what failed.
 fn run_tests(erl: &str, out_dir: &Path, dep_paths: &[PathBuf], env_vars: &[(String, String)], apps: &[String], tests: &[Selected]) -> Result<(), String> {
     use std::io::{BufRead, Write};
-    let bin = |s: &str| format!("<<\"{}\"/utf8>>", s.replace('\\', "\\\\").replace('"', "\\\""));
+    // The runner names a test by its place in this list.
     let list: Vec<String> = tests
         .iter()
-        .map(|s| {
-            format!(
-                "{{{}, {}, {}, {}}}",
-                potion::codegen::atom(&potion::codegen::beam_module(&s.module)),
-                potion::codegen::atom(&s.test.function),
-                bin(&s.module),
-                bin(&s.test.name)
-            )
-        })
+        .map(|s| format!("{{{}, {}}}", potion::codegen::atom(&potion::codegen::beam_module(&s.module)), potion::codegen::atom(&s.test.function)))
         .collect();
     // The Hex packages' applications, as `potion run` has them.
     let started: String = apps
@@ -575,22 +567,29 @@ fn run_tests(erl: &str, out_dir: &Path, dep_paths: &[PathBuf], env_vars: &[(Stri
     let mut out = std::io::stdout();
     for line in std::io::BufReader::new(stdout).lines() {
         let line = line.map_err(|e| format!("error: {e}"))?;
-        let Some(json) = line.strip_prefix('\u{1f}') else {
+        // A result starts with a 31 byte, maybe after what a test printed
+        // without a line break.
+        let Some((printed, json)) = line.split_once('\u{1f}') else {
             // What the tests print.
             let _ = writeln!(out, "{line}");
             continue;
         };
+        if !printed.is_empty() {
+            let _ = writeln!(out, "{printed}");
+        }
         let result: serde_json::Value = serde_json::from_str(json).map_err(|e| format!("error: the test runner wrote `{json}`: {e}"))?;
+        let Some(test) = result.get("index").and_then(|v| v.as_u64()).and_then(|i| tests.get((i as usize).wrapping_sub(1))) else {
+            return Err(format!("error: the test runner wrote `{json}`"));
+        };
         ran += 1;
         let text = |k: &str| result.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
-        let title = format!("{}: {}", text("module"), text("name"));
+        let title = format!("{}: {}", test.module, test.test.name);
         if text("result") == "pass" {
             let _ = writeln!(out, "PASS  {title}");
             continue;
         }
         failed += 1;
-        let test = tests.iter().find(|s| s.module == text("module") && s.test.name == text("name")).map(|s| &s.test);
-        let _ = write!(out, "{}", show_failure(&title, &result, test));
+        let _ = write!(out, "{}", show_failure(&title, &result, Some(&test.test)));
     }
     let status = child.wait().map_err(|e| format!("error: {e}"))?;
     if !status.success() || ran < tests.len() {
