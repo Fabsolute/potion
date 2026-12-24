@@ -392,6 +392,19 @@ fn one_line_body(tokens: &[Token], idx: usize) -> bool {
     false
 }
 
+/// Like [`one_line_body`], but the arms may be several (`,` between them).
+fn one_line_arms(tokens: &[Token], idx: usize) -> bool {
+    for t in &tokens[idx + 1..] {
+        if t.newlines_before > 0 || t.kind == Kind::Comment || t.text == "{" {
+            return false;
+        }
+        if t.text == "}" {
+            return true;
+        }
+    }
+    false
+}
+
 /// Does the token right before `idx` close a cast like `(int)`?
 fn after_cast(tokens: &[Token], idx: usize) -> bool {
     let mut it = tokens[..idx].iter().rev().filter(|t| t.kind != Kind::Comment);
@@ -608,8 +621,9 @@ pub fn modernize(tokens: Vec<Token>) -> Vec<Token> {
             }
         }
         let head = matches!(t, "if" | "while" | "for") && stmt_start || (t == "match" && prev != "." && prev != "function");
-        // `{match: 1}`, `m.match`: names
-        if !head || txt(c + 1) == ":" {
+        // `{match: 1}`, `m.match`: names; `...): atom match {`: a function's
+        // `match` body, with no value
+        if !head || txt(c + 1) == ":" || (t == "match" && txt(c + 1) == "{") {
             continue;
         }
         let Some(open) = block_of(c + 1) else { continue };
@@ -686,6 +700,8 @@ pub fn format(src: &str) -> Result<String, FormatError> {
     // `c ? a : b`: spaced, unlike the postfix `?` and a type's `:`.
     let (cond_q, cond_sep) = conditionals(&tokens);
     let mut prev_cond = false;
+    // Open one-line `match { ... }`s: whether each is a function's body.
+    let mut inline_fn_body: Vec<bool> = Vec::new();
 
     for (idx, tok) in tokens.iter().enumerate() {
         if tok.newlines_before >= 2 && prev.is_some() {
@@ -733,7 +749,10 @@ pub fn format(src: &str) -> Result<String, FormatError> {
         let match_open = t == "{" && (match_body || receive_open);
         // `receive { :ping -> n }` written on one line, with no block inside,
         // stays on one line.
-        let inline_match = match_open && one_line_body(&tokens, idx);
+        // A function's `match` body (`: atom match { 0 -> :zero, _ -> :other }`)
+        // written on one line stays so, with several arms too.
+        let fn_match_body = match_open && prev_code.is_some_and(|p| p.text == "match" && p.kind == Kind::Word);
+        let inline_match = match_open && (one_line_body(&tokens, idx) || (fn_match_body && one_line_arms(&tokens, idx)));
         // `{}`: an empty block stays on one line.
         let empty_block = tokens.get(idx + 1).is_some_and(|n| n.text == "}" && n.kind != Kind::Comment);
         // A pattern starting the first arm (`{tea, ...rest} -> ...`) is a map.
@@ -906,6 +925,9 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     "{" => {
                         brackets.push(false);
                         braces.push(if inline_match { Brace::InlineMatch } else { Brace::Map });
+                        if inline_match {
+                            inline_fn_body.push(fn_match_body);
+                        }
                     }
                     ")" | "]" => {
                         brackets.pop();
@@ -914,6 +936,13 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     "}" => {
                         brackets.pop();
                         braces.pop();
+                        // A one-line function body: the declaration ends here.
+                        if inline_close && inline_fn_body.pop() == Some(true) {
+                            stmt_cont = false;
+                            if !tokens.get(idx + 1).is_some_and(|n| n.kind == Kind::Comment && n.newlines_before == 0) {
+                                out.newline();
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -1426,6 +1455,14 @@ return n;
         let src = "module M {\n    function f(xs: list<int>, m: map<string, int>): int {\n        if xs == [] || (a) {\n            return 0;\n        } else if let [x, ..._] = xs {\n            return x;\n        }\n        outer: for (k, v) in {\"a\": 1} {\n            while v > 0 {\n            }\n        }\n        for x in xs, y in xs if x > y {\n        }\n        let d = [for n in xs if n > 1 => (y) => n];\n        let e = {for (k, v) in m => [k]: v};\n        return match f(xs) {\n            n if n > 1 -> n,\n            _ -> 0,\n        };\n    }\n}\n";
         assert_eq!(format("module M {\n    function f(): int {\n        let y = {match: 1, if: 2}.match;\n        return 0;\n    }\n}\n").unwrap(), "module M {\n    function f(): int {\n        let y = {match: 1, if: 2}.match;\n        return 0;\n    }\n}\n");
         let want = "module M {\n    function f(xs: list<int>, m: map<string, int>): int {\n        if (xs == [] || (a)) {\n            return 0;\n        } else if (const [x, ..._] = xs) {\n            return x;\n        }\n        outer: for (const (k, v) in {\"a\": 1}) {\n            while (v > 0) {}\n        }\n        for (const x in xs, y in xs if x > y) {}\n        let d = [n in xs if n > 1 -> (y) => n];\n        let e = {(k, v) in m -> [k]: v};\n        return match (f(xs)) {\n            n if n > 1 -> n,\n            _ -> 0,\n        };\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn match_bodies() {
+        let src = "module M {\nexport function nth<T>(xs: list<T>, index: int): Option<T> match {\n([], _) -> :none,\n([x, ..._], 0) -> (:ok, x),\n_ -> :none,\n}\nexport function classify(n: int): atom match {0 -> :zero, 1..9 -> :digit, _ -> :other} // c\nfunction g(x: int) match {\n0 -> { log(x); }\n_ -> log(x),\n}\n}\n";
+        let want = "module M {\n    export function nth<T>(xs: list<T>, index: int): Option<T> match {\n        ([], _) -> :none,\n        ([x, ..._], 0) -> (:ok, x),\n        _ -> :none,\n    }\n    export function classify(n: int): atom match { 0 -> :zero, 1..9 -> :digit, _ -> :other } // c\n    function g(x: int) match {\n        0 -> {\n            log(x);\n        }\n        _ -> log(x),\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
     }
