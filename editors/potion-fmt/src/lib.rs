@@ -165,7 +165,12 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
             } else if chars[i..].starts_with(&['.', '.', '.']) {
                 // `...xs` (spread / rest)
                 i += 3;
-            } else if TWO_CHAR_OPS.contains(&two.as_str()) {
+            } else if TWO_CHAR_OPS.contains(&two.as_str()) || matches!(two.as_str(), "+=" | "-=" | "*=" | "/=") {
+                i += 2;
+            } else if matches!(two.as_str(), "++" | "--")
+                && chars[i + 2..].iter().find(|c| !c.is_whitespace()).is_some_and(|c| matches!(c, ';' | ')'))
+            {
+                // `i++;`, `for (...; i--)`: the step (else `a - -b`).
                 i += 2;
             } else if ONE_CHAR_PUNCT.contains(c) {
                 i += 1;
@@ -512,8 +517,134 @@ impl Out {
     }
 }
 
+/// The spelling before the head change, rewritten: `if x {` → `if (x) {`
+/// (also `while`, `match`, `else if`), `if let p = v {` → `if (const p = v) {`,
+/// `for x in xs {` → `for (const x in xs) {`, `[for x in xs => v]` →
+/// `[x in xs -> v]` (and `{for ...}`). Code already in the new spelling is
+/// left as it is.
+pub fn modernize(tokens: Vec<Token>) -> Vec<Token> {
+    let code: Vec<usize> = (0..tokens.len()).filter(|&i| tokens[i].kind != Kind::Comment).collect();
+    let txt = |c: usize| code.get(c).map(|&i| tokens[i].text.as_str()).unwrap_or("");
+    let punct = |c: usize| code.get(c).is_some_and(|&i| tokens[i].kind == Kind::Punct);
+    let word = |c: usize| code.get(c).is_some_and(|&i| tokens[i].kind == Kind::Word);
+    // The code index of the bracket closing the one at `c`.
+    let close_of = |c: usize| -> usize {
+        let mut d = 0i32;
+        for k in c..code.len() {
+            if punct(k) {
+                match txt(k) {
+                    "(" | "[" | "{" => d += 1,
+                    ")" | "]" | "}" => {
+                        d -= 1;
+                        if d == 0 {
+                            return k;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        code.len()
+    };
+    let ends_value = |c: usize| match code.get(c).map(|&i| &tokens[i]) {
+        Some(t) => match t.kind {
+            Kind::Number | Kind::Str | Kind::Atom => true,
+            Kind::Word => !KEYWORDS.contains(&t.text.as_str()) || matches!(t.text.as_str(), "true" | "false"),
+            Kind::Punct => matches!(t.text.as_str(), ")" | "]" | "}" | "?"),
+            Kind::Comment => false,
+        },
+        None => false,
+    };
+    // The `{` of the block after a head starting at `c` (a `{` where a value
+    // starts is a map, skipped); `None` at a `;` or the end of an enclosing bracket.
+    let block_of = |c: usize| -> Option<usize> {
+        let mut k = c;
+        while k < code.len() {
+            match txt(k) {
+                "{" if punct(k) && ends_value(k - 1) => return Some(k),
+                "(" | "[" | "{" if punct(k) => k = close_of(k),
+                ";" | ")" | "]" | "}" if punct(k) => return None,
+                _ => {}
+            }
+            k += 1;
+        }
+        None
+    };
+    let mut insert: std::collections::HashMap<usize, Vec<&str>> = std::collections::HashMap::new();
+    let mut replace: std::collections::HashMap<usize, &str> = std::collections::HashMap::new();
+    for c in 0..code.len() {
+        let t = txt(c);
+        if !word(c) {
+            continue;
+        }
+        let prev = if c == 0 { "" } else { txt(c - 1) };
+        let stmt_start = c == 0 || (punct(c - 1) && matches!(prev, "{" | "}" | ";" | ":")) || prev == "else";
+        // `[for x in xs => v]`, `{for (k, v) in m => [k]: v}`
+        if t == "for" && punct(c.wrapping_sub(1)) && matches!(prev, "[" | "{") {
+            let end = close_of(c - 1);
+            let mut k = c + 1;
+            let mut arrow = None;
+            while k < end {
+                match txt(k) {
+                    "=>" => {
+                        arrow = Some(k);
+                        break;
+                    }
+                    "{" if punct(k) && ends_value(k - 1) => break,
+                    "(" | "[" | "{" if punct(k) => k = close_of(k),
+                    _ => {}
+                }
+                k += 1;
+            }
+            if let Some(a) = arrow {
+                replace.insert(code[c], "");
+                replace.insert(code[a], "->");
+                continue;
+            }
+        }
+        let head = matches!(t, "if" | "while" | "for") && stmt_start || (t == "match" && prev != "." && prev != "function");
+        if !head {
+            continue;
+        }
+        let Some(open) = block_of(c + 1) else { continue };
+        // Already `if (...) {` (and `for (const ...`).
+        if txt(c + 1) == "(" && close_of(c + 1) + 1 == open && (t != "for" || matches!(txt(c + 2), "const" | "let")) {
+            continue;
+        }
+        if open == c + 1 {
+            continue;
+        }
+        let mut add = vec!["("];
+        if t == "for" {
+            add.push("const");
+        } else if matches!(t, "if" | "while") && txt(c + 1) == "let" {
+            replace.insert(code[c + 1], "const");
+        }
+        insert.entry(code[c + 1]).or_default().extend(add);
+        insert.entry(code[open]).or_default().insert(0, ")");
+    }
+    if insert.is_empty() && replace.is_empty() {
+        return tokens;
+    }
+    let mut out = Vec::with_capacity(tokens.len() + insert.len() * 2);
+    for (i, t) in tokens.into_iter().enumerate() {
+        if let Some(add) = insert.get(&i) {
+            for a in add {
+                let kind = if *a == "const" { Kind::Word } else { Kind::Punct };
+                out.push(Token { kind, text: a.to_string(), newlines_before: 0, line: t.line, col: t.col });
+            }
+        }
+        match replace.get(&i) {
+            Some(&"") => {}
+            Some(r) => out.push(Token { text: r.to_string(), ..t }),
+            None => out.push(t),
+        }
+    }
+    out
+}
+
 pub fn format(src: &str) -> Result<String, FormatError> {
-    let tokens = tokenize(src)?;
+    let tokens = modernize(tokenize(src)?);
     check_balanced(&tokens)?;
     let mut out = Out { buf: String::new(), line: String::new(), indent: 0, pending_blank: false, cont: 0 };
     // Open `(`/`[`, each with whether its contents were broken onto new
@@ -717,7 +848,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     false
                 } else if inline_close || inline_open_before {
                     true
-                } else if matches!(t, ")" | "]" | "}" | "," | ";" | ":" | "." | "?" | ".." | "::") {
+                } else if matches!(t, ")" | "]" | "}" | "," | ";" | ":" | "." | "?" | ".." | "::" | "++" | "--") {
                     false
                 } else if matches!(p, "(" | "[" | "{" | "!" | "." | "..." | ".." | "::") || prev_unary {
                     false
@@ -805,7 +936,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
             .collect()
     };
     let before = split(&tokens);
-    let after_tokens = tokenize(&formatted)?;
+    let after_tokens = modernize(tokenize(&formatted)?);
     let after = split(&after_tokens);
     if before != after {
         return Err(FormatError {
@@ -842,9 +973,9 @@ mod tests {
 module M {
     function f(a: int): int {
         let x = -a * (2 + 3) - g(a, -1);
-        if !b && x >= 1 {
+        if (!b && x >= 1) {
             return x;
-        } else if x < 0 {
+        } else if (x < 0) {
             return -x;
         } else {
             return 0;
@@ -881,7 +1012,7 @@ module M {
         let want = "\
 module M {
     export function log(x: int) {
-        if x < 0 {
+        if (x < 0) {
             return;
         }
         show(x);
@@ -975,7 +1106,7 @@ module I {
     fn tuples_and_maps() {
         let src = "module M {\nfunction f(m:map<atom,map<atom,int>>,t:(atom,int)):(int,int) {\nlet (a,_,(b,c))=(1,2,(3,4,));\nlet n={tea,coffee:2,\"milk\":3,[a]:4,:cake:5};\nlet u={...n,tea:b,... {x:1}};\nlet [h,...tl]=[0,... xs,4];\nif u == {} {\nreturn (u.tea+u[:coffee],m[\"x\"]);\n}\nlet e = {};\nlet {tea,coffee:(x,{y})}=n;\nreturn {\nstock: n,\nminimum: {tea: 5}\n};\n}\n}\n";
         let out = format(src).unwrap();
-        let want = "module M {\n    function f(m: map<atom, map<atom, int>>, t: (atom, int)): (int, int) {\n        let (a, _, (b, c)) = (1, 2, (3, 4,));\n        let n = {tea, coffee: 2, \"milk\": 3, [a]: 4, :cake: 5};\n        let u = {...n, tea: b, ...{x: 1}};\n        let [h, ...tl] = [0, ...xs, 4];\n        if u == {} {\n            return (u.tea + u[:coffee], m[\"x\"]);\n        }\n        let e = {};\n        let {tea, coffee: (x, {y})} = n;\n        return {\n            stock: n,\n            minimum: {tea: 5}\n        };\n    }\n}\n";
+        let want = "module M {\n    function f(m: map<atom, map<atom, int>>, t: (atom, int)): (int, int) {\n        let (a, _, (b, c)) = (1, 2, (3, 4,));\n        let n = {tea, coffee: 2, \"milk\": 3, [a]: 4, :cake: 5};\n        let u = {...n, tea: b, ...{x: 1}};\n        let [h, ...tl] = [0, ...xs, 4];\n        if (u == {}) {\n            return (u.tea + u[:coffee], m[\"x\"]);\n        }\n        let e = {};\n        let {tea, coffee: (x, {y})} = n;\n        return {\n            stock: n,\n            minimum: {tea: 5}\n        };\n    }\n}\n";
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
     }
@@ -1006,7 +1137,7 @@ module I {
         assert_eq!(q, "module S {\n    export type Tagged<T> = (atom, T);\n    export function f(p: Shop.Price, t: Store.Shop.Tagged<int>): Core.Option<Shop.Price> {\n        return Core.f(p);\n    }\n}\n");
         let n = format("module Core {\nexport native type map<K,V>;\nnative type int;\n}\n").unwrap();
         assert_eq!(n, "module Core {\n    export native type map<K, V>;\n    native type int;\n}\n");
-        let want = "extern module lists {\n    function reverse<T>(xs: list<T>): list<T>;\n}\nmodule G {\n    type Pair<T> = (T, T);\n    export function get<K, V>(m: map<K, V>, k: K): Option<Pair<V>> {\n        let (a, b) = (1, 2);\n        if a < b && b > a {\n            return first(xs);\n        }\n        return a < B;\n    }\n}\n";
+        let want = "extern module lists {\n    function reverse<T>(xs: list<T>): list<T>;\n}\nmodule G {\n    type Pair<T> = (T, T);\n    export function get<K, V>(m: map<K, V>, k: K): Option<Pair<V>> {\n        let (a, b) = (1, 2);\n        if (a < b && b > a) {\n            return first(xs);\n        }\n        return a < B;\n    }\n}\n";
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
     }
@@ -1059,7 +1190,7 @@ module I {
     #[test]
     fn alternatives_if_let_and_bare_match() {
         let src = "module P {\nfunction f(day:atom):string {\nif let [first, ..._]=xs {\nreturn first;\n} else if let (:ok,v)=r {\nreturn v;\n}\nreturn match day {\n:sat|:sun -> \"weekend\",\n(:holiday, name) | (:vacation, name) as w -> name,\n(n: int)|(n: float) -> \"n\",\n_ -> match (day) {\n_ -> \"x\",\n},\n};\n}\n}\n";
-        let want = "module P {\n    function f(day: atom): string {\n        if let [first, ..._] = xs {\n            return first;\n        } else if let (:ok, v) = r {\n            return v;\n        }\n        return match day {\n            :sat | :sun -> \"weekend\",\n            (:holiday, name) | (:vacation, name) as w -> name,\n            (n: int) | (n: float) -> \"n\",\n            _ -> match (day) {\n                _ -> \"x\",\n            },\n        };\n    }\n}\n";
+        let want = "module P {\n    function f(day: atom): string {\n        if (const [first, ..._] = xs) {\n            return first;\n        } else if (const (:ok, v) = r) {\n            return v;\n        }\n        return match (day) {\n            :sat | :sun -> \"weekend\",\n            (:holiday, name) | (:vacation, name) as w -> name,\n            (n: int) | (n: float) -> \"n\",\n            _ -> match (day) {\n                _ -> \"x\",\n            },\n        };\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
@@ -1076,13 +1207,13 @@ module I {
 
     #[test]
     fn maps_after_arrows() {
-        let src = "module M {\n    function f(s: S, m: atom): S {\n        let g = (x: S) => {...x, b: 2};\n        return match m {\n            :clean -> {...s, items: {}},\n            :reset -> {items: {}},\n            :atom -> {:tea: 1},\n            :key -> {[k]: v},\n            :one -> {tea},\n            :blk -> {\n                return s;\n            },\n            :none -> {},\n        };\n    }\n}\n";
+        let src = "module M {\n    function f(s: S, m: atom): S {\n        let g = (x: S) => {...x, b: 2};\n        return match (m) {\n            :clean -> {...s, items: {}},\n            :reset -> {items: {}},\n            :atom -> {:tea: 1},\n            :key -> {[k]: v},\n            :one -> {tea},\n            :blk -> {\n                return s;\n            },\n            :none -> {},\n        };\n    }\n}\n";
         assert_eq!(format(src).unwrap(), src);
     }
 
     #[test]
     fn digit_separators() {
-        let src = "module M {\n    function f(x: int): float {\n        let a = 60_000 + 1_000_000;\n        let _1 = 1._5;\n        return match x {\n            1_0 -> 1_000.5_5e1_0,\n            _ -> 2.0,\n        };\n    }\n}\n";
+        let src = "module M {\n    function f(x: int): float {\n        let a = 60_000 + 1_000_000;\n        let _1 = 1._5;\n        return match (x) {\n            1_0 -> 1_000.5_5e1_0,\n            _ -> 2.0,\n        };\n    }\n}\n";
         assert_eq!(format(src).unwrap(), src);
     }
 
@@ -1096,7 +1227,7 @@ module I {
     #[test]
     fn structs() {
         let src = "struct User(name: string, age: int, active: bool = true) {\nexport function birthday(user: User): User {\nreturn {...user, age: user.age + 1};\n}\n}\nstruct Point(x: int, y: int);\nstruct Page<T>(\nitems: list<T>,\n    next: int, // last\n) {\nexport function size<T>(p: Page<T>): int {\nreturn 1;\n}\n}\nmodule M {\nstruct Tally(count: int);\nfunction f(u: User): string {\nlet a = User(\"Ada\", age: 36).birthday();\nreturn match u {\nUser(name, active: false) -> name,\n_ -> \"\",\n};\n}\n}\n";
-        let want = "struct User(name: string, age: int, active: bool = true) {\n    export function birthday(user: User): User {\n        return {...user, age: user.age + 1};\n    }\n}\nstruct Point(x: int, y: int);\nstruct Page<T>(\n    items: list<T>,\n    next: int, // last\n) {\n    export function size<T>(p: Page<T>): int {\n        return 1;\n    }\n}\nmodule M {\n    struct Tally(count: int);\n    function f(u: User): string {\n        let a = User(\"Ada\", age: 36).birthday();\n        return match u {\n            User(name, active: false) -> name,\n            _ -> \"\",\n        };\n    }\n}\n";
+        let want = "struct User(name: string, age: int, active: bool = true) {\n    export function birthday(user: User): User {\n        return {...user, age: user.age + 1};\n    }\n}\nstruct Point(x: int, y: int);\nstruct Page<T>(\n    items: list<T>,\n    next: int, // last\n) {\n    export function size<T>(p: Page<T>): int {\n        return 1;\n    }\n}\nmodule M {\n    struct Tally(count: int);\n    function f(u: User): string {\n        let a = User(\"Ada\", age: 36).birthday();\n        return match (u) {\n            User(name, active: false) -> name,\n            _ -> \"\",\n        };\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
@@ -1123,7 +1254,7 @@ let m={for (k,v) in {"a":1,"b":2}=>[k]:v};
 for n in 1..3{
 send(self(),:ping);
 }
-for x in -3..3, y in xs {
+for (const x in -3..3, y in xs) {
 let z = receive { :ping -> 1 };
 }
 return 0;
@@ -1132,12 +1263,12 @@ return 0;
 "#.to_string();
         let want = r#"module M {
     function f(xs: list<int>): int receives :ping | :pong {
-        let a = [for (x, y) in [(1, 2)] if x > 1 => x * y];
-        let m = {for (k, v) in {"a": 1, "b": 2} => [k]: v};
-        for n in 1..3 {
+        let a = [(x, y) in [(1, 2)] if x > 1 -> x * y];
+        let m = {(k, v) in {"a": 1, "b": 2} -> [k]: v};
+        for (const n in 1..3) {
             send(self(), :ping);
         }
-        for x in -3..3, y in xs {
+        for (const x in -3..3, y in xs) {
             let z = receive { :ping -> 1 };
         }
         return 0;
@@ -1172,8 +1303,8 @@ return n;
             return 0;
         };
         let n = 0;
-        outer: for x in xs {
-            if x > 1 {
+        outer: for (const x in xs) {
+            if (x > 1) {
                 continue outer;
             }
             n = n + x;
@@ -1208,10 +1339,10 @@ return n;
         while (n < 3) {
             n = n + 1;
         }
-        while let [a, ...b] = xs {
+        while (const [a, ...b] = xs) {
             xs = b;
         }
-        search: while true {
+        search: while (true) {
             break search;
         };
         return n;
@@ -1228,11 +1359,11 @@ return n;
         let m = {try: 1, raise: 2};
         let a = try g(x)?;
         let b = try (x |> g());
-        let c = match x {
+        let c = match (x) {
             0 -> raise "zero",
             _ -> x,
         };
-        if x < 0 {
+        if (x < 0) {
             raise "negative";
         }
         return m.try + -x;
@@ -1246,7 +1377,7 @@ return n;
     #[test]
     fn hex_and_bytes() {
         let src = "module M {\nfunction f(d: bytes): bytes {\nif let bytes[0x89,\"PNG\",..._]=d {return bytes[0xCA_FE];}\nlet bytes[u8(v),bytes(b,v),...rest]=d else {return bytes[];};\nreturn bytes[0Xff, u16le(v), ...rest];\n}\n}\n";
-        let want = "module M {\n    function f(d: bytes): bytes {\n        if let bytes[0x89, \"PNG\", ..._] = d {\n            return bytes[0xCA_FE];\n        }\n        let bytes[u8(v), bytes(b, v), ...rest] = d else {\n            return bytes[];\n        };\n        return bytes[0Xff, u16le(v), ...rest];\n    }\n}\n";
+        let want = "module M {\n    function f(d: bytes): bytes {\n        if (const bytes[0x89, \"PNG\", ..._] = d) {\n            return bytes[0xCA_FE];\n        }\n        let bytes[u8(v), bytes(b, v), ...rest] = d else {\n            return bytes[];\n        };\n        return bytes[0Xff, u16le(v), ...rest];\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
     }
 
@@ -1259,7 +1390,7 @@ return n;
 
     #[test]
     fn typed_pattern_with_two_type_arguments() {
-        let src = "module M {\n    function f(j: Json): int {\n        return match j {\n            fields: map<string, Json> -> 1,\n            _ -> 0,\n        };\n    }\n}\n";
+        let src = "module M {\n    function f(j: Json): int {\n        return match (j) {\n            fields: map<string, Json> -> 1,\n            _ -> 0,\n        };\n    }\n}\n";
         assert_eq!(format(src).unwrap(), src);
     }
 
@@ -1273,6 +1404,21 @@ return n;
     fn conditionals() {
         let src = "extern module m {\nfunction leap_year?(y: int): bool;\n}\nmodule M {\nfunction f(n: int): int {\nlet a = n>100?:big: :small;\nlet b = a?\"A\":\"B\";\nlet c = parse(t)? > 0 ? 1 : x<0?2:3;\nlet d = f(x)? -1 : 2;\nlet e = f(x)? - 1;\nlet g = user?1:2;\nlet h = c ? 1 :ahmet;\nlet i = c ? {a: 1} : {};\nlet j = m.leap_year?;\nlet k = (x) => x>0?1:2;\nreturn total + (t ? 0.0 : 4.9);\n}\n}\n";
         let want = "extern module m {\n    function leap_year?(y: int): bool;\n}\nmodule M {\n    function f(n: int): int {\n        let a = n > 100 ? :big : :small;\n        let b = a ? \"A\" : \"B\";\n        let c = parse(t)? > 0 ? 1 : x < 0 ? 2 : 3;\n        let d = f(x) ? -1 : 2;\n        let e = f(x)? - 1;\n        let g = user ? 1 : 2;\n        let h = c ? 1 : ahmet;\n        let i = c ? {a: 1} : {};\n        let j = m.leap_year?;\n        let k = (x) => x > 0 ? 1 : 2;\n        return total + (t ? 0.0 : 4.9);\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn new_heads_and_steps() {
+        let src = "module M {\nfunction f(xs: list<int>): int {\nlet n=0;\nfor(let i=0;i<10;i++){\nn+=i;\nn -= -1;\nn--;\n}\nwhile(const [a, ...b] = xs) { n *= 2; }\nreturn a - -b;\n}\n}\n";
+        let want = "module M {\n    function f(xs: list<int>): int {\n        let n = 0;\n        for (let i = 0; i < 10; i++) {\n            n += i;\n            n -= -1;\n            n--;\n        }\n        while (const [a, ...b] = xs) {\n            n *= 2;\n        }\n        return a - -b;\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+    }
+
+    #[test]
+    fn old_spelling_is_rewritten() {
+        let src = "module M {\n    function f(xs: list<int>, m: map<string, int>): int {\n        if xs == [] || (a) {\n            return 0;\n        } else if let [x, ..._] = xs {\n            return x;\n        }\n        outer: for (k, v) in {\"a\": 1} {\n            while v > 0 {\n            }\n        }\n        for x in xs, y in xs if x > y {\n        }\n        let d = [for n in xs if n > 1 => (y) => n];\n        let e = {for (k, v) in m => [k]: v};\n        return match f(xs) {\n            n if n > 1 -> n,\n            _ -> 0,\n        };\n    }\n}\n";
+        let want = "module M {\n    function f(xs: list<int>, m: map<string, int>): int {\n        if (xs == [] || (a)) {\n            return 0;\n        } else if (const [x, ..._] = xs) {\n            return x;\n        }\n        outer: for (const (k, v) in {\"a\": 1}) {\n            while (v > 0) {}\n        }\n        for (const x in xs, y in xs if x > y) {}\n        let d = [n in xs if n > 1 -> (y) => n];\n        let e = {(k, v) in m -> [k]: v};\n        return match (f(xs)) {\n            n if n > 1 -> n,\n            _ -> 0,\n        };\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
     }
