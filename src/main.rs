@@ -852,7 +852,8 @@ fn watch(
     let mut restarted = false;
     let snapshot = |p: &potion::project::Project| {
         let mut snap = potion::watch::snapshot(p);
-        if let Some(f) = &p.sys_config {
+        // sys.config, and the `.env` files (for a start that failed).
+        for f in p.sys_config.iter().chain(&p.env_files) {
             snap.insert(f.clone(), std::fs::metadata(f).and_then(|m| m.modified()).ok());
         }
         snap
@@ -869,7 +870,7 @@ fn watch(
                     return if status.success() { Ok(()) } else { Err("error: the Erlang VM exited with an error".into()) };
                 }
                 running = None;
-                eprintln!("the program did not start: it starts again at the next save");
+                eprintln!("the program stopped: it starts again at the next save");
             }
         }
         let now = match potion::project::Project::find(&project.root) {

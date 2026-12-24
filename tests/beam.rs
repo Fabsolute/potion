@@ -8677,6 +8677,24 @@ fn keyword_lists() {
         let e = compile_error(&[("K.potion", &module(body))], &options);
         assert!(e.contains(error), "{body}: {e}");
     }
+    // `[k]: m` on a list with string keys too, and the arms after it.
+    let pins = out_dir("keyword-pins");
+    build_files(
+        &[(
+            "P.potion",
+            "module P {\n    export function f(xs: [a: int, b: int, \"y\": int]): int {\n        const k = :b;\n        return match (xs) {\n            [a: n, [k]: m, \"y\": z, ...rest] -> n + m + z + List.length(rest),\n            _ -> 0,\n        };\n    }\n}\n",
+        )],
+        &options,
+        &pins,
+    );
+    assert_erlang(
+        &pins,
+        &[
+            "'Potion.P':f([{a, 1}, {b, 2}, {<<\"y\">>, 3}, {a, 9}]) =:= 7",
+            "'Potion.P':f([{b, 2}, {a, 1}]) =:= 0",
+            "'Potion.P':f([]) =:= 0",
+        ],
+    );
 }
 
 #[test]
@@ -8828,8 +8846,10 @@ fn config_block_watch() {
     wait("watching for changes");
     save(&source.replace("Env.require(\"DB_URL\")", "Env.require(\"POTION_NOPE\")"));
     wait("the environment variable POTION_NOPE is not set");
-    wait("the program did not start: it starts again at the next save");
-    save(&source);
+    wait("the program stopped: it starts again at the next save");
+    // Setting the variable in `.env` starts it again.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::write(root.join(".env"), "DB_URL=x\nPOTION_NOPE=y\n").unwrap();
     wait("watching for changes");
     let _ = child.kill();
     let _ = child.wait();

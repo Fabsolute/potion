@@ -246,7 +246,7 @@ its file) or a changed sys.config starts the program again in a new VM,
 with a message that says why; the servers' state is lost. A change that
 does not build leaves the program running; a start that fails (a missing
 `Env.require`) prints its error, and the program starts again at the next
-save.
+save (of a source file, potion.toml, sys.config or an `.env` file).
 
 The [config example](../examples/config) sets its own settings this way,
 with a sys.config for the logger.
