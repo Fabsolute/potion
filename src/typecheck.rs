@@ -598,6 +598,9 @@ fn check_interface(module: &mut Module, _others: &Interfaces) -> Result<()> {
         if f.handler.is_some() || f.receives.is_some() || f.inline || f.pure {
             return Err(CompileError::new(format!("`{}`: an interface's functions are plain functions", f.name), f.span));
         }
+        if let Some(b) = f.bounds.first() {
+            return Err(CompileError::new(format!("`{}`: a function of an interface has no constraints yet (`<{}: ...>`)", f.name, b.param), b.span));
+        }
         let _ = &decl;
     }
     module.lints.clear();
@@ -720,6 +723,22 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
                         Ok(())
                     })?;
                     let mut copy = tmp.functions.pop().expect("the copy");
+                    // `T.empty()`: the struct's own function.
+                    fn own_calls(e: &mut Expr, hidden: &str) {
+                        if let ExprKind::MethodCall(recv, f, args) = &mut e.kind {
+                            if matches!(&recv.kind, ExprKind::Var(n) if n == hidden) {
+                                e.kind = ExprKind::Call(std::mem::take(f), std::mem::take(args));
+                            }
+                        }
+                        e.children_mut().into_iter().for_each(|c| own_calls(c, hidden));
+                    }
+                    fn in_stmts(body: &mut [Stmt], hidden: &str) {
+                        for s in body.iter_mut() {
+                            s.exprs_mut().into_iter().for_each(|e| own_calls(e, hidden));
+                            s.blocks_mut().into_iter().for_each(|b| in_stmts(b, hidden));
+                        }
+                    }
+                    in_stmts(&mut copy.body, &hidden_param(&info.target));
                     // The struct's type parameters it uses come first, as a
                     // struct's own functions name them.
                     let mut used = Vec::new();
@@ -3041,7 +3060,19 @@ impl FnCtx<'_> {
                     }
                 }
                 // `n + 1` where `n` is a `T` of `<T: number>`: the literal is a `T`.
-                if lt != rt && number_var(&lt).is_some() && rt == Type::Int && coerce(&lt, r, &rt).is_ok() {
+                // (`<` and the like compare an integer and a float as numbers:
+                // the literal stays, and works in guards too.)
+                let ordering = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+                let int_literal = |e: &Expr| match &e.kind {
+                    ExprKind::Int(_) => true,
+                    ExprKind::Unary(UnOp::Neg, inner) => matches!(inner.kind, ExprKind::Int(_)),
+                    _ => false,
+                };
+                if lt != rt && number_var(&lt).is_some() && rt == Type::Int && ordering && int_literal(r) {
+                    rt = lt.clone();
+                } else if lt != rt && number_var(&rt).is_some() && lt == Type::Int && ordering && int_literal(l) {
+                    lt = rt.clone();
+                } else if lt != rt && number_var(&lt).is_some() && rt == Type::Int && coerce(&lt, r, &rt).is_ok() {
                     rt = lt.clone();
                 } else if lt != rt && number_var(&rt).is_some() && lt == Type::Int && coerce(&rt, l, &lt).is_ok() {
                     lt = rt.clone();
@@ -5621,6 +5652,9 @@ impl FnCtx<'_> {
     fn constrain(&self, name: &str, sig: &Sig, bound: &HashMap<String, Type>, span: Span) -> Result<Vec<Expr>> {
         let mut hidden = Vec::new();
         for b in &sig.bounds {
+            if let Some(Type::Interface(i, _)) = b.interfaces.iter().find(|t| matches!(t, Type::Interface(i, _) if !self.others.contains_key(i.as_str()))) {
+                return Err(CompileError::new(format!("`{name}` needs `{}` to implement `{i}`, which was not found", b.param), span));
+            }
             let need = needs_hidden(b, self.others);
             let Some(t) = bound.get(&b.param).filter(|t| **t != Type::Void) else {
                 if need || b.number {
@@ -6468,6 +6502,9 @@ fn guard_safe(e: &Expr) -> Result<()> {
     };
     match &e.kind {
         ExprKind::ExternCall(c) if c.module == "erlang" && GUARD_FUNCTIONS.iter().any(|g| g.2 == c.function) => {}
+        ExprKind::ExternCall(c) if c.module == crate::codegen::NUM_MODULE => {
+            return bad("arithmetic on a `T` of `<T: number>`, or `==` with a literal (they depend on what `T` is when the program runs); `<`, `>` and the like are fine");
+        }
         ExprKind::Call(..) | ExprKind::RemoteCall(..) | ExprKind::ExternCall(_) => {
             return Err(CompileError::new(
                 "a guard can only call the built-in functions the BEAM allows in guards: List.length, Map.size, \

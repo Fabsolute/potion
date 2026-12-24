@@ -697,6 +697,8 @@ struct Parser {
     in_interface: bool,
     /// The constraints of the type parameters just read.
     bounds: Vec<Bound>,
+    /// The `T` of the interface being read (`for T`).
+    iface_target: String,
     /// Reading a function's type parameters, which may have constraints.
     allow_bounds: bool,
     /// The `<T: number>` parameters of the function being read: `(T) x` casts.
@@ -744,7 +746,7 @@ fn body_calls(body: &mut [Stmt], block: &str, own: &[String]) -> Result<()> {
 
 impl Parser {
     fn new(tokens: Vec<Token>, in_server: bool) -> Parser {
-        Parser { tokens, pos: 0, in_server, partial_struct: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, required: false, current_fn: String::new() }
+        Parser { tokens, pos: 0, in_server, partial_struct: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, iface_target: String::new(), required: false, current_fn: String::new() }
     }
 
     /// `user?` as a value: the lexer keeps a `?` right after a name in the
@@ -930,6 +932,7 @@ impl Parser {
         let mut functions: Vec<Function> = Vec::new();
         let mut natives: Vec<Function> = Vec::new();
         let outer = std::mem::replace(&mut self.in_interface, true);
+        self.iface_target = target.clone();
         let result = (|| -> Result<()> {
             while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
                 if *self.peek() == Tok::Export {
@@ -1944,7 +1947,7 @@ impl Parser {
         }
         // `T.empty()` where `T` is a constrained type parameter: a call on what
         // `T` is (see `typecheck`), not on a module.
-        if !bounds.is_empty() {
+        if !bounds.is_empty() || self.in_interface {
             fn on_type(e: &mut Expr, bounded: &[String]) {
                 if let ExprKind::RemoteCall(m, f, args) = &mut e.kind {
                     if bounded.contains(m) {
@@ -1960,7 +1963,11 @@ impl Parser {
                     s.blocks_mut().into_iter().for_each(|b| in_stmts(b, bounded));
                 }
             }
-            let bounded: Vec<String> = bounds.iter().map(|b| b.param.clone()).collect();
+            let mut bounded: Vec<String> = bounds.iter().map(|b| b.param.clone()).collect();
+            // In an interface's default body, `T.empty()` is the struct's own.
+            if self.in_interface {
+                bounded.push(self.iface_target.clone());
+            }
             in_stmts(&mut body, &bounded);
         }
         let mut f = Function { visibility, pure, native, inline, name, type_params, bounds, params, ret, receives, handler, clauses, body, span };

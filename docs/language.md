@@ -931,7 +931,8 @@ module Drawing {
 - Generic interfaces: `interface Bag<Item> for T { function items(b: T):
   list<Item>; }`, implemented as `struct Page<A>(rows: list<A>): Bag<A>`.
 - Default bodies and implementations may be written as
-  [clauses](#clauses-and---bodies) with a signature, or with `->`.
+  [clauses](#clauses-and---bodies) with a signature, or with `->`. In a
+  default body, `T.empty()` is the implementing struct's own function.
 - On the BEAM an interface value is the struct's own value (a map), and the
   interface is a module whose functions pass each call on to the struct's
   module: `'Potion.Shape':area(V)` calls `'Potion.Circle':area(V)`.
@@ -1001,8 +1002,11 @@ module Totals {
   body: `larger<T: Shape>(a: T, b: T)` stays `larger/2` when every function
   of `Shape` takes a `T` first. With parameter defaults, every arity takes
   them last (`sum/2` and `sum/3` for `sum<T: number>(xs, start = 0)`).
-- Only functions have constraints (not structs or `type`s), and there is no
-  `default(T)`.
+- Only functions have constraints (not structs, `type`s, or the functions
+  of an interface), and there is no `default(T)`.
+- In a guard, a `T: number` may be compared (`x > 10`), but not computed
+  with (`x * 2`), nor compared with `==` to a literal: those depend on what
+  `T` is when the program runs.
 
 ## Processes
 

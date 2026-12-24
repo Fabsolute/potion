@@ -5324,7 +5324,46 @@ fn constraints() {
             "'Potion.More':sum([1], 0) =:= 1 andalso 'Potion.More':sum([1], 5, 0) =:= 6",
         ],
     );
+    // Across files (the caller never names `Money`), clauses, guards,
+    // `inline`, function values, and `T.empty()` in a default body.
+    let pot = "interface Pot for T {\n\
+        function empty(): T;\n\
+        function add(a: T, b: T): T;\n\
+        function twice(a: T): T -> T.add(a, a);\n\
+        function fresh(a: T): T -> T.empty();\n\
+    }\n\
+    struct Jar(n: int): Pot {\n\
+        export function empty(): Jar -> Jar(0);\n\
+        export function add(a: Jar, b: Jar): Jar -> Jar(a.n + b.n);\n\
+    }\n";
+    let totals = "module Totals {\n\
+        export function total<T: Pot>(xs: list<T>): T {\n\
+            let r = T.empty();\n\
+            for (const x in xs) { r = r.add(x); }\n\
+            return r;\n\
+        }\n\
+    }\n";
+    let jars = "module Jars { export function some(): list<Jar> -> [Jar(1), Jar(2)]; }\n";
+    let main = "module Main {\n\
+        function sum<T: number>(xs: list<T>): T;\n\
+        function sum([]) -> 0;\n\
+        function sum([x, ...rest]) -> x + sum(rest);\n\
+        function big<T: number>(x: T): bool;\n\
+        function big(x) if (x > 10) -> true;\n\
+        function big(_) -> false;\n\
+        inline function twice<T: number>(x: T): T -> x + x;\n\
+        export function demo(): (int, float, bool, bool, int, int, list<int>, int, int) {\n\
+            const all = List.map([Jars.some(), [Jar(5)]], Totals.total);\n\
+            return (sum([1, 2]), sum([1.5]), big(30), big(3.0), twice(4), Totals.total(Jars.some()).n, List.map(all, (j) => j.n), Jar(2).twice().n, Jar(5).fresh().n);\n\
+        }\n\
+    }\n";
+    let dir3 = out_dir("constraints_files");
+    let outs = build_bodies(&[("Pot.potion", pot), ("Totals.potion", totals), ("Jars.potion", jars), ("Main.potion", main)], &potion::Options::default(), &dir3);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(&dir3, &["'Potion.Main':demo() =:= {3, 1.5, true, false, 8, 3, [3, 5], 4, 0}"]);
     let errors = [
+        ("module Q { function big<T: number>(x: T): bool; function big(x) if (x * 2 > 10) -> true; function big(_) -> false; export function f(): bool -> big(3); }", "a guard cannot use arithmetic on a `T` of `<T: number>`"),
+        ("interface Sc for T { function scale<N: number>(s: T, by: N): T; }\nmodule Q { export function f(): int -> 0; }", "`scale`: a function of an interface has no constraints yet"),
         ("module Q { export function f(): string -> Constraints.sum([\"a\"]); }", "`Constraints.sum` needs `T` to be a number (`int`, `int64` or `float`), and here it is `string`"),
         ("struct L(k: int) {}\nmodule Q { export function f(): L -> Constraints.total([L(1)]); }", "`Constraints.total` needs `T` to implement `Money`, and `L` does not"),
         ("module Q { export function f(ms: list<Money>): Money -> Constraints.total(ms); }", "`T` of `Constraints.total` cannot be `Money` itself"),
