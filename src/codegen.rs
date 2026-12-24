@@ -1869,7 +1869,6 @@ impl FnGen {
         }
         match first {
             Stmt::IfLet { .. } => unreachable!("the type checker makes `if (const ...)` a `match`"),
-            Stmt::FieldAssign { .. } => unreachable!("the type checker refuses field assignments"),
             Stmt::Return { value: Some(value), .. } => {
                 let code = self.expr(value, &env);
                 vec![self.ret(line, code)]

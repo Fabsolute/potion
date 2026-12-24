@@ -813,13 +813,9 @@ pub enum Stmt {
         name: String,
         value: Expr,
         span: Span,
-    },
-    /// `user.age = 37;` (or `+=`, `++`, ...): refused by the type checker,
-    /// which knows the struct (`target` is the field read).
-    FieldAssign {
-        target: Expr,
-        value: Expr,
-        span: Span,
+        /// Written as an assignment to a part of the variable (`user.age =
+        /// 37;`, `prices["tea"] += 1;`): `value` is the changed copy.
+        path: bool,
     },
     /// `break;`, `break outer;`: leaves the innermost `for` statement, or
     /// the one with that label.
@@ -897,7 +893,6 @@ impl Stmt {
             | Stmt::If { span, .. }
             | Stmt::IfLet { span, .. }
             | Stmt::Assign { span, .. }
-            | Stmt::FieldAssign { span, .. }
             | Stmt::Break { span, .. }
             | Stmt::Continue { span, .. }
             | Stmt::While { span, .. }
@@ -1642,7 +1637,6 @@ impl Stmt {
             Stmt::While { pattern, cond, .. } => std::iter::once(cond).chain(pattern.iter().flat_map(|p| p.keys())).collect(),
             Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
-            Stmt::FieldAssign { target, value, .. } => vec![target, value],
             Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => vec![],
         }
     }
@@ -1673,7 +1667,6 @@ impl Stmt {
             Stmt::While { pattern, cond, .. } => std::iter::once(cond).chain(pattern.iter_mut().flat_map(|p| p.keys_mut())).collect(),
             Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
-            Stmt::FieldAssign { target, value, .. } => vec![target, value],
             Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => vec![],
         }
     }
@@ -1722,10 +1715,6 @@ impl Stmt {
             }
             Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => {
                 expr_blocks_mut(e, &mut out)
-            }
-            Stmt::FieldAssign { target, value, .. } => {
-                expr_blocks_mut(target, &mut out);
-                expr_blocks_mut(value, &mut out);
             }
             Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }

@@ -229,6 +229,10 @@ module Maps {
   (only on maps with atom keys). Reads chain: `shop.minimum.tea`,
   `m["a"]["b"]`. A missing key raises `{badkey, Key}`, like Erlang's
   `maps:get/2`.
+- `m[key] = value;` (also `m.tea = 1;`, `m[key] += 1;`) puts into `m` a
+  copy with that key added or replaced, as `m = {...m, [key]: value};`
+  does; other holders of the old map keep it. See
+  [Statements](#statements).
 - `...m` inside a map literal copies the entries of `m`: `{...m, tea: 10}`
   is `m` with `:tea` added or replaced (Erlang's `M#{tea => 10}`), and
   `{...a, ...b}` merges two maps (`maps:merge/2`). Later entries win.
@@ -1141,9 +1145,44 @@ module Statements {
   with the same type rules; `x++` and `x--` mean `x += 1` and `x -= 1`.
   They are statements (or the step of a `for`, below) and give no value:
   `let a = i++;` is an error.
-- Only variables are assigned. `user.age = 37;` (or `user.age += 1;`) is an
-  error that shows the copy to make instead: `user = {...user, age: 37};`.
-  An element of a map or list (`m[k] = v;`) cannot be assigned either.
+- A field or key of a variable can be assigned too, with the same
+  operators: `user.age += 1;`, `order.user.age = 37;`, `prices["tea"] =
+  3;`, `state.items[key]++;`. Values never change: the variable gets a copy
+  with that part changed, as `user = {...user, age: user.age + 1};` would
+  give it, with the same types and errors (a field keeps its type, an
+  unknown field is an error, a union of structs needs a `match` first, a
+  list cannot be assigned at a position). Another variable holding the old
+  value keeps it: after `let b = user; b.age = 5;`, `user` is unchanged.
+
+  ```potion
+  struct Person(name: string, age: int);
+  struct Order(id: int, person: Person, lines: map<string, int> = {});
+
+  module Orders {
+      export function demo(): (Order, int) {
+          let order = Order(id: 1, person: Person("Ada", age: 36));
+          const before = order;
+          order.person.age += 1;         // order = {...order, person: {...order.person, age: ...}}
+          order.lines["tea"] = 2;        // adds the key
+          order.lines["tea"] *= 3;       // reads it first
+          return (order, before.person.age);   // `before` still has 36
+      }
+  }
+  ```
+
+- It is an assignment to the variable: not for a `const` or a name bound by
+  a pattern without `let`, not from inside a lambda to an outer variable,
+  and a lambda reading the variable needs `user as const`. It must start
+  at a variable: `find(1).age = 5;` is an error.
+- On a map, `=` adds or replaces the key; `+=`, `++` and the others read it
+  first, so a missing key raises `{badkey, Key}`, and so does a missing key
+  in the middle of a path (`m["a"]["b"] = 1;` when `m` has no `"a"`).
+- Keys and the right side are computed once, left to right:
+  `m[next()] += cost();` calls `next` once.
+- A warning when the changed copy is certainly lost, because nothing reads
+  the variable after it: `for (let u in users) { u.age += 1; }` changes a
+  copy of each element, not `users` (``u` is a copy and nothing reads it
+  after this, so the change is lost``).
 - A variable keeps the type it was declared with. Without a written type
   it is the first value's: after `let state = :idle;`, `state = :busy;` is
   an error that shows the fix, `let state: :idle | :busy = :idle;`.
@@ -1641,6 +1680,11 @@ module Geometry {
 }
 ```
 
+- `user.age = 37;` (and `+=`, `++`, ..., also along a path such as
+  `order.user.age`) puts a changed copy into the variable `user`, as
+  `user = {...user, age: 37};` would; other variables holding the old value
+  keep it (see [Statements](#statements)). A call does not change a struct
+  either: `user.birthday();` alone gives a new one and drops it.
 - On the BEAM a struct is a map with the fields as atom keys and
   `'__struct__' => 'Elixir.Potion.User'`, the shape of an Elixir struct:
   with Elixir on, `%Potion.User{name: "Ada", age: 36}` builds one (see
@@ -1741,6 +1785,11 @@ module Shop {
   a reply that is itself such a tuple is written `((a, Cache), Cache)`.
 - A `cast` does not wait (it gives `void` to the caller) and returns the new
   state.
+- The state parameter can be assigned like any parameter, and the handler
+  returns it: `state.count += by; return (state.count, state);`. A `call`
+  that returns only its reply keeps the state it was given, so assigning
+  `state` in it changes nothing; that gets a warning, which shows the
+  `(Reply, State)` return type to use.
 - On a `server<Cache>`, `cache.get("tea")` leaves out the state parameter
   and is fully checked. Calls and casts are not called on the state
   (`Cache().get(...)` and `Cache.get(state, ...)` are errors); inside the

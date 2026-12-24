@@ -1,0 +1,63 @@
+// Assigning a field or a key: `user.age += 1;` puts a changed copy into the
+// variable (`user = {...user, age: user.age + 1};`). Values never change, so
+// other variables holding the old value keep it.
+// Run: potion run examples/Updates.potion demo
+
+struct User(name: string, age: int) { }
+
+struct Order(id: int, user: User, lines: map<string, int> = {}) { }
+
+server Counter(count: int = 0, by_name: map<string, int> = {}) {
+    // A `call` gives the new state by returning `(reply, state)`.
+    export call bump(state: Counter, name: string): (int, Counter) {
+        state.count++;
+        state.by_name[name] = Map.get_or(state.by_name, name, 0) + 1;
+        return (state.count, state);
+    }
+
+    export cast reset(state: Counter): Counter {
+        state.count = 0;
+        return state;
+    }
+}
+
+module Updates {
+    export function birthday(user: User): User {
+        user.age += 1;              // a parameter can be assigned
+        return user;
+    }
+
+    export function order(): Order {
+        let order = Order(id: 1, user: User("Ada", age: 36));
+        order.user.age = 37;        // nested: `order.user` gets a new `age`
+        order.lines["tea"] = 2;     // adds the key
+        order.lines["tea"] *= 3;    // reads it first: a missing key raises
+        order.lines["cake"] = 1;
+        return order;
+    }
+
+    // The old value stays with whoever holds it.
+    export function copies(): (int, int) {
+        const ada = User("Ada", age: 36);
+        let older = ada;
+        older.age = 40;
+        return (ada.age, older.age);
+    }
+
+    export function totals(sales: list<(string, int)>): map<string, int> {
+        let totals: map<string, int> = {};
+        for (const (item, n) in sales) {
+            totals[item] = Map.get_or(totals, item, 0) + n;
+        }
+        return totals;
+    }
+
+    export function demo(): (User, Order, (int, int), map<string, int>, (int, int)) {
+        const counter = Counter.start();
+        counter.bump("tea");
+        const n = counter.bump("cake");
+        counter.reset();
+        const after = counter.bump("tea");
+        return (birthday(User("Bo", age: 9)), order(), copies(), totals([("tea", 2), ("cake", 1), ("tea", 3)]), (n, after));
+    }
+}

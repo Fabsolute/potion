@@ -4670,15 +4670,150 @@ fn counting_loops() {
         ("f(x--);", "`x--` gives no value"),
         ("const c = 1; c += 1;", "`c` is a `const` and cannot be assigned"),
         ("let s = \"a\"; s *= 2;", "operator `*`"),
-        ("let u = Point(x: 1); u.x = 2;", "`x` is a field of a `Point` and cannot be assigned: make a copy, as in `u = {...u, x: u.x + 1};`"),
-        ("let u = Point(x: 1); u.x += 2;", "`x` is a field of a `Point` and cannot be assigned"),
-        ("let u = Point(x: 1); u.x++;", "`x` is a field of a `Point` and cannot be assigned"),
-        ("let m = {a: 1}; m[:a] = 2;", "an element of a map or list cannot be assigned: make a copy, as in `m = {...m, [key]: value};`"),
         ("match (o) { (:ok, v) -> { v = 1; }, _ -> {} }", "`v` is bound by a pattern and cannot be assigned"),
     ];
     for (body, expected) in cases {
         let src = format!(
             "struct Point(x: int) {{ }}\nmodule U {{ function f(x: int, xs: list<int>, o: Option<int>) {{ }} function g(): Result<bool, string> {{ return (:ok, true); }}\n export function h(x: int, xs: list<int>, o: Option<int>): Result<int, string> {{ {body} return (:ok, 1); }} }}"
+        );
+        let message = compile_error(&[("U.potion", &src)], &potion::Options::default());
+        assert!(message.contains(expected), "{body}: {message}");
+    }
+}
+
+#[test]
+fn field_and_key_assignment() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("updates");
+    let outs = build_bodies(&[("Updates.potion", &read_example("Updates.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[
+            "maps:get(age, element(1, 'Potion.Updates':demo())) =:= 10",
+            "begin #{user := #{age := 37}, lines := L} = 'Potion.Updates':order(), L =:= #{<<\"tea\">> => 6, <<\"cake\">> => 1} end",
+            "'Potion.Updates':copies() =:= {36, 40}",
+            "'Potion.Updates':totals([{<<\"tea\">>, 2}, {<<\"cake\">>, 1}, {<<\"tea\">>, 3}]) =:= #{<<\"tea\">> => 5, <<\"cake\">> => 1}",
+            "element(5, 'Potion.Updates':demo()) =:= {2, 1}",
+        ],
+    );
+    // Keys are taken once, left to right; reads along the path raise for a
+    // missing key; `=` adds one; a step of `for`.
+    let cases = "extern module erlang {\n\
+            function put(k: atom, v: int): void;\n\
+            function get(k: atom): int;\n\
+        }\n\
+        struct P(n: int, m: map<string, int>) { }\n\
+        module C {\n\
+        function tick(k: string): string { erlang.put(:ticks, erlang.get(:ticks) + 1); return k; }\n\
+        export function once(): (map<string, int>, int) {\n\
+            erlang.put(:ticks, 0);\n\
+            let m = {\"a\": 1};\n\
+            m[tick(\"a\")] += 10;\n\
+            m[tick(\"b\")] = 5;\n\
+            return (m, erlang.get(:ticks));\n\
+        }\n\
+        export function missing(): map<string, int> { let m = {\"a\": 1}; m[\"b\"] += 1; return m; }\n\
+        export function missing_mid(): map<string, map<string, int>> { let m = {\"x\": {\"y\": 1}}; m[\"a\"][\"b\"] = 1; return m; }\n\
+        export function deep(): map<string, map<string, int>> { let m = {\"x\": {\"y\": 1}}; m[\"x\"][\"z\"] = 2; m[\"x\"][\"y\"]--; return m; }\n\
+        export function step(): int {\n\
+            let n = 0;\n\
+            for (let p = P(n: 0, m: {}); p.n < 4; p.n += 2) { n += p.n; p.m[\"seen\"] = p.n; }\n\
+            return n;\n\
+        }\n\
+        export function ops(): P {\n\
+            let p = P(n: 10, m: {\"k\": 2});\n\
+            p.n -= 4; p.n *= 3; p.n /= 2; p.n++; p.n--;\n\
+            p.m[\"k\"] *= 5;\n\
+            return p;\n\
+        }\n\
+    }\n";
+    let dir2 = out_dir("updates_cases");
+    let outs = build_bodies(&[("C.potion", cases)], &potion::Options::default(), &dir2);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir2,
+        &[
+            "'Potion.C':once() =:= {#{<<\"a\">> => 11, <<\"b\">> => 5}, 2}",
+            "try 'Potion.C':missing() catch error:{badkey, <<\"b\">>} -> true end",
+            "try 'Potion.C':missing_mid() catch error:{badkey, <<\"a\">>} -> true end",
+            "'Potion.C':deep() =:= #{<<\"x\">> => #{<<\"y\">> => 0, <<\"z\">> => 2}}",
+            "'Potion.C':step() =:= 2",
+            "begin #{n := 9, m := #{<<\"k\">> := 10}} = 'Potion.C':ops(), true end",
+        ],
+    );
+
+    // Warnings: a change nothing reads, and a `call` that keeps its state.
+    let warned = |src: &str| -> Vec<(String, usize)> {
+        let module = potion::check_file(std::path::Path::new("U.potion"), src, &[]).unwrap_or_else(|e| panic!("{}", e.message));
+        potion::typecheck::warnings(&module).into_iter().filter(|w| w.message.contains("change") || w.message.contains("reply")).map(|w| (w.message, w.span.line)).collect()
+    };
+    let w = warned(
+        "struct U(age: int) { }\n\
+        module M { export function f(us: list<U>, p: U): int {\n\
+            for (let u in us) { u.age += 1; }\n\
+            let t = 0;\n\
+            for (let u in us) { u.age += 1; t += u.age; }\n\
+            let v = U(age: 1);\n\
+            while (v.age < 10) { v.age += 1; }\n\
+            let w = U(age: 1);\n\
+            for (const k in [1, 2]) { w.age += k; }\n\
+            let z = U(age: 1);\n\
+            if (t > 3) { z.age = 2; }\n\
+            let q = U(age: 1);\n\
+            q.age = 5;\n\
+            q.age = 6;\n\
+            let r = U(age: 1);\n\
+            const g = (x: int) => { let y = U(age: x); y.age = 2; return 0; };\n\
+            p.age = 3;\n\
+            return t + w.age + g(1) + r.age;\n\
+        } }",
+    );
+    let lost = |n: &str| format!("`{n}` is a copy and nothing reads it after this, so the change is lost");
+    assert_eq!(w, [(lost("u"), 3), (lost("z"), 11), (lost("q"), 14), (lost("y"), 16), (lost("p"), 17)]);
+    let w = warned(
+        "server Counter(count: int = 0) {\n\
+            export call bump(state: Counter, by: int): int {\n\
+                state.count += by;\n\
+                return state.count;\n\
+            }\n\
+            export call ok(state: Counter): (int, Counter) { state.count++; return (state.count, state); }\n\
+            export cast put(state: Counter): Counter { state.count = 1; return state; }\n\
+        }",
+    );
+    assert_eq!(
+        w,
+        [(
+            "`bump` returns only its reply, so assigning `state` does not change the server's state: return the new state too, with the type `(int, Counter)` and `return (..., state);`".to_string(),
+            3
+        )]
+    );
+
+    // Errors.
+    let cases: &[(&str, &str)] = &[
+        ("const ada = User(age: 1); ada.age += 1;", "`ada` is a `const` and cannot be assigned"),
+        ("let u = User(age: 1); u.agee = 2;", "struct `User` has no field or function `agee`"),
+        ("let u = User(age: 1); u.age = \"x\";", "expected `int`, found `string`"),
+        ("let u = User(age: 1); u[\"age\"] = 2;", "replaces fields by name"),
+        ("let xs = [1, 2]; xs[0] = 3;", "a list is not changed at a position"),
+        ("let xs = [1, 2]; xs[0] += 3;", "a list is not changed at a position"),
+        ("let v: User | Other = User(age: 1); v.age = 2;", "take the value apart with `match` first"),
+        ("find().age = 5;", "the part assigned must be reached from a variable"),
+        ("(1 + 2) = 3;", "only a variable, or a field or key of one, can be assigned"),
+        ("let u = User(age: 1); const f = () => { u.age = 2; };", "a lambda cannot assign `u`, a variable from outside it"),
+        ("let u = User(age: 1); const f = () => u.age; u.age = 3;", "`u` is assigned, so this lambda must say which value it reads: `u as const`"),
+        ("let u = User(age: 1); const a = u.age++;", "`u.age++` gives no value: write it as a statement of its own, `u.age++;`"),
+        ("let m = {\"a\": 1}; f(m[\"a\"] += 1);", "`+=` gives no value"),
+        ("match (o) { (:ok, u) -> { u.age = 1; }, _ -> {} }", "`u` is bound by a pattern and cannot be assigned"),
+        ("for (const u in [User(age: 1)]) { u.age = 1; }", "`u` is a `const` and cannot be assigned"),
+        ("for (let i = 0; i < 3; find().age++) { }", "the part assigned must be reached from a variable"),
+    ];
+    for (body, expected) in cases {
+        let src = format!(
+            "struct User(age: int) {{ }}\nstruct Other(id: int) {{ }}\nmodule U {{ function f(x: int) {{ }} function find(): User {{ return User(age: 1); }}\n export function h(o: Option<User>) {{ {body} }} }}"
         );
         let message = compile_error(&[("U.potion", &src)], &potion::Options::default());
         assert!(message.contains(expected), "{body}: {message}");

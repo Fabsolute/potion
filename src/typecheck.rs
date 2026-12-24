@@ -915,6 +915,27 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
     for f in &module.functions {
         unused_structs(&f.body, &mut out);
         loop_warnings(&f.body, &mut out);
+        // A `call` that returns only its reply keeps the state it got.
+        let mut skip = None;
+        if let (Some(crate::ast::Handler::Call { .. }), Some(state)) = (&f.handler, f.params.first()) {
+            let (reply, gives) = f.call_reply(&module.name);
+            if !gives {
+                if let Some(span) = assigns(&f.body, &state.name) {
+                    let short = module.name.rsplit('.').next().unwrap_or(&module.name);
+                    let st = &state.name;
+                    out.push(Warning::new(
+                        format!(
+                            "`{}` returns only its reply, so assigning `{st}` does not change the server's state: return the new state too, with the type `({reply}, {short})` and `return (..., {st});`",
+                            f.name
+                        ),
+                        span,
+                    ));
+                    skip = Some(st.as_str());
+                }
+            }
+        }
+        let names: Vec<(String, bool)> = f.params.iter().filter(|p| Some(p.name.as_str()) != skip).map(|p| (p.name.clone(), true)).collect();
+        lost_changes(&f.body, names, &mut out);
     }
     // A server waiting on a `call` to a server of its own type: if it is
     // itself, it never answers.
@@ -1416,23 +1437,7 @@ impl FnCtx<'_> {
                 }
                 Ok(false)
             }
-            Stmt::FieldAssign { target, span, .. } => {
-                let ExprKind::Field(base, field) = &mut target.kind else { unreachable!("the parser makes these of field reads") };
-                let t = self.expr(base, scopes)?;
-                let owner = match &t {
-                    Type::Struct(n, _) => n.rsplit('.').next().unwrap_or(n).to_string(),
-                    t => t.to_string(),
-                };
-                let b = match &base.kind {
-                    ExprKind::Var(n) => n.clone(),
-                    _ => "value".to_string(),
-                };
-                Err(CompileError::new(
-                    format!("`{field}` is a field of a `{owner}` and cannot be assigned: make a copy, as in `{b} = {{...{b}, {field}: {b}.{field} + 1}};`"),
-                    *span,
-                ))
-            }
-            Stmt::Assign { name, value, span } => {
+            Stmt::Assign { name, value, span, .. } => {
                 let span = *span;
                 let Some((level, kind)) = scopes.declared(name) else {
                     return Err(CompileError::new(format!("unknown variable `{name}`: declare it first, as in `let {name} = ...;`"), span));
@@ -1970,16 +1975,26 @@ impl FnCtx<'_> {
                     bt.clone()
                 } else {
                 let Type::Map(kt, vt) = &bt else {
-                    return Err(CompileError::new(format!("`{{...m}}` needs a map, found `{bt}`"), base.span));
+                    let message = match &bt {
+                        Type::List(_) => format!(
+                            "`{{...m}}` and `m[key] = value` need a map, found `{bt}`: a list is not changed at a position (build a new one, as with `List.map`)"
+                        ),
+                        Type::Union(ts) if ts.iter().any(|t| matches!(t, Type::Struct(..))) => format!(
+                            "`{{...value}}` and `value.field = x` need one struct or a map, found `{bt}`: take the value apart with `match` first"
+                        ),
+                        _ => format!("`{{...m}}` needs a map, found `{bt}`"),
+                    };
+                    return Err(CompileError::new(message, base.span));
                 };
                 if has_unknown(&bt) {
                     return Err(CompileError::new("cannot update an empty map literal; write the new map instead", base.span));
                 }
+                let vt = (**vt).clone();
                 for (k, v) in entries.iter_mut() {
                     let t = self.key(k, scopes)?;
                     coerce(kt, k, &t)?;
-                    let t = self.expr(v, scopes)?;
-                    coerce(vt, v, &t)?;
+                    let t = self.expr_expecting(v, Some(&vt), scopes)?;
+                    coerce(&vt, v, &t)?;
                 }
                 bt.clone()
                 }
@@ -4555,6 +4570,149 @@ fn loop_warnings(stmts: &[Stmt], out: &mut Vec<Warning>) {
             loop_warnings(b, out);
         }
     }
+}
+
+/// The first assignment to `name` in `stmts` (not in lambdas, which cannot
+/// assign it).
+fn assigns(stmts: &[Stmt], name: &str) -> Option<Span> {
+    fn in_expr(e: &Expr, name: &str) -> Option<Span> {
+        if let ExprKind::Lambda(_) = e.kind {
+            return None;
+        }
+        e.blocks().into_iter().find_map(|b| assigns(b, name)).or_else(|| e.children().into_iter().find_map(|c| in_expr(c, name)))
+    }
+    stmts.iter().find_map(|s| match s {
+        Stmt::Assign { name: n, span, .. } if n == name => Some(*span),
+        Stmt::If { then_body, else_body, .. } | Stmt::IfLet { then_body, else_body, .. } => {
+            assigns(then_body, name).or_else(|| else_body.as_deref().and_then(|b| assigns(b, name)))
+        }
+        Stmt::LetPattern { else_body: Some(b), .. } => assigns(b, name),
+        Stmt::While { body, init, step, .. } => assigns(init, name).or_else(|| assigns(body, name)).or_else(|| assigns(step, name)),
+        _ => s.exprs().into_iter().find_map(|e| in_expr(e, name)),
+    })
+}
+
+/// Whether `name` is read anywhere in `s` (lambdas included).
+fn reads_var(s: &Stmt, name: &str) -> bool {
+    fn in_expr(e: &Expr, name: &str) -> bool {
+        match &e.kind {
+            ExprKind::Var(n) | ExprKind::AsConst(n) if n == name => return true,
+            _ => {}
+        }
+        e.children().into_iter().any(|c| in_expr(c, name)) || e.blocks().into_iter().flatten().any(|s| reads_var(s, name))
+    }
+    s.exprs().into_iter().any(|e| in_expr(e, name)) || s.blocks().into_iter().flatten().any(|s| reads_var(s, name))
+}
+
+/// `u.age += 1;` with nothing reading `u` after it, as in `for (let u in
+/// users) { u.age += 1; }`: the changed copy is lost. Warned only when that
+/// is certain: no loop between the assignment and the block that declares
+/// the variable comes around to it again (a loop's own names are new each
+/// round), and the assignment is not inside an expression whose rest may
+/// read the variable. `names` are the block's own names, beyond its `let`s:
+/// `true` for a variable, `false` for one that hides others but is not
+/// looked at (the counter of `for (let i = 0; ...)`).
+fn lost_changes(body: &[Stmt], names: Vec<(String, bool)>, out: &mut Vec<Warning>) {
+    struct Frame<'a> {
+        stmts: &'a [Stmt],
+        at: usize,
+        names: Vec<(String, bool)>,
+        // A loop's body (or step): it comes around.
+        round: bool,
+        // A block inside an expression (a `match` arm, ...): the rest of
+        // the expression may read the variable.
+        in_expr: bool,
+    }
+    fn check(name: &str, span: Span, stack: &[Frame], out: &mut Vec<Warning>) {
+        let Some(d) = stack.iter().rposition(|f| f.names.iter().any(|(n, _)| n == name)) else { return };
+        if !stack[d].names.iter().rev().find(|(n, _)| n == name).is_some_and(|(_, ok)| *ok) {
+            return;
+        }
+        if stack[d + 1..].iter().any(|f| f.round || f.in_expr) {
+            return;
+        }
+        if stack[d..].iter().any(|f| f.stmts[f.at + 1..].iter().any(|s| reads_var(s, name))) {
+            return;
+        }
+        out.push(Warning::new(format!("`{name}` is a copy and nothing reads it after this, so the change is lost"), span));
+    }
+    fn exprs<'a>(e: &'a Expr, top: bool, stack: &mut Vec<Frame<'a>>, out: &mut Vec<Warning>) {
+        match &e.kind {
+            ExprKind::Lambda(l) => {
+                let names = l.params.iter().map(|(n, _, _)| (n.clone(), true)).collect();
+                walk(&l.body, names, false, false, &mut Vec::new(), out);
+                return;
+            }
+            ExprKind::Match(_, arms) => {
+                for arm in arms {
+                    if let ArmBody::Block(b) = &arm.body {
+                        let names = arm.pattern.names().into_iter().map(|(n, _)| (n.to_string(), true)).collect();
+                        walk(b, names, false, !top, stack, out);
+                    }
+                }
+            }
+            ExprKind::For(f) => {
+                if let ForBody::Each(b) = &f.body {
+                    let names = f.sources.iter().flat_map(|s| s.pattern.names()).map(|(n, _)| (n.to_string(), true)).collect();
+                    walk(b, names, true, !top, stack, out);
+                }
+            }
+            _ => {}
+        }
+        for c in e.children() {
+            exprs(c, false, stack, out);
+        }
+    }
+    fn walk<'a>(stmts: &'a [Stmt], mut names: Vec<(String, bool)>, round: bool, in_expr: bool, stack: &mut Vec<Frame<'a>>, out: &mut Vec<Warning>) {
+        for s in stmts {
+            match s {
+                Stmt::Let { name, .. } => names.push((name.clone(), true)),
+                Stmt::LetPattern { pattern, .. } => names.extend(pattern.names().into_iter().map(|(n, _)| (n.to_string(), true))),
+                _ => {}
+            }
+        }
+        stack.push(Frame { stmts, at: 0, names, round, in_expr });
+        for (i, s) in stmts.iter().enumerate() {
+            stack.last_mut().unwrap().at = i;
+            match s {
+                Stmt::Assign { name, span, path: true, .. } => check(name, *span, stack, out),
+                Stmt::If { then_body, else_body, .. } => {
+                    walk(then_body, vec![], false, false, stack, out);
+                    if let Some(b) = else_body {
+                        walk(b, vec![], false, false, stack, out);
+                    }
+                }
+                Stmt::IfLet { pattern, then_body, else_body, .. } => {
+                    walk(then_body, pattern.names().into_iter().map(|(n, _)| (n.to_string(), true)).collect(), false, false, stack, out);
+                    if let Some(b) = else_body {
+                        walk(b, vec![], false, false, stack, out);
+                    }
+                }
+                Stmt::LetPattern { else_body: Some(b), .. } => walk(b, vec![], false, false, stack, out),
+                Stmt::While { pattern, init, body, step, .. } => {
+                    let mut counters: Vec<(String, bool)> = init
+                        .iter()
+                        .filter_map(|s| match s {
+                            Stmt::Let { name, .. } => Some((name.clone(), false)),
+                            _ => None,
+                        })
+                        .collect();
+                    let mut own = counters.clone();
+                    own.extend(pattern.iter().flat_map(|p| p.names()).map(|(n, _)| (n.to_string(), true)));
+                    walk(body, own, true, false, stack, out);
+                    counters.shrink_to_fit();
+                    walk(step, counters, true, false, stack, out);
+                }
+                _ => {}
+            }
+            let top = matches!(s, Stmt::Expr { .. });
+            for e in s.exprs() {
+                exprs(e, top, stack, out);
+            }
+        }
+        stack.pop();
+    }
+    walk(body, names, false, false, &mut Vec::new(), out);
 }
 
 /// Whether a value of type `t` can go into a string with `${...}`.

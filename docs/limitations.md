@@ -20,9 +20,9 @@ Potion is young. Things that do not exist yet:
 - `for` and `while` loops, `break`, `continue` and assignment exist, but not
   in pure functions (self tail calls in pure functions become loops in
   Rust).
-- Only variables can be assigned: a struct's field (`user.age = 37;`, also
-  with `+=` or `++`) or a map's element is changed by making a copy,
-  `user = {...user, age: 37};`.
+- Values never change: `user.age = 37;` puts a changed copy into `user`,
+  and other variables holding the old value keep it. A list cannot be
+  assigned at a position (`xs[0] = 1;`).
 - `i++`, `i--`, `+=`, `-=`, `*=` and `/=` are statements: they give no value.
 - A `for (let i = 0; ...; ...)` declares one counter; its step is one
   assignment.

@@ -626,7 +626,6 @@ fn block(s: &mut String, cx: &Ctx, stmts: &[Stmt], lvl: usize) {
             Stmt::Return { value: None, .. } => writeln!(s, "{i}return Ok(());").unwrap(),
             Stmt::LetPattern { .. } => unreachable!("the type checker keeps tuples and maps out of pure functions"),
             Stmt::IfLet { .. } => unreachable!("the type checker makes `if (const ...)` a `match`"),
-            Stmt::FieldAssign { .. } => unreachable!("the type checker refuses field assignments"),
             Stmt::Expr { expr: e, .. } => writeln!(s, "{i}let _ = {};", expr(m, e)).unwrap(),
             Stmt::If { cond, then_body, else_body, .. } => {
                 writeln!(s, "{i}if {} {{", expr(m, cond)).unwrap();

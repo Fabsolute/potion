@@ -634,6 +634,10 @@ struct Parser {
     /// two values and where they end), or why not and whether its `:` was
     /// reached. Each `?` is tried once.
     cond_memo: std::collections::HashMap<usize, CondTry>,
+    /// Where the statement being read starts, when it may be an assignment
+    /// to a field or key (`user.age += 1;`): a `+=` after that target ends
+    /// the expression instead of being an error.
+    assign_at: Option<Span>,
 }
 
 type CondTry = std::result::Result<(Expr, Expr, usize), (CompileError, bool)>;
@@ -674,7 +678,7 @@ fn body_calls(body: &mut [Stmt], block: &str, own: &[String]) -> Result<()> {
 
 impl Parser {
     fn new(tokens: Vec<Token>, in_server: bool) -> Parser {
-        Parser { tokens, pos: 0, in_server, partial_struct: false, cond_memo: std::collections::HashMap::new() }
+        Parser { tokens, pos: 0, in_server, partial_struct: false, cond_memo: std::collections::HashMap::new(), assign_at: None }
     }
 
     /// `user?` as a value: the lexer keeps a `?` right after a name in the
@@ -1962,9 +1966,14 @@ impl Parser {
                 Ok(Stmt::Expr { expr, span })
             }
             _ => {
-                let expr = self.expr()?;
+                let saved = self.assign_at.replace(span);
+                let expr = self.expr();
+                self.assign_at = saved;
+                let expr = expr?;
                 if *self.peek() == Tok::Assign || self.compound_at(0).is_some() {
-                    return self.assign_to(expr, span);
+                    let s = self.assign_to(expr, span)?;
+                    self.expect(Tok::Semi)?;
+                    return Ok(s);
                 }
                 if matches!(expr.kind, ExprKind::Cond(..)) {
                     return Err(CompileError::new(
@@ -2007,7 +2016,7 @@ impl Parser {
         let (name, at) = self.ident()?;
         if self.eat(&Tok::Assign) {
             let value = self.expr()?;
-            return Ok(Stmt::Assign { name, value, span });
+            return Ok(Stmt::Assign { name, value, span, path: false });
         }
         let Some((op, takes)) = self.compound_at(0) else {
             return Err(self.unexpected(&format!("`=` after `{name}`")));
@@ -2016,44 +2025,87 @@ impl Parser {
         self.advance();
         let rhs = if takes { self.expr()? } else { Expr::new(ExprKind::Int("1".into()), at) };
         let value = Expr::new(ExprKind::Binary(op, Box::new(Expr::new(ExprKind::Var(name.clone()), at)), Box::new(rhs)), at);
-        Ok(Stmt::Assign { name, value, span })
+        Ok(Stmt::Assign { name, value, span, path: false })
     }
 
-    /// An assignment to something that is not a variable (`user.age = 37;`).
+    /// An assignment to a field or key of a variable (`user.age = 37`,
+    /// `prices["tea"] += 1`, `order.user.age++`), without the `;`: the
+    /// variable gets a copy with that part changed, `user = {...user, age:
+    /// 37}`. Keys that are not a literal or a variable are taken once,
+    /// before anything else (`m[next()] += cost()` calls `next` once).
     fn assign_to(&mut self, target: Expr, span: Span) -> Result<Stmt> {
-        match &target.kind {
-            ExprKind::Field(..) => {
-                let value = match self.compound_at(0) {
-                    Some((_, false)) => {
-                        self.advance();
-                        self.advance();
-                        Expr::new(ExprKind::Int("1".into()), span)
-                    }
-                    Some((_, true)) => {
-                        self.advance();
-                        self.advance();
-                        self.expr()?
-                    }
-                    None => {
-                        self.advance();
-                        self.expr()?
-                    }
-                };
-                self.expect(Tok::Semi)?;
-                Ok(Stmt::FieldAssign { target, value, span })
-            }
-            ExprKind::Index(m, _) => {
-                let m = match &m.kind {
-                    ExprKind::Var(n) => n.clone(),
-                    _ => "m".to_string(),
-                };
-                Err(CompileError::new(
-                    format!("an element of a map or list cannot be assigned: make a copy, as in `{m} = {{...{m}, [key]: value}};`"),
-                    span,
-                ))
-            }
-            _ => Err(CompileError::new("only a variable can be assigned, as in `total = total + n;`", span)),
+        let compound = self.compound_at(0);
+        self.advance();
+        if compound.is_some() {
+            self.advance();
         }
+        // The path, from the variable out.
+        let mut steps: Vec<(Expr, bool)> = Vec::new();
+        let mut cur = &target;
+        let name = loop {
+            match &cur.kind {
+                ExprKind::Field(base, field) => {
+                    steps.push((Expr::new(ExprKind::Atom(field.clone()), cur.span), true));
+                    cur = base;
+                }
+                ExprKind::Index(base, key) => {
+                    steps.push(((**key).clone(), false));
+                    cur = base;
+                }
+                ExprKind::Var(n) if !steps.is_empty() => break n.clone(),
+                _ if steps.is_empty() => {
+                    return Err(CompileError::new("only a variable, or a field or key of one, can be assigned, as in `total = total + n;` or `user.age = 37;`", span));
+                }
+                _ => {
+                    return Err(CompileError::new(
+                        "the part assigned must be reached from a variable, as in `user.age = 37;`: this one starts at a value that is not a variable",
+                        cur.span,
+                    ))
+                }
+            }
+        };
+        steps.reverse();
+        let rhs = match compound {
+            Some((_, false)) => Expr::new(ExprKind::Int("1".into()), span),
+            _ => self.expr()?,
+        };
+        // Keys that could do something, or cost something, are named first.
+        let mut lets: Vec<(String, Expr)> = Vec::new();
+        for (k, _) in steps.iter_mut() {
+            let simple = matches!(k.kind, ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Atom(_) | ExprKind::Bool(_) | ExprKind::Var(_));
+            if !simple {
+                let tmp = format!("key@{}@{}", k.span.line, k.span.col);
+                let key = std::mem::replace(k, Expr::new(ExprKind::Var(tmp.clone()), k.span));
+                lets.push((tmp, key));
+            }
+        }
+        // The reads along the path: `user`, `user.address`, ...
+        let mut reads = vec![Expr::new(ExprKind::Var(name.clone()), target.span)];
+        for (k, field) in &steps {
+            let prev = reads.last().unwrap().clone();
+            let read = match &k.kind {
+                ExprKind::Atom(f) if *field => ExprKind::Field(Box::new(prev), f.clone()),
+                _ => ExprKind::Index(Box::new(prev), Box::new(k.clone())),
+            };
+            reads.push(Expr::new(read, k.span));
+        }
+        let mut value = match compound {
+            Some((op, _)) => Expr::new(ExprKind::Binary(op, Box::new(reads.pop().unwrap()), Box::new(rhs)), span),
+            None => {
+                reads.pop();
+                rhs
+            }
+        };
+        for ((k, _), base) in steps.into_iter().zip(reads).rev() {
+            let at = k.span;
+            value = Expr::new(ExprKind::MapUpdate(Box::new(base), vec![(k, value)]), at);
+        }
+        for (tmp, key) in lets.into_iter().rev() {
+            let at = key.span;
+            let arm = MatchArm { pattern: Pattern::Name(tmp, at), assignable: false, guard: None, body: ArmBody::Expr(value), span: at };
+            value = Expr::new(ExprKind::Match(Box::new(key), vec![arm]), at);
+        }
+        Ok(Stmt::Assign { name, value, span, path: true })
     }
 
     /// A pattern: a name, `_`, a literal (`0`, `"tea"`, `:ok`, `true`), a range
@@ -2591,14 +2643,19 @@ impl Parser {
                 break;
             }
             if let Some((_, takes)) = self.compound_at(0) {
-                // `user.age += 1;`: the statement reports it.
-                if matches!(lhs.kind, ExprKind::Field(..) | ExprKind::Index(..)) {
+                // `user.age += 1;`: an assignment statement.
+                if matches!(lhs.kind, ExprKind::Field(..) | ExprKind::Index(..)) && self.assign_at == Some(lhs.span) {
                     break;
                 }
-                let shown = match &lhs.kind {
-                    ExprKind::Var(n) => n.clone(),
-                    _ => "x".to_string(),
-                };
+                fn show(e: &Expr) -> Option<String> {
+                    match &e.kind {
+                        ExprKind::Var(n) => Some(n.clone()),
+                        ExprKind::Field(b, f) => Some(format!("{}.{f}", show(b)?)),
+                        ExprKind::Index(b, _) => Some(format!("{}[...]", show(b)?)),
+                        _ => None,
+                    }
+                }
+                let shown = show(&lhs).unwrap_or_else(|| "x".to_string());
                 let (form, example) = match (takes, op) {
                     (true, _) => (format!("`{op}=`"), format!("`{shown} {op}= ...;`")),
                     (false, BinOp::Add) => (format!("`{shown}++`"), format!("`{shown}++;`")),
@@ -2891,10 +2948,22 @@ impl Parser {
                 return Err(CompileError::new(missing(), self.span()));
             }
             let sspan = self.span();
-            if !matches!(self.peek(), Tok::Ident(_)) || !(self.tok_at(1) == Some(&Tok::Assign) || self.compound_at(1).is_some()) {
-                return Err(CompileError::new("the step of `for` assigns a variable, as in `i++`, `i += 2` or `i = i * 2`", sspan));
+            let bad = || CompileError::new("the step of `for` assigns a variable, as in `i++`, `i += 2` or `i = i * 2`", sspan);
+            if !matches!(self.peek(), Tok::Ident(_)) {
+                return Err(bad());
             }
-            let step = self.assignment()?;
+            let step = if self.tok_at(1) == Some(&Tok::Assign) || self.compound_at(1).is_some() {
+                self.assignment()?
+            } else {
+                let saved = self.assign_at.replace(sspan);
+                let target = self.expr();
+                self.assign_at = saved;
+                let target = target?;
+                if *self.peek() != Tok::Assign && self.compound_at(0).is_none() {
+                    return Err(bad());
+                }
+                self.assign_to(target, sspan)?
+            };
             self.head_close("for")?;
             let body = self.block()?;
             self.eat(&Tok::Semi);
