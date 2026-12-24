@@ -4450,6 +4450,7 @@ interface Money for T {
 interface Store for server {
     call get(key: string): Option<string>;
     cast put(key: string, value: string);
+    call size(): int timeout 1000;
 }
 
 struct Unit(): Money {
@@ -4538,7 +4539,13 @@ module M {
           (parameter
             (identifier)
             (type
-              (identifier)))))))
+              (identifier)))))
+      (interface_handler
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier))
+        (integer))))
   (struct_declaration
     (identifier)
     (struct_fields)

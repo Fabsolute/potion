@@ -4912,6 +4912,16 @@
             "named": true
           }
         ]
+      },
+      "timeout": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "integer",
+            "named": true
+          }
+        ]
       }
     }
   },

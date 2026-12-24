@@ -201,6 +201,7 @@
 (handler_declaration kind: _ @keyword)
 (handler_declaration name: (identifier) @function)
 (handler_declaration "timeout" @keyword)
+(interface_handler "timeout" @keyword)
 (supervisor_child "as" @keyword)
 (supervisor_child (manual) @keyword)
 (supervisor_child "idle_timeout" @keyword)

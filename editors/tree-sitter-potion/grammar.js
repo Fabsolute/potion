@@ -207,6 +207,8 @@ module.exports = grammar({
       field('name', $.identifier),
       field('parameters', $.parameter_list),
       optional(seq(':', field('return_type', $.type))),
+      // `call size(): int timeout 1000;`
+      optional(seq('timeout', field('timeout', $.integer))),
       $._function_end,
     ),
 
