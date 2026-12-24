@@ -31,6 +31,9 @@ Potion is young. Things that do not exist yet:
   use it (their own supervisor starts what they need). A package with a
   folder dependency cannot be published, and a package's Elixir Hex
   dependencies need Mix (rebar3 alone builds only Erlang ones).
+- `potion publish` needs Elixir's Mix (and the Hex archive) and publishes
+  public packages only: there is no `--organization` or `--replace`;
+  reverting a version is `mix hex.publish --revert` in the package's folder.
 - `///` documents declarations, functions and `type`s only: not a
   struct's fields, a function's parameters or an `extern` function. Code
   in the documentation is not run as a test, and `potion doc` writes one

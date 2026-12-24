@@ -26,6 +26,11 @@ USAGE:
                               Erlang, .app.src, rebar.config) to
                               <output>/package/<name>-<version>; --lib: the
                               potion_lib package of this compiler
+    potion publish [--lib] [--dry-run]
+                              build the package as `potion package` does, show it,
+                              and after a yes upload it and its documentation to
+                              Hex with Mix (which asks for the Hex login);
+                              --dry-run: build the Hex tarball, send nothing
     potion deps  [update]     fetch and compile the project's Hex dependencies
                               (update: also lets the next build move Rust crates)
                               (`update`: move to the newest allowed versions)
@@ -164,23 +169,67 @@ fn show_package(built: &potion::package::Built) {
     }
 }
 
+/// `potion package` and `potion publish`: the package of the project here,
+/// or `potion_lib` (`--lib`).
+fn build_package(cmd: &str, opts: &Opts, flags: &[&str]) -> Result<potion::package::Built, String> {
+    if let Some(other) = opts.rest.iter().find(|a| !flags.contains(&a.as_str())) {
+        let mut takes: Vec<String> = flags.iter().map(|f| format!("`{f}`")).collect();
+        if cmd == "package" {
+            takes.push("`-o <dir>`".into());
+        }
+        return Err(format!("error: `{cmd}` takes {}, not `{other}`", takes.join(" and ")));
+    }
+    if cmd == "publish" && opts.out_dir.is_some() {
+        return Err("error: `publish` builds the package in _build/package: it takes no `-o`".into());
+    }
+    if opts.rest.iter().any(|a| a == "--lib") {
+        let dir = opts.out_dir.clone().unwrap_or_else(|| PathBuf::from("_build/package").join(format!("{}-{}", potion::deps::POTION_LIB, potion::project::POTION_VERSION)));
+        return potion::package::build_lib(&dir).map_err(|e| format!("error: {e}"));
+    }
+    let project = match potion::project::Project::find(Path::new(".")) {
+        Some(p) => p.map_err(|e| format!("error: {e}"))?,
+        None => return Err(format!("error: `{cmd}` needs a {} in this directory or above", potion::project::FILE)),
+    };
+    potion::package::build(&project, opts.out_dir.as_deref()).map_err(|e| if e.starts_with("error") { e } else { format!("error: {e}") })
+}
+
 fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     if cmd == "package" {
-        if let Some(other) = opts.rest.iter().find(|a| a.as_str() != "--lib") {
-            return Err(format!("error: `package` takes `--lib` and `-o <dir>`, not `{other}`"));
+        show_package(&build_package(cmd, opts, &["--lib"])?);
+        return Ok(());
+    }
+    if cmd == "publish" {
+        let built = build_package(cmd, opts, &["--lib", "--dry-run"])?;
+        show_package(&built);
+        let meta = &built.meta;
+        println!("  description: {}", meta.description);
+        println!("  licenses: {}", meta.licenses.join(", "));
+        for (k, v) in &meta.links {
+            println!("  link: {k} {v}");
         }
-        if opts.rest.iter().any(|a| a == "--lib") {
-            let dir = opts.out_dir.clone().unwrap_or_else(|| PathBuf::from("_build/package").join(format!("{}-{}", potion::deps::POTION_LIB, potion::project::POTION_VERSION)));
-            let built = potion::package::build_lib(&dir).map_err(|e| format!("error: {e}"))?;
-            show_package(&built);
+        for (n, r) in &meta.deps {
+            println!("  depends on: {n} {r}");
+        }
+        if built.docs.is_some() {
+            println!("  documentation: from `potion doc`");
+        }
+        if opts.rest.iter().any(|a| a == "--dry-run") {
+            let tar = potion::package::dry_run(&built).map_err(|e| format!("error: {e}"))?;
+            println!("dry run: built {}; nothing was sent to Hex", tar.display());
             return Ok(());
         }
-        let project = match potion::project::Project::find(Path::new(".")) {
-            Some(p) => p.map_err(|e| format!("error: {e}"))?,
-            None => return Err(format!("error: `package` needs a {} in this directory or above", potion::project::FILE)),
-        };
-        let built = potion::package::build(&project, opts.out_dir.as_deref()).map_err(|e| if e.starts_with("error") { e } else { format!("error: {e}") })?;
-        show_package(&built);
+        // A yes from the person; anything else, or no input, is a no.
+        print!("Publish {} {} to Hex? [y/N] ", built.name, built.version);
+        use std::io::Write as _;
+        let _ = std::io::stdout().flush();
+        let mut answer = String::new();
+        let _ = std::io::stdin().read_line(&mut answer);
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            println!("\nnothing was published");
+            return Ok(());
+        }
+        potion::package::upload(&built).map_err(|e| format!("error: {e}"))?;
+        println!("published {} {}", built.name, built.version);
         return Ok(());
     }
     if cmd == "deps" {

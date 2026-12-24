@@ -2,6 +2,7 @@
 # `///` documentation. examples/geo_app uses it.
 # Run: cd examples/geo_tools && potion doc          (doc/index.html)
 #      cd examples/geo_tools && potion package      (_build/package)
+#      cd examples/geo_tools && potion publish --dry-run   (the Hex tarball; sends nothing)
 
 [project]
 name = "geo_tools"

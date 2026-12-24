@@ -23,7 +23,31 @@ pub struct Built {
     pub dir: PathBuf,
     /// Its files, relative to `dir`, sorted.
     pub files: Vec<PathBuf>,
+    /// What Hex records about it, for publishing.
+    pub meta: Meta,
+    /// Its documentation (`potion doc`), uploaded with it.
+    pub docs: Option<Docs>,
 }
+
+/// What Hex records about a package.
+#[derive(Debug, Clone)]
+pub struct Meta {
+    pub description: String,
+    pub licenses: Vec<String>,
+    pub links: Vec<(String, String)>,
+    /// Hex packages and their requirements, `potion_lib` first.
+    pub deps: Vec<(String, String)>,
+}
+
+/// A package's documentation pages.
+#[derive(Debug)]
+pub struct Docs {
+    pub readme: Option<String>,
+    pub pages: Vec<crate::doc::Page>,
+}
+
+/// The description of `potion_lib`.
+const LIB_DESCRIPTION: &str = "The lib and run time of Potion: what packages written in Potion need on the BEAM";
 
 /// The modules of the run time, in `potion_lib` as Erlang source.
 const RUNTIME: &[(&str, &str)] = &[
@@ -158,6 +182,7 @@ pub fn build(project: &Project, dir: Option<&Path>) -> Result<Built, String> {
         no_nif: true,
         rust,
         tests: Tests::Leave,
+        keep_ast: true,
         relative_to: Some(project.root.canonicalize().unwrap_or_else(|_| project.root.clone())),
         ..Default::default()
     };
@@ -175,6 +200,7 @@ pub fn build(project: &Project, dir: Option<&Path>) -> Result<Built, String> {
         }
         e.render()
     })?;
+    let docs = Docs { readme: std::fs::read_to_string(project.root.join("README.md")).ok(), pages: crate::doc::pages(&outputs) };
     let name = project.name.clone();
     let version = project.version.clone();
     let dir = dir.map(Path::to_path_buf).unwrap_or_else(|| project.output.join("package").join(format!("{name}-{version}")));
@@ -242,7 +268,15 @@ pub fn build(project: &Project, dir: Option<&Path>) -> Result<Built, String> {
     );
     std::fs::write(dir.join("rebar.config"), rebar).map_err(io(&dir))?;
     let _ = std::fs::remove_dir_all(&work);
-    Ok(Built { name, version, files: list(&dir)?, dir })
+    let mut meta_deps = vec![(crate::deps::POTION_LIB.to_string(), format!("~> {POTION_VERSION}"))];
+    meta_deps.extend(project.dependencies.iter().map(|(n, r)| (n.clone(), r.clone())));
+    let meta = Meta {
+        description: pkg.description.clone().unwrap_or_default(),
+        licenses: pkg.licenses.clone(),
+        links: pkg.links.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        deps: meta_deps,
+    };
+    Ok(Built { name, version, files: list(&dir)?, dir, meta, docs: Some(docs) })
 }
 
 /// Builds `potion_lib`, the lib's and the run time's modules as Erlang, with
@@ -270,7 +304,8 @@ pub fn build_lib(dir: &Path) -> Result<Built, String> {
     }
     let name = crate::deps::POTION_LIB;
     let app_src = format!(
-        "{{application, {name},\n [{{description, \"The lib and run time of Potion: what packages written in Potion need on the BEAM\"}},\n  {{vsn, {}}},\n  {{modules, []}},\n  {{registered, []}},\n  {{applications, [kernel, stdlib]}},\n  {{env, []}},\n  {{licenses, [\"Apache-2.0\"]}},\n  {{links, []}}\n ]}}.\n",
+        "{{application, {name},\n [{{description, {}}},\n  {{vsn, {}}},\n  {{modules, []}},\n  {{registered, []}},\n  {{applications, [kernel, stdlib]}},\n  {{env, []}},\n  {{licenses, [\"Apache-2.0\"]}},\n  {{links, []}}\n ]}}.\n",
+        erl_string(LIB_DESCRIPTION),
         erl_string(POTION_VERSION)
     );
     std::fs::write(src.join(format!("{name}.app.src")), app_src).map_err(io(&src))?;
@@ -284,7 +319,123 @@ pub fn build_lib(dir: &Path) -> Result<Built, String> {
     )
     .map_err(io(dir))?;
     let _ = modules;
-    Ok(Built { name: name.to_string(), version: POTION_VERSION.to_string(), files: list(dir)?, dir: dir.to_path_buf() })
+    let meta = Meta { description: LIB_DESCRIPTION.to_string(), licenses: vec!["Apache-2.0".to_string()], links: Vec::new(), deps: Vec::new() };
+    Ok(Built { name: name.to_string(), version: POTION_VERSION.to_string(), files: list(dir)?, dir: dir.to_path_buf(), meta, docs: None })
+}
+
+/// The Mix project that publishes a built package: its files are exactly
+/// `built.files` (not `mix.exs` or `doc/`), built by rebar3.
+pub fn publish_mix_exs(built: &Built) -> String {
+    use crate::deps::elixir_string as s;
+    let files: Vec<String> = built.files.iter().map(|f| s(&f.to_string_lossy())).collect();
+    let deps: Vec<String> = built.meta.deps.iter().map(|(n, r)| format!("{{:{n}, {}}}", s(r))).collect();
+    let links: Vec<String> = built.meta.links.iter().map(|(k, v)| format!("{} => {}", s(k), s(v))).collect();
+    let licenses: Vec<String> = built.meta.licenses.iter().map(|l| s(l)).collect();
+    format!(
+        "# Written by `potion publish`: publishes the package of {file} with Mix.\n\
+         # It is not part of the package, which rebar3 builds.\n\
+         defmodule PotionPublish.Project do\n  use Mix.Project\n\n  def project do\n    [\n      \
+         app: :{name},\n      version: {version},\n      description: {description},\n      \
+         deps: [{deps}],\n      \
+         # The documentation is in doc/, from `potion doc`.\n      aliases: [docs: fn _ -> :ok end],\n      \
+         package: [\n        files: [{files}],\n        licenses: [{licenses}],\n        links: %{{{links}}},\n        \
+         build_tools: [\"rebar3\"]\n      ]\n    ]\n  end\nend\n",
+        file = crate::project::FILE,
+        name = built.name,
+        version = s(&built.version),
+        description = s(&built.meta.description),
+        deps = deps.join(", "),
+        files = files.join(", "),
+        licenses = licenses.join(", "),
+        links = links.join(", "),
+    )
+}
+
+/// Writes the publishing Mix project, and the documentation, into the
+/// package's folder.
+fn prepare(built: &Built) -> Result<(), String> {
+    let exs = built.dir.join("mix.exs");
+    std::fs::write(&exs, publish_mix_exs(built)).map_err(io(&exs))?;
+    if let Some(docs) = &built.docs {
+        let doc = built.dir.join("doc");
+        crate::doc::write(&built.name, docs.readme.as_deref(), &docs.pages, &doc).map_err(io(&doc))?;
+    }
+    Ok(())
+}
+
+/// Runs Mix in the package's folder, its output captured; `offline` keeps
+/// Hex from the network.
+fn mix(built: &Built, args: &[&str], offline: bool) -> Result<std::process::Output, String> {
+    let mut cmd = std::process::Command::new(crate::deps::mix());
+    cmd.args(args).current_dir(&built.dir).stdin(std::process::Stdio::null());
+    if offline {
+        cmd.env("HEX_OFFLINE", "1");
+    }
+    cmd.output().map_err(|e| format!("cannot run `{} {}` (publishing needs Elixir's Mix): {e}", crate::deps::mix(), args.join(" ")))
+}
+
+fn mix_failed(args: &[&str], out: &std::process::Output) -> String {
+    format!(
+        "`mix {}` failed:\n{}{}",
+        args.join(" "),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// `potion publish --dry-run`: the Hex package, built by Mix without the
+/// network, at `<dir>.tar`. Nothing is sent.
+pub fn dry_run(built: &Built) -> Result<PathBuf, String> {
+    prepare(built)?;
+    let dir = built.dir.canonicalize().map_err(io(&built.dir))?;
+    let tar = dir.with_file_name(format!("{}-{}.tar", built.name, built.version));
+    let tar_arg = tar.to_string_lossy().to_string();
+    let args = ["hex.build", "--output", tar_arg.as_str()];
+    let out = mix(built, &args, true)?;
+    if !out.status.success() {
+        return Err(mix_failed(&args, &out));
+    }
+    Ok(tar)
+}
+
+/// `potion publish`, once the person said yes: fetches the package's Hex
+/// dependencies (`potion_lib` must be on Hex), then uploads the package and
+/// its documentation with `mix hex.publish`, which asks for the Hex login.
+pub fn upload(built: &Built) -> Result<(), String> {
+    prepare(built)?;
+    let args = ["deps.get"];
+    let out = mix(built, &args, false)?;
+    if !out.status.success() {
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        if text.contains(&format!("No package with name {}", crate::deps::POTION_LIB)) || text.contains(&format!("record for {}", crate::deps::POTION_LIB)) {
+            return Err(format!(
+                "{lib} is not on Hex yet, and every package written in Potion depends on it: publish it first, with `potion publish --lib` (Potion {POTION_VERSION}), then this package",
+                lib = crate::deps::POTION_LIB
+            ));
+        }
+        if let Some(found) = text.lines().find(|l| l.contains(crate::deps::POTION_LIB) && l.contains("version")) {
+            return Err(format!(
+                "{lib} {POTION_VERSION} is not on Hex ({found}): publish it with `potion publish --lib` from Potion {POTION_VERSION} first",
+                lib = crate::deps::POTION_LIB
+            ));
+        }
+        return Err(mix_failed(&args, &out));
+    }
+    // The upload, with Mix's own prompts (the Hex login) on the terminal.
+    let mut args = vec!["hex.publish"];
+    if built.docs.is_none() {
+        args.push("package");
+    }
+    args.push("--yes");
+    let status = std::process::Command::new(crate::deps::mix())
+        .args(&args)
+        .current_dir(&built.dir)
+        .status()
+        .map_err(|e| format!("cannot run `{} {}`: {e}", crate::deps::mix(), args.join(" ")))?;
+    if !status.success() {
+        return Err(format!("`mix {}` failed: nothing more was published", args.join(" ")));
+    }
+    Ok(())
 }
 
 /// The files under `dir`, relative, sorted.

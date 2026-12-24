@@ -33,11 +33,11 @@ pub fn dir(project: &Project) -> PathBuf {
     project.output.join("deps")
 }
 
-fn mix() -> String {
+pub(crate) fn mix() -> String {
     std::env::var("MIX").unwrap_or_else(|_| "mix".to_string())
 }
 
-fn elixir_string(s: &str) -> String {
+pub(crate) fn elixir_string(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {

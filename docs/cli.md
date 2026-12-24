@@ -7,6 +7,7 @@ potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] 
 potion test  [<file.potion>[:<line>]...] [-o <dir>] [-I <dir>]
 potion doc   [<file.potion>...] [-o <dir>] [-I <dir>]
 potion package [--lib] [-o <dir>]
+potion publish [--lib] [--dry-run]
 potion deps  [update]
 ```
 
@@ -40,6 +41,16 @@ potion deps  [update]
   (see [Potion packages](projects.md#potion-packages)). `--lib` writes
   `potion_lib`, the lib and the run time as Erlang code, with the
   compiler's version. Nothing is uploaded.
+- `publish` builds the package as `package` does, lists its files, its
+  description, licenses, links and dependencies, and asks
+  `Publish geo_tools 0.1.0 to Hex? [y/N]`. Only `y` or `yes` goes on (no
+  answer is a no). Then Elixir's Mix fetches the package's dependencies and
+  uploads the package with its documentation (`potion doc`); Mix asks for
+  the Hex login. `--dry-run` asks nothing and sends nothing: Mix builds
+  the Hex tarball offline, `_build/package/<name>-<version>.tar`. `--lib`
+  publishes `potion_lib` (without documentation). If `potion_lib` of this
+  Potion is not on Hex yet, `publish` says so and uploads nothing: it must
+  be published first.
 - `deps` fetches and compiles the project's Hex packages; `deps update` moves
   them to the newest versions the requirements allow, and lets the next build
   do the same for the Rust crates.

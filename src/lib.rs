@@ -396,25 +396,14 @@ fn compile_units(
     }
     let given = units.len();
     // A package's declarations are in its namespace.
-    for u in units.iter().filter(|u| !u.module.is_extern_only() && !u.module.tests.dir) {
+    for u in units.iter().filter(|u| !u.module.tests.dir) {
         let package = match u.package {
             0 => project.filter(|p| p.package.is_some()),
             k => packages.get(k - 1),
         };
-        if let Some(p) = package {
-            let ns = p.namespace();
-            let name = &u.module.name;
-            let inside = name == &ns || name.starts_with(&format!("{ns}.")) && u.module.namespace.is_some();
-            if !inside {
-                let error = CompileError::new(
-                    format!(
-                        "`{name}` is outside the namespace of package `{}`: its declarations are in `namespace {ns};` or below it (`namespace {ns}.Shapes;`), or one module is named `{ns}`",
-                        p.name
-                    ),
-                    u.module.span,
-                );
-                return Err(u.err(error));
-            }
+        let text = u.parts.get(u.module.span.file as usize).map_or(u.source.as_str(), |(_, t)| t.as_str());
+        if let Some(error) = package.and_then(|p| namespace_error(p, &u.module, text)) {
+            return Err(u.err(error));
         }
     }
     // Shared extern declarations of each package (0: the program), with the
@@ -1138,6 +1127,16 @@ pub fn check_file_open(
     if decls.is_empty() {
         return Err(CompileError::new("nothing to check", error::Span { line: 1, col: 1, file: me }));
     }
+    // A package's declarations are in its namespace.
+    if let Some(Ok(p)) = project::Project::find(path).filter(|_| !test_dir && !partial::is_test_file(path)) {
+        if p.package.is_some() {
+            for d in decls.iter().filter(|d| d.span.file == me) {
+                if let Some(error) = namespace_error(&p, d, source) {
+                    return Err(error);
+                }
+            }
+        }
+    }
     if !builtin::is_lib_path(path) && !path.components().any(|c| c.as_os_str() == "lib") {
         if let Some(f) = decls.iter().flat_map(|d| &d.functions).find(|f| f.portable && f.span.file == me) {
             return Err(CompileError::new(PORTABLE_LIB_ONLY, f.span));
@@ -1174,6 +1173,43 @@ pub fn check_file_open(
     }
     main.structs = checked;
     Ok(main)
+}
+
+/// The error for a declaration of package `package` outside its namespace
+/// (`namespace GeoTools;` or below, or the one module `GeoTools`), on the
+/// declaration's name in `source`, the text of its file (the part its span
+/// names). Extern-only files are free.
+pub fn namespace_error(package: &project::Project, module: &ast::Module, source: &str) -> Option<CompileError> {
+    if package.package.is_none() || module.is_extern_only() {
+        return None;
+    }
+    let ns = package.namespace();
+    let name = &module.name;
+    if name == &ns || name.starts_with(&format!("{ns}.")) && module.namespace.is_some() {
+        return None;
+    }
+    // The name after the keyword: `module Lone`, `export struct Lone(...)`.
+    let short = name.rsplit('.').next().unwrap_or(name);
+    let span = Some(())
+        .map(|()| {
+            let start: usize = source.split_inclusive('\n').take(module.span.line.saturating_sub(1)).map(str::len).sum::<usize>() + module.span.col.saturating_sub(1);
+            let rest = source.get(start..)?;
+            let word = |b: Option<u8>| b.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_');
+            let at = rest.match_indices(short).map(|(i, _)| i).find(|&i| !word(i.checked_sub(1).map(|k| rest.as_bytes()[k])) && !word(rest.as_bytes().get(i + short.len()).copied()))?;
+            let before = &source[..start + at];
+            let line = before.matches('\n').count() + 1;
+            let col = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+            Some(error::Span { line, col, file: module.span.file })
+        })
+        .flatten()
+        .unwrap_or(module.span);
+    Some(CompileError::new(
+        format!(
+            "`{name}` is outside the namespace of package `{}`: its declarations are in `namespace {ns};` or below it (`namespace {ns}.Shapes;`), or one module is named `{ns}`",
+            package.name
+        ),
+        span,
+    ))
 }
 
 /// [`check_file_with`] for one declaration of the file; `file` holds them all.

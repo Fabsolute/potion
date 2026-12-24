@@ -8206,6 +8206,12 @@ fn potion_packages() {
         assert_eq!(code, Some(1));
         assert!(stderr.contains("error: `Lone` is outside the namespace of package `geo_tools`: its declarations are in `namespace GeoTools;` or below it"), "{stderr}");
     }
+    // The editor's check, on the declaration's name.
+    let lone = lib_dir.join("src/lone.potion");
+    let source = "/// Alone.\nstruct Lone(n: int) {}\n";
+    let e = potion::check_file(&lone, source, &[]).unwrap_err();
+    assert!(e.message.contains("`Lone` is outside the namespace of package `geo_tools`"), "{}", e.message);
+    assert_eq!((e.span.line, e.span.col), (2, 8));
     std::fs::write(lib_dir.join("src/lone.potion"), "module GeoTools {\n    export function version(): string -> \"0.1.0\";\n}\n").unwrap();
     let (code, _, stderr) = potion(&lib_dir, &["check"]);
     assert_eq!(code, Some(0), "{stderr}");
@@ -8298,4 +8304,127 @@ fn potion_packages() {
     let (code, stdout, stderr) = potion(&fast, &["package"]);
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stdout.contains("\n  src/fastm.rs\n") && stdout.contains("\n  src/ops.potion\n"), "{stdout}");
+}
+
+/// `potion publish`: the contents and a yes before Mix uploads; `--dry-run`
+/// builds the Hex tarball and sends nothing; `potion_lib` missing on Hex.
+/// Mix never reaches Hex here: a stand-in records what it was asked, and
+/// the dry run's real Mix is offline, with an unreachable Hex address.
+#[test]
+fn potion_publish() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let base = out_dir("potion-publish");
+    let pkg = base.join("geo_tools");
+    copy_dir(Path::new("examples/geo_tools"), &pkg);
+    let _ = std::fs::remove_dir_all(pkg.join("_build"));
+    let _ = std::fs::remove_dir_all(pkg.join("doc"));
+    let hex_home = base.join("hex_home");
+    let publish = |args: &[&str], mix: &str, input: &str| {
+        use std::io::Write as _;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_potion"))
+            .arg("publish")
+            .args(args)
+            .current_dir(&pkg)
+            .env("MIX", mix)
+            .env("HEX_HOME", &hex_home)
+            .env("HEX_API_URL", "http://127.0.0.1:9/api")
+            .env("HEX_MIRROR", "http://127.0.0.1:9")
+            .env_remove("HEX_API_KEY")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    // The stand-in for Mix: it writes down its arguments; `deps.get` fails as
+    // Hex does for a missing package when `missing` exists.
+    let log = base.join("mix.log");
+    let fake = base.join("fake-mix");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{log}'\nif [ \"$1\" = deps.get ] && [ -f '{missing}' ]; then\n  echo 'Failed to fetch record for potion_lib from registry'\n  echo '** (Mix) No package with name potion_lib (from: mix.exs) in registry' >&2\n  exit 1\nfi\nexit 0\n",
+            log = log.display(),
+            missing = base.join("missing").display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fake = fake.to_string_lossy().to_string();
+    let logged = || std::fs::read_to_string(&log).unwrap_or_default();
+
+    // No yes, or no answer: nothing happens.
+    for input in ["", "n\n", "maybe\n"] {
+        let (code, stdout, stderr) = publish(&[], &fake, input);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(stdout.contains("package geo_tools 0.1.0:") && stdout.contains("\n  src/area.potion\n") && stdout.contains("  description: Areas and distances of simple shapes.\n"), "{stdout}");
+        assert!(stdout.contains("  depends on: potion_lib ~> ") && stdout.contains("Publish geo_tools 0.1.0 to Hex? [y/N] ") && stdout.contains("nothing was published"), "{stdout}");
+        assert_eq!(logged(), "");
+    }
+    // A yes: Mix fetches the dependencies, then uploads with the docs.
+    let (code, stdout, stderr) = publish(&[], &fake, "y\n");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.ends_with("published geo_tools 0.1.0\n"), "{stdout}");
+    assert_eq!(logged(), "deps.get\nhex.publish --yes\n");
+    let built = pkg.join("_build/package/geo_tools-0.1.0");
+    let exs = std::fs::read_to_string(built.join("mix.exs")).unwrap();
+    assert!(exs.contains("app: :geo_tools,") && exs.contains("\"potion.toml\"") && exs.contains("\"rebar.config\"") && exs.contains("build_tools: [\"rebar3\"]"), "{exs}");
+    assert!(exs.contains("deps: [{:potion_lib, \"~> ") && !exs.contains("\"mix.exs\"") && !exs.contains("\"doc"), "{exs}");
+    assert!(built.join("doc/index.html").is_file() && built.join("doc/GeoTools.Area.html").is_file());
+    // `potion_lib` not on Hex: said plainly, and nothing is uploaded.
+    std::fs::write(&log, "").unwrap();
+    std::fs::write(base.join("missing"), "").unwrap();
+    let (code, _, stderr) = publish(&[], &fake, "yes\n");
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("error: potion_lib is not on Hex yet, and every package written in Potion depends on it: publish it first, with `potion publish --lib`"), "{stderr}");
+    assert_eq!(logged(), "deps.get\n");
+    std::fs::remove_file(base.join("missing")).unwrap();
+    // potion_lib itself: no documentation.
+    std::fs::write(&log, "").unwrap();
+    let (code, _, stderr) = publish(&["--lib"], &fake, "y\n");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(logged(), "deps.get\nhex.publish package --yes\n");
+    // A dry run asks nothing and runs Mix only to build the tarball.
+    std::fs::write(&log, "").unwrap();
+    let (code, stdout, stderr) = publish(&["--dry-run"], &fake, "");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!stdout.contains("[y/N]") && stdout.contains("nothing was sent to Hex"), "{stdout}");
+    assert!(logged().starts_with("hex.build --output ") && !logged().contains("hex.publish"), "{}", logged());
+    let (code, _, stderr) = publish(&["--wat"], &fake, "");
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("error: `publish` takes `--lib` and `--dry-run`, not `--wat`"), "{stderr}");
+
+    // With Elixir's own Mix (offline): the tarball holds what was shown.
+    if Command::new("mix").arg("--version").output().is_err() {
+        eprintln!("skipping the tarball: mix not found");
+        return;
+    }
+    let (code, stdout, stderr) = publish(&["--dry-run"], "mix", "");
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let tar = pkg.join("_build/package/geo_tools-0.1.0.tar");
+    let unpacked = base.join("unpacked");
+    std::fs::create_dir_all(unpacked.join("contents")).unwrap();
+    assert!(Command::new("tar").arg("-xf").arg(&tar).arg("-C").arg(&unpacked).status().unwrap().success());
+    assert!(Command::new("tar").arg("-xzf").arg(unpacked.join("contents.tar.gz")).arg("-C").arg(unpacked.join("contents")).status().unwrap().success());
+    let metadata = std::fs::read_to_string(unpacked.join("metadata.config")).unwrap();
+    assert!(metadata.contains("<<\"build_tools\">>,[<<\"rebar3\">>]") && metadata.contains("<<\"potion_lib\">>"), "{metadata}");
+    let contents = unpacked.join("contents");
+    for f in ["potion.toml", "rebar.config", "README.md", "src/area.potion", "src/geo_tools.app.src", "src/Potion.GeoTools.Area.erl"] {
+        assert!(contents.join(f).is_file(), "{f}");
+    }
+    assert!(!contents.join("mix.exs").exists() && !contents.join("doc").exists());
+    // As a project fetches it from Hex: a Potion package, from its sources.
+    let app = base.join("hex_app");
+    copy_dir(Path::new("examples/geo_app/src"), &app.join("src"));
+    std::fs::write(app.join("potion.toml"), "[project]\nname = \"hex_app\"\n\n[dependencies]\ngeo_tools = \"~> 0.1\"\n").unwrap();
+    copy_dir(&contents, &app.join("_build/deps/deps/geo_tools"));
+    let out = Command::new(env!("CARGO_BIN_EXE_potion")).arg("check").current_dir(&app).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }

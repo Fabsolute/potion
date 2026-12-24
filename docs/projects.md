@@ -374,6 +374,12 @@ depends on (`potion package --lib` writes it; its license is Apache-2.0, in
 `lib/LICENSE`). Example: [examples/geo_tools](../examples/geo_tools) and
 [examples/geo_app](../examples/geo_app), which uses it.
 
+`potion publish` uploads the package to Hex, after showing it and asking for
+a yes (see [the CLI](cli.md)). It writes a `mix.exs` next to the package
+that Mix publishes with; that file and the documentation in `doc/` are not
+in the package. Hex records it as built by rebar3. `potion publish
+--dry-run` builds the tarball Hex would get, and sends nothing.
+
 ## Rust dependencies
 
 `[rust-dependencies]` are crates from crates.io that pure functions call
