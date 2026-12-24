@@ -234,3 +234,5 @@
 (test_declaration "test" @keyword)
 (test_declaration "receives" @keyword)
 (assert) @keyword
+
+(config) @keyword

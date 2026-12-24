@@ -4,6 +4,12 @@
   "module" @context
   name: (identifier) @name) @item
 
+(config_block
+  (config) @name) @item
+
+(config_entry
+  application: (map_key) @name) @item
+
 (struct_declaration
   (partial)? @context
   "struct" @context
