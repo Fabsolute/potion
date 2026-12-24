@@ -929,15 +929,15 @@ module.exports = grammar({
     ),
 
     // `spawn counter(0)`: runs the call in a new process.
-    spawn_expression: $ => prec(PREC.unary, seq('spawn', field('call', choice(
+    spawn_expression: $ => prec(PREC.unary, seq(choice('spawn', 'spawn_link'), field('call', choice(
       $.call_expression,
       // `spawn receives(x)`: a function named `receives`, not a block.
       alias($._receives_call, $.call_expression),
     )))),
 
-    // `spawn(x)`: a function named `spawn`.
+    // `spawn(x)`, `spawn_link(x)`: a function of that name.
     _spawn_call: $ => prec(PREC.call, seq(
-      field('function', alias('spawn', $.identifier)),
+      field('function', alias(choice('spawn', 'spawn_link'), $.identifier)),
       field('arguments', $.argument_list),
     )),
 
@@ -949,7 +949,7 @@ module.exports = grammar({
     // `spawn { ... }`, `spawn receives Msg { ... }`: a block in a new
     // process, a `pid<void>` or `pid<Msg>`. As a statement the `;` is
     // optional.
-    spawn_block: $ => seq('spawn', optional(seq('receives', field('receives', $.type))), field('body', $.block)),
+    spawn_block: $ => seq(choice('spawn', 'spawn_link'), optional(seq('receives', field('receives', $.type))), field('body', $.block)),
 
     // `divide(a, b)?`: the value of `(:ok, value)`, else return it.
     try_expression: $ => prec(PREC.question, seq(field('value', $._expression), '?')),

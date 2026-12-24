@@ -139,12 +139,12 @@
 ; Processes
 (receive_expression "receive" @keyword)
 (after_arm "after" @keyword)
-(spawn_expression "spawn" @keyword)
+(spawn_expression ["spawn" "spawn_link"] @keyword)
 (function_declaration "receives" @keyword)
-(spawn_block "spawn" @keyword)
+(spawn_block ["spawn" "spawn_link"] @keyword)
 (spawn_block "receives" @keyword)
 ((call_expression function: (identifier) @function.builtin)
-  (#any-of? @function.builtin "send" "self" "send_after" "monitor" "demonitor" "cancel_timer"))
+  (#any-of? @function.builtin "send" "self" "send_after" "monitor" "demonitor" "cancel_timer" "link" "unlink"))
 (function_declaration (native) @keyword)
 
 ; Lambdas

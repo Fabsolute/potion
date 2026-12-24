@@ -341,7 +341,7 @@ fn is_keyword(tokens: &[Token], idx: usize) -> bool {
     }
     // `spawn receives(x)` calls a function named `receives`; only
     // `spawn receives T {` (or `spawn receives (..) | .. {`) is a block.
-    if t.text == "receives" && prev.is_some_and(|p| p.text == "spawn") && next.is_some_and(|n| n.text == "(") {
+    if t.text == "receives" && prev.is_some_and(|p| matches!(p.text.as_str(), "spawn" | "spawn_link")) && next.is_some_and(|n| n.text == "(") {
         let mut depth = 0;
         for (j, tok) in tokens.iter().enumerate().skip(idx + 1) {
             match tok.text.as_str() {
@@ -1231,6 +1231,14 @@ module I {
         // calls a function named `receives` and stays tight.
         let src = "module P {\nfunction f(xs:list<int>):int receives int {\nconst me=self();\nspawn { send(me, 1); };\nconst w=spawn receives (:say,string) {\nreceive {\n(:say,s)->send(me,s),\n}\n};\nconst v = spawn receives Msg { receive { :stop -> {} } };\nconst x = spawn receives(1);\nlet c=spawn counter(0);\nreturn 0;\n}\n}\n";
         let want = "module P {\n    function f(xs: list<int>): int receives int {\n        const me = self();\n        spawn {\n            send(me, 1);\n        };\n        const w = spawn receives (:say, string) {\n            receive {\n                (:say, s) -> send(me, s),\n            }\n        };\n        const v = spawn receives Msg {\n            receive {\n                :stop -> {}\n            }\n        };\n        const x = spawn receives(1);\n        let c = spawn counter(0);\n        return 0;\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn spawn_link_blocks() {
+        let src = "module P {\nfunction f():int receives int {\nspawn_link { send(me, 1); };\nconst w=spawn_link receives (:say,string) {\nreceive {\n(:say,s)->send(me,s),\n}\n};\nconst x = spawn_link receives(1);\nlink(w);\nreturn 0;\n}\n}\n";
+        let want = "module P {\n    function f(): int receives int {\n        spawn_link {\n            send(me, 1);\n        };\n        const w = spawn_link receives (:say, string) {\n            receive {\n                (:say, s) -> send(me, s),\n            }\n        };\n        const x = spawn_link receives(1);\n        link(w);\n        return 0;\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
     }
