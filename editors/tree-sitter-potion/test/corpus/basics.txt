@@ -390,8 +390,8 @@ extern module lists {
 
 module I {
     export function f(): list<list<string>> {
-        let a: atom = :"not ok";
-        return [["a\n", "b"], [],] == lists.reverse([1, 2]) && a != :ok;
+        let a: atom = #"not ok";
+        return [["a\n", "b"], [],] == lists.reverse([1, 2]) && a != #ok;
     }
 }
 
@@ -696,9 +696,9 @@ module M {
     function f(m: map<atom, int>, t: (atom, int)): (int, int) {
         let tea = 1;
         let (a, _, (b, c)) = (1, 2, (3, 4,));
-        let n = {tea, coffee: 2, "milk": 3, [a]: 4, :cake: 5};
+        let n = {tea, coffee: 2, "milk": 3, [a]: 4, #cake: 5};
         let u = {...n, tea: b};
-        return (u.tea + u[:coffee] + m["x"], System.Math.cube(t.x).y);
+        return (u.tea + u[#coffee] + m["x"], System.Math.cube(t.x).y);
     }
 }
 
@@ -942,8 +942,8 @@ extern module binary {
     function match(s: string, p: string): atom;
 }
 module M {
-    type R = (:ok, int) | :"two words";
-    function f(type: int, m: map<atom, int>, (a, b): (int, int)): int | :none {
+    type R = (#ok, int) | #"two words";
+    function f(type: int, m: map<atom, int>, (a, b): (int, int)): int | #none {
         let x = binary.match("a", "b");
         let y = {match: 1}.match;
         let z = user?.name;
@@ -955,7 +955,7 @@ module M {
             }
             -1..3 if y > 0 -> ({tea: 3}),
         }
-        let :ok = x else {
+        let #ok = x else {
             return 0;
         };
         return 1;
@@ -1268,7 +1268,7 @@ Native types
 module Core {
     export native type list<T>;
     native type int;
-    export type Option<T> = (:ok, T) | :none;
+    export type Option<T> = (#ok, T) | #none;
 }
 module M {
     function native(type: int): int {
@@ -1334,12 +1334,12 @@ module M {
     function f(r: Result<int, string>, id: int, xs: list<int>): int {
         let x as y = 1;
         let [_, ...rest] as all = xs;
-        let (:ok, ==id) = r else {
+        let (#ok, ==id) = r else {
             return 0;
         };
         return match (r) {
-            (:user, ==id) -> 1,
-            (:ok, n) as whole if n > 0 -> n,
+            (#user, ==id) -> 1,
+            (#ok, n) as whole if n > 0 -> n,
             [(a, _) as first, ...more] -> a,
             _ -> 0,
         };
@@ -1439,22 +1439,22 @@ Processes
 ==================
 
 module P {
-    function counter(count: int) receives (:get, pid<int>) | :stop {
+    function counter(count: int) receives (#get, pid<int>) | #stop {
         receive {
-            (:get, from) -> {
+            (#get, from) -> {
                 send(from, count);
                 counter(count);
             }
-            :stop -> {}
+            #stop -> {}
         }
     }
     function wait(t: int): Option<int> receives int {
         let c = spawn counter(0);
         let d = spawn Other.run();
-        send(c, (:get, self()));
+        send(c, (#get, self()));
         return receive {
-            n -> (:ok, n),
-            after t -> :none,
+            n -> (#ok, n),
+            after t -> #none,
         };
     }
 }
@@ -1611,13 +1611,13 @@ Lambdas and function types
 ==================
 
 module L {
-    function f(g: (int) => int, h: list<(int) => bool>, k: ((int) => int) | :none, z: () => void): (int) => int {
+    function f(g: (int) => int, h: list<(int) => bool>, k: ((int) => int) | #none, z: () => void): (int) => int {
         let d = (x: int) => x * 2;
         let m = () => ({tea: 3});
         let t = (a, b);
         let p = (a);
         let e = (t): Result<int, string> => {
-            return (:ok, t);
+            return (#ok, t);
         };
         let r = List.map(xs, Int.to_string);
         return (x) => x + by;
@@ -1824,8 +1824,8 @@ Alternatives and if let
 module P {
     function f(day: atom, n: int | float, xs: list<int>): string {
         let a = match (day) {
-            :sat | :sun -> "weekend",
-            (:holiday, name) | (:vacation, name) as whole -> name,
+            #sat | #sun -> "weekend",
+            (#holiday, name) | (#vacation, name) as whole -> name,
             (_, 0 | 1) -> "x",
             (n: int) | (n: float) -> "n",
             m: int | float -> "m",
@@ -1833,7 +1833,7 @@ module P {
         };
         if (const [first, ..._] = xs) {
             return first;
-        } else if (const (:ok, v) = r) {
+        } else if (const (#ok, v) = r) {
             return v;
         } else if (a) {
             return "";
@@ -2270,7 +2270,7 @@ Servers and supervisors
 
 server Cache(items: map<string, string> = {}) {
     function init(state: Cache): Cache {
-        send_after(self(), :clean, 60000);
+        send_after(self(), #clean, 60000);
         return state;
     }
     export call get(state: Cache, key: string): Option<string> timeout 1000 {
@@ -2279,12 +2279,12 @@ server Cache(items: map<string, string> = {}) {
     export cast put(state: Cache, key: string): Cache {
         return state;
     }
-    receive(state: Cache, message: :clean): Cache {
+    receive(state: Cache, message: #clean): Cache {
         return state;
     }
 }
 server Ticker() {}
-supervisor App(strategy: :one_for_one, max_restarts: 3) {
+supervisor App(strategy: #one_for_one, max_restarts: 3) {
     Counter(count: 100) as Clicks;
     Payments();
     Shop.Payments() as PaymentsEu;
@@ -2582,7 +2582,7 @@ Default type arguments
 
 struct Page<T, Meta = string>(items: list<T>, meta: Meta);
 module M {
-    export type Response<T, E = string> = (:ok, T) | (:error, E);
+    export type Response<T, E = string> = (#ok, T) | (#error, E);
     type Pair<A, B = A> = (A, B);
     export native type server<T>: pid<T.receive>;
 }
@@ -2669,14 +2669,14 @@ For loops and comprehensions
 ================
 
 module M {
-    function f(xs: list<int>): int receives :ping | :pong {
+    function f(xs: list<int>): int receives #ping | #pong {
         let a = [(x, y) in [(1, 2)] if x > 1 -> x * y];
         let m = {(k, v) in {"a": 1, "b": 2} -> [k]: v};
         for (const n in 1..3) {
-            send(self(), :ping);
+            send(self(), #ping);
         }
         for (const x in -3..3, y in xs) {
-            let z = receive { :ping -> 1 };
+            let z = receive { #ping -> 1 };
         }
         return 0;
     }
@@ -2785,7 +2785,7 @@ Assignment, const and loop control
 module M {
     function f(xs: list<int>): int {
         const {tea} = m;
-        const :ok = g() else {
+        const #ok = g() else {
             return 0;
         };
         let n = 0;
@@ -3347,7 +3347,7 @@ extern module m {
 }
 module M {
     function f(n: int): int {
-        let a = n > 100 ? :big : :small;
+        let a = n > 100 ? #big : #small;
         let c = parse(t)? > 0 ? 1 : x < 0 ? 2 : 3;
         let d = f(x) ? -1 : 2;
         let e = f(x)? - 1;
@@ -3564,7 +3564,7 @@ module M {
     function f(xs: list<int>, ys: list<int>, prices: map<string, int>, user: User): int {
         if (x > 0) {
             return 1;
-        } else if (const (:ok, u) = find(id)) {
+        } else if (const (#ok, u) = find(id)) {
             return 2;
         } else if (let [a, ...b] = xs) {
             a += 1;
@@ -3958,7 +3958,7 @@ Defaults and named arguments
 ================
 
 module M {
-    export function greet(name: string, greeting: string = "Hello", n: int = -1, tag: atom = :x): string {
+    export function greet(name: string, greeting: string = "Hello", n: int = -1, tag: atom = #x): string {
         return greet("Ada", n: 2, greeting: "Hi");
     }
 
@@ -4134,13 +4134,13 @@ Clauses and arrow bodies
 
 module M {
     export function nth<T>(xs: list<T>, index: int = 0): Option<T>;
-    function nth([], _) -> :none;
-    function nth(_, i) if (i < 0) -> :none;
-    function nth([x, ..._], 0) -> (:ok, x);
-    function kind(Rect(w: 0) | Rect(h: 0)) -> :flat;
-    function classify(1..9) -> :digit;
-    function done((:error, reason)) {
-        return (:error, reason);
+    function nth([], _) -> #none;
+    function nth(_, i) if (i < 0) -> #none;
+    function nth([x, ..._], 0) -> (#ok, x);
+    function kind(Rect(w: 0) | Rect(h: 0)) -> #flat;
+    function classify(1..9) -> #digit;
+    function done((#error, reason)) {
+        return (#error, reason);
     }
     export function label(n: int): string -> "a number";
     export function double(n: int): int -> n * 2;
@@ -4150,7 +4150,7 @@ server Tally(count: int = 0) {
     export cast add(state: Tally, by: int): Tally;
     cast add(state, 0) -> state;
     cast add(state, by) -> {...state, count: state.count + by};
-    receive(state, :tick) -> state;
+    receive(state, #tick) -> state;
 }
 
 ---
@@ -4458,7 +4458,7 @@ struct Unit(): Money {
 }
 
 server MemoryStore(data: map<string, string>): Store, Describe {
-    export call get(state: MemoryStore, key: string): Option<string> -> :none;
+    export call get(state: MemoryStore, key: string): Option<string> -> #none;
 }
 
 interface Container<Item> for T {
@@ -4962,7 +4962,7 @@ module P {
         const y = spawn(2);
         return spawn receives Msg {
             receive {
-                :stop -> {}
+                #stop -> {}
             }
         };
     }
@@ -5115,7 +5115,7 @@ module L {
         unlink(w);
         return spawn_link receives Msg {
             receive {
-                :stop -> {}
+                #stop -> {}
             }
         };
     }
@@ -5191,7 +5191,7 @@ Tests and asserts
 partial module Bank {
     test "takes the fee too" {
         assert fee(300) == 4;
-        assert const (:error, (_, text)) = try withdraw(100, -5);
+        assert const (#error, (_, text)) = try withdraw(100, -5);
         assert receive { n -> n } == 42;
     }
 
@@ -5301,11 +5301,11 @@ Keyword lists
 ================================================================================
 
 module K {
-    type O = [port: int | string, "x-id": string, :inet];
+    type O = [port: int | string, "x-id": string, #inet];
     function f(xs: list<int>, o: O): int {
         const c = [n: int in xs -> n];
         const d = [(a, b) in m if a > 0 -> b];
-        const e = [port: 4000, :inet, "x-id": "a", [key]: v, ...rest, type: 1];
+        const e = [port: 4000, #inet, "x-id": "a", [key]: v, ...rest, type: 1];
         const g: [port: int] = [port: 1];
         const (h, i) = (1, 2);
         return match (o) {
@@ -5466,7 +5466,7 @@ Comprehension over typed tuples
 
 module K {
     function f(xs: list<(atom, int)>): list<int> {
-        return [(k: atom, value) in xs if k == :a -> value];
+        return [(k: atom, value) in xs if k == #a -> value];
     }
 }
 
@@ -5519,7 +5519,7 @@ extern module m {
     unchecked function f(): int;
 }
 config {
-    logger: [level: :info],
+    logger: [level: #info],
     my_dep: [url: Env.require("DB_URL"), pool: 5],
 }
 module M {
@@ -5581,3 +5581,133 @@ module M {
             (identifier))
           (return_statement
             (identifier)))))))
+
+================================================================================
+Hash atoms
+================================================================================
+
+module A {
+    // keep :ok in comments
+    function f(c: bool, m: map<atom, int>, x: int): int | #none {
+        const s = "keep :ok here";
+        const a = [#ok, #"two words", #valid?, #save!, #"x y", #module];
+        const t = {#tea: 3, coffee: 4, #milk: 1};
+        const n = m[#tea] + m[#tea];
+        const k = c ? #a : #b;
+        const j = c ? x : 0;
+        const l = [level: #info, port: 1, #inet];
+        const b = #a != #b;
+        return match (x) {
+            0 -> #none,
+            _ -> x,
+        };
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (comment)
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))
+                (type
+                  (identifier)))))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (union_type
+            (type
+              (identifier))
+            (type
+              (atom))))
+        (block
+          (let_statement
+            (identifier)
+            (string
+              (string_content)))
+          (let_statement
+            (identifier)
+            (list
+              (atom)
+              (atom)
+              (atom)
+              (atom)
+              (atom)
+              (atom)))
+          (let_statement
+            (identifier)
+            (map
+              (map_entry
+                (atom)
+                (integer))
+              (map_entry
+                (map_key)
+                (integer))
+              (map_entry
+                (atom)
+                (integer))))
+          (let_statement
+            (identifier)
+            (binary_expression
+              (index_expression
+                (identifier)
+                (atom))
+              (index_expression
+                (identifier)
+                (atom))))
+          (let_statement
+            (identifier)
+            (conditional_expression
+              (try_expression
+                (identifier))
+              (atom)
+              (atom)))
+          (let_statement
+            (identifier)
+            (conditional_expression
+              (try_expression
+                (identifier))
+              (identifier)
+              (integer)))
+          (let_statement
+            (identifier)
+            (list
+              (keyword_entry
+                (map_key)
+                (atom))
+              (keyword_entry
+                (map_key)
+                (integer))
+              (atom)))
+          (let_statement
+            (identifier)
+            (binary_expression
+              (atom)
+              (atom)))
+          (return_statement
+            (match_expression
+              (parenthesized_expression
+                (identifier))
+              (match_arm
+                (integer)
+                (atom))
+              (match_arm
+                (identifier)
+                (identifier)))))))))

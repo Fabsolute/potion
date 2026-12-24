@@ -1119,8 +1119,9 @@ module.exports = grammar({
     boolean: _ => choice('true', 'false'),
 
     // `:ok`, `:"two words"`
-    atom: _ => token(seq(':', choice(
-      /[A-Za-z_][A-Za-z0-9_]*/,
+    // `#ok`, `#valid?`, `#save!`, `#"two words"`, `#module`
+    atom: _ => token(seq('#', choice(
+      /[A-Za-z_][A-Za-z0-9_]*[?!]?/,
       /"([^"\\\n]|\\.)*"/,
     ))),
 

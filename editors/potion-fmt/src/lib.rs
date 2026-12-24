@@ -83,8 +83,8 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
                 _ => false,
             },
         };
-        let starts_atom = c == ':'
-            && atom_context
+        // `#ok`, `#"two words"`; an old `:ok` is read too, and written `#ok`.
+        let starts_atom = (c == '#' || (c == ':' && atom_context))
             && chars.get(i + 1).is_some_and(|n| n.is_alphabetic() || *n == '_' || *n == '"');
         let kind = if c == 'r' && chars.get(i + 1) == Some(&'"') {
             // `r"\d+"i`: a regex, raw (only `\"` does not end it), and its
@@ -104,7 +104,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
             }
             Kind::Str
         } else if c == '"' || (starts_atom && chars[i + 1] == '"') {
-            if c == ':' {
+            if starts_atom {
                 i += 1;
             }
             i += 1;
@@ -112,10 +112,14 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
                 Some(end) => i = end,
                 None => return Err(FormatError { message: "unterminated string".into(), line }),
             }
-            if c == ':' { Kind::Atom } else { Kind::Str }
+            if starts_atom { Kind::Atom } else { Kind::Str }
         } else if starts_atom {
             i += 1;
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            // `#valid?`, `#save!` (not `#a != b`)
+            if i < chars.len() && (chars[i] == '?' || (chars[i] == '!' && chars.get(i + 1) != Some(&'='))) {
                 i += 1;
             }
             Kind::Atom
@@ -202,7 +206,12 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
             Kind::Punct
         };
         let text: String = chars[start..i].iter().collect();
-        let text = if kind == Kind::Comment { text.trim_end().to_string() } else { text };
+        let text = match kind {
+            Kind::Comment => text.trim_end().to_string(),
+            // the old spelling, rewritten
+            Kind::Atom if text.starts_with(':') => format!("#{}", &text[1..]),
+            _ => text,
+        };
         out.push(Token { kind, text, newlines_before: newlines, line, col: start - line_start });
         newlines = 0;
     }
@@ -1159,7 +1168,7 @@ extern module lists {
 module I {
     export function f(a: atom): bool {
         let s = \"a \\\"b\\\" : c\";
-        return a == :ok || a != :\"two words\" && lists.reverse([1, 2,]) == [];
+        return a == #ok || a != #\"two words\" && lists.reverse([1, 2,]) == [];
     }
 }
 ";
@@ -1195,7 +1204,7 @@ module I {
     fn tuples_and_maps() {
         let src = "module M {\nfunction f(m:map<atom,map<atom,int>>,t:(atom,int)):(int,int) {\nlet (a,_,(b,c))=(1,2,(3,4,));\nlet n={tea,coffee:2,\"milk\":3,[a]:4,:cake:5};\nlet u={...n,tea:b,... {x:1}};\nlet [h,...tl]=[0,... xs,4];\nif u == {} {\nreturn (u.tea+u[:coffee],m[\"x\"]);\n}\nlet e = {};\nlet {tea,coffee:(x,{y})}=n;\nreturn {\nstock: n,\nminimum: {tea: 5}\n};\n}\n}\n";
         let out = format(src).unwrap();
-        let want = "module M {\n    function f(m: map<atom, map<atom, int>>, t: (atom, int)): (int, int) {\n        let (a, _, (b, c)) = (1, 2, (3, 4,));\n        let n = {tea, coffee: 2, \"milk\": 3, [a]: 4, :cake: 5};\n        let u = {...n, tea: b, ...{x: 1}};\n        let [h, ...tl] = [0, ...xs, 4];\n        if (u == {}) {\n            return (u.tea + u[:coffee], m[\"x\"]);\n        }\n        let e = {};\n        let {tea, coffee: (x, {y})} = n;\n        return {\n            stock: n,\n            minimum: {tea: 5}\n        };\n    }\n}\n";
+        let want = "module M {\n    function f(m: map<atom, map<atom, int>>, t: (atom, int)): (int, int) {\n        let (a, _, (b, c)) = (1, 2, (3, 4,));\n        let n = {tea, coffee: 2, \"milk\": 3, [a]: 4, #cake: 5};\n        let u = {...n, tea: b, ...{x: 1}};\n        let [h, ...tl] = [0, ...xs, 4];\n        if (u == {}) {\n            return (u.tea + u[#coffee], m[\"x\"]);\n        }\n        let e = {};\n        let {tea, coffee: (x, {y})} = n;\n        return {\n            stock: n,\n            minimum: {tea: 5}\n        };\n    }\n}\n";
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
     }
@@ -1204,7 +1213,7 @@ module I {
     fn match_unions_and_let_else() {
         let src = "extern module binary {\nfunction match(s:string):atom;\n}\nmodule M {\ntype R=(:ok,int)|:none;\nfunction f((a,b):(int,int)):int|:none {\nlet x=binary.match(\"a\");\nlet y=g(h(x)?)?;\nlet half=match(x%2){\n0->x/2,\n{tea,...rest}->1,\n-9..-1 if y>0->({tea:3}),\n\"a\"+_ -> {\nreturn -1;\n}\n_->f(match (y) {n: int -> n, _ -> 0})\n};\nmatch (x) {\n_ -> 1\n}\nlet [(:ok,n),..._]=xs else {\nreturn -1;\n};\nreturn n;\n}\n}\n";
         let out = format(src).unwrap();
-        let want = "extern module binary {\n    function match(s: string): atom;\n}\nmodule M {\n    type R = (:ok, int) | :none;\n    function f((a, b): (int, int)): int | :none {\n        let x = binary.match(\"a\");\n        let y = g(h(x)?)?;\n        let half = match (x % 2) {\n            0 -> x / 2,\n            {tea, ...rest} -> 1,\n            -9..-1 if y > 0 -> ({tea: 3}),\n            \"a\" + _ -> {\n                return -1;\n            }\n            _ -> f(match (y) {\n                n: int -> n,\n                _ -> 0\n            })\n        };\n        match (x) {\n            _ -> 1\n        }\n        let [(:ok, n), ..._] = xs else {\n            return -1;\n        };\n        return n;\n    }\n}\n";
+        let want = "extern module binary {\n    function match(s: string): atom;\n}\nmodule M {\n    type R = (#ok, int) | #none;\n    function f((a, b): (int, int)): int | #none {\n        let x = binary.match(\"a\");\n        let y = g(h(x)?)?;\n        let half = match (x % 2) {\n            0 -> x / 2,\n            {tea, ...rest} -> 1,\n            -9..-1 if y > 0 -> ({tea: 3}),\n            \"a\" + _ -> {\n                return -1;\n            }\n            _ -> f(match (y) {\n                n: int -> n,\n                _ -> 0\n            })\n        };\n        match (x) {\n            _ -> 1\n        }\n        let [(#ok, n), ..._] = xs else {\n            return -1;\n        };\n        return n;\n    }\n}\n";
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
     }
@@ -1234,7 +1243,7 @@ module I {
     #[test]
     fn equal_and_as_patterns() {
         let src = "module M {\nfunction f(id:int):int {\nlet ==id = 1;\nlet [_, ...r] as all=xs;\nreturn match (r) {\n(:user, == id) -> 1,\n{k: ==id} -> 2,\n[(a,_) as first, ...r] as all -> 3,\n_ -> a==b,\n};\n}\n}\n";
-        let want = "module M {\n    function f(id: int): int {\n        let ==id = 1;\n        let [_, ...r] as all = xs;\n        return match (r) {\n            (:user, ==id) -> 1,\n            {k: ==id} -> 2,\n            [(a, _) as first, ...r] as all -> 3,\n            _ -> a == b,\n        };\n    }\n}\n";
+        let want = "module M {\n    function f(id: int): int {\n        let ==id = 1;\n        let [_, ...r] as all = xs;\n        return match (r) {\n            (#user, ==id) -> 1,\n            {k: ==id} -> 2,\n            [(a, _) as first, ...r] as all -> 3,\n            _ -> a == b,\n        };\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
@@ -1245,7 +1254,7 @@ module I {
         // One-line blocks open up like lambda blocks; `spawn receives(1)`
         // calls a function named `receives` and stays tight.
         let src = "module P {\nfunction f(xs:list<int>):int receives int {\nconst me=self();\nspawn { send(me, 1); };\nconst w=spawn receives (:say,string) {\nreceive {\n(:say,s)->send(me,s),\n}\n};\nconst v = spawn receives Msg { receive { :stop -> {} } };\nconst x = spawn receives(1);\nlet c=spawn counter(0);\nreturn 0;\n}\n}\n";
-        let want = "module P {\n    function f(xs: list<int>): int receives int {\n        const me = self();\n        spawn {\n            send(me, 1);\n        };\n        const w = spawn receives (:say, string) {\n            receive {\n                (:say, s) -> send(me, s),\n            }\n        };\n        const v = spawn receives Msg {\n            receive {\n                :stop -> {}\n            }\n        };\n        const x = spawn receives(1);\n        let c = spawn counter(0);\n        return 0;\n    }\n}\n";
+        let want = "module P {\n    function f(xs: list<int>): int receives int {\n        const me = self();\n        spawn {\n            send(me, 1);\n        };\n        const w = spawn receives (#say, string) {\n            receive {\n                (#say, s) -> send(me, s),\n            }\n        };\n        const v = spawn receives Msg {\n            receive {\n                #stop -> {}\n            }\n        };\n        const x = spawn receives(1);\n        let c = spawn counter(0);\n        return 0;\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
     }
@@ -1253,7 +1262,7 @@ module I {
     #[test]
     fn spawn_link_blocks() {
         let src = "module P {\nfunction f():int receives int {\nspawn_link { send(me, 1); };\nconst w=spawn_link receives (:say,string) {\nreceive {\n(:say,s)->send(me,s),\n}\n};\nconst x = spawn_link receives(1);\nlink(w);\nreturn 0;\n}\n}\n";
-        let want = "module P {\n    function f(): int receives int {\n        spawn_link {\n            send(me, 1);\n        };\n        const w = spawn_link receives (:say, string) {\n            receive {\n                (:say, s) -> send(me, s),\n            }\n        };\n        const x = spawn_link receives(1);\n        link(w);\n        return 0;\n    }\n}\n";
+        let want = "module P {\n    function f(): int receives int {\n        spawn_link {\n            send(me, 1);\n        };\n        const w = spawn_link receives (#say, string) {\n            receive {\n                (#say, s) -> send(me, s),\n            }\n        };\n        const x = spawn_link receives(1);\n        link(w);\n        return 0;\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
     }
@@ -1262,7 +1271,7 @@ module I {
     fn tests_and_asserts() {
         // `} == 42`: the comparison goes on after a receive or match.
         let src = "module M {\n    test \"a\" receives int {\n        assert receive { n -> n, after 10 -> 0 } == 42;\n        assert match (x) {\n1 -> 2,\n_ -> 3\n} ==2;\n        assert const (:ok, n)=lookup(\"a\");\nassert let [first, ...rest] = xs;\n        assert(x);\n        const y = receive { n -> n } ==42;\n    }\n}\n";
-        let want = "module M {\n    test \"a\" receives int {\n        assert receive {\n            n -> n,\n            after 10 -> 0\n        } == 42;\n        assert match (x) {\n            1 -> 2,\n            _ -> 3\n        } == 2;\n        assert const (:ok, n) = lookup(\"a\");\n        assert let [first, ...rest] = xs;\n        assert(x);\n        const y = receive { n -> n } == 42;\n    }\n}\n";
+        let want = "module M {\n    test \"a\" receives int {\n        assert receive {\n            n -> n,\n            after 10 -> 0\n        } == 42;\n        assert match (x) {\n            1 -> 2,\n            _ -> 3\n        } == 2;\n        assert const (#ok, n) = lookup(\"a\");\n        assert let [first, ...rest] = xs;\n        assert(x);\n        const y = receive { n -> n } == 42;\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
     }
@@ -1270,7 +1279,7 @@ module I {
     #[test]
     fn keyword_lists() {
         let src = "module K {\ntype O = [port:int,\"x-id\":string,:inet,flag:int|string];\nfunction f(o: O): int {\nconst a = [port:4000,:inet,\"x-id\":\"a\",[key]:v,...rest];\nconst b = [\nport: 4000,\n:inet,\n];\nconst t = [(x: int), y];\nreturn match (o) {\n[port:p,\"x\":v,[k]:w,...rest] -> p,\n_ -> 0,\n};\n}\n}\n";
-        let want = "module K {\n    type O = [port: int, \"x-id\": string, :inet, flag: int | string];\n    function f(o: O): int {\n        const a = [port: 4000, :inet, \"x-id\": \"a\", [key]: v, ...rest];\n        const b = [\n            port: 4000,\n            :inet,\n        ];\n        const t = [(x: int), y];\n        return match (o) {\n            [port: p, \"x\": v, [k]: w, ...rest] -> p,\n            _ -> 0,\n        };\n    }\n}\n";
+        let want = "module K {\n    type O = [port: int, \"x-id\": string, #inet, flag: int | string];\n    function f(o: O): int {\n        const a = [port: 4000, #inet, \"x-id\": \"a\", [key]: v, ...rest];\n        const b = [\n            port: 4000,\n            #inet,\n        ];\n        const t = [(x: int), y];\n        return match (o) {\n            [port: p, \"x\": v, [k]: w, ...rest] -> p,\n            _ -> 0,\n        };\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
     }
@@ -1280,11 +1289,21 @@ module I {
         // entries one to a line, as arms; `config` elsewhere is a name;
         // `level::info` is `level: :info` (`::` only in `extern rust`)
         let src = "extern module m {\nunchecked function f(): int;\n}\nconfig{\nlogger:[level::info],\n  my_dep:[url:Env.require(\"DB_URL\"),pool:5],}\nmodule M {\nfunction config(config: int): int {\nreturn config;\n}\n}\nconfig {shop: [currency: :eur]}\n";
-        let want = "extern module m {\n    unchecked function f(): int;\n}\nconfig {\n    logger: [level: :info],\n    my_dep: [url: Env.require(\"DB_URL\"), pool: 5],\n}\nmodule M {\n    function config(config: int): int {\n        return config;\n    }\n}\nconfig {\n    shop: [currency: :eur]\n}\n";
+        let want = "extern module m {\n    unchecked function f(): int;\n}\nconfig {\n    logger: [level: #info],\n    my_dep: [url: Env.require(\"DB_URL\"), pool: 5],\n}\nmodule M {\n    function config(config: int): int {\n        return config;\n    }\n}\nconfig {\n    shop: [currency: #eur]\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
         let rust = "extern rust module std::cmp as Cmp {}\n";
         assert_eq!(format(rust).unwrap(), rust);
+    }
+
+    #[test]
+    fn hash_atoms() {
+        // `#ok`; old `:ok` atoms are rewritten (not in strings or comments,
+        // not a type's or a conditional's `:`)
+        let src = "module A {\n    // keep :ok in comments\n    function f(c: bool, m: map<atom, int>, x: int): int | :none {\n        const s = \"keep :ok here\";\n        const a = [:ok, :\"two words\", #valid?, #save!, #\"x y\", #module];\n        const t = {:tea: 3, coffee: 4, #milk: 1};\n        const n = m[:tea] + m[#tea];\n        const k = c ? :a : :b;\n        const j = c ? x : 0;\n        const l = [level::info, port: 1, :inet];\n        const b = #a != #b;\n        return match (x) {\n            0 -> :none,\n            _ -> x,\n        };\n    }\n}\n";
+        let want = "module A {\n    // keep :ok in comments\n    function f(c: bool, m: map<atom, int>, x: int): int | #none {\n        const s = \"keep :ok here\";\n        const a = [#ok, #\"two words\", #valid?, #save!, #\"x y\", #module];\n        const t = {#tea: 3, coffee: 4, #milk: 1};\n        const n = m[#tea] + m[#tea];\n        const k = c ? #a : #b;\n        const j = c ? x : 0;\n        const l = [level: #info, port: 1, #inet];\n        const b = #a != #b;\n        return match (x) {\n            0 -> #none,\n            _ -> x,\n        };\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
     }
 
     #[test]
@@ -1299,7 +1318,7 @@ module I {
     #[test]
     fn receive_and_spawn() {
         let src = "module P {\nfunction counter(count:int) receives int {\nreceive {\nn -> { counter(count+n); }\n:stop -> {}\n}\n}\nfunction w(t:int):Option<int> receives int {\nlet c=spawn counter(0);\nsend(c,self());\nreturn receive {\nn -> (:ok, n),\nafter t -> :none,\n};\n}\n}\n";
-        let want = "module P {\n    function counter(count: int) receives int {\n        receive {\n            n -> {\n                counter(count + n);\n            }\n            :stop -> {}\n        }\n    }\n    function w(t: int): Option<int> receives int {\n        let c = spawn counter(0);\n        send(c, self());\n        return receive {\n            n -> (:ok, n),\n            after t -> :none,\n        };\n    }\n}\n";
+        let want = "module P {\n    function counter(count: int) receives int {\n        receive {\n            n -> {\n                counter(count + n);\n            }\n            #stop -> {}\n        }\n    }\n    function w(t: int): Option<int> receives int {\n        let c = spawn counter(0);\n        send(c, self());\n        return receive {\n            n -> (#ok, n),\n            after t -> #none,\n        };\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
@@ -1308,7 +1327,7 @@ module I {
     #[test]
     fn lambdas_and_function_types() {
         let src = "module L {\nfunction f(g:(int)=>int, h:list<(int)=>bool>, k:((int)=>int)|:none, z:()=>void):(int)=>int {\nlet d=(x:int)=>x*2;\nlet m=()=>({tea:3});\nlet e=(t):Result<int,string> =>{\nreturn (:ok,t);\n};\nreturn List.map(xs,(t)=>{\nreturn t;\n});\n}\n}\n";
-        let want = "module L {\n    function f(g: (int) => int, h: list<(int) => bool>, k: ((int) => int) | :none, z: () => void): (int) => int {\n        let d = (x: int) => x * 2;\n        let m = () => ({tea: 3});\n        let e = (t): Result<int, string> => {\n            return (:ok, t);\n        };\n        return List.map(xs, (t) => {\n            return t;\n        });\n    }\n}\n";
+        let want = "module L {\n    function f(g: (int) => int, h: list<(int) => bool>, k: ((int) => int) | #none, z: () => void): (int) => int {\n        let d = (x: int) => x * 2;\n        let m = () => ({tea: 3});\n        let e = (t): Result<int, string> => {\n            return (#ok, t);\n        };\n        return List.map(xs, (t) => {\n            return t;\n        });\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
@@ -1335,7 +1354,7 @@ module I {
     #[test]
     fn alternatives_if_let_and_bare_match() {
         let src = "module P {\nfunction f(day:atom):string {\nif let [first, ..._]=xs {\nreturn first;\n} else if let (:ok,v)=r {\nreturn v;\n}\nreturn match day {\n:sat|:sun -> \"weekend\",\n(:holiday, name) | (:vacation, name) as w -> name,\n(n: int)|(n: float) -> \"n\",\n_ -> match (day) {\n_ -> \"x\",\n},\n};\n}\n}\n";
-        let want = "module P {\n    function f(day: atom): string {\n        if (const [first, ..._] = xs) {\n            return first;\n        } else if (const (:ok, v) = r) {\n            return v;\n        }\n        return match (day) {\n            :sat | :sun -> \"weekend\",\n            (:holiday, name) | (:vacation, name) as w -> name,\n            (n: int) | (n: float) -> \"n\",\n            _ -> match (day) {\n                _ -> \"x\",\n            },\n        };\n    }\n}\n";
+        let want = "module P {\n    function f(day: atom): string {\n        if (const [first, ..._] = xs) {\n            return first;\n        } else if (const (#ok, v) = r) {\n            return v;\n        }\n        return match (day) {\n            #sat | #sun -> \"weekend\",\n            (#holiday, name) | (#vacation, name) as w -> name,\n            (n: int) | (n: float) -> \"n\",\n            _ -> match (day) {\n                _ -> \"x\",\n            },\n        };\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
@@ -1344,7 +1363,7 @@ module I {
     #[test]
     fn rust_paths() {
         let src = "extern rust module std::cmp as Cmp {\nfunction max(a:int64,b:int64):int64;\n}\nmodule M {\nfunction f():map<atom,atom> {\nreturn {a: :ok};\n}\n}\n";
-        let want = "extern rust module std::cmp as Cmp {\n    function max(a: int64, b: int64): int64;\n}\nmodule M {\n    function f(): map<atom, atom> {\n        return {a: :ok};\n    }\n}\n";
+        let want = "extern rust module std::cmp as Cmp {\n    function max(a: int64, b: int64): int64;\n}\nmodule M {\n    function f(): map<atom, atom> {\n        return {a: #ok};\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
@@ -1352,7 +1371,7 @@ module I {
 
     #[test]
     fn maps_after_arrows() {
-        let src = "module M {\n    function f(s: S, m: atom): S {\n        let g = (x: S) => {...x, b: 2};\n        return match (m) {\n            :clean -> {...s, items: {}},\n            :reset -> {items: {}},\n            :atom -> {:tea: 1},\n            :key -> {[k]: v},\n            :one -> {tea},\n            :blk -> {\n                return s;\n            },\n            :none -> {},\n        };\n    }\n}\n";
+        let src = "module M {\n    function f(s: S, m: atom): S {\n        let g = (x: S) => {...x, b: 2};\n        return match (m) {\n            #clean -> {...s, items: {}},\n            #reset -> {items: {}},\n            #atom -> {#tea: 1},\n            #key -> {[k]: v},\n            #one -> {tea},\n            #blk -> {\n                return s;\n            },\n            #none -> {},\n        };\n    }\n}\n";
         assert_eq!(format(src).unwrap(), src);
     }
 
@@ -1364,7 +1383,7 @@ module I {
 
     #[test]
     fn type_defaults() {
-        let src = "struct Page<T, Meta = string>(items: list<T>, meta: Meta);\nmodule M {\n    export type Response<T, E = string> = (:ok, T) | (:error, E);\n    export type Pair<A, B = A> = (A, B);\n    export native type server<T>: pid<T.receive>;\n}\n";
+        let src = "struct Page<T, Meta = string>(items: list<T>, meta: Meta);\nmodule M {\n    export type Response<T, E = string> = (#ok, T) | (#error, E);\n    export type Pair<A, B = A> = (A, B);\n    export native type server<T>: pid<T.receive>;\n}\n";
         assert_eq!(format(src).unwrap(), src);
         assert_eq!(format("module M {\n    type P<A,B=A> = (A, B);\n}\n").unwrap(), "module M {\n    type P<A, B = A> = (A, B);\n}\n");
     }
@@ -1407,14 +1426,14 @@ return 0;
 }
 "#.to_string();
         let want = r#"module M {
-    function f(xs: list<int>): int receives :ping | :pong {
+    function f(xs: list<int>): int receives #ping | #pong {
         let a = [(x, y) in [(1, 2)] if x > 1 -> x * y];
         let m = {(k, v) in {"a": 1, "b": 2} -> [k]: v};
         for (const n in 1..3) {
-            send(self(), :ping);
+            send(self(), #ping);
         }
         for (const x in -3..3, y in xs) {
-            let z = receive { :ping -> 1 };
+            let z = receive { #ping -> 1 };
         }
         return 0;
     }
@@ -1444,7 +1463,7 @@ return n;
         let want = r#"module M {
     function f(xs: list<int>): int {
         const {tea} = m;
-        const :ok = g() else {
+        const #ok = g() else {
             return 0;
         };
         let n = 0;
@@ -1548,7 +1567,7 @@ return n;
     #[test]
     fn conditionals() {
         let src = "extern module m {\nfunction leap_year?(y: int): bool;\n}\nmodule M {\nfunction f(n: int): int {\nlet a = n>100?:big: :small;\nlet b = a?\"A\":\"B\";\nlet c = parse(t)? > 0 ? 1 : x<0?2:3;\nlet d = f(x)? -1 : 2;\nlet e = f(x)? - 1;\nlet g = user?1:2;\nlet h = c ? 1 :ahmet;\nlet i = c ? {a: 1} : {};\nlet j = m.leap_year?;\nlet k = (x) => x>0?1:2;\nreturn total + (t ? 0.0 : 4.9);\n}\n}\n";
-        let want = "extern module m {\n    function leap_year?(y: int): bool;\n}\nmodule M {\n    function f(n: int): int {\n        let a = n > 100 ? :big : :small;\n        let b = a ? \"A\" : \"B\";\n        let c = parse(t)? > 0 ? 1 : x < 0 ? 2 : 3;\n        let d = f(x) ? -1 : 2;\n        let e = f(x)? - 1;\n        let g = user ? 1 : 2;\n        let h = c ? 1 : ahmet;\n        let i = c ? {a: 1} : {};\n        let j = m.leap_year?;\n        let k = (x) => x > 0 ? 1 : 2;\n        return total + (t ? 0.0 : 4.9);\n    }\n}\n";
+        let want = "extern module m {\n    function leap_year?(y: int): bool;\n}\nmodule M {\n    function f(n: int): int {\n        let a = n > 100 ? #big : #small;\n        let b = a ? \"A\" : \"B\";\n        let c = parse(t)? > 0 ? 1 : x < 0 ? 2 : 3;\n        let d = f(x) ? -1 : 2;\n        let e = f(x)? - 1;\n        let g = user ? 1 : 2;\n        let h = c ? 1 : ahmet;\n        let i = c ? {a: 1} : {};\n        let j = m.leap_year?;\n        let k = (x) => x > 0 ? 1 : 2;\n        return total + (t ? 0.0 : 4.9);\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
     }
