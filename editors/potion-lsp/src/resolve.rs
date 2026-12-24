@@ -131,6 +131,9 @@ pub struct Resolved {
     pub remote: HashMap<usize, (String, Option<String>)>,
     /// `namespace System.Text;`
     pub namespace: Option<String>,
+    /// Interfaces of other files that structs here implement: their
+    /// functions (set by the server before [`Resolved::link_members`]).
+    pub other_interfaces: HashMap<String, Vec<String>>,
     /// `use System;` lines: (path, token index of its last segment).
     pub uses: Vec<(String, usize)>,
     /// Extern modules declared in this file (Potion-side name -> symbol).
@@ -502,6 +505,9 @@ impl Resolved {
                 let short = st.rsplit('.').next().unwrap_or(st).to_string();
                 if let Some(id) = self.member(&short, name) {
                     self.refs.insert(t, id);
+                } else if let Some(i) = self.structs[&short].implements.iter().find(|i| self.other_interfaces.get(*i).is_some_and(|fs| fs.iter().any(|f| f == name))) {
+                    // a default of an interface in another file
+                    self.remote.insert(t, (i.clone(), Some(name.to_string())));
                 }
             }
             None => {
@@ -1980,7 +1986,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             remote.insert(k, (name.clone(), None));
         }
     }
-    Some(Resolved { tokens, symbols, refs, remote, namespace, uses, extern_modules, extern_fns, module, functions, shorthand, types, remote_types, lib_types, lib_calls, structs })
+    Some(Resolved { other_interfaces: HashMap::new(), tokens, symbols, refs, remote, namespace, uses, extern_modules, extern_fns, module, functions, shorthand, types, remote_types, lib_types, lib_calls, structs })
 }
 
 #[cfg(test)]

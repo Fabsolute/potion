@@ -344,7 +344,7 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     .or_else(|| after_dot.then(Vec::new))
                     .unwrap_or_else(|| {
                     let mut items = named_argument_completions(docs, tdp);
-                    items.extend(missing_interface_functions(text, tdp));
+                    items.extend(missing_interface_functions(text, here.as_deref(), tdp));
                     items.extend(ctor_completions(text, here.as_deref(), tdp).unwrap_or_default());
                     items.extend(completions(text));
                     extern_body_completions(text, tdp.position, &mut items);
@@ -597,6 +597,7 @@ fn resolve_typed(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
         v
     };
     let mut linked = r.clone();
+    linked.other_interfaces = other_interfaces(path, &r);
     linked.link_members(&|s| types.get(s).cloned().flatten(), &ret);
     Some(linked)
 }
@@ -745,6 +746,35 @@ fn other_struct_return(path: Option<&Path>, r: &resolve::Resolved, st: &str, f: 
 
 /// The text and resolution of the file declaring struct `name` (as written
 /// in `r`'s file, or full), in the project of `path`.
+/// The interfaces of other files that this file's structs implement, with
+/// their functions.
+fn other_interfaces(path: Option<&Path>, r: &resolve::Resolved) -> HashMap<String, Vec<String>> {
+    let mut out = HashMap::new();
+    for sd in r.structs.values() {
+        for i in &sd.implements {
+            if r.structs.contains_key(i) || out.contains_key(i) {
+                continue;
+            }
+            if let Some((_, tr)) = struct_file(path, r, i) {
+                if let Some(d) = tr.local_struct(i).filter(|d| d.kind == resolve::DeclKind::Interface) {
+                    out.insert(i.clone(), d.functions.iter().map(|(n, _)| n.clone()).collect());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The interface `name` and the text it is declared in: here, else in
+/// another file of the project.
+fn interface_text(text: &str, path: Option<&Path>, r: &resolve::Resolved, name: &str) -> Option<(String, resolve::Resolved)> {
+    if r.local_struct(name).is_some_and(|d| d.kind == resolve::DeclKind::Interface) {
+        return Some((text.to_string(), r.clone()));
+    }
+    let (t, tr) = struct_file(path, r, name)?;
+    tr.local_struct(name).is_some_and(|d| d.kind == resolve::DeclKind::Interface).then_some((t, tr))
+}
+
 fn struct_file(path: Option<&Path>, r: &resolve::Resolved, name: &str) -> Option<(String, resolve::Resolved)> {
     let here = path;
     let modules = here.map(project::modules).unwrap_or_default();
@@ -971,7 +1001,23 @@ fn remote_target(
     let short = module.rsplit('.').next().unwrap_or(&module);
     if let Some(sd) = tr.local_struct(short).filter(|_| tr.struct_full(short).as_deref() == Some(module.as_str())) {
         let sym = match &function {
-            Some(f) => tr.member(short, f)?,
+            Some(f) => match tr.member(short, f) {
+                Some(s) => s,
+                // a default of an interface in yet another file
+                None => {
+                    let implements = sd.implements.clone();
+                    for i in implements {
+                        if let Some(p) = module_file(&i) {
+                            if let Some((ip, it, itr)) = open(p) {
+                                if let Some(s) = itr.local_struct(&i).filter(|d| d.kind == resolve::DeclKind::Interface).and_then(|_| itr.member(&i, f)) {
+                                    return Some((ip, it, itr, s));
+                                }
+                            }
+                        }
+                    }
+                    return None;
+                }
+            },
             None => sd.sym,
         };
         return Some((path, target_text, tr, sym));
@@ -1009,10 +1055,14 @@ fn members_anywhere(text: &str, path: Option<&Path>, r: &resolve::Resolved, name
     if name == "Topic" {
         return dot.then(topic_items);
     }
-    if r.local_struct(name).is_some() {
-        return struct_members(text, name, dot, ctor);
+    if let Some(sd) = r.local_struct(name) {
+        let mut items = struct_members(text, name, dot, ctor)?;
+        if !ctor {
+            add_other_interfaces(&mut items, &sd.implements, text, path, r, dot);
+        }
+        return Some(items);
     }
-    let (other, _) = struct_file(path, r, name)?;
+    let (other, otr) = struct_file(path, r, name)?;
     // From another file: not the functions it keeps to itself.
     let exported = |f: &str| {
         !other.lines().any(|l| {
@@ -1021,8 +1071,29 @@ fn members_anywhere(text: &str, path: Option<&Path>, r: &resolve::Resolved, name
         })
     };
     let mut items = struct_members(&other, name, dot, ctor)?;
-    items.retain(|i| !matches!(i.kind, Some(CompletionItemKind::METHOD | CompletionItemKind::FUNCTION)) || exported(&i.label));
+    // (an interface's functions have no `export`: all are public)
+    let interface = otr.local_struct(name).is_some_and(|d| d.kind == resolve::DeclKind::Interface);
+    items.retain(|i| interface || !matches!(i.kind, Some(CompletionItemKind::METHOD | CompletionItemKind::FUNCTION)) || exported(&i.label));
+    if let Some(sd) = otr.local_struct(name).filter(|_| !ctor) {
+        add_other_interfaces(&mut items, &sd.implements.clone(), &other, path, &otr, dot);
+    }
     Some(items)
+}
+
+/// The functions of `implements` declared outside `text` (in-file ones
+/// are already in [`struct_members`]), that the struct does not write.
+fn add_other_interfaces(items: &mut Vec<CompletionItem>, implements: &[String], text: &str, path: Option<&Path>, r: &resolve::Resolved, dot: bool) {
+    for i in implements {
+        if r.local_struct(i).is_some() {
+            continue;
+        }
+        let Some((it, _)) = interface_text(text, path, r, i) else { continue };
+        for f in struct_members(&it, i, dot, false).unwrap_or_default() {
+            if !items.iter().any(|x| x.label == f.label) {
+                items.push(f);
+            }
+        }
+    }
 }
 
 fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<CompletionItem>> {
@@ -1819,7 +1890,7 @@ fn module_exports(target: &Path) -> Option<Vec<CompletionItem>> {
 /// An open document's text, else the file on disk.
 /// At the start of a line in a struct that implements interfaces of this
 /// file: the functions they need that it does not write yet, ready to fill.
-fn missing_interface_functions(text: &str, tdp: &TextDocumentPositionParams) -> Vec<CompletionItem> {
+fn missing_interface_functions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionParams) -> Vec<CompletionItem> {
     let line0 = tdp.position.line as usize;
     let Some(line) = text.lines().nth(line0) else { return Vec::new() };
     let col = utf16_to_char_col(line, tdp.position.character as usize);
@@ -1838,14 +1909,15 @@ fn missing_interface_functions(text: &str, tdp: &TextDocumentPositionParams) -> 
     else {
         return Vec::new();
     };
-    let outline = document_symbols(text);
     fn find(syms: &[DocumentSymbol], name: &str) -> Option<DocumentSymbol> {
         syms.iter().find_map(|s| if s.kind == SymbolKind::INTERFACE && s.name == name { Some(s.clone()) } else { find(s.children.as_deref().unwrap_or_default(), name) })
     }
     let mut items = Vec::new();
     for i in &sd.implements {
-        let Some(id) = r.structs.get(i).filter(|d| d.kind == resolve::DeclKind::Interface) else { continue };
-        let Some(entry) = find(&outline, i) else { continue };
+        let Some((itext, ir)) = interface_text(text, path, &r, i) else { continue };
+        let Some(id) = ir.local_struct(i) else { continue };
+        let Some(entry) = find(&document_symbols(&itext), i) else { continue };
+        let r = &ir;
         // The word after `for`: what stands for the struct.
         let Some(f) = (id.span.0..id.span.1).find(|&k| r.tokens[k].text == "for") else { continue };
         let me = r.tokens[f + 1].text.clone();
@@ -3656,7 +3728,39 @@ mod tests {
             text_document: TextDocumentIdentifier { uri: "file:///M.potion".parse().unwrap() },
             position: Position::new(8, 4),
         };
-        assert_eq!(labels(missing_interface_functions(src, &tdp)), ["export function name"]);
+        assert_eq!(labels(missing_interface_functions(src, None, &tdp)), ["export function name"]);
+    }
+
+    #[test]
+    fn interfaces_in_other_files() {
+        let dir = std::env::temp_dir().join(format!("potion-lsp-interfaces-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shape = "interface Shape for T {\n    function area(s: T): float;\n    function name(s: T): string;\n    function describe(s: T): string -> s.name();\n}\n";
+        let circle = "struct Circle(r: float): Shape {\n    export function area(c: Circle): float -> c.r;\n    \n}\n";
+        let main = "module Main {\n    export function f(c: Circle, s: Shape): string -> c.describe() + s.name();\n}\n";
+        for (f, t) in [("Shape.potion", shape), ("Circle.potion", circle), ("Main.potion", main)] {
+            std::fs::write(dir.join(f), t).unwrap();
+        }
+        let labels = |items: Vec<CompletionItem>| items.into_iter().map(|i| i.label).collect::<Vec<_>>();
+        // the struct's own file: the default, and the function still missing
+        let cp = dir.join("Circle.potion");
+        let r = analyze(Some(&cp), circle).unwrap();
+        assert_eq!(labels(members_anywhere(circle, Some(&cp), &r, "Circle", true, false).unwrap()), ["r", "area", "name", "describe"]);
+        let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: path_to_uri(&cp).unwrap() }, position: Position::new(2, 4) };
+        assert_eq!(labels(missing_interface_functions(circle, Some(&cp), &tdp)), ["export function name"]);
+        // a third file: `c.describe()` and `s.name()` land in Shape.potion
+        // (lines from 1)
+        let mp = dir.join("Main.potion");
+        let docs = Docs::new();
+        let col = |needle: &str| main.lines().nth(1).unwrap().find(needle).unwrap();
+        for (needle, line) in [("describe", 4), ("name()", 3)] {
+            let (path, _, tr, sym) = remote_target(&docs, Some(&mp), main, 1, col(needle)).unwrap();
+            assert_eq!(path.file_name().unwrap(), "Shape.potion");
+            assert_eq!(tr.tokens[tr.symbols[sym].def].line, line);
+        }
+        let r = analyze(Some(&mp), main).unwrap();
+        assert_eq!(labels(members_anywhere(main, Some(&mp), &r, "Shape", true, false).unwrap()), ["area", "name", "describe"]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
