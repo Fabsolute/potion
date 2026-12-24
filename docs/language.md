@@ -840,7 +840,8 @@ module Boxes {
   ```
 - Type arguments are inferred at each call from the arguments, or given
   by hand after the function's name: `first<int>(xs)`,
-  `Json.decode<list<User>>(text)`, `user.get<int>()`. Given by hand, they
+  `Json.decode<list<User>>(text)`, `user.get<int>()`, also after a pipe:
+  `text |> Json.decode<User>()`. Given by hand, they
   decide and the arguments must fit them; give all of them or none, and
   only to a generic function in a call (not to a function value). After a
   name, `<` starts type arguments when what follows reads as types and then
@@ -1151,8 +1152,10 @@ module Shapes {
   that several definitions cover together (`int | float`) gives the union
   of their return types.
 - Two definitions with the same types, or types that cannot be told apart
-  at run time (`list<int>` and `list<string>`), are errors, and so are
-  return types that cannot be told apart.
+  at run time (`list<int>` and `list<string>`), are errors. Return types
+  may look alike (`wrap(n: int): list<int>` and `wrap(s: string):
+  list<string>`): only a call whose union argument reaches definitions
+  with such return types is an error.
 - Used as a value, the definition comes from the function type expected
   there: `List.map([1, 2], double)` takes the `int` one. With no type
   expected it is an error; write a lambda. Named arguments are not taken

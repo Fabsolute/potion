@@ -5130,6 +5130,7 @@ module M {
             Json.decode<Option<int>>("null") == (:ok, :none), Json.decode<int | string>("\"a\"") == (:ok, "a"),
             Json.encode({"b": [1, 2], "a": []}) == "{\"a\":[],\"b\":[1,2]}" || Json.encode({"b": [1, 2], "a": []}) == "{\"b\":[1,2],\"a\":[]}",
             Json.encode("ç\n\"") == "\"ç\\n\\\"\"", Json.encode(Date(2026, 1, 2)) == "\"2026-01-02\"",
+            ("{\"x\": 2}" |> Json.decode<P>()) == (:ok, P(x: 2.0, at: :none)), [1] |> List.first<int>() == (:ok, 1),
             List.first<int>([]) == :none, empty<string>() == [], Box(item: 4).get<int>() == 4, List.map<int, float>([1], (n) => n * 1.5) == [1.5],
         ];
     }
@@ -5138,7 +5139,7 @@ module M {
     let dir2 = out_dir("json_more");
     let outs = build_bodies(&[("M.potion", src)], &potion::Options::default(), &dir2);
     assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
-    assert_erlang(&dir2, &["lists:all(fun(X) -> X end, 'Potion.M':all())", "length('Potion.M':all()) =:= 27"]);
+    assert_erlang(&dir2, &["lists:all(fun(X) -> X end, 'Potion.M':all())", "length('Potion.M':all()) =:= 29"]);
     let errors = [
         ("function f(x: atom): string -> Json.encode(x);", "reading one would create atoms"),
         ("function f(x: (int, int)): string -> Json.encode(x);", "use a struct"),
@@ -5401,6 +5402,34 @@ module M {
         &dir2,
         &["'Potion.M':run() =:= {8, [7, 7, 5], [<<\"zero\">>, <<\"other 3\">>], 2, [none, {ok, 40}, none], 2, [zero, plus, minus], 1, true, 1.5}"],
     );
+    // Return types that cannot be told apart are fine for calls that take
+    // one definition; editors learn which one each call took.
+    let src = "module W {\n\
+        function wrap(n: int): list<int> -> [n];\n\
+        function wrap(s: string): list<string> -> [s];\n\
+        function wrap(x: float): float -> x;\n\
+        export function demo(): (list<int>, list<string>, list<list<int>>, int | float) {\n\
+            const v: int | float = 1;\n\
+            return (wrap(1), wrap(\"a\"), List.map([1, 2], wrap), v == 1 ? 1 : 2.5);\n\
+        }\n\
+        export function both(v: float | string): float | list<string> -> wrap(v);\n\
+    }\n";
+    let dir3 = out_dir("clauses_returns");
+    build_bodies(&[("W.potion", src)], &potion::Options::default(), &dir3);
+    assert_erlang(&dir3, &["'Potion.W':demo() =:= {[1], [<<\"a\">>], [[1], [2]], 1.0}", "'Potion.W':both(<<\"b\">>) =:= [<<\"b\">>]"]);
+    let (checked, picks) = potion::typecheck::with_clause_picks(|| potion::check_file(Path::new("W.potion"), src, &[]));
+    checked.unwrap();
+    let mut got: Vec<(usize, usize, Vec<usize>, String)> = picks.iter().map(|p| (p.span.line, p.span.col, p.clauses.clone(), p.ty.to_string())).collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            (7, 9, vec![0], "list<int>".to_string()),
+            (7, 18, vec![1], "list<string>".to_string()),
+            (7, 46, vec![0], "list<int>".to_string()),
+            (9, 66, vec![1, 2], "float | list<string>".to_string()),
+        ]
+    );
     let errors = [
         ("function f(a: int, b: int): int match { _ -> 0 }", "no longer `match { ... }`"),
         ("function f(a: int, b: int): int;\nfunction f(1, 2, 3) -> 1;", "this clause has 3 pattern(s) for the 2 parameter(s) of `f` (a, b)"),
@@ -5433,7 +5462,7 @@ module M {
         ("function f(a: int, b: int): int -> 1;\nfunction f(a: string, b: string): int -> 2;\nfunction g(): int { return f(1, \"a\"); }", "no definition of `f` takes `(int, string)`"),
         ("function f(a: int): int -> 1;\nfunction f(b: string): int -> 2;\nfunction g(): int { return f(a: 1); }", "takes no named arguments"),
         ("function f(a: int): int -> 1;\nfunction f(b: string): int -> 2;\nfunction g(): int { const h = f; return 0; }", "has several definitions"),
-        ("function f(a: int): list<int> -> [1];\nfunction f(b: string): list<string> -> [\"a\"];", "cannot be told apart"),
+        ("function f(a: int): list<int> -> [1];\nfunction f(b: string): list<string> -> [\"a\"];\nfunction g(x: int | string): int { const w = f(x); return 0; }", "the definitions of `f` this call can take return types that cannot be told apart at run time: `list<int>`, `list<string>`"),
         ("pure function f(a: int64): int64;\nfunction f(_) -> 1;", "cannot use `match`"),
     ];
     for (body, expected) in errors {

@@ -621,7 +621,14 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
         for p in func.params.iter_mut() {
             ffix(&mut p.ty, p.span)?;
         }
-        ffix(&mut func.ret, func.span)?;
+        // Typed clauses return the union of their definitions' types, which
+        // may not be told apart (`list<int>` and `list<string>`): each call
+        // takes one definition, and its type (see `typecheck::pick_overload`).
+        if func.clauses == Clauses::Typed {
+            crate::ast::lenient(|| ffix(&mut func.ret, func.span))?;
+        } else {
+            ffix(&mut func.ret, func.span)?;
+        }
         if let Some(t) = &mut func.receives {
             ffix(t, func.span)?;
         }

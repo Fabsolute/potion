@@ -1137,6 +1137,43 @@ pub struct BindingType {
 
 thread_local! {
     static BINDINGS: std::cell::RefCell<Option<Vec<BindingType>>> = const { std::cell::RefCell::new(None) };
+    static PICKS: std::cell::RefCell<Option<Vec<ClausePick>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Which definitions of typed clauses a call took (see
+/// [`with_clause_picks`]).
+#[derive(Debug, Clone)]
+pub struct ClausePick {
+    /// The call, or the function used as a value (`List.map(xs, double)`).
+    pub span: Span,
+    /// The function as called: `double`, `Shapes.double`.
+    pub function: String,
+    /// The definitions taken, counted from 0 in the order they are written:
+    /// one, or several for a union argument they cover together.
+    pub clauses: Vec<usize>,
+    /// The type the call gives.
+    pub ty: Type,
+}
+
+/// Runs `f` (which type-checks) and also returns, for editors, which
+/// definition of typed clauses each call took.
+pub fn with_clause_picks<R>(f: impl FnOnce() -> R) -> (R, Vec<ClausePick>) {
+    let outer = PICKS.with(|b| b.replace(Some(Vec::new())));
+    let r = f();
+    let got = PICKS.with(|b| b.replace(outer)).unwrap_or_default();
+    (r, got)
+}
+
+fn record_pick(function: &str, span: Span, clauses: Vec<usize>, ty: &Type) {
+    PICKS.with(|b| {
+        if let Some(v) = b.borrow_mut().as_mut() {
+            // A function value's lambda calls it again at the same place.
+            if v.iter().any(|p| p.span == span && p.function == function) {
+                return;
+            }
+            v.push(ClausePick { span, function: function.to_string(), clauses, ty: ty.clone() });
+        }
+    });
 }
 
 thread_local! {
@@ -4308,7 +4345,12 @@ impl FnCtx<'_> {
             e.ty = Some((*ret).clone());
             return Ok(*ret);
         }
-        let args = match &mut rhs.kind {
+        // `text |> Json.decode<User>()`: the call inside its type arguments.
+        let call = match &mut rhs.kind {
+            ExprKind::TypeArgs(inner, _) if matches!(inner.kind, ExprKind::Call(..) | ExprKind::RemoteCall(..) | ExprKind::MethodCall(..)) => &mut **inner,
+            _ => &mut **rhs,
+        };
+        let args = match &mut call.kind {
             ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) | ExprKind::MethodCall(_, _, args) => args,
             ExprKind::FnRef(m, f) => {
                 return Err(CompileError::new(
@@ -5461,6 +5503,13 @@ fn fits_type(want: &Type, got: &Type, loose: bool) -> bool {
 /// return types) and, when the arguments must be converted, the one
 /// definition they convert to.
 fn pick_overload(name: &str, overloads: &[(Vec<Type>, Type)], args: &[Type], span: Span) -> Result<(Option<usize>, Type)> {
+    let (converted, ret, chosen) = pick_overloads(name, overloads, args, span)?;
+    record_pick(name, span, chosen, &ret);
+    Ok((converted, ret))
+}
+
+/// [`pick_overload`], also giving the definitions taken.
+fn pick_overloads(name: &str, overloads: &[(Vec<Type>, Type)], args: &[Type], span: Span) -> Result<(Option<usize>, Type, Vec<usize>)> {
     let mut combos: Vec<Vec<Type>> = vec![Vec::new()];
     for a in args {
         let members = a.members();
@@ -5471,6 +5520,7 @@ fn pick_overload(name: &str, overloads: &[(Vec<Type>, Type)], args: &[Type], spa
     }
     let shown = |ts: &[Type]| ts.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ");
     let mut rets: Vec<Type> = Vec::new();
+    let mut chosen: Vec<usize> = Vec::new();
     let mut converted = None;
     for combo in &combos {
         let fit = |loose: bool| overloads.iter().position(|(ps, _)| ps.iter().zip(combo).all(|(p, c)| fits_type(p, c, loose)));
@@ -5491,10 +5541,14 @@ fn pick_overload(name: &str, overloads: &[(Vec<Type>, Type)], args: &[Type], spa
                 }
             },
         };
+        if !chosen.contains(&k) {
+            chosen.push(k);
+        }
         if !rets.contains(&overloads[k].1) {
             rets.push(overloads[k].1.clone());
         }
     }
+    chosen.sort();
     let ret = if rets.len() == 1 {
         rets.pop().unwrap()
     } else {
@@ -5508,7 +5562,7 @@ fn pick_overload(name: &str, overloads: &[(Vec<Type>, Type)], args: &[Type], spa
             )
         })?
     };
-    Ok((converted, ret))
+    Ok((converted, ret, chosen))
 }
 
 fn join(items: &mut [&mut Expr], types: &[Type], widen_first: bool) -> Result<Type> {
