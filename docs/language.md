@@ -234,6 +234,12 @@ module Listen {
   order), and `Keyword.has(options, #inet)` a `bool` (true for the atom
   `#inet` and for an entry `(#inet, _)`). A key the type does not have is
   an error, as is `get` of a key that is only there as an atom.
+- Without a written type, a literal's keys are `atom`s: `const o = [port:
+  4000, name: "shop"]` is a `list<(atom, int) | (atom, string)>`. Then any
+  key is accepted and may pick an entry of each type, so `Keyword.get(o,
+  #name)` is an `Option<int | string>`. Write the type, `const o: [port:
+  int, name: string] = ...`, for an `Option<string>` and an error on a key
+  it lacks.
 
 ## Maps
 

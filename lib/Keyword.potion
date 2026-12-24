@@ -2,6 +2,9 @@
 /// The key is written as an atom literal, and the type of the result comes
 /// from it: on a `[port: int, #inet]`, `Keyword.get(options, #port)` is an
 /// `Option<int>`. A key the list's type does not have is a compile error.
+/// Without a written type a literal's keys are `atom`s, so any key may pick
+/// an entry of each value type: `Option<int | string>` on `[port: 4000,
+/// name: "shop"]`.
 module Keyword {
     /// The value of the first entry with `key`, or `#none`.
     export function get<T>(options: list<(atom, T) | atom>, key: atom): Option<T> {

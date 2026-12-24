@@ -9332,6 +9332,25 @@ fn keyword_lists() {
             "'Potion.P':f([]) =:= 0",
         ],
     );
+    // Without a written type a literal's keys are `atom`s: a key may pick
+    // an entry of each value type, and the result's type has them all.
+    let loose = out_dir("keyword-loose");
+    build_files(
+        &[(
+            "L.potion",
+            "module L {\n    export function a(): (Option<int | string>, list<int | string>, Option<float | int>, Option<int | string>) {\n        const o = [port: 4000, name: \"shop\"];\n        const f = [a: 1, b: 2.5];\n        return (Keyword.get(o, #name), Keyword.get_all(o, #name), Keyword.get(f, #b), Keyword.get(o, #prot));\n    }\n}\n",
+        )],
+        &options,
+        &loose,
+    );
+    assert_erlang(&loose, &["'Potion.L':a() =:= {{ok, <<\"shop\">>}, [<<\"shop\">>], {ok, 2.5}, none}"]);
+    for body in [
+        "    export function a(): int { const o = [port: 4000, name: \"shop\"]; return Keyword.get(o, #name) |> Option.unwrap_or(1); }",
+        "    export function a(): list<string> { const o = [port: 4000, name: \"shop\"]; return Keyword.get_all(o, #name); }",
+    ] {
+        let e = compile_error(&[("K.potion", &module(body))], &options);
+        assert!(e.contains("int | string"), "{body}: {e}");
+    }
 }
 
 #[test]

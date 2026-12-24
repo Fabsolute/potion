@@ -5678,7 +5678,29 @@ impl FnCtx<'_> {
             let hint = if bare { format!(" (`#{key}` is there as an atom: `Keyword.has(options, #{key})` tells if it is)") } else { String::new() };
             return Err(CompileError::new(format!("a `{lt}` {what}: {has}{hint}"), span));
         }
-        let value = common_type(&values);
+        // Every entry the key may pick: `[port: 4000, name: "shop"]`
+        // without a written type has `atom` keys, so `#name` may be either.
+        let mut picked: Vec<Type> = Vec::new();
+        for v in values {
+            if !picked.contains(&v) {
+                picked.push(v);
+            }
+        }
+        let value = if picked.len() == 1 {
+            picked.pop().expect("one type")
+        } else {
+            Type::union(picked.clone()).map_err(|_| {
+                let shown: Vec<String> = picked.iter().map(|t| format!("`{t}`")).collect();
+                CompileError::new(
+                    format!(
+                        "`#{key}` may pick an entry of {} in a `{lt}`, and those form no type: write the list's type, as in `[{key}: {}]`",
+                        shown.join(" or "),
+                        picked[0]
+                    ),
+                    span,
+                )
+            })?
+        };
         Ok(match func {
             "get" => Type::Union(vec![Type::Tuple(vec![Type::AtomLit("ok".into()), value]), Type::AtomLit("none".into())]),
             "get_all" => Type::list(value),
