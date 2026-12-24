@@ -112,8 +112,7 @@ module Impure {
   What they leave to the BEAM copy, which computes again: a number past 64
   bits read as `int`, an integer past 2^53 read as `float`, a number of
   more than 1000 digits, text nested more than 100000 deep (more than 256
-  moves to a dirty scheduler), a union member that is its own type again
-  (the BEAM raises there), and a string to write that is not UTF-8 (the
+  moves to a dirty scheduler), and a string to write that is not UTF-8 (the
   BEAM raises, as `json:encode` does). Long texts take fuel.
 - A generic lib function marked `portable` (`Option.unwrap_or`) is compiled
   once for each set of types it is called with.

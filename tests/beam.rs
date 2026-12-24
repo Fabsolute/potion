@@ -471,7 +471,19 @@ fn pure_json_native_and_beam_agree() {
 
 struct Row(id: int64, kind: :a | :b = :a, size: int, tags: list<string> = [], at: Option<Point>) {}
 
+struct Pick(x: string | Json2.Mix) {}
+
 module Json2 {
+    // A union member that is the type being defined: `Mix` in `Pick`.
+    export type Mix = int | list<Mix> | Pick;
+
+    export pure function mix(text: string): string {
+        return match (Json.decode<Mix>(text)) {
+            (:ok, m) -> Json.encode(m),
+            (:error, e) -> e,
+        };
+    }
+
     type Tree = int | string | list<Tree>;
 
     export pure function rows(text: string): Result<list<Row>, string> {
@@ -507,6 +519,12 @@ module Json2 {
     }
 }
 "#;
+    let mixes = [
+        (r#"[1,{"x":5},{"x":"s"},{"x":[2,{"x":{"x":3}}]}]"#, r#"[1,{"x":5},{"x":"s"},{"x":[2,{"x":{"x":3}}]}]"#),
+        (r#"{"x":true}"#, "x: expected object or int or array or string, found bool"),
+        (r#"[{"x":null}]"#, "[0].x: expected object or int or array or string, found null"),
+        (r#"{"y":1}"#, "x: expected object or int or array or string, found nothing (the field is missing)"),
+    ];
     let row = |fields: &str| format!("#{{'__struct__' => 'Elixir.Potion.Row', {fields}}}");
     let checks = vec![
         "'Potion.PureJson':demo() =:= {{ok, <<\"[{\\\"id\\\":1,\\\"total\\\":7.0,\\\"count\\\":1,\\\"paid\\\":true,\\\"note\\\":null},{\\\"id\\\":2,\\\"total\\\":8.0,\\\"count\\\":1,\\\"paid\\\":false,\\\"note\\\":\\\"gift\\\"}]\">>}, {error, <<\"[0].items[0].price: expected float, found string\">>}, {error, <<\"invalid JSON: unexpected `]`\">>}, {ok, 15}, {ok, 100000000000000000000}}".to_string(),
@@ -538,6 +556,10 @@ module Json2 {
         (r#"trUe "#, "invalid JSON: unexpected `r`"),
     ];
     let mut checks = checks;
+    for (text, out) in mixes {
+        let esc = |t: &str| t.replace('\\', "\\\\").replace('"', "\\\"");
+        checks.push(format!("'Potion.Json2':mix(<<\"{}\">>) =:= <<\"{}\">>", esc(text), esc(out)));
+    }
     for (text, message) in errors {
         let text = text.replace('\\', "\\\\").replace('"', "\\\"");
         checks.push(format!("'Potion.Json2':rows(<<\"{text}\">>) =:= {{error, <<\"{message}\">>}}"));

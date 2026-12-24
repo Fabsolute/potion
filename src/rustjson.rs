@@ -61,8 +61,10 @@ enum Spec {
     Atoms(Vec<String>),
     Struct(Vec<Field>),
     Union(Vec<Spec>),
-    Rec(Box<Spec>),
-    Ref,
+    Rec(String, Box<Spec>),
+    /// A use of the recursive type being defined: its id, and (once
+    /// `resolve` ran) the kinds and the expected text of its description.
+    Ref(String, Vec<u8>, String),
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +86,35 @@ fn text_of(e: &Expr) -> Option<&str> {
     match &e.kind {
         ExprKind::Str(s) => Some(s),
         _ => None,
+    }
+}
+
+/// The description, with each `ref` given what the runtime looks up.
+fn spec_of(e: &Expr) -> Result<Spec, String> {
+    let mut s = spec(e)?;
+    resolve(&mut s, &mut Vec::new());
+    Ok(s)
+}
+
+fn resolve(s: &mut Spec, env: &mut Vec<(String, Vec<u8>, String)>) {
+    match s {
+        Spec::List(d) | Spec::Option(d) => resolve(d, env),
+        Spec::Struct(fields) => fields.iter_mut().for_each(|f| resolve(&mut f.spec, env)),
+        Spec::Union(ds) => ds.iter_mut().for_each(|d| resolve(d, env)),
+        Spec::Rec(id, d) => {
+            // (A union cannot hold the type it defines with nothing in
+            // between, so the body's kinds need no refs.)
+            env.push((id.clone(), kinds(d), expected(d)));
+            resolve(d, env);
+            env.pop();
+        }
+        Spec::Ref(id, k, e) => {
+            if let Some((_, k2, e2)) = env.iter().rev().find(|(i, _, _)| i == id) {
+                *k = k2.clone();
+                *e = e2.clone();
+            }
+        }
+        _ => {}
     }
 }
 
@@ -139,8 +170,8 @@ fn spec(e: &Expr) -> Result<Spec, String> {
             let ExprKind::List(ds) = &items[1].kind else { return bad() };
             Spec::Union(ds.iter().map(spec).collect::<Result<_, _>>()?)
         }
-        ("rec", 3) => Spec::Rec(Box::new(spec(&items[2])?)),
-        ("ref", 2) => Spec::Ref,
+        ("rec", 3) => Spec::Rec(format!("{:?}", items[1].kind), Box::new(spec(&items[2])?)),
+        ("ref", 2) => Spec::Ref(format!("{:?}", items[1].kind), Vec::new(), String::new()),
         ("map", 2) => return Err("cannot use a `map` in a pure function yet".into()),
         _ => return bad(),
     })
@@ -149,7 +180,7 @@ fn spec(e: &Expr) -> Result<Spec, String> {
 /// Whether native code can read and write a type of this description:
 /// the message of the compile error if not.
 pub fn check(spec_expr: &Expr) -> Result<(), String> {
-    spec(spec_expr).map(|_| ())
+    spec_of(spec_expr).map(|_| ())
 }
 
 /// A Rust byte string literal.
@@ -201,8 +232,8 @@ fn expected(s: &Spec) -> String {
         Spec::Option(d) => format!("{} or null", expected(d)),
         Spec::Atoms(names) => names.iter().map(|n| String::from_utf8_lossy(&escaped(n.as_bytes())).into_owned()).collect::<Vec<_>>().join(" or "),
         Spec::Union(ds) => ds.iter().map(expected).collect::<Vec<_>>().join(" or "),
-        Spec::Rec(d) => expected(d),
-        Spec::Ref => "a value".into(),
+        Spec::Rec(_, d) => expected(d),
+        Spec::Ref(_, _, e) => e.clone(),
     }
 }
 
@@ -223,14 +254,9 @@ fn kinds(s: &Spec) -> Vec<u8> {
             k
         }
         Spec::Union(ds) => ds.iter().flat_map(kinds).collect(),
-        Spec::Rec(d) => kinds(d),
-        Spec::Ref => Vec::new(),
+        Spec::Rec(_, d) => kinds(d),
+        Spec::Ref(_, k, _) => k.clone(),
     }
-}
-
-/// Holds a `ref` the runtime cannot give the kinds of (`pick` fails there).
-fn has_ref(ds: &[Spec]) -> bool {
-    ds.iter().any(|d| matches!(d, Spec::Ref))
 }
 
 /// The members of a union type, paired with its description's: atom
@@ -370,9 +396,6 @@ fn read(s: &Spec, t: &Type, j: &str, gen: Gen) -> Result<String, String> {
             code
         }
         Spec::Union(ds) => {
-            if has_ref(ds) {
-                return Ok("return Err(Fb::Overflow)".into());
-            }
             let pairs = union_members(ds, t);
             let mut arms = String::new();
             for kind in 0u8..7 {
@@ -385,7 +408,7 @@ fn read(s: &Spec, t: &Type, j: &str, gen: Gen) -> Result<String, String> {
             }
             format!("match ({j}).kind() {{ {arms}_ => {} }}", fail(&expected(s)))
         }
-        Spec::Rec(d) => {
+        Spec::Rec(_, d) => {
             let name = rust_type(t);
             let f = format!("jr_{name}");
             if REG.with(|r| r.borrow_mut().done.insert(f.clone())) {
@@ -405,7 +428,7 @@ fn read(s: &Spec, t: &Type, j: &str, gen: Gen) -> Result<String, String> {
             }
             format!("{f}(cx, depth + 1, {j}, path)?")
         }
-        Spec::Ref => {
+        Spec::Ref(..) => {
             // The function of the type this refers to (written, or being
             // written, by its `rec`).
             format!("jr_{}(cx, depth + 1, {j}, path)?", rust_type(t))
@@ -493,7 +516,7 @@ fn write(s: &Spec, t: &Type, v: &str) -> Result<String, String> {
             }
             format!("match {v} {{ {arms}}}")
         }
-        Spec::Rec(d) => {
+        Spec::Rec(_, d) => {
             let name = rust_type(t);
             let f = format!("jw_{name}");
             if REG.with(|r| r.borrow_mut().done.insert(f.clone())) {
@@ -506,7 +529,7 @@ fn write(s: &Spec, t: &Type, v: &str) -> Result<String, String> {
             }
             format!("jw_{name}(cx, depth + 1, {v}, o)?;")
         }
-        Spec::Ref => format!("jw_{}(cx, depth + 1, {v}, o)?;", rust_type(t)),
+        Spec::Ref(..) => format!("jw_{}(cx, depth + 1, {v}, o)?;", rust_type(t)),
     })
 }
 
@@ -514,7 +537,7 @@ fn write(s: &Spec, t: &Type, v: &str) -> Result<String, String> {
 /// of the call (`Result<T, string>`).
 pub fn decode(text: &str, spec_expr: &Expr, ret: &Type, gen: Gen) -> Result<String, String> {
     REG.with(|r| r.borrow_mut().used = true);
-    let s = spec(spec_expr)?;
+    let s = spec_of(spec_expr)?;
     let target = members(ret)
         .into_iter()
         .find_map(|m| match m {
@@ -535,7 +558,7 @@ pub fn decode(text: &str, spec_expr: &Expr, ret: &Type, gen: Gen) -> Result<Stri
 /// `Json.encode(value)`: `value` is the code of the value, of type `t`.
 pub fn encode(value: &str, spec_expr: &Expr, t: &Type) -> Result<String, String> {
     REG.with(|r| r.borrow_mut().used = true);
-    let s = spec(spec_expr)?;
+    let s = spec_of(spec_expr)?;
     let body = write(&s, t, "&v")?;
     Ok(format!("{{ let v = {value}; let o: &mut Vec<u8> = &mut Vec::new(); {body} cx.charge(o.len())?; Str::from_vec(std::mem::take(o)) }}"))
 }

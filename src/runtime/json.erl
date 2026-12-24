@@ -118,7 +118,7 @@ read(null, {option, _}, _, _) -> {ok, none};
 read(V, {option, D}, Env, Path) ->
     case read(V, D, Env, Path) of
         {ok, X} -> {ok, {ok, X}};
-        {error, P, _, F} when P =:= Path -> {error, P, expected({option, D}), F};
+        {error, P, _, F} when P =:= Path -> {error, P, expected(looked_up({option, D}, Env)), F};
         Error -> Error
     end;
 read(V, {atoms, Pairs}, _, Path) when is_binary(V) ->
@@ -127,10 +127,11 @@ read(V, {atoms, Pairs}, _, Path) when is_binary(V) ->
         false -> {error, Path, expected({atoms, Pairs}), ["\"", V, "\""]}
     end;
 read(V, {struct, Name, Fields}, Env, Path) when is_map(V) -> read_fields(Fields, V, Env, Path, #{'__struct__' => Name});
-read(V, {union, Ds} = U, Env, Path) ->
+read(V, {union, _} = U, Env, Path) ->
+    {union, Ds} = looked_up(U, Env),
     case pick(V, Ds) of
         {ok, D} -> read(V, D, Env, Path);
-        error -> fail(V, U, Path)
+        error -> fail(V, {union, Ds}, Path)
     end;
 read(V, {rec, Id, D}, Env, Path) -> read(V, D, Env#{Id => D}, Path);
 read(V, {ref, Id}, Env, Path) -> read(V, maps:get(Id, Env), Env, Path);
@@ -160,13 +161,19 @@ read_fields([{Key, Field, D, Default} | Rest], Object, Env, Path, Acc) ->
             case {Default, option(D, Env)} of
                 {{default, Value}, _} -> {ok, Value};
                 {required, true} -> {ok, none};
-                {required, false} -> {error, [Key | Path], expected(D), "nothing (the field is missing)"}
+                {required, false} -> {error, [Key | Path], expected(looked_up(D, Env)), "nothing (the field is missing)"}
             end
     end,
     case Got of
         {ok, Y} -> read_fields(Rest, Object, Env, Path, Acc#{Field => Y});
         Error -> Error
     end.
+
+%% A union member that is the type being defined (`struct Cell(v: int |
+%% Cell)`) looked up, so it has a kind and a name.
+looked_up({union, Ds}, Env) -> {union, [case D of {ref, Id} -> maps:get(Id, Env); _ -> D end || D <- Ds]};
+looked_up({option, D}, Env) -> {option, looked_up(D, Env)};
+looked_up(D, _) -> D.
 
 option({option, _}, _) -> true;
 option({ref, Id}, Env) -> option(maps:get(Id, Env), Env);
