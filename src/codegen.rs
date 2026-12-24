@@ -759,7 +759,10 @@ pub fn bridge(module: &Module, source: &str) -> String {
         format!("{{attribute,1,file,{{{},1}}}}", string_lit(source)),
         format!("{{attribute,{l},module,{}}}", atom(&me)),
     ];
-    let mut exports: Vec<String> = exported.iter().map(|f| format!("{{{},{}}}", atom(&f.name), f.params.len())).collect();
+    // Every arity, the shorter forms of defaults too (`greet/1`).
+    let arities: Vec<(&Function, usize)> =
+        exported.iter().flat_map(|f| short_arities(f).chain(std::iter::once(f.params.len())).map(move |n| (*f, n))).collect();
+    let mut exports: Vec<String> = arities.iter().map(|(f, n)| format!("{{{},{n}}}", atom(&f.name))).collect();
     exports.push("{'__info__',1}".into());
     if module.fields.is_some() {
         exports.push("{'__struct__',0}".into());
@@ -790,12 +793,14 @@ pub fn bridge(module: &Module, source: &str) -> String {
     }
     forms.push(format!("{{attribute,{l},export,[{}]}}", exports.join(",")));
     // A Potion function named like a BIF (`length/1`) must call itself.
-    let own: Vec<String> = exported.iter().map(|f| format!("{{{},{}}}", atom(&f.name), f.params.len())).collect();
+    let own: Vec<String> = arities.iter().map(|(f, n)| format!("{{{},{n}}}", atom(&f.name))).collect();
     forms.push(format!("{{attribute,{l},compile,[{{no_auto_import,[{}]}}]}}", own.join(",")));
-    for f in &exported {
+    for &(f, n) in &arities {
         let fl = f.span.line;
-        forms.push(spec(f, &f.name));
-        let args: Vec<String> = f.params.iter().enumerate().map(|(i, _)| var(fl, &format!("A{i}"))).collect();
+        if n == f.params.len() {
+            forms.push(spec(f, &f.name));
+        }
+        let args: Vec<String> = (0..n).map(|i| var(fl, &format!("A{i}"))).collect();
         forms.push(format!(
             "{{function,{fl},{},{},[{{clause,{fl},[{}],[],[{}]}}]}}",
             atom(&f.name),
@@ -805,9 +810,9 @@ pub fn bridge(module: &Module, source: &str) -> String {
         ));
     }
     forms.extend(child_spec);
-    let mut funs: Vec<String> = exported
+    let mut funs: Vec<String> = arities
         .iter()
-        .map(|f| format!("{{tuple,{l},[{{atom,{l},{}}},{{integer,{l},{}}}]}}", atom(&f.name), f.params.len()))
+        .map(|(f, n)| format!("{{tuple,{l},[{{atom,{l},{}}},{{integer,{l},{n}}}]}}", atom(&f.name)))
         .collect();
     if module.fields.is_some() {
         for n in 0..2 {

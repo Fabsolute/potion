@@ -737,7 +737,7 @@ fn erlang_and_elixir_files_in_projects() {
     std::fs::write(
         root.join("src/shop.potion"),
         "extern module util { function double_price(): int; }\n\
-         module Shop { export function price(): int { return 21; } export function twice(): int { return util.double_price(); } }",
+         module Shop { export function price(): int { return 21; } export function twice(): int { return util.double_price(); } export function greet(name: string, greeting: string = \"Hi\"): string { return \"${greeting} ${name}\"; } }",
     )
     .unwrap();
     std::fs::write(root.join("src/erl/util.hrl"), "-define(FACTOR, 2).\n").unwrap();
@@ -749,7 +749,7 @@ fn erlang_and_elixir_files_in_projects() {
     if with_elixir {
         std::fs::write(
             root.join("src/greeter.ex"),
-            "defmodule Greeter do\n  alias Potion.Shop\n  import Potion.Shop, only: [twice: 0]\n  def hello, do: Shop.price() + twice() + Potion.Shop.price()\nend\n",
+            "defmodule Greeter do\n  alias Potion.Shop\n  import Potion.Shop, only: [twice: 0]\n  def hello, do: Shop.price() + twice() + Potion.Shop.price()\n  def hi, do: Shop.greet(\"Ada\") <> \" \" <> Shop.greet(\"Bo\", \"Yo\")\nend\n",
         )
         .unwrap();
     }
@@ -769,7 +769,8 @@ fn erlang_and_elixir_files_in_projects() {
     let mut checks = vec!["'Potion.Shop':twice() =:= 42"];
     if with_elixir {
         checks.push("'Elixir.Greeter':hello() =:= 84");
-        checks.push("'Elixir.Potion.Shop':'__info__'(functions) =:= [{price,0},{twice,0}]");
+        checks.push("lists:sort('Elixir.Potion.Shop':'__info__'(functions)) =:= [{greet,1},{greet,2},{price,0},{twice,0}]");
+        checks.push("'Elixir.Greeter':hi() =:= <<\"Hi Ada Yo Bo\">>");
     }
     assert_erlang(&project.output, &checks);
     // Same BEAM name as a Potion module: an error naming both files.
