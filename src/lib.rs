@@ -26,6 +26,7 @@ pub mod typecheck;
 pub mod version;
 pub mod watch;
 pub mod migrate;
+pub mod package;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -57,6 +58,19 @@ pub struct Options {
     /// Keep each declaration's checked syntax tree in [`CompileOutput::ast`]
     /// (for `potion doc`).
     pub keep_ast: bool,
+    /// File names in the generated code are relative to this folder (a
+    /// package's, whose code is built elsewhere).
+    pub relative_to: Option<PathBuf>,
+    /// Compile every lib module, also those nothing calls (`potion_lib`).
+    pub all_lib: bool,
+}
+
+/// The name of `path` in generated code.
+fn shown_path(path: &Path, options: &Options) -> String {
+    match options.relative_to.as_ref().and_then(|r| path.strip_prefix(r).ok()) {
+        Some(rel) => rel.display().to_string(),
+        None => path.display().to_string(),
+    }
 }
 
 /// What a compilation does with tests.
@@ -153,6 +167,8 @@ pub struct CompileOutput {
     pub tests: Vec<TestInfo>,
     /// A module of `lib/`, compiled because something calls it.
     pub lib: bool,
+    /// The Potion package it comes from, when it is a dependency's.
+    pub package: Option<String>,
     /// With [`Options::keep_ast`]: the declaration, checked (a project's own
     /// declarations only).
     pub ast: Option<Box<ast::Module>>,
@@ -229,7 +245,7 @@ pub fn compile_sources_with(
     search: &[PathBuf],
     options: &Options,
 ) -> Result<Vec<CompileOutput>, FileError> {
-    compile_units(files, search, options, None)
+    compile_units(files, search, options, None, &[])
 }
 
 /// Compiles every `.potion` file of a `potion.toml` project. Modules are found
@@ -244,6 +260,15 @@ pub fn compile_project(project: &project::Project, options: &Options) -> Result<
         Tests::Leave => files.retain(|p| !partial::is_test_file(p)),
         Tests::Check | Tests::Run => files.extend(project.test_files()),
     }
+    // The Potion packages it depends on, compiled from their sources.
+    let packages = project.packages().map_err(|e| FileError {
+        path: project.root.join(project::FILE),
+        source: String::new(),
+        error: CompileError::new(e, Default::default()),
+    })?;
+    for p in &packages {
+        files.extend(p.files().into_iter().filter(|f| !partial::is_test_file(f) && !p.in_test_dir(f)));
+    }
     for path in files {
         let source = std::fs::read_to_string(&path).map_err(|e| FileError {
             path: path.clone(),
@@ -253,7 +278,13 @@ pub fn compile_project(project: &project::Project, options: &Options) -> Result<
         sources.push((path, source));
     }
     let options = Options { version: options.version.clone().or_else(|| Some(project.version.clone())), ..options.clone() };
-    compile_units(sources, &[], &options, Some(project))
+    compile_units(sources, &[], &options, Some(project), &packages).map_err(|mut e| {
+        // A Potion package from Hex is read from where `potion deps` puts it.
+        if e.error.message.starts_with("unknown module") && !project.dependencies.is_empty() && !deps::dir(project).join("deps").is_dir() {
+            e.error.message.push_str(" (the Hex dependencies are not fetched yet: run `potion deps`)");
+        }
+        e
+    })
 }
 
 fn compile_units(
@@ -261,8 +292,12 @@ fn compile_units(
     search: &[PathBuf],
     options: &Options,
     project: Option<&project::Project>,
+    packages: &[project::Project],
 ) -> Result<Vec<CompileOutput>, FileError> {
     struct Unit {
+        /// Which package it is from: 0 the program itself, `k` the package
+        /// `packages[k - 1]`.
+        package: usize,
         /// The declaration's own file (its main file, for a `partial` one).
         path: PathBuf,
         source: String,
@@ -300,7 +335,7 @@ fn compile_units(
                     .into_iter()
                     .map(|module| {
                         let (path, source) = files[module.span.file as usize].clone();
-                        Unit { path, source, module, lib: false, parts: parts.clone(), group: groups, notes: Vec::new() }
+                        Unit { package: 0, path, source, module, lib: false, parts: parts.clone(), group: groups, notes: Vec::new() }
                     })
                     .collect();
                 for w in warnings {
@@ -326,7 +361,8 @@ fn compile_units(
                 let first = rest[0].0.clone();
                 let (group, others): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(p, _)| partial::same_group(p, &first));
                 rest = others;
-                units.extend(parse_group(group)?);
+                let package = packages.iter().position(|p| p.contains(&first)).map_or(0, |k| k + 1);
+                units.extend(parse_group(group)?.into_iter().map(|u| Unit { package, ..u }));
             }
         }
         // Given files: each with the other files of its group on disk.
@@ -359,53 +395,83 @@ fn compile_units(
         }
     }
     let given = units.len();
-    // Shared extern declarations of the whole project, with the given files'
-    // own (possibly unsaved) text in place of what is on disk.
-    let mut index = match project {
-        // Every project file is a unit already: their own text is all there is.
-        Some(_) => externs::ExternIndex::empty_project(),
-        None => externs::ExternIndex::scan(&externs::project_roots(
-            &units.iter().map(|u| u.path.as_path()).collect::<Vec<_>>(),
-            search,
-        )),
-    };
-    for (k, u) in units.iter().enumerate() {
-        if units[..k].iter().any(|p| p.path == u.path) {
-            continue;
-        }
-        let file = u.module.span.file;
-        let own = |m: &ast::Module| {
-            let mut m = m.clone();
-            m.externs.retain(|e| e.span.file == file);
-            m
+    // A package's declarations are in its namespace.
+    for u in units.iter().filter(|u| !u.module.is_extern_only() && !u.module.tests.dir) {
+        let package = match u.package {
+            0 => project.filter(|p| p.package.is_some()),
+            k => packages.get(k - 1),
         };
-        let mut whole = own(&u.module);
-        whole.structs = units[k + 1..].iter().filter(|v| v.path == u.path).map(|v| own(&v.module)).collect();
-        index = index.with_file(&u.path, &whole);
+        if let Some(p) = package {
+            let ns = p.namespace();
+            let name = &u.module.name;
+            let inside = name == &ns || name.starts_with(&format!("{ns}.")) && u.module.namespace.is_some();
+            if !inside {
+                let error = CompileError::new(
+                    format!(
+                        "`{name}` is outside the namespace of package `{}`: its declarations are in `namespace {ns};` or below it (`namespace {ns}.Shapes;`), or one module is named `{ns}`",
+                        p.name
+                    ),
+                    u.module.span,
+                );
+                return Err(u.err(error));
+            }
+        }
     }
-    // A part file whose only declaration went into its main part: its extern blocks.
-    for u in units.iter().filter(|u| u.module.partial) {
-        for (k, (path, _)) in u.parts.iter().enumerate() {
-            if units.iter().any(|v| v.path == *path) {
+    // Shared extern declarations of each package (0: the program), with the
+    // given files' own (possibly unsaved) text in place of what is on disk.
+    // A package's exported externs are for itself only.
+    let mut indexes = Vec::new();
+    for package in 0..=packages.len() {
+        let mut index = match project {
+            // Every project file is a unit already: their own text is all there is.
+            Some(_) => externs::ExternIndex::empty_project(),
+            None => externs::ExternIndex::scan(&externs::project_roots(
+                &units.iter().map(|u| u.path.as_path()).collect::<Vec<_>>(),
+                search,
+            )),
+        };
+        for (k, u) in units.iter().enumerate() {
+            if u.package != package || units[..k].iter().any(|p| p.path == u.path) {
                 continue;
             }
-            let mut whole = u.module.clone();
-            whole.name = String::new();
-            whole.functions.clear();
-            whole.structs.clear();
-            whole.externs.retain(|e| e.span.file == k as u32);
-            index = index.with_file(path, &whole);
+            let file = u.module.span.file;
+            let own = |m: &ast::Module| {
+                let mut m = m.clone();
+                m.externs.retain(|e| e.span.file == file);
+                m
+            };
+            let mut whole = own(&u.module);
+            whole.structs = units[k + 1..].iter().filter(|v| v.path == u.path).map(|v| own(&v.module)).collect();
+            index = index.with_file(&u.path, &whole);
         }
+        // A part file whose only declaration went into its main part: its extern blocks.
+        for u in units.iter().filter(|u| u.module.partial && u.package == package) {
+            for (k, (path, _)) in u.parts.iter().enumerate() {
+                if units.iter().any(|v| v.path == *path) {
+                    continue;
+                }
+                let mut whole = u.module.clone();
+                whole.name = String::new();
+                whole.functions.clear();
+                whole.structs.clear();
+                whole.externs.retain(|e| e.span.file == k as u32);
+                index = index.with_file(path, &whole);
+            }
+        }
+        let shared = index.shared();
+        if let Some(c) = shared.collisions.first() {
+            let source = units
+                .iter()
+                .find(|u| u.path == c.path)
+                .map(|u| u.source.clone())
+                .unwrap_or_else(|| std::fs::read_to_string(&c.path).unwrap_or_default());
+            return Err(FileError { path: c.path.clone(), source, error: CompileError::new(c.message.clone(), c.span) });
+        }
+        indexes.push((index, shared));
     }
-    let shared = index.shared();
-    if let Some(c) = shared.collisions.first() {
-        let source = units
-            .iter()
-            .find(|u| u.path == c.path)
-            .map(|u| u.source.clone())
-            .unwrap_or_else(|| std::fs::read_to_string(&c.path).unwrap_or_default());
-        return Err(FileError { path: c.path.clone(), source, error: CompileError::new(c.message.clone(), c.span) });
-    }
+    let shareds: Vec<externs::Shared> = indexes.iter().map(|(_, s)| s.clone()).collect();
+    let index = indexes.swap_remove(0).0;
+    let shared = &shareds[0];
     for u in &mut units {
         if let Err(error) = inject_extern_bodies(&mut u.module, &shared) {
             return Err(u.err(error));
@@ -454,6 +520,7 @@ fn compile_units(
         .zip(builtin::modules())
         .enumerate()
         .map(|(i, ((file, text), m))| Unit {
+            package: 0,
             path: builtin::path_of(file),
             source: text.to_string(),
             module: m.clone(),
@@ -551,7 +618,7 @@ fn compile_units(
     // module is loaded: keep only the modules the given files (in a project,
     // all its files) actually reach.
     {
-        let roots = |k: usize, u: &Unit| if project.is_some() { !u.lib } else { k < given };
+        let roots = |k: usize, u: &Unit| (options.all_lib && u.lib) || if project.is_some() { !u.lib } else { k < given };
         let mut reached: Vec<String> =
             units.iter().enumerate().filter(|(k, u)| roots(*k, u)).map(|(_, u)| u.module.name.clone()).collect();
         let mut k = 0;
@@ -609,8 +676,15 @@ fn compile_units(
             ifaces
         })
         .collect();
-    let mut interfaces = shared.interfaces();
-    interfaces.extend(modules.clone());
+    // Each package sees its own shared externs.
+    let interfaces: Vec<typecheck::Interfaces> = shareds
+        .iter()
+        .map(|s| {
+            let mut i = s.interfaces();
+            i.extend(modules.clone());
+            i
+        })
+        .collect();
     // The program's modules that replace lib modules.
     let replaced: Vec<(String, PathBuf, String, error::Span)> = units
         .iter()
@@ -618,7 +692,7 @@ fn compile_units(
         .map(|u| (u.module.name.clone(), u.path.clone(), u.source.clone(), u.module.span))
         .collect();
     for u in &mut units {
-        let interfaces = if u.lib { &modules } else { &interfaces };
+        let interfaces = if u.lib { &modules } else { &interfaces[u.package] };
         if let Err(error) = typecheck::check_with(&mut u.module, interfaces) {
             // A lib module that uses another lib module the program replaced
             // (`DateTime` uses `Date`).
@@ -640,7 +714,8 @@ fn compile_units(
             let error = if project.is_some() { by_content_wording(error) } else { error };
             return Err(u.err(error));
         }
-        if let Err(error) = migrate::check(&u.module, options.version.as_deref()) {
+        let version = if u.package == 0 { options.version.clone() } else { Some(packages[u.package - 1].version.clone()) };
+        if let Err(error) = migrate::check(&u.module, version.as_deref()) {
             return Err(u.err(error));
         }
     }
@@ -662,7 +737,8 @@ fn compile_units(
     // The Potion bodies of a shared declaration file, on their own (they are
     // checked again in each module that calls them).
     for u in units.iter().filter(|u| !u.lib && u.module.is_extern_only()) {
-        let Some(mut m) = bodies_module(&u.module, &shared).map_err(|e| u.err(e))? else { continue };
+        let shared = &shareds[u.package];
+        let Some(mut m) = bodies_module(&u.module, shared).map_err(|e| u.err(e))? else { continue };
         let locals: Vec<String> = m.externs.iter().map(|e| e.name.clone()).collect();
         let result = resolve::resolve(
             &mut m,
@@ -670,7 +746,7 @@ fn compile_units(
             &|n| shared.modules.contains_key(n) || locals.iter().any(|l| l == n),
             project.is_some().then_some(names.as_slice()),
         )
-        .and_then(|_| typecheck::check_with(&mut m, &interfaces));
+        .and_then(|_| typecheck::check_with(&mut m, &interfaces[u.package]));
         if let Err(error) = result {
             return Err(u.err(error));
         }
@@ -679,6 +755,11 @@ fn compile_units(
     // Unused functions are type-checked (above) but not compiled.
     // A group's `use` and extern warnings come once, with the first
     // declaration that has them.
+    // What each package's `extern rust` code may use.
+    let mut rusts = vec![options.rust.clone()];
+    for p in packages {
+        rusts.push(p.rust_setup().map_err(|e| FileError { path: p.root.join(project::FILE), source: String::new(), error: CompileError::new(e, Default::default()) })?);
+    }
     let mut warnings: Vec<Vec<Warning>> = Vec::new();
     let mut given_once: Vec<(usize, error::Span, String)> = Vec::new();
     for (k, u) in units.iter().enumerate() {
@@ -690,6 +771,10 @@ fn compile_units(
                 given_once.push(key);
                 ws.push(w);
             }
+        }
+        // A dependency's warnings are for its authors.
+        if u.package != 0 {
+            ws.clear();
         }
         warnings.push(ws);
     }
@@ -756,6 +841,7 @@ fn compile_units(
         bodies: Vec::new(),
         tests: Vec::new(),
         lib: false,
+        package: None,
         ast: None,
     };
     let outputs: Vec<CompileOutput> = units
@@ -782,18 +868,19 @@ fn compile_units(
                     bodies: Vec::new(),
                     tests: Vec::new(),
                     lib: false,
+                    package: (u.package > 0).then(|| packages[u.package - 1].name.clone()),
                     ast: None,
                 }];
             }
             let plan = rustgen::plan(&u.module, &program, options.beam_fallback, options.no_nif);
-            let native = rustgen::generate(&u.module, &program, options.beam_fallback, &plan, &options.rust);
+            let native = rustgen::generate(&u.module, &program, options.beam_fallback, &plan, &rusts[u.package]);
             let (rust, rust_shims) = match native {
                 Some(n) => (Some(n.code), n.shims),
                 None => (None, Vec::new()),
             };
             // The native functions' module, named after this build of them.
             let has_pure = u.module.functions.iter().any(|f| f.pure);
-            let nif = has_pure.then(|| nif_module_name(&u.module.name, rust.as_deref().unwrap_or(""), &options.rust));
+            let nif = has_pure.then(|| nif_module_name(&u.module.name, rust.as_deref().unwrap_or(""), &rusts[u.package]));
             let rust = match (&rust, &nif) {
                 (Some(code), Some(n)) => {
                     let init = |m: &str| format!("rustler::init!(\"{}\")", m.replace('\\', "\\\\").replace('"', "\\\""));
@@ -818,15 +905,23 @@ fn compile_units(
                 bodies: Vec::new(),
                 tests: Vec::new(),
                 lib: u.lib,
+                package: (u.package > 0).then(|| packages[u.package - 1].name.clone()),
                 ast: None,
             });
             let main = CompileOutput {
                 module: u.module.name.clone(),
-                forms: codegen::generate(&u.module, &u.path.display().to_string(), options.beam_fallback, &plan, options.version.as_deref(), nif.as_deref()),
-                bridge: codegen::bridge(&u.module, &u.path.display().to_string()),
+                forms: codegen::generate(
+                    &u.module,
+                    &shown_path(&u.path, options),
+                    options.beam_fallback,
+                    &plan,
+                    if u.package == 0 { options.version.as_deref() } else { Some(packages[u.package - 1].version.as_str()) },
+                    nif.as_deref(),
+                ),
+                bridge: codegen::bridge(&u.module, &shown_path(&u.path, options)),
                 rust,
                 rust_shims,
-                rust_setup: options.rust.clone(),
+                rust_setup: rusts[u.package].clone(),
                 path: u.path.clone(),
                 source: u.source.clone(),
                 warnings,
@@ -849,6 +944,7 @@ fn compile_units(
                     })
                     .collect(),
                 lib: u.lib,
+                package: (u.package > 0).then(|| packages[u.package - 1].name.clone()),
                 ast: ast.clone(),
             };
             std::iter::once(main).chain(native_output).collect()

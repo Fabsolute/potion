@@ -23,6 +23,12 @@ module Area {
         return half(base * height);
     }
 
+    /// The perimeter of a square: a pure function, native code where the
+    /// package is compiled by Potion.
+    export pure function perimeter(side: int): int {
+        return 4 * side;
+    }
+
     /// A size: `(width, height)`.
     export type Size = (float, float);
 

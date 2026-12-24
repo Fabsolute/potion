@@ -300,7 +300,79 @@ so Elixir must be installed.
 
 Package functions are called through `extern` declarations; see
 [interop](interop.md#hex-packages). Example:
-[examples/hex_json](../examples/hex_json).
+[examples/hex_json](../examples/hex_json). Packages written in Potion are
+different: see [Potion packages](#potion-packages).
+
+## Potion packages
+
+A project with a `[package]` section is a package that other projects can
+depend on:
+
+```toml
+[project]
+name = "geo_tools"
+version = "0.1.0"
+
+[package]
+description = "Areas and distances of simple shapes."
+licenses = ["Apache-2.0"]
+links = { Source = "https://example.com/geo_tools" }
+```
+
+- `description` and `licenses` (SPDX identifiers) are needed to publish;
+  `links` (name and URL) are optional. A package's `project.name` is its
+  Hex name: lowercase letters, digits and `_`.
+- Every module, struct, server, supervisor and interface of package
+  `geo_tools` is in `namespace GeoTools;` (the name in CamelCase) or below
+  it (`namespace GeoTools.Shapes;`); one module may instead be named
+  `GeoTools` itself. `check`, `build` and the editor give an error for any
+  other name (the `test/` folder is not checked).
+
+A Potion project depends on a package in a folder, or on Hex:
+
+```toml
+[project]
+name = "geo_app"
+
+[dependencies]
+geo_tools = { path = "../geo_tools" }
+# geo_tools = "~> 0.1"    (from Hex, fetched by `potion deps`)
+```
+
+- It calls `GeoTools.Area.square(4)` with no `extern`, and uses the
+  package's types, structs, servers and interfaces as its own.
+- Every Potion package of the dependency tree is compiled from its sources
+  with the project: its pure functions become native code, its migrations
+  compare with its own version, its `extern rust` code uses its own `.rs`
+  files and crates. Its warnings are not shown, and `check` and `doc` list
+  only the project's own declarations.
+- A package's shared `extern` declarations (exported extern functions) are
+  for the package itself: the project does not see them.
+- The Erlang copy in a package from Hex, and `potion_lib`, are never loaded:
+  Potion builds the lib itself. (Mix fetches the packages; a local
+  stand-in takes the place of `potion_lib`.)
+- A package records the Potion that made it (`[package] potion = "0.1.0"`,
+  written by `potion package`): an older compiler says that it needs Potion
+  0.1.0 or newer.
+
+`potion package` writes the package to `_build/package/<name>-<version>`, as
+`potion publish` uploads it:
+
+- the `.potion` files (not test files or `test/`), `potion.toml`, the
+  README, LICENSE and CHANGELOG files, and the `.rs` files of `rust = true`;
+- the generated Erlang code in `src/` (with the Elixir bridges), pure
+  functions as BEAM code, as with `no_nif`; an `extern rust` function needs
+  a Potion body, or the package cannot be built;
+- `src/<name>.app.src` and `rebar.config`, so that rebar3 and Mix build it:
+  Erlang and Elixir projects use the package without Potion
+  (`'Potion.GeoTools.Area':square(4)`, `Potion.GeoTools.Area.square(4)`).
+
+The lib's modules (`Potion.List`, ...) and the run time's (`Potion.keyed@`,
+...) are not in packages, where two packages would clash: they are the Hex
+package `potion_lib`, with the compiler's version, which every package
+depends on (`potion package --lib` writes it; its license is Apache-2.0, in
+`lib/LICENSE`). Example: [examples/geo_tools](../examples/geo_tools) and
+[examples/geo_app](../examples/geo_app), which uses it.
 
 ## Rust dependencies
 

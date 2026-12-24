@@ -144,7 +144,14 @@ impl ExternIndex {
         let mut files = project.files();
         files.retain(|p| !project.in_test_dir(p));
         files.extend(project.test_files());
-        Self::read(files, true)
+        let mut index = Self::read(files, true);
+        // The Potion packages it depends on: their modules, not their shared
+        // externs (those are for the package itself).
+        for p in project.packages().unwrap_or_default() {
+            let files = p.files().into_iter().filter(|f| !crate::partial::is_test_file(f) && !p.in_test_dir(f)).collect();
+            index.modules.extend(Self::read(files, true).modules);
+        }
+        index
     }
 
     /// An empty project index, to be filled with [`ExternIndex::with_file`].

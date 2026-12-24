@@ -27,6 +27,10 @@ Potion is young. Things that do not exist yet:
 - `i++`, `i--`, `+=`, `-=`, `*=` and `/=` are statements: they give no value.
 - A `for (let i = 0; ...; ...)` declares one counter; its step is one
   assignment.
+- A Potion package's `[application]` is not started in the projects that
+  use it (their own supervisor starts what they need). A package with a
+  folder dependency cannot be published, and a package's Elixir Hex
+  dependencies need Mix (rebar3 alone builds only Erlang ones).
 - `///` documents declarations, functions and `type`s only: not a
   struct's fields, a function's parameters or an `extern` function. Code
   in the documentation is not run as a test, and `potion doc` writes one

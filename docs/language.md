@@ -3338,6 +3338,25 @@ module replaces it (and a module's own `type Result` replaces the built-in
 Lib modules only see their own extern declarations, never the program's. The lib files are built into the `potion` binary,
 so it needs no files next to it.
 
+## Packages
+
+A project with a `[package]` section in `potion.toml` is a package that
+other Potion projects (and Erlang and Elixir projects) can use. Its
+declarations are in a namespace named after it: package `geo_tools` in
+`namespace GeoTools;` or below it, or one module named `GeoTools`. A
+project that lists it under `[dependencies]` calls it with no `extern`:
+
+```potion
+// file: packages/Plan.potion
+module Plan {
+    // `geo_tools = { path = "../geo_tools" }` under [dependencies]:
+    // `GeoTools.Area.square(4)`, as any module of the project.
+    export function area(side: int): int -> side * side;
+}
+```
+
+See [Potion packages](projects.md#potion-packages).
+
 ## Namespaces and `use`
 
 ```potion

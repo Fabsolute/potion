@@ -21,6 +21,11 @@ USAGE:
     potion release [--target linux-x64|linux-arm64]
                               package the project to run without Potion
                               (<output>/release/<name>-<version>.tar.gz)
+    potion package [--lib] [-o <dir>]
+                              write the project's Hex package (sources, generated
+                              Erlang, .app.src, rebar.config) to
+                              <output>/package/<name>-<version>; --lib: the
+                              potion_lib package of this compiler
     potion deps  [update]     fetch and compile the project's Hex dependencies
                               (update: also lets the next build move Rust crates)
                               (`update`: move to the newest allowed versions)
@@ -151,7 +156,33 @@ fn main() -> ExitCode {
     }
 }
 
+/// Prints a built package's folder and files.
+fn show_package(built: &potion::package::Built) {
+    println!("package {} {}: {}", built.name, built.version, built.dir.display());
+    for f in &built.files {
+        println!("  {}", f.display());
+    }
+}
+
 fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
+    if cmd == "package" {
+        if let Some(other) = opts.rest.iter().find(|a| a.as_str() != "--lib") {
+            return Err(format!("error: `package` takes `--lib` and `-o <dir>`, not `{other}`"));
+        }
+        if opts.rest.iter().any(|a| a == "--lib") {
+            let dir = opts.out_dir.clone().unwrap_or_else(|| PathBuf::from("_build/package").join(format!("{}-{}", potion::deps::POTION_LIB, potion::project::POTION_VERSION)));
+            let built = potion::package::build_lib(&dir).map_err(|e| format!("error: {e}"))?;
+            show_package(&built);
+            return Ok(());
+        }
+        let project = match potion::project::Project::find(Path::new(".")) {
+            Some(p) => p.map_err(|e| format!("error: {e}"))?,
+            None => return Err(format!("error: `package` needs a {} in this directory or above", potion::project::FILE)),
+        };
+        let built = potion::package::build(&project, opts.out_dir.as_deref()).map_err(|e| if e.starts_with("error") { e } else { format!("error: {e}") })?;
+        show_package(&built);
+        return Ok(());
+    }
     if cmd == "deps" {
         let project = match potion::project::Project::find(Path::new(".")) {
             Some(p) => p.map_err(|e| format!("error: {e}"))?,
@@ -238,14 +269,15 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         None => potion::RustSetup::default(),
     };
     let options = potion::Options { beam_fallback: fallback || opts.no_nif, no_nif: opts.no_nif, rust, tests, keep_ast: cmd == "doc", ..Default::default() };
-    let mut outputs = match &project {
-        Some(p) => potion::compile_project(p, &options).map_err(|e| e.render())?,
-        None => potion::compile_files_with(&opts.files, &opts.search, &options).map_err(|e| e.render())?,
-    };
-    // Hex packages: fetched (if needed) and compiled before building.
+    // Hex packages: fetched (if needed) and compiled first: Potion packages
+    // among them are compiled from their sources with the program.
     let dep_paths = match (&project, cmd) {
         (Some(p), "build" | "run" | "start" | "release" | "test") => potion::deps::ensure(p, potion::deps::Fetch::Locked).map_err(|e| format!("error: {e}"))?,
         _ => Vec::new(),
+    };
+    let mut outputs = match &project {
+        Some(p) => potion::compile_project(p, &options).map_err(|e| e.render())?,
+        None => potion::compile_files_with(&opts.files, &opts.search, &options).map_err(|e| e.render())?,
     };
     let mut run_module = None;
     if cmd == "start" && project.as_ref().is_none_or(|p| p.application.is_none()) {
@@ -322,7 +354,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         return Ok(());
     }
     if cmd == "check" {
-        for out in outputs.iter().filter(|o| o.kind != "runtime" && o.kind != "native") {
+        for out in outputs.iter().filter(|o| o.kind != "runtime" && o.kind != "native" && o.package.is_none()) {
             if out.extern_only {
                 println!("ok: extern declarations {}", out.path.display());
             } else {

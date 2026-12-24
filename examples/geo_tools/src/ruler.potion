@@ -23,7 +23,3 @@ server Ruler(longest: float = 0.0) {
 supervisor Tools {
     Ruler();
 }
-
-extern module math {
-    function sqrt(x: float): float;
-}

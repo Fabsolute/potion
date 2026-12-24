@@ -1,0 +1,5 @@
+// Shared declarations of Erlang's `math`: for the package's own files only
+// (a project that uses the package does not see them).
+extern module math {
+    export function sqrt(x: float): float;
+}

@@ -6,6 +6,7 @@ potion check [<file.potion>...] [-I <dir>]
 potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] [-I <dir>]
 potion test  [<file.potion>[:<line>]...] [-o <dir>] [-I <dir>]
 potion doc   [<file.potion>...] [-o <dir>] [-I <dir>]
+potion package [--lib] [-o <dir>]
 potion deps  [update]
 ```
 
@@ -33,6 +34,12 @@ potion deps  [update]
   [tests](#tests)).
 - `doc` writes HTML pages of the exported declarations (see
   [documentation](#documentation)).
+- `package` writes the project's Hex package to
+  `_build/package/<name>-<version>` (or `-o <dir>`) and lists its files:
+  its sources, the generated Erlang code, `.app.src` and `rebar.config`
+  (see [Potion packages](projects.md#potion-packages)). `--lib` writes
+  `potion_lib`, the lib and the run time as Erlang code, with the
+  compiler's version. Nothing is uploaded.
 - `deps` fetches and compiles the project's Hex packages; `deps update` moves
   them to the newest versions the requirements allow, and lets the next build
   do the same for the Rust crates.

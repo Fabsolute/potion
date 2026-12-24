@@ -1,0 +1,11 @@
+use GeoTools.Shapes;
+
+module Plan {
+    /// The floor area of a room and a round table in it.
+    export function demo(): (int, float, int, string) {
+        const room = GeoTools.Area.square(4);
+        const size: GeoTools.Area.Size = (2.0, 3.0);
+        const table = Circle(radius: 0.5);
+        return (room, GeoTools.Area.of_size(size), GeoTools.Area.perimeter(4), table.describe());
+    }
+}

@@ -13,8 +13,14 @@
 //! erlang = false           # true: also compile the .erl files of `source`
 //! elixir = false           # true: also compile the .ex files of `source`
 //!
-//! [dependencies]           # Hex packages
+//! [dependencies]           # Hex packages, and Potion packages in a folder
 //! jason = "~> 1.4"
+//! geo_tools = { path = "../geo_tools" }
+//!
+//! [package]                # optional: the project is a package for others
+//! description = "Areas and distances"
+//! licenses = ["Apache-2.0"]
+//! links = { GitHub = "https://github.com/me/geo_tools" }
 //!
 //! [application]            # optional: the project is an OTP application
 //! supervisor = "App"       # started with it, after its dependencies
@@ -58,6 +64,11 @@ pub struct Project {
     pub elixir: bool,
     /// Hex packages: name → version requirement (`"~> 1.4"`).
     pub dependencies: BTreeMap<String, String>,
+    /// Potion packages in a folder (`geo_tools = { path = "../geo_tools" }`):
+    /// name → their folder, absolute.
+    pub path_dependencies: BTreeMap<String, PathBuf>,
+    /// `[package]`: the project is a package that others can depend on.
+    pub package: Option<Package>,
     /// The `.rs` files of the source directories are Rust modules that
     /// `extern rust` declarations can call.
     pub rust: bool,
@@ -79,6 +90,23 @@ pub struct Project {
 }
 
 
+/// `[package]` of potion.toml.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Package {
+    /// One sentence on what it is (needed to publish).
+    pub description: Option<String>,
+    /// SPDX license identifiers, as `["MIT", "Apache-2.0"]` (needed to publish).
+    #[serde(default)]
+    pub licenses: Vec<String>,
+    /// Name → URL: `{ GitHub = "https://..." }`.
+    #[serde(default)]
+    pub links: BTreeMap<String, String>,
+    /// The oldest Potion that can compile it (`potion package` writes the
+    /// version that made it).
+    pub potion: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
@@ -86,7 +114,8 @@ struct File {
     #[serde(default)]
     build: BuildSection,
     #[serde(default)]
-    dependencies: BTreeMap<String, String>,
+    dependencies: BTreeMap<String, toml::Value>,
+    package: Option<Package>,
     #[serde(default, rename = "rust-dependencies")]
     rust_dependencies: BTreeMap<String, toml::Value>,
     application: Option<ApplicationSection>,
@@ -171,7 +200,66 @@ fn valid_app_name(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_lowercase()) && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
+/// This compiler's version, which packages record.
+pub const POTION_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 impl Project {
+    /// The namespace of a package's declarations: its name in CamelCase
+    /// (`geo_tools` is `GeoTools`).
+    pub fn namespace(&self) -> String {
+        camel(&self.name)
+    }
+
+    /// The Potion packages this project depends on, and theirs: folders
+    /// (`{ path = ... }`), and Hex packages that `potion deps` fetched and
+    /// that have a potion.toml. Each once, by name.
+    pub fn packages(&self) -> Result<Vec<Project>, String> {
+        let mut out: Vec<Project> = Vec::new();
+        let mut todo: Vec<(String, PathBuf)> = self.path_dependencies.iter().map(|(n, p)| (n.clone(), p.clone())).collect();
+        // Fetched Hex packages (the hidden Mix project's `deps/`), the
+        // dependencies of dependencies too.
+        let fetched = crate::deps::dir(self).join("deps");
+        if !self.dependencies.is_empty() {
+            for entry in std::fs::read_dir(&fetched).into_iter().flatten().flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name != crate::deps::POTION_LIB && entry.path().join(FILE).is_file() {
+                    todo.push((name, entry.path()));
+                }
+            }
+        }
+        while let Some((name, dir)) = todo.pop() {
+            if out.iter().any(|p| p.name == name) || name == self.name {
+                continue;
+            }
+            let file = dir.join(FILE);
+            if !file.is_file() {
+                return Err(format!("dependency `{name}`: {} has no {FILE} (a folder dependency is a Potion package)", dir.display()));
+            }
+            let p = Project::load(&file)?;
+            if p.name != name {
+                return Err(format!("dependency `{name}`: {} is package `{}`", dir.display(), p.name));
+            }
+            if p.package.is_none() {
+                return Err(format!("dependency `{name}`: {} has no [package] section: only packages can be dependencies", file.display()));
+            }
+            todo.extend(p.path_dependencies.iter().map(|(n, d)| (n.clone(), d.clone())));
+            out.push(p);
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    /// The Hex packages of the project and of its folder packages.
+    pub fn all_hex_dependencies(&self) -> BTreeMap<String, String> {
+        let mut all = self.dependencies.clone();
+        for p in self.packages().unwrap_or_default() {
+            for (n, r) in p.dependencies {
+                all.entry(n).or_insert(r);
+            }
+        }
+        all
+    }
+
     /// The `.app` file of an `[application]` project (OTP's application
     /// resource file): its `modules` (BEAM names), the `applications` it
     /// needs started first, and the supervisor's module as its callback.
@@ -214,8 +302,50 @@ impl Project {
 
     /// Parses `potion.toml` text for a project rooted at `root`.
     pub fn load_str(text: &str, root: &Path) -> Result<Project, String> {
+        // The Potion a package needs, before keys this one may not know.
+        let loose: Option<toml::Value> = toml::from_str(text).ok();
+        let needs = loose.as_ref().and_then(|v| v.get("package")?.get("potion")?.as_str().map(str::to_string));
+        if let Some(needs) = &needs {
+            let wanted = crate::version::Version::parse(needs).map_err(|e| format!("[package] `potion`: {e}"))?;
+            let have = crate::version::Version::parse(POTION_VERSION).expect("the compiler's version");
+            if wanted > have {
+                let name = loose.as_ref().and_then(|v| v.get("project")?.get("name")?.as_str().map(str::to_string)).unwrap_or_default();
+                return Err(format!("`{name}` needs Potion {needs} or newer, and this is Potion {POTION_VERSION}: update Potion"));
+            }
+        }
         let parsed: File = toml::from_str(text).map_err(|e| e.to_string())?;
         let root = root.to_path_buf();
+        let mut dependencies = BTreeMap::new();
+        let mut path_dependencies = BTreeMap::new();
+        for (name, value) in parsed.dependencies {
+            match value {
+                toml::Value::String(req) => {
+                    dependencies.insert(name, req);
+                }
+                toml::Value::Table(t) if t.len() == 1 && t.get("path").is_some_and(|p| p.is_str()) => {
+                    let path = t["path"].as_str().unwrap_or_default();
+                    path_dependencies.insert(name, root.join(path));
+                }
+                _ => {
+                    return Err(format!(
+                        "[dependencies] `{name}` needs a Hex version (`{name} = \"~> 1.0\"`) or a folder with a Potion package (`{name} = {{ path = \"../{name}\" }}`)"
+                    ))
+                }
+            }
+        }
+        if let Some(pkg) = &parsed.package {
+            if !valid_app_name(&parsed.project.name) {
+                return Err(format!(
+                    "a package's `project.name` is its Hex name: lowercase letters, digits and `_`, starting with a letter (not `{}`)",
+                    parsed.project.name
+                ));
+            }
+            for (k, url) in &pkg.links {
+                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                    return Err(format!("[package] links: `{k}` needs a URL starting with `https://`"));
+                }
+            }
+        }
         if parsed.build.source.is_empty() {
             return Err("`build.source` needs at least one directory".into());
         }
@@ -269,7 +399,9 @@ impl Project {
             no_nif: parsed.build.no_nif,
             erlang: parsed.build.erlang,
             elixir: parsed.build.elixir,
-            dependencies: parsed.dependencies,
+            dependencies,
+            path_dependencies,
+            package: parsed.package,
             root,
         })
     }
@@ -374,4 +506,15 @@ mod tests {
         assert!(p.env_files[0].ends_with(".env") && p.env_files[0].starts_with(&p.root) && p.env_files[1] == Path::new("/etc/app.env"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// `geo_tools` → `GeoTools`.
+pub fn camel(name: &str) -> String {
+    name.split('_')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
+        })
+        .collect()
 }

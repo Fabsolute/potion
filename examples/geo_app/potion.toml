@@ -1,0 +1,10 @@
+# A project that uses a Potion package from a folder: `GeoTools.Area.square(4)`,
+# its types and its servers, with no `extern`. The package is compiled from
+# its sources with the project (its pure functions as native code).
+# Run: cd examples/geo_app && potion run Plan demo
+
+[project]
+name = "geo_app"
+
+[dependencies]
+geo_tools = { path = "../geo_tools" }

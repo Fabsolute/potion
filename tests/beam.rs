@@ -4057,6 +4057,9 @@ fn editor_check_accepts_every_example() {
     // The lib files, checked as the editor checks them.
     for entry in std::fs::read_dir("lib").unwrap().flatten() {
         let path = entry.path();
+        if path.extension().is_none_or(|e| e != "potion") {
+            continue;
+        }
         let source = std::fs::read_to_string(&path).unwrap();
         match potion::check_lib_file(&source) {
             Err(e) => failures.push(format!("{}: {}", path.display(), e.message)),
@@ -8145,4 +8148,154 @@ fn potion_doc() {
     let square = m.functions.iter().find(|f| f.name == "square").unwrap();
     assert_eq!(m.doc(square.span).as_deref(), Some("The area of a square with sides of `side`: `square(4)` is `16`."));
     assert!(m.doc(m.span).unwrap().starts_with("Areas of plane figures, from their sizes.\n\nEvery function"));
+}
+
+/// Potion packages: a folder dependency compiled from its sources, the
+/// namespace rule, `potion package` (and `--lib`) for Erlang users, the
+/// Potion a package needs, fetched Hex packages.
+#[test]
+fn potion_packages() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let base = out_dir("potion-packages");
+    let lib_dir = base.join("geo_tools");
+    let app = base.join("geo_app");
+    copy_dir(Path::new("examples/geo_tools"), &lib_dir);
+    copy_dir(Path::new("examples/geo_app"), &app);
+    for d in [&lib_dir, &app] {
+        let _ = std::fs::remove_dir_all(d.join("_build"));
+        let _ = std::fs::remove_dir_all(d.join("doc"));
+    }
+    let potion = |dir: &Path, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(dir).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    // The project calls the package without `extern`, its types too; the
+    // package's pure function is native code.
+    let (code, stdout, stderr) = potion(&app, &["run", "Plan", "demo"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert_eq!(stdout.trim(), r#"{16,6.0,16,<<"circle of area 0.7853975">>}"#);
+    let built: Vec<String> = std::fs::read_dir(app.join("_build")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    assert!(built.iter().any(|f| f.starts_with("Potion.GeoTools.Area@nif") && f.ends_with(".so")), "{built:?}");
+    // `check` and `doc` are about the project's own declarations.
+    let (_, stdout, _) = potion(&app, &["check"]);
+    assert_eq!(stdout, "ok: module Plan\n");
+    let (code, _, _) = potion(&app, &["doc"]);
+    assert_eq!(code, Some(0));
+    assert!(!app.join("doc/GeoTools.Area.html").exists() && app.join("doc/Plan.html").exists());
+    // The editor finds the package's modules.
+    let plan = app.join("src/plan.potion");
+    potion::check_file(&plan, &std::fs::read_to_string(&plan).unwrap(), &[]).unwrap();
+    // The package's shared externs are its own; its warnings are not shown.
+    std::fs::write(app.join("src/bad.potion"), "module Bad {\n    export function f(): float -> math.sqrt(4.0);\n}\n").unwrap();
+    let (code, _, stderr) = potion(&app, &["check"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("unknown module `math`"), "{stderr}");
+    std::fs::remove_file(app.join("src/bad.potion")).unwrap();
+    std::fs::write(lib_dir.join("src/unused.potion"), "namespace GeoTools;\n\nmodule Unused {\n    function never(): int -> 1;\n}\n").unwrap();
+    let (code, _, stderr) = potion(&app, &["check"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(!stderr.contains("warning"), "{stderr}");
+    std::fs::remove_file(lib_dir.join("src/unused.potion")).unwrap();
+    // A package's declarations are in its namespace.
+    std::fs::write(lib_dir.join("src/lone.potion"), "module Lone {\n    export function f(): int -> 1;\n}\n").unwrap();
+    for dir in [&lib_dir, &app] {
+        let (code, _, stderr) = potion(dir, &["check"]);
+        assert_eq!(code, Some(1));
+        assert!(stderr.contains("error: `Lone` is outside the namespace of package `geo_tools`: its declarations are in `namespace GeoTools;` or below it"), "{stderr}");
+    }
+    std::fs::write(lib_dir.join("src/lone.potion"), "module GeoTools {\n    export function version(): string -> \"0.1.0\";\n}\n").unwrap();
+    let (code, _, stderr) = potion(&lib_dir, &["check"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    std::fs::remove_file(lib_dir.join("src/lone.potion")).unwrap();
+
+    // The package: sources, generated Erlang, .app.src, rebar.config.
+    let (code, stdout, stderr) = potion(&lib_dir, &["package"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    let pkg = lib_dir.join("_build/package/geo_tools-0.1.0");
+    for f in ["potion.toml", "README.md", "rebar.config", "src/area.potion", "src/math.potion", "src/geo_tools.app.src", "src/Potion.GeoTools.Area.erl", "src/Elixir.Potion.GeoTools.Area.erl", "src/Potion.GeoTools.Tools.erl"] {
+        assert!(stdout.contains(&format!("\n  {f}\n")), "{f}: {stdout}");
+    }
+    assert!(stdout.contains("\n  src/Potion.GeoTools.Area@nif"), "{stdout}");
+    assert!(!stdout.contains("Potion.List") && !stdout.contains("keyed@"), "{stdout}");
+    let toml = std::fs::read_to_string(pkg.join("potion.toml")).unwrap();
+    assert!(toml.contains("[package]\n") && toml.contains(&format!("potion = \"{}\"\n", env!("CARGO_PKG_VERSION"))), "{toml}");
+    let app_src = std::fs::read_to_string(pkg.join("src/geo_tools.app.src")).unwrap();
+    assert!(app_src.contains("{applications, [kernel, stdlib, potion_lib]}") && app_src.contains("{licenses, [\"Apache-2.0\"]}"), "{app_src}");
+    let rebar = std::fs::read_to_string(pkg.join("rebar.config")).unwrap();
+    assert!(rebar.contains(&format!("{{deps, [{{potion_lib, \"~> {}\"}}]}}.", env!("CARGO_PKG_VERSION"))), "{rebar}");
+    let erl = std::fs::read_to_string(pkg.join("src/Potion.GeoTools.Area.erl")).unwrap();
+    assert!(erl.contains("-file(\"src/area.potion\", 1).") && !erl.contains(&*base.to_string_lossy()), "{erl}");
+    // `potion_lib`: the lib and the run time, Apache-2.0.
+    let potion_lib = base.join("potion_lib");
+    let (code, stdout, stderr) = potion(&base, &["package", "--lib", "-o", "potion_lib"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    for f in ["LICENSE", "src/potion_lib.app.src", "src/Potion.List.erl", "src/Potion.keyed@.erl", "src/Potion.task@.erl"] {
+        assert!(potion_lib.join(f).is_file(), "{f}: {stdout}");
+    }
+    assert!(std::fs::read_to_string(potion_lib.join("LICENSE")).unwrap().contains("Apache License"));
+    // Erlang code that runs without Potion: both packages built by erlc.
+    let ebin = base.join("ebin");
+    std::fs::create_dir_all(&ebin).unwrap();
+    for src in [pkg.join("src"), potion_lib.join("src")] {
+        let files: Vec<PathBuf> = std::fs::read_dir(&src).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "erl")).collect();
+        let out = Command::new("erlc").arg("-o").arg(&ebin).args(&files).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let out = Command::new("erl")
+        .args(["-noshell", "-pa"])
+        .arg(&ebin)
+        .args(["-eval", "io:format(\"~p ~p ~p\", ['Potion.GeoTools.Area':square(4), 'Potion.GeoTools.Area':perimeter(4), 'Potion.GeoTools.Area':of_size({2.0, 3.0})]), halt()."])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "16 16 6.0", "{}", String::from_utf8_lossy(&out.stderr));
+
+    // What publishing needs.
+    let original = std::fs::read_to_string(lib_dir.join("potion.toml")).unwrap();
+    std::fs::write(lib_dir.join("potion.toml"), original.replace("description = \"Areas and distances of simple shapes.\"\n", "")).unwrap();
+    let (code, _, stderr) = potion(&lib_dir, &["package"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("error: [package] needs `description = \"...\"` to publish"), "{stderr}");
+    // The Potion a package needs.
+    std::fs::write(lib_dir.join("potion.toml"), original.replace("[package]\n", "[package]\npotion = \"99.0\"\nsomething_new = 1\n")).unwrap();
+    let (code, _, stderr) = potion(&app, &["check"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains(&format!("`geo_tools` needs Potion 99.0 or newer, and this is Potion {}: update Potion", env!("CARGO_PKG_VERSION"))), "{stderr}");
+    std::fs::write(lib_dir.join("potion.toml"), &original).unwrap();
+
+    // A Potion package fetched from Hex (as `potion deps` leaves it): read
+    // from its sources; its Erlang copy and `potion_lib` are never loaded.
+    let hex = base.join("hex_app");
+    copy_dir(&app.join("src"), &hex.join("src"));
+    std::fs::write(hex.join("potion.toml"), "[project]\nname = \"hex_app\"\n\n[dependencies]\ngeo_tools = \"~> 0.1\"\n").unwrap();
+    let (code, _, stderr) = potion(&hex, &["check"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("(the Hex dependencies are not fetched yet: run `potion deps`)"), "{stderr}");
+    copy_dir(&pkg, &hex.join("_build/deps/deps/geo_tools"));
+    let (code, stdout, stderr) = potion(&hex, &["check"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    for app in ["geo_tools", "potion_lib", "jason"] {
+        std::fs::create_dir_all(hex.join("_build/deps/_build/prod/lib").join(app).join("ebin")).unwrap();
+    }
+    let project = potion::project::Project::find(&hex).unwrap().unwrap();
+    let paths = potion::deps::code_paths(&project).unwrap();
+    let names: Vec<String> = paths.iter().filter(|p| p.to_string_lossy().contains("_build/deps/_build/prod/lib")).map(|p| p.parent().unwrap().file_name().unwrap().to_string_lossy().to_string()).collect();
+    assert_eq!(names, ["jason"]);
+
+    // An `extern rust` function: a package needs its Potion body.
+    let fast = base.join("fast_math");
+    std::fs::create_dir_all(fast.join("src")).unwrap();
+    std::fs::write(fast.join("potion.toml"), "[project]\nname = \"fast_math\"\n\n[build]\nrust = true\n\n[package]\ndescription = \"Fast.\"\nlicenses = [\"MIT\"]\n").unwrap();
+    std::fs::write(fast.join("src/fastm.rs"), "pub fn twice(n: i64) -> i64 {\n    n * 2\n}\n").unwrap();
+    let source = "namespace FastMath;\n\nextern rust module fastm {\n    pure function twice(n: int64): int64;\n}\n\nmodule Ops {\n    export pure function twice(n: int64): int64 -> fastm.twice(n);\n}\n";
+    std::fs::write(fast.join("src/ops.potion"), source).unwrap();
+    let (code, _, stderr) = potion(&fast, &["package"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("a package's Erlang code (for Erlang and Elixir projects) runs without Rust: give it a Potion body"), "{stderr}");
+    std::fs::write(fast.join("src/ops.potion"), source.replace("int64;\n}", "int64 {\n        return n * 2;\n    }\n}")).unwrap();
+    let (code, stdout, stderr) = potion(&fast, &["package"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("\n  src/fastm.rs\n") && stdout.contains("\n  src/ops.potion\n"), "{stdout}");
 }
