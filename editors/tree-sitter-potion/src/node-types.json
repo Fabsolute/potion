@@ -108,6 +108,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -227,6 +231,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -359,6 +367,10 @@
         },
         {
           "type": "receive_expression",
+          "named": true
+        },
+        {
+          "type": "regex",
           "named": true
         },
         {
@@ -655,6 +667,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -780,6 +796,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -964,6 +984,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -1184,6 +1208,10 @@
           "named": true
         },
         {
+          "type": "regex",
+          "named": true
+        },
+        {
           "type": "spawn_expression",
           "named": true
         },
@@ -1369,6 +1397,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -1622,6 +1654,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -1747,6 +1783,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -1878,6 +1918,10 @@
           "named": true
         },
         {
+          "type": "regex",
+          "named": true
+        },
+        {
           "type": "spawn_expression",
           "named": true
         },
@@ -2002,6 +2046,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -2134,6 +2182,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -2301,6 +2353,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -2462,6 +2518,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -2650,6 +2710,10 @@
         },
         {
           "type": "receive_expression",
+          "named": true
+        },
+        {
+          "type": "regex",
           "named": true
         },
         {
@@ -2969,6 +3033,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -3094,6 +3162,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -3301,6 +3373,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -3449,6 +3525,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -3568,6 +3648,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -4001,6 +4085,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -4215,6 +4303,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -4343,6 +4435,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -4462,6 +4558,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -4590,6 +4690,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -4737,6 +4841,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -5027,6 +5135,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -5152,6 +5264,10 @@
         },
         {
           "type": "receive_expression",
+          "named": true
+        },
+        {
+          "type": "regex",
           "named": true
         },
         {
@@ -5286,6 +5402,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -5405,6 +5525,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -5656,6 +5780,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -5819,6 +5947,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -5991,6 +6123,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -6277,6 +6413,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -6396,6 +6536,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -6671,6 +6815,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -6977,6 +7125,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -7227,6 +7379,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -7399,6 +7555,10 @@
         },
         {
           "type": "receive_expression",
+          "named": true
+        },
+        {
+          "type": "regex",
           "named": true
         },
         {
@@ -7623,6 +7783,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -7920,6 +8084,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -8207,6 +8375,10 @@
           "named": true
         },
         {
+          "type": "regex",
+          "named": true
+        },
+        {
           "type": "spawn_expression",
           "named": true
         },
@@ -8383,6 +8555,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -8622,6 +8798,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -9033,6 +9213,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -9237,6 +9421,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -9362,6 +9550,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -9750,6 +9942,10 @@
             "named": true
           },
           {
+            "type": "regex",
+            "named": true
+          },
+          {
             "type": "spawn_expression",
             "named": true
           },
@@ -9940,6 +10136,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -10154,6 +10354,10 @@
           },
           {
             "type": "receive_expression",
+            "named": true
+          },
+          {
+            "type": "regex",
             "named": true
           },
           {
@@ -10492,6 +10696,10 @@
   {
     "type": "receives",
     "named": false
+  },
+  {
+    "type": "regex",
+    "named": true
   },
   {
     "type": "return",

@@ -80,6 +80,7 @@
 (string "\"" @string)
 (string_content) @string
 (escape_sequence) @string.escape
+(regex) @string.regex
 (interpolation "${" @punctuation.special "}" @punctuation.special)
 (atom) @string.special.symbol
 

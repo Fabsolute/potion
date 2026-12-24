@@ -727,6 +727,7 @@ module.exports = grammar({
       $.boolean,
       $.atom,
       $.string,
+      $.regex,
       $.list,
       $.bytes_literal,
     ),
@@ -943,6 +944,9 @@ module.exports = grammar({
       /[A-Za-z_][A-Za-z0-9_]*/,
       /"([^"\\\n]|\\.)*"/,
     ))),
+
+    // `r"\d+"i`: raw (only `\"` does not end it), flags after the quote.
+    regex: _ => token(prec(2, seq('r"', /([^"\\\n]|\\[^\n])*/, '"', /[A-Za-z0-9_]*/))),
 
     string: $ => seq(
       '"',

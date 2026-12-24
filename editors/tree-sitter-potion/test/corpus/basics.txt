@@ -4237,3 +4237,55 @@ module M {
                 (named_argument
                   (field_name)
                   (integer))))))))))
+
+================
+Regex literals
+================
+
+module M {
+    export function f(text: string, word: regex = r"\w+"): bool {
+        const r = 1;
+        return text |> Regex.matches(r"^te\"a${x}\\"im) && g(r"[,;]\s*", r);
+    }
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))
+            (regex)))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (integer))
+          (return_statement
+            (binary_expression
+              (binary_expression
+                (identifier)
+                (call_expression
+                  (remote_function
+                    (identifier)
+                    (identifier))
+                  (argument_list
+                    (regex))))
+              (call_expression
+                (identifier)
+                (argument_list
+                  (regex)
+                  (identifier))))))))))
