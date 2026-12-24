@@ -23,6 +23,12 @@
   kind: _ @context
   name: (identifier) @name) @item
 
+(pattern_declaration
+  (visibility)? @context
+  "pattern" @context
+  name: (identifier) @name
+  parameters: (parameter_list) @context.extra) @item
+
 (struct_field
   name: (field_name) @name
   ":" @context.extra

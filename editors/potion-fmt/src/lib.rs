@@ -1307,6 +1307,15 @@ module I {
     }
 
     #[test]
+    fn named_patterns() {
+        // Declarations, pattern types and parameters; `(#ok, n)` stays the shape.
+        let src = "module M {\nexport   pattern Circle( r : float )->( #circle , r ) ;\n  pattern Empty()->#empty;\nexport type S=Circle(float)|Shapes.Rect(float,float);\nfunction f(Ok(n):Ok(int)) -> (#ok, n);\n}\n";
+        let want = "module M {\n    export pattern Circle(r: float) -> (#circle, r);\n    pattern Empty() -> #empty;\n    export type S = Circle(float) | Shapes.Rect(float, float);\n    function f(Ok(n): Ok(int)) -> (#ok, n);\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
     fn doc_comments() {
         // `///` text stays as written (markdown: spaces, lists, code), only indented.
         let src = "///  Areas,  spaced.\n///\n/// - a list\n///     code block\nmodule Area {\n//// Not a doc.\n        /// The area.\n    export function square(side: int): int -> side * side;\n}\n";

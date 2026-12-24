@@ -674,6 +674,10 @@
               },
               {
                 "type": "SYMBOL",
+                "name": "pattern_declaration"
+              },
+              {
+                "type": "SYMBOL",
                 "name": "struct_declaration"
               },
               {
@@ -686,6 +690,79 @@
         {
           "type": "STRING",
           "value": "}"
+        }
+      ]
+    },
+    "pattern_declaration": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
+              "name": "visibility",
+              "content": {
+                "type": "SYMBOL",
+                "name": "visibility"
+              }
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "STRING",
+          "value": "pattern"
+        },
+        {
+          "type": "FIELD",
+          "name": "name",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
+          }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
+              "name": "type_parameters",
+              "content": {
+                "type": "SYMBOL",
+                "name": "type_parameters"
+              }
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "FIELD",
+          "name": "parameters",
+          "content": {
+            "type": "SYMBOL",
+            "name": "parameter_list"
+          }
+        },
+        {
+          "type": "STRING",
+          "value": "->"
+        },
+        {
+          "type": "FIELD",
+          "name": "shape",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_pattern"
+          }
+        },
+        {
+          "type": "STRING",
+          "value": ";"
         }
       ]
     },
@@ -2654,6 +2731,10 @@
               {
                 "type": "SYMBOL",
                 "name": "list_pattern"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "struct_pattern"
               }
             ]
           }
@@ -2735,6 +2816,98 @@
         {
           "type": "SYMBOL",
           "name": "keyword_list_type"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "pattern_type"
+        }
+      ]
+    },
+    "pattern_type": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "FIELD",
+          "name": "name",
+          "content": {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "identifier"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "qualified_type"
+              }
+            ]
+          }
+        },
+        {
+          "type": "STRING",
+          "value": "("
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "SEQ",
+                  "members": [
+                    {
+                      "type": "FIELD",
+                      "name": "argument",
+                      "content": {
+                        "type": "SYMBOL",
+                        "name": "type"
+                      }
+                    },
+                    {
+                      "type": "REPEAT",
+                      "content": {
+                        "type": "SEQ",
+                        "members": [
+                          {
+                            "type": "STRING",
+                            "value": ","
+                          },
+                          {
+                            "type": "FIELD",
+                            "name": "argument",
+                            "content": {
+                              "type": "SYMBOL",
+                              "name": "type"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "CHOICE",
+                  "members": [
+                    {
+                      "type": "STRING",
+                      "value": ","
+                    },
+                    {
+                      "type": "BLANK"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "STRING",
+          "value": ")"
         }
       ]
     },
@@ -7805,6 +7978,28 @@
     [
       "method_call_expression",
       "field_expression"
+    ],
+    [
+      "pattern_type",
+      "struct_pattern",
+      "argument_list"
+    ],
+    [
+      "type",
+      "struct_pattern"
+    ],
+    [
+      "type",
+      "struct_pattern",
+      "_expression"
+    ],
+    [
+      "pattern_type",
+      "struct_pattern"
+    ],
+    [
+      "pattern_type",
+      "argument_list"
     ],
     [
       "_expression",

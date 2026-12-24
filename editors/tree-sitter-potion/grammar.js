@@ -64,6 +64,11 @@ module.exports = grammar({
     // asks for `(n: int)` there).
     [$._pattern, $.type],
     [$.method_call_expression, $.field_expression],
+    [$.pattern_type, $.struct_pattern, $.argument_list],
+    [$.type, $.struct_pattern],
+    [$.type, $.struct_pattern, $._expression],
+    [$.pattern_type, $.struct_pattern],
+    [$.pattern_type, $.argument_list],
     [$._expression, $.lambda_parameter],
     [$.typed_pattern, $.lambda_parameter],
     [$.typed_pattern, $._keyword_key],
@@ -182,7 +187,20 @@ module.exports = grammar({
       field('body', $.module_body),
     ),
 
-    module_body: $ => seq('{', repeat(choice($.function_declaration, $.type_declaration, $.struct_declaration, $.test_declaration)), '}'),
+    module_body: $ => seq('{', repeat(choice($.function_declaration, $.type_declaration, $.pattern_declaration, $.struct_declaration, $.test_declaration)), '}'),
+
+    // `export pattern Circle(r: float) -> (#circle, r);`: a name for a shape,
+    // usable as a value, a pattern and a type (`pattern` is contextual).
+    pattern_declaration: $ => seq(
+      optional(field('visibility', $.visibility)),
+      'pattern',
+      field('name', $.identifier),
+      optional(field('type_parameters', $.type_parameters)),
+      field('parameters', $.parameter_list),
+      '->',
+      field('shape', $._pattern),
+      ';',
+    ),
 
     // `test "adds" { ... }`, `test "hears" receives int { ... }` (in
     // `*.test.potion` files; `test` is contextual).
@@ -453,7 +471,7 @@ module.exports = grammar({
 
     // `area((w, h): (int, int))`: any pattern with a type.
     parameter: $ => seq(
-      field('name', choice($.identifier, $.tuple_pattern, $.map_pattern, $.list_pattern)),
+      field('name', choice($.identifier, $.tuple_pattern, $.map_pattern, $.list_pattern, $.struct_pattern)),
       ':',
       field('type', $.type),
       // `greeting: string = "Hello"`: a call may leave it out.
@@ -473,6 +491,16 @@ module.exports = grammar({
       $.function_type,
       $.parenthesized_type,
       $.keyword_list_type,
+      $.pattern_type,
+    ),
+
+    // `Circle(float)`, `Ok(User)`, `Shapes.Circle(float)`: a named pattern
+    // with types for its parameters.
+    pattern_type: $ => seq(
+      field('name', choice($.identifier, $.qualified_type)),
+      '(',
+      optional(seq(commaSep1(field('argument', $.type)), optional(','))),
+      ')',
     ),
 
     // `[port: int, "x-id": string, :inet]`: `list<(:port, int) | (string, string) | :inet>`.
