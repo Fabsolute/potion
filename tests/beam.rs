@@ -4468,7 +4468,12 @@ module T {
         });
     }
 
-    export function limited(): list<int> -> Task.map_limit([40, 40, 40, 40], 2, (ms) => later(ms, ms));
+    export function limited(): list<int> -> Task.map_limit([60, 60, 60, 60], 2, (ms) => later(ms, ms));
+
+    // Fast answers of elements after the failing one: none left behind.
+    export function divided(): Result<list<int>, Failure> {
+        return try Task.map([0, 1, 2, 3], (x) => 10 / x);
+    }
 
     export function bad_limit(): Result<list<int>, Failure> {
         return try Task.map_limit([1], 0, (x) => x);
@@ -4529,18 +4534,21 @@ module T {
     assert_erlang(
         &dir,
         &[
-            "begin {Us1, V1} = timer:tc(fun() -> 'Potion.Tasks':total(<<\"tea\">>, <<\"coffee\">>) end), {V1, Us1 < 38000} end =:= {900, true}",
+            "begin {Us1, V1} = timer:tc(fun() -> 'Potion.Tasks':total(<<\"tea\">>, <<\"coffee\">>) end), {V1, Us1 < 90000} end =:= {900, true}",
             "'Potion.Tasks':patient() =:= {none, 300}",
             "'Potion.Tasks':divided(4) =:= {ok, 25} andalso 'Potion.Tasks':divided(0) =:= {error, {error, <<\"badarith\">>}}",
             "'Potion.Tasks':prices([<<\"a\">>, <<\"bb\">>, <<\"ccc\">>]) =:= {[100, 200, 300], [100, 200, 300]}",
             "'Potion.Tasks':stopped() =:= {ok, {error, {exit, <<\"noproc\">>}}}",
             "begin R2 = 'Potion.T':failing(self()), timer:sleep(300), {R2, [receive X2 -> X2 after 0 -> none end || _ <- [1, 2, 3]]} end =:= {{error, {error, <<\"three\">>}}, [1, 2, none]}",
-            "begin {Us3, V3} = timer:tc(fun() -> 'Potion.T':limited() end), {V3, Us3 >= 75000, Us3 < 150000} end =:= {[40, 40, 40, 40], true, true}",
+            "begin {Us3, V3} = timer:tc(fun() -> 'Potion.T':limited() end), {V3, Us3 >= 110000, Us3 < 230000} end =:= {[60, 60, 60, 60], true, true}",
             "'Potion.T':bad_limit() =:= {error, {error, <<\"badarg\">>}}",
             "'Potion.T':empty() =:= []",
             "'Potion.T':twice() =:= {5, {error, {exit, <<\"noproc\">>}}}",
             // Also where exits are trapped (a server): nothing is left in the mailbox.
-            "begin process_flag(trap_exit, true), R4 = {'Potion.T':late(), 'Potion.T':limited()}, process_flag(trap_exit, false), {messages, Ms4} = process_info(self(), messages), {R4, Ms4} end =:= {{{none, 7}, [40, 40, 40, 40]}, []}",
+            "begin process_flag(trap_exit, true), R4 = {'Potion.T':late(), 'Potion.T':limited()}, process_flag(trap_exit, false), {messages, Ms4} = process_info(self(), messages), {R4, Ms4} end =:= {{{none, 7}, [60, 60, 60, 60]}, []}",
+            "begin R7 = 'Potion.T':divided(), timer:sleep(20), {messages, Ms7} = process_info(self(), messages), {R7, Ms7} end =:= {{error, {error, <<\"badarith\">>}}, []}",
+            // Another monitor's DOWN is not taken.
+            "begin {_, M8} = spawn_monitor(fun() -> timer:sleep(10), exit(boom) end), R8 = 'Potion.T':limited(), {R8, receive {'DOWN', M8, _, _, W8} -> W8 after 0 -> none end} end =:= {[60, 60, 60, 60], boom}",
             "'Potion.T':stopped() =:= {{error, {exit, <<\"noproc\">>}}, {error, {exit, <<\"noproc\">>}}}",
             "'Potion.T':nothing() =:= ok",
             // Any process may await a task.

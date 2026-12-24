@@ -7,11 +7,11 @@ extern module timer {
 
 module Tasks {
     function price_of(item: string): int {
-        timer.sleep(20);
+        timer.sleep(50);
         return String.length(item) * 100;
     }
 
-    // Both prices are asked for at once: about 20 ms, not 40.
+    // Both prices are asked for at once: about 50 ms, not 100.
     export function total(a: string, b: string): int {
         const first = Task.start(() => price_of(a));
         const second = Task.start(() => price_of(b));

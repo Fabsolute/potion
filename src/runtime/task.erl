@@ -129,27 +129,35 @@ map_limit(Items, Limit, Fun) ->
     try
         gather(Indexed, Limit, Fun, Alias, #{}, #{}, 1, [])
     after
-        _ = erlang:unalias(Alias)
+        %% Answers of workers stopped after a failure may have come.
+        _ = erlang:unalias(Alias),
+        drain(Alias)
     end.
 
-%% Waiting: the items not started yet; Running: index => {Pid, Monitor};
+drain(Alias) ->
+    receive
+        {Alias, _, _} -> drain(Alias)
+    after 0 -> ok
+    end.
+
+%% Waiting: the items not started yet; Running: monitor => {index, Pid};
 %% Results: index => result of those that ended; Next: the index whose
 %% result comes next in the answer.
 gather([], _, _, _, Running, _, _, Acc) when map_size(Running) =:= 0 -> lists:reverse(Acc);
 gather([{I, Item} | Rest], Limit, Fun, Alias, Running, Results, Next, Acc) when map_size(Running) < Limit ->
     {Pid, Mon} = erlang:spawn_opt(fun() -> erlang:send(Alias, {Alias, I, run(fun() -> Fun(Item) end)}) end, [link, monitor]),
-    gather(Rest, Limit, Fun, Alias, Running#{I => {Pid, Mon}}, Results, Next, Acc);
+    gather(Rest, Limit, Fun, Alias, Running#{Mon => {I, Pid}}, Results, Next, Acc);
 gather(Waiting, Limit, Fun, Alias, Running, Results, Next, Acc) ->
     receive
         {Alias, I, Result} ->
-            #{I := {Pid, Mon}} = Running,
+            [{Mon, Pid}] = [{M, P} || M := {J, P} <- Running, J =:= I],
             _ = erlang:demonitor(Mon, [flush]),
             ended(Pid),
-            taken(Waiting, Limit, Fun, Alias, maps:remove(I, Running), Results#{I => Result}, Next, Acc);
-        {'DOWN', Mon, process, Pid, Reason} when Reason =/= normal ->
-            [I] = [K || K := {P, M} <- Running, P =:= Pid, M =:= Mon],
+            taken(Waiting, Limit, Fun, Alias, maps:remove(Mon, Running), Results#{I => Result}, Next, Acc);
+        {'DOWN', Mon, process, Pid, Reason} when Reason =/= normal, is_map_key(Mon, Running) ->
+            #{Mon := {I, Pid}} = Running,
             ended(Pid),
-            taken(Waiting, Limit, Fun, Alias, maps:remove(I, Running), Results#{I => {failed, exit, Reason, []}}, Next, Acc)
+            taken(Waiting, Limit, Fun, Alias, maps:remove(Mon, Running), Results#{I => {failed, exit, Reason, []}}, Next, Acc)
     end.
 
 %% The results that are next in order go to the answer; a failure stops
@@ -159,7 +167,7 @@ taken(Waiting, Limit, Fun, Alias, Running, Results, Next, Acc) ->
         #{Next := {ok, Value}} ->
             taken(Waiting, Limit, Fun, Alias, Running, maps:remove(Next, Results), Next + 1, [Value | Acc]);
         #{Next := {failed, Class, Reason, Stack}} ->
-            [stop_worker(Pid, Mon) || _ := {Pid, Mon} <- Running],
+            [stop_worker(Pid, Mon) || Mon := {_, Pid} <- Running],
             erlang:raise(Class, Reason, Stack);
         _ ->
             gather(Waiting, Limit, Fun, Alias, Running, Results, Next, Acc)
