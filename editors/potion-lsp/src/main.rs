@@ -345,6 +345,7 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     .unwrap_or_else(|| {
                     let mut items = named_argument_completions(docs, tdp);
                     items.extend(missing_interface_functions(text, here.as_deref(), tdp));
+                    items.extend(bound_completions(text, tdp));
                     items.extend(ctor_completions(text, here.as_deref(), tdp).unwrap_or_default());
                     items.extend(completions(text));
                     extern_body_completions(text, tdp.position, &mut items);
@@ -582,7 +583,11 @@ fn resolve_typed(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
                     return Some(i);
                 }
             }
-            struct_type_name(binding_type(&r, &bindings, s)?)
+            match binding_type(&r, &bindings, s)? {
+                // `m: T` with `<T: Money>`
+                potion::ast::Type::Var(t) => r.bound_interfaces(t, def).or_else(|| struct_type_name(&potion::ast::Type::Var(t.clone()))),
+                ty => struct_type_name(ty),
+            }
         })
         .collect();
     // The struct a function of another file's struct returns.
@@ -599,6 +604,7 @@ fn resolve_typed(path: Option<&Path>, text: &str) -> Option<resolve::Resolved> {
     let mut linked = r.clone();
     linked.other_interfaces = other_interfaces(path, &r);
     linked.link_members(&|s| types.get(s).cloned().flatten(), &ret);
+    linked.link_bounded_calls();
     Some(linked)
 }
 
@@ -750,8 +756,9 @@ fn other_struct_return(path: Option<&Path>, r: &resolve::Resolved, st: &str, f: 
 /// their functions.
 fn other_interfaces(path: Option<&Path>, r: &resolve::Resolved) -> HashMap<String, Vec<String>> {
     let mut out = HashMap::new();
-    for sd in r.structs.values() {
-        for i in &sd.implements {
+    let bound: Vec<String> = (0..r.symbols.len()).filter_map(|s| r.bounds(s)).flat_map(|(_, i)| i).collect();
+    for sd in r.structs.values().map(|sd| &sd.implements).chain(std::iter::once(&bound)) {
+        for i in sd {
             if r.structs.contains_key(i) || out.contains_key(i) {
                 continue;
             }
@@ -1054,6 +1061,18 @@ fn lib_file(module: &str) -> Option<PathBuf> {
 fn members_anywhere(text: &str, path: Option<&Path>, r: &resolve::Resolved, name: &str, dot: bool, ctor: bool) -> Option<Vec<CompletionItem>> {
     if name == "Topic" {
         return dot.then(topic_items);
+    }
+    // `<T: Money & Named>`: the functions of each
+    if name.contains('&') {
+        let mut items: Vec<CompletionItem> = Vec::new();
+        for i in name.split('&') {
+            for it in members_anywhere(text, path, r, i, dot, ctor).unwrap_or_default() {
+                if !items.iter().any(|x| x.label == it.label) {
+                    items.push(it);
+                }
+            }
+        }
+        return Some(items);
     }
     if let Some(sd) = r.local_struct(name) {
         let mut items = struct_members(text, name, dot, ctor)?;
@@ -1403,6 +1422,15 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
         let name = other_struct_return(path, &r, st, f)?;
         return members_anywhere(text, path, &r, &name, true, false);
     }
+    // `T.` with `<T: Money>`: the interfaces' functions.
+    // (while typing `T.`, `T` alone is not resolved yet: by name)
+    let bounded = match r.refs.get(&k) {
+        Some(&s) => r.bounds(s).map(|(_, i)| i.join("&")).filter(|i| !i.is_empty()),
+        None => tok.text.starts_with(|c: char| c.is_ascii_uppercase()).then(|| r.bound_interfaces(&tok.text, k)).flatten(),
+    };
+    if let Some(ifs) = bounded {
+        return members_anywhere(text, path, &r, &ifs, false, false);
+    }
     // `User.`: a struct's functions.
     if tok.text.starts_with(|c: char| c.is_ascii_uppercase()) && !r.refs.get(&k).is_some_and(|&s| r.symbols[s].kind != resolve::SymKind::Type) {
         if let Some(items) = members_anywhere(text, path, &r, &tok.text, false, false) {
@@ -1436,7 +1464,11 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
     }
     // A struct value (a server's `state` too), not a running server.
     let mut value = matches!(binding_type(&r, &bindings, sym), Some(potion::ast::Type::Struct(..)));
-    let name = match binding_type(&r, &bindings, sym).and_then(struct_type_name) {
+    let bounded = match binding_type(&r, &bindings, sym) {
+        Some(potion::ast::Type::Var(t)) => r.bound_interfaces(t, r.symbols[sym].def),
+        _ => None,
+    };
+    let name = match bounded.or_else(|| binding_type(&r, &bindings, sym).and_then(struct_type_name)) {
         Some(full) => full,
         _ => {
             // Not type-checked (an error elsewhere): the declared type, or
@@ -1888,6 +1920,26 @@ fn module_exports(target: &Path) -> Option<Vec<CompletionItem>> {
 }
 
 /// An open document's text, else the file on disk.
+/// In a function's `<T: ...>`: `number` (interfaces come with the types).
+fn bound_completions(text: &str, tdp: &TextDocumentPositionParams) -> Vec<CompletionItem> {
+    let Some(line) = text.lines().nth(tdp.position.line as usize) else { return Vec::new() };
+    let col = utf16_to_char_col(line, tdp.position.character as usize);
+    let before: String = line.chars().take(col).collect();
+    let head = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').trim_end();
+    let in_bound = head.ends_with([':', '&'])
+        && head.contains("function ")
+        && head.rfind('<').is_some_and(|lt| !head[lt..].contains(['>', '(']));
+    if !in_bound {
+        return Vec::new();
+    }
+    vec![CompletionItem {
+        label: "number".into(),
+        kind: Some(CompletionItemKind::KEYWORD),
+        detail: Some("int, int64 or float: + - * /, comparisons and casts".into()),
+        ..Default::default()
+    }]
+}
+
 /// At the start of a line in a struct that implements interfaces of this
 /// file: the functions they need that it does not write yet, ready to fill.
 fn missing_interface_functions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionParams) -> Vec<CompletionItem> {
@@ -2237,6 +2289,10 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
         }
         Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range }
     };
+    // `<T: number>`
+    if r.tokens[tok].text == "number" && tok > 0 && matches!(r.tokens[tok - 1].text.as_str(), ":" | "&") && !r.refs.contains_key(&tok) {
+        return Some(markdown("number\n\n`int`, `int64` or `float`: a `T` of it has `+`, `-`, `*`, `/`, comparisons and casts (`(T) n`).".into()));
+    }
     let Some(&sym_id) = r.refs.get(&tok) else {
         // Declared in another file, or in lib.
         let (_, target_text, tr, sym) = remote_target(docs, path, text, line0, col)?;
@@ -2374,7 +2430,15 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
     let def = &r.tokens[sym.def];
     // `<T>`: a type parameter
     if sym.kind == resolve::SymKind::Type && sym.def > 0 && matches!(r.tokens[sym.def - 1].text.as_str(), "<" | ",") {
-        return Some(format!("type parameter {}", sym.name));
+        // `<T: Money & Named>`
+        let bound = r.symbols.iter().position(|s| std::ptr::eq(s, sym)).and_then(|id| r.bounds(id)).map(|(number, ifs)| {
+            let mut all: Vec<String> = ifs;
+            if number {
+                all.insert(0, "number".into());
+            }
+            format!(": {}", all.join(" & "))
+        });
+        return Some(format!("type parameter {}{}", sym.name, bound.unwrap_or_default()));
     }
     // `interface Shape for T`: the struct implementing it
     if sym.kind == resolve::SymKind::Type && sym.def >= 2 && r.tokens[sym.def - 1].text == "for" {
@@ -3761,6 +3825,30 @@ mod tests {
         let r = analyze(Some(&mp), main).unwrap();
         assert_eq!(labels(members_anywhere(main, Some(&mp), &r, "Shape", true, false).unwrap()), ["area", "name", "describe"]);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn constraints() {
+        let src = "interface Money for T {\n    function empty(): T;\n    function add(a: T, b: T): T;\n}\n\ninterface Named for T {\n    function name(n: T): string;\n}\n\nmodule M {\n    export function total<T: Money & Named>(ms: list<T>): string {\n        let all = T.empty();\n        for (const m in ms) {\n            all = all.add(m);\n        }\n        return all.name();\n    }\n}\n";
+        let r = resolve_typed(None, src).unwrap();
+        let line = |n: usize| src.lines().nth(n).unwrap();
+        let tok = |n: usize, needle: &str| r.token_at(n, line(n).find(needle).unwrap()).unwrap();
+        let def = |n: usize, needle: &str| r.tokens[r.symbols[r.refs[&tok(n, needle)]].def].line - 1;
+        // `Named` after `&`, `T.empty()`, `all.add(m)` and `all.name()`
+        assert_eq!(def(10, "Named"), 5);
+        assert_eq!(def(11, "empty"), 1);
+        assert_eq!(def(13, "add"), 2);
+        assert_eq!(def(15, "name"), 6);
+        assert_eq!(item_hover(src, &r, r.refs[&tok(10, "T:")]).unwrap(), "type parameter T: Money & Named");
+        // completion after `T.` and in a bound
+        let mut lines: Vec<&str> = src.lines().collect();
+        lines.insert(12, "        T.");
+        let typing = lines.join("\n");
+        let tdp = |l: u32, c: u32| TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///M.potion".parse().unwrap() }, position: Position::new(l, c) };
+        let labels: Vec<String> = dot_completions(&typing, None, &tdp(12, 10)).unwrap().into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["empty", "add", "name"]);
+        let header = "module M {\n    function f<T: Mo\n}\n";
+        assert_eq!(bound_completions(header, &tdp(1, 20)).len(), 1);
     }
 
     #[test]

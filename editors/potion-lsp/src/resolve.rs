@@ -337,6 +337,66 @@ impl Resolved {
         })
     }
 
+    /// `<T: number>`, `<T: Money & Shop.Named>` of type parameter `sym`:
+    /// whether it is a number, and the interfaces (last segments).
+    pub fn bounds(&self, sym: usize) -> Option<(bool, Vec<String>)> {
+        let s = self.symbols.get(sym)?;
+        if s.kind != SymKind::Type {
+            return None;
+        }
+        let txt = |i: usize| self.tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
+        if txt(s.def + 1) != ":" || !matches!(txt(s.def - 1), "<" | ",") {
+            return None;
+        }
+        let (mut number, mut interfaces) = (false, Vec::new());
+        let mut depth = 0i32;
+        let mut k = s.def + 2;
+        while k < self.tokens.len() {
+            match txt(k) {
+                "<" => depth += 1,
+                ">" if depth == 0 => break,
+                ">" => depth -= 1,
+                "," if depth == 0 => break,
+                "number" if depth == 0 => number = true,
+                _ if depth == 0 && is_ident(&self.tokens[k]) && matches!(txt(k - 1), ":" | "&") => {
+                    let mut last = k;
+                    while txt(last + 1) == "." && self.tokens.get(last + 2).is_some_and(is_ident) {
+                        last += 2;
+                    }
+                    interfaces.push(txt(last).to_string());
+                    k = last;
+                }
+                _ => {}
+            }
+            k += 1;
+        }
+        Some((number, interfaces))
+    }
+
+    /// The type parameter `name` in scope at token `at` (the nearest one
+    /// declared before it with bounds): its interfaces as `Money&Named`.
+    pub fn bound_interfaces(&self, name: &str, at: usize) -> Option<String> {
+        let (id, _) = self.symbols.iter().enumerate().filter(|(_, s)| s.kind == SymKind::Type && s.name == name && s.def < at).max_by_key(|(_, s)| s.def)?;
+        let (_, ifs) = self.bounds(id)?;
+        (!ifs.is_empty()).then(|| ifs.join("&"))
+    }
+
+    /// `T.empty()` with `T: Money`: the functions after a bounded type
+    /// parameter.
+    pub fn link_bounded_calls(&mut self) {
+        for k in 0..self.tokens.len().saturating_sub(2) {
+            let Some(&s) = self.refs.get(&k) else { continue };
+            if self.tokens[k + 1].text != "." || !is_ident(&self.tokens[k + 2]) || self.refs.contains_key(&(k + 2)) {
+                continue;
+            }
+            let Some((_, ifs)) = self.bounds(s) else { continue };
+            if !ifs.is_empty() {
+                let name = self.tokens[k + 2].text.clone();
+                self.link(k + 2, &ifs.join("&"), &name);
+            }
+        }
+    }
+
     /// Inside `interface Shape for T`: the interface whose `T` the token is.
     pub fn interface_self(&self, k: usize) -> Option<String> {
         let t = self.tokens.get(k)?;
@@ -497,6 +557,20 @@ impl Resolved {
     fn link(&mut self, t: usize, st: &str, name: &str) {
         // `chat.join(...)` on a `Topic`: built into the compiler.
         if st == "Topic" {
+            return;
+        }
+        // `m: T` with `<T: Money & Named>`: the interface that has it
+        if st.contains('&') {
+            for i in st.split('&') {
+                if let Some(id) = self.local_struct(i).and_then(|_| self.member(i, name)) {
+                    self.refs.insert(t, id);
+                    return;
+                }
+                if self.other_interfaces.get(i).is_some_and(|fs| fs.iter().any(|f| f == name)) {
+                    self.remote.insert(t, (i.to_string(), Some(name.to_string())));
+                    return;
+                }
+            }
             return;
         }
         match self.local_struct(st) {
@@ -1950,7 +2024,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             continue;
         }
         let prev = if k > 0 { txt(k - 1) } else { "" };
-        if !(matches!(prev, ":" | "|" | "<" | "," | "(" | "=" | "receives") && txt(k + 1) != ":" && txt(k + 1) != "(") {
+        // (`&`: `<T: Money & Named>`)
+        if !(matches!(prev, ":" | "|" | "<" | "," | "(" | "=" | "&" | "receives") && txt(k + 1) != ":" && txt(k + 1) != "(") {
             continue;
         }
         let name = &tokens[k].text;
