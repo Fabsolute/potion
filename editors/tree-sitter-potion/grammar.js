@@ -367,6 +367,9 @@ module.exports = grammar({
 
     function_declaration: $ => seq(
       optional(field('visibility', $.visibility)),
+      // `export portable inline function abs(...)`: callable from pure
+      // functions (lib only)
+      optional(field('portable', $.portable)),
       optional(field('purity', choice($.pure, $.native, $.inline))),
       'function',
       field('name', $.identifier),
@@ -412,6 +415,8 @@ module.exports = grammar({
     // `inline function`: copied into every call, not compiled. Contextual:
     // `export function inline()` is a plain name.
     inline: _ => 'inline',
+
+    portable: _ => 'portable',
 
     // A clause's parameters are patterns: `function nth([x, ..._], 0)`.
     parameter_list: $ => seq('(', commaSep(choice($.parameter, $.identifier, $._refutable_pattern)), ')'),

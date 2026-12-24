@@ -2032,6 +2032,22 @@
           "members": [
             {
               "type": "FIELD",
+              "name": "portable",
+              "content": {
+                "type": "SYMBOL",
+                "name": "portable"
+              }
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
               "name": "purity",
               "content": {
                 "type": "CHOICE",
@@ -2365,6 +2381,10 @@
     "inline": {
       "type": "STRING",
       "value": "inline"
+    },
+    "portable": {
+      "type": "STRING",
+      "value": "portable"
     },
     "parameter_list": {
       "type": "SEQ",

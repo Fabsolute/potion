@@ -4806,3 +4806,77 @@ module M {
             (cast_expression
               (type)
               (identifier))))))))
+
+================
+Portable lib functions
+================
+
+module Int {
+    export portable inline function abs(n: int): int -> n < 0 ? -n : n;
+
+    export portable function min(a: int, b: int): int -> a < b ? a : b;
+
+    function portable(portable: int): int -> portable;
+}
+
+---
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (visibility)
+        (portable)
+        (inline)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (arrow_body
+          (binary_expression
+            (identifier)
+            (conditional_expression
+              (try_expression
+                (integer))
+              (unary_expression
+                (identifier))
+              (identifier)))))
+      (function_declaration
+        (visibility)
+        (portable)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (arrow_body
+          (binary_expression
+            (identifier)
+            (conditional_expression
+              (try_expression
+                (identifier))
+              (identifier)
+              (identifier)))))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (arrow_body
+          (identifier))))))

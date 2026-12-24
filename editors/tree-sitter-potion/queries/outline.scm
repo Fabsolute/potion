@@ -25,6 +25,7 @@
 (function_declaration
   (visibility)? @context
   (pure)? @context
+  (portable)? @context
   (inline)? @context
   "function" @context
   name: (_) @name

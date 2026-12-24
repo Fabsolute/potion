@@ -1517,4 +1517,14 @@ return n;
         let src = "module M {\n    export function all<T: Bag<A>, A>(bag: T, start: T = 0): list<A> -> (T) start;\n}\n";
         assert_eq!(format(src).unwrap(), src);
     }
+
+    #[test]
+    fn portable() {
+        for f in ["lib/Int.potion", "lib/Float.potion", "examples/PureLoops.potion"] {
+            let src = std::fs::read_to_string(format!("{}/../../{f}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            assert_eq!(format(&src).unwrap(), src, "{f}");
+        }
+        let squashed = "module Int {\nexport   portable  inline function abs(n: int): int -> n;\n}\n";
+        assert_eq!(format(squashed).unwrap(), "module Int {\n    export portable inline function abs(n: int): int -> n;\n}\n");
+    }
 }

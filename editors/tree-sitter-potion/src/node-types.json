@@ -3934,6 +3934,16 @@
           }
         ]
       },
+      "portable": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "portable",
+            "named": true
+          }
+        ]
+      },
       "purity": {
         "multiple": false,
         "required": false,
@@ -11134,6 +11144,10 @@
   },
   {
     "type": "partial",
+    "named": true
+  },
+  {
+    "type": "portable",
     "named": true
   },
   {

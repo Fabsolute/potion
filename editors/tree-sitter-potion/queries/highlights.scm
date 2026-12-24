@@ -41,6 +41,7 @@
 (visibility) @keyword
 (pure) @keyword
 (inline) @keyword
+(portable) @keyword
 
 ; Built-in types are plain identifiers in the grammar.
 (type (identifier) @type)
