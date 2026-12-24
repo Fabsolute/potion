@@ -3213,6 +3213,8 @@ fn warning_range(text: &str, line: usize, col: usize) -> Range {
     let tokens = potion_fmt::tokenize(text).unwrap_or_default();
     let at = tokens.iter().position(|t| (t.line, t.col + 1) == (line, col));
     match at.map(|i| (i, tokens[i].text.as_str())) {
+        // A stray `///`: the whole comment.
+        Some((i, _)) if tokens[i].kind == potion_fmt::Kind::Comment => token_range(text, &tokens[i]),
         Some((i, "use")) => {
             let end = tokens[i..].iter().position(|t| t.text == ";").map(|e| e + i).unwrap_or(i);
             let (a, b) = (token_range(text, &tokens[i]), token_range(text, &tokens[end]));
@@ -4508,6 +4510,11 @@ mod tests {
         assert_eq!(hover_text_full(src, 11, col("old")), "```potion\nexport function old(n: int): int\n```\n\nOld style.");
         assert_eq!(compiler_doc(src, 4).as_deref(), Some("Areas.\n\nOf figures."));
         assert_eq!(compiler_doc(src, 12), None);
+        // a `///` above nothing documentable: the warning covers the comment
+        let stray = "module W {\n    export function f(): int {\n        /// Not here.\n        return 1;\n    }\n}\n";
+        let d = diagnostics(stray);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].range, Range::new(Position::new(2, 8), Position::new(2, 21)));
         // a merged view: the docs of every part of a partial declaration
         let merged = format!("/// First.\npartial module P {{\n}}\n{PARTS_MARK}\n/// Second.\npartial module P {{\n}}\n");
         assert_eq!(compiler_doc(&merged, 2).as_deref(), Some("First.\n\nSecond."));
