@@ -1,0 +1,38 @@
+// Keyword lists: `[port: 4000, :inet]` is the list `[(:port, 4000), :inet]`,
+// the options and settings lists of Erlang and Elixir. The type is written
+// the same way: `[port: int, :inet]` is `list<(:port, int) | :inet>`.
+// Run: potion run examples/KeywordLists.potion demo
+
+// Erlang's proplists reads such lists.
+extern module proplists {
+    function get_bool(key: atom, options: Options): bool;
+    function get_keys(options: Options): list<atom | string>;
+}
+
+module KeywordLists {
+    // Every key is optional, may come more than once, and the order stays.
+    export type Options = [port: int, name: string, "x-request-id": string, :inet, :verbose];
+
+    // Patterns take the same form: `[port: p, ...rest]` matches a list
+    // whose first entry is `(:port, p)`.
+    function describe(options: Options): string {
+        return match (options) {
+            [] -> "no options",
+            [port: p, ...rest] -> "port ${p} first, then ${List.length(rest)} more",
+            [:inet, ..._] -> "IPv4 first",
+            _ -> "something else first",
+        };
+    }
+
+    // A spread mixes in other entries; a key in brackets is computed.
+    function with_name(options: Options, verbose: bool): Options {
+        const key = :name;
+        return [[key]: "web", ...options, ...(verbose ? [:verbose] : [])];
+    }
+
+    export function demo(): (string, Options, bool, list<atom | string>) {
+        const options: Options = [port: 4000, :inet, "x-request-id": "a1", port: 4001];
+        const named = with_name(options, true);
+        return (describe(options), named, proplists.get_bool(:verbose, named), proplists.get_keys(named));
+    }
+}

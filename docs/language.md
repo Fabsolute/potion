@@ -167,6 +167,55 @@ module Lists {
 - `match` takes lists apart with the same patterns, and also matches `[]`:
   `match (xs) { [] -> 0, [first, ...rest] -> first }`.
 
+### Keyword lists
+
+Erlang and Elixir pass options and settings as lists of `{key, value}`
+tuples and bare atoms. Potion writes them with keys, as in a map, inside
+brackets:
+
+```potion
+extern module proplists {
+    function get_bool(key: atom, options: [port: int, :inet]): bool;
+}
+
+module Listen {
+    export type Options = [port: int, name: string, "x-request-id": string, :inet];
+
+    export function options(name: string, ipv4: bool): Options {
+        const key = :name;
+        return [port: 4000, [key]: name, ...(ipv4 ? [:inet] : [])];
+    }
+
+    export function first_port(options: Options): int {
+        return match (options) {
+            [port: p, ..._] -> p,
+            _ -> 80,
+        };
+    }
+
+    export function ipv4(): bool {
+        return proplists.get_bool(:inet, [port: 4000, :inet]);
+    }
+}
+```
+
+- `[port: 4000, :inet]` is the list `[(:port, 4000), :inet]`, in Erlang
+  `[{port, 4000}, inet]`. Keys are written as in [map literals](#maps):
+  `port:` is the atom `:port`, `"x-request-id":` a string, `[key]:` the
+  value of `key`. The order stays as written and a key may come more than
+  once. Spreads mix in other lists, and `(:port, 4000)` may still be
+  written as a tuple.
+- The type takes the same form: `[port: int, "x-request-id": string, :inet]`
+  is `list<(:port, int) | (string, string) | :inet>`; both spellings are
+  the same type, and messages show the second. Every key is optional. A
+  string key is not checked by name. An entry the type does not have is
+  an error that lists the keys it has.
+- The brackets are always written: `f(port: 4000)` is a
+  [named argument](#defaults-and-named-arguments).
+- In a pattern, `[port: p, ...rest]` matches a list whose first entry is
+  `(:port, p)`. There `x: int` is an entry too: to check the type of an
+  element, write `(x: int)`.
+
 ## Maps
 
 ```potion
@@ -445,6 +494,7 @@ module Matching {
   | `n: int`, `_: string` | a value of that type, for a union |
   | `(a, :ok, _)` | a tuple of that size |
   | `[]`, `[a, b]`, `[first, ...rest]` | a list of that length (or longer, with `...`) |
+  | `[port: p, :inet, ...rest]` | a [keyword list](#keyword-lists) starting with `(:port, p)` and `:inet` |
   | `{tea, coffee: c, "x": 1, [key]: v, ...others}` | a map with those keys (others may exist) |
   | `==id` | a value equal to the variable `id` (as `==`); binds nothing |
   | `pattern as name` | what `pattern` matches; `name` is bound to the whole value |

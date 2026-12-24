@@ -2548,6 +2548,41 @@ impl Parser {
         if *self.peek() == Tok::LBrace {
             return Err(CompileError::new("tuple types use parentheses: `(atom, int)`", span));
         }
+        if self.eat(&Tok::LBracket) {
+            // A keyword list: `[port: int, "x-id": string, :inet]` is
+            // `list<(:port, int) | (string, string) | :inet>`.
+            let mut members = Vec::new();
+            while *self.peek() != Tok::RBracket {
+                let member = match (self.peek().clone(), self.tok_at(1) == Some(&Tok::Colon)) {
+                    (Tok::Str(_), true) => {
+                        self.advance();
+                        self.advance();
+                        Type::Tuple(vec![Type::String, self.ty()?])
+                    }
+                    (Tok::Ident(n), true) => {
+                        self.advance();
+                        self.advance();
+                        Type::Tuple(vec![Type::AtomLit(n), self.ty()?])
+                    }
+                    (t, true) if t.keyword().is_some() => {
+                        self.advance();
+                        self.advance();
+                        Type::Tuple(vec![Type::AtomLit(t.keyword().unwrap().to_string()), self.ty()?])
+                    }
+                    _ => self.ty()?,
+                };
+                members.push(member);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RBracket).map_err(|_| self.unexpected("`,` or `]` in a keyword list type"))?;
+            return match members.len() {
+                0 => Err(CompileError::new("a keyword list type names its entries: `[port: int, :inet]` (an empty list is `list<T>`)", span)),
+                1 => Ok(Type::list(members.pop().unwrap())),
+                _ => Ok(Type::list(Type::Union(members))),
+            };
+        }
         if self.eat(&Tok::LParen) {
             // A tuple type: `(atom, int)`, `(int,)` for one element; a function
             // type `(int, string) => bool`; `((int) => int)` groups.
@@ -3107,7 +3142,35 @@ impl Parser {
                         }
                         break;
                     }
-                    items.push(self.pattern()?);
+                    // `[port: p]` matches `(:port, p)`.
+                    if let Some(key) = self.keyword_key()? {
+                        let at = key.span;
+                        if let Tok::Ident(n) = self.peek().clone() {
+                            if BUILTIN_TYPES.contains(&n.as_str()) {
+                                return Err(CompileError::new(
+                                    format!("in a list pattern `x: {n}` is a keyword entry: to check the type of an element write `(x: {n})`"),
+                                    self.span(),
+                                ));
+                            }
+                        }
+                        let value = self.pattern()?;
+                        items.push(Pattern::Tuple(vec![Pattern::Literal(key), value], at));
+                        if !self.eat(&Tok::Comma) {
+                            break;
+                        }
+                        continue;
+                    }
+                    let item = self.pattern()?;
+                    // `[[key]: v]`: the key is the value of `key`.
+                    let item = match item {
+                        Pattern::List(mut key, None, at) if key.len() == 1 && matches!(key[0], Pattern::Name(..)) && *self.peek() == Tok::Colon => {
+                            self.advance();
+                            let Some(Pattern::Name(name, span)) = key.pop() else { unreachable!() };
+                            Pattern::Tuple(vec![Pattern::Equal(Expr::new(ExprKind::Var(name), span)), self.pattern()?], at)
+                        }
+                        other => other,
+                    };
+                    items.push(item);
                     if !self.eat(&Tok::Comma) {
                         break;
                     }
@@ -4040,6 +4103,27 @@ impl Parser {
         self.expr()
     }
 
+    /// The key of an entry of a keyword list, `port:` (an atom) or `"x-id":`
+    /// (a string), with its `:` taken; `None` when the next item is not one.
+    fn keyword_key(&mut self) -> Result<Option<Expr>> {
+        if self.tok_at(1) != Some(&Tok::Colon) {
+            return Ok(None);
+        }
+        let span = self.span();
+        let key = match self.peek().clone() {
+            Tok::Ident(n) if n != "_" => ExprKind::Atom(n),
+            Tok::Str(text) => ExprKind::Str(text),
+            Tok::Template(_) => return Err(CompileError::new("a quoted key cannot hold `${...}`: put the string in brackets, `[[\"a ${b}\"]: 1]`", span)),
+            t => match t.keyword() {
+                Some(k) => ExprKind::Atom(k.to_string()),
+                None => return Ok(None),
+            },
+        };
+        self.advance();
+        self.advance();
+        Ok(Some(Expr::new(key, span)))
+    }
+
     /// `run` in front of `tail` (`None`: nothing follows).
     fn cons(run: Vec<Expr>, tail: Option<Expr>, span: Span) -> Option<Expr> {
         match (run.is_empty(), tail) {
@@ -4127,7 +4211,29 @@ impl Parser {
                 let mut items: Vec<(bool, Expr)> = Vec::new();
                 while *self.peek() != Tok::RBracket {
                     let spread = self.eat(&Tok::Ellipsis);
-                    items.push((spread, self.expr()?));
+                    // `[port: 4000]` is `[(:port, 4000)]`.
+                    if !spread {
+                        if let Some(key) = self.keyword_key()? {
+                            let value = self.expr()?;
+                            let at = key.span;
+                            items.push((false, Expr::new(ExprKind::Tuple(vec![key, value]), at)));
+                            if !self.eat(&Tok::Comma) {
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                    let e = self.expr()?;
+                    // `[[key]: value]`: a key computed as in a map.
+                    let e = match e.kind {
+                        ExprKind::List(mut key) if !spread && key.len() == 1 && *self.peek() == Tok::Colon => {
+                            self.advance();
+                            let value = self.expr()?;
+                            Expr::new(ExprKind::Tuple(vec![key.pop().unwrap(), value]), e.span)
+                        }
+                        kind => Expr { kind, ..e },
+                    };
+                    items.push((spread, e));
                     if !self.eat(&Tok::Comma) {
                         break;
                     }

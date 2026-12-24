@@ -2450,7 +2450,7 @@ impl FnCtx<'_> {
 
     /// The value of `let` or `return`: a `match` there may have block arms.
     fn value_expr(&self, e: &mut Expr, scopes: &mut Scopes, mode: Mode) -> Result<Type> {
-        if let (ExprKind::Lambda(_) | ExprKind::Var(_) | ExprKind::FnRef(..) | ExprKind::List(_) | ExprKind::Map(_), Mode::Value(expected)) = (&e.kind, &mode) {
+        if let (ExprKind::Lambda(_) | ExprKind::Var(_) | ExprKind::FnRef(..) | ExprKind::List(_) | ExprKind::ListCons(..) | ExprKind::ListConcat(..) | ExprKind::Map(_), Mode::Value(expected)) = (&e.kind, &mode) {
             return self.expr_expecting(e, expected.as_ref(), scopes);
         }
         if matches!(e.kind, ExprKind::Match(..)) {
@@ -5433,6 +5433,31 @@ impl FnCtx<'_> {
                 e.ty = Some(t.clone());
                 Ok(t)
             }
+            // `[:inet, ...(on ? [port: 1] : [])]` where a list type is
+            // expected: the spread parts and the values are checked against
+            // it.
+            ExprKind::ListCons(..) | ExprKind::ListConcat(..) if matches!(expected, Some(Type::List(elem)) if !has_unknown(elem)) => {
+                let Some(list @ Type::List(elem)) = expected else { unreachable!() };
+                match &mut e.kind {
+                    ExprKind::ListCons(heads, tail) => {
+                        for h in heads.iter_mut() {
+                            let t = self.expr_expecting(h, Some(elem), scopes)?;
+                            coerce(elem, h, &t)?;
+                        }
+                        let t = self.expr_expecting(tail, Some(list), scopes)?;
+                        coerce(list, tail, &t)?;
+                    }
+                    ExprKind::ListConcat(a, b) => {
+                        for part in [a, b] {
+                            let t = self.expr_expecting(part, Some(list), scopes)?;
+                            coerce(list, part, &t)?;
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                e.ty = Some(list.clone());
+                Ok(list.clone())
+            }
             // A list or map literal where a recursive type is expected: its
             // values are checked against what it holds (`[[1], ["a"]]` is a
             // `Json`, not a list of two kinds of lists).
@@ -7457,6 +7482,13 @@ fn literal_to_int64(e: &mut Expr) -> Result<bool> {
 /// literal converts element by element (`[1, 2]` fits `list<float>`, `[]` fits
 /// any list); other lists must match, except that `list<int64>` is a `list<int>`.
 fn coerce(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
+    let span = e.span;
+    // A keyword entry, `[port: 1]`: a tuple that starts where its key does.
+    let entry = matches!(&e.kind, ExprKind::Tuple(items) if items.first().is_some_and(|k| k.span == span));
+    coerce_value(expected, e, found).map_err(|err| if entry && err.span == span { keyword_error(expected, found, span).unwrap_or(err) } else { err })
+}
+
+fn coerce_value(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
     if expected == found {
         return Ok(());
     }
@@ -7560,6 +7592,36 @@ fn coerce(expected: &Type, e: &mut Expr, found: &Type) -> Result<()> {
     } else {
         expect_type(expected, found, e.span)
     }
+}
+
+/// An entry of a keyword list (`[prot: 4000]`) whose key the expected
+/// keyword list type does not have: the error names the keys it has.
+fn keyword_error(expected: &Type, found: &Type, span: Span) -> Option<CompileError> {
+    let Type::Tuple(items) = found else { return None };
+    let [Type::AtomLit(key), _] = items.as_slice() else { return None };
+    let members = expected.members();
+    let mut keys = Vec::new();
+    let mut atoms = Vec::new();
+    for m in &members {
+        match m {
+            Type::Tuple(ts) if ts.len() == 2 => match &ts[0] {
+                Type::AtomLit(k) => keys.push(format!("`{k}`")),
+                Type::String => keys.push("string keys".to_string()),
+                _ => return None,
+            },
+            Type::AtomLit(a) => atoms.push(format!("`:{a}`")),
+            _ => return None,
+        }
+    }
+    if keys.is_empty() || keys.iter().any(|k| *k == format!("`{key}`")) {
+        return None;
+    }
+    let atoms = match atoms.len() {
+        0 => String::new(),
+        1 => format!(", and the atom {}", atoms[0]),
+        _ => format!(", and the atoms {}", atoms.join(", ")),
+    };
+    Some(CompileError::new(format!("`{key}` is not a key of this keyword list: its keys are {}{atoms}", keys.join(", ")), span))
 }
 
 /// `int64` values are `int` values (same BEAM integers), also inside lists,
@@ -8072,7 +8134,7 @@ mod tests {
         ok("export function f(xs: list<int64>): list<int> { return [...xs, 4, ...[5]]; }");
         ok("export function f(): int { let [(a, {b}), _, ...[(c, _), ..._]] = [(1, {b: 2}), (3, {b: 4}), (5, {b: 6})]; return a + b + c; }");
         err("export function f(xs: list<int>): int { return xs[0]; }", "let [first, ...rest] = xs;");
-        err("export function f(xs: list<int>): list<int> { return [...xs, \"a\"]; }", "cannot join a `list<int>` and a `list<string>`");
+        err("export function f(xs: list<int>): list<int> { return [...xs, \"a\"]; }", "type mismatch: expected `int`, found `string`");
         err("export function f(): int { let [a] = (1,); return a; }", "needs a list");
         err("export function f(): int { let m = {\"tea\": 1}; let {tea} = m; return tea; }", "expected `string`, found `:tea`");
         err("export function f(): int { let {a} = 5; return a; }", "needs a map, found `int`");

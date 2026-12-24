@@ -8633,3 +8633,43 @@ Task.await(t)
     let (out, _) = repl(Path::new("examples"), &["Math.potion"], &[(Some("Math.fact(5)\n"), 0)]);
     assert_eq!(out, "120 : int\n");
 }
+
+/// Keyword lists: `[port: 4000, :inet]` and the type `[port: int, :inet]`,
+/// keys as in maps, patterns, spreads that take the expected type, and the
+/// errors.
+#[test]
+fn keyword_lists() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("keyword-lists");
+    let out = Command::new(env!("CARGO_BIN_EXE_potion"))
+        .args(["run", "examples/KeywordLists.potion", "demo", "-o"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).split_whitespace().collect::<String>();
+    assert_eq!(
+        text,
+        r#"{<<"port4000first,then3more">>,[{name,<<"web">>},{port,4000},inet,{<<"x-request-id">>,<<"a1">>},{port,4001},verbose],true,[name,port,inet,verbose,<<"x-request-id">>]}"#,
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let options = potion::Options::default();
+    let module = |body: &str| format!("module K {{\n    type Opts = [port: int, startup_log: bool, :inet];\n{body}\n}}\n");
+    let same = module(
+        "    export function a(on: bool): list<(:port, int) | (:startup_log, bool) | :inet> {\n        const o: Opts = [:inet, ...(on ? [port: 1] : []), ...(on ? [(:port, 2)] : [])];\n        return o;\n    }",
+    );
+    potion::compile_sources_with(vec![(PathBuf::from("K.potion"), same)], &[], &options).unwrap_or_else(|e| panic!("{}", e.render()));
+    for (body, error) in [
+        ("    export function a(): Opts { return [prot: 1]; }", "`prot` is not a key of this keyword list: its keys are `port`, `startup_log`, and the atom `:inet`"),
+        ("    export function a(): Opts { return [port: \"x\"]; }", "found `(:port, string)`"),
+        ("    export function a(): Opts { return [:inet, ...[port: true]]; }", "found `(:port, bool)`"),
+        ("    export function a(o: Opts): int { return match (o) { [port: int] -> 1, _ -> 0 }; }", "in a list pattern `x: int` is a keyword entry: to check the type of an element write `(x: int)`"),
+        ("    export function a(): list<int> { return []; }\n    type Bad = [];", "a keyword list type names its entries"),
+    ] {
+        let e = compile_error(&[("K.potion", &module(body))], &options);
+        assert!(e.contains(error), "{body}: {e}");
+    }
+}
