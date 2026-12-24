@@ -1999,10 +1999,41 @@ fn match_case_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPos
         insert_text: Some(if clause_of.is_some() { format!("{pattern}) -> ") } else { format!("{pattern} -> ") }),
         ..Default::default()
     };
+    // Named patterns for the shapes they name: this module's, then Core's
+    // (`(#ok, int)` is offered as `Ok(_)`).
+    // (the file as it is, else with an arm in place of the word typed)
+    let mut patterns: Vec<potion::ast::PatternDecl> = [text.to_string(), edited(filler)]
+        .iter()
+        .find_map(|t| potion::parser::parse_unresolved(potion::lexer::lex(t).ok()?).ok())
+        .map(|m| m.patterns)
+        .unwrap_or_default();
+    for p in potion::builtin::core_unresolved().patterns.iter().filter(|p| p.export) {
+        if !patterns.iter().any(|o| o.name == p.name) {
+            patterns.push(p.clone());
+        }
+    }
+    let named = |m: &Type| -> Option<String> {
+        use potion::ast::ExprKind;
+        if let Type::Pattern(n, args) = m {
+            return Some(format!("{n}({})", vec!["_"; args.len()].join(", ")));
+        }
+        let Type::Tuple(ts) = m else { return None };
+        patterns.iter().find_map(|p| {
+            let ExprKind::Tuple(items) = &p.body.kind else { return None };
+            let fits = items.len() == ts.len()
+                && items.iter().zip(ts).all(|(e, t)| match (&e.kind, t) {
+                    (ExprKind::Atom(a), Type::AtomLit(b)) => a == b,
+                    (ExprKind::Var(v), _) => p.params.iter().any(|q| &q.name == v),
+                    _ => false,
+                });
+            fits.then(|| format!("{}({})", p.name, vec!["_"; p.params.len()].join(", ")))
+        })
+    };
     let items = ty
         .members()
         .into_iter()
         .map(|m| match &m {
+            _ if named(&m).is_some() => item(named(&m).unwrap(), m.to_string()),
             Type::AtomLit(_) => item(m.to_string(), m.to_string()),
             Type::Tuple(ts) => {
                 let parts: Vec<String> = ts.iter().map(|t| if matches!(t, Type::AtomLit(_)) { t.to_string() } else { "_".into() }).collect();
@@ -2356,6 +2387,7 @@ fn module_exports(target: &Path) -> Option<Vec<CompletionItem>> {
     });
     Some(
         types
+            .chain(exported_patterns(&src))
             .collect::<Vec<_>>()
             .into_iter()
             .chain(m.functions
@@ -2915,7 +2947,10 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
     let shown = match sym.kind {
         resolve::SymKind::Variable | resolve::SymKind::Parameter => {
             let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, text));
-            let ty = binding_type(&r, &bindings, sym_id)?;
+            // (a pattern's parameter, not type-checked as a binding: as declared)
+            let Some(ty) = binding_type(&r, &bindings, sym_id) else {
+                return Some(markdown(format!("{}: {}", sym.name, declared_type(&r.tokens, sym.def)?)));
+            };
             // `j: Recursive.Json`, then what the recursive type stands for.
             match ty.unfold_known().filter(|_| matches!(ty, potion::ast::Type::Rec(..))) {
                 Some(open) => format!("{}: {ty}\n\n`{ty}` is `{open}`", sym.name),
@@ -3271,6 +3306,15 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
             return Some(format!("{kind} {}{}", c.name, detail.unwrap_or_default()));
         }
         SymbolKind::OBJECT => return Some(format!("supervisor {}{}", c.name, c.detail.unwrap_or_default())),
+        SymbolKind::CONSTRUCTOR => {
+            // `export <T>(value: T) -> (#ok, value)` → `export pattern Ok<T>(value: T) -> (#ok, value)`
+            let d = c.detail.unwrap_or_default();
+            let (export, rest) = match d.strip_prefix("export ") {
+                Some(rest) => ("export ", rest),
+                None => ("", d.as_str()),
+            };
+            return Some(format!("{export}pattern {}{rest}", c.name));
+        }
         SymbolKind::INTERFACE => return Some(format!("interface {}{}", c.name, c.detail.unwrap_or_default())),
         SymbolKind::METHOD => {
             // `export call (state: Cache): int` → `export call reads(state: Cache): int`
@@ -3585,6 +3629,27 @@ fn full_range(text: &str) -> Range {
 }
 
 // ---------- outline ----------
+
+/// Tokens as code: `<T>(value: T) -> (#ok, value)`, `{first: a, rest: [x, ...xs]}`.
+fn join_code<'a>(tokens: impl Iterator<Item = &'a str>) -> String {
+    let mut out = String::new();
+    for s in tokens {
+        let word_before = out.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '>' | '?' | '!')) && !out.ends_with("->");
+        let glue = out.is_empty()
+            || out.ends_with(['(', '<', '[', '{', ' ', '.'])
+            || out.ends_with("...")
+            || matches!(s, ")" | "," | ":" | ">" | "]" | "}" | ".")
+            || (matches!(s, "(" | "<") && word_before);
+        if !glue {
+            out.push(' ');
+        }
+        out.push_str(s);
+        if matches!(s, "," | ":") {
+            out.push(' ');
+        }
+    }
+    out
+}
 
 #[allow(deprecated)] // DocumentSymbol::deprecated is a required field.
 fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
@@ -3953,7 +4018,9 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                             _ => {}
                         }
                         // `list<Recursive.Item>`: no spaces around `.`
-                        if !ty.is_empty() && !matches!(s, ")" | "," | "<" | ">" | "]" | ".") && !ty.ends_with(['(', '<', '[', '.']) {
+                        // (`Ok(int)`: a pattern's types, glued to its name)
+                        let call = s == "(" && ty.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+                        if !ty.is_empty() && !call && !matches!(s, ")" | "," | "<" | ">" | "]" | ".") && !ty.ends_with(['(', '<', '[', '.']) {
                             ty.push(' ');
                         }
                         ty.push_str(s);
@@ -4012,6 +4079,35 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             i = j;
             continue;
         }
+        if t == "pattern"
+            && name.kind == potion_fmt::Kind::Word
+            && matches!(next(i + 2), "(" | "<")
+            && i > 0
+            && matches!(toks[i - 1].text.as_str(), "{" | "}" | ";" | "export")
+        {
+            // `export pattern Ok<T>(value: T) -> (#ok, value);`: detail
+            // `export <T>(value: T) -> (#ok, value)`.
+            let mut j = i + 2;
+            while j < toks.len() && !matches!(toks[j].text.as_str(), ";" | "}") {
+                j += 1;
+            }
+            let export = toks[i - 1].text == "export";
+            let code = join_code(toks[i + 2..j].iter().map(|t| t.text.as_str()));
+            let r = token_range(text, name);
+            let sym = DocumentSymbol {
+                name: name.text.clone(),
+                detail: Some(format!("{}{code}", if export { "export " } else { "" })),
+                kind: SymbolKind::CONSTRUCTOR,
+                tags: None,
+                deprecated: None,
+                range: r,
+                selection_range: r,
+                children: None,
+            };
+            add(&mut stack, &mut modules, sym);
+            i = j;
+            continue;
+        }
         if t == "module" && name.kind == potion_fmt::Kind::Word {
             // `extern module math as Math` is known in code as `Math`.
             let is_extern = i >= 1 && matches!(toks[i - 1].text.as_str(), "extern" | "elixir" | "rust");
@@ -4067,9 +4163,11 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 let s = toks[j].text.as_str();
                 // `server<T>: pid<T.receive>` (a native type's conversion)
                 // (`[port: int, :inet]`: no space inside the brackets)
+                // (`Ok(T)`: a pattern's types, glued to its name)
                 let glue = matches!(s, ")" | "," | ">" | "<" | "." | ":" | "]")
                     || detail.ends_with(['(', '<', '.', ' ', '['])
-                    || detail.is_empty();
+                    || detail.is_empty()
+                    || (s == "(" && detail.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
                 if !glue {
                     detail.push(' ');
                 }
@@ -4358,6 +4456,27 @@ fn old_atom_edits(text: &str) -> Vec<TextEdit> {
         .collect()
 }
 
+/// A pattern's outline entry as a completion: `Circle`, `pattern (r: float) -> (#circle, r)`.
+fn pattern_item(s: DocumentSymbol) -> CompletionItem {
+    let d = s.detail.unwrap_or_default();
+    CompletionItem {
+        label: s.name,
+        kind: Some(CompletionItemKind::CONSTRUCTOR),
+        detail: Some(format!("pattern {}", d.strip_prefix("export ").unwrap_or(&d))),
+        ..Default::default()
+    }
+}
+
+/// The exported patterns of module source `src`, as completions.
+fn exported_patterns(src: &str) -> Vec<CompletionItem> {
+    document_symbols(src)
+        .into_iter()
+        .flat_map(|m| m.children.unwrap_or_default())
+        .filter(|c| c.kind == SymbolKind::CONSTRUCTOR && c.detail.as_deref().is_some_and(|d| d.starts_with("export ")))
+        .map(pattern_item)
+        .collect()
+}
+
 fn completions(text: &str) -> Vec<CompletionItem> {
     let mut items: Vec<CompletionItem> = KEYWORDS
         .iter()
@@ -4390,6 +4509,9 @@ fn completions(text: &str) -> Vec<CompletionItem> {
             ..Default::default()
         }))
         .collect();
+    // Core's patterns: `Ok`, `Error`.
+    let own: Vec<String> = document_symbols(text).into_iter().flat_map(|m| m.children.unwrap_or_default()).map(|c| c.name).collect();
+    items.extend(exported_patterns(potion::builtin::source_of("Core").map(|(_, src)| src).unwrap_or("")).into_iter().filter(|i| !own.contains(&i.label)));
     // The lib modules: `String`, `Option`, `Env`, ...
     for (file, _) in potion::builtin::FILES {
         let name = file.trim_end_matches(".potion");
@@ -4428,6 +4550,10 @@ fn completions(text: &str) -> Vec<CompletionItem> {
         for f in m.children.unwrap_or_default() {
             if f.kind == SymbolKind::STRUCT {
                 items.push(struct_item(f));
+                continue;
+            }
+            if f.kind == SymbolKind::CONSTRUCTOR {
+                items.push(pattern_item(f));
                 continue;
             }
             items.push(CompletionItem {
@@ -5338,16 +5464,73 @@ mod tests {
     }
 
     #[test]
+    fn named_patterns() {
+        let src = "module M {\n    /// A circle.\n    export pattern Circle(r: float) -> (#circle, r);\n    pattern Rect(w: float, h: float) -> (#rect, w, h);\n    export type Shape = Circle(float) | Rect(float, float);\n    export function area(s: Shape): float -> match (s) {\n        Circle(r) -> r,\n        Rect(w, h) -> w * h,\n    };\n    export function all(xs: list<float>): list<Shape> -> List.map(xs, Circle);\n    export function twice(Ok(n): Ok(int)): Result<int, string> -> Ok(n * 2);\n    export function size(s: Shapes.Circle(float)): Shape -> match (s) {\n        Shapes.Circle(r) -> Circle(r),\n    };\n    export function wrap(xs: list<int>): list<Result<int, string>> {\n        const pattern = 2;\n        return List.map(xs, Ok);\n    }\n}\n";
+        let r = resolve::resolve(src).unwrap();
+        let at = |line0: usize, word: &str, nth: usize| {
+            let line = src.lines().nth(line0).unwrap();
+            let col = line.match_indices(word).nth(nth).unwrap().0;
+            r.token_at(line0, col).unwrap()
+        };
+        let circle = r.refs[&at(2, "Circle", 0)];
+        assert_eq!(r.symbols[circle].kind, resolve::SymKind::Pattern);
+        // the type, the match arm, the function value and a value
+        for (line0, nth) in [(4, 0), (6, 0), (9, 0), (12, 1)] {
+            assert_eq!(r.refs.get(&at(line0, "Circle", nth)), Some(&circle), "line {line0}");
+        }
+        assert_eq!(r.refs.get(&at(7, "Rect", 0)), Some(&r.refs[&at(3, "Rect", 0)]));
+        // the shape's names are the parameters
+        assert_eq!(r.refs.get(&at(2, "r)", 0)), Some(&r.refs[&at(2, "r:", 0)]));
+        // Core's `Ok`: in a parameter pattern, a type, a value and as a function value
+        let core_ok = Some(&("Core".to_string(), "Ok".to_string()));
+        for (line0, nth) in [(10, 0), (10, 1), (10, 2), (16, 0)] {
+            assert_eq!(r.lib_calls.get(&at(line0, "Ok", nth)), core_ok, "line {line0}");
+        }
+        // another module's, in a type and a pattern
+        let shapes = Some(&("Shapes".to_string(), Some("Circle".to_string())));
+        assert_eq!(r.remote.get(&at(11, "Circle", 0)), shapes);
+        assert_eq!(r.remote.get(&at(12, "Circle", 0)), shapes);
+        // `pattern` is a word only before a name
+        assert!(!r.symbols.iter().any(|s| s.kind == resolve::SymKind::Pattern && s.name == "pattern"));
+        // hover and outline
+        assert_eq!(hover_text(src, 2, 21).as_deref(), Some("export pattern Circle(r: float) -> (#circle, r)"));
+        assert_eq!(hover_text(src, 9, 70).as_deref(), Some("export pattern Circle(r: float) -> (#circle, r)"));
+        assert_eq!(hover_text(src, 3, 13).as_deref(), Some("pattern Rect(w: float, h: float) -> (#rect, w, h)"));
+        assert_eq!(hover_text(src, 2, 26).as_deref(), Some("r: float"));
+        assert_eq!(hover_text(src, 4, 18).as_deref(), Some("export type Shape = Circle(float) | Rect(float, float)"));
+        let outline = document_symbols(src);
+        let kids = outline[0].children.as_ref().unwrap();
+        assert_eq!((kids[0].name.as_str(), kids[0].kind, kids[0].detail.as_deref()), ("Circle", SymbolKind::CONSTRUCTOR, Some("export (r: float) -> (#circle, r)")));
+        // completion: the patterns by name, Core's too
+        let items = completions(src);
+        assert!(items.iter().any(|i| i.label == "Rect" && i.detail.as_deref() == Some("pattern (w: float, h: float) -> (#rect, w, h)")));
+        assert!(items.iter().any(|i| i.label == "Ok" && i.kind == Some(CompletionItemKind::CONSTRUCTOR)));
+        // the cases of a match: patterns for the shapes they name
+        let cases = |src: &str, line0: u32, col: u32| -> Vec<String> {
+            let tdp = TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: "file:///M.potion".parse().unwrap() },
+                position: Position::new(line0, col),
+            };
+            match_case_completions(src, None, &tdp).unwrap().into_iter().map(|i| i.label).collect()
+        };
+        let head = "module M {\n    pattern Circle(r: float) -> (#circle, r);\n    pattern Rect(w: float, h: float) -> (#rect, w, h);\n";
+        let m = format!("{head}    export function f(x: Result<int, string>): int -> match (x) {{\n        \n    }};\n}}\n");
+        assert_eq!(cases(&m, 4, 8), ["Error(_)", "Ok(_)"]);
+        let m = format!("{head}    export function g(s: Circle(float) | Rect(float, float)): int -> match (s) {{\n        \n    }};\n}}\n");
+        assert_eq!(cases(&m, 4, 8), ["Circle(_)", "Rect(_, _)"]);
+    }
+
+    #[test]
     fn hover_exported_and_lib_types() {
         let src = "module M {\n    export type Price = int;\n    export function f(p: Price, o: Option<int>): Result<int, string> {\n        return (#ok, p);\n    }\n}\n";
         assert_eq!(hover_text(src, 1, 17).as_deref(), Some("export type Price = int"));
         assert_eq!(hover_text(src, 2, 26).as_deref(), Some("export type Price = int"));
-        assert_eq!(hover_text(src, 2, 35).as_deref(), Some("export type Option<T> = (#ok, T) | #none"));
+        assert_eq!(hover_text(src, 2, 35).as_deref(), Some("export type Option<T> = Ok(T) | #none"));
         let full = |line0, col| match hover(&Docs::new(), None, src, line0, col).unwrap().contents {
             HoverContents::Markup(m) => m.value,
             _ => String::new(),
         };
-        assert_eq!(full(2, 37), "```potion\nexport type Option<T> = (#ok, T) | #none\n```\n\nA value, or nothing. `#ok` rather than `#some`, so that `?` works on it.");
+        assert_eq!(full(2, 37), "```potion\nexport type Option<T> = Ok(T) | #none\n```\n\nA value, or nothing. `Ok` rather than a `Some`, so that `?` works on it.");
         let n = "module M {\n    export function f(n: int, xs: list<float>): int {\n        return n;\n    }\n}\n";
         let full_n = |line0, col| match hover(&Docs::new(), None, n, line0, col).unwrap().contents {
             HoverContents::Markup(m) => m.value,
@@ -5355,7 +5538,7 @@ mod tests {
         };
         assert_eq!(full_n(1, 26), "```potion\nexport native type int\n```\n\nIntegers of any size (Erlang integers).");
         assert!(full_n(1, 36).starts_with("```potion\nexport native type list<T>\n```\n\nA list"));
-        assert_eq!(hover_text(src, 2, 50).as_deref(), Some("export type Result<T, E> = (#ok, T) | (#error, E)"));
+        assert_eq!(hover_text(src, 2, 50).as_deref(), Some("export type Result<T, E> = Ok(T) | Error(E)"));
     }
 
     #[test]

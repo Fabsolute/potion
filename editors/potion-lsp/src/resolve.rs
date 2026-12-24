@@ -27,6 +27,9 @@ pub enum SymKind {
     Field,
     /// `outer` in `outer: for ...`, `break outer;`
     Label,
+    /// `pattern Circle(r: float) -> (#circle, r);`: also in `functions`,
+    /// since it is used like one (`Circle(2.0)`, `List.map(xs, Circle)`).
+    Pattern,
 }
 
 /// What a `StructDecl` declares.
@@ -1348,6 +1351,15 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         if i > extern_end {
             current_extern = None;
         }
+        // `export pattern Circle(r: float) -> (#circle, r);` (`pattern` is
+        // a word only there).
+        if pattern_head(&tokens, i) {
+            let id = symbols.len();
+            symbols.push(Symbol { name: tokens[i + 1].text.clone(), kind: SymKind::Pattern, def: i + 1 });
+            refs.insert(i + 1, id);
+            functions.entry(tokens[i + 1].text.clone()).or_insert(id);
+            continue;
+        }
         if txt(i) == "type"
             && tokens.get(i + 1).is_some_and(is_ident)
             && matches!(txt(i + 2), "=" | "<" | ";")
@@ -1469,7 +1481,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
         // `config { shop: [url: Env.require("DB_URL")] }` at the top level:
         // its values are walked like a body.
         let config_item = txt(i) == "config" && txt(i + 1) == "{" && (i == 0 || matches!(txt(i - 1), "}" | ";"));
-        if txt(i) != "function" && handler.is_none() && !test_item && !config_item {
+        // A pattern declaration: its parameters, then its shape like a `-> value;` body.
+        if txt(i) != "function" && handler.is_none() && !test_item && !config_item && !pattern_head(&tokens, i) {
             i += 1;
             continue;
         }
@@ -2075,7 +2088,68 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             remote.insert(k, (name.clone(), None));
         }
     }
+    // Named patterns where the passes above saw a struct or nothing: in
+    // patterns (`Circle(r) ->`), in types (`Circle(float)`), as function
+    // values; `Shapes.Circle(...)` in types and patterns; Core's `Ok` and
+    // `Error` unless this module has a pattern, function or struct of that
+    // name.
+    let is_pattern = |name: &str| functions.get(name).is_some_and(|&id| symbols[id].kind == SymKind::Pattern);
+    for k in 0..tokens.len() {
+        if !is_ident(&tokens[k]) || refs.contains_key(&k) || (k > 0 && txt(k - 1) == ".") {
+            continue;
+        }
+        let name = tokens[k].text.as_str();
+        let unknown = remote.get(&k).is_none_or(|(m, f)| m == name && f.is_none());
+        if txt(k + 1) == "." {
+            let mut segs = vec![k];
+            while txt(segs[segs.len() - 1] + 1) == "." && tokens.get(segs[segs.len() - 1] + 2).is_some_and(is_ident) {
+                segs.push(segs[segs.len() - 1] + 2);
+            }
+            let end = segs[segs.len() - 1] + 1;
+            let last = segs[segs.len() - 1];
+            if segs.len() >= 2
+                && txt(end) == "("
+                && tokens[last].text.starts_with(|c: char| c.is_ascii_uppercase())
+                && !segs.iter().any(|s| refs.contains_key(s) || remote.contains_key(s))
+            {
+                let module = segs[..segs.len() - 1].iter().map(|&s| txt(s)).collect::<Vec<_>>().join(".");
+                remote.insert(segs[segs.len() - 2], (module.clone(), None));
+                remote.insert(last, (module, Some(tokens[last].text.clone())));
+            }
+            continue;
+        }
+        if !unknown {
+            continue;
+        }
+        if is_pattern(name) {
+            remote.remove(&k);
+            refs.insert(k, functions[name]);
+            continue;
+        }
+        let value_like = txt(k + 1) == "(" || (k > 0 && matches!(txt(k - 1), "(" | ",") && matches!(txt(k + 1), ")" | ","));
+        if value_like && lib_pattern(name) && !functions.contains_key(name) && !structs.contains_key(name) {
+            remote.remove(&k);
+            lib_calls.insert(k, ("Core".to_string(), name.to_string()));
+        }
+    }
     Some(Resolved { other_interfaces: HashMap::new(), tokens, symbols, refs, remote, namespace, uses, extern_modules, extern_fns, module, functions, shorthand, types, remote_types, lib_types, lib_calls, structs })
+}
+
+/// `pattern Name(` or `pattern Name<` at item level (after `{`, `}`, `;` or
+/// `export`): a pattern declaration, `pattern` its first token.
+pub fn pattern_head(tokens: &[Token], i: usize) -> bool {
+    let txt = |i: usize| tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
+    txt(i) == "pattern"
+        && tokens.get(i + 1).is_some_and(is_ident)
+        && matches!(txt(i + 2), "(" | "<")
+        && i > 0
+        && matches!(txt(i - 1), "{" | "}" | ";" | "export")
+}
+
+/// Whether Core exports a pattern `name` (`Ok`, `Error`), known everywhere
+/// by its name.
+pub fn lib_pattern(name: &str) -> bool {
+    potion::builtin::modules().iter().any(|m| m.name == "Core" && m.patterns.iter().any(|p| p.export && p.name == name))
 }
 
 #[cfg(test)]
