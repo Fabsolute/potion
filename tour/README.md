@@ -21,7 +21,7 @@ docker run --rm -p 8080:8080 potion-tour
 
 Then open http://localhost:8080.
 
-Without Docker it needs Linux, because the sandbox does, and Erlang/OTP 27 or
+Without Docker it needs Linux, because the sandbox does, and Erlang/OTP 29 or
 newer. In this folder:
 
 ```bash

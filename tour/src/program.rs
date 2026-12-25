@@ -207,6 +207,7 @@ pub fn prepare(ebin: &Path) -> Result<(), String> {
         ("Potion.iface@", c::IFACE_FORMS),
         ("Potion.task@", c::TASK_FORMS),
         ("Potion.json@", c::JSON_FORMS),
+        ("Potion.sql@", c::SQL_FORMS),
         ("Potion.migrate@", potion::migrate::FORMS),
         ("Potion.repl@", potion::repl::FORMS),
     ] {
