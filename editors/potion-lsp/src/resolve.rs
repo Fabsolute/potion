@@ -1687,6 +1687,13 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                 // (old spelling: `[for ...]`)
                 let bracketed = comprehension || (j > 0 && matches!(txt(j - 1), "[" | "{"));
                 let open_at = if comprehension { j } else { j.saturating_sub(1) };
+                // `{x in xs -> k: v}`: its `}` closes a brace like any other
+                if comprehension && t.text == "{" {
+                    braces.push(false);
+                    depth += 1;
+                    scopes.push(HashMap::new());
+                    open.push("{");
+                }
                 let keep = scopes.len();
                 scopes.push(HashMap::new());
                 // `for (const x in xs)`: past the binding.
@@ -2412,6 +2419,15 @@ module M {
         assert!(!r.symbols.iter().any(|s| s.name == "after"));
         // `receives Msg`
         assert_eq!(defn(src, 2, 58), Some((1, 9)));
+    }
+
+    #[test]
+    fn map_comprehensions() {
+        // the `}` of `{d in page -> [d]: d}` does not end the function's scope
+        let src = "module B {\n    function f(page: list<int>): int {\n        const lengths = {d in page -> [d]: d};\n        let after = 1;\n        after += 1;\n        return after + Map.size(lengths);\n    }\n}\n";
+        assert_eq!(defn(src, 2, 39), Some((2, 25)));
+        assert_eq!(defn(src, 4, 9), Some((3, 12)));
+        assert_eq!(defn(src, 5, 33), Some((2, 14)));
     }
 
     #[test]

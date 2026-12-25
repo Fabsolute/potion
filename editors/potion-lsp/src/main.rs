@@ -6116,7 +6116,7 @@ mod tests {
             _ => String::new(),
         };
         assert_eq!(full_n(1, 26), "```potion\nexport native type int\n```\n\nIntegers of any size (Erlang integers).");
-        assert!(full_n(1, 36).starts_with("```potion\nexport native type list<T>\n```\n\nA list"));
+        assert!(full_n(1, 36).starts_with("```potion\nexport native type list<T>: Iterable<T>\n```\n\nA list"));
         assert_eq!(hover_text(src, 2, 50).as_deref(), Some("export type Result<T, E> = Ok(T) | Error(E)"));
     }
 
