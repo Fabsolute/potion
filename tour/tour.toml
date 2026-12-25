@@ -214,6 +214,7 @@ lessons = [
     "pure-data",
     "pure-lambdas",
     "pure-generics",
+    "pure-streams",
     "rust",
     "bit-operations",
     "what-next",
