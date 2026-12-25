@@ -4,7 +4,7 @@
 const KEYWORDS = new Set(
   ("after as assert break call cast const continue defer else export extern elixir false for function idle_timeout if in inline interface " +
     "let manual match migrate module namespace native partial pattern pure raise receive receives return rust server spawn spawn_link struct " +
-    "supervisor test true try type unchecked use while").split(" "),
+    "supervisor true try type unchecked use while").split(" "),
 );
 const TYPES = new Set("atom bool bytes float int int64 json list map number pid ref regex stream string task unknown void".split(" "));
 // A sigil's text has no `${...}`; of an ordinary string this finds only the quote.
@@ -57,7 +57,7 @@ function paintCode(code, at, out, inHole) {
       continue;
     }
     let kind = comment ? "comment" : atom ? "atom" : number ? "number" : annotation ? "keyword" : null;
-    if (word) kind = KEYWORDS.has(word) || (word === "sql" && code[m.index + 3] === '"') ? "keyword" : (TYPES.has(word) && code[m.index - 1] !== ".") || /^[A-Z]/.test(word) ? "type" : null;
+    if (word) kind = KEYWORDS.has(word) || (word === "test" && /^\s*"/.test(code.slice(m.index + 4))) || (word === "sql" && code[m.index + 3] === '"') ? "keyword" : (TYPES.has(word) && code[m.index - 1] !== ".") || /^[A-Z]/.test(word) ? "type" : null;
     if (kind === null) continue;
     out.append(code.slice(end, m.index), span(`t-${kind}`, text));
     end = m.index + text.length;

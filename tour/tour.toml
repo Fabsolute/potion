@@ -213,6 +213,7 @@ lessons = [
     "pure-functions",
     "pure-data",
     "pure-lambdas",
+    "pure-generics",
     "rust",
     "bit-operations",
     "what-next",
