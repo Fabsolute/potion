@@ -417,6 +417,39 @@ enum Brace {
     InlineMatch,
 }
 
+/// Is the `(` at `idx` the start of an `assert` statement's value
+/// (`assert (a, b) == c;`)? The compiler's rule: `assert` starts a
+/// statement and the parenthesis does not close right before the `;`
+/// (`assert(x);` calls a function named `assert`).
+fn assert_statement(tokens: &[Token], idx: usize) -> bool {
+    let code: Vec<usize> = (0..tokens.len()).filter(|&i| tokens[i].kind != Kind::Comment).collect();
+    let Some(c) = code.iter().position(|&i| i == idx) else { return false };
+    if c == 0 || tokens[code[c - 1]].text != "assert" || tokens[code[c - 1]].kind != Kind::Word {
+        return false;
+    }
+    if c >= 2 && !matches!(tokens[code[c - 2]].text.as_str(), "{" | "}" | ";") {
+        return false;
+    }
+    let mut depth = 0usize;
+    for k in c..code.len() {
+        let t = &tokens[code[k]];
+        if t.kind != Kind::Punct {
+            continue;
+        }
+        match t.text.as_str() {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => {
+                depth -= 1;
+                if depth == 0 {
+                    return code.get(k + 1).is_some_and(|&n| tokens[n].text != ";");
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Is the word at `idx` a keyword here? `match` is not one after `.`
 /// (`binary.match(...)`) or `function` (an extern named `match`).
 fn is_keyword(tokens: &[Token], idx: usize) -> bool {
@@ -926,7 +959,9 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 // After `}` the enclosing expression may go on (`},` `})`
                 // `};` `} == 42`); otherwise the statement ended with the block.
                 let (saved_brackets, saved_cont, extra) = saved.pop().unwrap_or_default();
-                let goes_on = expr_close || tokens
+                // `{a: match (x) { ... }}`: the map's `}` follows at once.
+                let closes_map = braces.last() == Some(&Brace::Map) && tokens.get(idx + 1).is_some_and(|n| n.text == "}" && n.kind == Kind::Punct);
+                let goes_on = expr_close || closes_map || tokens
                     .get(idx + 1)
                     .is_some_and(|n| matches!(n.text.as_str(), "," | ")" | "]" | ";" | "." | "|>"));
                 (brackets, stmt_cont) = if goes_on { (saved_brackets, saved_cont) } else { (Vec::new(), false) };
@@ -941,8 +976,8 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 out.indent = out.indent.saturating_sub(extra);
                 out.cont = stmt_cont as usize + brackets.iter().filter(|b| **b).count();
                 let next = tokens.get(idx + 1);
-                let joins = expr_close || next.is_some_and(|n| {
-                    n.kind != Kind::Comment && matches!(n.text.as_str(), "else" | ")" | "," | ";")
+                let joins = expr_close || closes_map || next.is_some_and(|n| {
+                    n.kind != Kind::Comment && matches!(n.text.as_str(), "else" | ")" | "]" | "," | ";")
                 }) || next.is_some_and(|n| n.kind == Kind::Comment && n.newlines_before == 0);
                 if !joins {
                     out.newline();
@@ -1017,6 +1052,9 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     false
                 } else if t == "(" && after_generic_close {
                     false
+                } else if t == "(" && assert_statement(&tokens, idx) {
+                    // `assert (a, b) == c;` is not a call `assert(a, b)`.
+                    true
                 } else if matches!(t, "(" | "[") {
                     // `f(x)` / `function f(` stick, `return (x)` / `a * (b)` don't.
                     !(matches!(prev_kind, Some(Kind::Word)) && !is_keyword(&tokens, idx - 1))
@@ -1749,5 +1787,22 @@ return n;
         }
         let squashed = "module Int {\nexport   portable  inline function abs(n: int): int -> n;\n}\n";
         assert_eq!(format(squashed).unwrap(), "module Int {\n    export portable inline function abs(n: int): int -> n;\n}\n");
+    }
+
+    #[test]
+    fn assert_of_a_parenthesis_keeps_its_space() {
+        let src = "module M {\n    function g() {\n        assert (status, body) == (200, \"ok\");\n        assert (a + b) == c;\n        assert(x);\n        f(assert (1));\n    }\n}\n";
+        let want = "module M {\n    function g() {\n        assert (status, body) == (200, \"ok\");\n        assert (a + b) == c;\n        assert(x);\n        f(assert(1));\n    }\n}\n";
+        let out = format(src).unwrap();
+        assert_eq!(out, want);
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn block_then_map_or_list_close_stay_together() {
+        let src = "module M {\n    function g() {\n        const x = f({a: 1, b: match (y) {\n            1 -> 2,\n            _ -> 3,\n        }});\n        const l = f([match (y) {\n            1 -> 2,\n        }]);\n        const m = {\n            a: match (y) {\n                1 -> 2,\n            },\n            b: 1\n        };\n    }\n}\n";
+        let out = format(src).unwrap();
+        assert_eq!(out, src);
+        assert_eq!(format(&out).unwrap(), out);
     }
 }
