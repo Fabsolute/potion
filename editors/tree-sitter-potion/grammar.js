@@ -10,13 +10,19 @@ const PREC = {
   equality: 3,
   compare: 4,
   pipe: 5,
-  additive: 6,
-  multiplicative: 7,
-  unary: 8,
+  // `a | b`, `a ^ b`, `a & b`, `a << n`: tighter than `|>` and comparisons,
+  // looser than `+ -`.
+  bit_or: 6,
+  bit_xor: 7,
+  bit_and: 8,
+  shift: 9,
+  additive: 10,
+  multiplicative: 11,
+  unary: 12,
   // `f(x)?`; `try f(x)?` is `(try f(x))?`.
-  question: 9,
-  catch: 10,
-  call: 11,
+  question: 13,
+  catch: 14,
+  call: 15,
 };
 
 module.exports = grammar({
@@ -64,6 +70,7 @@ module.exports = grammar({
     // asks for `(n: int)` there).
     [$._pattern, $.type],
     [$.method_call_expression, $.field_expression],
+    [$.type, $._pattern, $._expression],
     [$.pattern_type, $.struct_pattern, $.argument_list],
     [$.type, $.struct_pattern],
     [$.type, $.struct_pattern, $._expression],
@@ -625,7 +632,7 @@ module.exports = grammar({
       // (`defer = 2;`: a variable named `defer`)
       field('name', choice($.identifier, alias('defer', $.identifier), $.field_expression, $.index_expression)),
       choice(
-        seq(field('operator', choice('=', '+=', '-=', '*=', '/=')), field('value', $._expression)),
+        seq(field('operator', choice('=', '+=', '-=', '*=', '/=', '&=', '|=', '^=', '<<=', '>>=')), field('value', $._expression)),
         field('operator', choice('++', '--')),
       ),
     ),
@@ -923,6 +930,10 @@ module.exports = grammar({
         [PREC.compare, choice('<', '<=', '>', '>=')],
         // `xs |> List.map(f)`: the left value goes into the call.
         [PREC.pipe, '|>'],
+        [PREC.bit_or, '|'],
+        [PREC.bit_xor, '^'],
+        [PREC.bit_and, '&'],
+        [PREC.shift, choice('<<', '>>')],
         [PREC.additive, choice('+', '-')],
         [PREC.multiplicative, choice('*', '/', '%')],
       ];
@@ -934,7 +945,7 @@ module.exports = grammar({
     },
 
     unary_expression: $ => prec(PREC.unary, seq(
-      field('operator', choice('-', '!')),
+      field('operator', choice('-', '!', '~')),
       field('operand', $._expression),
     )),
 
@@ -1172,7 +1183,7 @@ module.exports = grammar({
 
     // `60_000`: a `_` only between two digits.
     // `60_000`, `0xCA_FE`
-    integer: _ => /0[xX][0-9a-fA-F](_?[0-9a-fA-F])*|[0-9](_?[0-9])*/,
+    integer: _ => /0[xX][0-9a-fA-F](_?[0-9a-fA-F])*|0[bB][01](_?[01])*|[0-9](_?[0-9])*/,
 
     // A float needs digits on both sides of the dot; an exponent is only
     // allowed after a fraction (same as the compiler's lexer).

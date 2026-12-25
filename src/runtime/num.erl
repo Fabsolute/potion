@@ -1,11 +1,12 @@
 %% The run-time part of `<T: number>`: arithmetic on a `T`, which may be an
 %% `int`, an `int64` or a `float`. The first argument says which: `0`, `int64`
-%% or `0.0` (the compiler passes it to each function with such a `T`).
+%% or `0.0` (the compiler passes it to each function with such a `T`). Also
+%% `Int.parse` (parse/2).
 %%
 %% The compiler embeds this module as abstract format (num.forms, made from
 %% this file; tests/beam.rs checks the two agree).
 -module('Potion.num@').
--export([add/3, sub/3, mul/3, divide/3, neg/2, from/2, to_int/1, to_int64/1]).
+-export([add/3, sub/3, mul/3, divide/3, neg/2, from/2, to_int/1, to_int64/1, parse/2]).
 
 add(T, A, B) -> fit(T, A + B).
 sub(T, A, B) -> fit(T, A - B).
@@ -32,3 +33,15 @@ to_int64(X) -> fit(int64, to_int(X)).
 fit(int64, V) when V >= -9223372036854775808, V =< 9223372036854775807 -> V;
 fit(int64, _) -> erlang:error(int_overflow);
 fit(_, V) -> V.
+
+%% `Int.parse(s, base)`: the integer the whole text spells in a base from 2
+%% to 36 (an optional sign, then digits; letters of either case past 9), as
+%% `{ok, N}`, or `none`. Another base raises `badarg`, as
+%% `binary_to_integer/2` does.
+parse(S, Base) when is_integer(Base), Base >= 2, Base =< 36 ->
+    try binary_to_integer(S, Base) of
+        N -> {ok, N}
+    catch
+        error:badarg -> none
+    end;
+parse(S, Base) -> binary_to_integer(S, Base).

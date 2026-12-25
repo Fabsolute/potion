@@ -3495,14 +3495,27 @@ impl Parser {
         }
     }
 
-    /// `+=`, `-=`, `*=` or `/=` (true: a value follows), or `++` / `--`
-    /// (false), starting `k` tokens ahead.
+    /// `+=`, `-=`, `*=`, `/=`, `&=`, `|=`, `^=`, `<<=` or `>>=` (true: a
+    /// value follows), or `++` / `--` (false), starting `k` tokens ahead.
+    /// Each is two tokens (`<<=` is `<` and `<=`, with nothing between).
     fn compound_at(&self, k: usize) -> Option<(BinOp, bool)> {
         let op = match self.tok_at(k)? {
             Tok::Plus => BinOp::Add,
             Tok::Minus => BinOp::Sub,
             Tok::Star => BinOp::Mul,
             Tok::Slash => BinOp::Div,
+            Tok::Amp => BinOp::BitAnd,
+            Tok::Pipe => BinOp::BitOr,
+            Tok::Caret => BinOp::BitXor,
+            Tok::Lt | Tok::Gt => {
+                let (a, b) = (self.tokens.get(self.pos + k)?, self.tokens.get(self.pos + k + 1)?);
+                let joined = b.span.line == a.span.line && b.span.col == a.span.col + 1;
+                return match (&a.tok, &b.tok) {
+                    (Tok::Lt, Tok::Le) if joined => Some((BinOp::Shl, true)),
+                    (Tok::Gt, Tok::Ge) if joined => Some((BinOp::Shr, true)),
+                    _ => None,
+                };
+            }
             _ => return None,
         };
         match (self.tok_at(k + 1)?, op) {
@@ -4144,26 +4157,38 @@ impl Parser {
         Ok((yes, no, self.pos))
     }
 
-    fn binop(tok: &Tok) -> Option<(BinOp, u8)> {
-        Some(match tok {
-            Tok::OrOr => (BinOp::Or, 1),
-            Tok::AndAnd => (BinOp::And, 2),
-            Tok::EqEq => (BinOp::Eq, 3),
-            Tok::NotEq => (BinOp::Ne, 3),
-            Tok::Lt => (BinOp::Lt, 4),
-            Tok::Le => (BinOp::Le, 4),
-            Tok::Gt => (BinOp::Gt, 4),
-            Tok::Ge => (BinOp::Ge, 4),
-            Tok::Plus => (BinOp::Add, 6),
-            Tok::Minus => (BinOp::Sub, 6),
-            Tok::Star => (BinOp::Mul, 7),
-            Tok::Slash => (BinOp::Div, 7),
-            Tok::Percent => (BinOp::Rem, 7),
+    /// The binary operator that starts here, its precedence, and how many
+    /// tokens it takes: `<<` and `>>` are two `<` or `>` with nothing between
+    /// them (one token would break `list<list<int>>`), and `<<=` / `>>=` a
+    /// `<` before `<=` (the assignment forms, see [`Self::compound_at`]).
+    fn binop_here(&self) -> Option<(BinOp, u8, usize)> {
+        let shift = |op: BinOp, pair: &[Tok]| {
+            let (Some(a), Some(b)) = (self.tokens.get(self.pos), self.tokens.get(self.pos + 1)) else { return None };
+            (pair.contains(&b.tok) && b.span.line == a.span.line && b.span.col == a.span.col + 1).then_some((op, 9, 2))
+        };
+        Some(match self.peek() {
+            Tok::OrOr => (BinOp::Or, 1, 1),
+            Tok::AndAnd => (BinOp::And, 2, 1),
+            Tok::EqEq => (BinOp::Eq, 3, 1),
+            Tok::NotEq => (BinOp::Ne, 3, 1),
+            Tok::Lt => shift(BinOp::Shl, &[Tok::Lt, Tok::Le]).unwrap_or((BinOp::Lt, 4, 1)),
+            Tok::Le => (BinOp::Le, 4, 1),
+            Tok::Gt => shift(BinOp::Shr, &[Tok::Gt, Tok::Ge]).unwrap_or((BinOp::Gt, 4, 1)),
+            Tok::Ge => (BinOp::Ge, 4, 1),
+            Tok::Pipe => (BinOp::BitOr, 6, 1),
+            Tok::Caret => (BinOp::BitXor, 7, 1),
+            Tok::Amp => (BinOp::BitAnd, 8, 1),
+            Tok::Plus => (BinOp::Add, 10, 1),
+            Tok::Minus => (BinOp::Sub, 10, 1),
+            Tok::Star => (BinOp::Mul, 11, 1),
+            Tok::Slash => (BinOp::Div, 11, 1),
+            Tok::Percent => (BinOp::Rem, 11, 1),
             _ => return None,
         })
     }
 
-    /// `|>` binds looser than `+` and tighter than comparisons.
+    /// `|>` binds looser than the bit operators (`|` 6, `^` 7, `&` 8,
+    /// `<< >>` 9) and `+`, and tighter than comparisons.
     const PIPE_PREC: u8 = 5;
 
     /// Precedence climbing; all binary operators are left-associative.
@@ -4177,7 +4202,7 @@ impl Parser {
                 lhs = Expr::new(ExprKind::Pipe(Box::new(lhs), Box::new(rhs)), span);
                 continue;
             }
-            let Some((op, prec)) = Self::binop(self.peek()) else { break };
+            let Some((op, prec, len)) = self.binop_here() else { break };
             if prec < min_prec {
                 break;
             }
@@ -4205,7 +4230,9 @@ impl Parser {
                     self.span(),
                 ));
             }
-            self.advance();
+            for _ in 0..len {
+                self.advance();
+            }
             let rhs = self.binary(prec + 1)?;
             let span = lhs.span;
             lhs = Expr::new(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), span);
@@ -4242,6 +4269,10 @@ impl Parser {
         if self.eat(&Tok::Bang) {
             let e = self.unary()?;
             return Ok(Expr::new(ExprKind::Unary(UnOp::Not, Box::new(e)), span));
+        }
+        if self.eat(&Tok::Tilde) {
+            let e = self.unary()?;
+            return Ok(Expr::new(ExprKind::Unary(UnOp::BitNot, Box::new(e)), span));
         }
         if self.at_cast() {
             self.advance(); // (
@@ -4632,6 +4663,10 @@ impl Parser {
         let span = self.expect(Tok::LBrace)?;
         let mut items = Vec::new();
         while *self.peek() != Tok::RBrace {
+            // `{m | k: v}` (not a bit or: a key in brackets would be one).
+            if items.is_empty() && matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Pipe) {
+                return Err(CompileError::new("a map update is written `{...m, key: value}`", span));
+            }
             if self.eat(&Tok::Ellipsis) {
                 items.push(Item::Spread(self.expr()?));
             } else {
@@ -5115,6 +5150,7 @@ mod tests {
             ExprKind::TypeArgs(e, ts) => format!("<{}>{}", ts.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", "), show(e)),
             ExprKind::Unary(UnOp::Neg, e) => format!("(-{})", show(e)),
             ExprKind::Unary(UnOp::Not, e) => format!("(!{})", show(e)),
+            ExprKind::Unary(UnOp::BitNot, e) => format!("(~{})", show(e)),
             ExprKind::Binary(op, l, r) => format!("({} {op} {})", show(l), show(r)),
             ExprKind::Call(f, args) => {
                 format!("{f}({})", args.iter().map(show).collect::<Vec<_>>().join(", "))
@@ -5251,6 +5287,19 @@ mod tests {
         assert_eq!(show(&parse_expr("-(float) -3")), "(-((float) (-3)))");
         assert_eq!(show(&parse_expr("xs |> f() |> g(_, 1) > 1 + 2")), "(((xs |> f()) |> g(_, 1)) > (1 + 2))");
         assert_eq!(show(&parse_expr("a + b |> f() == c")), "(((a + b) |> f()) == c)");
+        // Bit operators: tighter than comparisons and `|>`, looser than `+`;
+        // among them `<< >>`, then `&`, `^`, `|`.
+        assert_eq!(show(&parse_expr("m & 4 != 0")), "((m & 4) != 0)");
+        assert_eq!(show(&parse_expr("r << 16 | g << 8 | b")), "(((r << 16) | (g << 8)) | b)");
+        assert_eq!(show(&parse_expr("a | b ^ c & d << 1 + 2")), "(a | (b ^ (c & (d << (1 + 2)))))");
+        assert_eq!(show(&parse_expr("x >> 1 >> 2")), "((x >> 1) >> 2)");
+        assert_eq!(show(&parse_expr("~x & -y")), "((~x) & (-y))");
+        assert_eq!(show(&parse_expr("xs |> f() & 1 < 2")), "((xs |> (f() & 1)) < 2)");
+        // `>>` is two `>` with nothing between; `> >` is not a shift, and a
+        // call's type arguments keep theirs.
+        assert!(Parser::new(lex("a > > b").unwrap(), false).expr().is_err());
+        assert_eq!(show(&parse_expr("f<list<list<int>>>(x) >> 1")), "(<list<list<int>>>f(x) >> 1)");
+        assert_eq!(show(&parse_expr("a < b << 2")), "(a < (b << 2))");
     }
 
     #[test]

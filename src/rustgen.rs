@@ -491,7 +491,7 @@ use rustler::{{Encoder, Env, NifResult, Term, TermType}};
 use std::hash::{{Hash, Hasher}};
 
 mod atoms {{
-    rustler::atoms! {{ ok, rust_panic, potion_fallback = "{fallback}", potion_retry = "{retry}", potion_resume = "{resume}"/*ATOMS*/ }}
+    rustler::atoms! {{ ok, rust_panic, negative_shift, potion_fallback = "{fallback}", potion_retry = "{retry}", potion_resume = "{resume}"/*ATOMS*/ }}
 }}
 
 /// Why the native code could not produce a result (see the Potion compiler docs).
@@ -508,6 +508,8 @@ enum Fb {{
     Raise(Str),
     /// An argument the BEAM function would not take (`badarg`).
     BadArg,
+    /// `x << n` or `x >> n` with a negative `n`.
+    NegShift(i64),
 }}
 type R<T> = Result<T, Fb>;
 
@@ -1137,24 +1139,61 @@ fn erl_float_slow(x: f64) -> String {{
     if dec.len() <= sci.len() && x.abs() < 9007199254740992.0 {{ format!("{{sign}}{{dec}}") }} else {{ format!("{{sign}}{{sci}}") }}
 }}
 
-/// The integer a whole text spells (`string:to_integer` with nothing
-/// left): an optional sign, then digits. `None` when it is something else.
-fn int_text(s: &[u8]) -> R<Option<i64>> {{
+/// The integer a whole text spells in `base` (`string:to_integer` with
+/// nothing left, `binary_to_integer/2`): an optional sign, then digits,
+/// letters of either case past 9. `None` when it is something else; a base
+/// outside 2..36 is `badarg`.
+fn int_text(s: &[u8], base: i64) -> R<Option<i64>> {{
+    if !(2..=36).contains(&base) {{
+        return Err(Fb::BadArg);
+    }}
     let (neg, ds) = match s.first() {{
         Some(b'-') => (true, &s[1..]),
         Some(b'+') => (false, &s[1..]),
         _ => (false, s),
     }};
-    if ds.is_empty() || !ds.iter().all(u8::is_ascii_digit) {{
+    if ds.is_empty() {{
         return Ok(None);
     }}
     let mut n: i64 = 0;
-    for d in ds {{
-        let d = (d - b'0') as i64;
+    for &c in ds {{
+        let d = match c {{
+            b'0'..=b'9' => c - b'0',
+            b'a'..=b'z' => c - b'a' + 10,
+            b'A'..=b'Z' => c - b'A' + 10,
+            _ => return Ok(None),
+        }} as i64;
+        if d >= base {{
+            return Ok(None);
+        }}
         // (Built negative: -2^63 fits.)
-        n = n.checked_mul(10).and_then(|n| n.checked_sub(d)).ok_or(Fb::Overflow)?;
+        n = n.checked_mul(base).and_then(|n| n.checked_sub(d)).ok_or(Fb::Overflow)?;
     }}
     if neg {{ Ok(Some(n)) }} else {{ n.checked_neg().ok_or(Fb::Overflow).map(Some) }}
+}}
+
+/// The digits of `n` in `base` (`integer_to_binary/2`): upper case letters
+/// past 9; a base outside 2..36 is `badarg`.
+fn int_digits(n: i64, base: i64) -> R<Str> {{
+    if !(2..=36).contains(&base) {{
+        return Err(Fb::BadArg);
+    }}
+    let mut m = (n as i128).unsigned_abs();
+    let b = base as u128;
+    let mut v = Vec::new();
+    loop {{
+        let d = (m % b) as u8;
+        v.push(if d < 10 {{ b'0' + d }} else {{ b'A' + d - 10 }});
+        m /= b;
+        if m == 0 {{
+            break;
+        }}
+    }}
+    if n < 0 {{
+        v.push(b'-');
+    }}
+    v.reverse();
+    Ok(Str::from_vec(v))
 }}
 
 /// The float a whole text spells (`string:to_float` with nothing left):
@@ -1266,6 +1305,31 @@ fn idiv128(a: i128, b: i128) -> R<i64> {{
     if b == 0 {{ Err(Fb::BadArith) }} else {{ i64::try_from(a.checked_div(b).ok_or(Fb::Overflow)?).map_err(|_| Fb::Overflow) }}
 }}
 
+/// `a << n`: past 64 bits an `int` goes to the BEAM copy, and an `int64`
+/// raises `int_overflow`.
+#[inline(always)]
+fn ishl(a: i64, n: i64) -> R<i64> {{
+    if n < 0 {{ return Err(Fb::NegShift(n)); }}
+    if a == 0 {{ return Ok(0); }}
+    if n >= 64 {{ return Err(Fb::Overflow); }}
+    let r = a << n;
+    if r >> n != a {{ Err(Fb::Overflow) }} else {{ Ok(r) }}
+}}
+
+/// `a >> n`, keeping the sign: 0 or -1 once `n` passes the bits.
+#[inline(always)]
+fn ishr(a: i64, n: i64) -> R<i64> {{
+    if n < 0 {{ return Err(Fb::NegShift(n)); }}
+    Ok(a >> n.min(63))
+}}
+
+/// The low 64 bits of `a << n` (under a mask such as `& 0xFFFF`).
+#[inline(always)]
+fn wshl(a: i64, n: i64) -> R<i64> {{
+    if n < 0 {{ return Err(Fb::NegShift(n)); }}
+    Ok(if n >= 64 {{ 0 }} else {{ a.wrapping_shl(n as u32) }})
+}}
+
 #[inline(always)]
 fn irem128(a: i128, b: i128) -> R<i64> {{
     if b == 0 {{ Err(Fb::BadArith) }} else {{ i64::try_from(a.wrapping_rem(b)).map_err(|_| Fb::Overflow) }}
@@ -1281,6 +1345,7 @@ fn raise(e: Fb) -> rustler::Error {{
         Fb::Panic(message) => rustler::Error::RaiseTerm(Box::new((atoms::rust_panic(), message))),
         Fb::Raise(text) => rustler::Error::RaiseTerm(Box::new(text)),
         Fb::BadArg => rustler::Error::BadArg,
+        Fb::NegShift(n) => rustler::Error::RaiseTerm(Box::new((atoms::negative_shift(), n))),
     }}
 }}
 
@@ -2248,7 +2313,13 @@ fn match_code(cx: &Ctx, scrutinee: &Expr, arms: &[MatchArm], value: Option<&Type
         let ii = format!("{i}        ");
         pat(cx, &arm.pattern, &v, &ty, &label, &ii, &mut s);
         if let Some(g) = &arm.guard {
-            writeln!(s, "{ii}if !({}) {{ break '{label}; }}", expr(cx, g)).unwrap();
+            // A negative shift count fails the guard, as on the BEAM.
+            let test = if shifts(g) {
+                format!("match (|| -> R<bool> {{ Ok({}) }})() {{ Ok(b) => b, Err(Fb::NegShift(_)) => false, Err(e) => return Err(e) }}", expr(cx, g))
+            } else {
+                expr(cx, g)
+            };
+            writeln!(s, "{ii}if !({test}) {{ break '{label}; }}").unwrap();
         }
         match (&arm.body, value) {
             (ArmBody::Expr(e @ Expr { kind: ExprKind::Raise(_), .. }), _) => writeln!(s, "{ii}{};", expr(cx, e)).unwrap(),
@@ -2696,7 +2767,14 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             s.push_str("    })(cx)? }");
             s
         }
-        ExprKind::Unary(UnOp::Not, a) => format!("(!{})", expr(cx, a)),
+        ExprKind::Unary(UnOp::Not, a) | ExprKind::Unary(UnOp::BitNot, a) => format!("(!{})", expr(cx, a)),
+        // `(h * 31 + c) & 0xFFFF_FFFF`: only the low 64 bits of the `int`
+        // on the left matter, so its arithmetic wraps instead of leaving
+        // the work to the BEAM copy when it passes 64 bits.
+        ExprKind::Binary(BinOp::BitAnd, l, r) if e.ty == Some(Type::Int) && (low_mask(l) || low_mask(r)) => {
+            let (x, m) = if low_mask(r) { (l, r) } else { (r, l) };
+            format!("(({}) & {})", wrapped(cx, x), expr(cx, m))
+        }
         ExprKind::Unary(UnOp::Neg, a) => match &a.ty {
             Some(Type::Float) => format!("(-{})", expr(cx, a)),
             _ => format!("({}.checked_neg().ok_or(Fb::Overflow)?)", expr(cx, a)),
@@ -2747,6 +2825,8 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                     };
                     format!("fin({a} {sym} {b})?")
                 }
+                Shl => format!("ishl({a}, {b})?"),
+                Shr => format!("ishr({a}, {b})?"),
                 // `=:=` on floats tells 0.0 and -0.0 apart (OTP 27+): compare bits.
                 Eq if float => format!("({a}.to_bits() == {b}.to_bits())"),
                 Ne if float => format!("({a}.to_bits() != {b}.to_bits())"),
@@ -2864,7 +2944,17 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                     a[0],
                     ret()
                 ),
+                ("erlang", "integer_to_binary") if a.len() == 2 && !matches!(&c.args[1].kind, ExprKind::Int(b) if b == "10") => format!("int_digits({}, {})?", a[0], a[1]),
                 ("erlang", "integer_to_binary") => format!("Str::from_vec({}.to_string().into_bytes())", a[0]),
+                // `Int.parse`: `(#ok, n)`, or `#none`.
+                (crate::codegen::NUM_MODULE, "parse") => {
+                    let ok_t = Type::Tuple(vec![Type::AtomLit("ok".into()), Type::Int]);
+                    let none_t = Type::AtomLit("none".into());
+                    let rt = e.ty.clone().expect("typed");
+                    let ok = conv(&format!("{}({}, n)", rust_type(&ok_t), rust_type(&Type::AtomLit("ok".into()))), &ok_t, &rt);
+                    let none = conv(&rust_type(&none_t), &none_t, &rt);
+                    format!("match int_text({}.bytes(), {})? {{ Some(n) => {ok}, None => {none} }}", a[0], a[1])
+                }
                 // (Lib code passes `[#short]`.)
                 ("erlang", "float_to_binary") => format!("Str::from_vec(erl_float({}).into_bytes())", a[0]),
                 // Halves away from zero, as `round/1`. Outside 64 bits an
@@ -2921,7 +3011,7 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                 // BEAM may give a number and the text after it): lib code
                 // takes only a whole text.
                 ("string", "to_integer") | ("string", "to_float") => {
-                    let (num, f, err) = if c.function == "to_integer" { (Type::Int, "int_text({}.bytes())?", "no_integer") } else { (Type::Float, "float_text({}.bytes())", "no_float") };
+                    let (num, f, err) = if c.function == "to_integer" { (Type::Int, "int_text({}.bytes(), 10)?", "no_integer") } else { (Type::Float, "float_text({}.bytes())", "no_float") };
                     let ok_t = Type::Tuple(vec![num, Type::String]);
                     let err_t = Type::Tuple(vec![Type::AtomLit("error".into()), Type::Atom]);
                     let rt = e.ty.clone().expect("typed");
@@ -2973,6 +3063,41 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
 }
 
 
+/// Whether `e` shifts by a count that is not a literal (so may be negative).
+fn shifts(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Binary(BinOp::Shl | BinOp::Shr, _, n) if !matches!(n.kind, ExprKind::Int(_))) || e.children().into_iter().any(shifts)
+}
+
+/// A literal from 0 to 2^63 - 1: `x & m` then depends only on the low 64
+/// bits of `x`.
+fn low_mask(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Int(text) if text.parse::<i64>().is_ok())
+}
+
+/// The low 64 bits of an `int`, its `+ - * << - ~ & | ^` wrapping (exact
+/// in those bits); other parts are computed as usual. `int64` arithmetic
+/// still raises.
+fn wrapped(cx: &Ctx, e: &Expr) -> String {
+    if e.ty != Some(Type::Int) {
+        return expr(cx, e);
+    }
+    match &e.kind {
+        ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), l, r) => {
+            let f = match op {
+                BinOp::Add => "wrapping_add",
+                BinOp::Sub => "wrapping_sub",
+                _ => "wrapping_mul",
+            };
+            format!("({}).{f}({})", wrapped(cx, l), wrapped(cx, r))
+        }
+        ExprKind::Binary(op @ (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor), l, r) => format!("(({}) {op} ({}))", wrapped(cx, l), wrapped(cx, r)),
+        ExprKind::Binary(BinOp::Shl, l, r) => format!("wshl({}, {})?", wrapped(cx, l), expr(cx, r)),
+        ExprKind::Unary(UnOp::Neg, a) => format!("({}).wrapping_neg()", wrapped(cx, a)),
+        ExprKind::Unary(UnOp::BitNot, a) => format!("(!({}))", wrapped(cx, a)),
+        _ => expr(cx, e),
+    }
+}
+
 /// `int` addition, subtraction, multiplication or negation (computed in i128
 /// where it feeds `/`, `%` or a comparison).
 fn wide_arith(e: &Expr) -> bool {
@@ -3015,6 +3140,30 @@ mod tests {
         assert!(!rust.contains("add$nif"), "{rust}");
         assert!(rust.contains("rustler::init!(\"Potion.M@nif"), "{rust}");
         assert!(!rust.contains("p_M__f("), "{rust}");
+    }
+
+    #[test]
+    fn bit_operations_in_rust() {
+        let src = "module M { export pure function hash(xs: list<int>): int { let h = 0; for (const c in xs) { h = (h * 31 + c) & 0xFFFF_FFFF; } return h; } \
+                   export pure function ops(a: int64, n: int64): (int64, int64, int64) { return (a << n, a >> n, ~a & 0xFF ^ a | 1); } \
+                   export pure function deep(a: int, n: int): int { return (a << n) / 2 & 0xFF; } \
+                   export pure function pick(n: int): bool { return match (n) { k if 1 << k > 4 -> true, _ -> false }; } \
+                   export pure function narrow(a: int64): int64 { return (a * 31) & 0xFF; } }";
+        let rust = compile_to_forms(src).unwrap().rust.unwrap();
+        // Under a literal mask, `int` arithmetic wraps: the low 64 bits are exact.
+        assert!(rust.contains("v_h = ((((v_h).wrapping_mul(31i64)).wrapping_add(v_c)) & 4294967295i64);"), "{rust}");
+        // Shifts check their count (and `<<` its result); `~` is `!`.
+        assert!(rust.contains("T0(ishl(v_a, v_n)?, ishr(v_a, v_n)?, ((((!v_a) & 255i64) ^ v_a) | 1i64))"), "{rust}");
+        let body = |name: &str| {
+            let start = rust.find(&format!("fn p_M__{name}(")).unwrap();
+            rust[start..start + rust[start..].find("\n}\n").unwrap()].to_string()
+        };
+        // Not through `/`: the whole number counts there.
+        assert!(body("deep").contains("ishl(v_a, v_n)?") && !body("deep").contains("wshl"), "{rust}");
+        // A negative count fails a guard.
+        assert!(body("pick").contains("Err(Fb::NegShift(_)) => false"), "{rust}");
+        // `int64` arithmetic still raises under a mask.
+        assert!(body("narrow").contains("checked_mul(31i64).ok_or(Fb::Overflow)?") && !body("narrow").contains("wrapping"), "{rust}");
     }
 
     #[test]

@@ -2762,13 +2762,17 @@ fn lib_io() {
     for (file, text) in [("Prints.potion", src), ("Own.potion", own), ("Printing.potion", &read_example("Printing.potion"))] {
         std::fs::write(dir.join(file), text).unwrap();
     }
-    let run = |args: [&str; 3]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).env("LC_ALL", "C.UTF-8").current_dir(&dir).output().unwrap();
+    let run_in = |locale: &str, args: [&str; 3]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).env("LC_ALL", locale).current_dir(&dir).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
     };
+    let run = |args: [&str; 3]| run_in("C.UTF-8", args);
     // (`potion run` prints the call's value too: `ok`.)
     assert_eq!(run(["run", "Prints.potion", "all"]), "çay ☕\na\nb\noff\nok\n");
+    // UTF-8 whatever the locale (the BEAM alone would write `ç` as a latin1
+    // byte and `☕` as `\x{2615}`).
+    assert_eq!(run_in("C", ["run", "Prints.potion", "all"]), "çay ☕\na\nb\noff\nok\n");
     assert_eq!(run(["run", "Own.potion", "f"]), "own\nok\n");
     assert_eq!(run(["run", "Printing.potion", "receipt"]), "Receipt\n- tea: 30 kr\n- coffee: 45 kr\nTotal: 75 kr\nok\n");
     let elixir = "extern elixir module IO { function puts(text: string): #ok; }\nmodule E { export function f(): #ok { return IO.puts(\"x\"); } }";
@@ -10589,4 +10593,289 @@ fn config_block_watch() {
     let _ = child.kill();
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn bit_operations() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // Each `p...` function is the pure copy of the one before it.
+    let src = r#"
+struct Flags(mode: int, wide: int64);
+
+module Bit {
+    export function ops(a: int, b: int, n: int): (int, int, int, int, int, int) -> (a & b, a | b, a ^ b, ~a, a << n, a >> n);
+    export pure function pops(a: int, b: int, n: int): (int, int, int, int, int, int) -> (a & b, a | b, a ^ b, ~a, a << n, a >> n);
+    export function ops64(a: int64, b: int64): (int64, int64, int64, int64) -> (a & b, a | b, a ^ b, ~a);
+    export pure function pops64(a: int64, b: int64): (int64, int64, int64, int64) -> (a & b, a | b, a ^ b, ~a);
+    export function shl64(a: int64, n: int): int64 -> a << n;
+    export pure function pshl64(a: int64, n: int64): int64 -> a << n;
+    export function shr64(a: int64, n: int): int64 -> a >> n;
+    export pure function pshr64(a: int64, n: int64): int64 -> a >> n;
+    export function mixed(a: int64, b: int): int -> a & b | a ^ b;
+    export pure function pmixed(a: int64, b: int): int -> a & b | a ^ b;
+    export function lit64(a: int64): int64 -> a & 0xFF | 0b1_0000_0000;
+    export function prec(r: int, g: int, b: int, m: int): (int, bool, int, int, bool) -> (r << 16 | g << 8 | b, m & 4 != 0, 1 | 6 ^ 3 & 5, 2 + 3 << 1, m |> Int.abs() == 5);
+    export pure function pprec(r: int, g: int, b: int, m: int): (int, bool, int, int) -> (r << 16 | g << 8 | b, m & 4 != 0, 1 | 6 ^ 3 & 5, 2 + 3 << 1);
+    export function hash(xs: list<int>): int {
+        let h = 0;
+        for (const c in xs) {
+            h = (h * 31 + c) & 0xFFFF_FFFF;
+        }
+        return h;
+    }
+    export pure function phash(xs: list<int>): int {
+        let h = 0;
+        for (const c in xs) {
+            h = (h * 31 + c) & 0xFFFF_FFFF;
+        }
+        return h;
+    }
+    export pure function pfnv(xs: list<int>): int {
+        let h = 0x811C_9DC5;
+        for (const c in xs) {
+            h = (h ^ c) * 16777619 & 0xFFFF_FFFF;
+        }
+        return h;
+    }
+    export function masked(a: int, n: int): int -> ((a << n) + ~a - a * a) & 0xFF;
+    export pure function pmasked(a: int, n: int): int -> ((a << n) + ~a - a * a) & 0xFF;
+    export pure function pdeep(a: int, n: int): int -> (a << n) / 3 & 0xFF;
+    export function guard(n: int, k: int): atom -> match (n) {
+        x if x << k > 4 -> #big,
+        x if x >> k == 0 -> #zero,
+        _ -> #small,
+    };
+    export pure function pguard(n: int, k: int): atom -> match (n) {
+        x if x << k > 4 -> #big,
+        x if x >> k == 0 -> #zero,
+        _ -> #small,
+    };
+    export function guard64(n: int64, k: int): bool -> match (n) {
+        x if x << k > 0 -> true,
+        _ -> false,
+    };
+    export function assign(f: Flags, k: string): (Flags, map<string, int>, int) {
+        let g = f;
+        g.mode |= 0b110;
+        g.mode &= ~1;
+        g.mode ^= 0b1000;
+        g.mode <<= 2;
+        g.mode >>= 1;
+        g.wide <<= 3;
+        g.wide &= ~0b1000;
+        let m = {[k]: 0b1111};
+        m[k] &= 0b0101;
+        m[k] <<= 4;
+        m[k] >>= 2;
+        m[k] ^= 1;
+        m[k] |= 0b1000_0000;
+        let x = 1;
+        x <<= 10;
+        x |= 3;
+        x &= 0xF0F;
+        x ^= 0xFFF;
+        x >>= 2;
+        return (g, m, x);
+    }
+    export function flags(mode: int, wide: int64): Flags -> Flags(mode, wide);
+    // A literal after `~` takes the `int64` type, as one after `-` does.
+    export function flags64(x: int64): int64 {
+        let y = x;
+        y &= ~0b001;
+        y |= 0b100;
+        y |= (int64) 1 << 3;
+        return y;
+    }
+    export function steps(n: int): list<int> {
+        let out: list<int> = [];
+        for (let i = 1; i < n; i <<= 1) {
+            out = [...out, i];
+        }
+        return out;
+    }
+    function cl(x: int, k: int): atom;
+    function cl(x, k) if (x >> k == 0) -> #zero;
+    function cl(_, _) -> #other;
+    export function clauses(k: int): list<atom> -> [cl(1, k), cl(4, k)];
+    pure function pcl(x: int, k: int): atom;
+    function pcl(x, k) if (x >> k == 0) -> #zero;
+    function pcl(_, _) -> #other;
+    export pure function pclauses(k: int): list<atom> -> [pcl(1, k), pcl(4, k)];
+    // `|` in patterns: alternatives.
+    export function alt(n: int, a: int): atom -> match (n) {
+        ==a | 7 -> #a_or_7,
+        -0b1 | 0x10 -> #minus_one_or_16,
+        1..9 | 20..29 -> #small,
+        _ -> #other,
+    };
+    // Function values keep one parameter (`base` has a default).
+    export function refs(): (list<string>, list<Option<int>>) -> ([1, 2] |> List.map(Int.to_string), List.map(["1", "x"], Int.parse));
+    export pure function passign(a: int): int {
+        let x = a;
+        x <<= 10;
+        x |= 3;
+        x &= 0xF0F;
+        x ^= 0xFFF;
+        x >>= 2;
+        return x;
+    }
+    export function pat(n: int): atom -> match (n) {
+        0b0 -> #zero,
+        0b1_0 -> #two,
+        -0b1 -> #minus_one,
+        0xFF -> #ff,
+        _ -> #other,
+    };
+    export function packet(n: int): bytes -> bytes[0b1010_0001, u8(n), 0B11];
+    export function texts(n: int): (string, string, string, Option<int>, Option<int>, Option<int>, Option<int>, Option<int>, Option<int>, Option<int>) -> (Int.to_string(n, base: 2), Int.to_string(n, base: 16), Int.to_string(-n, base: 36), Int.parse("ff", base: 16), Int.parse("FF", base: 16), Int.parse("0xff", base: 16), Int.parse("-101", base: 2), Int.parse("2", base: 2), Int.parse(""), Int.parse("+z", base: 36));
+    export pure function ptexts(n: int): (string, string, string, Option<int>, Option<int>, Option<int>, Option<int>, Option<int>, Option<int>, Option<int>) -> (Int.to_string(n, base: 2), Int.to_string(n, base: 16), Int.to_string(-n, base: 36), Int.parse("ff", base: 16), Int.parse("FF", base: 16), Int.parse("0xff", base: 16), Int.parse("-101", base: 2), Int.parse("2", base: 2), Int.parse(""), Int.parse("+z", base: 36));
+    export function base_of(n: int, base: int): string -> Int.to_string(n, base: base);
+    export pure function pbase_of(n: int, base: int): string -> Int.to_string(n, base: base);
+    export function parse_in(s: string, base: int): Option<int> -> Int.parse(s, base: base);
+    export pure function pparse_in(s: string, base: int): Option<int> -> Int.parse(s, base: base);
+    export function lazy(n: int): list<int> {
+        let out: list<int> = [];
+        for (const i in 0..(1 << n)) {
+            out = [...out, i & 1];
+        }
+        return out;
+    }
+}
+"#;
+    let pairs = [
+        ("ops(12, 10, 3)", "{8, 14, 6, -13, 96, 1}"),
+        ("ops(-5, 255, 100)", "{251, -1, -252, 4, -5 bsl 100, -1}"),
+        ("ops(1, 0, 64)", "{0, 1, 1, -2, 18446744073709551616, 0}"),
+        ("ops(1 bsl 70 + 5, 3, 2)", "{1, (1 bsl 70) + 7, (1 bsl 70) + 6, -(1 bsl 70) - 6, (1 bsl 72) + 20, (1 bsl 68) + 1}"),
+        ("ops64(-5, 255)", "{251, -1, -252, 4}"),
+        ("ops64(-9223372036854775808, 9223372036854775807)", "{0, -1, -1, 9223372036854775807}"),
+        ("shl64(-1, 63)", "-9223372036854775808"),
+        ("shl64(1, 62)", "4611686018427387904"),
+        ("shl64(0, 1000)", "0"),
+        ("shr64(5, 64)", "0"),
+        ("shr64(-5, 64)", "-1"),
+        ("shr64(-5, 1000)", "-1"),
+        ("shr64(9223372036854775807, 62)", "1"),
+        ("mixed(12, 10)", "14"),
+        ("mixed(-1, 1 bsl 80)", "-1"),
+        ("prec(16#12, 16#34, 16#56, 5)", "{16#123456, true, 7, 10, true}"),
+        ("masked(123456789123, 100)", "115"),
+        ("masked(-77, 3)", "187"),
+        ("masked(1 bsl 80, 3)", "((((1 bsl 80) bsl 3) + (bnot (1 bsl 80))) - (1 bsl 80) * (1 bsl 80)) band 255"),
+        ("guard(3, 1)", "big"),
+        ("guard(1, 1)", "zero"),
+        ("guard(5, -1)", "small"),
+        ("texts(10)", "{<<\"1010\">>, <<\"A\">>, <<\"-A\">>, {ok, 255}, {ok, 255}, none, {ok, -5}, none, none, {ok, 35}}"),
+        ("base_of(255, 16)", "<<\"FF\">>"),
+        ("base_of(-255, 2)", "<<\"-11111111\">>"),
+        ("base_of(1 bsl 70, 36)", "integer_to_binary(1 bsl 70, 36)"),
+        ("base_of(-9223372036854775808, 2)", "integer_to_binary(-9223372036854775808, 2)"),
+        ("parse_in(<<\"zz\">>, 36)", "{ok, 1295}"),
+        ("parse_in(<<\"12\">>, 2)", "none"),
+        ("parse_in(<<\"9223372036854775808\">>, 10)", "{ok, 9223372036854775808}"),
+        ("parse_in(<<\"-8000000000000000\">>, 16)", "{ok, -9223372036854775808}"),
+    ];
+    let mut checks: Vec<String> = Vec::new();
+    for (call, want) in pairs {
+        checks.push(format!("'Potion.Bit':{call} =:= ({want})"));
+        // The pure copy gives the same, natively or in its BEAM copy.
+        let pure = format!("p{call}");
+        let has_pure = src.contains(&format!("pure function p{}(", call.split('(').next().unwrap()));
+        if has_pure && !call.starts_with("prec") {
+            checks.push(format!("'Potion.Bit':{pure} =:= ({want})"));
+        }
+    }
+    let raises = |call: &str, reason: &str| format!("try 'Potion.Bit':{call} of _ -> false catch error:{reason} -> true end");
+    checks.extend([
+        "'Potion.Bit':pprec(16#12, 16#34, 16#56, 5) =:= {16#123456, true, 7, 10}".to_string(),
+        "'Potion.Bit':pguard(3, 1) =:= big andalso 'Potion.Bit':pguard(1, 1) =:= zero andalso 'Potion.Bit':pguard(5, -1) =:= small".to_string(),
+        "'Potion.Bit':pdeep(5, 70) =:= ((5 bsl 70) div 3) band 255".to_string(),
+        // Masked hashes: the same as Erlang's.
+        "begin L = lists:seq(1, 300), 'Potion.Bit':phash(L) =:= lists:foldl(fun(C, H) -> (H * 31 + C) band 16#FFFFFFFF end, 0, L) end".to_string(),
+        "begin L = lists:seq(1, 300), 'Potion.Bit':hash(L) =:= 'Potion.Bit':phash(L) end".to_string(),
+        "'Potion.Bit':pfnv(\"hello\") =:= 16#4F9F2CAB".to_string(),
+        // int64 `<<` that does not fit.
+        raises("shl64(1, 63)", "int_overflow"),
+        raises("pshl64(1, 63)", "int_overflow"),
+        raises("shl64(3, 62)", "int_overflow"),
+        raises("pshl64(3, 62)", "int_overflow"),
+        raises("shl64(-1, 200)", "int_overflow"),
+        raises("pshl64(-1, 200)", "int_overflow"),
+        // A negative count.
+        raises("ops(1, 1, -1)", "{negative_shift, -1}"),
+        raises("pops(1, 1, -1)", "{negative_shift, -1}"),
+        raises("shr64(8, -3)", "{negative_shift, -3}"),
+        raises("pshr64(8, -3)", "{negative_shift, -3}"),
+        // A base outside 2..36.
+        raises("base_of(1, 37)", "badarg"),
+        raises("pbase_of(1, 37)", "badarg"),
+        raises("base_of(1, 1)", "badarg"),
+        raises("pbase_of(1, 1)", "badarg"),
+        raises("parse_in(<<\"1\">>, 37)", "badarg"),
+        raises("pparse_in(<<\"1\">>, 37)", "badarg"),
+        raises("parse_in(<<\"1\">>, 0)", "badarg"),
+        raises("pparse_in(<<\"1\">>, 0)", "badarg"),
+        // Guards: no overflow check for int64, a negative count is false.
+        "'Potion.Bit':guard64(1, 63) andalso not 'Potion.Bit':guard64(1, -1)".to_string(),
+        "'Potion.Bit':lit64(16#1FF) =:= 16#1FF".to_string(),
+        "case 'Potion.Bit':assign('Potion.Bit':flags(5, 7), <<\"k\">>) of {#{mode := 28, wide := 48}, #{<<\"k\">> := 149}, 767} -> true; _ -> false end".to_string(),
+        "'Potion.Bit':flags64(7) =:= 14".to_string(),
+        "'Potion.Bit':steps(40) =:= [1, 2, 4, 8, 16, 32]".to_string(),
+        "'Potion.Bit':clauses(1) =:= [zero, other] andalso 'Potion.Bit':clauses(-1) =:= [other, other]".to_string(),
+        "'Potion.Bit':pclauses(1) =:= [zero, other] andalso 'Potion.Bit':pclauses(-1) =:= [other, other]".to_string(),
+        "['Potion.Bit':alt(N, 3) || N <- [3, 7, -1, 16, 5, 25, 15]] =:= [a_or_7, a_or_7, minus_one_or_16, minus_one_or_16, small, small, other]".to_string(),
+        "'Potion.Bit':refs() =:= {[<<\"1\">>, <<\"2\">>], [{ok, 1}, none]}".to_string(),
+        "'Potion.Bit':passign(1) =:= 767".to_string(),
+        "['Potion.Bit':pat(N) || N <- [0, 2, -1, 255, 7]] =:= [zero, two, minus_one, ff, other]".to_string(),
+        "'Potion.Bit':packet(7) =:= <<161, 7, 3>>".to_string(),
+        "'Potion.Bit':lazy(3) =:= [0, 1, 0, 1, 0, 1, 0, 1, 0]".to_string(),
+    ]);
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("bits-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        build_bodies(&[("Bit.potion", src)], &options, &dir);
+        let mut all = vec![mode.probe("Bit")];
+        all.extend(checks.iter().cloned());
+        assert_erlang(&dir, &all.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+
+    // The example.
+    let dir = out_dir("bits-example");
+    build_bodies(&[("Bits.potion", &read_example("Bits.potion"))], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Bits':demo() =:= [<<\"color 1234AB: 18 52 171, darker 91A55\">>, <<\"mode 0b111: 3 flags, editable_program; 0b100: data\">>, <<\"change(0b101) is 0b10\">>, <<\"fnv1a(hello) is 4F9F2CAB\">>, <<\"ones(255) is 8, ones(0b1010) is 2\">>, <<\"~5 is -6, -8 >> 1 is -4, -5 & 0xFF is 251\">>, <<\"1 << 100 is 1267650600228229401496703205376; as an int64, 1 << 62 is 4611686018427387904, 1 << 63 raises int_overflow\">>, <<\"Int.parse(\\\"ff\\\", base: 16) is 255\">>]",
+        ],
+    );
+
+    // Errors.
+    let cases: &[(&str, &str)] = &[
+        ("function f(a: bool, b: bool): bool -> a & b;", "`&` works on the bits of integers: for `bool` values, write `&&`"),
+        ("function f(a: bool, b: bool): bool -> a | b;", "`|` works on the bits of integers: for `bool` values, write `||`"),
+        ("function f(a: bool, b: bool): bool -> a ^ b;", "`^` works on the bits of integers: for `bool` values, write `!=`"),
+        ("function f(a: bool): bool -> ~a;", "`~` flips the bits of an integer: for a `bool`, write `!`"),
+        ("function f(a: float): float -> a & 1;", "`&` is for `int` and `int64`, and this is a `float`"),
+        ("function f(a: float): float -> ~a;", "`~` is for `int` and `int64`, and this is a `float`"),
+        ("function f(a: string): int -> a | 1;", "`|` is for `int` and `int64`, and this is a `string`"),
+        ("function f<T: number>(a: T): T -> a ^ a;", "`^` is for `int` and `int64`, and `T` may be a `float`"),
+        ("function f(a: int, b: float): int -> a << b;", "`<<` is for `int` and `int64`, and this is a `float`"),
+        ("function f(a: float): float -> a >> 1;", "`>>` is for `int` and `int64`, and this is a `float`"),
+        ("function f(a: int): int -> a << -2;", "a shift count is not negative: write `a >> 2`"),
+        ("function f(a: int): int -> a >> -2;", "a shift count is not negative: write `a << 2`"),
+        ("function f(a: int64, b: int): int64 -> a & b;", "expected `int64`, found `int`"),
+        ("function f(a: int): int { const b = a <<= 1; return b; }", "`<<=` gives no value"),
+        ("function f(a: int): bool -> a > > 1;", "expected an expression, found `>`"),
+        ("function f(m: map<string, int>): map<string, int> -> {m | a: 1};", "a map update is written `{...m, key: value}`"),
+        ("function f(): int -> 0b102;", "a binary number has the digits 0 and 1"),
+        ("function f(): int -> 0b1_;", "`_` in a number goes between two digits, as in `0b1010_0001`"),
+    ];
+    for (body, want) in cases {
+        let src = format!("module M {{ {body} export function g(): int -> 0; }}");
+        let err = compile_error(&[("M.potion", &src)], &potion::Options::default());
+        assert!(err.contains(want), "{body}: {err}");
+    }
 }

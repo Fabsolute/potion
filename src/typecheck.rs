@@ -3532,10 +3532,15 @@ impl FnCtx<'_> {
                 match op {
                     UnOp::Neg if numeric(&t) => t,
                     UnOp::Not if t == Type::Bool => t,
+                    UnOp::BitNot if matches!(t, Type::Int | Type::Int64) => t,
                     UnOp::Neg => return Err(CompileError::new(format!("cannot negate a `{t}`"), span)),
                     UnOp::Not => {
                         return Err(CompileError::new(format!("`!` expects `bool`, found `{t}`"), span))
                     }
+                    UnOp::BitNot if t == Type::Bool => {
+                        return Err(CompileError::new("`~` flips the bits of an integer: for a `bool`, write `!`", span))
+                    }
+                    UnOp::BitNot => return Err(CompileError::new(bits_only("~", &t), span)),
                 }
             }
             ExprKind::Binary(op, l, r) => {
@@ -3551,13 +3556,19 @@ impl FnCtx<'_> {
                 };
                 let integer = |t: &Type| matches!(t, Type::Int | Type::Int64);
                 // Mixed integer/float arithmetic and comparisons work in float.
-                let numeric_op = !matches!(op, BinOp::Rem | BinOp::And | BinOp::Or);
+                let numeric_op = !matches!(op, BinOp::Rem | BinOp::And | BinOp::Or) && !op.bitwise();
                 if numeric_op && integer(&lt) && rt == Type::Float {
                     to_float(l);
                     lt = Type::Float;
                 } else if numeric_op && lt == Type::Float && integer(&rt) {
                     to_float(r);
                     rt = Type::Float;
+                }
+                // A shift has the type of its left side, whatever the count's.
+                if matches!(op, BinOp::Shl | BinOp::Shr) {
+                    let t = shift_type(op, l, r, &lt, &rt, span)?;
+                    e.ty = Some(t.clone());
+                    return Ok(t);
                 }
                 let int_op = !matches!(op, BinOp::And | BinOp::Or);
                 if int_op && lt == Type::Int && rt == Type::Int64 {
@@ -8112,6 +8123,8 @@ pub const NATIVE_BUILTINS: &[&str] = &[
     "binary.bin_to_list",
     "string.to_integer",
     "string.to_float",
+    // `Int.parse`: `'Potion.num@':parse/2`.
+    "Digits.parse",
     "unicode.characters_to_binary",
 ];
 
@@ -8189,13 +8202,14 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
     }
 }
 
-/// If `e` is an integer literal (or a negated one), types it `int64` and
-/// returns true; an integer literal that does not fit is an error. Returns
-/// false for anything else.
+/// If `e` is an integer literal (or one after `-` or `~`), types it `int64`
+/// and returns true; an integer literal that does not fit is an error.
+/// Returns false for anything else.
 fn literal_to_int64(e: &mut Expr) -> Result<bool> {
     let text = match &e.kind {
         ExprKind::Int(t) => t.clone(),
-        ExprKind::Unary(UnOp::Neg, inner) => match &inner.kind {
+        // `-1`, and `~1` (as in `flags &= ~0b001`).
+        ExprKind::Unary(UnOp::Neg | UnOp::BitNot, inner) => match &inner.kind {
             ExprKind::Int(t) => t.clone(),
             _ => return Ok(false),
         },
@@ -8468,6 +8482,35 @@ fn comparable(lt: &Type, rt: &Type) -> bool {
     fits(lt, rt) || fits(rt, lt) || fits(&lt.widen(), &rt.widen()) || fits(&rt.widen(), &lt.widen())
 }
 
+/// Why bit operator `op` does not take a `t`.
+fn bits_only(op: &str, t: &Type) -> String {
+    match number_var(t) {
+        Some(v) => format!("`{op}` is for `int` and `int64`, and `{v}` may be a `float`"),
+        None => format!("`{op}` is for `int` and `int64`, and this is a `{t}`"),
+    }
+}
+
+/// `x << n`, `x >> n`: the type of `x`; `n` is an integer that is not a
+/// negative literal.
+fn shift_type(op: BinOp, l: &Expr, r: &Expr, lt: &Type, rt: &Type, span: Span) -> Result<Type> {
+    for t in [lt, rt] {
+        if !matches!(t, Type::Int | Type::Int64) {
+            return Err(CompileError::new(bits_only(&op.to_string(), t), span));
+        }
+    }
+    if let ExprKind::Unary(UnOp::Neg, n) = &r.kind {
+        if let ExprKind::Int(n) = &n.kind {
+            let other = if op == BinOp::Shl { ">>" } else { "<<" };
+            let x = match &l.kind {
+                ExprKind::Var(x) => x.as_str(),
+                _ => "x",
+            };
+            return Err(CompileError::new(format!("a shift count is not negative: write `{x} {other} {n}`"), r.span));
+        }
+    }
+    Ok(lt.clone())
+}
+
 fn binary_type(op: BinOp, lt: &Type, rt: &Type, span: Span) -> Result<Type> {
     use BinOp::*;
     let mismatch = || {
@@ -8475,6 +8518,19 @@ fn binary_type(op: BinOp, lt: &Type, rt: &Type, span: Span) -> Result<Type> {
     };
     let integer = |t: &Type| matches!(t, Type::Int | Type::Int64);
     match op {
+        BitAnd | BitOr | BitXor if lt == rt && integer(lt) => Ok(lt.clone()),
+        BitAnd | BitOr | BitXor if *lt == Type::Bool && *rt == Type::Bool => {
+            let instead = match op {
+                BitAnd => "`&&`",
+                BitOr => "`||`",
+                _ => "`!=`",
+            };
+            Err(CompileError::new(format!("`{op}` works on the bits of integers: for `bool` values, write {instead}"), span))
+        }
+        BitAnd | BitOr | BitXor => {
+            let t = if integer(lt) { rt } else { lt };
+            Err(CompileError::new(bits_only(&op.to_string(), t), span))
+        }
         Add | Sub | Mul | Div if lt == rt && numeric(lt) => Ok(lt.clone()),
         Rem if lt == rt && integer(lt) => Ok(lt.clone()),
         Lt | Le | Gt | Ge if lt == rt && numeric(lt) => Ok(Type::Bool),
