@@ -30,6 +30,15 @@ pub enum SymKind {
     /// `pattern Circle(r: float) -> (#circle, r);`: also in `functions`,
     /// since it is used like one (`Circle(2.0)`, `List.map(xs, Circle)`).
     Pattern,
+    /// `export const READ = 0b100;` in a module, struct or server: also in
+    /// `functions` (or the struct's), since it is named like one
+    /// (`READ`, `Files.READ`).
+    Constant,
+}
+
+/// A name in capitals (`READ`, `MAX_SIZE`): a constant, never a variable.
+pub fn is_const_name(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_uppercase()) && s.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// What a `StructDecl` declares.
@@ -908,6 +917,24 @@ fn bind_pattern(
             "as" if k > start && tokens.get(k + 1).is_some_and(is_ident) => {}
             // `{tea: p}`: a key
             _ if is_ident(&tokens[k]) && entry_start && txt(k + 1) == ":" => {}
+            // `Files.READ`: another module's constant (linked later)
+            _ if is_ident(&tokens[k]) && txt(k + 1) == "." && tokens.get(k + 2).is_some_and(is_ident) => {
+                let mut segs = vec![k];
+                while txt(segs[segs.len() - 1] + 1) == "." && tokens.get(segs[segs.len() - 1] + 2).is_some_and(is_ident) {
+                    segs.push(segs[segs.len() - 1] + 2);
+                }
+                let last = *segs.last().unwrap();
+                // (`Shop.Item(n)`: a struct pattern, below)
+                if txt(last + 1) != "(" {
+                    let module = segs[..segs.len() - 1].iter().map(|&s| txt(s)).collect::<Vec<_>>().join(".");
+                    remote.insert(segs[segs.len() - 2], (module.clone(), None));
+                    remote.insert(last, (module, Some(txt(last).to_string())));
+                    k = last + 1;
+                    continue;
+                }
+            }
+            // `READ ->`: a constant (linked later)
+            _ if is_ident(&tokens[k]) && is_const_name(s) => {}
             // `(:holiday, name) | (:vacation, name)`: one variable in all
             // alternatives.
             _ if is_ident(&tokens[k]) && names.iter().any(|(n, _)| n == s) => {
@@ -1537,6 +1564,20 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             let end = scan_to(&tokens, i, &[";"]);
             define_type_params(&tokens, i + 2, end, &mut symbols, &mut refs, &mut type_params);
         }
+        // `export const READ = 0b100;` in a module, struct or server.
+        if txt(i) == "const" && tokens.get(i + 1).is_some_and(|t| is_ident(t) && is_const_name(&t.text)) && matches!(txt(i + 2), "=" | ":") {
+            let name = tokens[i + 1].text.clone();
+            let id = symbols.len();
+            symbols.push(Symbol { name: name.clone(), kind: SymKind::Constant, def: i + 1 });
+            refs.insert(i + 1, id);
+            match struct_at(&structs, i) {
+                Some(st) => structs.get_mut(&st).unwrap().functions.push((name, id)),
+                None => {
+                    functions.entry(name).or_insert(id);
+                }
+            }
+            continue;
+        }
         let handler = handler_at(&structs, i).filter(|&n| n != i);
         let kind = match txt(i) {
             "module" => SymKind::Module,
@@ -2160,6 +2201,17 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                         j = segs[path.len()] + 1;
                         continue;
                     }
+                    // `Point.ORIGIN.text()`: a struct's constant, then its members.
+                    if segs.len() > 2 && !extern_modules.contains_key(txt(segs[0])) {
+                        if let Some(sd) = structs.get(txt(segs[0])) {
+                            if let Some(&(_, c)) = sd.functions.iter().find(|(n, id)| n == txt(segs[1]) && symbols[*id].kind == SymKind::Constant) {
+                                refs.insert(segs[0], sd.sym);
+                                refs.insert(segs[1], c);
+                                j = segs[1] + 1;
+                                continue;
+                            }
+                        }
+                    }
                     let end = segs[segs.len() - 1] + 1;
                     // `System.Math.` while typing: all segments are the module.
                     let func = if txt(end) == "." { None } else { segs.pop() };
@@ -2223,6 +2275,39 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             j += 1;
         }
         i = j.max(i + 1);
+    }
+    // Constants where nothing linked them: in patterns (`READ ->`,
+    // `1..MAX`) and in other constants' values (`ALL = READ | WRITE`,
+    // `Files.READ`).
+    for k in 0..tokens.len() {
+        if refs.contains_key(&k) || remote.contains_key(&k) || !is_ident(&tokens[k]) || !is_const_name(txt(k)) {
+            continue;
+        }
+        if k >= 2 && txt(k - 1) == "." {
+            let mut segs = vec![k - 2];
+            while segs[segs.len() - 1] >= 2 && txt(segs[segs.len() - 1] - 1) == "." && tokens.get(segs[segs.len() - 1] - 2).is_some_and(is_ident) {
+                segs.push(segs[segs.len() - 1] - 2);
+            }
+            segs.reverse();
+            if !tokens.get(segs[0]).is_some_and(is_ident) || refs.get(&segs[0]).is_some_and(|&s| symbols[s].kind != SymKind::Type && symbols[s].kind != SymKind::Module) {
+                continue;
+            }
+            let module = segs.iter().map(|&s| txt(s)).collect::<Vec<_>>().join(".");
+            if let Some(sd) = structs.get(&module) {
+                refs.insert(segs[0], sd.sym);
+                if let Some(&(_, id)) = sd.functions.iter().find(|(n, _)| n == txt(k)) {
+                    refs.insert(k, id);
+                }
+                continue;
+            }
+            remote.insert(segs[segs.len() - 1], (module.clone(), None));
+            remote.insert(k, (module, Some(txt(k).to_string())));
+            continue;
+        }
+        let own = struct_at(&structs, k).and_then(|st| structs[&st].functions.iter().find(|(n, _)| n == txt(k)).map(|&(_, id)| id));
+        if let Some(id) = own.or_else(|| functions.get(txt(k)).copied().filter(|&id| symbols[id].kind == SymKind::Constant)) {
+            refs.insert(k, id);
+        }
     }
     let mut remote_types: HashMap<usize, (String, String)> = HashMap::new();
     let mut lib_types: HashMap<usize, (String, String)> = HashMap::new();
