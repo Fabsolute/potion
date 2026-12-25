@@ -19,7 +19,8 @@ docker build -f tour/Dockerfile -t potion-tour .
 docker run --rm -p 8080:8080 potion-tour
 ```
 
-Then open http://localhost:8080.
+Then open http://localhost:8080. (On a public server use compose.yaml, which
+limits the container further.)
 
 Without Docker it needs Linux, because the sandbox does, and Erlang/OTP 29 or
 newer. In this folder:
@@ -56,30 +57,74 @@ sandbox. Run it as root too: only then does each run get a user of its own.
 It needs:
 
 - Linux with kernel 5.13 or newer (6.7 or newer is better: Landlock then
-  covers TCP as well) on x86-64 or ARM64
-- Docker with Compose
-- 2 CPU cores and 2 GB of memory
+  covers TCP as well) on x86-64 or ARM64, with systemd
+- Docker with Compose (the script installs it on Ubuntu)
+- 2 CPU cores, and 2 GB of memory for the tour and its builds
 - a domain that points to it, and ports 80 and 443 open
 
-From the repository's root:
+On the server:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Fabsolute/potion/main/tour/server.sh -o potion-tour.sh
+sudo bash potion-tour.sh tour.example.com
+```
+
+[server.sh](server.sh) gets Potion into `/opt/potion-tour`, builds the tour,
+puts it online with HTTPS, and shows the webhook to add on GitHub. Run it again
+to update, to change the domain or after a change to the machine's other
+sites; `--help` lists the rest. It keeps its settings in
+`/opt/potion-tour/tour/.env`. There you can also set the variables of
+[compose.yaml](compose.yaml), such as `TOUR_SLOTS` and `TOUR_MEMORY`.
+
+### Next to other sites
+
+The script looks at who has ports 80 and 443:
+
+- **Nobody**: the tour gets a Caddy of its own.
+- **A Caddy in Docker**, such as another project's: it also gets the tour's
+  site ([proxy/site.caddy](proxy/site.caddy)), through `caddy reload`. None of
+  its files change. It forgets the site when it restarts, so the service
+  `potion-tour-proxy` gives it back then. Loading the site for the first time
+  can close the other sites' open WebSocket connections once.
+- **Something else**: the tour listens on `127.0.0.1:8095`, and the script
+  shows what that web server needs. It must overwrite `X-Real-IP`, or a reader
+  can get around the limit on runs.
+
+The tour gives way to the machine's other services when the CPU is busy, and a
+build leaves them a core. It does not start with too little free memory.
+
+### Updates after a push
+
+GitHub's webhook goes to `/hooks/github`. The server checks its signature
+(`TOUR_WEBHOOK_SECRET`) and leaves an empty file in a volume. That is all the
+container can do: on the machine, `potion-tour-update.path` sees the file and
+starts `potion-tour-update.service`, which gets the branch from GitHub, builds
+it and replaces the container.
+
+The old version runs during the build. It stays when the build fails, which it
+does when a lesson does not give its `output.txt`, and it comes back when the
+new version does not start. See what happened with
+`journalctl -u potion-tour-update`; try again with GitHub's "Redeliver", or by
+running the script.
+
+### By hand
+
+Without the script, from the repository's root:
 
 ```bash
 TOUR_DOMAIN=tour.example.com docker compose -f tour/compose.yaml up -d --build
 ```
 
-Caddy gets the HTTPS certificate by itself. Run the same command after a
-`git pull` to update. `/health` answers `ok` while programs can be run.
-
-Behind another web server, leave out the `web` service and set
-`TOUR_IP_HEADER` to the header in which that server puts the reader's address.
-That server must overwrite the header, or a reader can get around the limit on
-runs.
+`/health` answers `ok` while programs can be run.
 
 | Variable | Meaning |
 | --- | --- |
 | `TOUR_ADDRESS` | where to listen (`127.0.0.1:8080`) |
 | `TOUR_SLOTS` | how many programs run at once (the number of cores) |
 | `TOUR_IP_HEADER` | the header with the reader's address, behind a web server |
+| `TOUR_WEBHOOK_SECRET` | the secret of GitHub's webhook (none: no webhook) |
+| `TOUR_BRANCH` | the branch whose pushes ask for an update (`main`) |
+| `TOUR_UPDATE_REQUEST` | the file that asks for it (`/updates/requested`) |
 | `TOUR_CONTENT` | the folder with `tour.toml` (`.`) |
 | `TOUR_EBIN` | the folder that `prepare` fills (`target/ebin`) |
 
@@ -95,7 +140,8 @@ program:
 - seccomp: no sockets, no namespaces, no tracing of other processes
 - limits: 10 seconds, 256 MB of memory, 128 KB of output
 
-The server gives each address 20 runs at once and then one every two seconds.
+The server gives each address 20 runs and then one every two seconds, and lets
+it use half of the slots at the same time.
 Compose adds a second wall: the container has a read-only file system, no way
 out to the network, only the two rights it needs to change users, and limits on
 its memory, processes and CPU. Nothing a reader writes is kept.

@@ -1,6 +1,0 @@
-{$TOUR_DOMAIN} {
-	encode zstd gzip
-	reverse_proxy tour:8080 {
-		header_up X-Real-IP {remote_host}
-	}
-}

@@ -1,0 +1,6 @@
+# Behind another web server on the same machine, which does HTTPS and
+# overwrites X-Real-IP. Only that machine can reach it.
+:80 {
+	encode zstd gzip
+	reverse_proxy potion-tour:8080
+}

@@ -1,45 +1,68 @@
-# The tour behind a web server that gives it HTTPS. From the repository's
-# root:
+# The tour behind a web server that gives it HTTPS. `server.sh` sets it up on
+# a server and picks the settings; by hand, from the repository's root:
 #   TOUR_DOMAIN=tour.example.com docker compose -f tour/compose.yaml up -d --build
+name: potion-tour
+
 services:
   tour:
+    image: potion-tour:${TOUR_TAG:-latest}
     build:
       context: ..
       dockerfile: tour/Dockerfile
+      args:
+        JOBS: ${TOUR_BUILD_JOBS:-}
     restart: unless-stopped
     init: true
     environment:
-      TOUR_SLOTS: "4"
+      TOUR_SLOTS: ${TOUR_SLOTS:-4}
       TOUR_IP_HEADER: X-Real-IP
+      TOUR_WEBHOOK_SECRET: ${TOUR_WEBHOOK_SECRET:-}
+      TOUR_BRANCH: ${TOUR_BRANCH:-main}
     # Nothing from outside but the web server, and no way out.
-    networks: [inside]
+    networks:
+      inside:
+        aliases: [potion-tour]
+    # The webhook asks for an update here. Only root can write to it, no run.
+    volumes: ["updates:/updates"]
     read_only: true
     tmpfs: ["/tmp:size=64m,mode=1777,noexec,nosuid,nodev"]
     cap_drop: [ALL]
     # To become the user of a run, and nothing more.
     cap_add: [SETUID, SETGID]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 1536m
-    memswap_limit: 1536m
+    mem_limit: ${TOUR_MEMORY:-1536m}
+    memswap_limit: ${TOUR_MEMORY:-1536m}
     pids_limit: 512
-    cpus: 2
+    cpus: ${TOUR_CPUS:-2}
+    # When the machine is busy, its other services go first (they have 1024).
+    cpu_shares: 256
+    healthcheck:
+      test: [CMD, potion-tour, health]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
 
   web:
     image: caddy:2
+    command: [caddy, run, --config, "/etc/caddy/${TOUR_PROXY:-site}.caddy", --adapter, caddyfile]
     restart: unless-stopped
     depends_on: [tour]
     environment:
       TOUR_DOMAIN: ${TOUR_DOMAIN:-localhost}
-    ports: ["80:80", "443:443"]
+    ports: ["${TOUR_HTTP:-80}:80", "${TOUR_HTTPS:-443}:443"]
     networks: [inside, outside]
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./proxy:/etc/caddy:ro
       - certificates:/data
 
 networks:
   inside:
+    name: potion-tour
     internal: true
   outside: {}
 
 volumes:
   certificates: {}
+  updates: {}

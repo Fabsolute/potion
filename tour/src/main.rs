@@ -1,6 +1,7 @@
 //! The Potion language tour: `potion-tour serve` is the whole site.
 //! See README.md.
 
+mod hook;
 mod lessons;
 mod program;
 mod runner;
@@ -15,6 +16,7 @@ const USAGE: &str = "usage:
   potion-tour serve            serve the tour
   potion-tour check [--write]  run every lesson and compare with its output.txt
                                (--write: write output.txt instead)
+  potion-tour health           does the server at TOUR_ADDRESS run programs?
 
 environment:
   TOUR_ADDRESS   where to listen (127.0.0.1:8080)
@@ -23,6 +25,9 @@ environment:
   TOUR_EBIN      the folder `prepare` fills (target/ebin)
   TOUR_IP_HEADER the header in which a proxy gives the visitor's address,
                  such as X-Real-IP; without it, the connection's address
+  TOUR_WEBHOOK_SECRET, TOUR_BRANCH, TOUR_UPDATE_REQUEST
+                 GitHub's webhook: its secret (none: no webhook), the branch
+                 it is for (main), and the file that asks for an update
   ERLANG         Erlang's folder (/usr/local/lib/erlang)";
 
 fn setting(name: &str, default: &str) -> String {
@@ -40,6 +45,7 @@ fn main() -> ExitCode {
         ["serve"] => serve(&content, ebin),
         ["check"] => check(&content, ebin, false),
         ["check", "--write"] => check(&content, ebin, true),
+        ["health"] => health(),
         // The server starts these itself.
         ["sandbox", s, ebin] => slot(s).and_then(|s| program::run(s, Path::new(ebin), program::Job::Run)),
         ["sandbox", s, ebin, "show"] => slot(s).and_then(|s| program::run(s, Path::new(ebin), program::Job::Show)),
@@ -78,7 +84,34 @@ fn serve(content: &Path, ebin: PathBuf) -> Result<(), String> {
     let tour = lessons::Tour::load(content)?;
     let runner = runner(ebin)?;
     let header = Some(setting("TOUR_IP_HEADER", "")).filter(|h| !h.is_empty());
-    runtime()?.block_on(server::serve(&setting("TOUR_ADDRESS", "127.0.0.1:8080"), &tour, content, runner, header))
+    let hook = Some(setting("TOUR_WEBHOOK_SECRET", "")).filter(|s| !s.is_empty()).map(|secret| hook::Hook {
+        secret,
+        branch: setting("TOUR_BRANCH", "main"),
+        request: setting("TOUR_UPDATE_REQUEST", "/updates/requested").into(),
+    });
+    runtime()?.block_on(server::serve(&address(), &tour, content, runner, header, hook))
+}
+
+fn address() -> String {
+    setting("TOUR_ADDRESS", "127.0.0.1:8080")
+}
+
+/// For the container's health check: its image has no curl.
+fn health() -> Result<(), String> {
+    use std::io::{Read, Write};
+    let ask = || -> std::io::Result<String> {
+        let mut server = std::net::TcpStream::connect(address().replace("0.0.0.0", "127.0.0.1"))?;
+        server.set_read_timeout(Some(std::time::Duration::from_secs(4)))?;
+        server.write_all(b"GET /health HTTP/1.1\r\nHost: tour\r\nConnection: close\r\n\r\n")?;
+        let mut answer = String::new();
+        server.read_to_string(&mut answer)?;
+        Ok(answer)
+    };
+    let answer = ask().map_err(|e| e.to_string())?;
+    match answer.starts_with("HTTP/1.1 200 ") {
+        true => Ok(()),
+        false => Err(answer),
+    }
 }
 
 /// Every lesson's program does what the page says it does.
@@ -93,7 +126,7 @@ fn check(content: &Path, ebin: PathBuf, write: bool) -> Result<(), String> {
                 // Many at once: they wait for each other's slots.
                 (l, tokio::spawn(async move {
                     loop {
-                        if let Ok(outcome) = runner.run(code.clone(), program::Job::Run).await {
+                        if let Ok(outcome) = runner.run(code.clone(), program::Job::Run, ()).await {
                             return outcome;
                         }
                     }

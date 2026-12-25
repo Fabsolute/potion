@@ -8,7 +8,9 @@ COPY lib lib
 COPY tour/Cargo.toml tour/Cargo.lock tour/
 COPY tour/src tour/src
 COPY tour/runtime tour/runtime
-RUN cd tour && cargo build --release --locked
+# (How many cores the build may use; empty: all.)
+ARG JOBS
+RUN cd tour && cargo build --release --locked ${JOBS:+--jobs $JOBS}
 
 FROM erlang:29-slim
 COPY --from=build /potion/tour/target/release/potion-tour /usr/local/bin/
@@ -18,7 +20,8 @@ COPY tour/web web
 COPY tour/lessons lessons
 ENV TOUR_CONTENT=/tour TOUR_EBIN=/tour/ebin TOUR_ADDRESS=0.0.0.0:8080
 # (`check` runs every lesson: an image with a broken lesson is not made.)
-RUN potion-tour prepare && potion-tour check
+ARG JOBS
+RUN potion-tour prepare && TOUR_SLOTS=$JOBS potion-tour check
 EXPOSE 8080
 # Starts as root to give each run a user of its own; compose.yaml leaves it
 # only the rights for that.

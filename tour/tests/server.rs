@@ -10,6 +10,8 @@ use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 
 struct Server {
+    /// The file with which the webhook asks for an update.
+    request: std::path::PathBuf,
     child: Child,
     address: String,
     /// One server at a time: two would share the slots' users, and each
@@ -39,6 +41,9 @@ impl Server {
             .env("TOUR_SLOTS", slots.to_string())
             .env("TOUR_IP_HEADER", "X-Real-IP")
             .env("TMPDIR", &tmp)
+            .env("TOUR_WEBHOOK_SECRET", "It's a Secret to Everybody")
+            .env("TOUR_BRANCH", "tour")
+            .env("TOUR_UPDATE_REQUEST", tmp.join("requested"))
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -46,7 +51,7 @@ impl Server {
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
         let address = line.trim().rsplit('/').next().unwrap().to_string();
         assert!(address.contains(':'), "the server did not start: {line}");
-        Server { child, address, _alone: alone }
+        Server { request: tmp.join("requested"), child, address, _alone: alone }
     }
 
     fn request(&self, text: &str) -> (u16, String) {
@@ -253,4 +258,68 @@ extern module erlang { unchecked function binary_to_list(s: string): list<int>; 
     // No program sees the server's environment.
     let v = s.value("", "Option<string>", "return Env.get(\"TOUR_IP_HEADER\");");
     assert_eq!(text(&v["value"]), "#none");
+}
+
+#[test]
+fn webhook_asks_for_an_update() {
+    use hmac::Mac;
+    let s = Server::start(1);
+    let _ = std::fs::remove_file(&s.request);
+    let sign = |body: &str| {
+        let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(b"It's a Secret to Everybody").unwrap();
+        mac.update(body.as_bytes());
+        mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    // The example in GitHub's documentation.
+    assert_eq!(sign("Hello, World!"), "757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17");
+    let send = |event: &str, signature: &str, body: &str| {
+        s.request(&format!(
+            "POST /hooks/github HTTP/1.1\r\nHost: tour\r\nX-GitHub-Event: {event}\r\nX-Hub-Signature-256: sha256={signature}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ))
+        .0
+    };
+    let push = |repository: &str, branch: &str, more: &str| format!(r#"{{"ref":"refs/heads/{branch}","repository":{{"full_name":"{repository}"}}{more}}}"#);
+    let good = push("Fabsolute/potion", "tour", "");
+    for (event, body) in [
+        ("ping", good.clone()),
+        ("push", push("Fabsolute/potion", "main", "")),
+        ("push", push("someone/potion", "tour", "")),
+        ("push", push("Fabsolute/potion", "tour", r#","deleted":true"#)),
+    ] {
+        assert_eq!(send(event, &sign(&body), &body), 204, "{event} {body}");
+    }
+    assert_eq!(send("push", &sign("{"), "{"), 400);
+    for bad in ["", "00", &"0".repeat(64), &"é".repeat(32), &sign("other")] {
+        assert_eq!(send("push", bad, &good), 403, "{bad}");
+    }
+    assert!(!s.request.exists());
+    // Longer than a program may be; and a second push before the update.
+    let long = push("Fabsolute/potion", "tour", &format!(r#","commits":"{}""#, "x".repeat(1_000_000)));
+    assert_eq!(send("push", &sign(&long), &long), 202);
+    assert_eq!(send("push", &sign(&good), &good), 202);
+    assert!(s.request.exists());
+}
+
+#[test]
+fn leaves_slots_to_others() {
+    let s = Server::start(4);
+    let endless = "module Main {\n    export function main() { while (true) { } }\n}\n";
+    std::thread::scope(|t| {
+        for _ in 0..2 {
+            t.spawn(|| assert_eq!(s.post("10.3.0.1", endless).0, 200));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert_eq!(s.post("10.3.0.1", endless).0, 429);
+        assert_eq!(s.post("10.3.0.2", "module Main {\n    export function main(): int -> 1;\n}\n").0, 200);
+        // Leaving does not end a run, so it still counts.
+        for _ in 0..2 {
+            let mut gone = TcpStream::connect(&s.address).unwrap();
+            let request = format!("POST /run HTTP/1.1\r\nHost: tour\r\nX-Tour: 1\r\nX-Real-IP: 10.3.0.3\r\nContent-Length: {}\r\n\r\n{endless}", endless.len());
+            gone.write_all(request.as_bytes()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        assert_eq!(s.post("10.3.0.3", endless).0, 429);
+    });
+    assert_eq!(s.post("10.3.0.1", "module Main {\n    export function main(): int -> 1;\n}\n").0, 200);
 }

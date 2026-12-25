@@ -65,7 +65,7 @@ pub struct Runner {
     /// The slots nobody uses.
     free: Mutex<Vec<u32>>,
     turns: Semaphore,
-    slots: u32,
+    pub slots: u32,
     /// How many could not be cleaned and are out of use.
     lost: AtomicU32,
 }
@@ -86,8 +86,9 @@ impl Runner {
         Arc::new(Runner { ebin, free: Mutex::new((0..slots).rev().collect()), turns: Semaphore::new(slots as usize), slots, lost: AtomicU32::new(0) })
     }
 
-    /// Runs `source`, or shows it compiled, when a slot is free.
-    pub async fn run(self: &Arc<Self>, source: String, job: Job) -> Result<Outcome, Busy> {
+    /// Runs `source`, or shows it compiled, when a slot is free. `held` is
+    /// dropped when the run has ended, also when the visitor has left.
+    pub async fn run(self: &Arc<Self>, source: String, job: Job, held: impl Send + 'static) -> Result<Outcome, Busy> {
         // Runs to its end even when the visitor leaves: the slot has to be
         // cleaned before the next one gets it.
         let runner = self.clone();
@@ -107,6 +108,7 @@ impl Runner {
                     eprintln!("slot {slot} is out of use: {e}");
                 }
             }
+            drop(held);
             outcome
         });
         Ok(match task.await {
@@ -167,7 +169,7 @@ impl Runner {
 
         let mut text = Vec::new();
         let mut part = vec![0; 16 * 1024];
-        let mut watch = tokio::time::interval(Duration::from_millis(50));
+        let mut watch = tokio::time::interval(Duration::from_millis(10));
         let end = loop {
             tokio::select! {
                 n = stdout.read(&mut part) => match n {
