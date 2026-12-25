@@ -49,7 +49,27 @@ impl std::fmt::Display for FormatError {
 impl std::error::Error for FormatError {}
 
 const TWO_CHAR_OPS: [&str; 10] = ["==", "!=", "<=", ">=", "&&", "||", "|>", "->", "=>", ".."];
-const ONE_CHAR_PUNCT: &str = "+-*/%=<>!(){}:;,.[]|&?#";
+const ONE_CHAR_PUNCT: &str = "+-*/%=<>!(){}:;,.[]|&?#~^";
+
+/// Whether `line` (up to a `>>=`) leaves a `<` open: `list<list<int>>= []`.
+fn open_generic(line: &[char]) -> bool {
+    // (this statement only, and not `<<`)
+    let from = line.iter().rposition(|c| matches!(c, ';' | '{' | '}')).map_or(0, |p| p + 1);
+    let text: String = line[from..].iter().collect::<String>().replace("<<", "");
+    text.matches('<').count() > text.matches('>').count()
+}
+
+/// Whether the `>>` at `i` shifts right rather than closing two generics
+/// (`list<list<int>>`): written with a space before it, or with an operand
+/// right after it (`x >> 1`, `x>>n`). A generic's close is followed by `(`,
+/// `)`, `,`, `;`, `=`, `{` or `->`.
+fn shift_right(chars: &[char], i: usize) -> bool {
+    if i > 0 && chars[i - 1].is_whitespace() {
+        return true;
+    }
+    let next = chars[i + 2..].iter().find(|c| !matches!(c, ' ' | '\t'));
+    next.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '~' | '"' | '#'))
+}
 
 pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
     let chars: Vec<char> = src.chars().collect();
@@ -147,8 +167,14 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
                     *i += 1;
                 }
             };
+            // `0b1010_0001`: binary digits, kept as written.
+            if chars[i] == '0' && matches!(chars.get(i + 1), Some('b' | 'B')) && chars.get(i + 2).is_some_and(|d| matches!(d, '0' | '1')) {
+                i += 2;
+                while i < chars.len() && (matches!(chars[i], '0' | '1') || (chars[i] == '_' && chars.get(i + 1).is_some_and(|d| matches!(d, '0' | '1')))) {
+                    i += 1;
+                }
             // `0xCA_FE`: hex digits, kept as written.
-            if chars[i] == '0' && matches!(chars.get(i + 1), Some('x' | 'X')) && chars.get(i + 2).is_some_and(|d| d.is_ascii_hexdigit()) {
+            } else if chars[i] == '0' && matches!(chars.get(i + 1), Some('x' | 'X')) && chars.get(i + 2).is_some_and(|d| d.is_ascii_hexdigit()) {
                 i += 2;
                 while i < chars.len()
                     && (chars[i].is_ascii_hexdigit() || (chars[i] == '_' && chars.get(i + 1).is_some_and(|d| d.is_ascii_hexdigit())))
@@ -191,7 +217,13 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
             } else if chars[i..].starts_with(&['.', '.', '.']) {
                 // `...xs` (spread / rest)
                 i += 3;
-            } else if TWO_CHAR_OPS.contains(&two.as_str()) || matches!(two.as_str(), "+=" | "-=" | "*=" | "/=") {
+            } else if chars[i..].starts_with(&['<', '<', '=']) || (chars[i..].starts_with(&['>', '>', '=']) && !open_generic(&chars[line_start..start])) {
+                // `m <<= 1`, `rest >>= 1`
+                i += 3;
+            } else if two == "<<" || (two == ">>" && shift_right(&chars, i)) {
+                // `r << 16`, `rgb >> 8` (not the two `>` of `list<list<int>>`)
+                i += 2;
+            } else if TWO_CHAR_OPS.contains(&two.as_str()) || matches!(two.as_str(), "+=" | "-=" | "*=" | "/=" | "&=" | "|=" | "^=") {
                 i += 2;
             } else if matches!(two.as_str(), "++" | "--")
                 && chars[i + 2..].iter().find(|c| !c.is_whitespace()).is_some_and(|c| matches!(c, ';' | ')'))
@@ -389,7 +421,7 @@ fn opens_map(prev: Option<&Token>, in_map: bool) -> bool {
         "return" | "let" | "const" | "..." | "in" => true,
         "{" => in_map,
         "=" | "(" | "[" | "," | ":" | "|" | "==" | "!=" | "&&" | "||" | "+" | "-" | "*" | "/" | "%" | "<"
-        | "<=" | ">=" | "!" => true,
+        | "<=" | ">=" | "!" | "&" | "^" | "<<" | ">>" | "~" => true,
         _ => false,
     }
 }
@@ -744,7 +776,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
     let mut prev_unary = false;
     // `receive { ... } == 42`: a `}` that a binary operator goes on after.
     let mut prev_expr_close = false;
-    let binary_after = |i: usize| tokens.get(i + 1).is_some_and(|n| n.kind == Kind::Punct && matches!(n.text.as_str(), "==" | "!=" | "<=" | ">=" | "<" | ">" | "+" | "-" | "*" | "/" | "%" | "&&" | "||"));
+    let binary_after = |i: usize| tokens.get(i + 1).is_some_and(|n| n.kind == Kind::Punct && matches!(n.text.as_str(), "==" | "!=" | "<=" | ">=" | "<" | ">" | "+" | "-" | "*" | "/" | "%" | "&&" | "||" | "&" | "|" | "^" | "<<" | ">>"));
     // `<`/`>` pairs of type arguments and parameters (`list<int>`,
     // `first<T>(`), told apart from comparisons up front.
     let generics = generic_brackets(&tokens);
@@ -936,7 +968,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     true
                 } else if matches!(t, ")" | "]" | "}" | "," | ";" | ":" | "." | "?" | ".." | "::" | "++" | "--") {
                     false
-                } else if matches!(p, "(" | "[" | "{" | "!" | "." | "..." | ".." | "::") || prev_unary {
+                } else if matches!(p, "(" | "[" | "{" | "!" | "~" | "." | "..." | ".." | "::") || prev_unary {
                     false
                 } else if t == "(" && after_generic_close {
                     false
@@ -951,7 +983,7 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                 if matches!(t, "-" | "==") && is_unary_minus(&tokens, idx) && !prev_expr_close {
                     unary = true;
                 }
-                if t == "!" {
+                if t == "!" || t == "~" {
                     unary = true;
                 }
                 if p == "migrate" && tok.kind == Kind::Number {
@@ -1310,6 +1342,16 @@ module I {
     fn extern_servers() {
         let src = "extern   server Db( url:string ,pool_size :int=10 ){\nfunction start(state:Db,name:atom):Result<pid<void>,string> -> pg.start_link(name);\n  export function size(name:atom,extra:int):int{\nreturn extra;}\n}\n";
         let want = "extern server Db(url: string, pool_size: int = 10) {\n    function start(state: Db, name: atom): Result<pid<void>, string> -> pg.start_link(name);\n    export function size(name: atom, extra: int): int {\n        return extra;\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn bit_operations() {
+        // `<<` and `>>` stay whole, `~` sticks to its operand, `0b` literals
+        // and the assignment forms are kept; two generics still close `>>`.
+        let src = "module M {\nfunction f(a: int, b: list<list<int>>): int {\nlet m=a<<2|a>>1&0b1010_0001^~a;\nm|=1;m&=~0B11;m^=2;m<<=1;m>>=2;\nconst h = first<list<list<int>>>(b) >> 1;\nreturn m & -1;\n}\n}\n";
+        let want = "module M {\n    function f(a: int, b: list<list<int>>): int {\n        let m = a << 2 | a >> 1 & 0b1010_0001 ^ ~a;\n        m |= 1;\n        m &= ~0B11;\n        m ^= 2;\n        m <<= 1;\n        m >>= 2;\n        const h = first<list<list<int>>>(b) >> 1;\n        return m & -1;\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
     }
