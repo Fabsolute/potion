@@ -534,28 +534,31 @@ fn compile_units(
         }
         i += 1;
     }
-    // The lib modules, unless the program has a module of the same name.
+    // The lib modules, unless the program has a module of the same name. A
+    // file's run-time modules (`module "Potion.sql@"`) are units of their
+    // own.
+    let lib_units = |file: &str, text: &str, mut m: ast::Module, group: usize| {
+        let (hidden, structs): (Vec<ast::Module>, Vec<ast::Module>) = std::mem::take(&mut m.structs).into_iter().partition(|s| s.is_hidden());
+        m.structs = structs;
+        let path = builtin::path_of(file);
+        let source = text.to_string();
+        std::iter::once(m)
+            .chain(hidden)
+            .map(|module| Unit { package: 0, path: path.clone(), source: source.clone(), module, lib: true, parts: Vec::new(), group, notes: Vec::new() })
+            .collect::<Vec<Unit>>()
+    };
     let mut lib: Vec<Unit> = builtin::FILES
         .iter()
         .zip(builtin::modules())
         .enumerate()
-        .map(|(i, ((file, text), m))| Unit {
-            package: 0,
-            path: builtin::path_of(file),
-            source: text.to_string(),
-            module: m.clone(),
-            lib: true,
-            parts: Vec::new(),
-            group: usize::MAX - i,
-            notes: Vec::new(),
-        })
+        .flat_map(|(i, ((file, text), m))| lib_units(file, text, m.clone(), usize::MAX - i))
         .collect();
-    for (file, text) in &options.extra_lib {
-        for mut u in parse_group(vec![(builtin::path_of(file), text.clone())])? {
-            u.lib = true;
-            u.module.lib = true;
-            lib.push(u);
-        }
+    for (k, (file, text)) in options.extra_lib.iter().enumerate() {
+        let path = builtin::path_of(file);
+        let module = lexer::lex(text)
+            .and_then(|t| parser::parse_lib(t, true))
+            .map_err(|error| FileError { path: path.clone(), source: text.clone(), error })?;
+        lib.extend(lib_units(file, text, module, usize::MAX - builtin::FILES.len() - k));
     }
     // `portable` belongs to the lib for now.
     for u in &units {
@@ -735,26 +738,37 @@ fn compile_units(
     // Discovery loads every file a short name might mean, and every lib
     // module is loaded: keep only the modules the given files (in a project,
     // all its files) actually reach.
+    // The lib's run-time modules (`module "Potion.num@"`) are called by
+    // generated code, which is not written yet: they and what they reach
+    // are compiled along, and kept only if a kept module calls them (see
+    // `on_demand`).
+    let on_demand: Vec<String>;
     {
         let roots = |k: usize, u: &Unit| (options.all_lib && u.lib) || if project.is_some() { !u.lib } else { k < given };
-        let mut reached: Vec<String> =
-            units.iter().enumerate().filter(|(k, u)| roots(*k, u)).map(|(_, u)| u.module.name.clone()).collect();
-        let mut k = 0;
-        while k < reached.len() {
-            if let Some(u) = units.iter().find(|u| u.module.name == reached[k]) {
-                let mut names: Vec<String> = remote_modules(&u.module).into_iter().map(|(n, _)| n).collect();
-                names.extend(resolve::type_structs(&u.module));
-                if !u.lib {
-                    names.extend(resolve::type_structs(&called_shared(&u.module, &typed_shareds[u.package])));
-                }
-                for name in names {
-                    if !reached.contains(&name) {
-                        reached.push(name);
+        let reach = |mut reached: Vec<String>| {
+            let mut k = 0;
+            while k < reached.len() {
+                if let Some(u) = units.iter().find(|u| u.module.name == reached[k]) {
+                    let mut names: Vec<String> = remote_modules(&u.module).into_iter().map(|(n, _)| n).collect();
+                    names.extend(resolve::type_structs(&u.module));
+                    if !u.lib {
+                        names.extend(resolve::type_structs(&called_shared(&u.module, &typed_shareds[u.package])));
+                    }
+                    for name in names {
+                        if !reached.contains(&name) {
+                            reached.push(name);
+                        }
                     }
                 }
+                k += 1;
             }
-            k += 1;
-        }
+            reached
+        };
+        let first: Vec<String> = units.iter().enumerate().filter(|(k, u)| roots(*k, u)).map(|(_, u)| u.module.name.clone()).collect();
+        let plain = reach(first.clone());
+        let hidden = units.iter().filter(|u| u.lib && u.module.is_hidden()).map(|u| u.module.name.clone());
+        let reached = reach(first.into_iter().chain(hidden).collect());
+        on_demand = reached.iter().filter(|n| !plain.contains(n)).cloned().collect();
         let mut idx = 0;
         units.retain(|u| {
             idx += 1;
@@ -1018,26 +1032,6 @@ fn compile_units(
     let program: Vec<&ast::Module> = units.iter().map(|u| &u.module).collect();
     // Servers a supervisor opens per key need the run-time module.
     let keyed = units.iter().any(|u| u.module.supervisor.as_ref().is_some_and(|s| s.children.iter().any(|c| !c.keys.is_empty())));
-    let runtime = |module: &str, forms: &str, file: &str| CompileOutput {
-        module: module.trim_start_matches("Potion.").to_string(),
-        forms: forms.to_string(),
-        bridge: String::new(),
-        rust: None,
-        rust_shims: Vec::new(),
-        rust_setup: RustSetup::default(),
-        path: PathBuf::from(file),
-        source: String::new(),
-        warnings: Vec::new(),
-        extern_only: false,
-        kind: "runtime",
-        parts: Vec::new(),
-        nif: None,
-        bodies: Vec::new(),
-        tests: Vec::new(),
-        lib: false,
-        package: None,
-        ast: None,
-    };
     let outputs: Vec<CompileOutput> = units
         .iter()
         .zip(warnings)
@@ -1146,13 +1140,58 @@ fn compile_units(
             std::iter::once(main).chain(native_output).collect()
         })
         .collect();
+    // The run-time modules, and the lib modules only they call: kept if a
+    // kept module (or a run-time module of Erlang) names them.
+    let mut kept: Vec<bool> = outputs.iter().map(|o| !on_demand.contains(&o.module)).collect();
+    loop {
+        let runtimes = runtime_outputs(outputs.iter().zip(&kept).filter(|(_, k)| **k).map(|(o, _)| o), keyed, options);
+        let named: Vec<bool> = outputs
+            .iter()
+            .map(|o| {
+                let atom = codegen::atom(&codegen::beam_module(&o.module));
+                outputs.iter().zip(&kept).filter(|(_, k)| **k).map(|(p, _)| p).chain(&runtimes).any(|p| p.forms.contains(&atom))
+            })
+            .collect();
+        let more: Vec<bool> = kept.iter().zip(&named).map(|(k, n)| *k || *n).collect();
+        if more == kept {
+            break;
+        }
+        kept = more;
+    }
+    let outputs: Vec<CompileOutput> = outputs.into_iter().zip(kept).filter(|(_, k)| *k).map(|(o, _)| o).collect();
+    let runtimes = runtime_outputs(outputs.iter(), keyed, options);
+    Ok(outputs.into_iter().chain(runtimes).collect())
+}
+
+/// The run-time modules written in Erlang that `outputs` call.
+fn runtime_outputs<'a>(outputs: impl Iterator<Item = &'a CompileOutput> + Clone, keyed: bool, options: &Options) -> Vec<CompileOutput> {
+    let runtime = |module: &str, forms: &str, file: &str| CompileOutput {
+        module: module.trim_start_matches("Potion.").to_string(),
+        forms: forms.to_string(),
+        bridge: String::new(),
+        rust: None,
+        rust_shims: Vec::new(),
+        rust_setup: RustSetup::default(),
+        path: PathBuf::from(file),
+        source: String::new(),
+        warnings: Vec::new(),
+        extern_only: false,
+        kind: "runtime",
+        parts: Vec::new(),
+        nif: None,
+        bodies: Vec::new(),
+        tests: Vec::new(),
+        lib: false,
+        package: None,
+        ast: None,
+    };
     let mut runtimes = Vec::new();
     if keyed {
         runtimes.push(runtime(codegen::KEYED_MODULE, codegen::KEYED_FORMS, "keyed.erl"));
     }
     // Every server's `code_change` calls this one.
     let migrate = format!("'{}'", migrate::MODULE);
-    if outputs.iter().any(|o| o.forms.contains(&migrate)) {
+    if outputs.clone().any(|o| o.forms.contains(&migrate)) {
         runtimes.push(runtime(migrate::MODULE, migrate::FORMS, "migrate.erl"));
     }
     // `monitor`, and the `receive`s that take its messages, call this one.
@@ -1161,38 +1200,34 @@ fn compile_units(
         runtimes.push(runtime(codegen::TEST_MODULE, codegen::TEST_FORMS, "test.erl"));
     }
     let monitor = format!("'{}'", codegen::MONITOR_MODULE);
-    if options.tests == Tests::Run || outputs.iter().any(|o| o.forms.contains(&monitor)) {
+    if options.tests == Tests::Run || outputs.clone().any(|o| o.forms.contains(&monitor)) {
         runtimes.push(runtime(codegen::MONITOR_MODULE, codegen::MONITOR_FORMS, "monitor.erl"));
     }
     let iface = format!("'{}'", codegen::IFACE_MODULE);
-    if outputs.iter().any(|o| o.forms.contains(&iface)) {
+    if outputs.clone().any(|o| o.forms.contains(&iface)) {
         runtimes.push(runtime(codegen::IFACE_MODULE, codegen::IFACE_FORMS, "iface.erl"));
     }
     let num = format!("'{}'", codegen::NUM_MODULE);
-    if outputs.iter().any(|o| o.forms.contains(&num)) {
+    if outputs.clone().any(|o| o.forms.contains(&num)) {
         runtimes.push(runtime(codegen::NUM_MODULE, codegen::NUM_FORMS, "num.erl"));
     }
     let json = format!("'{}'", codegen::JSON_MODULE);
-    if outputs.iter().any(|o| o.forms.contains(&json)) {
+    if outputs.clone().any(|o| o.forms.contains(&json)) {
         runtimes.push(runtime(codegen::JSON_MODULE, codegen::JSON_FORMS, "json.erl"));
     }
-    let sql = format!("'{}'", codegen::SQL_MODULE);
-    if outputs.iter().any(|o| o.forms.contains(&sql)) {
-        runtimes.push(runtime(codegen::SQL_MODULE, codegen::SQL_FORMS, "sql.erl"));
-    }
     let task = format!("'{}'", codegen::TASK_MODULE);
-    if outputs.iter().any(|o| o.forms.contains(&task)) {
+    if outputs.clone().any(|o| o.forms.contains(&task)) {
         runtimes.push(runtime(codegen::TASK_MODULE, codegen::TASK_FORMS, "task.erl"));
     }
     let topic = format!("'{}'", codegen::TOPIC_MODULE);
-    if outputs.iter().any(|o| o.forms.contains(&topic)) {
+    if outputs.clone().any(|o| o.forms.contains(&topic)) {
         runtimes.push(runtime(codegen::TOPIC_MODULE, codegen::TOPIC_FORMS, "topic.erl"));
     }
     let externs = format!("'{}'", codegen::EXTERN_MODULE);
-    if outputs.iter().any(|o| o.forms.contains(&externs)) {
+    if outputs.clone().any(|o| o.forms.contains(&externs)) {
         runtimes.push(runtime(codegen::EXTERN_MODULE, codegen::EXTERN_FORMS, "extern.erl"));
     }
-    Ok(outputs.into_iter().chain(runtimes).collect())
+    runtimes
 }
 
 /// Where module `name` lives: `<name>.potion` next to `from_file`, else in the

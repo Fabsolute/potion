@@ -3282,6 +3282,35 @@ module Twice {
     let modules = build_files(&[("User.potion", user), ("Twice.potion", own)], &options, &dir);
     assert_eq!(modules, ["User", "Twice"]);
     assert_erlang(&dir, &["'Potion.User':f() =:= 8"]);
+    // A module of the run time (`module "Potion.hid@"`): built along only
+    // when a module that is built calls it, here through an extern block.
+    let hidden_lib = r#"
+extern module "Potion.hid@" as Hid {
+    unchecked function seven(): int;
+}
+module Calls {
+    export function seven(): int -> Hid.seven();
+}
+module "Potion.hid@" {
+    export function seven(): int -> List.sum([3, 4]);
+}
+"#;
+    let options = potion::Options { extra_lib: vec![("Calls.potion".into(), hidden_lib.into())], ..Default::default() };
+    let modules = build_files(&[("Plain.potion", plain)], &options, &dir);
+    assert_eq!(modules, ["Plain"]);
+    let user = "module User { export function f(): int { return Calls.seven(); } }";
+    let mut modules = build_files(&[("User.potion", user)], &options, &dir);
+    modules.sort();
+    // `List.sum` adds through `num@`.
+    assert_eq!(modules, ["Calls", "List", "User", "hid@", "num@"]);
+    assert_erlang(&dir, &["'Potion.User':f() =:= 7"]);
+    for (src, want) in [
+        ("module \"Potion.x@\" { }", "a module named by a string (`module \"Potion.num@\"`) is only for the lib's run time"),
+        ("module \"x\" { }", "a module of the run time is named `\"Potion.<name>@\"`"),
+    ] {
+        let message = compile_error(&[("X.potion", src)], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
     // Errors.
     let uses = |body: &str| format!("use Store; module Uses {{ {body} }}");
     for (body, want) in [
@@ -6236,7 +6265,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("num", potion::codegen::NUM_FORMS), ("sql", potion::codegen::SQL_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("extern", potion::codegen::EXTERN_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("num", potion::codegen::NUM_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("extern", potion::codegen::EXTERN_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");

@@ -1809,9 +1809,6 @@ pub const IFACE_FORMS: &str = include_str!("runtime/iface.forms");
 /// The runtime of lib `Task` (src/runtime/task.erl).
 pub const TASK_MODULE: &str = "Potion.task@";
 pub const TASK_FORMS: &str = include_str!("runtime/task.forms");
-/// The runtime of `Sql` values (src/runtime/sql.erl).
-pub const SQL_MODULE: &str = "Potion.sql@";
-pub const SQL_FORMS: &str = include_str!("runtime/sql.forms");
 pub const JSON_MODULE: &str = "Potion.json@";
 pub const JSON_FORMS: &str = include_str!("runtime/json.forms");
 

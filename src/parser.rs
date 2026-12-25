@@ -336,7 +336,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         if let Some(prev) = decls.iter().find(|m| m.name == d.name) {
             return Err(CompileError::new(format!("`{}` is already declared in this file (as a {})", d.name, prev.kind()), d.span));
         }
-        if d.is_module() && decls.iter().any(|m| m.is_module() && m.name != CONFIG_MODULE) {
+        if d.is_module() && !d.is_hidden() && decls.iter().any(|m| m.is_module() && !m.is_hidden() && m.name != CONFIG_MODULE) {
             return Err(CompileError::new("a file has one `module` (it may also declare structs, servers and supervisors)", d.span));
         }
         decls.push(d);
@@ -357,7 +357,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     // The file's module comes first; it holds the file's extern declarations.
     let main = decls
         .iter()
-        .position(|m| m.is_module() && m.name != CONFIG_MODULE)
+        .position(|m| m.is_module() && !m.is_hidden() && m.name != CONFIG_MODULE)
         .or_else(|| decls.iter().position(|m| m.is_module()))
         .unwrap_or(0);
     let mut module = decls.remove(main);
@@ -1356,6 +1356,21 @@ impl Parser {
         let span = self.span();
         let pure = self.eat(&Tok::Pure);
         self.expect(Tok::Module)?;
+        // `module "Potion.num@" { ... }`: a module of the lib's run time,
+        // which generated code calls by that Erlang name. No program can
+        // name it, and a build has it only when some module calls it.
+        if let Tok::Str(full) = self.peek().clone() {
+            let nspan = self.advance().span;
+            let short = full.strip_prefix("Potion.").filter(|n| n.ends_with('@') && n.len() > 1 && !n[..n.len() - 1].contains(['@', '.']));
+            let name = match short {
+                Some(n) if self.lib && !pure => n.to_string(),
+                Some(_) if pure => return Err(CompileError::new("a module of the run time is not `pure`", nspan)),
+                Some(_) => return Err(CompileError::new("a module named by a string (`module \"Potion.num@\"`) is only for the lib's run time: give the module a name", nspan)),
+                None => return Err(CompileError::new(format!("`module \"{full}\"`: a module of the run time is named `\"Potion.<name>@\"`"), nspan)),
+            };
+            self.expect(Tok::LBrace)?;
+            return self.module_body(name, span, pure, None, Vec::new());
+        }
         let (name, _) = self.ident()?;
         if *self.peek() == Tok::Colon {
             return Err(CompileError::new(

@@ -885,6 +885,12 @@ impl Module {
         self.fields.is_none() && self.supervisor.is_none() && self.interface.is_none()
     }
 
+    /// A module of the lib's run time (`module "Potion.num@"`), named
+    /// `num@`: generated code calls it, and no program can name it.
+    pub fn is_hidden(&self) -> bool {
+        self.is_module() && self.name.ends_with('@')
+    }
+
     /// The interface's own type, `Container<Item>` with its parameters.
     pub fn interface_type(&self) -> Option<Type> {
         self.interface.as_ref().map(|_| Type::Interface(self.name.clone(), self.type_params.iter().map(|p| Type::Var(p.clone())).collect()))
