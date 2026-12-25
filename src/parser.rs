@@ -80,7 +80,7 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 18] = [
+pub const NATIVE_TYPES: [(&str, usize); 19] = [
     ("int", 0),
     ("int64", 0),
     ("float", 0),
@@ -97,6 +97,7 @@ pub const NATIVE_TYPES: [(&str, usize); 18] = [
     ("Topic", 2),
     ("Sql", 0),
     ("regex", 0),
+    ("unknown", 0),
     ("stream", 1),
     ("task", 1),
 ];
@@ -624,7 +625,7 @@ fn upper_first(s: &str) -> String {
     c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
 }
 
-const BUILTIN_TYPES: [&str; 16] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "ref", "regex", "stream", "task"];
+const BUILTIN_TYPES: [&str; 17] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "ref", "regex", "unknown", "stream", "task"];
 
 /// Replaces `type` names with their definitions everywhere in the file, and
 /// checks every union.
@@ -3328,6 +3329,7 @@ impl Parser {
             "string" => Ok(Type::String),
             "bytes" => Ok(Type::Bytes),
             "regex" => Ok(Type::Native("regex".into(), Vec::new())),
+            "unknown" => Ok(Type::unknown()),
             "list" => {
                 if !self.eat(&Tok::Lt) {
                     return Err(CompileError::new("`list` needs an element type: `list<int>`", self.span()));
@@ -5333,6 +5335,7 @@ mod tests {
             ExprKind::ToFloat(e) => format!("float({})", show(e)),
             ExprKind::Cast(t, e) => format!("(({t}) {})", show(e)),
             ExprKind::TypeArgs(e, ts) => format!("<{}>{}", ts.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", "), show(e)),
+            ExprKind::IsType(e, t) => format!("is<{t}>({})", show(e)),
             ExprKind::Unary(UnOp::Neg, e) => format!("(-{})", show(e)),
             ExprKind::Unary(UnOp::Not, e) => format!("(!{})", show(e)),
             ExprKind::Unary(UnOp::BitNot, e) => format!("(~{})", show(e)),

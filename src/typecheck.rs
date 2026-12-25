@@ -2881,6 +2881,12 @@ impl FnCtx<'_> {
                 *e = *inner;
                 want
             }
+            // (Checked again, in a lambda's body.)
+            ExprKind::IsType(inner, t) => {
+                let t = t.clone();
+                self.expr(inner, scopes)?;
+                result_of(t)
+            }
             ExprKind::TypeArgs(..) => {
                 let ExprKind::TypeArgs(mut inner, types) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
                 *self.explicit.borrow_mut() = Some((inner.span, types));
@@ -3858,6 +3864,28 @@ impl FnCtx<'_> {
             }
             ExprKind::ExternCall(_) => unreachable!("only the type checker creates extern calls"),
         };
+        // `Unknown.to<T>(value)` of the lib: a check of the value against
+        // the concrete type (and not a function value, which has no type).
+        if let ExprKind::FnRef(m, f) = &e.kind {
+            if m == "Unknown" && f == "to" && self.others.get(m.as_str()).and_then(|i| i.get(f.as_str())).is_some_and(|s| s.lib) {
+                return Err(CompileError::new("`Unknown.to` checks against the type of each call, so it is called, not used as a value: write `(v) => Unknown.to<int>(v)`", span));
+            }
+        }
+        if let ExprKind::RemoteCall(m, f, args) = &mut e.kind {
+            let lib = self.others.get(m.as_str()).and_then(|i| i.get(f.as_str())).is_some_and(|s| s.lib);
+            if lib && m == "Unknown" && f == "to" && args.len() == 1 {
+                let target = ty.members().into_iter().find_map(|t| match t {
+                    Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()) => Some(ts[1].clone()),
+                    _ => None,
+                });
+                let target = target.ok_or_else(|| CompileError::new("cannot tell the type of this `Unknown.to`: give it, as in `Unknown.to<int>(value)`", span))?;
+                if let Some(why) = not_checkable(&target, &mut Vec::new()) {
+                    return Err(CompileError::new(format!("`Unknown.to` cannot check a `{target}`: {why}"), span));
+                }
+                let value = args.pop().expect("one argument");
+                e.kind = ExprKind::IsType(Box::new(value), target);
+            }
+        }
         // `Json.decode<T>(text)` and `Json.encode(value)` of the lib: a call
         // of the JSON runtime with a description of the concrete type.
         if let ExprKind::RemoteCall(m, f, args) = &mut e.kind {
@@ -4858,6 +4886,88 @@ impl FnCtx<'_> {
         Ok(())
     }
 
+    /// Binds the names of `pattern` against an `unknown`: what it takes
+    /// apart is `unknown`, and a typed pattern names a type that a guard
+    /// checks whole.
+    fn bind_unknown(&self, pattern: &mut Pattern, scopes: &Scopes) -> Result<Option<Vec<(String, Type)>>> {
+        let any = Type::unknown();
+        match pattern {
+            Pattern::Skip | Pattern::After(_) => Ok(Some(vec![])),
+            Pattern::Name(name, _) => Ok(Some(vec![(name.clone(), any)])),
+            Pattern::Literal(e) | Pattern::Equal(e) => {
+                let lt = self.expr(e, scopes)?;
+                if lt == Type::Void {
+                    return Err(CompileError::new("a `void` value cannot be matched", e.span));
+                }
+                Ok(Some(vec![]))
+            }
+            Pattern::Range(lo, hi, _) => {
+                for e in [lo, hi] {
+                    let _ = self.expr(e, scopes)?;
+                }
+                Ok(Some(vec![]))
+            }
+            Pattern::Prefix(_, rest, _) => self.bind_pat(rest, &Type::String, scopes),
+            Pattern::Bytes(..) => self.bind_pat(pattern, &Type::Bytes, scopes),
+            Pattern::Typed(inner, want, s) => {
+                if let Some(bad) = unchecked_whole(want) {
+                    return Err(CompileError::new(
+                        format!(
+                            "a typed pattern on an `unknown` names a type that can be checked whole when the program runs, and `{want}` cannot ({bad}): match `int`, `float`, `bool`, `atom`, `string`, `bytes`, a struct, `list<unknown>`, `map<unknown, unknown>` or `pid<void>`, or check it with `Unknown.to<{want}>(value)`"
+                        ),
+                        *s,
+                    ));
+                }
+                let want = want.clone();
+                self.bind_pat(inner, &want, scopes)
+            }
+            Pattern::Tuple(items, _) => {
+                let mut out = Vec::new();
+                for p in items.iter_mut() {
+                    match self.bind_unknown(p, scopes)? {
+                        Some(b) => out.extend(b),
+                        None => return Ok(None),
+                    }
+                }
+                Ok(Some(out))
+            }
+            Pattern::List(..) => self.bind_pat(pattern, &Type::list(any), scopes),
+            Pattern::Map(..) => self.bind_pat(pattern, &Type::map(any.clone(), any), scopes),
+            Pattern::Struct(name, fields, s) => {
+                self.normalize_struct(name, fields, *s)?;
+                let generic = self.struct_sig(name).is_some_and(|sig| !sig.type_params.is_empty());
+                if generic {
+                    let short = name.rsplit('.').next().unwrap_or(name).to_string();
+                    return Err(CompileError::new(
+                        format!("`{short}` is generic, and what its fields hold cannot be checked from an `unknown`: check it with `Unknown.to<{short}<...>>(value)`"),
+                        *s,
+                    ));
+                }
+                let t = Type::Struct(name.clone(), Vec::new());
+                self.bind_pat(pattern, &t, scopes)
+            }
+            Pattern::Or(..) | Pattern::As(..) => {
+                // Each alternative, or the inner pattern, as on any value.
+                match pattern {
+                    Pattern::Or(alts, _) => {
+                        let mut first = None;
+                        for alt in alts.iter_mut() {
+                            let b = self.bind_unknown(alt, scopes)?;
+                            first = first.or(b);
+                        }
+                        Ok(first)
+                    }
+                    Pattern::As(inner, name, _) => {
+                        let Some(mut out) = self.bind_unknown(inner, scopes)? else { return Ok(None) };
+                        out.push((name.clone(), any));
+                        Ok(Some(out))
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+
     /// Map literal keys: like `unify`.
     fn map_keys(&self, keys: Vec<&mut Expr>, scopes: &Scopes) -> Result<Type> {
         let mut keys = keys;
@@ -4943,6 +5053,9 @@ impl FnCtx<'_> {
     /// them, or `None` if the pattern can match no value of `t`. Typed names
     /// and literals narrow a union to the members they match.
     fn bind_pat(&self, pattern: &mut Pattern, t: &Type, scopes: &Scopes) -> Result<Option<Vec<(String, Type)>>> {
+        if t.is_unknown() {
+            return self.bind_unknown(pattern, scopes);
+        }
         match pattern {
             Pattern::Skip | Pattern::After(_) => Ok(Some(vec![])),
             Pattern::Or(alts, s) => {
@@ -6115,6 +6228,70 @@ impl FnCtx<'_> {
                 e.ty = Some(t.clone());
                 Ok(t)
             }
+            // A literal where `unknown` is expected in it (`list<unknown>`,
+            // or `unknown` itself): each value converts on its own, so
+            // values of other types form no union.
+            ExprKind::List(_) | ExprKind::Map(_) | ExprKind::Tuple(_) if expected.is_some_and(Type::has_unknown) => {
+                let want = expected.unwrap();
+                let any = Type::unknown();
+                let t = match &mut e.kind {
+                    ExprKind::List(items) => {
+                        let elem = match want {
+                            Type::List(elem) => (**elem).clone(),
+                            _ => any.clone(),
+                        };
+                        if !elem.has_unknown() {
+                            return self.expr(e, scopes);
+                        }
+                        for item in items.iter_mut() {
+                            let t = self.expr_expecting(item, Some(&elem), scopes)?;
+                            if t == Type::Void {
+                                return Err(CompileError::new("a list cannot hold a `void` value", item.span));
+                            }
+                            coerce(&elem, item, &t)?;
+                        }
+                        Type::list(elem)
+                    }
+                    ExprKind::Map(entries) => {
+                        let (kt, vt) = match want {
+                            Type::Map(k, v) => ((**k).clone(), (**v).clone()),
+                            _ => (any.clone(), any.clone()),
+                        };
+                        if !kt.has_unknown() && !vt.has_unknown() {
+                            return self.expr(e, scopes);
+                        }
+                        for (k, v) in entries.iter_mut() {
+                            let t = self.expr_expecting(k, Some(&kt), scopes)?;
+                            coerce(&kt, k, &t)?;
+                            let t = self.expr_expecting(v, Some(&vt), scopes)?;
+                            if t == Type::Void {
+                                return Err(CompileError::new("a map cannot hold a `void` value", v.span));
+                            }
+                            coerce(&vt, v, &t)?;
+                        }
+                        Type::map(kt, vt)
+                    }
+                    ExprKind::Tuple(items) => {
+                        let wants: Vec<Type> = match want {
+                            Type::Tuple(ws) if ws.len() == items.len() => ws.clone(),
+                            Type::Tuple(_) => return self.expr(e, scopes),
+                            _ => vec![any.clone(); items.len()],
+                        };
+                        let mut types = Vec::new();
+                        for (item, w) in items.iter_mut().zip(&wants) {
+                            let t = self.expr_expecting(item, Some(w), scopes)?;
+                            if t == Type::Void {
+                                return Err(CompileError::new("a tuple cannot hold a `void` value", item.span));
+                            }
+                            types.push(t);
+                        }
+                        Type::Tuple(types)
+                    }
+                    _ => unreachable!(),
+                };
+                e.ty = Some(t.clone());
+                Ok(t)
+            }
             // `[#inet, ...(on ? [port: 1] : [])]` where a list type is
             // expected: the spread parts and the values are checked against
             // it.
@@ -6622,6 +6799,7 @@ impl FnCtx<'_> {
                 ))
             }
             Type::Interface(..) => return none("its structs differ, and reading it could not tell which one: read or write a struct"),
+            u if u.is_unknown() => return none("its type is not known: check it first, as in `Unknown.to<Json>(value)`"),
             _ => return none(""),
         })
     }
@@ -7105,6 +7283,8 @@ fn untestable_where(t: &Type, path: &mut Vec<Type>) -> Option<(Type, Option<Type
         found
     };
     match t {
+        // Any value is an `unknown`: nothing to check.
+        u if u.is_unknown() => None,
         Type::Native(..) | Type::Pid(_) | Type::Server(_) => Some((t.clone(), None)),
         Type::Struct(n, _) if crate::codegen::extern_struct(n).is_some() => {
             let (_, fields) = crate::codegen::extern_struct(n).unwrap();
@@ -7743,6 +7923,10 @@ fn join(items: &mut [&mut Expr], types: &[Type], widen_first: bool) -> Result<Ty
     }
     let base: Vec<Type> = if widen_first { types.iter().map(Type::widen).collect() } else { types.to_vec() };
     let mut candidates = vec![common_type(&base)];
+    // A value of any type among them: `unknown` (it forms no union).
+    if types.iter().any(Type::is_unknown) {
+        candidates.insert(0, Type::unknown());
+    }
     // An interface next to structs that implement it: the interface.
     for t in types.iter().filter(|t| matches!(t, Type::Interface(..))) {
         if !candidates.contains(t) {
@@ -8060,6 +8244,13 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
         return None;
     }
     let rest_of = |r: &[P]| r[1..].to_vec();
+    // An `unknown`: only `_` (or a name) covers every value; another
+    // pattern matches some, and is covered by the same pattern before it.
+    if t.is_unknown() {
+        let rows2: Vec<Vec<P>> = rows.iter().filter(|r| r[0] == P::Any || r[0] == q[0]).map(|r| rest_of(r)).collect();
+        let w = useful(&rows2, &q[1..], &tys[1..])?;
+        return Some(std::iter::once(W::Any).chain(w).collect());
+    }
     // An interface: the structs that implement it are not all known, so
     // only `_` covers the ones no row names.
     if let Type::Interface(..) = t {
@@ -8428,6 +8619,7 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
     match t {
         Type::Pid(_) | Type::Server(_) => never(t),
         Type::Native(n, _) if n == "Sql" => Err(CompileError::new(format!("cannot use `Sql` in a pure function (in `{name}`)"), span)),
+        u if u.is_unknown() => Err(CompileError::new(format!("cannot use `unknown` in a pure function: native code holds values of known types (in `{name}`)"), span)),
         Type::Native(n, _) if n != "regex" && n != "stream" => never(t),
         Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Void | Type::Atom | Type::AtomLit(_) | Type::Var(_) => Ok(()),
         Type::Tuple(ts) | Type::Union(ts) => ts.iter().try_for_each(|m| pure_type(name, m, span, fields)),
@@ -8667,6 +8859,8 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
     }
     let mut fits = |a: &Type, b: &Type| a == b || widens(a, b, seen);
     match (expected, found) {
+        // Any value but `void` is an `unknown`.
+        (u, f) if u.is_unknown() => *f != Type::Void,
         (Type::Int, Type::Int64) => true,
         (Type::Atom, Type::AtomLit(_)) => true,
         // A server that implements the interface.
@@ -8705,6 +8899,56 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
             implemented(s, ys, i).is_some_and(|zs| zs.len() == xs.len() && xs.iter().zip(&zs).all(|(x, z)| fits(x, z) && fits(z, x)))
         }
         _ => false,
+    }
+}
+
+/// `Result<T, string>`.
+fn result_of(t: Type) -> Type {
+    Type::Union(vec![Type::Tuple(vec![Type::AtomLit("error".into()), Type::String]), Type::Tuple(vec![Type::AtomLit("ok".into()), t])])
+}
+
+/// Why `Unknown.to` cannot check that a value is a `t`, if it cannot:
+/// what a process takes or a function does is not in its value, and a type
+/// parameter is not known when the program runs.
+fn not_checkable(t: &Type, seen: &mut Vec<Type>) -> Option<String> {
+    let mut inner = |t: &Type| not_checkable(t, seen);
+    match t {
+        Type::Fn(..) => Some("what a function takes and gives cannot be checked".into()),
+        Type::Pid(_) | Type::Server(_) => Some("what a process takes cannot be checked".into()),
+        Type::Native(n, _) if n == "ref" || n == "task" || n == "stream" || n == "Topic" => Some(format!("what a `{n}` is about cannot be checked")),
+        Type::Var(v) => Some(format!("the type parameter `{v}` is not known when the program runs: call `Unknown.to` where the type is")),
+        Type::Interface(..) => Some("which structs implement an interface is not checked: check a struct".into()),
+        Type::List(e) => inner(e),
+        Type::Map(k, v) => inner(k).or_else(|| inner(v)),
+        Type::Tuple(ts) | Type::Union(ts) => ts.iter().find_map(inner),
+        Type::Struct(_, args) => args.iter().find_map(inner),
+        Type::Rec(..) if seen.contains(t) => None,
+        Type::Rec(..) => {
+            seen.push(t.clone());
+            not_checkable(&t.unfold(), seen)
+        }
+        _ => None,
+    }
+}
+
+/// Why a value of type `t` cannot be told from an `unknown` by a guard,
+/// if it cannot: only numbers, `bool`, atoms, `string`, `bytes`, structs
+/// that are not generic, `list<unknown>`, `map<unknown, unknown>` and
+/// `pid<void>` (or unions of them) can.
+fn unchecked_whole(t: &Type) -> Option<String> {
+    match t {
+        Type::Int | Type::Float | Type::Bool | Type::Atom | Type::AtomLit(_) | Type::String | Type::Bytes => None,
+        Type::Int64 => Some("a guard does not check its range: match `int`".into()),
+        Type::Union(ms) => ms.iter().find_map(unchecked_whole),
+        Type::List(e) if e.is_unknown() => None,
+        Type::Map(k, v) if k.is_unknown() && v.is_unknown() => None,
+        Type::Pid(m) if **m == Type::Void => None,
+        Type::Struct(n, args) if args.is_empty() && crate::codegen::extern_struct(n).is_none() => None,
+        Type::Struct(..) => Some("its fields are not checked".into()),
+        Type::List(_) | Type::Map(..) | Type::Tuple(_) | Type::Rec(..) => Some("what it holds is not checked".into()),
+        Type::Pid(_) => Some("the messages a process takes cannot be checked".into()),
+        t if t.is_unknown() => Some("it is `unknown` already: bind a name".into()),
+        _ => Some("its values cannot be told from others".into()),
     }
 }
 

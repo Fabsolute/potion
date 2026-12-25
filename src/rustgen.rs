@@ -2572,6 +2572,7 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
     let ty = || e.ty.clone().expect("typed");
     match &e.kind {
         ExprKind::TypeArgs(inner, _) | ExprKind::Typed(inner, _) => expr(cx, inner),
+        ExprKind::IsType(..) => unreachable!("`unknown` is not used in pure functions"),
         ExprKind::Match(v, arms) => format!("({})", match_code(cx, v, arms, Some(&ty()), 2)),
         ExprKind::Int(text) => match text.parse::<i64>() {
             Ok(n) => format!("{n}i64"),

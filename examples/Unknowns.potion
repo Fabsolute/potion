@@ -1,0 +1,64 @@
+// `unknown`: a value of any type. A process that takes any message, an
+// Erlang function whose result has no fixed type, and `Unknown.to<T>`,
+// which checks a value against a type.
+// Run: potion run examples/Unknowns.potion demo
+
+struct Point(x: int, y: int);
+
+struct Tagged<T>(tag: string, value: T);
+
+extern module erlang {
+    // Any term comes back: no check, and no `unchecked` needed.
+    function binary_to_term(data: bytes): unknown;
+    function term_to_binary(value: unknown): bytes;
+}
+
+module Unknowns {
+    // What a message is, found with `match` (which needs `_`).
+    function describe(message: unknown): string {
+        return match (message) {
+            #stop -> "stop",
+            n: int -> "the int ${n}",
+            text: string -> "the string ${text}",
+            Point(x, y) -> "a point at ${x}, ${y}",
+            (#add, a, b) -> "an addition of two values",
+            items: list<unknown> -> "a list of ${List.length(items)}",
+            _ -> "something else",
+        };
+    }
+
+    // Collects descriptions until `#stop`, then sends them back.
+    function collect(owner: pid<list<string>>, seen: list<string>) receives unknown {
+        const message = receive {
+            m -> m,
+        };
+        if (message == #stop) {
+            send(owner, List.reverse(seen));
+            return;
+        }
+        collect(owner, [describe(message), ...seen]);
+    }
+
+    // A value that went through Erlang's external term format.
+    function round_trip(value: unknown): unknown {
+        return erlang.binary_to_term(erlang.term_to_binary(value));
+    }
+
+    export function demo(): (list<string>, Result<list<int>, string>, Result<list<int>, string>, Result<Tagged<float>, string>) receives list<string> {
+        const me = self();
+        const collector = spawn collect(me, []);
+        const messages: list<unknown> = [7, "tea", Point(1, 2), (#add, 1, 2.5), [1, 2, 3], 4.5];
+        for (const m in messages) {
+            send(collector, m);
+        }
+        send(collector, #stop);
+        const described = receive {
+            seen -> seen,
+        };
+        // Checked all the way down: each element, a generic struct's fields.
+        const numbers = Unknown.to<list<int>>(round_trip([1, 2, 3]));
+        const mixed = Unknown.to<list<int>>(round_trip([1, "two"]));
+        const tagged = Unknown.to<Tagged<float>>(round_trip(Tagged("price", 2.5)));
+        return (described, numbers, mixed, tagged);
+    }
+}

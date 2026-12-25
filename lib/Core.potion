@@ -67,6 +67,13 @@ module Core {
     /// `Regex.parse(text)`. Used with the functions of `Regex`.
     export native type regex;
 
+    /// Any value, whose type is not known here: a message of `receives
+    /// unknown`, what an Erlang function gives. Every value but `void`
+    /// converts to `unknown`; one is stored, passed, compared with `==`, or
+    /// taken apart with `match`, and `Unknown.to<T>(value)` checks that it
+    /// is a `T`.
+    export native type unknown;
+
     /// A regular expression: `r"\d+"`, flags after it (`r"^hi"i`). Nothing
     /// inside is an escape, and the pattern is checked when the program is
     /// built.
