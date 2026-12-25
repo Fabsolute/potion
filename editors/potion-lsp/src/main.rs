@@ -504,6 +504,11 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                 if let Some(loc) = sigil {
                     return serde_json::to_value(GotoDefinitionResponse::Scalar(loc)).unwrap();
                 }
+                // `App.Db.all(...)`: the lib's `SqlDatabase`, which gives
+                // the call (`transaction` goes to the server's own).
+                if let Some(loc) = database_definition(docs, &tdp) {
+                    return serde_json::to_value(GotoDefinitionResponse::Scalar(loc)).unwrap();
+                }
                 // `greet(greeting: "Hi")`: the parameter.
                 if let Some(param) = named_argument(docs, &tdp) {
                     return serde_json::to_value(GotoDefinitionResponse::Scalar(param.location)).unwrap();
@@ -1272,6 +1277,7 @@ fn members_anywhere(text: &str, path: Option<&Path>, r: &resolve::Resolved, name
         if !ctor {
             add_other_interfaces(&mut items, &sd.implements, text, path, r, dot);
         }
+        only_database_calls(&mut items);
         return Some(items);
     }
     let (other, otr) = struct_file(path, r, name)?;
@@ -1297,7 +1303,16 @@ fn members_anywhere(text: &str, path: Option<&Path>, r: &resolve::Resolved, name
     if let Some(sd) = otr.local_struct(name).filter(|_| !ctor) {
         add_other_interfaces(&mut items, &sd.implements.clone(), &other, path, &otr, dot);
     }
+    only_database_calls(&mut items);
     Some(items)
+}
+
+/// A database's value: its calls only, not `SqlDatabase`'s `query` and
+/// `transaction` that the package implements.
+fn only_database_calls(items: &mut Vec<CompletionItem>) {
+    if items.iter().any(|i| i.data == Some(serde_json::json!("sql-database"))) {
+        items.retain(|i| i.data == Some(serde_json::json!("sql-database")));
+    }
 }
 
 /// The functions of `implements` declared outside `text` (in-file ones
@@ -1496,6 +1511,62 @@ fn drop_first_param(sig: &str) -> String {
     }
 }
 
+/// Whether an extern server's outline detail (`extern (url: string):
+/// SqlDatabase`) lists the lib's `SqlDatabase`.
+fn implements_database(detail: &str) -> bool {
+    detail.rsplit_once("):").is_some_and(|(_, i)| i.split(',').any(|i| i.trim() == "SqlDatabase"))
+}
+
+/// The calls of a database, server `name` (see docs/sql.md, "Running
+/// queries"): they have no declaration in lib, the compiler gives them.
+fn database_calls(name: &str) -> Vec<CompletionItem> {
+    let calls = [
+        ("all", "<T>(query: Sql): Result<list<T>, SqlError>", "A `T` for each row of `query`. A struct is read from the columns of its fields' names; another type from a query of one column. With the query written in the call, its columns are checked against `T` when the program is built."),
+        ("one", "<T>(query: Sql): Result<Option<T>, SqlError>", "The row of a query of at most one row, read as `all` reads one (more rows raise); `#none` without a row."),
+        ("run", "(query: Sql): Result<int, SqlError>", "Runs a statement: how many rows it read or wrote."),
+        (
+            "transaction",
+            "<T, E>(work: (tx: server<NAME>) => Result<T, E>): Result<T, E | SqlError>",
+            "Runs `work` in a transaction: every query on this server in the same process goes through it. `Ok` commits, an `Error` or a raise rolls back; a commit can fail on a constraint, so the call may also give a `SqlError`.",
+        ),
+    ];
+    calls
+        .into_iter()
+        .map(|(label, sig, doc)| CompletionItem {
+            label: label.to_string(),
+            kind: Some(CompletionItemKind::FUNCTION),
+            detail: Some(sig.replace("NAME", name)),
+            documentation: Some(Documentation::String(doc.to_string())),
+            data: Some(serde_json::json!("sql-database")),
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// `App.Db.all` (or `tx.run`) at (0-based line, char column) on a database:
+/// the call's item from [`database_calls`].
+fn database_call_at(text: &str, path: Option<&Path>, line0: usize, col: usize) -> Option<CompletionItem> {
+    let line = text.lines().nth(line0)?;
+    let chars: Vec<char> = line.chars().collect();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut start = col.min(chars.len());
+    while start > 0 && word(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = col.min(chars.len());
+    while end < chars.len() && word(chars[end]) {
+        end += 1;
+    }
+    let name: String = chars[start..end].iter().collect();
+    if start == 0 || chars[start - 1] != '.' || !matches!(name.as_str(), "all" | "one" | "run" | "transaction") {
+        return None;
+    }
+    let character = chars[..end].iter().map(|c| c.len_utf16()).sum::<usize>() as u32;
+    let uri = path.and_then(path_to_uri).or_else(|| "file:///untitled.potion".parse().ok())?;
+    let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri }, position: Position::new(line0 as u32, character) };
+    dot_completions(text, path, &tdp)?.into_iter().find(|i| i.label == name && i.data == Some(serde_json::json!("sql-database")))
+}
+
 /// `Cache.` its functions and `start`; inside `Cache.start(` its fields;
 /// after `App.` a supervisor's children and `start`.
 fn process_members(s: DocumentSymbol, dot: bool, ctor: bool) -> Vec<CompletionItem> {
@@ -1519,6 +1590,11 @@ fn process_members(s: DocumentSymbol, dot: bool, ctor: bool) -> Vec<CompletionIt
     // exported functions without the name they take first; after `Rooms.`
     // only `start`.
     if s.detail.as_deref().is_some_and(|d| d.starts_with("extern")) && !ctor {
+        // A database (`: SqlDatabase`): the calls every one has, and not
+        // the package's `query` and `transaction`, which no program calls.
+        if dot && s.detail.as_deref().is_some_and(implements_database) {
+            return database_calls(&s.name);
+        }
         if dot {
             return children
                 .iter()
@@ -2980,6 +3056,24 @@ fn params_at(docs: &Docs, loc: &Location) -> Option<Vec<Param>> {
     Some(out)
 }
 
+/// `all`, `one` or `run` of a database (see [`database_call_at`]): where
+/// lib declares `interface SqlDatabase`.
+fn database_definition(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<Location> {
+    let text = docs.get(&tdp.text_document.uri.to_string())?;
+    let path = uri_to_path(&tdp.text_document.uri);
+    let line0 = tdp.position.line as usize;
+    let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
+    let item = database_call_at(text, path.as_deref(), line0, col)?;
+    if item.label == "transaction" {
+        return None;
+    }
+    let file = lib_file("SqlDatabase")?;
+    let lib = file_text_plain(&file)?;
+    let tokens: Vec<potion_fmt::Token> = potion_fmt::tokenize(&lib).ok()?.into_iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
+    let k = (1..tokens.len()).find(|&k| tokens[k].text == "SqlDatabase" && tokens[k - 1].text == "interface")?;
+    Some(Location { uri: path_to_uri(&file)?, range: token_range(&lib, &tokens[k]) })
+}
+
 /// Whether the function declared at `loc` is an exported one of an `extern server`.
 fn extern_server_function(docs: &Docs, loc: &Location) -> bool {
     extern_server_member(docs, loc) && !extern_server_start(docs, loc)
@@ -3179,6 +3273,8 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
     let r = resolve_typed(path, text)?;
     let tok = r.token_at(line0, col)?;
     let range = Some(token_range(text, &r.tokens[tok]));
+    // `App.Db.all<User>(...)`: a database's call, which lib does not declare.
+    let db_call = database_call_at(text, path, line0, col);
     // `Json.decode<User>(`: the type arguments given, put in.
     let given = type_arguments_at(&r.tokens, tok);
     // `shown`: the code line, then (after a blank line) its doc comment.
@@ -3195,6 +3291,13 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
         }
         Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range }
     };
+    if let Some(item) = db_call {
+        let doc = match item.documentation {
+            Some(Documentation::String(d)) => d,
+            _ => String::new(),
+        };
+        return Some(markdown(format!("{}{}\n\n{doc}", item.label, item.detail.unwrap_or_default())));
+    }
     // `<T: number>`
     if r.tokens[tok].text == "number" && tok > 0 && matches!(r.tokens[tok - 1].text.as_str(), ":" | "&") && !r.refs.contains_key(&tok) {
         return Some(markdown("number\n\n`int`, `int64` or `float`: a `T` of it has `+`, `-`, `*`, `/`, comparisons and casts (`(T) n`).".into()));
@@ -5311,6 +5414,35 @@ mod tests {
         // the outline
         let outline = document_symbols(src);
         assert_eq!(outline[1].detail.as_deref(), Some("extern (size: int = 100)"));
+    }
+
+    #[test]
+    fn database_calls_on_extern_server() {
+        let src = std::fs::read_to_string("../../examples/sql/src/Accounts.potion").unwrap();
+        let lines: Vec<&str> = src.lines().collect();
+        let at = |s: &str| {
+            let l = lines.iter().position(|l| l.contains(s)).unwrap();
+            (l, lines[l].find(s).unwrap())
+        };
+        // hover: the call as the compiler gives it, with `<T>` put in
+        let (l, c) = at("App.Db.all<Customer>");
+        assert_eq!(hover_text(&src, l, c + 8).as_deref(), Some("all<Customer>(query: Sql): Result<list<Customer>, SqlError>"));
+        // (`tx`'s type: the file type-checks with the project's other files)
+        let path = std::fs::canonicalize("../../examples/sql/src/Accounts.potion").unwrap();
+        let (l, c) = at("tx.run(");
+        let shown = match hover(&Docs::new(), Some(&path), &src, l, c + 4).unwrap().contents {
+            HoverContents::Markup(m) => m.value,
+            _ => String::new(),
+        };
+        assert!(shown.starts_with("```potion\nrun(query: Sql): Result<int, SqlError>\n```"), "{shown}");
+        let (l, c) = at("App.Db.transaction(");
+        assert_eq!(hover_text(&src, l, c + 9).as_deref(), Some("transaction<T, E>(work: (tx: server<Canned>) => Result<T, E>): Result<T, E | SqlError>"));
+        // completion: the four calls, not the package's `query`
+        let typing = src.replace("App.Db.all<Customer>(sql\"select id, name, email, tier from users where tier = ${tier}\");", "App.Db.");
+        let (l, c) = typing.lines().enumerate().find_map(|(i, t)| t.trim_end().ends_with("return App.Db.").then(|| (i, t.len()))).unwrap();
+        let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///A.potion".parse().unwrap() }, position: Position::new(l as u32, c as u32) };
+        let labels: Vec<String> = dot_completions(&typing, None, &tdp).unwrap().into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["all", "one", "run", "transaction"]);
     }
 
     #[test]
