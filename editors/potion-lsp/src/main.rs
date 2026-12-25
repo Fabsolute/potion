@@ -376,6 +376,7 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                 // Typed `.` with nothing known after it (`3.`): no keyword list.
                 let after_dot = p.context.as_ref().and_then(|c| c.trigger_character.as_deref()) == Some(".");
                 let items = sql_completions(docs, text, tdp)
+                    .or_else(|| annotation_completions(text, here.as_deref(), tdp))
                     .or_else(|| in_string_text(text, tdp).then(Vec::new))
                     .or_else(|| match_case_completions(text, here.as_deref(), tdp))
                     .or_else(|| spread_completions(text, here.as_deref(), tdp))
@@ -3422,6 +3423,158 @@ fn sql_definition(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<Locat
     Some(Location { uri: path_to_uri(&p.file)?, range })
 }
 
+/// The functions marked `@annotation<...>` in `src`: (module, name,
+/// `(params): result`), the module with its namespace.
+fn annotation_functions(src: &str) -> Vec<(String, String, String)> {
+    let Ok(tokens) = potion_fmt::tokenize(src) else { return Vec::new() };
+    let tokens: Vec<potion_fmt::Token> = tokens.into_iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
+    let txt = |k: usize| tokens.get(k).map_or("", |t| t.text.as_str());
+    let namespace = (txt(0) == "namespace").then(|| {
+        let mut n = String::new();
+        let mut k = 1;
+        while !matches!(txt(k), ";" | "") {
+            n.push_str(txt(k));
+            k += 1;
+        }
+        n
+    });
+    let mut out = Vec::new();
+    let mut module: Option<String> = None;
+    let mut depth = 0i32;
+    for k in 0..tokens.len() {
+        match txt(k) {
+            "{" => depth += 1,
+            "}" => {
+                depth -= 1;
+                if depth == 0 {
+                    module = None;
+                }
+            }
+            "module" if depth == 0 && tokens.get(k + 1).is_some_and(|t| t.kind == potion_fmt::Kind::Word) => {
+                let name = txt(k + 1);
+                module = Some(namespace.as_ref().map_or(name.to_string(), |n| format!("{n}.{name}")));
+            }
+            "@" if txt(k + 1) == "annotation" && depth == 1 => {
+                let Some(m) = module.clone() else { continue };
+                // the function below it: `... function name(params): result`
+                let Some(f) = (k..tokens.len()).find(|&j| txt(j) == "function") else { continue };
+                let Some(open) = (f..tokens.len()).find(|&j| txt(j) == "(") else { continue };
+                let end = (open..tokens.len()).find(|&j| matches!(txt(j), "->" | "{" | ";")).unwrap_or(tokens.len());
+                let mut sig = String::new();
+                for j in open..end {
+                    let t = txt(j);
+                    if !sig.is_empty() && !matches!(t, "," | ")" | ":" | "(" | "<" | ">" | ".") && !sig.ends_with(['(', '<', '.']) {
+                        sig.push(' ');
+                    }
+                    sig.push_str(t);
+                    if t == ":" || t == "," {
+                        sig.push(' ');
+                    }
+                }
+                out.push((m, txt(f + 1).to_string(), sig.replace("  ", " ")));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// After `@`: the functions marked `@annotation<...>` (as this file reaches
+/// them), and Core's `annotation` and `deprecated`.
+fn annotation_completions(text: &str, here: Option<&Path>, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
+    let line = text.lines().nth(tdp.position.line as usize)?;
+    let col = utf16_to_char_col(line, tdp.position.character as usize);
+    let chars: Vec<char> = line.chars().take(col).collect();
+    let mut k = chars.len();
+    while k > 0 && (chars[k - 1].is_alphanumeric() || chars[k - 1] == '_' || chars[k - 1] == '.') {
+        k -= 1;
+    }
+    if k == 0 || chars[k - 1] != '@' {
+        return None;
+    }
+    let r = resolve::resolve(text);
+    let mut items: Vec<CompletionItem> = Vec::new();
+    let mut push = |label: String, detail: String| {
+        if !items.iter().any(|i| i.label == label) {
+            items.push(CompletionItem { label, kind: Some(CompletionItemKind::FUNCTION), detail: Some(detail), ..Default::default() });
+        }
+    };
+    push("annotation".into(), "Core.annotation<Where>(): marks a function as an annotation".into());
+    push("deprecated".into(), "Core.deprecated(message: string): each call warns".into());
+    // The module whose block the place is in (its own functions bare).
+    let inside_module = {
+        let line0 = tdp.position.line as usize + 1;
+        let toks = potion_fmt::tokenize(text).unwrap_or_default();
+        let mut depth = 0i32;
+        let mut top: Option<(String, String)> = None;
+        let mut current = None;
+        for (j, t) in toks.iter().enumerate() {
+            if t.line > line0 {
+                break;
+            }
+            match t.text.as_str() {
+                "{" => {
+                    if depth == 0 {
+                        current = top.clone();
+                    }
+                    depth += 1;
+                }
+                "}" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        current = None;
+                    }
+                }
+                w if depth == 0 && matches!(w, "module" | "struct" | "server" | "supervisor" | "interface") => {
+                    top = toks.get(j + 1).map(|n| (w.to_string(), n.text.clone()));
+                }
+                _ => {}
+            }
+        }
+        current.filter(|(k, _)| k == "module").map(|(_, n)| n)
+    };
+    let own = r.as_ref().and_then(|r| r.module.as_ref().map(|(n, _)| n.clone())).filter(|n| inside_module.as_deref().is_some_and(|m| n.rsplit('.').next() == Some(m)));
+    let mut found: Vec<(String, String, String)> = annotation_functions(text);
+    if let Some(here) = here {
+        for (_, path) in project::modules(here) {
+            if path != here {
+                if let Some(src) = file_text_plain(&path) {
+                    found.extend(annotation_functions(&src));
+                }
+            }
+        }
+    }
+    found.extend(["Json"].iter().filter_map(|m| lib_file(m)).filter_map(|p| file_text_plain(&p)).flat_map(|s| annotation_functions(&s)));
+    for (module, f, sig) in found {
+        let detail = format!("{module}.{f}{sig}");
+        // as this file writes it: its own module's bare; a used function by
+        // its name; through `use M as X`; by the short name in reach
+        if own.as_deref() == Some(module.as_str()) || own.as_deref().is_some_and(|o| o.rsplit('.').next() == Some(module.as_str())) {
+            push(f.clone(), detail.clone());
+            continue;
+        }
+        let Some(r) = &r else { push(format!("{module}.{f}"), detail); continue };
+        for (name, m, func) in &r.use_fns {
+            if *m == module && *func == f {
+                push(name.clone(), detail.clone());
+            }
+        }
+        let mut label = module.clone();
+        for (alias, target) in &r.use_as {
+            if let Some(rest) = module.strip_prefix(target.as_str()) {
+                label = format!("{alias}{rest}");
+            }
+        }
+        if let Some((ns, short)) = module.rsplit_once('.') {
+            if r.namespace.as_deref() == Some(ns) || r.uses.iter().any(|(u, _)| u == ns) {
+                label = short.to_string();
+            }
+        }
+        push(format!("{label}.{f}"), detail);
+    }
+    Some(items)
+}
+
 fn sql_completions(docs: &Docs, text: &str, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
     let path = uri_to_path(&tdp.text_document.uri)?;
     let line0 = tdp.position.line as usize;
@@ -4002,7 +4155,18 @@ fn doc_comment(text: &str, r: &resolve::Resolved, sym_id: usize) -> String {
 fn compiler_doc(text: &str, line: usize) -> Option<String> {
     let tokens = potion::lexer::lex(text).ok()?;
     let first = tokens.iter().position(|t| t.span.line == line)?;
-    let own = tokens[first].doc.as_ref().map(|(_, d)| d.clone());
+    let mut own = tokens[first].doc.as_ref().map(|(_, d)| d.clone());
+    // `/// ...` then `@Http.get(...)` lines: the doc is on the first `@`.
+    let mut k = first;
+    while own.is_none() && k > 0 {
+        let prev_line = tokens[k - 1].span.line;
+        let start = tokens[..k].iter().rposition(|t| t.span.line < prev_line).map_or(0, |p| p + 1);
+        if !matches!(tokens[start].tok, potion::lexer::Tok::At) {
+            break;
+        }
+        own = tokens[start].doc.as_ref().map(|(_, d)| d.clone());
+        k = start;
+    }
     // `partial module P`: where the other parts start their own `P`.
     use potion::lexer::Tok;
     let header = |k: usize| -> Option<String> {
@@ -4250,6 +4414,11 @@ fn unused_warning(message: &str) -> bool {
     message.contains(" is never used") || message.contains(" never called")
 }
 
+/// "`Web.Http.old` is deprecated: use get": a call of a `@deprecated` function.
+fn deprecated_warning(message: &str) -> bool {
+    message.starts_with('`') && (message.contains("` is deprecated: ") || message.ends_with("` is deprecated"))
+}
+
 #[cfg(test)]
 pub fn diagnostics(text: &str) -> Vec<Diagnostic> {
     diagnostics_for(None, text)
@@ -4260,12 +4429,17 @@ pub fn diagnostics_for(path: Option<&Path>, text: &str) -> Vec<Diagnostic> {
         Ok(warnings) => warnings
             .into_iter()
             .map(|w| Diagnostic {
-                range: warning_range(text, w.span.line, w.span.col),
+                range: if deprecated_warning(&w.message) { dotted_name_range(text, w.span.line, w.span.col) } else { warning_range(text, w.span.line, w.span.col) },
                 severity: Some(DiagnosticSeverity::WARNING),
                 source: Some("potion".into()),
                 // Editors grey out unused code: only the "never used" warnings
                 // (not "this loop may never end").
-                tags: unused_warning(&w.message).then(|| vec![DiagnosticTag::UNNECESSARY]),
+                // and strike out a call of a `@deprecated` function
+                tags: if unused_warning(&w.message) {
+                    Some(vec![DiagnosticTag::UNNECESSARY])
+                } else {
+                    deprecated_warning(&w.message).then(|| vec![DiagnosticTag::DEPRECATED])
+                },
                 message: w.message,
                 ..Default::default()
             })
@@ -4318,6 +4492,17 @@ fn place_collision(path: &Path, text: &str, d: &mut Diagnostic) {
 }
 
 /// An unused function: its name. A `use` line: the whole line up to `;`.
+/// The whole name at a place: `H.old` of `H.old(1)`, from its `H`.
+fn dotted_name_range(text: &str, line: usize, col: usize) -> Range {
+    let tokens = potion_fmt::tokenize(text).unwrap_or_default();
+    let Some(mut end) = tokens.iter().position(|t| (t.line, t.col + 1) == (line, col)) else { return span_range(text, line, col) };
+    let start = end;
+    while tokens.get(end + 1).is_some_and(|t| t.text == ".") && tokens.get(end + 2).is_some_and(|t| t.kind == potion_fmt::Kind::Word) {
+        end += 2;
+    }
+    Range::new(token_range(text, &tokens[start]).start, token_range(text, &tokens[end]).end)
+}
+
 fn warning_range(text: &str, line: usize, col: usize) -> Range {
     let tokens = potion_fmt::tokenize(text).unwrap_or_default();
     let at = tokens.iter().position(|t| (t.line, t.col + 1) == (line, col));
@@ -5721,6 +5906,39 @@ mod tests {
         assert!(labels.starts_with(&["id".to_string(), "name".to_string()]) && labels.contains(&"orders".to_string()), "{labels:?}");
         // not in a query
         assert!(sql_definition(&docs, &at("export function adults", 20)).is_none());
+    }
+
+    #[test]
+    fn annotations() {
+        let path = std::fs::canonicalize("../../examples/Annotations.potion").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let uri = path_to_uri(&path).unwrap();
+        let docs = Docs::from([(uri.to_string(), text.clone())]);
+        let at = |needle: &str, off: usize| {
+            let (l, line) = text.lines().enumerate().find(|(_, t)| t.contains(needle) && !t.trim_start().starts_with("//")).unwrap();
+            (l, line.find(needle).unwrap() + off)
+        };
+        let shown = |needle: &str, off: usize| {
+            let (l, c) = at(needle, off);
+            match hover(&docs, Some(&path), &text, l, c).map(|h| h.contents) {
+                Some(HoverContents::Markup(m)) => m.value,
+                _ => String::new(),
+            }
+        };
+        // the annotation's function, with its doc above its own `@annotation`
+        assert!(shown("@Shop.get(\"/orders/{id}\")", 7).contains("export function get(path: string): Route"));
+        assert!(shown("@Shop.get(\"/orders/{id}\")", 7).contains("A route of a struct's function"));
+        assert!(shown("@Shop.column", 8).contains("column(name: string)"));
+        assert!(shown("@deprecated", 4).contains("function deprecated(message: string)"));
+        assert!(shown("@annotation<Field>", 3).contains("function annotation<Where>()"));
+        // after `@`: annotations, and Core's two
+        let typing = text.replace("    @Shop.get(\"/orders\")", "    @");
+        let (l, _) = text.lines().enumerate().find(|(_, t)| *t == "    @Shop.get(\"/orders\")").unwrap();
+        let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(l as u32, 5) };
+        let labels: Vec<String> = annotation_completions(&typing, Some(&path), &tdp).unwrap().into_iter().map(|i| i.label).collect();
+        assert!(["annotation", "deprecated", "Shop.get", "Shop.column", "Json.name"].iter().all(|n| labels.iter().any(|l| l == n)), "{labels:?}");
+        // a call of a `@deprecated` function is struck out
+        assert!(deprecated_warning("`Orders.all` is deprecated: ask for one order") && !deprecated_warning("function `f` is never used"));
     }
 
     #[test]

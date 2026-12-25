@@ -130,7 +130,8 @@ pub fn files(path: &Path) -> Vec<PathBuf> {
             let p = e.path();
             let name = e.file_name().to_string_lossy().to_string();
             if p.is_dir() {
-                if !(name.starts_with('.') || name == "_build" || name == "target") {
+                // (not another project's folder: its modules are its own)
+                if !(name.starts_with('.') || name == "_build" || name == "target" || p.join("potion.toml").is_file()) {
                     walk(&p, out);
                 }
             } else if name.ends_with(".potion") {

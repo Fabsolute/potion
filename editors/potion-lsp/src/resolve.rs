@@ -2315,6 +2315,35 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             lib_calls.insert(k, ("Core".to_string(), name.to_string()));
         }
     }
+    // `@Http.get(...)`, `@get(...)` after `use Http.get;`, `@deprecated(...)`:
+    // the annotation's function.
+    for at in 0..tokens.len() {
+        if txt(at) != "@" || !tokens.get(at + 1).is_some_and(is_ident) {
+            continue;
+        }
+        let mut segs = vec![at + 1];
+        while txt(segs[segs.len() - 1] + 1) == "." && tokens.get(segs[segs.len() - 1] + 2).is_some_and(is_ident) {
+            segs.push(segs[segs.len() - 1] + 2);
+        }
+        let last = *segs.last().unwrap();
+        let name = txt(last).to_string();
+        if segs.len() > 1 {
+            let module = segs[..segs.len() - 1].iter().map(|&s| txt(s)).collect::<Vec<_>>().join(".");
+            refs.remove(&last);
+            lib_calls.remove(&last);
+            remote.insert(segs[segs.len() - 2], (module.clone(), None));
+            remote.insert(last, (module, Some(name)));
+        } else if use_fns.iter().any(|(n, _, _)| *n == name) {
+            // (the pass below links it)
+        } else if let Some(&sym) = functions.get(&name) {
+            remote.remove(&last);
+            refs.insert(last, sym);
+        } else if matches!(name.as_str(), "annotation" | "deprecated") {
+            refs.remove(&last);
+            remote.remove(&last);
+            lib_calls.insert(last, ("Core".to_string(), name));
+        }
+    }
     // A used function's name (`text(...)`, `xs |> text()`, `text` as a
     // value) and an alias's prefix (`W.Http`), where nothing nearer has it.
     for j in 0..tokens.len() {
