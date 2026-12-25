@@ -1585,6 +1585,45 @@ module Cross {
     }
 }
 
+/// Matching, testing and reading struct values needs no struct module
+/// loaded: a `Circle | Square` match given a `Square` leaves `Circle`
+/// unloaded. (Every other check loads all modules first.)
+#[test]
+fn struct_matches_load_no_other_module() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"struct Circle(r: float);
+struct Square(side: float);
+
+module Shapes {
+    export function area(s: Circle | Square): float {
+        return match (s) {
+            Circle(r) -> 3.0 * r * r,
+            Square(side) -> side * side,
+        };
+    }
+
+    export function radius(s: Circle | Square): float {
+        if (let Circle(r) = s) {
+            return r;
+        }
+        return -1.0;
+    }
+
+    export function side(s: Square): float -> s.side;
+}
+"#;
+    let dir = out_dir("struct-loading");
+    build_files(&[("Shapes.potion", src)], &potion::Options::default(), &dir);
+    let script = "S = 'Potion.Square':'$potion_new'(2.0), \
+                  io:format(\"~p~n\", [{'Potion.Shapes':area(S), 'Potion.Shapes':radius(S), 'Potion.Shapes':side(S), code:is_loaded('Potion.Circle')}]), \
+                  halt().";
+    let out = Command::new("erl").args(["-noshell", "-pa"]).arg(&dir).args(["-eval", script]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{4.0,-1.0,2.0,false}", "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 /// Struct values sort as records do on the BEAM, in Rust too: by module,
 /// then by record name, then by their fields in the order the struct lists
 /// them (`Pair` by `z` first); after tuples, before lists.
