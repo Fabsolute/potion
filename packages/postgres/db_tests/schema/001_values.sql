@@ -1,6 +1,7 @@
 create extension if not exists postgis;
 create extension if not exists citext;
 create extension if not exists ltree;
+create extension if not exists hstore;
 
 create type tier as enum ('free', 'pro', 'on hold');
 create domain email as text check (value like '%@%');
@@ -52,5 +53,7 @@ create table places (
     ips inet[],
     path ltree,
     paths ltree[],
-    took interval
+    took interval,
+    extra hstore,
+    extras hstore[]
 );

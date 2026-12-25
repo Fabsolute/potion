@@ -19,6 +19,7 @@ extern sql {
     type email as Email;
     type inet as string;
     type ltree as string;
+    type hstore;
 }
 
 struct Samples(

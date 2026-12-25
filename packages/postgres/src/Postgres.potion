@@ -18,22 +18,22 @@ extern module application {
 /// `url` is `postgres://user:password@host:5432/name` (see the README for
 /// what may follow a `?`). `pool_size` is how many connections are open,
 /// so how many queries run at once. A query that takes longer than
-/// `timeout` milliseconds raises. `binary_types` names the types that
-/// `extern sql` declares as `bytes` (`type geometry;`), for all pools of the
-/// program; a type that is not named is read and sent as its text (`type
-/// inet as string;`).
+/// `timeout` milliseconds raises. The types of the program's `extern sql`
+/// are read and sent as declared there, `bytes` or `string`, and any other
+/// type as its text; `binary_types` names more types to read as `bytes`,
+/// for all pools of the program.
 extern server Postgres(
     url: string,
     pool_size: int = 10,
     timeout: int = 15_000,
-    binary_types: list<string> = ["geometry", "geography"]
+    binary_types: list<string> = []
 ): SqlDatabase {
     // The pool is the process. It starts at once and connects behind: a
     // database that cannot be reached is logged and tried again.
     function start(db: Postgres, name: atom): Result<pid<void>, unknown> {
         const options = Url.options(db.url)?;
         application.ensure_all_started(#postgrex)?;
-        Types.add_binary(db.binary_types);
+        Types.add_binary([...db.binary_types, ...[(name, form) in Sql.declared_types() if form == #bytes -> name]]);
         Queries.set_timeout(name, db.timeout);
         return Postgrex.start_link([
             (#name, name),
@@ -51,4 +51,9 @@ extern server Postgres(
     /// savepoint: its `Error` undoes its own work only.
     export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> ->
         Queries.transaction(connection, work);
+
+    /// What `potion migrate` runs each file in: a transaction without the
+    /// time limit.
+    export function migration_transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> ->
+        Queries.unlimited(connection, work);
 }

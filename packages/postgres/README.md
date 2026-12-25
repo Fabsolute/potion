@@ -37,8 +37,8 @@ schema = "migrations"
 ```
 
 `potion migrate` (or `bin/<name> migrate` in a release) then applies the
-files of `migrations/` to the database. A file must finish within
-`timeout`, and so must a run that waits for another one.
+files of `migrations/` to the database. `timeout` does not count for them:
+a long migration runs to its end.
 
 It needs Erlang/OTP 29 or newer, as Potion does, and Elixir's Mix to fetch
 Postgrex. It is tested with Postgres 16.
@@ -50,7 +50,7 @@ Postgrex. It is tested with Postgres 16.
 | `url` | | the database, see below |
 | `pool_size` | `10` | how many connections are open: how many queries run at once |
 | `timeout` | `15_000` | milliseconds a query, or a whole transaction, may take; then it raises and its connection is closed |
-| `binary_types` | `["geometry", "geography"]` | the SQL types read and sent as `bytes` (see [Types](#types)) |
+| `binary_types` | `[]` | more SQL types to read and send as `bytes` (see [Types](#types)) |
 
 `Postgres.start(url: ...)` starts a pool without a supervisor, for a script
 or a test; it ends with the process that started it.
@@ -90,10 +90,11 @@ lists them. In particular:
   `timestamptz`, and dates before the year 0 have no Potion value: reading
   one gives `Error((#read, ...))`.
 - JSON's `null` is `#null`, and NULL is `#none`.
-- A type declared in `extern sql` `as string` (`type inet as string;`) needs
-  nothing more. One declared without (`type geometry;`), which is `bytes`,
-  must be in `binary_types`, unless it is PostGIS's `geometry` or
-  `geography`. The names count for every pool of the program.
+- A type declared in `extern sql` is read and sent as it is declared there:
+  `type geometry;` as `bytes`, `type inet as string;` as its text. A type
+  that is not declared is text, which only `unchecked` queries can read;
+  `binary_types` names those to have as `bytes` instead, for every pool of
+  the program.
 
 ## Errors
 

@@ -8,7 +8,9 @@ module ValuesTest {
     test "every type, there and back" {
         db();
         const key = "9b2f0a9e-1c5e-4c8e-9a53-0d6b4f1c2d3e";
-        const Ok(at) = DateTime.parse("2026-12-25T18:30:00.123Z") else { raise "no"; };
+        const Ok(at) = DateTime.parse("2026-12-25T18:30:00.123Z") else {
+            raise "no";
+        };
         const doc: Json = {"a": [1, 2.5, #null, "é\"\\"], "b": {}};
         const s = Samples(
             small: Ok(-32_768), big: Ok(9_223_372_036_854_775_807), real4: Ok(1.5), real8: Ok(0.1),
@@ -47,7 +49,9 @@ module ValuesTest {
 
     test "arrays" {
         db();
-        const Ok(at) = DateTime.parse("1969-12-31T23:59:59.999Z") else { raise "no"; };
+        const Ok(at) = DateTime.parse("1969-12-31T23:59:59.999Z") else {
+            raise "no";
+        };
         const docs: list<Json> = [#null, 1, "a", {"b": [true]}];
         const l = Lists(
             smalls: Ok([1, -2]), ints: Ok([]), bigs: Ok([5_000_000_000]), reals: Ok([1.5, 2.0]),
@@ -96,9 +100,13 @@ module ValuesTest {
 
     test "times: microseconds are cut, infinity is no date" {
         db();
-        const Ok(late) = App.Db.one<DateTime>(unchecked sql"select '2026-12-25 18:30:00.123999+03'::timestamptz") else { raise "no"; };
+        const Ok(late) = App.Db.one<DateTime>(unchecked sql"select '2026-12-25 18:30:00.123999+03'::timestamptz") else {
+            raise "no";
+        };
         assert Option.map(late, (t) => t.to_string()) == Ok("2026-12-25T15:30:00.123Z");
-        const Ok(early) = App.Db.one<DateTime>(unchecked sql"select '1960-01-01 00:00:00.123999Z'::timestamptz") else { raise "no"; };
+        const Ok(early) = App.Db.one<DateTime>(unchecked sql"select '1960-01-01 00:00:00.123999Z'::timestamptz") else {
+            raise "no";
+        };
         assert Option.map(early, (t) => t.to_string()) == Ok("1960-01-01T00:00:00.123Z");
         assert const Error((#read, _)) = App.Db.one<DateTime>(unchecked sql"select 'infinity'::timestamptz as t");
         assert const Error((#read, _)) = App.Db.one<Date>(unchecked sql"select '-infinity'::date as d");
@@ -144,6 +152,13 @@ module ValuesTest {
         assert App.Db.one<string>(unchecked sql"select st_astext(at) from places") == Ok(Ok("POINT(13.19 55.7)"));
         assert App.Db.run(sql"update places set shapes = ${[here, here]}") == Ok(1);
         assert App.Db.one<list<Point>>(unchecked sql"select shapes from places") == Ok(Ok([here, here]));
+        // hstore's binary form: how many pairs, and each key and value
+        // after its length. The pool knows it is `bytes` from `extern sql`.
+        const pair = bytes[i32(1), i32(1), "a", i32(2), "bc"];
+        assert App.Db.run(sql"update places set extra = ${pair}, extras = ${[pair]}") == Ok(1);
+        assert App.Db.one<string>(unchecked sql"select extra::text || extras::text from places") == Ok(Ok("\"a\"=>\"bc\"{\"\\\"a\\\"=>\\\"bc\\\"\"}"));
+        assert App.Db.one<Option<bytes>>(sql"select extra from places") == Ok(Ok(Ok(pair)));
+        assert App.Db.one<Option<list<bytes>>>(sql"select extras from places") == Ok(Ok(Ok([pair])));
         // Arrays of arrays, and one whose first index is not 1.
         assert App.Db.one<list<list<string>>>(unchecked sql"select '{{::1,::2},{::3,::4}}'::inet[]") == Ok(Ok([["::1", "::2"], ["::3", "::4"]]));
         assert App.Db.one<list<string>>(unchecked sql"select '[0:1]={::1,::2}'::inet[]") == Ok(Ok(["::1", "::2"]));

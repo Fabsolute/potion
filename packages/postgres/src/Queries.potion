@@ -1,7 +1,7 @@
 namespace PotionPostgres;
 
 extern elixir module Postgrex {
-    unchecked function query(connection: unknown, text: string, params: list<unknown>, options: list<(atom, int)>): Result<QueryResult, unknown>;
+    unchecked function query(connection: unknown, text: string, params: list<unknown>, options: list<(atom, int | #infinity)>): Result<QueryResult, unknown>;
 }
 extern elixir module Postgrex.Result as PostgrexResult {
     struct QueryResult(columns: list<string> | #nil, rows: list<list<unknown>> | #nil, num_rows: int | #nil);
@@ -10,7 +10,7 @@ extern elixir module Postgrex.Error as PostgrexError {
     struct QueryError(postgres: map<atom, unknown> | #nil);
 }
 extern elixir module DBConnection {
-    unchecked function transaction(connection: unknown, work: (unknown) => unknown, options: list<(atom, int)>): Result<unknown, unknown>;
+    unchecked function transaction(connection: unknown, work: (unknown) => unknown, options: list<(atom, int | #infinity)>): Result<unknown, unknown>;
     // Never returns: it leaves `transaction`'s `work`.
     unchecked function rollback(connection: unknown, reason: unknown): unknown;
 }
@@ -56,19 +56,27 @@ module Queries {
         count: match (result.num_rows) {
             #nil -> 0,
             n: int -> n,
-        }
-    );
+        });
 
     export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> match (connection) {
         (#in_transaction, _, _) -> in_savepoint(connection, work),
-        _ -> in_transaction(connection, work),
+        _ -> {
+            const (pool, timeout) = reached(connection);
+            return in_transaction(pool, timeout, work);
+        },
     };
 
+    // A file of `potion migrate` takes as long as it takes: its statements,
+    // and the wait for another run that has the lock.
+    export function unlimited(pool: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> ->
+        in_transaction(pool, #infinity, work);
+
     // Postgrex takes the pool's name, or the connection of a transaction,
-    // which goes to `work` with the pool's time limit.
-    function reached(connection: unknown): (unknown, int) {
+    // which goes to `work` with its time limit.
+    function reached(connection: unknown): (unknown, int | #infinity) {
         return match (connection) {
             (#in_transaction, conn, timeout: int) -> (conn, timeout),
+            (#in_transaction, conn, _) -> (conn, #infinity),
             name -> match (persistent_term.get((#potion_postgres_timeout, name), 15_000)) {
                 timeout: int -> (name, timeout),
                 _ -> (name, 15_000),
@@ -76,8 +84,7 @@ module Queries {
         };
     }
 
-    function in_transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
-        const (pool, timeout) = reached(connection);
+    function in_transaction(pool: unknown, timeout: int | #infinity, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
         // What `work` raises is taken out as a value: an error that comes
         // out of `DBConnection.transaction` is then its own, from `begin`
         // or from the commit.
