@@ -87,7 +87,7 @@ module Impure {
 | Lib `String` | `split`, `join`, `contains`, `to_bytes` | `length`, `upper`, `lower`, `trim` | |
 | Lib `Bytes` | `size`, `slice`, `concat`, `to_hex`, `from_hex`, `to_string` | | |
 | Lib `Json` | `decode`, `encode` | of maps, `Json`, `Date`, `DateTime` | |
-| Lib, other | | `Map`, `Atom`, `Keyword`, `Stream`, `Iterable`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `Task`, `DateTime.now`, `Date.today` |
+| Lib, other | | `Map`, `Atom`, `Keyword`, `Stream`, `Iterable`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `IO`, `Task`, `DateTime.now`, `Date.today` |
 
 - Loops count their rounds like calls (see below), so a long loop moves to
   a dirty scheduler and does not block the normal ones. It has no time

@@ -333,7 +333,7 @@ case "${{1:-}}" in
             exit 1
         fi
         distribution
-        exec "$BINDIR/erlexec" -boot "$BOOT" ${{CONFIG:+-config "$CONFIG"}} -noshell +pc unicode \
+        exec "$BINDIR/erlexec" -boot "$BOOT" ${{CONFIG:+-config "$CONFIG"}} -noshell +pc unicode -kernel standard_io_encoding unicode \
             -kernel inet_dist_use_interface "{{127,0,0,1}}" \
             -eval "$(start_node), $(releases), $(start_app permanent)."
         ;;
@@ -349,7 +349,7 @@ case "${{1:-}}" in
         for a in "$@"; do
             if [ -z "$ARGS" ]; then ARGS="$a"; else ARGS="$ARGS, $a"; fi
         done
-        exec "$BINDIR/erlexec" -boot "$BOOT" ${{CONFIG:+-config "$CONFIG"}} -noshell +pc unicode \
+        exec "$BINDIR/erlexec" -boot "$BOOT" ${{CONFIG:+-config "$CONFIG"}} -noshell +pc unicode -kernel standard_io_encoding unicode \
             -eval "$START io:format(\"~tp~n\", ['Potion.$MODULE':'$FUNCTION'($ARGS)]), halt()."
         ;;
     update)
@@ -361,7 +361,7 @@ case "${{1:-}}" in
         SASL="$(ls -d "$ROOT"/lib/sasl-*/ebin | head -n 1)"
         HOME="$VAR"
         export HOME
-        exec "$BINDIR/erlexec" -boot "$ROOT/releases/$VSN/start_clean" -noshell +pc unicode \
+        exec "$BINDIR/erlexec" -boot "$ROOT/releases/$VSN/start_clean" -noshell +pc unicode -kernel standard_io_encoding unicode \
             -pa "$ROOT/releases/$VSN/potion" -pa "$SASL" \
             -kernel inet_dist_use_interface "{{127,0,0,1}}" \
             -eval "potion_update:main()" -extra "$ROOT" "$NAME" "$VSN" "$@"

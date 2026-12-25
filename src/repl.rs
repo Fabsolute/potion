@@ -1005,7 +1005,7 @@ fn start_vm(setup: &Setup, printer: Printer) -> Result<Vm, String> {
         crate::erlc(&file, &helper)?;
     }
     let mut child = std::process::Command::new(&setup.erl)
-        .args(["-noshell", "+pc", "unicode", "-pa"])
+        .args(["-noshell", "+pc", "unicode", "-kernel", "standard_io_encoding", "unicode", "-pa"])
         .arg(&setup.out_dir)
         .arg("-pa")
         .arg(&helper)

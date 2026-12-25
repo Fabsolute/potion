@@ -2762,13 +2762,17 @@ fn lib_io() {
     for (file, text) in [("Prints.potion", src), ("Own.potion", own), ("Printing.potion", &read_example("Printing.potion"))] {
         std::fs::write(dir.join(file), text).unwrap();
     }
-    let run = |args: [&str; 3]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).env("LC_ALL", "C.UTF-8").current_dir(&dir).output().unwrap();
+    let run_in = |locale: &str, args: [&str; 3]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).env("LC_ALL", locale).current_dir(&dir).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
     };
+    let run = |args: [&str; 3]| run_in("C.UTF-8", args);
     // (`potion run` prints the call's value too: `ok`.)
     assert_eq!(run(["run", "Prints.potion", "all"]), "çay ☕\na\nb\noff\nok\n");
+    // UTF-8 whatever the locale (the BEAM alone would write `ç` as a latin1
+    // byte and `☕` as `\x{2615}`).
+    assert_eq!(run_in("C", ["run", "Prints.potion", "all"]), "çay ☕\na\nb\noff\nok\n");
     assert_eq!(run(["run", "Own.potion", "f"]), "own\nok\n");
     assert_eq!(run(["run", "Printing.potion", "receipt"]), "Receipt\n- tea: 30 kr\n- coffee: 45 kr\nTotal: 75 kr\nok\n");
     let elixir = "extern elixir module IO { function puts(text: string): #ok; }\nmodule E { export function f(): #ok { return IO.puts(\"x\"); } }";

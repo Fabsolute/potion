@@ -3508,6 +3508,10 @@ module LibTour {
 - `IO.print` writes text to the standard output as it is, and `IO.println`
   ends the line after it. Both take a `string`; another value goes into one
   first: `IO.println("${count} cups")`. Pure functions cannot call them.
+  The text goes out as UTF-8 whatever the locale: `potion run`, `potion
+  start`, `potion test`, `potion repl` and releases start the BEAM with
+  `-kernel standard_io_encoding unicode` (with a C locale the BEAM alone
+  would write `ç` as one latin1 byte and `☕` as `\x{2615}`).
 - `Math` computes as Erlang's `math` does (angles in radians), and a result
   that is not a finite number raises `badarith`: `Math.sqrt(-1.0)`,
   `Math.log(0.0)`, `Math.exp(1000.0)`, `Math.asin(2.0)`. `atan2(y, x)` takes

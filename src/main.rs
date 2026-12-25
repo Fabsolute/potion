@@ -596,7 +596,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         let p = project.as_ref().unwrap();
         let call = format!("{}io:format(\"started ~s (stop with Ctrl-C)~n\", [{}]).", start_app.unwrap_or_default(), potion::codegen::atom(&p.name));
         let status = Command::new(&erl)
-            .args(["-noshell", "+pc", "unicode", "-pa"])
+            .args(["-noshell", "+pc", "unicode", "-kernel", "standard_io_encoding", "unicode", "-pa"])
             .arg(out_dir)
             .args(dep_paths.iter().flat_map(|p| [std::ffi::OsStr::new("-pa"), p.as_os_str()]))
             .args(&boot)
@@ -627,8 +627,10 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         fargs.join(", ")
     );
     let status = Command::new(&erl)
-        // `+pc unicode`: print UTF-8 binaries (strings) as text.
-        .args(["-noshell", "+pc", "unicode", "-pa"])
+        // `+pc unicode`: print UTF-8 binaries (strings) as text. Text goes
+        // out as UTF-8 whatever the locale, as Elixir does: with a C locale the
+        // BEAM would write `ç` as one latin1 byte and `☕` as `\x{2615}`.
+        .args(["-noshell", "+pc", "unicode", "-kernel", "standard_io_encoding", "unicode", "-pa"])
         .arg(out_dir)
         .args(dep_paths.iter().flat_map(|p| [std::ffi::OsStr::new("-pa"), p.as_os_str()]))
         .args(&boot)
@@ -699,7 +701,7 @@ fn run_tests(erl: &str, out_dir: &Path, dep_paths: &[PathBuf], env_vars: &[(Stri
         .collect();
     let call = format!("{config}{started}'Potion.test@':main([{}]).", list.join(", "));
     let mut child = Command::new(erl)
-        .args(["-noshell", "+pc", "unicode", "-pa"])
+        .args(["-noshell", "+pc", "unicode", "-kernel", "standard_io_encoding", "unicode", "-pa"])
         .arg(out_dir)
         .args(dep_paths.iter().flat_map(|p| [std::ffi::OsStr::new("-pa"), p.as_os_str()]))
         .args(boot)
@@ -831,7 +833,7 @@ fn watch(
         );
         let mut child = Command::new(&erl)
             // `+Bd`: Ctrl-C stops the system (no break menu).
-            .args(["-noshell", "+pc", "unicode", "+Bd", "-pa"])
+            .args(["-noshell", "+pc", "unicode", "-kernel", "standard_io_encoding", "unicode", "+Bd", "-pa"])
             .arg(out_dir)
             .arg("-pa")
             .arg(&helper)
