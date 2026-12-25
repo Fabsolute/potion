@@ -1,7 +1,7 @@
-{attribute,9,module,'Potion.erlang@'}.
-{attribute,10,export,[{attempt,1},{reraise,1},{take_exit,1},{less,2}]}.
-{function,13,attempt,1,[{clause,13,[{var,13,'Work'}],[],[{'try',14,[{call,14,{var,14,'Work'},[]}],[{clause,15,[{var,15,'Value'}],[],[{tuple,15,[{atom,15,ok},{var,15,'Value'}]}]}],[{clause,17,[{tuple,17,[{var,17,'Class'},{var,17,'Reason'},{var,17,'Stack'}]}],[],[{tuple,17,[{atom,17,error},{tuple,17,[{var,17,'Class'},{var,17,'Reason'},{var,17,'Stack'}]}]}]}],[]}]}]}.
-{function,21,reraise,1,[{clause,21,[{tuple,21,[{var,21,'Class'},{var,21,'Reason'},{var,21,'Stack'}]}],[],[{call,21,{remote,21,{atom,21,erlang},{atom,21,raise}},[{var,21,'Class'},{var,21,'Reason'},{var,21,'Stack'}]}]}]}.
-{function,24,take_exit,1,[{clause,24,[{var,24,'Pid'}],[],[{'receive',25,[{clause,26,[{tuple,26,[{atom,26,'EXIT'},{var,26,'Pid'},{var,26,'_'}]}],[],[{atom,26,ok}]}],{integer,27,0},[{atom,27,ok}]}]}]}.
-{function,32,less,2,[{clause,32,[{var,32,'A'},{var,32,'B'}],[],[{op,32,'<',{var,32,'A'},{var,32,'B'}}]}]}.
-{eof,33}.
+{attribute,12,module,'Potion.erlang@'}.
+{attribute,13,export,[{attempt,1},{reraise,1},{take_exit,1},{less,2}]}.
+{function,16,attempt,1,[{clause,16,[{var,16,'Work'}],[],[{'try',17,[{call,17,{var,17,'Work'},[]}],[{clause,18,[{var,18,'Value'}],[],[{tuple,18,[{atom,18,ok},{var,18,'Value'}]}]}],[{clause,20,[{tuple,20,[{var,20,'Class'},{var,20,'Reason'},{var,20,'Stack'}]}],[],[{tuple,20,[{atom,20,error},{tuple,20,[{var,20,'Class'},{var,20,'Reason'},{var,20,'Stack'}]}]}]}],[]}]}]}.
+{function,24,reraise,1,[{clause,24,[{tuple,24,[{var,24,'Class'},{var,24,'Reason'},{var,24,'Stack'}]}],[],[{call,24,{remote,24,{atom,24,erlang},{atom,24,raise}},[{var,24,'Class'},{var,24,'Reason'},{var,24,'Stack'}]}]}]}.
+{function,27,take_exit,1,[{clause,27,[{var,27,'Pid'}],[],[{'receive',28,[{clause,29,[{tuple,29,[{atom,29,'EXIT'},{var,29,'Pid'},{var,29,'_'}]}],[],[{atom,29,ok}]}],{integer,30,0},[{atom,30,ok}]}]}]}.
+{function,35,less,2,[{clause,35,[{var,35,'A'},{var,35,'B'}],[],[{op,35,'<',{var,35,'A'},{var,35,'B'}}]}]}.
+{eof,36}.
