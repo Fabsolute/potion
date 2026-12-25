@@ -1205,6 +1205,70 @@ module Totals {
   with (`x * 2`), nor compared with `==` to a literal: those depend on what
   `T` is when the program runs.
 
+### Iterable
+
+```potion
+struct Page<A>(rows: list<A>, number: int): Iterable<A> {
+    export function iterate<A>(p: Page<A>): stream<A> -> Stream.from(p.rows);
+}
+
+module Reports {
+    export function total(xs: Iterable<int>): int {
+        let sum = 0;
+        for (const x in xs) {
+            sum += x;
+        }
+        return sum;
+    }
+
+    export function count<T: Iterable<int>>(xs: T): int -> List.length([x in xs -> x]);
+
+    export function demo(): (list<string>, map<string, int>, int, int, int, int) {
+        const page = Page(["tea", "coffee"], 1);
+        const upper = [drink in page -> String.upper(drink)];
+        const sizes = {drink in page -> [drink]: String.length(drink)};
+        return (upper, sizes, total([1, 2]), total(Stream.range(1, 4)), total(Page([5, 6], 2)), count(Page([7, 8, 9], 3)));
+    }
+}
+```
+
+- `Iterable<Item>` is the lib's interface that `for` goes over
+  (lib/Iterable.potion): `interface Iterable<Item> for T { function
+  iterate(c: T): stream<Item>; }`. A struct implements it with an `iterate`
+  that gives its elements as a [stream](#streams). `for (const row in
+  page)`, `[row in page -> v]` and `{row in page -> k: v}` call it once,
+  when the source is evaluated, and go over the stream it gives.
+- `iterate` gives a stream, not one element and the rest, so a struct need
+  not carry its position, and every function of `Stream` makes one:
+  `Stream.from(xs)`, `Stream.unfold`, `Stream.iterate` (an endless one, for a
+  `for` with `break`), `Stream.map`.
+- Lists, maps and streams implement it too: lib/Core.potion declares
+  `native type list<T>: Iterable<T>`, `map<K, V>: Iterable<(K, V)>` (its
+  `(key, value)` pairs, in the order a `for` over the map takes them) and
+  `stream<T>: Iterable<T>`, and the compiler implements them. So a
+  parameter `xs: Iterable<int>` takes `[1, 2]`, a `stream<int>` and a
+  `Page<int>`, a `list<Iterable<int>>` may hold all three, and `<T:
+  Iterable<int>>` takes them too. No other interface works this way for the
+  built-in types.
+- When the static type is a list, a map, a stream or a range, `for` goes
+  over it directly, as before, with no stream.
+- On an `Iterable` value, `xs.iterate()`, `Iterable.iterate(xs)` and
+  `Iterable.iterate` as a function value give its stream. A list itself has
+  no `iterate` to call: `Stream.from(xs)` makes its stream.
+- `for` uses the lib's `Iterable`, never another one: a program declaration
+  named `Iterable` is an error, and one in a namespace (`App.Iterable`) is
+  an ordinary interface that `for` does not go over.
+- A server cannot implement it, and an `Iterable` cannot be compared with
+  `==` (it may be a stream), be in an `extern` declaration, or form a union
+  with a list, a map, a stream, a function type, a struct or another
+  interface. It has no JSON form (it may be a stream: read or write a
+  list), and like other interfaces it is not usable in pure functions,
+  and neither is a `for` over a struct there.
+- On the BEAM an `Iterable` value is the list, map, stream or struct
+  itself. A `for` over a struct calls its module's `iterate`
+  (`'Potion.Page':iterate(P)`); over an `Iterable` value or a `T`, the
+  interface runtime gives the stream from the value.
+
 ## Processes
 
 ```potion
@@ -1997,9 +2061,10 @@ module Loops {
   they can, for that round (the next element comes fresh). `for (x in xs)`
   is an error that shows `for (const x in xs)`.
 - Sources: a list, a map (its elements are `(key, value)`), a
-  [stream](#streams), or a range of numbers `lo..hi`, both ends included;
-  a range whose end is below its start is empty. Ranges exist only as a
-  `for` source.
+  [stream](#streams), a range of numbers `lo..hi`, both ends included (a
+  range whose end is below its start is empty), or a value of a struct
+  that implements [`Iterable`](#iterable), which goes over the stream its
+  `iterate` gives. Ranges exist only as a `for` source.
 - `x in xs, y in ys`: the later sources run for every element of the
   earlier ones, and see their names. In a statement one `const` or `let`
   covers them all: `for (let x in xs, y in ys)`.

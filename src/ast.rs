@@ -224,6 +224,9 @@ impl Type {
             // (A server may implement one too.)
             (Type::Interface(..), Type::Struct(..) | Type::Interface(..) | Type::Map(..) | Type::Pid(_) | Type::Server(_))
             | (Type::Struct(..) | Type::Map(..) | Type::Pid(_) | Type::Server(_), Type::Interface(..)) => false,
+            // An `Iterable` may also be a list or a stream (a fun).
+            (Type::Interface(i, _), Type::List(_) | Type::Fn(..)) | (Type::List(_) | Type::Fn(..), Type::Interface(i, _)) if i == ITERABLE => false,
+            (Type::Interface(i, _), Type::Native(n, _)) | (Type::Native(n, _), Type::Interface(i, _)) if i == ITERABLE && n == "stream" => false,
             // A server may be a pid.
             (Type::Server(_), Type::Pid(_)) | (Type::Pid(_), Type::Server(_)) => false,
             // A server opened per key is `{via, Module, {Pool, Key}}`.
@@ -902,6 +905,10 @@ pub struct ExternStruct {
     pub export: bool,
     pub span: Span,
 }
+
+/// The lib's interface that `for` goes over (lib/Iterable.potion), which
+/// lists, maps and streams implement too (lib/Core.potion).
+pub const ITERABLE: &str = "Iterable";
 
 /// The prefix that marks a Rust path where a BEAM module name is expected
 /// (`ExternModule::beam_name`, shared extern modules).

@@ -1,0 +1,64 @@
+// Iterable: `for` over values of your own structs. A struct implements
+// `Iterable<Item>` (lib/Iterable.potion) with an `iterate` that gives its
+// elements as a stream; lists, maps and streams implement it too, so one
+// `xs: Iterable<int>` takes all of them.
+// Run: potion run examples/Iterables.potion demo
+
+/// A page of rows of any type: `for` goes over its rows.
+struct Page<A>(rows: list<A>, number: int): Iterable<A> {
+    export function iterate<A>(p: Page<A>): stream<A> -> Stream.from(p.rows);
+}
+
+/// The numbers from `from` down to 1, each made when it is asked for.
+struct Countdown(from: int): Iterable<int> {
+    export function iterate(c: Countdown): stream<int> -> Stream.unfold(c.from, (n) => n > 0 ? Ok((n, n - 1)) : #none);
+}
+
+/// The numbers from `from` on, without end: a `for` over it needs a
+/// `break` or a `return`.
+struct Naturals(from: int): Iterable<int> {
+    export function iterate(n: Naturals): stream<int> -> Stream.iterate(n.from, (k) => k + 1);
+}
+
+module Iterables {
+    /// The sum of any iterable of numbers: a list, a stream, a page.
+    export function total(xs: Iterable<int>): int {
+        let sum = 0;
+        for (const x in xs) {
+            sum += x;
+        }
+        return sum;
+    }
+
+    /// How many elements, for any `T` that is an `Iterable<int>`.
+    export function count<T: Iterable<int>>(xs: T): int -> List.length([x in xs -> x]);
+
+    /// `key=value` for each pair: a map's pairs, or a page of pairs.
+    export function pairs(entries: Iterable<(string, int)>): list<string> -> [(k, v) in entries -> "${k}=${v}"];
+
+    /// The first square over `limit`.
+    export function first_square_over(limit: int): int {
+        let found = 0;
+        for (const n in Naturals(1)) {
+            if (n * n > limit) {
+                found = n * n;
+                break;
+            }
+        }
+        return found;
+    }
+
+    export function demo(): (list<string>, map<string, int>, string, list<int>, int, list<string>, list<string>, int) {
+        const page = Page(["tea", "coffee"], 1);
+        const upper = [drink in page -> String.upper(drink)];
+        const lengths = {drink in page -> [drink]: String.length(drink)};
+        let launch = "";
+        for (const n in Countdown(3)) {
+            launch = "${launch}${n}...";
+        }
+        // Lists, streams and structs in one list.
+        const sources: list<Iterable<int>> = [[1, 2, 3], Stream.range(1, 10), Countdown(4), Page([5, 6], 2)];
+        const totals = [s in sources -> total(s)];
+        return (upper, lengths, launch, totals, count(Page([7, 8, 9], 3)), pairs({"tea": 3, "milk": 1}), pairs(Page([("sugar", 2)], 4)), first_square_over(50));
+    }
+}

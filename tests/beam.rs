@@ -6146,7 +6146,7 @@ fn for_loops() {
         ("module U { export function f() { a: for (const x in [1]) { a: for (const y in [1]) {} } } }", "a loop around this one is already labelled `a`"),
         ("module U { export function f() { for (const x in [1]) { for (const y in [1]) { break 2; } } } }", "`break` takes a loop's label, not a number"),
         ("module U { export function f(): list<int> { return a: [x in [1] -> x]; } }", "expected"),
-        ("module U { export function f(): int { return [x in 5 -> x]; } }", "a `for` goes over a list, a map, a stream or a range of numbers (`1..10`), not `int`"),
+        ("module U { export function f(): int { return [x in 5 -> x]; } }", "a `for` goes over a list, a map, a stream, a range of numbers (`1..10`) or an `Iterable` (a struct that implements it), not `int`"),
         ("module U { export function f(): list<int> { return [x in 1..\"a\" -> x]; } }", "a range goes over numbers (`int`), found `string`"),
         ("module U { export function f(): list<int> { return [x in [1] if x -> x]; } }", "expected `bool`"),
         ("module U { export function f(): list<int> { return [(#ok, x) in [1] -> x]; } }", "this pattern can never match a `int`"),
@@ -8193,6 +8193,168 @@ module M {
     let src = "struct Cat(name: string) {}\nstruct Dog(name: string) {}\nmodule Q { export function f(x: Cat | Dog): string -> Json.encode(x); }";
     let message = compile_error(&[("Q.potion", src)], &potion::Options::default());
     assert!(message.contains("look alike in JSON (both objects)"), "{message}");
+}
+
+#[test]
+fn iterables() {
+    // What the type checker refuses.
+    let page = "struct Page(rows: list<int>): Iterable<int> { export function iterate(p: Page): stream<int> -> Stream.from(p.rows); }\n";
+    let cases: &[(&str, &str)] = &[
+        ("struct Box(v: int);\nmodule U { export function f(b: Box): int { let n = 0; for (const x in b) { n += x; } return n; } }", "or an `Iterable` (a struct that implements it), not `Box`"),
+        ("server Rows(rows: list<int> = []): Iterable<int> { export call iterate(s: Rows): stream<int> -> Stream.from(s.rows); }", "a server cannot implement `Iterable`"),
+        ("module U { export function f(x: Iterable<int> | list<string>): int -> 1; }", "`Iterable<int>` and `list<string>` cannot be told apart at run time"),
+        ("module U { export function f(x: Iterable<int> | stream<string>): int -> 1; }", "`Iterable<int>` and `stream<string>` cannot be told apart at run time"),
+        ("module U { export function f(x: Iterable<int> | (() => int)): int -> 1; }", "`() => int` and `Iterable<int>` cannot be told apart at run time"),
+        ("module U { export function f(a: Iterable<int>, b: Iterable<int>): bool -> a == b; }", "`Iterable` values cannot be compared with `==`"),
+        ("interface Iterable<X> for T { function iterate(c: T): list<X>; }", "`Iterable` is the lib's interface that `for` goes over"),
+        ("struct Iterable(n: int);", "give this struct another name, or put it in a namespace"),
+        ("module U { export function count<T: Iterable<string>>(xs: T): int -> 1; export function g(): int -> count([1, 2]); }", "`count` needs `T` to implement `Iterable<string>`, and a `list<int>` is an `Iterable<int>`"),
+        ("module U { export function count<T: Iterable<int>>(xs: T): int -> 1; export function g(): int -> count({1: 2}); }", "and a `map<int, int>` is an `Iterable<(int, int)>`"),
+        ("interface Money for T { function empty(): T; }\nmodule U { export function count<T: Iterable<int> & Money>(xs: T): int -> 1; export function g(): int -> count([1]); }", "a list, a map or a stream implements only `Iterable`"),
+        ("extern module lists { function sum(xs: Iterable<int>): int; }\nmodule U { export function g(): int -> lists.sum([1]); }", "cannot use an `Iterable` in an `extern` declaration yet (`sum`)"),
+        ("module U { export function f(): stream<int> -> [1, 2].iterate(); }", "`.iterate(...)` calls a function of a struct, and `list<int>` is not one"),
+        ("struct Box(items: Iterable<int>);\nmodule U { export function f(b: Box): string -> Json.encode(b); }", "`Json.encode` cannot read or write an `Iterable<int>`: it may be a stream"),
+    ];
+    for (src, want) in cases {
+        let got = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(got.contains(want), "{src}\n  wanted: {want}\n  got: {got}");
+    }
+    let pure = format!("{page}pure module U {{ export function f(p: Page): int {{ let n = 0; for (const x in p) {{ n += x; }} return n; }} }}");
+    let got = compile_error(&[("U.potion", &pure)], &potion::Options::default());
+    assert!(got.contains("cannot go over a `Page` in a pure function yet"), "{got}");
+    // One in a namespace is an ordinary interface: `for` does not go over it.
+    let own = "namespace App;\ninterface Iterable<X> for T { function iterate(c: T): list<X>; }\n\
+               struct Bag(xs: list<int>): Iterable<int> { export function iterate(b: Bag): list<int> -> b.xs; }\n\
+               module U { export function f(b: Bag): int { let n = 0; for (const x in b) { n += x; } return n; } }";
+    let got = compile_error(&[("U.potion", own)], &potion::Options::default());
+    assert!(got.contains("it implements `App.Iterable`, not the lib's `Iterable`"), "{got}");
+    // A list's own `for` goes over it directly; a struct's calls its `iterate`.
+    let plain = format!("{page}module P {{ export function f(xs: list<int>, p: Page): int {{ let n = 0; for (const x in xs) {{ n += x; }} return n; }} export function g(p: Page): list<int> -> [x in p -> x]; }}");
+    let outs = potion::compile_sources_with(vec![(PathBuf::from("P.potion"), plain)], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    let p = outs.iter().find(|o| o.module == "P").unwrap();
+    let function = |name: &str| p.forms.split("{function,").find(|f| f.contains(&format!(",'{name}',"))).unwrap_or_default();
+    assert!(!function("f").contains("iterate"), "{}", function("f"));
+    assert!(function("g").contains("{remote,2,{atom,2,'Potion.Page'},{atom,2,'iterate'}}"), "{}", function("g"));
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("iterables");
+    let outs = build_bodies(&[("Iterables.potion", &read_example("Iterables.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Iterables':demo() =:= {[<<\"TEA\">>, <<\"COFFEE\">>], #{<<\"tea\">> => 3, <<\"coffee\">> => 6}, <<\"3...2...1...\">>, [6, 55, 10, 11], 3, [<<\"milk=1\">>, <<\"tea=3\">>], [<<\"sugar=2\">>], 64}",
+            // From Erlang, through the interface's module.
+            "'Potion.Iterables':total([1, 2]) =:= 3",
+            "'Potion.Iterables':total(#{'__struct__' => 'Elixir.Potion.Countdown', from => 3}) =:= 6",
+            "is_function('Potion.Iterable':iterate([1]), 0)",
+        ],
+    );
+    let edge = "extern module erlang {
+            unchecked function get(k: atom): int;
+            unchecked function put(k: atom, v: int): void;
+        }
+        struct Naturals(from: int): Iterable<int> {
+            export function iterate(n: Naturals): stream<int> -> Stream.iterate(n.from, (k) => k + 1);
+        }
+        // Counts the calls of its `iterate`.
+        struct Counted(xs: list<int>): Iterable<int> {
+            export function iterate(c: Counted): stream<int> {
+                erlang.put(#calls, erlang.get(#calls) + 1);
+                return Stream.from(c.xs);
+            }
+        }
+        interface Summed for T {
+            function items(s: T): Iterable<int>;
+            function total(s: T): int {
+                let n = 0;
+                for (const x in s.items()) {
+                    n += x;
+                }
+                return n;
+            }
+        }
+        struct Listed(xs: list<int>): Summed {
+            export function items(l: Listed): Iterable<int> -> l.xs;
+        }
+        struct Counting(c: Counted): Summed {
+            export function items(c: Counting): Iterable<int> -> c.c;
+        }
+        module Edge {
+            export function to_list<A>(xs: Iterable<A>): list<A> -> [x in xs -> x];
+            export function maybe(v: Iterable<int> | #none): int {
+                return match (v) {
+                    #none -> -1,
+                    xs: Iterable<int> -> List.length(to_list(xs)),
+                };
+            }
+            export function first_over(limit: int): int {
+                for (const n in Naturals(1)) {
+                    if (n * n > limit) {
+                        return n;
+                    }
+                }
+                return 0;
+            }
+            export function calls(): (int, int, list<int>) {
+                erlang.put(#calls, 0);
+                const c = Counted([1, 2, 3]);
+                let sum = 0;
+                for (const x in c) {
+                    sum += x;
+                }
+                const after_for = erlang.get(#calls);
+                const squares = [x in c -> x * x];
+                return (after_for, erlang.get(#calls), squares);
+            }
+            export function order(): bool {
+                const m = {\"z\": 1, \"a\": 2, \"m\": 3};
+                return [p in m -> p] == to_list(m);
+            }
+            export function streams(): list<list<int>> {
+                const its: list<Iterable<int>> = [[1, 2], Stream.range(1, 3), Naturals(7) |> Iterable.iterate() |> Stream.take(1), []];
+                return List.map(its, Iterable.iterate) |> List.map((s) => Stream.to_list(s));
+            }
+            export function summed(): (int, int) {
+                erlang.put(#calls, 0);
+                return (Listed([1, 2]).total(), Counting(Counted([3, 4])).total());
+            }
+            export function demo(): (list<int>, list<string>, list<(string, int)>, int, int, int, int, int, (int, int, list<int>), bool) {
+                return (to_list([3, 4]), to_list(Stream.from([\"a\"])), to_list({\"k\": 1}), maybe(#none), maybe([1, 2, 3]), maybe(Naturals(5) |> Iterable.iterate() |> Stream.take(2)), maybe([]), first_over(50), calls(), order());
+            }
+        }";
+    let edge_dir = out_dir("iterables-edge");
+    build_bodies(&[("Edge.potion", edge)], &potion::Options::default(), &edge_dir);
+    assert_erlang(
+        &edge_dir,
+        &[
+            "'Potion.Edge':demo() =:= {[3, 4], [<<\"a\">>], [{<<\"k\">>, 1}], -1, 3, 2, 0, 8, {1, 2, [1, 4, 9]}, true}",
+            "'Potion.Edge':streams() =:= [[1, 2], [1, 2, 3], [7], []]",
+            "'Potion.Edge':summed() =:= {3, 7}",
+        ],
+    );
+    // In a project, with the struct in another file; the editor check agrees.
+    let root = dir.join("proj");
+    write_project(
+        &root,
+        &[
+            ("src/Page.potion", "struct Page<A>(rows: list<A>, number: int): Iterable<A> {\n    export function iterate<A>(p: Page<A>): stream<A> -> Stream.from(p.rows);\n}\n"),
+            ("src/Report.potion", "module Report {\n    export function rows(p: Page<string>): list<string> -> [r in p -> r];\n\n    export function total<T: Iterable<int>>(xs: T): int {\n        let n = 0;\n        for (const x in xs) {\n            n += x;\n        }\n        return n;\n    }\n\n    export function demo(): (list<string>, int, int) -> (rows(Page([\"a\"], 1)), total(Page([1, 2], 2)), total([3]));\n}\n"),
+        ],
+    );
+    let project = potion::project::Project::find(&root.join("src/Report.potion")).unwrap().unwrap();
+    let outs = potion::compile_project(&project, &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    for f in ["src/Page.potion", "src/Report.potion"] {
+        let path = root.join(f);
+        potion::check_file(&path, &std::fs::read_to_string(&path).unwrap(), &[]).unwrap_or_else(|e| panic!("{f}: {}", e.message));
+    }
+    for o in outs.iter().filter(|o| !o.extern_only) {
+        let forms = potion::write_forms(o, &project.output).unwrap();
+        potion::erlc(&forms, &project.output).unwrap();
+    }
+    assert_erlang(&project.output, &["'Potion.Report':demo() =:= {[<<\"a\">>], 3, 3}"]);
 }
 
 #[test]

@@ -342,6 +342,7 @@ both is `'Potion.extern@'`, in `potion_lib`.
 | `map<K, V>` | map | map |
 | struct `User` | map with `'__struct__' => 'Elixir.Potion.User'` | `%Potion.User{}` |
 | extern struct `Conn` of `Plug.Conn` | map with `'__struct__' => 'Elixir.Plug.Conn'` | `%Plug.Conn{}` |
+| `Iterable<T>` | the list, map, stream (a fun of arity 0) or struct itself; `'Potion.Iterable':iterate(V)` gives its stream | the same; `Potion.Iterable.iterate(v)` |
 | `ref<T>` | reference (`ref<#monitor>` from `erlang:monitor/2`, `ref<#timer>` from `erlang:send_after/3`) | reference |
 | `Topic<K, M>` | the atom it is registered under (`'Potion.App.Chat'`) | atom |
 | `server<Cache>` | pid, registered name (atom), or `{via, 'Potion.keyed@', {Pool, Key}}` for a server opened per key | pid, atom or `{:via, :"Potion.keyed@", {pool, key}}` |

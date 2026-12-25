@@ -453,6 +453,10 @@ fn type_spec(l: usize, ty: &Type) -> String {
         ),
         // A recursive type would need a named `-type`: any term.
         Type::Rec(..) => format!("{{type,{l},term,[]}}"),
+        // A list, a map (a struct too) or a stream.
+        Type::Interface(i, items) if i == ITERABLE && items.len() == 1 => {
+            format!("{{type,{l},union,[{{type,{l},list,[{}]}},{{type,{l},map,any}},{{type,{l},function,[]}}]}}", type_spec(l, &items[0]))
+        }
         // Any struct that implements it.
         Type::Interface(..) => format!("{{type,{l},map,any}}"),
         Type::Named(..) | Type::Pattern(..) => unreachable!("the parser resolves type names"),
@@ -582,6 +586,8 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         // An extern struct: its tag and the fields it lists, each of its type.
         Type::Struct(n, _) if extern_struct(n).is_some() => local(l, &checker_name(checker_index(checkers, ty)), &[var_v.clone()]),
         Type::Struct(n, _) => struct_test(l, n, &var_v),
+        // A list, a map (a struct too) or a stream.
+        Type::Interface(i, _) if i == ITERABLE => op2(l, "orelse", op2(l, "orelse", bif("is_list"), bif("is_map")), remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, 0)])),
         // Some struct (which one implements it is not checked), or a server.
         Type::Interface(..) => {
             let key = format!("{{atom,{l},'__struct__'}}");
@@ -652,6 +658,7 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::Union(ms) => ms.iter().map(|m| guard_test(l, m, v)).reduce(|a, b| op2(l, "orelse", a, b)).unwrap(),
         Type::Var(_) => format!("{{atom,{l},true}}"),
         Type::Struct(n, _) => struct_test(l, n, v),
+        Type::Interface(i, _) if i == ITERABLE => op2(l, "orelse", op2(l, "orelse", bif("is_list"), bif("is_map")), remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},0}}")])),
         Type::Interface(..) => op2(l, "orelse", op2(l, "orelse", op2(l, "orelse", bif("is_map"), bif("is_pid")), bif("is_atom")), via_test(l, v)),
         Type::Named(..) | Type::Pattern(..) => unreachable!("the parser resolves type names"),
     }

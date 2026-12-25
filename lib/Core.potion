@@ -26,11 +26,12 @@ module Core {
     /// Not text: `String.to_bytes` and `Bytes.to_string` convert.
     export native type bytes;
 
-    /// A list of values of one type: `[1, 2, 3]`.
-    export native type list<T>;
+    /// A list of values of one type: `[1, 2, 3]`. It is an `Iterable<T>`.
+    export native type list<T>: Iterable<T>;
 
-    /// A map from keys of one type to values of one type: `{tea: 3}`.
-    export native type map<K, V>;
+    /// A map from keys of one type to values of one type: `{tea: 3}`. It is
+    /// an `Iterable<(K, V)>` of its `(key, value)` pairs.
+    export native type map<K, V>: Iterable<(K, V)>;
 
     /// A process that takes messages of type `T`: what `spawn f(...)` and
     /// `self()` give, and what `send(pid, message)` sends to. `pid<void>`
@@ -75,8 +76,8 @@ module Core {
     /// the values (see lib/Stream.potion). `Stream.from(xs)` makes one from
     /// a list. Like a function value it cannot be compared with `==` or be
     /// in a union with a function type, and it is not usable in pure
-    /// functions yet.
-    export native type stream<T>;
+    /// functions yet. It is an `Iterable<T>`.
+    export native type stream<T>: Iterable<T>;
 
     /// Work running in another process, whose result of type `T` is asked
     /// for later (see lib/Task.potion): `Task.start(() => ...)`. Like a

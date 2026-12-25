@@ -24,6 +24,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("File.potion", include_str!("../lib/File.potion")),
     ("Float.potion", include_str!("../lib/Float.potion")),
     ("Int.potion", include_str!("../lib/Int.potion")),
+    ("Iterable.potion", include_str!("../lib/Iterable.potion")),
     ("Json.potion", include_str!("../lib/Json.potion")),
     ("Keyword.potion", include_str!("../lib/Keyword.potion")),
     ("List.potion", include_str!("../lib/List.potion")),
@@ -171,6 +172,12 @@ mod tests {
         assert_eq!(super::source_of("Core").map(|(f, _)| f), Some("Core.potion"));
         // Core declares every type the compiler implements.
         let core = &super::modules()[0];
+        // Lists, maps and streams are `Iterable`s, as the compiler implements them.
+        for (name, item) in [("list", "Iterable<T>"), ("map", "Iterable<(K, V)>"), ("stream", "Iterable<T>")] {
+            let d = core.types.iter().find(|d| d.native && d.name == name).unwrap();
+            assert_eq!(d.converts_to.as_ref().map(|t| t.to_string()).as_deref(), Some(item), "{name}");
+        }
+        assert!(super::modules().iter().any(|m| m.name == crate::ast::ITERABLE && m.interface.is_some()));
         for name in crate::parser::NATIVE_FUNCTIONS {
             let f = super::native_function(name).unwrap_or_else(|| panic!("lib/Core.potion lacks `native function {name}`"));
             assert_eq!(f.visibility, crate::ast::Visibility::Export, "{name}");

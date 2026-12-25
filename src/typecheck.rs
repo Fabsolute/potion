@@ -466,7 +466,8 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
             // business yet.
             let lib = crate::builtin::FILES.iter().any(|(file, _)| file.strip_suffix(".potion") == Some(module.name.as_str()));
             if let Some(held) = f.params.iter().map(|p| &p.ty).chain(std::iter::once(&f.ret)).find_map(crate::parser::held_lib_type).filter(|_| !lib) {
-                return Err(CompileError::new(format!("cannot use a `{held}` in an `extern` declaration yet (`{}`)", f.name), f.span));
+                let a = if held == ITERABLE { "an" } else { "a" };
+                return Err(CompileError::new(format!("cannot use {a} `{held}` in an `extern` declaration yet (`{}`)", f.name), f.span));
             }
             // A run-time check sees a reference, not its tag.
             if !ext.rust && !f.unchecked {
@@ -712,6 +713,49 @@ fn converted(t: &Type) -> Option<Type> {
     .ok()
 }
 
+/// The elements of a list, a map or a stream as an `Iterable`, as
+/// lib/Core.potion declares them (`native type map<K, V>: Iterable<(K, V)>;`):
+/// `(K, V)` for a map, `void` for an empty list or map. `None` for any
+/// other type.
+fn native_iterable(t: &Type) -> Option<Type> {
+    let (name, args) = match t {
+        Type::List(e) => ("list", vec![(**e).clone()]),
+        Type::Map(k, _) if **k == Type::Void => return Some(Type::Void),
+        Type::Map(k, v) => ("map", vec![(**k).clone(), (**v).clone()]),
+        Type::Native(n, a) if n == "stream" => ("stream", a.clone()),
+        _ => return None,
+    };
+    let core = crate::builtin::modules().iter().find(|m| m.name == "Core")?;
+    let decl = core.types.iter().find(|d| d.native && d.name == name)?;
+    let Some(Type::Named(i, items)) = &decl.converts_to else { return None };
+    if i != ITERABLE || items.len() != 1 || args.len() != decl.params.len() {
+        return None;
+    }
+    items[0].resolve(&|n, _| decl.params.iter().position(|p| p == n).map(|k| args[k].clone()).ok_or_else(|| format!("unknown type `{n}`"))).ok()
+}
+
+/// What a `for` over a value of type `t` goes over when `t` is an
+/// `Iterable` but not a list, a map or a stream: the element type, and the
+/// BEAM module whose `iterate` gives the stream. That is the struct's own
+/// module for a struct that implements `Iterable`, and the interface
+/// runtime, which finds it from the value, for an `Iterable` value and a
+/// `T: Iterable<...>`.
+fn iterable_of(t: &Type) -> Option<(Type, String)> {
+    let item = |ts: &[Type]| match ts {
+        [Type::Interface(i, args)] | [Type::Interface(i, args), ..] if i == ITERABLE && args.len() == 1 => Some(args[0].clone()),
+        _ => None,
+    };
+    match t {
+        Type::Struct(s, args) => implemented(s, args, ITERABLE).and_then(|zs| zs.into_iter().next()).map(|z| (z, crate::codegen::beam_module(s))),
+        Type::Interface(..) => item(std::slice::from_ref(t)).map(|z| (z, crate::codegen::IFACE_MODULE.to_string())),
+        Type::Var(v) => {
+            let bound = bound_of(v)?;
+            bound.interfaces.iter().find_map(|w| item(std::slice::from_ref(w))).map(|z| (z, crate::codegen::IFACE_MODULE.to_string()))
+        }
+        _ => None,
+    }
+}
+
 /// A value of type `t` for an example in a message.
 fn example_of(t: &Type) -> &'static str {
     match t {
@@ -826,6 +870,12 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
         let info = head.iface.as_ref().expect("an interface entry");
         let kind = if module.server { "server" } else { "struct" };
         let mine = module.name.rsplit('.').next().unwrap_or(&module.name).to_string();
+        if module.server && iname == ITERABLE {
+            return Err(CompileError::new(
+                format!("a server cannot implement `Iterable`: a `for` goes over a value, and `{mine}`'s state is in its process. Give it a `call` that gives what to go over"),
+                span,
+            ));
+        }
         if info.server && !module.server {
             return Err(CompileError::new(format!("`{short}` is an interface `for server`: only a server implements it, and `{mine}` is a {kind}"), span));
         }
@@ -5163,7 +5213,36 @@ impl FnCtx<'_> {
                         Type::Tuple(vec![*k, *v])
                     }
                     t => {
-                        return Err(CompileError::new(format!("a `for` goes over a list, a map, a stream or a range of numbers (`1..10`), not `{t}`"), src.from.span));
+                        let Some((item, module)) = iterable_of(&t) else {
+                            // A struct that implements an `Iterable` of the program's own.
+                            let other = match &t {
+                                Type::Struct(s, _) => IMPLEMENTS.with(|m| {
+                                    m.borrow().get(s).and_then(|(_, ifaces)| {
+                                        ifaces.iter().find_map(|i| match i {
+                                            Type::Interface(n, _) if n.rsplit('.').next() == Some(ITERABLE) => Some(format!(": it implements `{n}`, not the lib's `Iterable`")),
+                                            _ => None,
+                                        })
+                                    })
+                                }),
+                                _ => None,
+                            };
+                            return Err(CompileError::new(
+                                format!(
+                                    "a `for` goes over a list, a map, a stream, a range of numbers (`1..10`) or an `Iterable` (a struct that implements it), not `{t}`{}",
+                                    other.unwrap_or_default()
+                                ),
+                                src.from.span,
+                            ));
+                        };
+                        if self.pure {
+                            return Err(CompileError::new(format!("cannot go over a `{t}` in a pure function yet: its `iterate` gives a stream"), src.from.span));
+                        }
+                        // The stream its `iterate` gives, once.
+                        let at = src.from.span;
+                        let value = std::mem::replace(&mut src.from, Expr::new(ExprKind::Bool(false), at));
+                        src.from = Expr::new(ExprKind::ExternCall(ExternCall { module, function: "iterate".into(), args: vec![value], check: false, rust: None }), at);
+                        src.from.ty = Some(Type::Native("stream".into(), vec![item.clone()]));
+                        item
                     }
                 },
             };
@@ -6334,6 +6413,12 @@ impl FnCtx<'_> {
             }
             Type::Atom => return none("reading one would create atoms: use atom literals, as in `#open | #closed`"),
             Type::Tuple(_) => return none("use a struct, whose fields have names"),
+            Type::Interface(i, xs) if i == ITERABLE && xs.len() == 1 => {
+                return Err(CompileError::new(
+                    format!("`{what}` cannot read or write an `{t}`: it may be a stream, which holds how to make its elements, not the elements (read or write a `list<{}>`)", xs[0]),
+                    span,
+                ))
+            }
             Type::Interface(..) => return none("its structs differ, and reading it could not tell which one: read or write a struct"),
             _ => return none(""),
         })
@@ -6514,6 +6599,28 @@ impl FnCtx<'_> {
                         }
                         ExprKind::Var(hidden_param(v))
                     }
+                    // A list, a map or a stream: an `Iterable` of its
+                    // elements, and nothing else.
+                    t if native_iterable(t).is_some() => {
+                        let z = native_iterable(t).unwrap_or(Type::Void);
+                        for w in &wants {
+                            match w {
+                                Type::Interface(i, iargs) if i == ITERABLE && iargs.len() == 1 => {
+                                    let a = &iargs[0];
+                                    if !(z == Type::Void || *a == Type::Void || *a == z || widens(a, &z, &mut Vec::new())) {
+                                        return Err(CompileError::new(format!("`{name}` needs `{p}` to implement `{}`, and a `{t}` is an `Iterable<{z}>`", shown(w)), span));
+                                    }
+                                }
+                                _ => {
+                                    return Err(CompileError::new(
+                                        format!("`{name}` needs `{p}` to implement `{}`, and `{t}` does not: a list, a map or a stream implements only `Iterable`", shown(w)),
+                                        span,
+                                    ));
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     _ => {
                         let w = wants.first().map(shown).unwrap_or_default();
                         return Err(CompileError::new(format!("`{name}` needs `{p}` to implement `{w}`, and `{t}` is not a struct"), span));
@@ -6595,6 +6702,10 @@ fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut HashMap<String, V
             if let Some(zs) = implemented(an, az, pn) {
                 ps.iter().zip(&zs).for_each(|(p, a)| collect_vars(p, a, vars, out));
             }
+        }
+        // A list, a map or a stream given for an `Iterable`: its elements.
+        (Type::Interface(pn, ps), a) if pn == ITERABLE && ps.len() == 1 && native_iterable(a).is_some() => {
+            collect_vars(&ps[0], &native_iterable(a).unwrap_or(Type::Void), vars, out);
         }
         (Type::Fn(ps, pr), Type::Fn(az, ar)) if ps.len() == az.len() => {
             ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
@@ -8149,6 +8260,11 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
         (Type::Interface(i, args), Type::Server(st)) if matches!(&**st, Type::Struct(s, sargs) if implemented(s, sargs, i).is_some_and(|zs| zs == *args)) => true,
         // A `T` of `<T: Money>` is a `Money`.
         (Type::Interface(..), Type::Var(v)) if bound_of(v).is_some_and(|b| b.interfaces.contains(expected)) => true,
+        // A list, a map or a stream is an `Iterable` of its elements.
+        (Type::Interface(i, xs), f) if i == ITERABLE && xs.len() == 1 && native_iterable(f).is_some() => {
+            let z = native_iterable(f).unwrap_or(Type::Void);
+            z == Type::Void || (fits(&xs[0], &z) && fits(&z, &xs[0]))
+        }
         (_, Type::Union(fs)) => fs.iter().all(|f| fits(expected, f)),
         (Type::Union(ms), f) => ms.iter().any(|m| fits(m, f)),
         // Message, parameter and result types must be the same (up to
@@ -8231,6 +8347,10 @@ fn binary_type(op: BinOp, lt: &Type, rt: &Type, span: Span) -> Result<Type> {
         }
         Eq | Ne if [lt, rt].iter().any(|t| matches!(t, Type::Native(n, _) if n == "stream")) => Err(CompileError::new(
             format!("streams cannot be compared with `{op}`: a stream holds how to make its elements, not the elements"),
+            span,
+        )),
+        Eq | Ne if [lt, rt].iter().any(|t| matches!(t, Type::Interface(i, _) if i == ITERABLE)) => Err(CompileError::new(
+            format!("`Iterable` values cannot be compared with `{op}`: one may be a stream, which holds how to make its elements, not the elements"),
             span,
         )),
         Eq | Ne if [lt, rt].iter().any(|t| matches!(t, Type::Native(n, _) if n == "regex")) => Err(CompileError::new(

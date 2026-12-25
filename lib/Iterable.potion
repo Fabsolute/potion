@@ -1,0 +1,18 @@
+/// What `for` goes over. `for (const x in xs)`, `[x in xs -> v]` and
+/// `{x in xs -> k: v}` take a list, a map, a stream, a range of numbers, or
+/// a value of a struct that implements `Iterable`. Lists, maps and streams
+/// implement it too (lib/Core.potion declares it, and the compiler
+/// implements it), so a parameter `xs: Iterable<int>` takes `[1, 2]`,
+/// `Stream.range(1, 9)` and such a struct alike:
+///
+///     struct Page<A>(rows: list<A>, number: int): Iterable<A> {
+///         export function iterate<A>(p: Page<A>): stream<A> -> Stream.from(p.rows);
+///     }
+///
+/// A map's elements are its `(key, value)` pairs, in the order a `for`
+/// over the map takes them.
+interface Iterable<Item> for T {
+    /// The elements, as a stream. A `for` calls it once, when its source is
+    /// evaluated, and goes over the stream it gives.
+    function iterate(c: T): stream<Item>;
+}

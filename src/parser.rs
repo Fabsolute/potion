@@ -113,6 +113,16 @@ const ONLY_BUILT_IN_SIGILS: &str =
 
 fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     let mut module = parse_tokens(tokens, lib)?;
+    if !lib {
+        // `for` goes over the lib's `Iterable`, which a program declaration
+        // of that name would replace.
+        if let Some(d) = std::iter::once(&module).chain(&module.structs).find(|d| d.name == ITERABLE) {
+            return Err(CompileError::new(
+                format!("`Iterable` is the lib's interface that `for` goes over (lib/Iterable.potion): give this {} another name, or put it in a namespace", d.kind()),
+                d.span,
+            ));
+        }
+    }
     module.lib = lib;
     for s in module.structs.iter_mut() {
         s.lib = lib;
@@ -155,6 +165,8 @@ pub fn held_lib_type(t: &Type) -> Option<&'static str> {
     match t {
         Type::Native(n, _) if n == "stream" => Some("stream"),
         Type::Native(n, _) if n == "task" => Some("task"),
+        // It may be a stream.
+        Type::Interface(n, _) | Type::Named(n, _) if n == ITERABLE => Some(ITERABLE),
         Type::Native(_, ts) | Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) | Type::Rec(_, ts) => ts.iter().find_map(held_lib_type),
         Type::List(e) | Type::Pid(e) | Type::Server(e) => held_lib_type(e),
         Type::Map(k, v) => held_lib_type(k).or_else(|| held_lib_type(v)),
@@ -396,7 +408,8 @@ fn check_extern_structs(externs: &[ExternModule]) -> Result<()> {
             return Err(CompileError::new(format!("field `{}` cannot have type `void`", f.name), f.span));
         }
         if let Some(held) = held_lib_type(&f.ty) {
-            return Err(CompileError::new(format!("an extern struct cannot hold a `{held}` (field `{}`): its values come from Elixir", f.name), f.span));
+            let a = if held == ITERABLE { "an" } else { "a" };
+            return Err(CompileError::new(format!("an extern struct cannot hold {a} `{held}` (field `{}`): its values come from Elixir", f.name), f.span));
         }
     }
     let private: Vec<&str> = structs.iter().filter(|s| !s.export).map(|s| s.name.as_str()).collect();
