@@ -2163,6 +2163,17 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     #[test]
+    fn start_apps_starts_several() {
+        // Two applications in one `-eval`, as `potion test` has them for a
+        // project with two Hex packages.
+        let apps = ["crypto".to_string(), "asn1".to_string(), "public_key".to_string()];
+        let eval = format!("{}io:format(\"started~n\"), halt().", super::start_apps(&apps));
+        let out = std::process::Command::new("erl").args(["-noshell", "-eval", &eval]).stdin(std::process::Stdio::null()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "started\n");
+    }
+
+    #[test]
     fn check_file_resolves_sibling_modules() {
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
         let path = examples.join("Shapes.potion");
@@ -2422,6 +2433,20 @@ fn bodies_module(file: &ast::Module, shared: &externs::Shared) -> Result<Option<
     m.functions.clear();
     inject_extern_bodies(&mut m, shared)?;
     Ok(Some(m))
+}
+
+/// The Erlang code that starts the Hex packages' applications before the
+/// tests (`potion test`), each a `case` that stops the VM with a message
+/// when one does not start. Each `case` has its own variable: the shell's
+/// evaluator refuses a name bound in one `case` and again in the next.
+pub fn start_apps(apps: &[String]) -> String {
+    apps.iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let a = codegen::atom(a);
+            format!("case application:ensure_all_started({a}) of {{ok, _}} -> ok; {{error, Why{i}}} -> io:format(standard_error, \"error: application `~s` did not start: ~tp~n\", [{a}, Why{i}]), halt(1) end, ")
+        })
+        .collect()
 }
 
 /// The Erlang code that runs the program's `config { }` block, if the

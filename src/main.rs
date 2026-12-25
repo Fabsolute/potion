@@ -695,10 +695,7 @@ fn run_tests(erl: &str, out_dir: &Path, dep_paths: &[PathBuf], env_vars: &[(Stri
         .map(|s| format!("{{{}, {}}}", potion::codegen::atom(&potion::codegen::beam_module(&s.module)), potion::codegen::atom(&s.test.function)))
         .collect();
     // The Hex packages' applications, as `potion run` has them.
-    let started: String = apps
-        .iter()
-        .map(|a| format!("case application:ensure_all_started({}) of {{ok, _}} -> ok; {{error, Why}} -> io:format(standard_error, \"error: application `~s` did not start: ~tp~n\", [{}, Why]), halt(1) end, ", potion::codegen::atom(a), potion::codegen::atom(a)))
-        .collect();
+    let started = potion::start_apps(apps);
     let call = format!("{config}{started}'Potion.test@':main([{}]).", list.join(", "));
     let mut child = Command::new(erl)
         .args(["-noshell", "+pc", "unicode", "-kernel", "standard_io_encoding", "unicode", "-pa"])
