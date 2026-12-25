@@ -604,7 +604,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     }
     // `[env]`: the `.env` files, as the VM's own environment variables (the
     // machine's own values win).
-    let env_vars = match project.as_ref() {
+    let mut env_vars = match project.as_ref() {
         Some(p) if !p.env_files.is_empty() => {
             let (vars, warning) = potion::dotenv::load(&p.env_files, &|n| std::env::var_os(n).is_some()).map_err(|e| format!("error: {e}"))?;
             if let Some(w) = warning {
@@ -614,6 +614,13 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         }
         _ => Vec::new(),
     };
+    // A node named with an address: the epmd its VM starts, when none runs,
+    // listens there too (and on loopback), not on every interface.
+    if let Some(ip) = opts.name.as_ref().and_then(|n| n.split_once('@')).and_then(|(_, h)| h.parse::<std::net::Ipv4Addr>().ok()) {
+        if std::env::var_os("ERL_EPMD_ADDRESS").is_none() {
+            env_vars.push(("ERL_EPMD_ADDRESS".into(), ip.to_string()));
+        }
+    }
     let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
     if cmd == "repl" {
         let search: Vec<PathBuf> = if project.is_some() { Vec::new() } else { opts.search.clone() };

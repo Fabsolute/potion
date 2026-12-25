@@ -9347,6 +9347,80 @@ fn env_and_dotenv_files() {
 }
 
 #[test]
+fn release_nodes() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // The nodes example as a release, started as a node on loopback, with a
+    // cookie and an epmd of the test's own.
+    let root = out_dir("release_nodes");
+    copy_dir(Path::new("examples/nodes"), &root);
+    let out = Command::new(env!("CARGO_BIN_EXE_potion")).arg("release").current_dir(&root).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let pkg = root.join("unpacked");
+    std::fs::create_dir_all(&pkg).unwrap();
+    assert!(Command::new("tar").arg("-xzf").arg(root.join("_build/release/nodes-0.1.0.tar.gz")).arg("-C").arg(&pkg).status().unwrap().success());
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let port = (30000 + std::process::id() % 20000).to_string();
+    let shop = format!("shop{}@127.0.0.1", std::process::id());
+    let bin = |args: &[&str], home: &Path| {
+        let o = Command::new(pkg.join("bin/nodes")).args(args).env("HOME", home).env("ERL_EPMD_PORT", &port).stdin(std::process::Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    // No cookie: Erlang would make up one, so it says so.
+    let (ok, err) = bin(&["start", "--name", &shop], &home);
+    assert!(!ok && err.contains("a node needs the cookie ~/.erlang.cookie"), "{err}");
+    std::fs::write(home.join(".erlang.cookie"), format!("potionrel{}", std::process::id())).unwrap();
+    Command::new("chmod").arg("400").arg(home.join(".erlang.cookie")).status().unwrap();
+    for (args, want) in [
+        (vec!["start", "--name", "shop@localhost"], "give the node's name and this machine's IPv4 address"),
+        (vec!["start", "--name", "shop@10.0.0.300"], "is not an IPv4 address"),
+        (vec!["start", "--port", "9100"], "--port goes with --name"),
+        (vec!["start", "--name", "shop@127.0.0.1", "--port", "x"], "give a port number"),
+    ] {
+        let (ok, err) = bin(&args, &home);
+        assert!(!ok && err.contains(want), "{args:?}: {err}");
+    }
+    struct Stop(std::process::Child, PathBuf, String);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+            let _ = Command::new(&self.1).arg("-kill").env("ERL_EPMD_PORT", &self.2).output();
+        }
+    }
+    let erts = std::fs::read_dir(&pkg).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("erts-")).unwrap().path();
+    let node = Stop(
+        Command::new(pkg.join("bin/nodes"))
+            .args(["start", "--name", &shop])
+            .env("HOME", &home)
+            .env("ERL_EPMD_PORT", &port)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+        erts.join("bin/epmd"),
+        port.clone(),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(3000));
+    assert_eq!(std::fs::read_to_string(pkg.join("var/node")).unwrap(), format!("{shop}\n"));
+    let office = format!("office{}@127.0.0.1", std::process::id());
+    let o = Command::new(env!("CARGO_BIN_EXE_potion"))
+        .args(["run", "--name", &office, "Office", "report", &format!("<<\"{shop}\">>")])
+        .current_dir(&root)
+        .env("HOME", &home)
+        .env("ERL_EPMD_PORT", &port)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    drop(node);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), format!("<<\"{shop}: 2 orders, 42 in all (this node, {office}: 0)\">>\n"), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[test]
 fn release_package() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

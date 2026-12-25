@@ -279,6 +279,9 @@ bin/settings run Settings show         # calls a function, prints the result
 - `start` needs `[application]`. It runs in the foreground, so a service
   manager (systemd, a container) can watch it; when the application's
   supervisor fails, the VM stops.
+- `start --name settings@10.0.0.5 [--port 9100]` starts it as a node that
+  other machines reach, on that address only, with the cookie of
+  `~/.erlang.cookie` (see [Nodes](nodes.md#releases)).
 - `run` starts the application first, as `potion run` does.
 - The package has its own `potion.toml`, with only `[project]` and `[env]`.
   `.env` files are never packed: `bin/settings start` and `run` read the

@@ -116,14 +116,22 @@ fail(Format, Args) -> throw({potion, Format, Args}).
 
 say(Format, Args) -> io:format(Format, Args).
 
-%% A hidden node with the release's cookie (HOME is `var/`: see bin/<name>).
+%% A hidden node with the release's cookie (HOME is `var/`: see bin/<name>),
+%% or, for a node started with `--name` (POTION_NODE), by that name with
+%% ~/.erlang.cookie.
 connect(Name) ->
-    Me = list_to_atom(Name ++ "_update_" ++ os:getpid() ++ "@localhost"),
-    case net_kernel:start(Me, #{name_domain => shortnames, hidden => true}) of
+    {Me, Node, Domain} =
+        case os:getenv("POTION_NODE") of
+            false ->
+                {list_to_atom(Name ++ "_update_" ++ os:getpid() ++ "@localhost"), list_to_atom(Name ++ "@localhost"), shortnames};
+            Named ->
+                [_, Host] = string:split(Named, "@"),
+                {list_to_atom(Name ++ "_update_" ++ os:getpid() ++ "@" ++ Host), list_to_atom(Named), longnames}
+        end,
+    case net_kernel:start(Me, #{name_domain => Domain, hidden => true}) of
         {ok, _} -> ok;
         {error, Why} -> fail("could not start distribution: ~tp", [Why])
     end,
-    Node = list_to_atom(Name ++ "@localhost"),
     case net_kernel:connect_node(Node) of
         true -> Node;
         _ -> fail("~s is not running on this machine (no node ~s)", [Name, Node])
