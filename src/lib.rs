@@ -1621,6 +1621,19 @@ fn check_declaration(
     };
     let modules = |name: &str| -> Option<ast::Module> {
         let mut m = load(name)?;
+        // An interface's default bodies are checked in the struct being
+        // checked: their calls by full name, as written in the interface's
+        // namespace and `use` lines (`Router` is `PotionWeb.Router`).
+        if m.interface.is_some() {
+            let externs: Vec<String> = m.externs.iter().map(|e| e.name.clone()).collect();
+            let _ = resolve::resolve(
+                &mut m,
+                &|c| load(c).is_some(),
+                &|c| lib_module(c).is_some(),
+                &|n| externs.iter().any(|e| e == n) || shared.modules.contains_key(n),
+                None,
+            );
+        }
         let _ = resolve::qualified_types(&mut m, &load);
         Some(m)
     };
@@ -2209,6 +2222,23 @@ mod tests {
         let err = super::check_file(&shared, text, &[]).unwrap_err();
         assert!(err.message.contains("bool"), "{}", err.message);
         assert!(super::check_file(&shared, &text.replace("return true;", "return a + b;"), &[]).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_file_qualifies_calls_of_default_bodies() {
+        // An interface's default body calls `Router` of its own namespace,
+        // which the struct's file names only through `use`.
+        let dir = std::env::temp_dir().join(format!("potion-check-defaults-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Web")).unwrap();
+        std::fs::write(dir.join("Web/Router.potion"), "namespace Web;\n\nmodule Router {\n    export function refused(): string -> \"405\";\n}\n").unwrap();
+        std::fs::write(dir.join("Web/Controller.potion"), "namespace Web;\n\ninterface Controller for T {\n    function index(c: T): string -> Router.refused();\n}\n").unwrap();
+        let path = dir.join("Health.potion");
+        let source = "use Web;\n\nstruct Health(): Controller {\n}\n\nmodule Api {\n    export function go(): string -> Health().index();\n}\n";
+        std::fs::write(&path, source).unwrap();
+        if let Err(e) = super::check_file(&path, source, &[]) {
+            panic!("{}", e.message);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
