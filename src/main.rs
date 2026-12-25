@@ -457,7 +457,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         return Ok(());
     }
     if cmd == "check" {
-        for out in outputs.iter().filter(|o| o.kind != "runtime" && o.kind != "native" && o.package.is_none()) {
+        for out in outputs.iter().filter(|o| o.kind != "runtime" && o.kind != "native" && o.package.is_none() && !o.lib) {
             if out.extern_only {
                 println!("ok: extern declarations {}", out.path.display());
             } else if out.module == potion::parser::CONFIG_MODULE {
