@@ -1,4 +1,4 @@
-namespace PotionPostgres;
+namespace Postgres;
 
 extern module unicode {
     unchecked function characters_to_list(text: string): unknown;

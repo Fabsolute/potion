@@ -1,4 +1,4 @@
-namespace PotionPostgres;
+use Postgres;
 
 extern elixir module Postgrex {
     unchecked function start_link(options: list<(atom, unknown)>): Result<pid<void>, unknown>;
@@ -38,7 +38,7 @@ extern server Postgres(
         return Postgrex.start_link([
             (#name, name),
             (#pool_size, db.pool_size),
-            (#types, #"Potion.PotionPostgres.Types"),
+            (#types, #"Potion.Postgres.Types"),
             ...options,
         ]);
     }

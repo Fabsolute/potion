@@ -1,4 +1,4 @@
-namespace PotionPostgres;
+namespace Postgres;
 
 partial module Numeric {
     test "there and back" {

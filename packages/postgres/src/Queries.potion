@@ -1,4 +1,4 @@
-namespace PotionPostgres;
+namespace Postgres;
 
 extern elixir module Postgrex {
     unchecked function query(connection: unknown, text: string, params: list<unknown>, options: list<(atom, int | #infinity)>): Result<QueryResult, unknown>;
