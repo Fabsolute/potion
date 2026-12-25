@@ -1274,6 +1274,10 @@ pub struct SqlLit {
     pub unchecked: bool,
     /// Set by the type checker: nothing compiles a literal it has not seen.
     pub checked: bool,
+    /// Set by the type checker for a whole query checked against the
+    /// schema: the columns it gives (name, SQL type, whether it can be
+    /// NULL).
+    pub columns: Option<Vec<crate::sql::check::Output>>,
 }
 
 /// A part of a [`SqlLit`].

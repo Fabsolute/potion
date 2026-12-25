@@ -3816,8 +3816,10 @@ module Dates {
 `sql"select name from users where id = ${id}"` is a query, a value of type
 `Sql`: `sql` is a sigil too. Its `${...}` are parameters, sent apart from
 the text, and it may span lines. A program that uses it needs a `[sql]`
-section in potion.toml, which names its schema; see [SQL queries](sql.md).
-`unchecked sql"..."` is a query that is not checked against that schema.
+section in potion.toml, which names its schema: each query is checked
+against it when the program is built (its tables, columns and parameter
+types, and what it gives); see [SQL queries](sql.md). `unchecked sql"..."`
+is a query that is not checked against that schema.
 
 `lib/Core.potion` also declares the types the compiler implements itself,
 as `export native type int;`, `export native type list<T>;` and so on, so

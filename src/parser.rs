@@ -4841,7 +4841,7 @@ impl Parser {
                         }
                     }
                 }
-                Ok(Expr::new(ExprKind::Sql(SqlLit { pieces, unchecked: false, checked: false }), span))
+                Ok(Expr::new(ExprKind::Sql(SqlLit { pieces, unchecked: false, checked: false, columns: None }), span))
             }
             Tok::Template(parts) => {
                 self.advance();

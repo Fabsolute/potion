@@ -26,6 +26,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 pub mod catalog;
+pub mod check;
+mod roots;
+
+pub use roots::{check_function, MAX_VARIANTS};
 
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::tokenizer::{Token, Tokenizer, Whitespace};
