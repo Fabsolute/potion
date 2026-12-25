@@ -16,6 +16,30 @@ fn build_nif(out: &potion::CompileOutput, dir: &Path) {
     }
 }
 
+/// A program a test started, stopped when the test ends, also when it
+/// fails (a `potion start --watch` stops its VM once its pipe closes).
+struct Running(std::process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl std::ops::Deref for Running {
+    type Target = std::process::Child;
+    fn deref(&self) -> &std::process::Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Running {
+    fn deref_mut(&mut self) -> &mut std::process::Child {
+        &mut self.0
+    }
+}
+
 fn have_erlang() -> bool {
     Command::new("erl").args(["-noshell", "-eval", "halt()."]).output().is_ok()
 }
@@ -10130,13 +10154,13 @@ fn release_package() {
     std::fs::remove_file(pkg.join(".env")).unwrap();
     let (ok, _, err) = bin(&["start"], &[]);
     assert!(!ok && err.contains("did not start"), "{err}");
-    let mut child = Command::new(pkg.join("bin/settings"))
+    let mut child = Running(Command::new(pkg.join("bin/settings"))
         .arg("start")
         .env("DB_PASSWORD", "p")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .unwrap();
+        .unwrap());
     std::thread::sleep(std::time::Duration::from_secs(2));
     assert!(child.try_wait().unwrap().is_none(), "start should keep running");
     child.kill().unwrap();
@@ -10442,14 +10466,14 @@ fn start_watch_loads_changes() {
     std::fs::write(&wrapper, format!("#!/bin/sh\nexec erl -sname {node} \"$@\"\n")).unwrap();
     Command::new("chmod").arg("+x").arg(&wrapper).status().unwrap();
     let log = d.join("watch.log");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_potion"))
+    let mut child = Running(Command::new(env!("CARGO_BIN_EXE_potion"))
         .args(["start", "--watch"])
         .current_dir(&d)
         .env("ERL", &wrapper)
         .stdout(std::fs::File::create(&log).unwrap())
         .stderr(std::fs::File::create(d.join("watch.err")).unwrap())
         .spawn()
-        .unwrap();
+        .unwrap());
     let read = || std::fs::read_to_string(&log).unwrap_or_default() + &std::fs::read_to_string(d.join("watch.err")).unwrap_or_default();
     let wait_for = |text: &str, count: usize| {
         for _ in 0..200 {
@@ -10540,14 +10564,14 @@ fn extern_server_updates() {
     std::fs::write(&wrapper, format!("#!/bin/sh\nexec erl -sname {node} \"$@\"\n")).unwrap();
     Command::new("chmod").arg("+x").arg(&wrapper).status().unwrap();
     let log = d.join("watch.log");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_potion"))
+    let mut child = Running(Command::new(env!("CARGO_BIN_EXE_potion"))
         .args(["start", "--watch"])
         .current_dir(&d)
         .env("ERL", &wrapper)
         .stdout(std::fs::File::create(&log).unwrap())
         .stderr(std::fs::File::create(d.join("watch.err")).unwrap())
         .spawn()
-        .unwrap();
+        .unwrap());
     let read = || std::fs::read_to_string(&log).unwrap_or_default() + &std::fs::read_to_string(d.join("watch.err")).unwrap_or_default();
     let wait_for = |text: &str, count: usize| {
         for _ in 0..200 {
@@ -12902,14 +12926,14 @@ fn release_update() {
     let bin = pkg.join("bin").join(&name);
     let update_with = |args: &[&str], env: &[(&str, &str)]| {
         let log = root.join("update.log");
-        let mut child = Command::new(&bin)
+        let mut child = Running(Command::new(&bin)
             .arg("update")
             .args(args)
             .envs(env.iter().copied())
             .stdout(std::fs::File::create(&log).unwrap())
             .stderr(std::process::Stdio::from(std::fs::OpenOptions::new().append(true).open(&log).unwrap()))
             .spawn()
-            .unwrap();
+            .unwrap());
         for _ in 0..1200 {
             if let Some(status) = child.try_wait().unwrap() {
                 return (status.success(), std::fs::read_to_string(&log).unwrap());
@@ -13544,7 +13568,7 @@ fn potion_publish() {
 /// a `None` step sends Ctrl-C (SIGINT). Returns standard output and standard error.
 fn repl(dir: &Path, args: &[&str], steps: &[(Option<&str>, usize)]) -> (String, String) {
     use std::io::{BufRead, Write};
-    let mut child = Command::new(env!("CARGO_BIN_EXE_potion"))
+    let mut child = Running(Command::new(env!("CARGO_BIN_EXE_potion"))
         .arg("repl")
         .args(args)
         .current_dir(dir)
@@ -13553,7 +13577,7 @@ fn repl(dir: &Path, args: &[&str], steps: &[(Option<&str>, usize)]) -> (String, 
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .unwrap();
+        .unwrap());
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
     let mut stderr = child.stderr.take().unwrap();
@@ -13926,7 +13950,7 @@ fn config_block_watch() {
     let root = out_dir("config_watch");
     copy_dir(Path::new("examples/config"), &root);
     let _ = std::fs::remove_dir_all(root.join("_build"));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_potion"))
+    let mut child = Running(Command::new(env!("CARGO_BIN_EXE_potion"))
         .args(["start", "--watch"])
         .current_dir(&root)
         .env_remove("DB_URL")
@@ -13934,7 +13958,7 @@ fn config_block_watch() {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .unwrap();
+        .unwrap());
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     for stream in [Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(child.stderr.take().unwrap())] {
         let tx = tx.clone();
