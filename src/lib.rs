@@ -23,6 +23,7 @@ pub mod resolve;
 pub mod rustgen;
 pub mod rusttypes;
 pub mod rustjson;
+pub mod sql;
 pub mod typecheck;
 pub mod version;
 pub mod watch;
@@ -71,6 +72,10 @@ pub struct Options {
     /// The types of a function's parameters and result, set after the
     /// names are resolved (`potion repl`: types the prompt cannot write).
     pub prompt: Option<PromptTypes>,
+    /// The `[sql]` schema that `sql"..."` queries are checked against;
+    /// without one a `sql"..."` is an error. [`compile_project`] reads the
+    /// project's.
+    pub sql: Option<sql::Setup>,
 }
 
 /// See [`Options::prompt`].
@@ -295,7 +300,11 @@ pub fn compile_project(project: &project::Project, options: &Options) -> Result<
         sources.push((path, source));
     }
     sources.extend(options.extra_sources.iter().cloned());
-    let options = Options { version: options.version.clone().or_else(|| Some(project.version.clone())), ..options.clone() };
+    let sql = match &options.sql {
+        Some(s) => Some(s.clone()),
+        None => project.sql_setup().map_err(|e| FileError { path: project.root.join(project::FILE), source: String::new(), error: CompileError::new(e, Default::default()) })?,
+    };
+    let options = Options { version: options.version.clone().or_else(|| Some(project.version.clone())), sql, ..options.clone() };
     compile_units(sources, &[], &options, Some(project), &packages).map_err(|mut e| {
         // A Potion package from Hex is read from where `potion deps` puts it.
         if e.error.message.starts_with("unknown module") && !project.dependencies.is_empty() && !deps::dir(project).join("deps").is_dir() {
@@ -823,9 +832,20 @@ fn compile_units(
         .filter(|u| !u.lib && builtin::modules().iter().any(|m| m.name == u.module.name))
         .map(|u| (u.module.name.clone(), u.path.clone(), u.source.clone(), u.module.span))
         .collect();
+    // The schema each package's `sql"..."` queries are checked against: the
+    // program's, or a package's own `[sql]`.
+    let mut sqls: Vec<Option<std::rc::Rc<sql::Setup>>> = vec![options.sql.clone().map(std::rc::Rc::new)];
+    for p in packages {
+        sqls.push(p.sql_setup().map_err(|e| FileError { path: p.root.join(project::FILE), source: String::new(), error: CompileError::new(e, Default::default()) })?.map(std::rc::Rc::new));
+    }
     for u in &mut units {
         let interfaces = if u.lib { &lib_modules } else { &interfaces[u.package] };
-        if let Err(error) = typecheck::check_with(&mut u.module, interfaces) {
+        let schema = match &sqls[u.package] {
+            _ if u.lib => sql::Schema::Unknown,
+            Some(s) => sql::Schema::Given(s.clone()),
+            None => sql::Schema::Missing,
+        };
+        if let Err(error) = sql::with_schema(schema, || typecheck::check_with(&mut u.module, interfaces)) {
             // A lib module that uses another lib module the program replaced
             // (`DateTime` uses `Date`).
             if u.lib {
@@ -1115,6 +1135,10 @@ fn compile_units(
     let json = format!("'{}'", codegen::JSON_MODULE);
     if outputs.iter().any(|o| o.forms.contains(&json)) {
         runtimes.push(runtime(codegen::JSON_MODULE, codegen::JSON_FORMS, "json.erl"));
+    }
+    let sql = format!("'{}'", codegen::SQL_MODULE);
+    if outputs.iter().any(|o| o.forms.contains(&sql)) {
+        runtimes.push(runtime(codegen::SQL_MODULE, codegen::SQL_FORMS, "sql.erl"));
     }
     let task = format!("'{}'", codegen::TASK_MODULE);
     if outputs.iter().any(|o| o.forms.contains(&task)) {

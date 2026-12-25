@@ -2825,6 +2825,27 @@ impl FnCtx<'_> {
                 }
                 Type::String
             }
+            ExprKind::Sql(lit) => {
+                if matches!(crate::sql::schema(), crate::sql::Schema::Missing) {
+                    return Err(crate::sql::missing_error(span));
+                }
+                if self.pure {
+                    return Err(CompileError::new("cannot use `sql\"...\"` in a pure function", span));
+                }
+                for piece in lit.pieces.iter_mut() {
+                    if let SqlPiece::Value { value, merge, .. } = piece {
+                        let t = self.expr(value, scopes)?;
+                        if t == sql_type() {
+                            *merge = true;
+                        } else if let Err(m) = crate::sql::param_conv(&t, &is_json) {
+                            return Err(CompileError::new(m, value.span));
+                        }
+                    }
+                }
+                crate::sql::check_text(lit, span)?;
+                lit.checked = true;
+                sql_type()
+            }
             ExprKind::Raise(_) => {
                 return Err(CompileError::new(
                     "`raise` is a statement (`raise \"text\";`) or the value of a `match` arm (`_ -> raise \"text\"`)",
@@ -7400,6 +7421,13 @@ fn kind_name(kind: &str) -> &'static str {
 
 /// Whether a value of type `got` fits a parameter of type `want`; with
 /// `loose`, also after a conversion (`int` to `float`).
+/// Whether `t` is the lib's `Json` (each module has its own copy of the
+/// type, as `Shop.Json`) or a type of the same shape.
+pub fn is_json(t: &Type) -> bool {
+    let json = Type::Rec("Json.Json".into(), Vec::new());
+    matches!(t, Type::Rec(..)) && fits_type(&json, t, false) && fits_type(t, &json, false)
+}
+
 fn fits_type(want: &Type, got: &Type, loose: bool) -> bool {
     let mut probe = Expr::new(ExprKind::Var("probe@".into()), Span::default());
     probe.ty = Some(got.clone());
@@ -8165,6 +8193,7 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
     };
     match t {
         Type::Pid(_) | Type::Server(_) => never(t),
+        Type::Native(n, _) if n == "Sql" => Err(CompileError::new(format!("cannot use `Sql` in a pure function (in `{name}`)"), span)),
         Type::Native(n, _) if n != "regex" && n != "stream" => never(t),
         Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Void | Type::Atom | Type::AtomLit(_) | Type::Var(_) => Ok(()),
         Type::Tuple(ts) | Type::Union(ts) => ts.iter().try_for_each(|m| pure_type(name, m, span, fields)),
@@ -9091,4 +9120,9 @@ mod tests {
         err("extern module lists { function reverse<t>(xs: list<t>): list<t>; } module X { }", "uppercase");
         err("extern module lists { function reverse<T>(xs: list<int>): int; } module X { }", "not used in its parameters");
     }
+}
+
+/// The type of `sql"..."` literals.
+fn sql_type() -> Type {
+    Type::Native("Sql".into(), Vec::new())
 }

@@ -72,6 +72,17 @@ module Core {
     /// built.
     export native sigil r: regex;
 
+    /// A SQL query, or a part of one, made by `sql"..."` (see docs/sql.md).
+    /// Its values are parameters, never text; `Sql.text` gives its text.
+    export native type Sql;
+
+    /// A SQL query: `sql"select name from users where id = ${id}"`. It may
+    /// span lines. `${...}` is a parameter, sent apart from the text, or a
+    /// `Sql` whose text and parameters go in there. Nothing inside is an
+    /// escape but `\"` (a `"`, for a quoted name) and `\$` (a `$`). It
+    /// needs a `[sql]` section in potion.toml.
+    export native sigil sql: Sql;
+
     /// A lazy sequence of values of type `T`: how to make the next one, not
     /// the values (see lib/Stream.potion). `Stream.from(xs)` makes one from
     /// a list. Like a function value it cannot be compared with `==` or be

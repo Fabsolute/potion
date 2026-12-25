@@ -409,7 +409,7 @@ fn spec(f: &Function, name: &str) -> String {
 fn type_spec(l: usize, ty: &Type) -> String {
     match ty {
         Type::Native(n, _) if n == "Topic" => format!("{{type,{l},atom,[]}}"),
-        Type::Native(n, _) if n == "regex" => format!("{{type,{l},tuple,any}}"),
+        Type::Native(n, _) if n == "regex" || n == "Sql" => format!("{{type,{l},tuple,any}}"),
         Type::Native(n, _) if n == "stream" => format!("{{type,{l},function,[]}}"),
         Type::Native(n, _) if n == "task" => format!("{{type,{l},pid,[]}}"),
         Type::Native(..) => format!("{{type,{l},reference,[]}}"),
@@ -568,6 +568,7 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::Pid(_) => bif("is_pid"),
         Type::Native(n, _) if n == "Topic" => bif("is_atom"),
         Type::Native(n, _) if n == "regex" => regex_test(l, &var_v),
+        Type::Native(n, _) if n == "Sql" => sql_test(l, &var_v),
         Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, 0)]),
         Type::Native(n, _) if n == "task" => bif("is_pid"),
         Type::Native(..) => bif("is_reference"),
@@ -635,6 +636,7 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::Pid(_) => bif("is_pid"),
         Type::Native(n, _) if n == "Topic" => bif("is_atom"),
         Type::Native(n, _) if n == "regex" => regex_test(l, v),
+        Type::Native(n, _) if n == "Sql" => sql_test(l, v),
         Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},0}}")]),
         Type::Native(n, _) if n == "task" => bif("is_pid"),
         Type::Native(..) => bif("is_reference"),
@@ -1369,6 +1371,9 @@ pub const IFACE_FORMS: &str = include_str!("runtime/iface.forms");
 /// The runtime of lib `Task` (src/runtime/task.erl).
 pub const TASK_MODULE: &str = "Potion.task@";
 pub const TASK_FORMS: &str = include_str!("runtime/task.forms");
+/// The runtime of `Sql` values (src/runtime/sql.erl).
+pub const SQL_MODULE: &str = "Potion.sql@";
+pub const SQL_FORMS: &str = include_str!("runtime/sql.forms");
 pub const JSON_MODULE: &str = "Potion.json@";
 pub const JSON_FORMS: &str = include_str!("runtime/json.forms");
 
@@ -1868,6 +1873,17 @@ fn regex_test(l: usize, v: &str) -> String {
 /// The atom a `regex` value is tagged with at run time.
 pub const REGEX_TAG: &str = "$potion_regex";
 
+/// The atom a `Sql` value is tagged with at run time: `{'$potion_sql',
+/// Parts}` (see [`crate::sql`]).
+pub const SQL_TAG: &str = "$potion_sql";
+
+fn sql_test(l: usize, v: &str) -> String {
+    let tuple = remote(l, "erlang", "is_tuple", &[v.to_string()]);
+    let size = op2(l, "=:=", remote(l, "erlang", "tuple_size", &[v.to_string()]), format!("{{integer,{l},2}}"));
+    let tag = op2(l, "=:=", remote(l, "erlang", "element", &[format!("{{integer,{l},1}}"), v.to_string()]), format!("{{atom,{l},{}}}", atom(SQL_TAG)));
+    op2(l, "andalso", tuple, op2(l, "andalso", size, tag))
+}
+
 /// The options `re:compile` takes for a regex's flags: Unicode always.
 pub fn regex_options(flags: &str) -> Vec<&'static str> {
     let mut out = vec!["unicode", "ucp"];
@@ -2276,6 +2292,31 @@ impl FnGen {
         let name = if *n == 0 && base != "Tmp" { base.to_string() } else { format!("{base}@{}", *n + usize::from(base == "Tmp")) };
         *n += 1;
         name
+    }
+
+    /// A parameter of a `sql"..."`, the value of variable expression `x`,
+    /// as the database takes it (see [`crate::sql::Conv`]).
+    fn sql_param(&mut self, l: usize, conv: &crate::sql::Conv, x: String) -> String {
+        use crate::sql::Conv;
+        match conv {
+            Conv::Same => x,
+            Conv::AtomText => remote(l, "erlang", "atom_to_binary", &[x, format!("{{atom,{l},utf8}}")]),
+            // case X of {ok, Y} -> Y; none -> nil end
+            Conv::Option(inner) => {
+                let y = var(l, &self.fresh_tmp());
+                let some = self.sql_param(l, inner, y.clone());
+                format!(
+                    "{{'case',{l},{x},[{{clause,{l},[{{tuple,{l},[{{atom,{l},ok}},{y}]}}],[],[{some}]}},{{clause,{l},[{{atom,{l},none}}],[],[{{atom,{l},nil}}]}}]}}"
+                )
+            }
+            Conv::List(inner) if **inner == Conv::Same => x,
+            // [<Y converted> || Y <- X]
+            Conv::List(inner) => {
+                let y = var(l, &self.fresh_tmp());
+                let each = self.sql_param(l, inner, y.clone());
+                format!("{{lc,{l},{each},[{{generate,{l},{y},{x}}}]}}")
+            }
+        }
     }
 
     fn fresh_tmp(&mut self) -> String {
@@ -3556,6 +3597,46 @@ impl FnGen {
                 }
                 body.push(format!("{{bin,{l},[{}]}}", elements.join(",")));
                 format!("{{block,{l},[{}]}}", body.join(","))
+            }
+            // begin V1 = <first value>, ..., {'$potion_sql', [<<"text">>,
+            // {param, V1}, ...] ++ element(2, V2) ++ [...]} end: the values
+            // run once each, left to right; a merged `Sql` (V2) brings its
+            // parts.
+            ExprKind::Sql(lit) => {
+                assert!(lit.checked, "a `sql` literal the type checker has not seen");
+                let mut body = Vec::new();
+                let mut segments: Vec<String> = Vec::new();
+                let mut run: Vec<String> = Vec::new();
+                for piece in &lit.pieces {
+                    match piece {
+                        SqlPiece::Text(text, _) => run.push(binary_lit(l, text)),
+                        SqlPiece::Value { value, merge, .. } => {
+                            let x = var(l, &self.fresh_tmp());
+                            let code = self.expr(value, env);
+                            body.push(format!("{{match,{l},{x},{code}}}"));
+                            if *merge {
+                                if !run.is_empty() {
+                                    segments.push(list_of(l, &std::mem::take(&mut run)));
+                                }
+                                segments.push(remote(l, "erlang", "element", &[format!("{{integer,{l},2}}"), x]));
+                            } else {
+                                let conv = crate::sql::param_conv(value.ty.as_ref().expect("typed"), &crate::typecheck::is_json).expect("checked");
+                                let v = self.sql_param(l, &conv, x);
+                                run.push(format!("{{tuple,{l},[{{atom,{l},param}},{v}]}}"));
+                            }
+                        }
+                    }
+                }
+                if !run.is_empty() || segments.is_empty() {
+                    segments.push(list_of(l, &run));
+                }
+                let parts = segments.into_iter().rev().reduce(|rest, s| format!("{{op,{l},'++',{s},{rest}}}")).expect("a segment");
+                body.push(format!("{{tuple,{l},[{{atom,{l},{}}},{parts}]}}", atom(SQL_TAG)));
+                if body.len() == 1 {
+                    body.pop().expect("one")
+                } else {
+                    format!("{{block,{l},[{}]}}", body.join(","))
+                }
             }
             // fun(P1, ...) -> <body> end; the body may use the names around it.
             ExprKind::SpawnBlock(_, lam, linked) => {

@@ -61,6 +61,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("Potion.migrate@", include_str!("runtime/migrate.erl")),
     ("Potion.monitor@", include_str!("runtime/monitor.erl")),
     ("Potion.num@", include_str!("runtime/num.erl")),
+    ("Potion.sql@", include_str!("runtime/sql.erl")),
     ("Potion.task@", include_str!("runtime/task.erl")),
     ("Potion.topic@", include_str!("runtime/topic.erl")),
 ];
@@ -235,6 +236,10 @@ pub fn build(project: &Project, dir: Option<&Path>) -> Result<Built, String> {
     sources.retain(|f| !crate::partial::is_test_file(f) && !project.in_test_dir(f));
     if project.rust {
         sources.extend(project.files_with(".rs"));
+    }
+    // The `[sql]` schema, which its queries are checked against.
+    if let Some(setup) = project.sql_setup()? {
+        sources.extend(setup.files.into_iter().map(|(path, _)| path));
     }
     for f in sources {
         let rel = f.strip_prefix(root).map_err(|_| format!("{} is outside {}", f.display(), root.display()))?;

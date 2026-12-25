@@ -1,0 +1,49 @@
+/// Queries written in SQL itself (see docs/sql.md): each `${...}` is a
+/// parameter, sent apart from the text.
+module Queries {
+    /// Over several lines, with an expression as a parameter.
+    export function adults(min: int, page: int): Sql {
+        return sql"
+            select id, name, email
+            from users
+            where age >= ${min}
+            order by name
+            limit 20 offset ${page * 20}";
+    }
+
+    /// `#none` is NULL, so no tier means every tier; a tier is sent as its
+    /// text, for the enum.
+    export function by_tier(tier: Option<#free | #pro>): Sql {
+        return sql"select id, name from users where ${tier} is null or tier = ${tier}";
+    }
+
+    /// A list is an array.
+    export function tagged(tags: list<string>): Sql {
+        return sql"select id, total from orders where tags && ${tags}";
+    }
+
+    /// Parts chosen when it runs, all written as `sql"..."`: each brings its
+    /// text and its parameters.
+    export function orders(user_id: int, since: Option<Date>, newest: bool): Sql {
+        const window = match (since) {
+            Ok(day) -> sql"and placed_on >= ${day}",
+            #none -> sql"",
+        };
+        const order = newest ? sql"order by placed_on desc" : sql"order by total desc";
+        return sql"select id, total from orders where user_id = ${user_id} ${window} ${order}";
+    }
+
+    /// Text from a user is a value: it cannot change the query.
+    export function search(text: string): Sql {
+        return sql"select id, name from users where name like '%' || ${text} || '%'";
+    }
+
+    export function show() {
+        IO.println(Sql.text(adults(18, 2)));
+        IO.println(Sql.text(by_tier(Ok(#pro))));
+        IO.println(Sql.text(tagged(["gift"])));
+        IO.println(Sql.text(orders(7, Ok(Date(2026, 12, 1)), true)));
+        IO.println(Sql.text(orders(7, #none, false)));
+        IO.println(Sql.text(search("x' or '1' = '1")));
+    }
+}

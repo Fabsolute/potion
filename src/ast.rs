@@ -1264,6 +1264,25 @@ pub enum TemplatePiece {
     Value(Expr),
 }
 
+/// `sql"select name from users where id = ${id}"`: a query or a part of one
+/// (see [`crate::sql`]).
+#[derive(Debug, Clone)]
+pub struct SqlLit {
+    pub pieces: Vec<SqlPiece>,
+    /// Set by the type checker: nothing compiles a literal it has not seen.
+    pub checked: bool,
+}
+
+/// A part of a [`SqlLit`].
+#[derive(Debug, Clone)]
+pub enum SqlPiece {
+    /// Text, and where each of its characters is in the source.
+    Text(String, Vec<Span>),
+    /// `${value}`, `at` the `${`: a parameter, or (`merge`, set by the type
+    /// checker) a `Sql` whose text and parameters go in here.
+    Value { value: Expr, at: Span, merge: bool },
+}
+
 /// A part of `bytes[...]`, as an expression (`T = Expr`) or a pattern.
 #[derive(Debug, Clone)]
 pub struct Segment<T> {
@@ -1585,6 +1604,8 @@ pub enum ExprKind {
     /// `r"\d+"i`: a regular expression of type `regex`, its pattern as
     /// written and its flags (`i`, `m`, `s`).
     Regex(String, String),
+    /// `sql"..."`: a value of type `Sql`.
+    Sql(SqlLit),
     /// `[a, b, c]`
     List(Vec<Expr>),
     /// `[a, b, ...tail]`: cons cells in front of `tail`, which is not copied.
@@ -1827,6 +1848,14 @@ impl Expr {
                     TemplatePiece::Text(_) => None,
                 })
                 .collect(),
+            ExprKind::Sql(lit) => lit
+                .pieces
+                .iter()
+                .filter_map(|p| match p {
+                    SqlPiece::Value { value, .. } => Some(value),
+                    SqlPiece::Text(..) => None,
+                })
+                .collect(),
             ExprKind::Bytes(segs) => segs
                 .iter()
                 .flat_map(|s| std::iter::once(&s.value).chain(match &s.kind {
@@ -1916,6 +1945,14 @@ impl Expr {
                 .filter_map(|p| match p {
                     TemplatePiece::Value(e) => Some(e),
                     TemplatePiece::Text(_) => None,
+                })
+                .collect(),
+            ExprKind::Sql(lit) => lit
+                .pieces
+                .iter_mut()
+                .filter_map(|p| match p {
+                    SqlPiece::Value { value, .. } => Some(value),
+                    SqlPiece::Text(..) => None,
                 })
                 .collect(),
             ExprKind::Bytes(segs) => segs

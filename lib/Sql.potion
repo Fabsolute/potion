@@ -1,0 +1,14 @@
+extern module "Potion.sql@" as SqlParts {
+    unchecked function text(query: Sql): string;
+}
+
+/// Queries made with `sql"..."` (see docs/sql.md).
+module Sql {
+    /// The query's text as Postgres takes it, its parameters numbered in
+    /// order: `Sql.text(sql"select name from users where id = ${id}")` is
+    /// `"select name from users where id = $1"`. The values never go into
+    /// the text.
+    export function text(query: Sql): string {
+        return SqlParts.text(query);
+    }
+}

@@ -2786,6 +2786,152 @@ fn lib_io() {
 }
 
 #[test]
+fn sql_queries() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("sql");
+    std::fs::create_dir_all(&dir).unwrap();
+    let schema = "create type tier as enum ('free', 'pro');\ncreate table users (id bigint primary key, name text, tier tier not null);\n";
+    let options = potion::Options {
+        sql: Some(potion::sql::Setup { dialect: "postgres".into(), files: vec![(PathBuf::from("schema.sql"), schema.to_string())] }),
+        ..Default::default()
+    };
+    let src = r#"module Q {
+    export function find(min: int, name: Option<string>, tier: #free | #pro, tiers: list<#free | #pro>, maybe: Option<list<#free | #pro>>): Sql {
+        return sql"select id from users
+where id >= ${min} and (${name} is null or name = ${name})
+and tier = ${tier} and tier = any(${tiers}) and ${maybe} is not null";
+    }
+
+    export function ordered(newest: bool, min: Option<int>): Sql {
+        const filter = match (min) {
+            Ok(m) -> sql"where id >= ${m}",
+            #none -> sql"",
+        };
+        const order = newest ? sql"order by id desc" : sql"order by name";
+        return sql"select id from users ${filter} ${order} limit ${5 * 2}";
+    }
+
+    export function kinds(): (Date, Sql) {
+        const day = Date(2026, 12, 25);
+        const doc: Json = #null;
+        return (day, sql"select ${1.5}, ${bytes[1, 2]}, ${true}, ${day}, ${doc}, ${"it's"}");
+    }
+
+    export function text(q: Sql): string {
+        return Sql.text(q);
+    }
+
+    export function quoted(): string {
+        return Sql.text(sql"select \"order\", 'a\_%', '\${x}' from t");
+    }
+
+    export function same(): bool {
+        return sql"select ${1}" == sql"select ${1}";
+    }
+}
+"#;
+    build_files(&[("Q.potion", src)], &options, &dir);
+    assert_erlang(
+        &dir,
+        &[
+            // Values are parameters, apart from the text: NULL is `nil`, an
+            // enum's atom its text, a list an array.
+            r#"'Potion.sql@':text('Potion.Q':find(1, none, pro, [free, pro], none)) =:= <<"select id from users\nwhere id >= $1 and ($2 is null or name = $3)\nand tier = $4 and tier = any($5) and $6 is not null">>"#,
+            r#"'Potion.sql@':params('Potion.Q':find(1, none, pro, [free, pro], none)) =:= [1, nil, nil, <<"pro">>, [<<"free">>, <<"pro">>], nil]"#,
+            r#"'Potion.sql@':params('Potion.Q':find(1, {ok, <<"Ada">>}, free, [], {ok, [pro]})) =:= [1, <<"Ada">>, <<"Ada">>, <<"free">>, [], [<<"pro">>]]"#,
+            // Merged parts bring their text and parameters, in order.
+            r#"'Potion.Q':text('Potion.Q':ordered(true, {ok, 5})) =:= <<"select id from users where id >= $1 order by id desc limit $2">>"#,
+            r#"'Potion.sql@':params('Potion.Q':ordered(true, {ok, 5})) =:= [5, 10]"#,
+            r#"'Potion.Q':text('Potion.Q':ordered(false, none)) =:= <<"select id from users  order by name limit $1">>"#,
+            r#"'Potion.sql@':params('Potion.Q':ordered(false, none)) =:= [10]"#,
+            // Other kinds go as they are, for the driver.
+            r#"begin {Day, Kinds} = 'Potion.Q':kinds(), 'Potion.sql@':params(Kinds) =:= [1.5, <<1, 2>>, true, Day, null, <<"it's">>] andalso 'Potion.sql@':text(Kinds) =:= <<"select $1, $2, $3, $4, $5, $6">> end"#,
+            r#"'Potion.Q':quoted() =:= <<"select \"order\", 'a\\_%', '${x}' from t">>"#,
+            "'Potion.Q':same()",
+        ],
+    );
+
+    // Errors.
+    let message = compile_error(&[("M.potion", "module M { export function f(): Sql { return sql\"select 1\"; } }")], &potion::Options::default());
+    assert!(message.contains("`sql\"...\"` is checked against the tables of a schema: it needs a project whose potion.toml has a `[sql]` section"), "{message}");
+    for (body, want) in [
+        ("export function f(p: (int, int)): Sql { return sql\"select ${p}\"; }", "`(int, int)` cannot be a SQL parameter"),
+        ("export function f(m: map<string, int>): Sql { return sql\"select ${m}\"; }", "`map<string, int>` cannot be a SQL parameter"),
+        ("export function f(a: atom): Sql { return sql\"select ${a}\"; }", "an `atom` cannot be a SQL parameter"),
+        ("export function f(o: Option<Option<int>>): Sql { return sql\"select ${o}\"; }", "an `Option` of an `Option` has two ways to be NULL"),
+        ("export function f<T>(x: T): Sql { return sql\"select ${x}\"; }", "the type of a parameter must be known where the query is written"),
+        ("export function f(t: string): Sql { return sql\"select 1 where name like '%${t}%'\"; }", "this `${...}` is in a quoted string of the SQL"),
+        ("export function f(t: string): Sql { return sql\"select 1 -- ${t}\n\"; }", "is in a comment of the SQL"),
+        ("export function f(t: string): Sql { return sql\"select 1 /* ${t} */\"; }", "is in a comment of the SQL"),
+        ("export function f(t: string): Sql { return sql\"select \\\" ${t} \\\" from users\"; }", "is in a quoted name of the SQL"),
+        ("export function f(t: string): Sql { return sql\"select $$ ${t} $$\"; }", "is in a `$$` string of the SQL"),
+        ("export function f(): Sql { return sql\"select name from users where id = $1\"; }", "`$1` in the text is not one"),
+        ("export function f(x: int): Sql { return sql\"select name${x}\"; }", "put a space or an operator between `e` and `${...}`"),
+        ("export function f(x: int): Sql { return sql\"select ${x}name\"; }", "put a space or an operator between `${...}` and `n`"),
+        ("export function f(x: int): Sql { return sql\"select 1${x}\"; }", "put a space or an operator between `1` and `${...}`"),
+        ("export function f(x: int, y: int): Sql { return sql\"select ${x}${y}\"; }", "put a space or an operator between two `${...}`s"),
+        ("export function f(): Sql { return sql\"select 'abc\"; }", "this SQL is not valid: unterminated string literal"),
+        ("export pure function f(): int { const q = sql\"select 1\"; return 1; }", "cannot use `sql\"...\"` in a pure function"),
+        ("export pure function f(q: Sql): int { return 1; }", "cannot use `Sql` in a pure function"),
+    ] {
+        let message = compile_error(&[("B.potion", &format!("module B {{\n    {body}\n}}\n"))], &options);
+        assert!(message.contains(want), "{body}: {message}");
+    }
+
+    // The example project.
+    let example = dir.join("example");
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sql"), &example);
+    let potion = |dir: &Path, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(dir).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let (code, stdout, stderr) = potion(&example, &["run", "Queries", "show"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.ends_with(concat!(
+        "select id, name from users where $1 is null or tier = $2\n",
+        "select id, total from orders where tags && $1\n",
+        "select id, total from orders where user_id = $1 and placed_on >= $2 order by placed_on desc\n",
+        "select id, total from orders where user_id = $1  order by total desc\n",
+        "select id, name from users where name like '%' || $1 || '%'\n",
+        "ok\n"
+    )), "{stdout}");
+    assert!(stdout.contains("            where age >= $1\n            order by name\n            limit 20 offset $2\n"), "{stdout}");
+
+    // A package checks its queries against its own schema, which it ships;
+    // a project that uses it needs no `[sql]` of its own.
+    let kit = dir.join("kit");
+    std::fs::create_dir_all(kit.join("src")).unwrap();
+    std::fs::write(
+        kit.join("potion.toml"),
+        "[project]\nname = \"kit\"\nversion = \"0.1.0\"\n\n[package]\ndescription = \"Queries\"\nlicenses = [\"MIT\"]\n\n[sql]\ndialect = \"postgres\"\nschema = \"schema.sql\"\n",
+    )
+    .unwrap();
+    std::fs::write(kit.join("schema.sql"), "create table users (id bigint primary key, name text not null);\n").unwrap();
+    std::fs::write(kit.join("src/users.potion"), "namespace Kit;\n\nmodule Users {\n    export function named(name: string): Sql -> sql\"select id from users where name = ${name}\";\n}\n").unwrap();
+    let (code, stdout, stderr) = potion(&kit, &["package"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("\n  schema.sql\n") && kit.join("_build/package/kit-0.1.0/schema.sql").is_file(), "{stdout}");
+    let app = dir.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(app.join("potion.toml"), "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nkit = { path = \"../kit\" }\n").unwrap();
+    std::fs::write(app.join("src/main.potion"), "module Main {\n    export function run(): string -> Sql.text(Kit.Users.named(\"Ada\"));\n}\n").unwrap();
+    let (code, stdout, stderr) = potion(&app, &["run", "Main", "run"]);
+    assert_eq!((code, stdout.trim()), (Some(0), "<<\"select id from users where name = $1\">>"), "{stderr}");
+    std::fs::write(app.join("src/own.potion"), "module Own {\n    export function q(): Sql -> sql\"select 1\";\n}\n").unwrap();
+    let (code, _, stderr) = potion(&app, &["check"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("it needs a project whose potion.toml has a `[sql]` section") && stderr.contains("own.potion:2:"), "{stderr}");
+    // A schema that is not there.
+    std::fs::write(kit.join("potion.toml"), std::fs::read_to_string(kit.join("potion.toml")).unwrap().replace("schema.sql", "gone.sql")).unwrap();
+    let (code, _, stderr) = potion(&kit, &["check"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("[sql] `schema = \"gone.sql\"`: there is no such folder or `.sql` file"), "{stderr}");
+}
+
+#[test]
 fn lib_numbers() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
@@ -4715,7 +4861,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("num", potion::codegen::NUM_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("extern", potion::codegen::EXTERN_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("num", potion::codegen::NUM_FORMS), ("sql", potion::codegen::SQL_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("extern", potion::codegen::EXTERN_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
