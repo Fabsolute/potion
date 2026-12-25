@@ -83,6 +83,10 @@
 ; Only the text: code inside `${...}` keeps its own colours.
 (string "\"" @string)
 (string_content) @string
+; `sql"..."`: its text as a string, `${...}` as in other strings
+(sql_open) @string
+(sql_literal "\"" @string)
+(sql_content) @string
 (escape_sequence) @string.escape
 (regex) @string.regex
 (atom) @string.special.symbol
