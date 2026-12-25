@@ -4085,6 +4085,20 @@ $$ language plpgsql;
     assert_eq!(applied().lines().count(), 3);
     std::fs::remove_file(dir.join("migrations/004_boom.sql")).unwrap();
 
+    // A package's own transaction for migrations (one without a time limit).
+    let own = fake.replace("    export function transaction(", "    export function migration_transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {\n        Store.log(\"no time limit\");\n        return transaction(connection, work);\n    }\n\n    export function transaction(");
+    std::fs::write(dir.join("src/Fake.potion"), &own).unwrap();
+    std::fs::write(dir.join("migrations/005_long.sql"), "create table long (id int);\n").unwrap();
+    let (code, stdout, stderr) = migrate();
+    assert_eq!((code, stdout.as_str()), (Some(0), "applied 005_long.sql\n`App.Db` is up to date (1 file applied)\n"), "{stderr}");
+    assert!(log().ends_with("select name, checksum from potion_migrations\n---\nno time limit\n---\nbegin\n---\nlock table potion_migrations in exclusive mode\n---\nselect checksum from potion_migrations where name = $1\n---\ncreate table long (id int)\n---\ninsert into potion_migrations (name, checksum) values ($1, $2)\n---\ncommit\n---\n"), "{}", log());
+
+    // The program's `extern sql` types, for a database package.
+    std::fs::write(dir.join("src/Types.potion"), "extern sql {\n    type geometry;\n    type inet as string;\n}\n\nmodule Types {\n    export function all(): list<(string, atom)> -> Sql.declared_types();\n}\n").unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_potion")).args(["run", "Types", "all"]).current_dir(&dir).env("FAKE_DB", &db).stdin(std::process::Stdio::null()).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "[{<<\"geometry\">>,bytes},{<<\"inet\">>,string}]\n", "{}", String::from_utf8_lossy(&o.stderr));
+    std::fs::remove_file(dir.join("src/Types.potion")).unwrap();
+
     // Two database entries: `migrate.database` names one.
     std::fs::write(dir.join("src/Fake.potion"), fake.replace("    Fake() as Db;\n", "    Fake() as Db;\n    Fake() as Reports;\n")).unwrap();
     let (code, _, stderr) = migrate();

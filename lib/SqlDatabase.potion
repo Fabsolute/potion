@@ -24,4 +24,10 @@ interface SqlDatabase for T {
     /// failure raised again. A commit that fails on a constraint is an
     /// `Error` of a `SqlError`.
     function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown>;
+
+    /// The transaction of one file of `potion migrate`, as `transaction`
+    /// unless the package writes its own: one that drops its time limit
+    /// here, since a migration may take long.
+    function migration_transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> ->
+        T.transaction(connection, work);
 }

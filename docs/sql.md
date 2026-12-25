@@ -805,6 +805,7 @@ server, with the library's pool as the server's process:
 interface SqlDatabase for T {
     function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError>;
     function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown>;
+    function migration_transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> T.transaction(connection, work);
 }
 struct SqlRows(columns: list<string>, rows: list<list<unknown>>, count: int);
 ```
@@ -825,6 +826,17 @@ struct SqlRows(columns: list<string>, rows: list<list<unknown>>, count: int);
   with the connection its queries go through. `Ok` commits and is given;
   an `Error` rolls back and is given; a raise rolls back and is raised
   again. A commit that fails on a constraint is an `Error` of a `SqlError`.
+- **`migration_transaction`** is the transaction of one file of [`potion
+  migrate`](#applying-the-schema-potion-migrate): `transaction` unless the
+  package writes its own, as one that drops its time limit, since a
+  migration may take long.
+- **`Sql.declared_types()`** gives the SQL types the program's `extern sql`
+  declares, each with the Potion type its values travel as:
+  `[("geometry", #bytes), ("inet", #string)]` for `type geometry;` and
+  `type inet as string;`; a type declared for a struct has the raw type of
+  its `SqlValue`. A package reads it when it starts (to tell its client
+  which types come in their binary form), as it cannot see the program's
+  declarations; it is `[]` outside a project with `[sql]`.
 - The server exports no `all`, `one` or `run` of its own, and only extern
   servers implement `SqlDatabase`. The program cannot call its `query`
   (`App.Db.query(...)` is an error: the text would go past `sql"..."` and
@@ -880,9 +892,10 @@ bin/shop migrate               # in a release (`potion release`)
 - **One `schema.sql`** is a migration too: applied once, then it cannot
   change. A project that wants to grow its schema moves to a folder, with
   `schema.sql` as its first file under the same name.
-- A migration runs within the time the package allows a transaction (for
-  packages/postgres, the entry's `timeout`, 15 seconds unless given): a
-  long one needs a larger `timeout` on the entry.
+- Each file runs in the package's `migration_transaction`, which is its
+  `transaction` unless the package writes one without a time limit (see [A
+  database package](#a-database-package)); with a package that does not,
+  a long migration needs a larger time limit on the entry.
 - It works through the entry's `query` and `transaction` only, so any
   database package does.
 

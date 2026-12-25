@@ -1816,6 +1816,26 @@ pub const ERLANG_HELPER_FORMS: &str = include_str!("runtime/erlang.forms");
 pub const MIGRATIONS_MODULE: &str = "Potion.migrations@";
 pub const DB_MIGRATE_MODULE: &str = "Potion.dbmigrate@";
 
+/// The program's `extern sql` types, for `Sql.declared_types()`: a module
+/// made for each build of a project with `[sql]`, whose `types/0` gives
+/// `[{<<"geometry">>, bytes}, {<<"inet">>, string}, ...]`.
+pub const SQL_TYPES_MODULE: &str = "Potion.sqltypes@";
+
+/// The forms of [`SQL_TYPES_MODULE`]: each type's name (lower case) and the
+/// Potion type its values travel as (`bytes`, `string`, or a struct's
+/// `SqlValue` raw type).
+pub fn sql_types_forms(types: &[(String, String)]) -> String {
+    let l = 1;
+    let items: Vec<String> = types.iter().map(|(n, f)| format!("{{tuple,{l},[{},{{atom,{l},{}}}]}}", binary_lit(l, n), atom(f))).collect();
+    let forms = [
+        format!("{{attribute,{l},module,{}}}", atom(SQL_TYPES_MODULE)),
+        format!("{{attribute,{l},export,[{{types,0}}]}}"),
+        function(l, "types", 0, &[clause(l, &[], &[list_of(l, &items)])]),
+        format!("{{eof,{}}}", l + 1),
+    ];
+    forms.iter().map(|f| format!("{f}.\n")).collect()
+}
+
 /// The database entry `potion migrate` starts: `App.Db` is supervisor
 /// `App`'s child `Db`, an extern server that implements `SqlDatabase`.
 #[derive(Debug, Clone, PartialEq)]

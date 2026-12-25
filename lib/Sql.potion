@@ -19,6 +19,9 @@ extern module erlang {
     unchecked function element(n: int, items: unknown): unknown;
     unchecked function is_record(value: unknown): bool;
 }
+extern module "Potion.sqltypes@" as SqlTypes {
+    unchecked function types(): list<(string, atom)>;
+}
 extern module records {
     unchecked function get_module(record: unknown): atom;
 }
@@ -42,6 +45,20 @@ module Sql {
     /// the text.
     export function text(query: Sql): string {
         return SqlParts.text(query);
+    }
+
+    /// The SQL types the program's `extern sql` blocks declare, each with
+    /// the Potion type its values travel as: `type geometry;` is
+    /// `("geometry", #bytes)`, `type inet as string;` `("inet", #string)`,
+    /// and a type declared for a struct, `type email as Email;`, has the
+    /// raw type of the struct's `SqlValue` (`#string`). Names are in lower
+    /// case, each once. For a database package, which cannot see the
+    /// program's declarations: `[]` outside a project with `[sql]`.
+    export function declared_types(): list<(string, atom)> {
+        return match (try SqlTypes.types()) {
+            Ok(types) -> types,
+            Error(_) -> [],
+        };
     }
 }
 
@@ -393,7 +410,7 @@ module "Potion.dbmigrate@" {
     // whether this run applied it.
     function call_transaction(db: atom, name: atom, file: (string, string, list<(int, string)>)): Result<bool, string> {
         const (file_name, _, statements) = file;
-        const result = erlang.call_transaction(db, #transaction, [name, (conn: unknown): Result<unknown, unknown> => {
+        const result = erlang.call_transaction(db, #migration_transaction, [name, (conn: unknown): Result<unknown, unknown> => {
             done(query(db, conn, "lock table potion_migrations in exclusive mode", []), "locking potion_migrations")?;
             const found = must(query(db, conn, "select checksum from potion_migrations where name = $1", [file_name]), "reading potion_migrations")?;
             if (const [row, ..._] = found.rows) {

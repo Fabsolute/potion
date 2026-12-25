@@ -863,6 +863,9 @@ fn compile_units(
         setups.push(p.sql_setup().map_err(|e| FileError { path: p.root.join(project::FILE), source: String::new(), error: CompileError::new(e, Default::default()) })?);
     }
     let mut sqls: Vec<Option<std::rc::Rc<sql::Known>>> = Vec::new();
+    // The program's `extern sql` types and how their values travel, for
+    // `Sql.declared_types()` (a database package's types).
+    let mut declared_types: Vec<(String, String)> = Vec::new();
     for (package, setup) in setups.into_iter().enumerate() {
         // The package's `extern sql` blocks, each with its unit and file.
         let blocks: Vec<(usize, &ast::ExternSql, &Path)> = units
@@ -888,6 +891,20 @@ fn compile_units(
                         _ => None,
                     })
                 };
+                if package == 0 {
+                    for (_, b) in &given {
+                        for t in &b.types {
+                            let form = match &t.potion {
+                                ast::Type::Struct(..) => sql_raw(&t.potion).map(|r| r.to_string()).unwrap_or_else(|| "bytes".into()),
+                                other => other.to_string(),
+                            };
+                            let name = t.name.to_lowercase();
+                            if !declared_types.iter().any(|(n, _)| *n == name) {
+                                declared_types.push((name, form));
+                            }
+                        }
+                    }
+                }
                 let types = sql::Types { is_json: &typecheck::is_json, sql_raw: &sql_raw };
                 if let Err((k, error)) = sql::declare::declare_checked(&mut known.catalog, &given, &types) {
                     return Err(units[blocks[k].0].err(error));
@@ -1159,6 +1176,9 @@ fn compile_units(
         })
         .collect();
     outputs.extend(migrations);
+    if options.sql.is_some() && project.is_some() {
+        outputs.push(runtime_output(codegen::SQL_TYPES_MODULE, codegen::sql_types_forms(&declared_types)));
+    }
     // The run-time modules, and the lib modules only they call: kept if a
     // kept module (or a run-time module of Erlang) names them.
     let mut kept: Vec<bool> = outputs.iter().map(|o| !on_demand.contains(&o.module) || options.runtime.contains(&o.module)).collect();
@@ -1220,14 +1240,19 @@ fn migrations_output<'a>(setup: &sql::Setup, project: &project::Project, own: im
         let statements = sql::split_statements(text).map_err(|error| FileError { path: path.clone(), source: text.clone(), error })?;
         files.push(codegen::MigrationFile { name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), text: text.clone(), statements });
     }
-    Ok(CompileOutput {
-        module: codegen::MIGRATIONS_MODULE.trim_start_matches("Potion.").to_string(),
-        forms: codegen::migrations_forms(&entry, &files),
+    Ok(runtime_output(codegen::MIGRATIONS_MODULE, codegen::migrations_forms(&entry, &files)))
+}
+
+/// A module the compiler makes for the build (`Potion.migrations@`).
+fn runtime_output(module: &str, forms: String) -> CompileOutput {
+    CompileOutput {
+        module: module.trim_start_matches("Potion.").to_string(),
+        forms,
         bridge: String::new(),
         rust: None,
         rust_shims: Vec::new(),
         rust_setup: RustSetup::default(),
-        path: toml.clone(),
+        path: PathBuf::from(format!("{module}.erl")),
         source: String::new(),
         warnings: Vec::new(),
         extern_only: false,
@@ -1239,7 +1264,7 @@ fn migrations_output<'a>(setup: &sql::Setup, project: &project::Project, own: im
         lib: false,
         package: None,
         ast: None,
-    })
+    }
 }
 
 /// The lib's run-time modules `names` (`"monitor@"` for `Potion.monitor@`)
