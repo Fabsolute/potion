@@ -212,6 +212,7 @@ lessons = [
     "from-erlang",
     "pure-functions",
     "pure-data",
+    "pure-lambdas",
     "rust",
     "bit-operations",
     "what-next",

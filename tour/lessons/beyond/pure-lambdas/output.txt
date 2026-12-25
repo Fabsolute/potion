@@ -1,0 +1,4 @@
+looking at 25
+looking at 35
+looking at 45
+=> (([20, 28, 36], [75, 105, 135], 2), 1)
