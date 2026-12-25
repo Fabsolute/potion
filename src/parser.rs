@@ -200,33 +200,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
                 span,
             ));
         }
-        let module = Module {
-            name: String::new(),
-            namespace,
-            uses,
-            pure: false,
-            functions: Vec::new(),
-            natives: Vec::new(),
-            span,
-            externs,
-            types: Vec::new(),
-            fields: None,
-            type_params: Vec::new(),
-            type_defaults: Vec::new(),
-            structs: Vec::new(),
-            extern_structs: Vec::new(),
-            private_to: None,
-            private_structs: Vec::new(),
-            server: false,
-            supervisor: None,
-            extern_server: false,
-            partial: false,
-            parens: false,
-            parts: Vec::new(),
-            migrations: Vec::new(),
-            patterns: Vec::new(), sigils: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(), lib: false,
-        };
-        return Ok(module);
+        return Ok(extern_file(span, externs));
     }
     if p.word("use") || p.word("namespace") {
         return Err(CompileError::new("`namespace` and `use` go at the top of the file, before extern declarations", p.span()));
@@ -352,6 +326,45 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     }
     module.structs = decls;
     Ok(module)
+}
+
+/// The declaration a file of only extern declarations is: no name, and
+/// `externs`, its blocks.
+pub fn extern_file(span: Span, externs: Vec<ExternModule>) -> Module {
+    Module {
+        name: String::new(),
+        namespace: None,
+        uses: Vec::new(),
+        pure: false,
+        functions: Vec::new(),
+        natives: Vec::new(),
+        span,
+        externs,
+        types: Vec::new(),
+        fields: None,
+        type_params: Vec::new(),
+        type_defaults: Vec::new(),
+        structs: Vec::new(),
+        extern_structs: Vec::new(),
+        private_to: None,
+        private_structs: Vec::new(),
+        server: false,
+        supervisor: None,
+        extern_server: false,
+        partial: false,
+        parens: false,
+        parts: Vec::new(),
+        migrations: Vec::new(),
+        patterns: Vec::new(),
+        sigils: Vec::new(),
+        notes: Vec::new(),
+        lints: Vec::new(),
+        interface: None,
+        implements: Vec::new(),
+        tests: Default::default(),
+        docs: Default::default(),
+        lib: false,
+    }
 }
 
 /// A file's extern structs: their fields' types, and those of what the file

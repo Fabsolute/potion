@@ -1557,6 +1557,90 @@ fn shared_extern_files() {
 }
 
 #[test]
+fn shared_extern_types_and_names() {
+    // A shared extern function's types mean what they mean in its file: a
+    // struct of the program, by its short or its full name.
+    let dir = out_dir("shared-extern-types");
+    let root = dir.join("proj");
+    write_project(
+        &root,
+        &[
+            ("src/Point.potion", "struct Point(x: int, y: int);"),
+            ("src/geo/Box.potion", "namespace Geo; struct Box(w: int, h: int);"),
+            (
+                "src/externs.potion",
+                "extern module maps {
+                     export function put(k: atom, v: int, m: Point): Point;
+                     export unchecked function from_list(kvs: list<(atom, int)>): Point;
+                     export function from_list as boxed(kvs: list<(atom, int)>): Geo.Box;
+                     export function get(k: atom, b: Geo.Box): int;
+                 }
+                 extern module calendar as Date {
+                     export function last_day_of_the_month as days(year: int, month: int): int;
+                 }",
+            ),
+            (
+                "src/App.potion",
+                "module App {
+                     export function moved(): int { return maps.put(#x, 5, Point(3, 4)).x; }
+                     export function listed(): int { return maps.from_list([(#x, 1), (#y, 2)]).y; }
+                     export function width(): int { return maps.get(#w, Geo.Box(7, 8)); }
+                     export function bad(): int { return maps.boxed([(#w, 1), (#h, 2)]).w; }
+                     // The shared block wins over the lib's `Date`, as in its own file; the lib's
+                     // `Date` values keep their fields.
+                     export function february(): int { return Date.days(2024, 2); }
+                     export function this_year(): bool { return DateTime.now().date().year > 2000; }
+                 }",
+            ),
+        ],
+    );
+    let project = potion::project::Project::find(&root.join("src/App.potion")).unwrap().unwrap();
+    let outs = potion::compile_project(&project, &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    let app = root.join("src/App.potion");
+    potion::check_file(&app, &std::fs::read_to_string(&app).unwrap(), &[]).unwrap_or_else(|e| panic!("{}", e.message));
+    // In its own file too, with a value of the lib's `Date`.
+    let own = "extern module calendar as Date { function last_day_of_the_month as days(year: int, month: int): int; }
+               module Own { export function f(): int { return Date.days(2023, 2) + DateTime.now().date().month * 0; } }";
+    let own_dir = dir.join("own");
+    build_source("Own", own, &own_dir);
+    let own_file = root.join("src/Own.potion");
+    potion::check_file(&own_file, own, &[]).unwrap_or_else(|e| panic!("{}", e.message));
+    let strings = "extern elixir module String { function upcase(s: string): string; }
+                   module Shout { export function f(): string { return String.upcase(\"a\"); } }";
+    potion::check_file(&root.join("src/Shout.potion"), strings, &[]).unwrap_or_else(|e| panic!("{}", e.message));
+    // Loose files: the struct a shared function gives is found by its name.
+    let loose = dir.join("loose");
+    std::fs::create_dir_all(&loose).unwrap();
+    std::fs::write(loose.join("Point.potion"), "struct Point(x: int, y: int);").unwrap();
+    std::fs::write(loose.join("externs.potion"), "extern module maps { export unchecked function from_list(kvs: list<(atom, int)>): Point; }").unwrap();
+    let main = loose.join("Main.potion");
+    std::fs::write(&main, "module Main { export function f(): int { return maps.from_list([(#x, 1), (#y, 2)]).x; } }").unwrap();
+    let loose_outs = potion::compile_files(&[main.clone()], &[]).unwrap_or_else(|e| panic!("{}", e.render()));
+    potion::check_file(&main, &std::fs::read_to_string(&main).unwrap(), &[]).unwrap_or_else(|e| panic!("{}", e.message));
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    for o in outs.iter().chain(&loose_outs).filter(|o| !o.extern_only) {
+        let forms = potion::write_forms(o, &project.output).unwrap();
+        potion::erlc(&forms, &project.output).unwrap();
+    }
+    assert_erlang(
+        &project.output,
+        &[
+            "'Potion.App':moved() =:= 5",
+            "'Potion.App':listed() =:= 2",
+            "'Potion.App':width() =:= 7",
+            "(try 'Potion.App':bad() catch error:{bad_return_type, {maps, from_list, 1}, _, _} -> bad end) =:= bad",
+            "'Potion.App':february() =:= 29",
+            "'Potion.App':this_year()",
+            "'Potion.Main':f() =:= 1",
+        ],
+    );
+    assert_erlang(&own_dir, &["'Potion.Own':f() =:= 28"]);
+}
+
+#[test]
 fn potion_toml_projects() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

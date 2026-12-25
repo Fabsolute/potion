@@ -490,6 +490,10 @@ fn compile_units(
     while project.is_none() && i < units.len() {
         let mut named = remote_modules(&units[i].module);
         named.extend(resolve::type_modules(&units[i].module));
+        // The types the shared extern functions it calls name (`Point` in
+        // `export function get(m: Point): int`).
+        let span = units[i].module.span;
+        named.extend(resolve::type_modules(&called_shared(&units[i].module, shared)).into_iter().map(|(n, _)| (n, span)));
         for (name, _) in named {
             for c in resolve::candidates(&units[i].module, &name) {
                 if units.iter().any(|u| u.module.name == c) {
@@ -673,6 +677,21 @@ fn compile_units(
             return Err(u.err(error));
         }
     }
+    // Shared extern functions' types as their files mean them (a struct
+    // `Point`), from the files compiled here, which are resolved now.
+    let typed_shareds: Vec<externs::Shared> = shareds
+        .iter()
+        .enumerate()
+        .map(|(k, s)| {
+            let mut s = s.clone();
+            let declared = |path: &Path, block: &str, function: &str| {
+                let in_file = |u: &&Unit| externs_same_path(&u.path, path) || u.parts.iter().any(|(p, _)| externs_same_path(p, path));
+                units.iter().filter(|u| !u.lib && u.package == k).filter(in_file).find_map(|u| extern_types(&u.module, block, function))
+            };
+            resolve_shared_types(&mut s, &declared, &|n| snapshot.iter().find(|m| m.name == n && !m.is_extern_only() && sees(false, k, n)).cloned());
+            s
+        })
+        .collect();
     // A `use` line counts for every declaration that has it (the
     // declarations of its file, and a `partial` declaration with that part):
     // used by one, used by all, by a call or a type name; each warning is
@@ -716,6 +735,9 @@ fn compile_units(
             if let Some(u) = units.iter().find(|u| u.module.name == reached[k]) {
                 let mut names: Vec<String> = remote_modules(&u.module).into_iter().map(|(n, _)| n).collect();
                 names.extend(resolve::type_structs(&u.module));
+                if !u.lib {
+                    names.extend(resolve::type_structs(&called_shared(&u.module, &typed_shareds[u.package])));
+                }
                 for name in names {
                     if !reached.contains(&name) {
                         reached.push(name);
@@ -771,12 +793,20 @@ fn compile_units(
     // The lib sees the lib, and a package the lib and the packages (see `sees`).
     let lib_modules: typecheck::Interfaces = units.iter().filter(|u| sees(true, 0, &u.module.name)).flat_map(interface).collect();
     // Each package sees its own shared externs.
-    let interfaces: Vec<typecheck::Interfaces> = shareds
+    let interfaces: Vec<typecheck::Interfaces> = typed_shareds
         .iter()
         .enumerate()
         .map(|(k, s)| {
             let mut i = s.interfaces();
-            i.extend(units.iter().filter(|u| sees(false, k, &u.module.name)).flat_map(interface));
+            for u in units.iter().filter(|u| sees(false, k, &u.module.name)) {
+                for (name, iface) in interface(u) {
+                    if u.lib && s.modules.contains_key(&name) {
+                        hide_lib_module(&mut i, &name, iface);
+                    } else {
+                        i.insert(name, iface);
+                    }
+                }
+            }
             // The extern structs of the files it sees: their values may reach
             // it through other declarations' functions (its own come last).
             let mut files: Vec<&Unit> = units.iter().filter(|u| !u.lib && (k == 0 || u.package > 0)).collect();
@@ -1477,7 +1507,8 @@ fn check_declaration(
                 }
                 decls.into_iter().find(|d| d.name == name)
             }
-            None => lib_module(name).cloned(),
+            // For its types, also a lib module an extern module hides.
+            None => builtin::modules().iter().find(|m| m.name == name && name != me.name).cloned(),
         };
         cache.borrow_mut().insert(name.to_string(), m.clone());
         m
@@ -1488,9 +1519,16 @@ fn check_declaration(
         Some(m)
     };
     resolve::qualified_types(&mut module, &load)?;
-    let mut interfaces = shared.interfaces();
+    let mut typed = shared.clone();
+    let declared = |p: &Path, block: &str, function: &str| {
+        let own = externs_same_path(p, path) || module.parts.iter().any(|q| externs_same_path(p, q));
+        own.then(|| extern_types(&module, block, function)).flatten()
+    };
+    resolve_shared_types(&mut typed, &declared, &load);
+    let mut interfaces = typed.interfaces();
     let mut deps = remote_modules(&module);
-    for s in resolve::type_structs(&module) {
+    // The structs of its types, and of the shared extern functions it calls.
+    for s in resolve::type_structs(&module).into_iter().chain(resolve::type_structs(&called_shared(&module, &typed))) {
         if !deps.iter().any(|(n, _)| *n == s) {
             deps.push((s, module.span));
         }
@@ -1525,10 +1563,19 @@ fn check_declaration(
         }
         if let Some(dep) = modules(&name) {
             let mut ifaces = typecheck::interfaces_of(&dep);
-            if lib_module(&name).is_some() {
+            // A lib module an extern module hides: only its struct, for the
+            // values of the lib's other functions.
+            let hidden = !found.contains_key(&name) && (shared.modules.contains_key(&name) || me.externs.iter().any(|e| e.name == name));
+            if lib_module(&name).is_some() || hidden {
                 ifaces.iter_mut().for_each(|(_, i)| typecheck::mark_lib(i));
             }
-            interfaces.extend(ifaces);
+            for (n, iface) in ifaces {
+                if hidden && n == name {
+                    hide_lib_module(&mut interfaces, &n, iface);
+                } else {
+                    interfaces.insert(n, iface);
+                }
+            }
             typecheck::add_extern_structs(&mut interfaces, &dep);
         }
     }
@@ -2128,6 +2175,86 @@ pub fn inject_extern_bodies(module: &mut ast::Module, shared: &externs::Shared) 
 /// The name of the module [`bodies_module`] makes; `@` keeps it from
 /// meaning a Potion module.
 const BODIES_MODULE: &str = "ExternBodies@";
+
+/// An extern module that hides lib module `name` (`extern elixir module
+/// Date`, shared): calls mean the extern's functions, and the lib's struct
+/// stays the type of the values the lib's other functions give.
+fn hide_lib_module(interfaces: &mut typecheck::Interfaces, name: &str, lib: typecheck::Interface) {
+    for (key, sig) in lib.into_iter().filter(|(key, _)| key.starts_with(' ')) {
+        interfaces.entry(name.to_string()).or_default().entry(key).or_insert(sig);
+    }
+}
+
+/// The shared extern modules `module` calls, as the blocks of a file of
+/// only extern declarations (for the types their functions name).
+fn called_shared(module: &ast::Module, shared: &externs::Shared) -> ast::Module {
+    let blocks = remote_modules(module)
+        .into_iter()
+        .filter_map(|(n, _)| shared.modules.get(&n))
+        .map(|m| ast::ExternModule {
+            name: m.name.clone(),
+            target: m.beam.clone(),
+            elixir: false,
+            rust: m.beam.starts_with(ast::RUST_PREFIX),
+            functions: m.functions.iter().map(|(f, _)| f.clone()).collect(),
+            structure: None,
+            span: m.span,
+        })
+        .collect();
+    parser::extern_file(module.span, blocks)
+}
+
+/// The parameter and result types of function `function` of extern block
+/// `block` in `module`'s file.
+fn extern_types(module: &ast::Module, block: &str, function: &str) -> Option<(Vec<ast::Type>, ast::Type)> {
+    let f = module.externs.iter().filter(|e| e.name == block).flat_map(|e| &e.functions).find(|f| f.name == function)?;
+    Some((f.params.iter().map(|p| p.ty.clone()).collect(), f.ret.clone()))
+}
+
+/// Gives shared extern functions their types as their files mean them
+/// (`Point` is the struct `Point`, not a name): `declared(path, block,
+/// function)`, those of a file compiled here, else resolved here as a file
+/// of only extern declarations means them (no `namespace`, no `use`). A
+/// type that does not resolve stays as written.
+fn resolve_shared_types(shared: &mut externs::Shared, declared: &dyn Fn(&Path, &str, &str) -> Option<(Vec<ast::Type>, ast::Type)>, modules: &dyn Fn(&str) -> Option<ast::Module>) {
+    fn named(t: &ast::Type) -> bool {
+        let found = std::cell::Cell::new(false);
+        let _ = t.resolve(&|n, a| {
+            found.set(true);
+            Ok(ast::Type::Named(n.to_string(), a))
+        });
+        found.get()
+    }
+    let structs: Vec<ast::ExternStruct> = shared.structs.values().map(|(s, _)| ast::ExternStruct { export: true, ..s.clone() }).collect();
+    for m in shared.modules.values_mut() {
+        for (f, path) in m.functions.iter_mut() {
+            if !f.params.iter().any(|p| named(&p.ty)) && !named(&f.ret) {
+                continue;
+            }
+            let types = declared(path, &m.name, &f.name).or_else(|| {
+                let block = ast::ExternModule {
+                    name: m.name.clone(),
+                    target: m.beam.clone(),
+                    elixir: false,
+                    rust: m.beam.starts_with(ast::RUST_PREFIX),
+                    functions: vec![f.clone()],
+                    structure: None,
+                    span: f.span,
+                };
+                let mut file = parser::extern_file(f.span, vec![block]);
+                file.extern_structs = structs.clone();
+                resolve::qualified_types(&mut file, modules).ok()?;
+                extern_types(&file, &m.name, &f.name)
+            });
+            if let Some((params, ret)) = types {
+                for (p, t) in f.params.iter_mut().zip(params) {
+                    p.ty = t;
+                }
+                f.ret = ret;
+            }
+        }
+    }
+}
 
 /// The shared extern structs (`export struct`) a declaration can name, but
 /// those its own file declares.

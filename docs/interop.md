@@ -124,6 +124,16 @@ module Totals {
 - A file with only extern declarations (like
   [examples/lists.potion](../examples/lists.potion)) produces no `.beam`.
 - Extern names are global: `namespace` does not apply to them.
+- The types of a shared function mean what they mean in its file:
+  `export function get(m: Point): int;` takes the program's struct `Point`.
+  A file with only extern declarations has no `use`, so it names a struct
+  of a namespace by its full name (`Geo.Box`).
+- A block named like a lib module (`extern elixir module String`, or
+  `extern module calendar as Date`) hides the lib's module: `Date.days(...)`
+  calls the block's function, in the block's file and, for a shared block,
+  in every file. A value of the lib's struct that another lib function
+  gives (`DateTime.now().date()`) keeps its fields and its type name, but
+  not its functions.
 
 ### Elixir structs
 

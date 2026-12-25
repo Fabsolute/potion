@@ -372,6 +372,11 @@ fn is_extern_interface(iface: &Interface) -> bool {
     iface.values().any(|s| s.external.is_some())
 }
 
+/// Whether an interface is a lib module's.
+fn is_lib_interface(iface: &Interface) -> bool {
+    !iface.is_empty() && iface.values().all(|s| s.lib)
+}
+
 /// Signatures of the functions an `extern module` declares, as other files see
 /// them (only `export` functions are exported).
 pub fn extern_interface(ext: &ExternModule) -> Interface {
@@ -410,6 +415,17 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
 /// Checks the `extern module` declarations of a module and adds them to `others`.
 fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
     let mut all = others.clone();
+    // A lib module of a block's name is hidden in this file: calls mean the
+    // block's functions. Its struct stays, for the values the lib's other
+    // functions give (`DateTime.now().date()` beside `extern elixir module
+    // Date`).
+    for ext in &module.externs {
+        if others.get(&ext.name).is_some_and(is_lib_interface) {
+            if let Some(i) = all.get_mut(&ext.name) {
+                i.retain(|key, _| key.starts_with(' '));
+            }
+        }
+    }
     for ext in &module.externs {
         if ext.name == module.name {
             return Err(CompileError::new(
@@ -419,7 +435,7 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
         }
         // A local block adds to a shared extern of the same name (its own
         // declarations win in this file); a Potion module cannot be extended.
-        if others.get(&ext.name).is_some_and(|i| !is_extern_interface(i)) {
+        if others.get(&ext.name).is_some_and(|i| !is_extern_interface(i) && !is_lib_interface(i)) {
             return Err(CompileError::new(
                 format!("extern module `{}` has the same name as a Potion module", ext.name),
                 ext.span,
