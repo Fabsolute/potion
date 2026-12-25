@@ -320,6 +320,7 @@ pub fn parse_group_in(files: &[(PathBuf, String)], prelude: &[TypeDecl], in_test
                 }
             }
             main.docs.stray.extend(part.docs.stray);
+            main.docs.deep.extend(part.docs.deep);
             for m in part.migrations {
                 if let Some(prev) = main.migrations.iter().find(|p| p.from == m.from && p.to == m.to) {
                     return Err(CompileError::new(format!("`migrate {} to {}` is also in {}: a pair of versions has one block", m.from, m.to, place(files, prev.span)), m.span));

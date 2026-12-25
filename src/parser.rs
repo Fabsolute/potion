@@ -215,6 +215,7 @@ pub fn held_lib_type(t: &Type) -> Option<&'static str> {
 }
 
 fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
+    let mut deep = crate::nesting::check(&tokens)?;
     let mut p = Parser::new(tokens, false);
     p.lib = lib;
     // `namespace` and `use` are only words here, so they stay usable as names.
@@ -377,6 +378,8 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         .unwrap_or(0);
     let mut module = decls.remove(main);
     module.docs.stray = stray;
+    deep.extend(p.deep_types.into_iter().map(|at| (crate::nesting::Kind::Type, at)));
+    module.docs.deep = deep;
     // Every declaration can call the file's extern modules.
     for d in decls.iter_mut() {
         d.externs = externs.clone();
@@ -1013,6 +1016,10 @@ struct Parser {
     required: bool,
     /// The function whose parameters are being read (for errors).
     current_fn: String,
+    /// How many types are open around the one being read, and those deep
+    /// enough for a warning (see [`crate::nesting`]).
+    type_depth: usize,
+    deep_types: Vec<Span>,
 }
 
 type CondTry = std::result::Result<(Expr, Expr, usize), (CompileError, bool)>;
@@ -1053,7 +1060,7 @@ fn body_calls(body: &mut [Stmt], block: &str, own: &[String]) -> Result<()> {
 
 impl Parser {
     fn new(tokens: Vec<Token>, in_server: bool) -> Parser {
-        Parser { tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false }
+        Parser { tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false, type_depth: 0, deep_types: Vec::new() }
     }
 
     /// `user?` as a value: the lexer keeps a `?` right after a name in the
@@ -3249,6 +3256,21 @@ impl Parser {
 
     /// A type: `T`, or a union `T1 | T2 | ...` (checked when names are resolved).
     fn ty(&mut self) -> Result<Type> {
+        let span = self.span();
+        if self.type_depth == crate::nesting::MAX {
+            return Err(crate::nesting::too_deep(crate::nesting::Kind::Type, span));
+        }
+        // (Read more than once where a `<` may be a comparison.)
+        if self.type_depth == crate::nesting::WARN && !self.deep_types.contains(&span) {
+            self.deep_types.push(span);
+        }
+        self.type_depth += 1;
+        let t = self.ty_union();
+        self.type_depth -= 1;
+        t
+    }
+
+    fn ty_union(&mut self) -> Result<Type> {
         let first = self.ty_one()?;
         if *self.peek() != Tok::Pipe {
             return Ok(first);

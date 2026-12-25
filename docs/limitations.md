@@ -78,6 +78,12 @@ Potion is young. Things that do not exist yet:
 
 Behaviour to be aware of:
 
+- Nesting has a limit. Parentheses, square brackets, braces, strings inside
+  `${...}` and types are counted each by themselves (the braces of the
+  module and the function too): more than 20 deep gives a warning, more
+  than 30 is an error. Operators one after another (`a + b + ...`,
+  `!!!a`, `a.b().c()`, `c ? 1 : d ? 2 : 3`) and `else if`s, with the
+  brackets around them, may go 300 deep, with no warning before.
 - Types are checked at compile time. A call from Erlang or Elixir with wrong
   argument types is not caught in non-pure functions: an
   `add(x: int, y: int)` called as `add(1.5, 2)` returns `3.5`. Pure functions raise `badarg` in the default mode.

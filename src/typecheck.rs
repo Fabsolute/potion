@@ -1789,6 +1789,7 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
             span,
         ));
     }
+    out.extend(module.docs.deep.iter().map(|&(kind, span)| crate::nesting::warning(kind, span)));
     topic_warnings(module, &mut out);
     // Functions only the (left out) test files call.
     let for_tests = reached_from(module, &module.tests.used);

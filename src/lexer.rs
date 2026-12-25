@@ -203,8 +203,11 @@ pub struct Token {
 
 /// The index of the `}` that ends a `${` whose code starts at `i`: braces
 /// nest, and strings inside (with their own `${...}`) are skipped. The code
-/// stays on its line.
-fn template_end(chars: &[char], mut i: usize) -> std::result::Result<usize, String> {
+/// stays on its line. `level`: how many `${` are around it, itself included.
+fn template_end(chars: &[char], mut i: usize, level: usize) -> std::result::Result<usize, String> {
+    if level > crate::nesting::MAX {
+        return Err(crate::nesting::too_deep(crate::nesting::Kind::Template, Span::default()).message);
+    }
     let unended = || "`${` is not closed with `}` on this line".to_string();
     let mut depth = 0;
     while i < chars.len() && chars[i] != '\n' {
@@ -219,7 +222,7 @@ fn template_end(chars: &[char], mut i: usize) -> std::result::Result<usize, Stri
                         None | Some('\n') => return Err(unended()),
                         Some('"') => break,
                         Some('\\') => i += 1,
-                        Some('$') if chars.get(i + 1) == Some(&'{') => i = template_end(chars, i + 2)?,
+                        Some('$') if chars.get(i + 1) == Some(&'{') => i = template_end(chars, i + 2, level + 1)?,
                         _ => {}
                     }
                     i += 1;
@@ -344,7 +347,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                 if chars[i] == '$' && chars.get(i + 1) == Some(&'{') {
                     let open = Span::new(line, col);
                     let start = i + 2;
-                    let end = template_end(&chars, start).map_err(|m| CompileError::new(m, open))?;
+                    let end = template_end(&chars, start, 1).map_err(|m| CompileError::new(m, open))?;
                     let code: String = chars[start..end].iter().collect();
                     if code.trim().is_empty() {
                         return Err(CompileError::new("`${}` needs an expression inside: `${name}`", open));
@@ -583,7 +586,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                 if chars[i] == '$' && chars.get(i + 1) == Some(&'{') {
                     let open = Span::new(line, col);
                     let start = i + 2;
-                    let end = template_end(&chars, start).map_err(|m| CompileError::new(m, open))?;
+                    let end = template_end(&chars, start, 1).map_err(|m| CompileError::new(m, open))?;
                     let code: String = chars[start..end].iter().collect();
                     if code.trim().is_empty() {
                         return Err(CompileError::new("`${}` needs an expression inside: `${name}`", open));

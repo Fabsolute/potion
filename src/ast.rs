@@ -684,6 +684,8 @@ pub struct Docs {
     pub items: Vec<(crate::error::Span, String)>,
     /// `///` lines above nothing that can be documented.
     pub stray: Vec<crate::error::Span>,
+    /// What the file nests deeply enough for a warning.
+    pub deep: Vec<(crate::nesting::Kind, crate::error::Span)>,
 }
 
 impl Module {

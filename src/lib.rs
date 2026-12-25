@@ -28,6 +28,7 @@ pub mod typecheck;
 pub mod version;
 pub mod watch;
 pub mod migrate;
+pub mod nesting;
 pub mod package;
 pub mod repl;
 

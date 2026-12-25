@@ -8303,6 +8303,47 @@ fn while_loops() {
 }
 
 #[test]
+fn nesting_limits() {
+    // (A debug build needs more stack than a test's thread has.)
+    let run = || {
+        let nested = |open: &str, close: &str, n: usize| {
+            format!("module U {{\n    export function f(a: int): int {{\n        const x = {}a{};\n        return a;\n    }}\n}}\n", open.repeat(n), close.repeat(n))
+        };
+        let warned = |src: &str| -> Vec<(String, usize, usize)> {
+            let outs = potion::compile_sources_with(vec![(PathBuf::from("U.potion"), src.to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+            outs.iter().flat_map(|o| &o.warnings).map(|w| (w.message.clone(), w.span.line, w.span.col)).collect()
+        };
+        assert_eq!(warned(&nested("(", ")", 20)), []);
+        for n in [21, 30] {
+            assert_eq!(
+                warned(&nested("(", ")", n)),
+                [("this is too complex: parentheses nested more than 20 deep (more than 30 is an error); give the inner parts names (`const part = ...;`) or move them to a function".to_string(), 3, 39)]
+            );
+        }
+        for n in [31, 100_000] {
+            let src = nested("(", ")", n);
+            let message = compile_error(&[("U.potion", &src)], &potion::Options::default());
+            assert!(message.contains("this is too complex: parentheses nested more than 30 deep"), "{message}");
+            // The editor's check says the same.
+            let e = potion::check_file(Path::new("U.potion"), &src, &[]).unwrap_err();
+            assert!(e.message.contains("parentheses nested more than 30 deep"), "{}", e.message);
+        }
+        for (open, close, what) in [("[", "]", "square brackets nested"), ("{a: ", "}", "braces nested"), ("\"${", "}\"", "strings inside `${...}` nested"), ("!", "", "more than 300 levels deep"), ("a + ", "", "more than 300 levels deep")] {
+            let message = compile_error(&[("U.potion", &nested(open, close, 20_000))], &potion::Options::default());
+            assert!(message.contains(what), "{message}");
+        }
+        for (depth, what) in [(21, None), (31, Some("types nested more than 30 deep"))] {
+            let src = format!("module U {{ export type T = {}int{}; }}", "map<int, ".repeat(depth - 1), ">".repeat(depth - 1));
+            match what {
+                None => assert!(warned(&src)[0].0.contains("types nested more than 20 deep")),
+                Some(what) => assert!(compile_error(&[("U.potion", &src)], &potion::Options::default()).contains(what)),
+            }
+        }
+    };
+    std::thread::Builder::new().stack_size(256 << 20).spawn(run).unwrap().join().unwrap();
+}
+
+#[test]
 fn growing_list_warning() {
     let warned = |body: &str| -> Vec<(usize, usize)> {
         let src = format!("module U {{ export function f(n: int, xs: list<int>): list<int> {{ let out: list<int> = [];\n{body}\nreturn out; }} }}");
