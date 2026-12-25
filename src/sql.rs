@@ -27,6 +27,7 @@ use std::rc::Rc;
 
 pub mod catalog;
 pub mod check;
+pub mod declare;
 mod roots;
 
 pub use roots::{check_function, MAX_VARIANTS};
@@ -99,6 +100,15 @@ pub fn with_schema<R>(schema: Schema, f: impl FnOnce() -> R) -> R {
 /// What the type checker knows of the schema now (see [`with_schema`]).
 pub fn schema() -> Schema {
     SCHEMA.with(|s| s.borrow().clone())
+}
+
+/// The error for an `extern sql` block in a program without a `[sql]`
+/// section.
+pub fn missing_extern_error(span: Span) -> CompileError {
+    CompileError::new(
+        "an `extern sql` block declares SQL functions and types for the `sql\"...\"` queries, which are checked against a schema: it needs a project whose potion.toml has a `[sql]` section; see docs/sql.md",
+        span,
+    )
 }
 
 /// The error for a `sql"..."` in a program without a `[sql]` section.

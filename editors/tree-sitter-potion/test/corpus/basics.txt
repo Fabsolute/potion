@@ -6231,3 +6231,76 @@ module M {
         (arrow_body
           (sql_literal
             (sql_open)))))))
+
+================================================================================
+Extern SQL and unchecked queries
+================================================================================
+
+extern sql {
+    type inet as string;
+    type geometry;
+    function similarity(a: string, b: string): float;
+    function uuid_generate_v4(): uuid;
+    function refresh();
+}
+
+module S {
+    export function some(percent: float): Sql {
+        return unchecked sql"select id from users tablesample system (${percent})";
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (extern_sql
+    (sql)
+    (sql_type_declaration
+      (identifier)
+      (type
+        (identifier)))
+    (sql_type_declaration
+      (identifier))
+    (extern_function
+      (identifier)
+      (parameter_list
+        (parameter
+          (identifier)
+          (type
+            (identifier)))
+        (parameter
+          (identifier)
+          (type
+            (identifier))))
+      (type
+        (identifier)))
+    (extern_function
+      (identifier)
+      (parameter_list)
+      (type
+        (identifier)))
+    (extern_function
+      (identifier)
+      (parameter_list)))
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (return_statement
+            (sql_literal
+              (unchecked)
+              (sql_open)
+              (sql_content)
+              (interpolation
+                (identifier))
+              (sql_content))))))))

@@ -111,21 +111,28 @@ module Core {
     /// call meanwhile: use `send_after` there.
     export native function sleep(ms: int): void;
 
-    /// Why a process that `monitor` watched ended: `#normal` (its function
-    /// returned), `#shutdown` (stopped, as by its supervisor), `#noproc` (it
-    /// was not running, or its node is gone), or `(#crash, why)` with the
-    /// error as text.
     /// What `try` gives when the expression raised: the class (`#error`
     /// for `raise` and errors such as `badarith`, `#exit` for a failed or
     /// timed-out `call`, `#throw`) and the error's text.
     export type Failure = (#error | #exit | #throw, string);
+
+    /// Why a process that `monitor` watched ended: `#normal` (its function
+    /// returned), `#shutdown` (stopped, as by its supervisor), `#noproc` (it
+    /// was not running, or its node is gone), or `(#crash, why)` with the
+    /// error as text.
     export type ExitReason = #normal | #shutdown | #noproc | (#crash, string);
 
-    /// What `monitor(target, key)` sends when `target` ends.
-    export type Down<K> = (#down, K, ExitReason);
+    /// What `monitor(target, key)` sends when `target` ends: `Down(key,
+    /// reason)` is `(#down, key, reason)`, as a value, in patterns
+    /// (`Down(name, #normal) -> ...`) and in types.
+    export pattern Down<K>(key: K, reason: ExitReason) -> (#down, key, reason);
+
+    /// The message `monitor` sends, for a key of type `K`: `receives
+    /// Down<string>`.
+    export type Down<K> = Down(K, ExitReason);
 
     /// Watches the process `target` (a server: the one running now): when it
-    /// ends, this process gets `(#down, key, reason)`, a `Down<K>`, which it
+    /// ends, this process gets `Down(key, reason)`, a `Down<K>`, which it
     /// must take (`receives ... | Down<K>`, or a server's `receive`). If
     /// `target` is not running, the message comes at once, with `#noproc`.
     /// Neither process ends because of the other.

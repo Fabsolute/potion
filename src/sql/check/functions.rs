@@ -7,6 +7,36 @@ use sqlparser::tokenizer::Location;
 use super::{cat, fail, Cat, Checker, Res, Ty};
 use crate::sql::catalog::SqlType;
 
+/// The names [`builtin`] knows (checked against its `match` by a test).
+pub(super) const BUILTINS: &[&str] = &[
+    "count", "sum", "avg", "min", "max", "bool_and", "bool_or", "every", "string_agg", "array_agg", "json_agg", "jsonb_agg",
+    "json_object_agg", "jsonb_object_agg", "stddev", "stddev_samp", "stddev_pop", "variance", "var_samp", "var_pop", "bit_and", "bit_or",
+    "bit_xor", "percentile_cont", "percentile_disc", "mode", "row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile",
+    "lag", "lead", "first_value", "last_value", "nth_value", "coalesce", "greatest", "least", "nullif", "lower", "upper", "initcap",
+    "reverse", "quote_ident", "quote_literal", "quote_nullable", "md5", "btrim", "ltrim", "rtrim", "length", "char_length",
+    "character_length", "octet_length", "bit_length", "substr", "replace", "translate", "concat", "concat_ws", "format", "left", "right",
+    "repeat", "lpad", "rpad", "split_part", "strpos", "starts_with", "ascii", "chr", "regexp_replace", "regexp_like", "regexp_match",
+    "regexp_count", "regexp_substr", "string_to_array", "array_to_string", "to_char", "to_number", "to_date", "to_timestamp", "encode",
+    "decode", "sha224", "sha256", "sha384", "sha512", "gen_random_uuid", "abs", "ceil", "ceiling", "floor", "sign", "sqrt", "cbrt", "exp",
+    "ln", "log10", "round", "trunc", "log", "power", "pow", "mod", "div", "random", "pi", "sin", "cos", "tan", "cot", "asin", "acos",
+    "atan", "degrees", "radians", "atan2", "now", "current_timestamp", "transaction_timestamp", "statement_timestamp", "clock_timestamp",
+    "current_date", "localtimestamp", "localtime", "current_time", "date_trunc", "date_bin", "date_part", "age", "make_date",
+    "make_timestamptz", "justify_days", "justify_hours", "justify_interval", "to_json", "to_jsonb", "json_build_object",
+    "jsonb_build_object", "json_build_array", "jsonb_build_array", "row_to_json", "jsonb_set", "jsonb_insert", "json_typeof",
+    "jsonb_typeof", "json_array_length", "jsonb_array_length", "json_strip_nulls", "jsonb_strip_nulls", "jsonb_pretty", "json_extract_path",
+    "jsonb_extract_path", "json_extract_path_text", "jsonb_extract_path_text", "array_length", "array_upper", "array_lower", "cardinality",
+    "array_position", "array_positions", "array_append", "array_remove", "array_replace", "array_prepend", "array_cat", "unnest",
+    "generate_series", "nextval", "currval", "setval", "lastval",
+];
+
+/// The functions that give rows which `Checker::rows_function` knows by
+/// name (checked against it by a test).
+pub(super) const ROWS: &[&str] = &[
+    "generate_series", "unnest", "jsonb_array_elements", "json_array_elements", "jsonb_array_elements_text", "json_array_elements_text",
+    "jsonb_each", "json_each", "jsonb_each_text", "json_each_text", "jsonb_object_keys", "json_object_keys", "regexp_split_to_table",
+    "string_to_table",
+];
+
 /// `f(args)` if it is one of Postgres's own functions: its type, and
 /// whether it can be NULL. `None`: it is not one.
 pub(super) fn builtin(c: &mut Checker, f: &Function, name: &str, args: &[&Expr], want: Option<&SqlType>, place: Location) -> Res<Option<Ty>> {
@@ -635,5 +665,34 @@ fn element(t: &SqlType) -> SqlType {
     match t.base() {
         SqlType::Array(e) => (**e).clone(),
         _ => SqlType::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The names in the arms of a `match` of `text`, from `start` to `end`,
+    /// at `indent`.
+    fn arms(text: &str, start: &str, end: &str, indent: usize) -> Vec<String> {
+        let from = text.find(start).expect("start");
+        let to = from + text[from..].find(end).expect("end");
+        let lead = " ".repeat(indent);
+        let mut names = Vec::new();
+        for line in text[from..to].lines() {
+            let Some(rest) = line.strip_prefix(&lead) else { continue };
+            if !rest.starts_with('"') || !rest.contains("=>") {
+                continue;
+            }
+            let head = &rest[..rest.find("=>").unwrap()];
+            names.extend(head.split('|').map(|n| n.trim().trim_matches('"').to_string()));
+        }
+        names
+    }
+
+    #[test]
+    fn the_lists_of_names_are_the_matches() {
+        let own = include_str!("functions.rs");
+        assert_eq!(arms(own, "    let t = match name {", "\n        _ =>", 8), super::BUILTINS);
+        let check = include_str!("../check.rs");
+        assert_eq!(arms(check, "fn rows_function", "_ if self.catalog.declared_functions", 12), super::ROWS);
     }
 }

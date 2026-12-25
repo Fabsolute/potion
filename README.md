@@ -63,7 +63,7 @@ cd ../application && potion repl             # the prompt, with the application 
 - [The language](docs/language.md): types, tuples and maps, structs, functions, modules, namespaces, conversions
 - [Pure functions and native code](docs/pure-functions.md)
 - [Erlang and Elixir interop](docs/interop.md): `extern`, calling Potion from Erlang and Elixir
-- [SQL queries](docs/sql.md): `sql"..."` with parameters, merging queries, the `[sql]` schema, each query checked against it
+- [SQL queries](docs/sql.md): `sql"..."` with parameters, merging queries, the `[sql]` schema, each query checked against it, `extern sql` functions and types
 - [Projects](docs/projects.md): `potion.toml`, Hex dependencies, `.erl` and `.ex` files
 - [Command line](docs/cli.md)
 - [How the compiler works](docs/internals.md)
@@ -93,7 +93,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Results.potion](examples/Results.potion) | union types, `match`, `?` and `let ... else` |
 | [examples/Generics.potion](examples/Generics.potion) | generic functions and types, `Result` and `Option` |
 | [examples/Patterns.potion](examples/Patterns.potion) | `==id` and `as` patterns, alternatives (`#sat \| #sun`), `if (const ...)` |
-| [examples/NamedPatterns.potion](examples/NamedPatterns.potion) | named patterns: `pattern Circle(r: float) -> (#circle, r);` as a value (named arguments, `\|>`, a function value), in `match`, `let ... else`, `for` and clauses, and as a type; a recursive type through one; `Core`'s `Ok(x)` and `Error(e)` |
+| [examples/NamedPatterns.potion](examples/NamedPatterns.potion) | named patterns: `pattern Circle(r: float) -> (#circle, r);` as a value (named arguments, `\|>`, a function value), in `match`, `let ... else`, `for` and clauses, and as a type; a recursive type through one; `Core`'s `Ok(x)` and `Error(e)` (and `Down(key, reason)`, in examples/Monitors.potion) |
 | [examples/Processes.potion](examples/Processes.potion) | `spawn` (a function or a block), `send`, `receive` and `after` |
 | [examples/Assign.potion](examples/Assign.potion) | `let` and `const`, assignment through `if`/`for`, `break`/`continue`/`return`/`?` in loops, labels, `n as const` |
 | [examples/While.potion](examples/While.potion) | `while (...)`, `while (const ...)`, `while (true)` with `return`, a labelled `break` |
@@ -111,7 +111,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/ServerInterfaces.potion](examples/ServerInterfaces.potion) | Interfaces and servers: `interface Store for server { call ...; cast ...; }`, a server implementing an ordinary interface, `list<Describe>` of structs and servers |
 | [examples/JsonData.potion](examples/JsonData.potion) | JSON: `Json.decode<list<Customer>>(text)` with errors naming the place, `Json.encode(value)`, free-form `Json`; explicit type arguments `f<T>(...)` |
 | [examples/JsonBodies.potion](examples/JsonBodies.potion) | `<T: json>`: one `body<T>` reads a request's body as any type with a JSON form, `json<T>` writes one with a default status, `T` passed on, `Page<T>` and `Option<T>` of it |
-| [examples/sql](examples/sql) | SQL queries: `sql"..."` over several lines, `${...}` parameters (an `Option` as NULL, an enum, an array), parts merged in with `?:` and `match`, text from a user that stays a value; `[sql]` in potion.toml with the tables in `migrations/`, each query checked against them (a left join whose columns can be NULL); `Sql.text` |
+| [examples/sql](examples/sql) | SQL queries: `sql"..."` over several lines, `${...}` parameters (an `Option` as NULL, an enum, an array), parts merged in with `?:` and `match`, text from a user that stays a value; `[sql]` in potion.toml with the tables in `migrations/`, each query checked against them (a left join whose columns can be NULL); an extension's `similarity` and Postgres's `inet` declared in `extern sql` (`src/Sql.potion`); `Sql.text` |
 | [examples/Regexes.potion](examples/Regexes.potion) | regular expressions: `r"(\d+)"` literals checked at build time, flags (`r"^tea"i`), `Regex.find_all` / `captures` / `replace` / `split`, `Regex.parse` |
 | [examples/Printing.potion](examples/Printing.potion) | `IO.print` and `IO.println` |
 | [examples/Files.potion](examples/Files.potion) | `File` and `Path`: reading, changing and writing a file back through a temporary file removed by `defer`, listing a folder, `FileError` values |
@@ -121,7 +121,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/For.potion](examples/For.potion) | comprehensions (`[x in xs -> v]`, `{x in xs -> k: v}`) and `for (const ...)`: lists, maps and ranges, filters, patterns, several sources; a range in a `for` statement makes no list |
 | [examples/Timers.potion](examples/Timers.potion) | `send_after` gives a `ref<#timer>`; `cancel_timer`, before and after it fires |
 | [examples/Topics.potion](examples/Topics.potion) | `Topic<K, M>`: `join`, `publish`, `leave`, `members` for many processes |
-| [examples/Monitors.potion](examples/Monitors.potion) | `monitor` and `demonitor`: `Down<K>` messages, `ExitReason` |
+| [examples/Monitors.potion](examples/Monitors.potion) | `monitor` and `demonitor`: `Down<K>` messages taken with `Core`'s `Down(key, reason)` pattern, `ExitReason` |
 | [examples/Lambdas.potion](examples/Lambdas.potion) | lambdas, function types, closures, `List.map` / `filter` / `reduce` |
 | [examples/Pipes.potion](examples/Pipes.potion) | the pipe `\|>` and its `_` placeholder |
 | [examples/Conditional.potion](examples/Conditional.potion) | the conditional `c ? a : b`: chains, `raise` on a side, `?` in the condition, in lambdas, `${...}` and pure functions |

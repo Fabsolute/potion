@@ -10,6 +10,7 @@
 //! extern   := "extern" "elixir"? "module" IDENT ("." IDENT)* ("as" IDENT)? "{" extern_fn* "}"
 //!           | "extern" "rust" "module" IDENT ("::" IDENT)* ("as" IDENT)? "{" ("export"? "pure" "function" ...)* "}"   (`rust`, `elixir` contextual; `pure` required; types int64/float/bool)
 //!             (dotted names only for Elixir; without `as` the last segment is the name, like Elixir's `alias`)
+//!           | "extern" "sql" "{" ("function" IDENT "(" params? ")" (":" type)? ";" | "type" IDENT ("as" type)? ";")* "}"   (`sql`, `type` contextual)
 //! extern_fn:= "export"? "unchecked"? "function" IDENT ("as" IDENT)? tparams? "(" params? ")" (":" type)? ";"
 //! function := "export"? ("pure" | "inline")? "function" IDENT tparams? "(" params? ")" (":" type)? block
 //! tparams  := "<" IDENT ("," IDENT)* ">"                   (type parameters, uppercase first letter)
@@ -211,19 +212,24 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         return Err(CompileError::new("`namespace` comes first in a file, before any `use`", p.span()));
     }
     let mut externs = Vec::new();
+    let mut sql_externs = Vec::new();
     while *p.peek() == Tok::Extern && !p.at_extern_server() {
-        externs.push(p.extern_module()?);
+        if p.at_extern_sql() {
+            sql_externs.push(p.extern_sql()?);
+        } else {
+            externs.push(p.extern_module()?);
+        }
     }
-    if *p.peek() == Tok::Eof && !externs.is_empty() {
+    if *p.peek() == Tok::Eof && !(externs.is_empty() && sql_externs.is_empty()) {
         check_extern_structs(&externs)?;
-        let span = externs[0].span;
+        let span = externs.first().map(|e| e.span).into_iter().chain(sql_externs.first().map(|e: &ExternSql| e.span)).min_by_key(|s| (s.line, s.col)).expect("one");
         if namespace.is_some() || !uses.is_empty() {
             return Err(CompileError::new(
                 "a file with only extern declarations has no module for `namespace` or `use` to apply to (extern names are global)",
                 span,
             ));
         }
-        return Ok(extern_file(span, externs));
+        return Ok(extern_file(span, externs, sql_externs));
     }
     if p.word("use") || p.word("namespace") {
         return Err(CompileError::new("`namespace` and `use` go at the top of the file, before extern declarations", p.span()));
@@ -233,7 +239,11 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     loop {
         // Extern blocks may also come between the declarations.
         if *p.peek() == Tok::Extern && !p.at_extern_server() {
-            externs.push(p.extern_module()?);
+            if p.at_extern_sql() {
+                sql_externs.push(p.extern_sql()?);
+            } else {
+                externs.push(p.extern_module()?);
+            }
             continue;
         }
         if p.word("partial") && p.tok_at(1) == Some(&Tok::Extern) {
@@ -323,7 +333,11 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         return Err(p.unexpected("`module`, `struct`, `server`, `supervisor`, `interface`, `extern server` or `config`"));
     }
     while *p.peek() == Tok::Extern {
-        externs.push(p.extern_module()?);
+        if p.at_extern_sql() {
+            sql_externs.push(p.extern_sql()?);
+        } else {
+            externs.push(p.extern_module()?);
+        }
     }
     p.expect(Tok::Eof)?;
     check_extern_structs(&externs)?;
@@ -344,6 +358,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         }
     }
     module.externs = externs;
+    module.sql_externs = sql_externs;
     if module.name == CONFIG_MODULE {
         module.externs.push(config_extern(module.span));
     }
@@ -353,7 +368,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
 
 /// The declaration a file of only extern declarations is: no name, and
 /// `externs`, its blocks.
-pub fn extern_file(span: Span, externs: Vec<ExternModule>) -> Module {
+pub fn extern_file(span: Span, externs: Vec<ExternModule>, sql_externs: Vec<crate::ast::ExternSql>) -> Module {
     Module {
         name: String::new(),
         namespace: None,
@@ -363,6 +378,7 @@ pub fn extern_file(span: Span, externs: Vec<ExternModule>) -> Module {
         natives: Vec::new(),
         span,
         externs,
+        sql_externs,
         types: Vec::new(),
         fields: None,
         type_params: Vec::new(),
@@ -1174,6 +1190,65 @@ impl Parser {
         *self.peek() == Tok::Extern && self.word_at(1, "server") && matches!(self.tok_at(2), Some(Tok::Ident(_)))
     }
 
+    /// At `extern sql {`.
+    fn at_extern_sql(&self) -> bool {
+        *self.peek() == Tok::Extern && self.word_at(1, "sql") && self.tok_at(2) == Some(&Tok::LBrace)
+    }
+
+    /// `extern sql { function similarity(a: string, b: string): float; type
+    /// geometry; type ltree as string; }` (see [`ExternSql`]).
+    fn extern_sql(&mut self) -> Result<ExternSql> {
+        let span = self.expect(Tok::Extern)?;
+        self.advance();
+        self.expect(Tok::LBrace)?;
+        let mut functions = Vec::new();
+        let mut types = Vec::new();
+        while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
+            let at = self.span();
+            if matches!(self.peek(), Tok::Export | Tok::Unchecked | Tok::Pure) {
+                return Err(CompileError::new(
+                    "an `extern sql` block declares SQL functions as `function name(a: T, ...): R;` and SQL types as `type name;`: they are for every query of the project, and nothing else is written before them",
+                    at,
+                ));
+            }
+            if *self.peek() == Tok::Function {
+                self.advance();
+                let (name, _) = self.ident().map_err(|_| self.unexpected("the SQL function's name"))?;
+                if *self.peek() == Tok::Lt {
+                    return Err(CompileError::new("a SQL function has no type parameters: declare it once for each set of types it takes", self.span()));
+                }
+                let params = self.params()?;
+                if let Some(p) = params.iter().find(|p| p.default.is_some()) {
+                    return Err(CompileError::new("the parameters of a SQL function have no defaults here: declare it once for each number of arguments it takes", p.span));
+                }
+                let ret = if self.eat(&Tok::Colon) { self.ty()? } else { Type::Void };
+                if *self.peek() == Tok::LBrace {
+                    return Err(CompileError::new("a SQL function declared in `extern sql` has no body: end it with `;` (a function of the schema is made in its files, with `create function`)", self.span()));
+                }
+                self.expect(Tok::Semi)?;
+                functions.push(SqlFunctionDecl { name, params, ret, span: at });
+            } else if self.word("type") {
+                self.advance();
+                let (name, _) = self.ident().map_err(|_| self.unexpected("the SQL type's name"))?;
+                if *self.peek() == Tok::LParen {
+                    return Err(CompileError::new("a SQL type is declared by its name alone, as in `type geometry;`: what is in its parentheses (`geometry(Point, 4326)`) is not part of it", self.span()));
+                }
+                let potion = if self.word("as") {
+                    self.advance();
+                    self.ty()?
+                } else {
+                    Type::Bytes
+                };
+                self.expect(Tok::Semi)?;
+                types.push(SqlTypeDecl { name, potion, span: at });
+            } else {
+                return Err(self.unexpected("`function name(a: T, ...): R;` or `type name;` in an `extern sql` block"));
+            }
+        }
+        self.expect(Tok::RBrace)?;
+        Ok(ExternSql { functions, types, span })
+    }
+
     /// `extern server Database(url: string, pool_size: int = 10) { function
     /// start(state: Database, name: atom): Result<pid<void>, E> ...; export
     /// function query(db: atom, ...) ... }`: read as a struct of `start`'s
@@ -1519,6 +1594,7 @@ impl Parser {
             natives: Vec::new(),
             span,
             externs: Vec::new(),
+            sql_externs: Vec::new(),
             types: Vec::new(),
             fields: None,
             type_params: Vec::new(),
@@ -1775,6 +1851,7 @@ impl Parser {
             natives: Vec::new(),
             span,
             externs: Vec::new(),
+            sql_externs: Vec::new(),
             types: Vec::new(),
             fields,
             type_params,
@@ -2006,6 +2083,7 @@ impl Parser {
             natives,
             span,
             externs: Vec::new(),
+            sql_externs: Vec::new(),
             types,
             fields,
             type_params,
@@ -5611,3 +5689,47 @@ mod migrate_tests {
     }
 }
 
+
+#[cfg(test)]
+mod extern_sql_tests {
+    use crate::ast::Type;
+
+    #[test]
+    fn extern_sql_blocks_parse() {
+        let src = "extern sql {\n    function similarity(a: string, b: string): float;\n    function f(a: Date, e: geometry): Option<float>;\n    function refresh();\n    type geometry;\n    type ltree as string;\n}\n";
+        let m = super::parse(crate::lexer::lex(src).unwrap()).unwrap();
+        assert!(m.is_extern_only());
+        let block = &m.sql_externs[0];
+        let fs: Vec<(&str, Vec<Type>, Type)> = block.functions.iter().map(|f| (f.name.as_str(), f.params.iter().map(|p| p.ty.clone()).collect(), f.ret.clone())).collect();
+        assert_eq!(
+            fs,
+            [
+                ("similarity", vec![Type::String, Type::String], Type::Float),
+                ("f", vec![Type::Named("Date".into(), vec![]), Type::Named("geometry".into(), vec![])], Type::Named("Option".into(), vec![Type::Float])),
+                ("refresh", vec![], Type::Void),
+            ]
+        );
+        let ts: Vec<(&str, Type)> = block.types.iter().map(|t| (t.name.as_str(), t.potion.clone())).collect();
+        assert_eq!(ts, [("geometry", Type::Bytes), ("ltree", Type::String)]);
+        assert_eq!((block.span.line, block.functions[1].span.line, block.types[1].span.line), (1, 3, 6));
+        // With a module and other extern blocks, in any order: the file's
+        // first declaration holds them.
+        let src = "extern sql { type inet as string; }\nmodule M { export function f(): int { return 1; } }\nextern sql { function g(): int; }\nextern module lists { function reverse(l: list<int>): list<int>; }\n";
+        let m = super::parse(crate::lexer::lex(src).unwrap()).unwrap();
+        assert_eq!((m.name.as_str(), m.sql_externs.len(), m.externs.len()), ("M", 2, 1));
+        // `sql` stays a name elsewhere.
+        assert!(super::parse(crate::lexer::lex("module M { function f(sql: int): int { return sql; } }").unwrap()).is_ok());
+        for (bad, want) in [
+            ("extern sql { export function f(): int; }", "nothing else is written before them"),
+            ("extern sql { function f<T>(a: T): T; }", "no type parameters"),
+            ("extern sql { function f(a: int = 1): int; }", "no defaults here"),
+            ("extern sql { function f(): int { return 1; } }", "has no body"),
+            ("extern sql { type geometry(Point, 4326); }", "by its name alone"),
+            ("extern sql { table t; }", "in an `extern sql` block"),
+            ("extern sql { function f(): int }", "`;`"),
+        ] {
+            let e = super::parse(crate::lexer::lex(bad).unwrap()).unwrap_err();
+            assert!(e.message.contains(want), "{bad}: {}", e.message);
+        }
+    }
+}

@@ -560,6 +560,9 @@ pub struct Module {
     pub span: Span,
     /// `extern module` declarations in the same file.
     pub externs: Vec<ExternModule>,
+    /// The file's `extern sql` blocks (only on its first declaration, the
+    /// one that holds the file's extern blocks).
+    pub sql_externs: Vec<ExternSql>,
     /// `type` declarations (already substituted into every type of the file).
     pub types: Vec<TypeDecl>,
     /// `pattern` declarations (replaced by their shapes wherever they are
@@ -948,6 +951,42 @@ pub struct ExternFunction {
     /// function cannot be used. Calls of the block's own functions are
     /// already written `Block.f(...)` here.
     pub body: Option<Vec<Stmt>>,
+    pub span: Span,
+}
+
+/// `extern sql { function similarity(a: string, b: string): float; type
+/// geometry; }`: SQL functions and types that `sql"..."` queries use and
+/// the schema's files do not make (an extension's, or Postgres's own that
+/// Potion does not know). The blocks of every file of a project (or of a
+/// package) are for all its queries.
+#[derive(Debug, Clone)]
+pub struct ExternSql {
+    pub functions: Vec<SqlFunctionDecl>,
+    pub types: Vec<SqlTypeDecl>,
+    pub span: Span,
+}
+
+/// `function similarity(a: string, b: string): float;` in `extern sql`:
+/// its arguments' and its result's types, Potion types or SQL types of the
+/// schema (or of `type ...;`). A result written `T` is NULL only when an
+/// argument is; `Option<T>` can be NULL in any case.
+#[derive(Debug, Clone)]
+pub struct SqlFunctionDecl {
+    /// As written (Postgres folds it to lower case).
+    pub name: String,
+    pub params: Vec<Param>,
+    /// `Type::Void` without one.
+    pub ret: Type,
+    pub span: Span,
+}
+
+/// `type geometry;` in `extern sql`: a SQL type, read and sent as `bytes`
+/// (its binary form), or with `as string` as its text.
+#[derive(Debug, Clone)]
+pub struct SqlTypeDecl {
+    pub name: String,
+    /// `bytes` without `as`.
+    pub potion: Type,
     pub span: Span,
 }
 

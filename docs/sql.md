@@ -4,11 +4,11 @@ Potion writes queries in SQL itself: a `sql"..."` literal is a query, and
 its values are parameters, never text. There is no query builder.
 
 What is here now: the literal, its parameters, merging queries, the
-`[sql]` section with the schema, and checking each query against the
-schema when the program is built. Next come `extern sql` for SQL types
-and functions the schema files do not declare, `SqlValue` for structs
-stored in a column, and the calls that run queries
-(`App.Db.all<User>(sql"...")`). Postgres is the only dialect for now.
+`[sql]` section with the schema, checking each query against the schema
+when the program is built, and `extern sql` for SQL functions and types
+the schema's files do not make. Next come `SqlValue` for structs stored
+in a column, and the calls that run queries (`App.Db.all<User>(sql"...")`).
+Postgres is the only dialect for now.
 
 ## The schema: `[sql]`
 
@@ -210,9 +210,11 @@ When the program is built, each query is checked against the schema, as
 Postgres would read it, without a database:
 
 - Each table, view and column it names must be in the schema, and each
-  function must be one of Postgres's own or made by the schema's `create
-  function`. A name that is not there is an error, which shows the
-  nearest one that is.
+  function must be one of Postgres's own, made by the schema's `create
+  function`, or declared in `extern sql` (see [Functions and types the
+  schema does not make](#functions-and-types-the-schema-does-not-make)).
+  A name that is not there is an error, which shows the nearest one that
+  is.
 - Each `${...}` takes the SQL type of the place it stands in, and its
   value must fit that type (see [Types](#types)). Where Postgres cannot
   tell that type, as in `${tier} is null`, the query needs a cast:
@@ -264,12 +266,14 @@ module Spending {
 | an enum, `create type tier as enum ('free', 'pro')` | its values as atom literals, `#free \| #pro` (a parameter may also be a `string`) |
 | a domain | the type it is made from |
 | `T[]` | `list<T>` |
+| a type declared in `extern sql`, `type geometry;` | `bytes`, or `string` with `as string` |
 
 `timestamp` (without a time zone), `time`, `interval` and other types have
 no Potion type yet. They may be in the schema and in a query, but reading
 one, or sending a parameter where one is wanted, is an error that names a
 cast to write instead: `created at time zone 'UTC'` (a `timestamptz`), or
-`length::text`.
+`length::text`. Other types, such as `inet` or an extension's `geometry`,
+can be declared in `extern sql` instead.
 
 ### NULL
 
@@ -327,6 +331,78 @@ part returned from a function, kept in a `let`, or used elsewhere is
 checked as a statement, which it is not: write it as `unchecked sql"..."`.
 A query with a merge the check cannot follow (a `Sql` parameter, a call)
 is not checked.
+
+### Functions and types the schema does not make
+
+A function or a type that an extension makes (`create extension pg_trgm`
+makes `similarity`), or one of Postgres's own that the check does not
+know, is declared in an `extern sql` block, in any file of the project.
+Its declarations are for the queries of every file:
+
+```potion
+extern sql {
+    type inet as string;
+    function similarity(a: string, b: string): float;
+    function word_similarity(a: string, b: string): Option<float>;
+    function uuid_generate_v4(): uuid;
+}
+
+module Search {
+    export function similar(text: string): Sql {
+        return sql"
+            select id, name, similarity(name, ${text}) as score
+            from users
+            where similarity(name, ${text}) > 0.3
+            order by score desc";
+    }
+}
+```
+
+- A function's types are Potion types (`int`, `float`, `string`, `bytes`,
+  `bool`, `Date`, `DateTime`, `Json`, or a `list<...>` of one) or SQL
+  types: Postgres's own (`uuid`, `bigint`, `numeric`), the schema's (an
+  enum, a domain), or one declared with `type`. Potion's `int`, `float`
+  and `bool` are SQL's `integer`, `double precision` and `boolean`.
+- Its result is NULL only when an argument is, unless it is declared
+  `Option<...>`: then it can be NULL in any case. An argument is not
+  written as an `Option`: any argument can be NULL.
+- A function is declared once for each list of argument types it takes. A
+  call uses the declaration its arguments fit, by their types (a
+  parameter's by its value's Potion type); without a function's result,
+  `function refresh();`, it gives nothing to read.
+- `type geometry;` declares a SQL type with no Potion type, such as
+  PostGIS's `geometry`: it is read and sent as `bytes`, its binary form,
+  whatever is in its parentheses (`geometry(Point, 4326)`). With `as
+  string` (`type inet as string;`) it is read and sent as its text.
+- Declaring one of Postgres's own functions that the check knows, a
+  function or type the schema makes, or one of Postgres's types that
+  Potion reads, is an error; so is a name declared twice, and an `extern
+  sql` block in a project without `[sql]`.
+
+The check takes the declarations as they are written: it does not
+compare them with a database.
+
+```potion
+// error: there is no SQL function `unaccent` in the schema: declare it, as in `extern sql { function unaccent(a: string): T; }`
+module Wrong {
+    export function plain(): Sql {
+        return sql"select unaccent(name) from users";
+    }
+}
+```
+
+```potion
+// error: `lower` is one of Postgres's own functions, which Potion checks: it needs no declaration
+extern sql {
+    function lower(a: string): string;
+}
+
+module Wrong {
+    export function names(): Sql {
+        return sql"select lower(name) from users";
+    }
+}
+```
 
 ### What the check cannot follow
 

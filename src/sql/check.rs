@@ -24,8 +24,14 @@ use sqlparser::tokenizer::Location;
 
 mod functions;
 
-use super::catalog::{ident, object_name, parser_error, reword, Catalog, Column, FunctionRet, Generated, Relation, SqlType};
+use super::catalog::{base_name, ident, object_name, parser_error, reword, Catalog, Column, DeclaredFunction, DeclaredType, FunctionRet, Generated, Relation, SqlType};
 use crate::ast::Type;
+
+/// Whether `name` is one of the Postgres functions the checker knows,
+/// which an `extern sql` block cannot declare.
+pub fn is_builtin(name: &str) -> bool {
+    functions::BUILTINS.contains(&name) || functions::ROWS.contains(&name)
+}
 
 /// A column of what a statement gives.
 #[derive(Debug, Clone, PartialEq)]
@@ -205,6 +211,10 @@ pub fn potion_name(catalog: &Catalog, t: &SqlType) -> Option<String> {
         SqlType::Json | SqlType::Jsonb => "Json".into(),
         SqlType::Array(e) => format!("list<{}>", potion_name(catalog, e)?),
         SqlType::Enum(n) => catalog.enums.get(n)?.iter().map(|l| format!("#{l}")).collect::<Vec<_>>().join(" | "),
+        SqlType::Other(n) => match catalog.declared_types.get(base_name(n))? {
+            DeclaredType::Bytes => "bytes".into(),
+            DeclaredType::Text => "string".into(),
+        },
         _ => return None,
     })
 }
@@ -217,6 +227,10 @@ fn no_potion_type(t: &SqlType) -> String {
         SqlType::Interval => "an `interval` has no Potion type yet: read it as text (`length::text`) or as seconds, `extract(epoch from length)`".into(),
         SqlType::Record => "a whole row has no Potion type: list its columns, or read it as JSON, `to_jsonb(u)`".into(),
         SqlType::Void => "a `void` function gives nothing to read".into(),
+        SqlType::Other(n) => format!(
+            "the SQL type `{n}` has no Potion type: read it as text, as in `::text`, or declare it in an `extern sql` block, as in `type {0};` (read as `bytes`) or `type {0} as string;`",
+            base_name(n)
+        ),
         t => format!("the SQL type `{}` has no Potion type: read it as text, as in `::text`", t.name()),
     }
 }
@@ -228,6 +242,10 @@ fn no_potion_param(t: &SqlType) -> String {
         SqlType::Time => "a `time` has no Potion type yet: send it as text, as in `${t}::text::time`".into(),
         SqlType::Interval => "an `interval` has no Potion type yet: send it as text, as in `${t}::text::interval`, or as seconds, `${seconds} * interval '1 second'`".into(),
         SqlType::Record | SqlType::Void => "no Potion value is one".into(),
+        SqlType::Other(n) => format!(
+            "the SQL type `{n}` has no Potion type: send it as text, as in `${{v}}::text::{0}`, or declare it in an `extern sql` block, as in `type {0};` (sent as `bytes`) or `type {0} as string;`",
+            base_name(n)
+        ),
         t => format!("the SQL type `{0}` has no Potion type: send it as text, as in `${{v}}::text::{0}`", t.name()),
     }
 }
@@ -265,7 +283,7 @@ fn cat(t: &SqlType) -> Cat {
         SqlType::Enum(n) => Cat::Enum(n.clone()),
         SqlType::Record => Cat::Record,
         SqlType::Unknown => Cat::Unknown,
-        SqlType::Other(n) => Cat::Other(n.clone()),
+        SqlType::Other(n) => Cat::Other(base_name(n).to_string()),
         SqlType::Void => Cat::Other("void".into()),
         SqlType::Domain(..) => unreachable!("base"),
     }
@@ -288,6 +306,38 @@ fn wider(a: &SqlType, b: &SqlType) -> SqlType {
         (Real, Numeric) | (Numeric, Real) => Double,
         _ if rank(a) >= rank(b) => a.base().clone(),
         _ => b.base().clone(),
+    }
+}
+
+/// The index of parameter `$k` (from 0), if `e` is one.
+fn param_index(e: &Expr) -> Option<usize> {
+    match e {
+        Expr::Value(v) => match &v.value {
+            Value::Placeholder(p) => p.trim_start_matches('$').parse::<usize>().ok().filter(|k| *k > 0).map(|k| k - 1),
+            _ => None,
+        },
+        Expr::Nested(e) => param_index(e),
+        _ => None,
+    }
+}
+
+/// How a declaration of `extern sql` writes SQL type `t`: as the Potion
+/// type that stands for it, else by its SQL name.
+fn declared_name(t: &SqlType) -> String {
+    match t.base() {
+        SqlType::SmallInt | SqlType::Integer => "int".into(),
+        SqlType::Real | SqlType::Double => "float".into(),
+        SqlType::Text | SqlType::Unknown => "string".into(),
+        SqlType::Bytea => "bytes".into(),
+        SqlType::Bool => "bool".into(),
+        SqlType::Date => "Date".into(),
+        SqlType::TimestampTz => "DateTime".into(),
+        SqlType::Jsonb => "Json".into(),
+        SqlType::Array(e) => format!("list<{}>", declared_name(e)),
+        _ => match t {
+            SqlType::Domain(n, _) => n.clone(),
+            t => base_name(&t.name()).to_string(),
+        },
     }
 }
 
@@ -456,7 +506,14 @@ impl<'a> Checker<'a> {
     /// Whether a value of Potion type `t` can be a parameter of SQL type
     /// `want`; the error is the end of a sentence.
     fn fits(&self, t: &Type, want: &SqlType) -> Result<(), String> {
+        let declared = match want.base() {
+            SqlType::Other(n) => self.catalog.declared_types.get(base_name(n)).copied(),
+            _ => None,
+        };
         let ok = match (t, want.base()) {
+            (Type::Bytes, SqlType::Other(_)) if declared == Some(DeclaredType::Bytes) => true,
+            (Type::String, SqlType::Other(_)) if declared == Some(DeclaredType::Text) => true,
+            (_, SqlType::Other(_)) if declared.is_some() => false,
             (_, SqlType::Timestamp | SqlType::Time | SqlType::Interval | SqlType::Other(_) | SqlType::Record | SqlType::Void) => return Err(format!(": {}", no_potion_param(want))),
             (Type::Int | Type::Int64, SqlType::SmallInt | SqlType::Integer | SqlType::BigInt | SqlType::Numeric | SqlType::Real | SqlType::Double) => true,
             (Type::Float, SqlType::Real | SqlType::Double | SqlType::Numeric) => true,
@@ -1142,6 +1199,12 @@ impl<'a> Checker<'a> {
                 self.args_typed(args, &[SqlType::Text, SqlType::Text, SqlType::Text])?;
                 Ok(vec![col(name, SqlType::Text, false)])
             }
+            _ if self.catalog.declared_functions.contains_key(name) => {
+                // A function that gives one value: one row, one column.
+                let decls = self.catalog.declared_functions[name].clone();
+                let t = self.declared_call(name, &decls, args, place)?;
+                Ok(vec![col(name, t.t, t.null)])
+            }
             _ => {
                 let Some(defs) = self.catalog.functions.get(name).cloned() else {
                     return fail(format!("there is no function `{name}` that gives rows ({UNCHECKED})"), place);
@@ -1241,6 +1304,9 @@ impl<'a> Checker<'a> {
                 (SqlType::Array(x), SqlType::Array(y)) => self.common(x, y).map(|t| SqlType::Array(Box::new(t))),
                 _ => None,
             },
+            // A type without a Potion type: the same, whatever is in its
+            // parentheses (`geometry(Point, 4326)` and `geometry`).
+            (Cat::Other(x), Cat::Other(y)) if x == y && x != "void" => Some(a.base().clone()),
             (x, y) if x == y && !matches!(x, Cat::Other(_)) => Some(a.base().clone()),
             _ => None,
         }
@@ -1827,14 +1893,23 @@ impl<'a> Checker<'a> {
                 FunctionRet::Trigger => fail(format!("`{name}` is a trigger function"), place),
             };
         }
+        // A function of `extern sql`.
+        if let Some(decls) = self.catalog.declared_functions.get(&name).cloned() {
+            return self.declared_call(&name, &decls, &args, place);
+        }
         // Unknown: the `extern sql` line to add.
-        let tys: Vec<Ty> = args.iter().map(|e| self.expr(e, None)).collect::<Res<_>>()?;
-        let letters = "abcdefghijklmnopqrstuvwxyz";
-        let params: Vec<String> = tys
-            .iter()
-            .enumerate()
-            .map(|(k, t)| format!("{}: {}", letters.chars().nth(k).unwrap_or('x'), potion_name(self.catalog, &t.t).unwrap_or_else(|| t.t.name())))
-            .collect();
+        let mut params = Vec::new();
+        for (k, e) in args.iter().enumerate() {
+            let t = self.expr(e, None)?;
+            let shown = match param_index(e) {
+                Some(p) if t.t == SqlType::Unknown => {
+                    let potion = self.params[p].potion;
+                    super::option_inner(potion).unwrap_or(potion).to_string()
+                }
+                _ => declared_name(&t.t),
+            };
+            params.push(format!("{}: {shown}", "abcdefghijklmnopqrstuvwxyz".chars().nth(k).unwrap_or('x')));
+        }
         fail(
             format!(
                 "there is no SQL function `{name}` in the schema: declare it, as in `extern sql {{ function {name}({}): T; }}` with the Potion type `T` it gives (`Option<T>` if it can give NULL)",
@@ -1842,6 +1917,76 @@ impl<'a> Checker<'a> {
             ),
             place,
         )
+    }
+
+    /// A call of a function of `extern sql`: of the declarations that take
+    /// that many arguments, the one they fit (the one whose types they have,
+    /// if several do), and what it gives: NULL if it is declared
+    /// `Option<...>`, or if an argument can be.
+    fn declared_call(&mut self, name: &str, decls: &[DeclaredFunction], args: &[&Expr], place: Location) -> Res<Ty> {
+        let declared = || decls.iter().map(|d| format!("`{}`", d.shown)).collect::<Vec<_>>().join(" and ");
+        let same: Vec<&DeclaredFunction> = decls.iter().filter(|d| d.args.len() == args.len()).collect();
+        let decl = match same.as_slice() {
+            [] => {
+                let mut counts: Vec<usize> = decls.iter().map(|d| d.args.len()).collect();
+                counts.sort_unstable();
+                counts.dedup();
+                let counts: Vec<String> = counts.iter().map(|n| n.to_string()).collect();
+                return fail(format!("`{name}` takes {} arguments, not {}: it is declared as {}", counts.join(" or "), args.len(), declared()), place);
+            }
+            // One: each argument is checked against it.
+            [one] => (*one).clone(),
+            several => {
+                // The arguments that have types of their own.
+                let mut typed: Vec<Option<Ty>> = Vec::new();
+                for e in args {
+                    typed.push(if untyped(e) { None } else { Some(self.expr(e, None)?) });
+                }
+                // How many arguments have a declaration's types exactly;
+                // none if one cannot be of its type.
+                let score = |d: &DeclaredFunction| -> Option<usize> {
+                    let mut exact = 0;
+                    for ((e, t), want) in args.iter().zip(&typed).zip(&d.args) {
+                        match t {
+                            Some(t) if t.t == SqlType::Unknown => {}
+                            Some(t) => {
+                                self.common(&t.t, want)?;
+                                exact += usize::from(t.t.base() == want.base());
+                            }
+                            None => {
+                                if let Some(k) = param_index(e) {
+                                    let potion = self.params[k].potion;
+                                    let inner = super::option_inner(potion).unwrap_or(potion);
+                                    self.fits(inner, want).ok()?;
+                                    exact += usize::from(potion_name(self.catalog, want).is_some_and(|p| p == inner.to_string()));
+                                }
+                            }
+                        }
+                    }
+                    Some(exact)
+                };
+                let scores: Vec<Option<usize>> = several.iter().map(|d| score(d)).collect();
+                let Some(best) = scores.iter().flatten().max().copied() else {
+                    return fail(format!("no declaration of `{name}` takes these arguments: it is declared as {}", declared()), place);
+                };
+                let winners: Vec<&DeclaredFunction> = several.iter().zip(&scores).filter(|(_, s)| **s == Some(best)).map(|(d, _)| *d).collect();
+                if winners.len() > 1 {
+                    let shown: Vec<String> = winners.iter().map(|d| format!("`{}`", d.shown)).collect();
+                    return fail(
+                        format!("more than one declaration of `{name}` takes these arguments ({}): give them types with casts, as in `${{...}}::bigint`", shown.join(" and ")),
+                        place,
+                    );
+                }
+                winners[0].clone()
+            }
+        };
+        let mut null = decl.null;
+        for (e, want) in args.iter().zip(&decl.args) {
+            let t = self.typed(e, want)?;
+            self.enum_label(e, want)?;
+            null |= t.null;
+        }
+        Ok(Ty::new(decl.ret.clone(), null))
     }
 
     // ---- Writing.
@@ -2210,6 +2355,8 @@ mod tests {
         assert_eq!(cols("select array_agg(name) as names from users", &[]), [col("names", "text[]", true)]);
         // Views, `with`, `union`, functions of rows, subqueries.
         assert_eq!(cols("select id from adults", &[]), [col("id", "bigint", false)]);
+        // `order by` an output's name, as Postgres allows (not in an expression).
+        assert_eq!(cols("select id, length(name) as len from users order by len desc, id", &[]), [col("id", "bigint", false), col("len", "integer", false)]);
         assert_eq!(cols("with recent as (select id, name from users) select name from recent", &[]), [col("name", "text", false)]);
         assert_eq!(cols("select id from users union select user_id from orders", &[]), [col("id", "bigint", false)]);
         assert_eq!(cols("select * from top_users(5)", &[]), [col("id", "bigint", true), col("name", "text", true)]);
@@ -2297,5 +2444,104 @@ mod tests {
         error("", &[], "this query is empty");
         error("select id from users tablesample system (10)", &[], "Potion cannot check `tablesample` yet (if Postgres takes it, write the query as `unchecked sql");
         error("select id into copy from users", &[], "`select ... into` makes a table");
+    }
+
+    /// The schema with `schema` added, and the declarations of `externs`
+    /// (`extern sql` blocks, in Potion).
+    fn declared(schema: &str, externs: &str) -> std::result::Result<Catalog, String> {
+        let Ok(mut catalog) = Catalog::load(&[(PathBuf::from("schema.sql"), format!("{SCHEMA}{schema}"))]) else { panic!("the schema loads") };
+        let m = crate::parser::parse(crate::lexer::lex(externs).unwrap()).unwrap();
+        let blocks: Vec<(&std::path::Path, &crate::ast::ExternSql)> = m.sql_externs.iter().map(|b| (std::path::Path::new("Sql.potion"), b)).collect();
+        crate::sql::declare::declare(&mut catalog, &blocks).map_err(|(_, e)| e.message)?;
+        Ok(catalog)
+    }
+
+    #[test]
+    fn declarations() {
+        let schema = "
+            create extension if not exists postgis;
+            create table places (id int primary key, spot geometry(Point, 4326) not null, area geometry, ip inet, path ltree);
+        ";
+        let externs = "extern sql {
+            type geometry;
+            type inet as string;
+            function similarity(a: string, b: string): float;
+            function st_distance(a: geometry, b: geometry): float;
+            function st_makepoint(x: float, y: float): geometry;
+            function uuid_generate_v4(): uuid;
+            function levenshtein(a: string, b: string): int;
+            function levenshtein(a: string, b: string, ins: int, del: int, sub: int): int;
+            function f(a: int): string;
+            function f(a: string): Option<string>;
+            function next_tier(t: tier): tier;
+            function refresh();
+        }";
+        let catalog = match declared(schema, externs) {
+            Ok(c) => c,
+            Err(e) => panic!("{e}"),
+        };
+        let run = |sql: &str, params: &[Type]| {
+            let params: Vec<(Type, Location)> = params.iter().map(|t| (t.clone(), Location { line: 1, column: 1 })).collect();
+            check(&catalog, sql, &params, &|_| false).map(|cols| cols.into_iter().map(|c| (c.name, c.ty.name(), c.null)).collect::<Vec<_>>()).map_err(|f| f.message)
+        };
+        let cols = |sql: &str, params: &[Type]| run(sql, params).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        let error = |sql: &str, params: &[Type], part: &str| match run(sql, params) {
+            Ok(c) => panic!("{sql}: no error, columns {c:?}"),
+            Err(e) => assert!(e.contains(part), "{sql}: {e}"),
+        };
+        // A result is NULL when an argument is, or if it is declared `Option`.
+        assert_eq!(cols("select similarity(name, $1) from users", &[Type::String]), [col("similarity", "double precision", false)]);
+        assert_eq!(cols("select similarity(email, $1) as s from users", &[Type::String]), [col("s", "double precision", true)]);
+        assert_eq!(cols("select f(age), f(name) from users", &[]), [col("f", "text", false), col("f", "text", true)]);
+        // Overloads: by the number of arguments, then by their types (a
+        // parameter's by its value's Potion type).
+        assert_eq!(cols("select levenshtein(name, $1), levenshtein(name, $1, 1, 2, 3) as l from users", &[Type::String]), [col("levenshtein", "integer", false), col("l", "integer", false)]);
+        assert_eq!(cols("select f($1)", &[Type::Int]), [col("f", "text", false)]);
+        assert_eq!(cols("select f($1)", &[Type::String]), [col("f", "text", true)]);
+        error("select levenshtein(name) from users", &[], "`levenshtein` takes 2 or 5 arguments, not 1: it is declared as `levenshtein(a: string, b: string): int` and");
+        error("select f(true)", &[], "no declaration of `f` takes these arguments");
+        error("select similarity(age, 'x') from users", &[], "this is a `integer`, and a `text` is wanted here");
+        error("select similarity(name, $1) from users", &[Type::Int], "this parameter is `int`, and here the query wants `text`");
+        // Declared types: read and sent as `bytes` or as text; the same
+        // whatever is in their parentheses.
+        assert_eq!(cols("select spot, area, ip from places", &[]), [col("spot", "geometry(Point, 4326)", false), col("area", "geometry", true), col("ip", "inet", true)]);
+        assert_eq!(cols("select st_distance(spot, area) from places", &[]), [col("st_distance", "double precision", true)]);
+        assert_eq!(cols("insert into places (id, spot) values (1, st_makepoint(1.5, 2.5))", &[]), []);
+        assert_eq!(cols("insert into places (id, spot, ip) values ($1, $2, $3)", &[Type::Int, Type::Bytes, Type::String]), []);
+        error("insert into places (id, spot) values ($1, $2)", &[Type::Int, Type::String], "this parameter is `string`, and here the query wants `geometry(Point, 4326)`, which is `bytes` in Potion");
+        error("select path from places", &[], "declare it in an `extern sql` block, as in `type ltree;`");
+        // Schema types and Postgres's own in declarations.
+        assert_eq!(cols("select next_tier(tier), uuid_generate_v4() as id from users", &[]), [col("next_tier", "tier", false), col("id", "uuid", false)]);
+        error("select next_tier('gold')", &[], "'gold' is not a value of the enum `tier`");
+        error("select refresh()", &[], "a `void` function gives nothing to read");
+        // In `from`: one row, one column.
+        assert_eq!(cols("select * from similarity('a', 'b')", &[]), [col("similarity", "double precision", false)]);
+        // An undeclared function: the line to add, with Potion types where
+        // they stand for the SQL types.
+        error(
+            "select soundex(name, total, $1) from users, orders",
+            &[Type::Int],
+            "declare it, as in `extern sql { function soundex(a: string, b: numeric, c: int): T; }`",
+        );
+        for (externs, part) in [
+            ("extern sql { function lower(a: string): string; }", "`lower` is one of Postgres's own functions, which Potion checks"),
+            ("extern sql { function generate_series(a: int): int; }", "one of Postgres's own functions"),
+            ("extern sql { function slug(a: string): string; }", "`slug` is made by the schema's files (`create function`)"),
+            ("extern sql { type tier; }", "`tier` is made by the schema's files (an enum)"),
+            ("extern sql { type text; }", "`text` is one of Postgres's own types, which Potion reads as `string`"),
+            ("extern sql { type interval; }", "`interval` is one of Postgres's own types, which Potion does not read yet"),
+            ("extern sql { type geometry as int; }", "read as `bytes` (its binary form, as with no `as`) or as `string`"),
+            ("extern sql { type geometry; type geometry as string; }", "the SQL type `geometry` is declared twice: also in Sql.potion:1"),
+            ("extern sql { function f(a: Option<int>): int; }", "write the type of `a` without `Option`"),
+            ("extern sql { function f(a: hstore): int; }", "there is no SQL type `hstore` in the schema: declare it in an `extern sql` block, as in `type hstore;`"),
+            ("extern sql { function f(a: (int, int)): int; }", "`(int, int)` is not a type a SQL function can take or give here"),
+            ("extern sql { function f(): Point; }", "`Point` is not a type a SQL function can take or give here"),
+            ("extern sql { function f(a: int): int; function f(b: int): string; }", "`f` is declared twice with these arguments"),
+        ] {
+            match declared("", externs) {
+                Ok(_) => panic!("{externs}: no error"),
+                Err(e) => assert!(e.contains(part), "{externs}: {e}"),
+            }
+        }
     }
 }

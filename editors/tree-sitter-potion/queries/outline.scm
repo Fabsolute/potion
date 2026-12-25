@@ -64,6 +64,16 @@
   ("as" @context.extra
    alias: (identifier) @context.extra)?) @item
 
+(extern_sql
+  "extern" @context
+  (sql) @name) @item
+
+(sql_type_declaration
+  "type" @context
+  name: (identifier) @name
+  ("as" @context.extra
+   as: (type) @context.extra)?) @item
+
 (extern_struct
   (visibility)? @context
   "struct" @context

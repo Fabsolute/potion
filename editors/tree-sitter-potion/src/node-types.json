@@ -3730,6 +3730,29 @@
     }
   },
   {
+    "type": "extern_sql",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "extern_function",
+          "named": true
+        },
+        {
+          "type": "sql",
+          "named": true
+        },
+        {
+          "type": "sql_type_declaration",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "extern_struct",
     "named": true,
     "fields": {
@@ -10088,6 +10111,10 @@
           "named": true
         },
         {
+          "type": "extern_sql",
+          "named": true
+        },
+        {
           "type": "interface_declaration",
           "named": true
         },
@@ -10307,7 +10334,18 @@
   {
     "type": "sql_literal",
     "named": true,
-    "fields": {},
+    "fields": {
+      "unchecked": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "unchecked",
+            "named": true
+          }
+        ]
+      }
+    },
     "children": {
       "multiple": true,
       "required": true,
@@ -10329,6 +10367,32 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "sql_type_declaration",
+    "named": true,
+    "fields": {
+      "as": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "type",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -12876,6 +12940,10 @@
   {
     "type": "spawn_link",
     "named": false
+  },
+  {
+    "type": "sql",
+    "named": true
   },
   {
     "type": "sql_open",

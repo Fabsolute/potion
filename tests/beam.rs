@@ -2786,6 +2786,78 @@ fn lib_io() {
 }
 
 #[test]
+fn sql_declarations() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let schema = "create extension if not exists postgis;\ncreate table places (id int primary key, name text not null, spot geometry(Point, 4326) not null, ip inet);\n";
+    let options = potion::Options {
+        sql: Some(potion::sql::Setup { dialect: "postgres".into(), files: vec![(PathBuf::from("schema.sql"), schema.to_string())] }),
+        keep_ast: true,
+        ..Default::default()
+    };
+    // The blocks of every file are for every query: a type declared in one
+    // file is named in another's declaration.
+    let shared = "extern sql {\n    type geometry;\n    type inet as string;\n    function similarity(a: string, b: string): float;\n}\n";
+    let places = r#"struct Spot(id: int);
+
+module Places {
+    export function near(name: string, spot: bytes): Sql {
+        return sql"
+            select id, similarity(name, ${name}) as score, st_distance(spot, ${spot}) as far, ip
+            from places
+            where similarity(name, ${name}) > 0.3";
+    }
+}
+
+extern sql {
+    function st_distance(a: geometry, b: geometry): float;
+}
+"#;
+    let files = |extra: Vec<(&str, &str)>| {
+        let mut files = vec![(PathBuf::from("Sql.potion"), shared.to_string()), (PathBuf::from("Places.potion"), places.to_string())];
+        files.extend(extra.into_iter().map(|(p, s)| (PathBuf::from(p), s.to_string())));
+        files
+    };
+    let outs = potion::compile_sources_with(files(vec![]), &[], &options).unwrap_or_else(|e| panic!("{}: {}", e.path.display(), e.error.message));
+    let module = outs.iter().filter_map(|o| o.ast.as_ref()).find(|m| m.name == "Places").expect("the module, kept");
+    let columns = module.functions[0].body.iter().find_map(|s| match s {
+        potion::ast::Stmt::Return { value: Some(potion::ast::Expr { kind: potion::ast::ExprKind::Sql(lit), .. }), .. } => lit.columns.clone(),
+        _ => None,
+    });
+    let columns: Vec<(String, String, bool)> = columns.expect("checked").into_iter().map(|c| (c.name, c.ty.name(), c.null)).collect();
+    assert_eq!(
+        columns,
+        [
+            ("id".to_string(), "integer".to_string(), false),
+            ("score".into(), "double precision".into(), false),
+            ("far".into(), "double precision".into(), false),
+            ("ip".into(), "inet".into(), true)
+        ]
+    );
+    // An error in a declaration is told in its own file.
+    let error = |extra: Vec<(&str, &str)>, options: &potion::Options| match potion::compile_sources_with(files(extra), &[], options) {
+        Ok(_) => panic!("expected an error"),
+        Err(e) => (e.path.display().to_string(), e.error.span.line, e.error.message),
+    };
+    let (path, line, message) = error(vec![("Other.potion", "module Other {\n    export function f(): int { return 1; }\n}\nextern sql {\n    type geometry;\n}\n")], &options);
+    assert_eq!((path.as_str(), line), ("Other.potion", 5), "{message}");
+    assert!(message.contains("the SQL type `geometry` is declared twice: also in Sql.potion:2"), "{message}");
+    let (path, line, message) = error(vec![("Other.potion", "extern sql {\n    function lower(a: string): string;\n}\n")], &options);
+    assert_eq!((path.as_str(), line), ("Other.potion", 2), "{message}");
+    assert!(message.contains("`lower` is one of Postgres's own functions"), "{message}");
+    // A query that uses a function nobody declared: the line to add.
+    let (path, _, message) = error(vec![("Other.potion", "module Other {\n    export function f(): Sql { return sql\"select unaccent(name) from places\"; }\n}\n")], &options);
+    assert_eq!(path, "Other.potion");
+    assert!(message.contains("declare it, as in `extern sql { function unaccent(a: string): T; }`"), "{message}");
+    // Without `[sql]`, an `extern sql` block is an error.
+    let (path, line, message) = error(vec![], &potion::Options::default());
+    assert_eq!((path.as_str(), line), ("Sql.potion", 1), "{message}");
+    assert!(message.contains("it needs a project whose potion.toml has a `[sql]` section"), "{message}");
+}
+
+#[test]
 fn sql_queries() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
@@ -2962,6 +3034,7 @@ and tier = ${tier} and tier = any(${tiers}) and ${maybe}::tier[] is not null";
     )), "{stdout}");
     assert!(stdout.contains("            where age >= $1\n            order by name\n            limit 20 offset $2\n"), "{stdout}");
     assert!(stdout.contains("            left join orders o on o.user_id = u.id\n"), "{stdout}");
+    assert!(stdout.contains("            select id, name, similarity(name, $1) as score, last_ip\n            from users\n            where similarity(name, $2) > 0.3\n"), "{stdout}");
 
     // A package checks its queries against its own schema, which it ships;
     // a project that uses it needs no `[sql]` of its own.
@@ -5442,7 +5515,13 @@ fn monitors() {
         function wait(): int { return 1; }\n\
         function sleeper() receives #go { receive { #go -> {} } }\n\
         function next(): Option<(atom, ExitReason)> receives #tick | Down<atom> {\n\
-            return receive { #tick -> next(), (#down, k, r) -> (#ok, (k, r)), after 1000 -> #none };\n\
+            return receive { #tick -> next(), Down(k, r) -> Ok((k, r)), after 1000 -> #none };\n\
+        }\n\
+        // `Down` is a pattern of Core: a value too, and the tuple it stands for.\n\
+        export function made(): (Down<string>, bool) {\n\
+            const d = Down(\"x\", (#crash, \"why\"));\n\
+            const Down(_, reason) = d;\n\
+            return (d, match ((#down, \"y\", #normal)) { Down(\"y\", #normal) -> reason != #normal, _ -> false });\n\
         }\n\
         // A process already gone: `#noproc` at once.\n\
         export function gone(): Option<(atom, ExitReason)> receives #tick | Down<atom> {\n\
@@ -5473,6 +5552,8 @@ fn monitors() {
         &[
             "'Potion.Monitors':demo() =:= {[<<\"ada\">>, <<\"bob\">>], [<<\"bob\">>], {ok, {<<\"divide\">>, {crash, <<\"badarith\">>}}}}",
             "'Potion.Monitors':quiet() =:= none",
+            "'Potion.Monitors':story() =:= {<<\"divide crashed: badarith\">>, <<\"one went fine\">>}",
+            "'Potion.Watch':made() =:= {{down, <<\"x\">>, {crash, <<\"why\">>}}, true}",
             "'Potion.Watch':gone() =:= {ok, {gone, noproc}}",
             "'Potion.Watch':dropped() =:= none",
             "'Potion.Watch':normal() =:= {ok, {s, normal}}",

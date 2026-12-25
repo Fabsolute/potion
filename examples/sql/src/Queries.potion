@@ -46,6 +46,17 @@ module Queries {
             group by u.name";
     }
 
+    /// Users whose names are like `text`, the closest first, with
+    /// `similarity` from Sql.potion. `last_ip` is an `inet`, read as a
+    /// `string` (an `Option<string>`, since the column can be NULL).
+    export function similar(text: string): Sql {
+        return sql"
+            select id, name, similarity(name, ${text}) as score, last_ip
+            from users
+            where similarity(name, ${text}) > 0.3
+            order by score desc";
+    }
+
     /// Text from a user is a value: it cannot change the query.
     export function search(text: string): Sql {
         return sql"select id, name from users where name like '%' || ${text} || '%'";
@@ -53,6 +64,7 @@ module Queries {
 
     export function show() {
         IO.println(Sql.text(spending()));
+        IO.println(Sql.text(similar("ahmet")));
         IO.println(Sql.text(adults(18, 2)));
         IO.println(Sql.text(by_tier(Ok(#pro))));
         IO.println(Sql.text(tagged(["gift"])));
