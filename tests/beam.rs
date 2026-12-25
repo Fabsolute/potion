@@ -8326,6 +8326,29 @@ fn iterables() {
                 const its: list<Iterable<int>> = [[1, 2], Stream.range(1, 3), Naturals(7) |> Iterable.iterate() |> Stream.take(1), []];
                 return List.map(its, Iterable.iterate) |> List.map((s) => Stream.to_list(s));
             }
+            // Structs and Iterable values among several sources: each
+            // `iterate` runs when its source is evaluated.
+            export function sources(): (list<(int, int)>, int, list<(int, int)>, int, list<(int, int)>, int) {
+                erlang.put(#calls, 0);
+                let pairs: list<(int, int)> = [];
+                outer: for (const n in [1, 2, 3], x in Counted([n, n * 10])) {
+                    if (n == 3) {
+                        break outer;
+                    }
+                    pairs = [...pairs, (n, x)];
+                }
+                const later = erlang.get(#calls);
+                erlang.put(#calls, 0);
+                const first = [x in Counted([1, 2]), s in [5, 6] -> (x, s)];
+                const first_calls = erlang.get(#calls);
+                erlang.put(#calls, 0);
+                const ranged = [i in 1..3, x in Counted([i * 100]) -> (i, x)];
+                return (pairs, later, first, first_calls, ranged, erlang.get(#calls));
+            }
+            export function nested(its: list<Iterable<int>>): list<int> {
+                erlang.put(#calls, 0);
+                return [it in its, x in it -> x];
+            }
             export function kind(xs: Iterable<int>): string {
                 return match (xs) {
                     _: Naturals -> \"naturals\",
@@ -8349,6 +8372,8 @@ fn iterables() {
             "'Potion.Edge':demo() =:= {[3, 4], [<<\"a\">>], [{<<\"k\">>, 1}], -1, 3, 2, 0, 8, {1, 2, [1, 4, 9]}, true}",
             "'Potion.Edge':streams() =:= [[1, 2], [1, 2, 3], [7], []]",
             "'Potion.Edge':summed() =:= {3, 7}",
+            "'Potion.Edge':sources() =:= {[{1, 1}, {1, 10}, {2, 2}, {2, 20}], 3, [{1, 5}, {1, 6}, {2, 5}, {2, 6}], 1, [{1, 100}, {2, 200}, {3, 300}], 3}",
+            "'Potion.Edge':nested([[1, 2], 'Potion.Stream':range(3, 4), #{'__struct__' => 'Elixir.Potion.Counted', xs => [5]}]) =:= [1, 2, 3, 4, 5]",
             "'Potion.Edge':kinds() =:= [<<\"other\">>, <<\"naturals\">>, <<\"other\">>, <<\"other\">>]",
         ],
     );
