@@ -192,8 +192,25 @@ extern module erlang {
     unchecked function register(name: atom, process: pid<void>): bool;
     unchecked function unlink(process: pid<void>): bool;
     unchecked function exit(process: pid<void>, reason: atom): bool;
+    unchecked function process_flag(flag: atom, value: bool): bool;
+    unchecked function link(process: pid<void>): bool;
+    unchecked function self(): pid<void>;
+    unchecked function send(process: unknown, message: unknown): unknown;
     // Never returns.
     unchecked function error(reason: unknown): unknown;
+}
+extern module gen_server {
+    unchecked function start_link(name: (atom, atom), callbacks: atom, arg: unknown, options: list<unknown>): unknown;
+    unchecked function call(server: pid<void>, request: unknown): unknown;
+    unchecked function cast(server: pid<void>, request: unknown): unknown;
+}
+extern module ets {
+    unchecked function new(name: atom, options: list<unknown>): atom;
+    unchecked function insert(table: atom, row: unknown): bool;
+    unchecked function match(table: atom, pattern: unknown, limit: int): unknown;
+    unchecked function match_delete(table: atom, pattern: unknown): bool;
+    unchecked function delete_object(table: atom, row: unknown): bool;
+    unchecked function lookup(table: atom, key: unknown): list<unknown>;
 }
 extern module "Potion.erlang@" as Erl {
     unchecked function attempt(work: () => unknown): Result<unknown, (atom, unknown, unknown)>;
@@ -272,6 +289,129 @@ module "Potion.extern@" {
             (#ok, _) -> name,
             (#error, reason) -> erlang.error((#server_start_failed, server, reason)),
             other -> erlang.error((#case_clause, other)),
+        };
+    }
+}
+
+// Topics (`Topic<K, M>`): send a message to every process that joined a
+// key, as Elixir's `Registry` with duplicate keys.
+//
+// A topic is a small owner process registered under the entry's path
+// ('Potion.App.Chat'), which owns an ETS bag of the same name with rows
+// `{Key, Pid}`. `publish` reads the table and sends from the calling
+// process: no process handles every message. A member is linked to the
+// owner: a member that ends is taken out of the table (the owner traps
+// exits), and if the owner ends, its members end too, as with `Registry`.
+// The owner is a `gen_server` of this module's callbacks.
+module "Potion.topic@" {
+    export function start_link(name: atom): unknown {
+        return gen_server.start_link((#local, name), #"Potion.topic@", name, []);
+    }
+
+    export function init(name: atom): unknown {
+        erlang.process_flag(#trap_exit, true);
+        ets.new(name, [#bag, #public, #named_table, (#read_concurrency, true), (#write_concurrency, true)]);
+        return (#ok, name);
+    }
+
+    // Another process joins: linked and added here, so that one already
+    // gone is taken out again at once.
+    export function handle_call(request: unknown, from: unknown, name: atom): unknown {
+        return match (request) {
+            (#join, key, member: pid<void>) -> added(name, key, member, #reply),
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    function added(name: atom, key: unknown, member: pid<void>, how: atom): unknown {
+        erlang.link(member);
+        ets.insert(name, (key, member));
+        return how == #reply ? (#reply, #ok, name) : #ok;
+    }
+
+    export function handle_cast(request: unknown, name: atom): unknown {
+        if (const (#unlink, member: pid<void>) = request) {
+            if (ets.match(name, (#"_", member), 1) == #"$end_of_table") {
+                erlang.unlink(member);
+            }
+            return (#noreply, name);
+        }
+        return erlang.error(#function_clause);
+    }
+
+    // The reason is any term: a member's crash must not leave its row.
+    export function handle_info(message: unknown, name: atom): unknown {
+        if (const (#"EXIT", member, _) = message) {
+            ets.match_delete(name, (#"_", member));
+        }
+        return (#noreply, name);
+    }
+
+    // Joining twice is joining once (the table is a bag).
+    export function join(name: atom, key: unknown, member: pid<void>): unknown {
+        return match (erlang.whereis(name)) {
+            owner: pid<void> -> member == erlang.self() ? added(name, key, member, #self) : gen_server.call(owner, (#join, key, member)),
+            _ -> erlang.error((#topic_not_running, name)),
+        };
+    }
+
+    export function leave(name: atom, key: unknown, member: pid<void>): unknown {
+        return quiet(Erl.attempt(() => left(name, key, member)), #ok);
+    }
+
+    function left(name: atom, key: unknown, member: pid<void>): unknown {
+        ets.delete_object(name, (key, member));
+        if (ets.match(name, (#"_", member), 1) == #"$end_of_table") {
+            return unlink_member(name, member);
+        }
+        return #ok;
+    }
+
+    function unlink_member(name: atom, member: pid<void>): unknown {
+        return match (erlang.whereis(name)) {
+            owner: pid<void> -> member == erlang.self() ? erlang.unlink(owner) : gen_server.cast(owner, (#unlink, member)),
+            _ -> #ok,
+        };
+    }
+
+    // From the calling process: one sender's messages arrive in order. The
+    // sender gets its own message when it is a member. A topic that is not
+    // running has no members.
+    export function publish(name: atom, key: unknown, message: unknown): unknown {
+        const looked = Erl.attempt(() => ets.lookup(name, key));
+        if (const (#ok, rows: list<unknown>) = looked) {
+            for (const row in rows) {
+                if (const (_, member) = row) {
+                    erlang.send(member, message);
+                }
+            }
+            return #ok;
+        }
+        return quiet(looked, #ok);
+    }
+
+    export function members(name: atom, key: unknown): unknown {
+        return match (Erl.attempt(() => ets.lookup(name, key))) {
+            (#ok, rows: list<unknown>) -> pids(rows),
+            failed -> quiet(failed, []),
+        };
+    }
+
+    function pids(rows: list<unknown>): list<unknown> {
+        return match (rows) {
+            [] -> [],
+            [(_, member), ...rest] -> [member, ...pids(rest)],
+            _ -> raise "not a row of a topic",
+        };
+    }
+
+    // What `attempt` gave: `otherwise` if it was `badarg`, which a table
+    // that is not there gives.
+    function quiet(result: unknown, otherwise: unknown): unknown {
+        return match (result) {
+            (#error, (#error, #badarg, _)) -> otherwise,
+            (#error, (class: atom, reason, stack)) -> Erl.reraise((class, reason, stack)),
+            _ -> otherwise,
         };
     }
 }

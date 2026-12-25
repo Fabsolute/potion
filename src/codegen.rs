@@ -1772,12 +1772,9 @@ pub const KEYED_MODULE: &str = "Potion.keyed@";
 /// The module, as the `.abstr` contents of a build output.
 pub const KEYED_FORMS: &str = include_str!("runtime/keyed.forms");
 
-/// The run-time module of topics (see src/runtime/topic.erl), built along
-/// when a module uses one.
+/// The run-time module of topics (`module "Potion.topic@"` in
+/// lib/Core.potion), built along when a module uses one.
 pub const TOPIC_MODULE: &str = "Potion.topic@";
-
-/// The module, as the `.abstr` contents of a build output.
-pub const TOPIC_FORMS: &str = include_str!("runtime/topic.forms");
 
 /// The run-time module of extern servers (`module "Potion.extern@"` in
 /// lib/Core.potion).

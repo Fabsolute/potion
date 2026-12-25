@@ -1223,10 +1223,6 @@ fn runtime_outputs<'a>(outputs: impl Iterator<Item = &'a CompileOutput> + Clone,
     if outputs.clone().any(|o| o.forms.contains(&task)) {
         runtimes.push(runtime(codegen::TASK_MODULE, codegen::TASK_FORMS, "task.erl"));
     }
-    let topic = format!("'{}'", codegen::TOPIC_MODULE);
-    if outputs.clone().any(|o| o.forms.contains(&topic)) {
-        runtimes.push(runtime(codegen::TOPIC_MODULE, codegen::TOPIC_FORMS, "topic.erl"));
-    }
     let helper = format!("'{}'", codegen::ERLANG_HELPER_MODULE);
     if outputs.clone().any(|o| o.forms.contains(&helper)) {
         runtimes.push(runtime(codegen::ERLANG_HELPER_MODULE, codegen::ERLANG_HELPER_FORMS, "erlang.erl"));

@@ -61,7 +61,6 @@ const RUNTIME: &[(&str, &str)] = &[
     ("Potion.migrate@", include_str!("runtime/migrate.erl")),
     ("Potion.monitor@", include_str!("runtime/monitor.erl")),
     ("Potion.task@", include_str!("runtime/task.erl")),
-    ("Potion.topic@", include_str!("runtime/topic.erl")),
 ];
 
 /// rebar3's options for generated code: its lines point into `.potion`
