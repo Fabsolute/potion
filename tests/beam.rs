@@ -5921,6 +5921,126 @@ fn nothing_after_raise() {
     }
 }
 
+/// Inline bodies, strings and `void` calls as short Erlang: no applied funs,
+/// no variables for literals, no `ok` nobody reads.
+#[test]
+fn short_erlang() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let source = r#"module Short {
+    export function hello() {
+        IO.println("Mixing the potion...");
+    }
+    export function text(n: string, i: int): string {
+        IO.println("${n} has ${i}");
+        sleep(5);
+        return "a${"b"}c${1}${n}";
+    }
+    export function more(xs: list<int>, s: string): list<int> {
+        List.each(xs, (x) => IO.print("${x}"));
+        const one = File.exists("a${s}");
+        return List.map(xs, (x) => x + 1);
+    }
+    export function fails(
+        s: string
+    ): string {
+        const upper = String.upper(
+            s
+        );
+        return "${upper}!";
+    }
+}
+"#;
+    let dir = out_dir("short_erlang");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Short.potion"), source).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_potion")).arg("build").arg(dir.join("Short.potion")).arg("-o").arg(&dir).arg("--emit-erl").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let erl = std::fs::read_to_string(dir.join("Potion.Short.erl")).unwrap();
+    let body: String = erl.lines().skip_while(|l| !l.starts_with("hello()")).filter(|l| !l.starts_with("-spec")).collect();
+    let tight = |s: &str| s.split_whitespace().collect::<String>();
+    assert_eq!(
+        tight(&body),
+        tight(r#"hello() -> io:put_chars(<<"Mixing the potion...\n">>). text(N, I) -> io:put_chars(<<N/binary, " has ", (integer_to_binary(I))/binary, "\n">>), timer:sleep(5), <<"abc1",N/binary>>. more(Xs, S) -> lists:foreach(fun(X) -> io:put_chars(integer_to_binary(X)) end, Xs), One = filelib:is_file(<<"a",S/binary>>), lists:map(fun(X@1) -> X@1 + 1 end, Xs). fails(S) -> Upper = string:uppercase(S), <<Upper/binary,"!">>."#)
+    );
+    // A failure in an inline body is at the line of the call.
+    assert_erlang(&dir, &["try 'Potion.Short':fails(foo) catch error:_:St -> {_, fails, 1, At} = lists:keyfind('Potion.Short', 1, St), {line, 18} =:= lists:keyfind(line, 1, At) end"]);
+
+    // The same values, effects and order as calls.
+    let order = r#"
+extern module erlang {
+    unchecked function put(key: atom, value: list<int>): list<int>;
+    unchecked function get(key: atom): list<int>;
+}
+module O {
+    function log(n: int): int { const old = erlang.get(#log); erlang.put(#log, [n, ...old]); return n; }
+    inline function sub(a: int, b: int): int -> b - a;
+    inline function add3(a: int, b: int, c: int): int -> a + b * 2 + c;
+    inline function twice(a: int): int -> a + a;
+    inline function skip(a: int, b: int): int -> b;
+    inline function maybe(c: bool, a: int): int -> c ? a : 0;
+    inline function each(xs: list<int>, a: int): list<int> -> [x in xs -> x + a];
+    inline function late(a: int, f: (int) => int): int { log(50); return f(a); }
+    inline function clamp(n: int): int { if (n > 10) { n = 10; } n += 1; return n; }
+    inline function early(xs: list<int>): int { for (const x in xs) { if (x > 1) { return x; } } return -1; }
+    inline function word(a: string, b: string): string -> "${b}-${a}";
+    inline function wait(ms: int): string {
+        const p = spawn receives int { receive { n -> show(n), after ms -> show(ms) }; };
+        send(p, 5);
+        return "late";
+    }
+    inline function guarded(n: int, m: int): string -> match (n) { x if x > m -> "big", _ -> "small" };
+    function show(n: int): string { log(n); return "s${n}"; }
+    function run(f: () => int): (int, list<int>) { erlang.put(#log, []); const r = f(); return (r, erlang.get(#log)); }
+    export function all(): list<(int, list<int>)> {
+        const x = 7;
+        return [
+            run(() => sub(log(1), log(2))),
+            run(() => sub(log(1), 5)),
+            run(() => add3(log(1), log(2), log(3))),
+            run(() => add3(x, log(2), log(3))),
+            run(() => twice(log(4))),
+            run(() => skip(log(1), log(2))),
+            run(() => maybe(false, log(9))),
+            run(() => List.length(each([1, 2, 3], log(9)))),
+            run(() => late(log(1), (n) => n + log(2) + x)),
+            run(() => clamp(log(20)) + clamp(3)),
+            run(() => early([log(1), log(2), 3])),
+            run(() => log(1) |> sub(log(2), _)),
+            run(() => log(1) |> add3(log(2), _, log(3))),
+            run(() => log(1) |> add3(x, _, log(3))),
+        ];
+    }
+    export function loops(): list<int> {
+        let out: list<int> = [];
+        for (const i in 1..3) {
+            out = [early([i, i + 1]), ...out];
+            if (clamp(i) == 3) { continue; }
+            out = [clamp(i + 9), ...out];
+        }
+        return out;
+    }
+    export function text(): (string, string, string, list<int>, string) {
+        erlang.put(#log, []);
+        const a = word(show(1), show(2));
+        const w = "${wait(1)}${wait(2)}é${1}${#tea}${true}${2.5}";
+        return (a, w, guarded(log(3), log(2)), erlang.get(#log), word("ü", "x"));
+    }
+}
+"#;
+    build_files(&[("O.potion", order)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.O':all() =:= [{1, [2,1]}, {4, [1]}, {8, [3,2,1]}, {14, [3,2]}, {8, [4]}, {2, [2,1]}, {0, [9]}, {3, [9]}, {10, [2,50,1]}, {15, [20]}, {2, [2,1]}, {-1, [2,1]}, {7, [3,2,1]}, {12, [3,1]}]",
+            "'Potion.O':loops() =:= [11, 3, 2, 11, 2]",
+            "'Potion.O':text() =:= {<<\"s2-s1\">>, <<\"latelate\u{e9}1teatrue2.5\"/utf8>>, <<\"big\">>, [2,3,2,1], <<\"x-\u{fc}\"/utf8>>}",
+        ],
+    );
+}
+
 #[test]
 fn inline_functions() {
     if !have_erlang() {

@@ -2019,6 +2019,8 @@ module Wrappers {
   in order, names in the body cannot clash with names at the call site, and
   `return` and `?` in the body leave only the inlined body. Bodies may have
   several statements and early returns.
+- In a stack trace, what fails in the body is at the line of the call, in
+  the function that has the call.
 - It can be used as a value (`List.map(xss, Wrappers.backwards)`): a
   function is made where it is used.
 - It does not exist on the BEAM, so Erlang and Elixir cannot call it and the

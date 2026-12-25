@@ -1406,6 +1406,23 @@ impl Stmt {
             | Stmt::Expr { span, .. } => *span,
         }
     }
+
+    pub fn span_mut(&mut self) -> &mut Span {
+        match self {
+            Stmt::Let { span, .. }
+            | Stmt::LetPattern { span, .. }
+            | Stmt::Assert { span, .. }
+            | Stmt::Return { span, .. }
+            | Stmt::If { span, .. }
+            | Stmt::IfLet { span, .. }
+            | Stmt::Assign { span, .. }
+            | Stmt::Defer { span, .. }
+            | Stmt::Break { span, .. }
+            | Stmt::Continue { span, .. }
+            | Stmt::While { span, .. }
+            | Stmt::Expr { span, .. } => span,
+        }
+    }
 }
 
 /// How the names of a pattern in `if (...)`, `while (...)` or `for (...)`
@@ -2392,6 +2409,18 @@ impl Stmt {
             Stmt::Let { value: e, .. } | Stmt::Assign { value: e, .. } | Stmt::Expr { expr: e, .. } | Stmt::Return { value: Some(e), .. } => vec![e],
             Stmt::If { cond, .. } => vec![cond],
             Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Defer { .. } => vec![],
+        }
+    }
+
+    /// The nested blocks of the statement itself, without those in its
+    /// expressions.
+    pub fn own_blocks_mut(&mut self) -> Vec<&mut Vec<Stmt>> {
+        match self {
+            Stmt::If { then_body, else_body, .. } | Stmt::IfLet { then_body, else_body, .. } => std::iter::once(then_body).chain(else_body).collect(),
+            Stmt::LetPattern { else_body: Some(b), .. } => vec![b],
+            Stmt::While { body, init, step, .. } => vec![init, body, step],
+            Stmt::Defer { body, .. } => vec![body],
+            _ => vec![],
         }
     }
 
