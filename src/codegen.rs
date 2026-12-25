@@ -2803,9 +2803,84 @@ fn assigned_names(stmts: &[Stmt], out: &mut Vec<String>) {
 }
 
 /// Statements still to run after a nested block falls through without returning.
+#[derive(Clone)]
 struct Cont<'a> {
     stmts: &'a [Stmt],
     env: Env,
+    /// Instead of `stmts`: a fun that holds them (and all after them), and
+    /// the variables it takes (see `FnGen::branches`).
+    after: Option<(String, Vec<String>)>,
+}
+
+/// `After = fun(Params...) -> Body end`.
+fn after_fun(l: usize, name: &str, params: &[String], body: &[String]) -> String {
+    format!("{{match,{l},{},{{'fun',{l},{{clauses,[{}]}}}}}}", var(l, name), clause(l, params, body))
+}
+
+/// How many times what follows `stmts` would run into it: the ends of its
+/// branches that do not leave the block.
+fn falls(stmts: &[Stmt]) -> usize {
+    let mut ends = 1;
+    for s in stmts {
+        ends = match s {
+            Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => 0,
+            Stmt::If { then_body, else_body, .. } => falls(then_body) + else_body.as_ref().map_or(1, |b| falls(b)),
+            Stmt::Expr { expr, .. } => match &expr.kind {
+                ExprKind::Raise(_) => 0,
+                ExprKind::Match(_, arms) => arm_falls(arms),
+                _ => 1,
+            },
+            _ => 1,
+        };
+        if ends == 0 {
+            return 0;
+        }
+    }
+    ends
+}
+
+/// `falls` of a `match`.
+fn arm_falls(arms: &[MatchArm]) -> usize {
+    arms.iter()
+        .map(|a| {
+            let ends = match &a.body {
+                ArmBody::Block(b) => falls(b),
+                ArmBody::Expr(e) => usize::from(!matches!(e.kind, ExprKind::Raise(_))),
+            };
+            ends * a.pattern.alternatives().len()
+        })
+        .sum()
+}
+
+/// Whether `stmts` may leave the block around them: `return`, `?`, or a
+/// `break` or `continue` of a loop around them.
+fn leaves(stmts: &[Stmt], in_loop: bool) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Return { .. } => true,
+        Stmt::Break { label, .. } | Stmt::Continue { label, .. } => !in_loop || label.is_some(),
+        _ => {
+            s.exprs().into_iter().any(|e| expr_leaves(e, in_loop))
+                || match s {
+                    Stmt::If { then_body, else_body, .. } | Stmt::IfLet { then_body, else_body, .. } => {
+                        leaves(then_body, in_loop) || else_body.as_ref().is_some_and(|b| leaves(b, in_loop))
+                    }
+                    Stmt::LetPattern { else_body: Some(b), .. } => leaves(b, in_loop),
+                    Stmt::While { body, .. } => leaves(body, true),
+                    _ => false,
+                }
+        }
+    })
+}
+
+/// `leaves` of an expression: its `?`, and the blocks of a `match` or `for`.
+fn expr_leaves(e: &Expr, in_loop: bool) -> bool {
+    let own = match &e.kind {
+        ExprKind::Try(_) => true,
+        ExprKind::Match(_, arms) => arms.iter().any(|a| matches!(&a.body, ArmBody::Block(b) if leaves(b, in_loop))),
+        ExprKind::For(f) => matches!(&f.body, ForBody::Each(b) if leaves(b, true)),
+        _ => false,
+    };
+    own || e.children().into_iter().any(|c| expr_leaves(c, in_loop))
 }
 
 #[derive(Default)]
@@ -3074,6 +3149,10 @@ impl FnGen {
                 }
                 return vec![void(l)];
             };
+            if let Some((fun, carried)) = &last.after {
+                let args: Vec<String> = carried.iter().map(|o| var(l, &env[&format!("@{o}")])).collect();
+                return vec![format!("{{call,{l},{},[{}]}}", var(l, fun), args.join(","))];
+            }
             return self.seq(last.stmts, merge(&last.env, &env), outer, l);
         };
 
@@ -3249,7 +3328,7 @@ impl FnGen {
                 // A void Potion function returns `ok`, so a call of one at the
                 // very end of a void function is its value: a real tail call
                 // (a loop like `counter(n + 1);` runs in constant stack).
-                let at_end = rest.is_empty() && conts.iter().all(|k| k.stmts.is_empty()) && self.loops.is_empty();
+                let at_end = rest.is_empty() && conts.iter().all(|k| k.stmts.is_empty() && k.after.is_none()) && self.loops.is_empty();
                 let potion_call = match &expr.kind {
                     ExprKind::Call(name, _) => !self.pure_direct.contains(name),
                     ExprKind::RemoteCall(..) => true,
@@ -3263,21 +3342,83 @@ impl FnGen {
                 body
             }
             Stmt::If { cond, then_body, else_body, .. } => {
-                // Everything after the `if` is copied into each branch that falls
-                // through, so the `case` is always the last expression of a body
-                // and no variable bound in a branch is used after it.
                 let c = self.expr(cond, &env);
-                let mut inner: Vec<Cont<'a>> =
-                    conts.iter().map(|k| Cont { stmts: k.stmts, env: k.env.clone() }).collect();
-                inner.push(Cont { stmts: rest, env: env.clone() });
-                let then_code = self.seq(then_body, env.clone(), &inner, line);
-                let else_code = match else_body {
-                    Some(body) => self.seq(body, env, &inner, line),
-                    None => self.seq(rest, env, conts, line),
-                };
-                vec![if_bool(line, c, &then_code, &else_code)]
+                let otherwise = else_body.as_deref().unwrap_or_default();
+                let ends = falls(then_body) + falls(otherwise);
+                let bodies = [then_body.as_slice(), otherwise];
+                let leaving = bodies.iter().any(|b| leaves(b, false));
+                self.branches(line, &bodies, ends, leaving, rest, &env, conts, &mut |g, inner| {
+                    let then_code = g.seq(then_body, env.clone(), inner, line);
+                    let else_code = g.seq(otherwise, env.clone(), inner, line);
+                    if_bool(line, c.clone(), &then_code, &else_code)
+                })
             }
         }
+    }
+
+    /// An `if` or `match` statement and the statements after it, which are
+    /// compiled once, whatever the number of branches. `code` gives the
+    /// `case`; the `Cont`s it gets are what follows each of its `bodies`,
+    /// of which `ends` ends go on. Three forms:
+    ///
+    /// ```erlang
+    /// {A2, B2} = case C of true -> ..., {A1, B}; false -> {A, B} end, <rest>
+    /// case C of true -> ..., <rest>; false -> <return, raise ...> end
+    /// After = fun(A) -> <rest> end, case C of true -> ... end    % each end: After(A1)
+    /// ```
+    ///
+    /// The first, of the variables the branches assign, is the usual one. The
+    /// second is for a single end that goes on (or nothing to go on with), and
+    /// the last for several where others leave the function or a loop: their
+    /// value is then the value of the `case`. (The BEAM calls `After` as the
+    /// local function it is, so nothing is allocated for it, and a tail call
+    /// stays one.)
+    #[allow(clippy::too_many_arguments)]
+    fn branches<'a>(
+        &mut self,
+        l: usize,
+        bodies: &[&[Stmt]],
+        ends: usize,
+        leaving: bool,
+        rest: &'a [Stmt],
+        env: &Env,
+        conts: &[Cont<'a>],
+        code: &mut dyn FnMut(&mut Self, &[Cont<'a>]) -> String,
+    ) -> Vec<String> {
+        // (A call of an outer `After` is as short as one of its own.)
+        let nothing = rest.is_empty() && conts.iter().rev().take_while(|k| k.after.is_none()).all(|k| k.stmts.is_empty());
+        if ends <= 1 || nothing {
+            let mut inner = conts.to_vec();
+            inner.push(Cont { stmts: rest, env: env.clone(), after: None });
+            return vec![code(self, &inner)];
+        }
+        let mut carried: Vec<String> = Vec::new();
+        for b in bodies {
+            for o in carried_vars(b, env) {
+                if !carried.contains(&o) {
+                    carried.push(o);
+                }
+            }
+        }
+        // In the order of their declarations: a tuple that keeps the order of
+        // the variables around it often costs nothing on the BEAM.
+        carried.sort_by_key(|o| self.created.get(o).copied());
+        if !leaving {
+            self.loop_count += 1;
+            let id = self.loop_count;
+            self.regions.insert(id);
+            self.loops.push(Loop { id, label: None, number: 0, tail: None, carried: carried.clone(), step: None, group: None, region: true });
+            let code = code(self, &[]);
+            self.loops.pop();
+            let keep = vec![true; carried.len()];
+            let code = self.finish_marks(id, &code, &keep);
+            return self.after_loop(l, id, code, &carried, &keep, rest, env.clone(), conts);
+        }
+        let after = self.fresh("After");
+        let case = code(self, &[Cont { stmts: &[], env: env.clone(), after: Some((after.clone(), carried.clone())) }]);
+        let (params, after_env) = self.fresh_carried(l, &carried, env);
+        let body = self.seq(rest, after_env, conts, l);
+        vec![after_fun(l, &after, &params, &body), case]
     }
 
     /// A `for`: an Erlang list comprehension (`[V || ...]`), a map one
@@ -4245,47 +4386,72 @@ impl FnGen {
             _ => return None,
         };
         let val = self.expr(value, env);
+        if let Stmt::Expr { .. } = stmt {
+            let bodies: Vec<&[Stmt]> = arms.iter().filter_map(|a| if let ArmBody::Block(b) = &a.body { Some(b.as_slice()) } else { None }).collect();
+            let leaving = bodies.iter().any(|b| leaves(b, false));
+            // (What is computed before the `case`: no arm's code is in it.)
+            let mut before = Vec::new();
+            let mut out = self.branches(line, &bodies, arm_falls(arms), leaving, rest, env, conts, &mut |g, inner| {
+                let clauses = g.match_clauses(arms, env, &mut before, &mut |g: &mut Self, i: usize, arm_env: Env| match &arms[i].body {
+                    ArmBody::Block(b) => g.seq(b, arm_env, inner, arms[i].span.line),
+                    // `_ -> raise "text"` does not go on.
+                    ArmBody::Expr(e) if matches!(e.kind, ExprKind::Raise(_)) => vec![g.expr(e, &arm_env)],
+                    ArmBody::Expr(e) => {
+                        let mut out = vec![g.expr(e, &arm_env)];
+                        out.extend(g.seq(&[], env.clone(), inner, line));
+                        out
+                    }
+                });
+                format!("{{'case',{line},{val},[{}]}}", clauses.join(","))
+            });
+            before.append(&mut out);
+            return Some(before);
+        }
+        // `let x = match ...` where some arms leave the function: the others
+        // give the value to go on with, `return match ...` returns it.
         let mut before = Vec::new();
-        let mut inner: Vec<Cont<'a>> = conts.iter().map(|k| Cont { stmts: k.stmts, env: k.env.clone() }).collect();
-        inner.push(Cont { stmts: rest, env: env.clone() });
-        let outer_env = env.clone();
+        let goes_on = !matches!(stmt, Stmt::Return { .. });
+        let several = goes_on && arms.iter().map(|a| if let ArmBody::Expr(_) = a.body { a.pattern.alternatives().len() } else { 0 }).sum::<usize>() > 1;
+        let name = "match@1".to_string();
+        let go_on = |g: &mut Self, v: &str| {
+            let mut env2 = env.clone();
+            shadow(&mut env2, &name, v);
+            let mut s = stmt.clone();
+            match &mut s {
+                Stmt::Let { value, .. } | Stmt::LetPattern { value, .. } => {
+                    let ty = value.ty.clone();
+                    *value = Expr::new(ExprKind::Var(name.clone()), value.span);
+                    value.ty = ty;
+                }
+                _ => unreachable!(),
+            }
+            let mut stmts = vec![s];
+            stmts.extend(rest.iter().cloned());
+            g.seq(&stmts, env2, conts, line)
+        };
+        let after = several.then(|| self.fresh("After"));
         let clauses = self.match_clauses(arms, env, &mut before, &mut |g: &mut Self, i: usize, arm_env: Env| match &arms[i].body {
-            ArmBody::Block(b) => g.seq(b, arm_env, &inner, arms[i].span.line),
-            // `_ -> raise "text"` does not go on.
-            ArmBody::Expr(e) if matches!(e.kind, ExprKind::Raise(_)) => vec![g.expr(e, &arm_env)],
+            // (It leaves the function or a loop.)
+            ArmBody::Block(b) => g.seq(b, arm_env, conts, arms[i].span.line),
             ArmBody::Expr(e) => {
                 let code = g.expr(e, &arm_env);
-                match stmt {
-                    Stmt::Expr { .. } => {
-                        let mut out = vec![code];
-                        out.extend(g.seq(rest, outer_env.clone(), conts, line));
-                        out
-                    }
-                    Stmt::Return { .. } => vec![code],
-                    // `let x = match ...`: bind the arm's value, then go on.
-                    _ => {
-                        let name = "match@1".to_string();
-                        let v = g.fresh_var(&name);
-                        let mut env2 = outer_env.clone();
-                        shadow(&mut env2, &name, &v);
-                        let mut s = stmt.clone();
-                        match &mut s {
-                            Stmt::Let { value, .. } | Stmt::LetPattern { value, .. } => {
-                                let ty = value.ty.clone();
-                                *value = Expr::new(ExprKind::Var(name), value.span);
-                                value.ty = ty;
-                            }
-                            _ => unreachable!(),
-                        }
-                        let mut stmts = vec![s];
-                        stmts.extend(rest.iter().cloned());
-                        let mut out = vec![format!("{{match,{line},{},{code}}}", var(line, &v))];
-                        out.extend(g.seq(&stmts, env2, conts, line));
-                        out
-                    }
+                if !goes_on || matches!(e.kind, ExprKind::Raise(_)) {
+                    vec![code]
+                } else if let Some(after) = &after {
+                    vec![format!("{{call,{line},{},[{code}]}}", var(line, after))]
+                } else {
+                    let v = g.fresh_var(&name);
+                    let mut out = vec![format!("{{match,{line},{},{code}}}", var(line, &v))];
+                    out.extend(go_on(g, &v));
+                    out
                 }
             }
         });
+        if let Some(after) = &after {
+            let v = self.fresh_var(&name);
+            let body = go_on(self, &v);
+            before.push(after_fun(line, after, &[var(line, &v)], &body));
+        }
         before.push(format!("{{'case',{line},{val},[{}]}}", clauses.join(",")));
         Some(before)
     }

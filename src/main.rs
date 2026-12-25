@@ -164,6 +164,13 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
 }
 
 fn main() -> ExitCode {
+    // Each statement is compiled inside the one before it (`FnGen::seq`): a
+    // function of thousands needs more stack than the main thread has.
+    let command = std::thread::Builder::new().stack_size(256 << 20).spawn(command).expect("a thread");
+    command.join().unwrap_or(ExitCode::from(101))
+}
+
+fn command() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
         eprint!("{USAGE}");

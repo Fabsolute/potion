@@ -89,8 +89,6 @@ Behaviour to be aware of:
   `add(x: int, y: int)` called as `add(1.5, 2)` returns `3.5`. Pure functions raise `badarg` in the default mode.
 - Results of extern functions are checked at run time, which costs time
   proportional to the size of a list result. `unchecked` turns it off.
-- Code after an `if` without `else` is copied into each branch, so many
-  `if`s in a row make the generated code grow.
 - With `--emit-erl`, a Potion function with the name of an Erlang BIF
   (`error/1`, `trunc/1`) is called instead of the BIF in the `.erl` output.
   The `.beam` is not affected.
