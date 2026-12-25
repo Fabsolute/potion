@@ -9182,7 +9182,7 @@ fn child_specs_name_their_modules() {
         "code:add_patha(\"{}\"), 7 = 'Potion.Shop':go(), \
          Mods = fun(Sup) -> [{{Id, maps:get(modules, element(2, supervisor:get_childspec(Sup, Id)))}} || {{Id, _, _, _}} <- supervisor:which_children(Sup)] end, \
          io:format(\"~p~n\", [Mods('Potion.App')]), \
-         [{{_, KeySup, _, _}}] = supervisor:which_children('Potion.App.Cart'), \
+         [KeySup] = [P || {{K, P, _, _}} <- supervisor:which_children('Potion.App.Cart'), is_integer(K)], \
          io:format(\"~p~n\", [Mods(KeySup)]), halt()",
         d.join("_build").display()
     );
