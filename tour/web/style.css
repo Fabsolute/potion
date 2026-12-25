@@ -99,7 +99,7 @@ button:hover { border-color: var(--accent); }
 .is-value { font-weight: 600; }
 .wrong { background: var(--mark); }
 
-.t-keyword { color: var(--keyword); }
+.t-keyword, .t-hole { color: var(--keyword); }
 .t-type { color: var(--type); }
 .t-string { color: var(--string); }
 .t-number { color: var(--number); }

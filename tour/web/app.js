@@ -7,7 +7,10 @@ const KEYWORDS = new Set(
     "supervisor test true try type unchecked use while").split(" "),
 );
 const TYPES = new Set("atom bool bytes float int int64 list map number pid ref regex stream string task void".split(" "));
-const TOKEN = /(\/\/[^\n]*)|("(?:\\.|[^"\\\n])*"?)|(#(?:"[^"\n]*"?|[A-Za-z_]\w*[?!]?))|(\b\d[\w]*(?:\.\d\w*)?)|([A-Za-z_]\w*)/g;
+// A sigil's text has no `${...}`; of an ordinary string this finds only the quote.
+const TOKEN = /(\/\/[^\n]*)|(\br"(?:\\.|[^"\\\n])*"?)|(")|(#(?:"[^"\n]*"?|[A-Za-z_]\w*[?!]?))|(\b\d[\w]*(?:\.\d\w*)?)|([A-Za-z_]\w*)|([{}\n])/g;
+// Text up to the string's end, a `${`, or the line's end.
+const STRING_TEXT = /(?:\\.|\$(?!\{)|[^"\\\n$])*/y;
 
 function span(kind, text) {
   const s = document.createElement("span");
@@ -19,17 +22,63 @@ function span(kind, text) {
 /** The code as text and coloured spans. */
 function paint(code) {
   const out = document.createDocumentFragment();
-  let end = 0;
-  for (const m of code.matchAll(TOKEN)) {
-    const [text, comment, string, atom, number, word] = m;
-    let kind = comment ? "comment" : string ? "string" : atom ? "atom" : number ? "number" : null;
+  paintCode(code, 0, out, false);
+  return out;
+}
+
+/** Paints from `at` on and gives where it stopped: at the code's end or, in a
+ *  string's `${...}`, before its `}` or the line's end. */
+function paintCode(code, at, out, inHole) {
+  const token = new RegExp(TOKEN);
+  let end = at;
+  let depth = 0;
+  token.lastIndex = at;
+  for (let m; (m = token.exec(code)); ) {
+    const [text, comment, sigil, quote, atom, number, word, mark] = m;
+    if (mark) {
+      if (inHole && (mark === "\n" || (mark === "}" && depth === 0))) {
+        out.append(code.slice(end, m.index));
+        return m.index;
+      }
+      depth += mark === "{" ? 1 : mark === "}" ? -1 : 0;
+      continue;
+    }
+    if (quote) {
+      out.append(code.slice(end, m.index));
+      end = token.lastIndex = paintString(code, m.index, out);
+      continue;
+    }
+    let kind = comment ? "comment" : sigil ? "string" : atom ? "atom" : number ? "number" : null;
     if (word) kind = KEYWORDS.has(word) ? "keyword" : TYPES.has(word) || /^[A-Z]/.test(word) ? "type" : null;
     if (kind === null) continue;
     out.append(code.slice(end, m.index), span(`t-${kind}`, text));
     end = m.index + text.length;
   }
   out.append(code.slice(end));
-  return out;
+  return code.length;
+}
+
+/** Paints the string that starts at `start`, the code in its `${...}` as
+ *  code, and gives where it ends. */
+function paintString(code, start, out) {
+  let from = start;
+  let at = start + 1;
+  for (;;) {
+    STRING_TEXT.lastIndex = at;
+    at += STRING_TEXT.exec(code)[0].length;
+    if (!code.startsWith("${", at)) {
+      if (code[at] === '"') at++;
+      // (A lone `\` at the line's end is left for the caller.)
+      out.append(span("t-string", code.slice(from, at)));
+      return at;
+    }
+    if (at > from) out.append(span("t-string", code.slice(from, at)));
+    out.append(span("t-hole", "${"));
+    at = paintCode(code, at + 2, out, true);
+    if (code[at] !== "}") return at;
+    out.append(span("t-hole", "}"));
+    from = ++at;
+  }
 }
 
 for (const code of document.querySelectorAll("code.language-potion")) {
