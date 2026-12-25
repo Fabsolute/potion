@@ -6500,8 +6500,8 @@ Use of functions and names with as
 
 use Json.decode;
 use Json.name as json;
-use PotionWeb as Web;
-use PotionWeb.Http as H;
+use Shop.Web as W;
+use Shop.Web.Http as H;
 
 module M {
 }
@@ -6520,10 +6520,12 @@ module M {
     (identifier))
   (use_declaration
     (path
+      (identifier)
       (identifier))
     (identifier))
   (use_declaration
     (path
+      (identifier)
       (identifier)
       (identifier))
     (identifier))

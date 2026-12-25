@@ -1,4 +1,4 @@
-namespace PotionPostgres;
+namespace Postgres;
 
 extern elixir module Postgrex.TypeInfo as PostgresTypes {
     struct TypeInfo(type: string, send: string, array_elem: int);

@@ -5,8 +5,6 @@ a pool of connections that a supervisor runs, on
 [Postgrex](https://github.com/elixir-ecto/postgrex).
 
 ```potion
-use PotionPostgres;
-
 supervisor App {
     Postgres(url: Env.require("DATABASE_URL"), pool_size: 10) as Db;
 }

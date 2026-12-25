@@ -1,4 +1,4 @@
-namespace PotionPostgres;
+namespace Postgres;
 
 extern module uri_string {
     unchecked function parse(text: string): unknown;

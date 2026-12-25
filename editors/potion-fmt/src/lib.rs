@@ -1852,7 +1852,7 @@ return n;
 
     #[test]
     fn use_of_a_function_and_as() {
-        let src = "use Json.decode;\nuse Json.name as json;\nuse PotionWeb as Web;\nuse PotionWeb.Http as H;\n\nmodule M {\n    export function f(): int -> Web.Http.g(json(1));\n}\n";
+        let src = "use Json.decode;\nuse Json.name as json;\nuse Shop.Web as W;\nuse Shop.Web.Http as H;\n\nmodule M {\n    export function f(): int -> W.Http.g(json(1));\n}\n";
         assert_eq!(format(src).unwrap(), src);
         assert_eq!(format(&src.replace("name as", "name   as")).unwrap(), src);
     }
