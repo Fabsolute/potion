@@ -1510,6 +1510,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         };
         // The body shares the parameters' scope: `let n` cannot redeclare one.
         LETS.with(|l| l.borrow_mut().clear());
+        DB_READS.with(|r| r.borrow_mut().clear());
         let returns = ctx.stmts(&mut f.body, &mut scopes).map_err(|e| match copied.iter().find(|(n, _, _)| *n == f.name) {
             // A default body copied in: told at the struct's `: Money`.
             Some((n, iface, span)) => CompileError::new(format!("the default body of `{iface}.{n}` does not fit `{}`: {}", module.name.rsplit('.').next().unwrap_or(&module.name), e.message), *span),
@@ -3998,8 +3999,18 @@ impl FnCtx<'_> {
         let span = e.span;
         let short = s.rsplit('.').next().unwrap_or(s);
         let iface = if s == self.module { Some(self.sigs) } else { self.others.get(s) };
-        if DB_CALLS.contains(&f.as_str()) && implemented(s, &[], crate::ast::SQL_DATABASE).is_some() {
-            return self.db_call(e, recv, s, &f, args, scopes);
+        if implemented(s, &[], crate::ast::SQL_DATABASE).is_some() {
+            if DB_CALLS.contains(&f.as_str()) {
+                return self.db_call(e, recv, s, &f, args, scopes);
+            }
+            // Its text would go past `sql"..."` and the check, and outside
+            // a transaction the call is in.
+            if f == "query" {
+                return Err(CompileError::new(
+                    "`query` is what the database's package gives the calls that run queries: run a `sql\"...\"` with `all<T>`, `one<T>` or `run`",
+                    span,
+                ));
+            }
         }
         let callable = |n: &str, sig: &Sig| {
             sig.handler.is_none() && n != "start" && !n.starts_with(' ') && sig.params.first().is_some_and(|t| *t == Type::Atom || *t == Type::unknown()) && (sig.exported || s == self.module)

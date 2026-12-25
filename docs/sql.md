@@ -823,4 +823,8 @@ struct SqlRows(columns: list<string>, rows: list<list<unknown>>, count: int);
   an `Error` rolls back and is given; a raise rolls back and is raised
   again. A commit that fails on a constraint is an `Error` of a `SqlError`.
 - The server exports no `all`, `one` or `run` of its own, and only extern
-  servers implement `SqlDatabase`.
+  servers implement `SqlDatabase`. The program cannot call its `query`
+  (`App.Db.query(...)` is an error: the text would go past `sql"..."` and
+  its check). Its other exported functions are called as an extern
+  server's are, with the name: in a transaction too, they do not get the
+  transaction's connection.

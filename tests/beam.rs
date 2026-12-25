@@ -3955,6 +3955,16 @@ extern server Fake(): SqlDatabase {
         if (String.contains(text, "nme")) {
             return Ok(SqlRows(columns: ["id", "nme"], rows: [[1, "Ada"]], count: 1));
         }
+        if (String.contains(text, "from things")) {
+            return Ok(SqlRows(
+                columns: ["id", "day", "at", "doc", "tags", "raw", "price", "ok", "spot", "shape"],
+                rows: [[7, Date(2026, 12, 25), DateTime(unix_ms: 1000), "doc", ["a", "b"], bytes[u8(1), u8(2)], 1.5, true, bytes[u8(9)], bytes[u8(8)]]],
+                count: 1
+            ));
+        }
+        if (String.contains(text, "where false")) {
+            return Ok(SqlRows(columns: ["id", "name", "email", "tier"], rows: [], count: 0));
+        }
         const email = params == ["Bad"] ? "nope" : "ada@example.com";
         return Ok(SqlRows(columns: ["id", "name", "email", "tier"], rows: [[1, "Ada", email, "pro"], [2, "Bob", #none, "free"]], count: 2));
     }
@@ -4070,6 +4080,51 @@ module Shop {
             return Ok(n + m);
         });
         line(Result.map(nested, (n) => "nested ${n}, then: ${Log.through()}"));
+        match (Things.all()) {
+            Ok([t]) -> IO.println("${t.id} ${t.day.year} ${t.at.unix_ms} ${List.length(t.tags)} ${Bytes.size(t.raw)} ${t.price} ${t.ok} ${Bytes.size(t.spot.b)} ${Bytes.size(t.shape.b)}"),
+            Ok(_) -> IO.println("other rows"),
+            Error((kind, why)) -> IO.println("error ${kind} ${why}"),
+        };
+        line(Result.map(App.Db.one<User>(Things.query()), (u) => match (u) {
+            #none -> "no row",
+            Ok(_) -> "a row",
+        }));
+        line(Result.map(Things.first(App.Db, Things.query(), 0), (n) => "generic ${n}"));
+        line(Result.map(App.Db.all<User>(Things.query()), (us) => "${List.length(us)} users"));
+    }
+}
+"#;
+    let things = r#"struct Point(b: bytes): SqlValue<bytes> {
+    export function to_sql(p: Point): bytes -> p.b;
+    export function from_sql(raw: bytes): Result<Point, string> -> Ok(Point(raw));
+}
+
+struct Line(b: bytes): SqlValue<bytes> {
+    export function to_sql(l: Line): bytes -> l.b;
+    export function from_sql(raw: bytes): Result<Line, string> -> Ok(Line(raw));
+}
+
+extern sql {
+    type geometry;
+    type geometry(Point) as Point;
+    type geometry(LineString) as Line;
+}
+
+struct Thing(id: int, day: Date, at: DateTime, doc: Json, tags: list<string>, raw: bytes, price: float, ok: bool, spot: Point, shape: Line);
+
+module Things {
+    export function all(): Result<list<Thing>, SqlError> {
+        return App.Db.all<Thing>(sql"select id, day, at, doc, tags, raw, price, ok, spot, shape from things");
+    }
+
+    export function query(): Sql {
+        return sql"select id, name, email, tier from users where false";
+    }
+
+    /// A generic function runs a concrete row type.
+    export function first<T>(db: server<Fake>, q: Sql, fallback: T): Result<int, SqlError> {
+        const n = db.one<int>(sql"select count(*) from users")?;
+        return Ok(Option.unwrap_or(n, 0));
     }
 }
 "#;
@@ -4085,9 +4140,22 @@ create table users (
     tier tier not null default 'free',
     seen timestamp
 );
+create table things (
+    id bigint primary key,
+    day date not null,
+    at timestamptz not null,
+    doc jsonb not null,
+    tags text[] not null,
+    raw bytea not null,
+    price double precision not null,
+    ok boolean not null,
+    spot geometry(Point, 4326) not null,
+    shape geometry not null
+);
 "#).unwrap();
     std::fs::write(project.join("src/Fake.potion"), fake).unwrap();
     std::fs::write(project.join("src/Shop.potion"), shop).unwrap();
+    std::fs::write(project.join("src/Things.potion"), things).unwrap();
     let potion = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(&project).stdin(std::process::Stdio::null()).output().unwrap();
         (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
@@ -4110,6 +4178,10 @@ create table users (
          `one` takes a query that gives at most one row, and this one gave 2: add a `limit 1`, or use `all`\n\
          boom, then: pool\n\
          nested 6, then: tx\n\
+         7 2026 1000 2 2 1.5 true 1 1\n\
+         no row\n\
+         generic 2\n\
+         0 users\n\
          ok\n"
     );
     // What the call reads each row as, against the query's columns.
@@ -4135,14 +4207,21 @@ create table users (
         ("App.Db.all<map<string, int>>(sql\"select id from users\")", "a row cannot be read as a `map<string, int>`"),
         ("App.Db.all<atom>(sql\"select tier from users\")", "an `atom` could be any name"),
         ("App.Db.all<SqlValue<string>>(sql\"select name from users\")", "a `SqlValue<string>` may be any struct"),
+        ("App.Db.query(\"select 1\", [])", "`query` is what the database's package gives the calls that run queries: run a `sql\"...\"` with `all<T>`, `one<T>` or `run`"),
+        ("App.Db.all<Line>(sql\"select spot from things\")", "this query's column `spot` cannot be read as a `Line`: it is `bytes` in Potion, or `Point`, as `extern sql` declares it"),
     ] {
         let (code, stderr) = check(&returning(body));
         assert_eq!(code, Some(1), "{body}: {stderr}");
         assert!(stderr.contains(message) && stderr.contains("T.potion:"), "{body}: {stderr}");
     }
+    // A row type is concrete.
+    let (code, stderr) = check("module T {\n    export function g<T>(db: server<Fake>, x: T): unknown -> db.all<T>(sql\"select id from users\");\n}\n");
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("a row cannot be read as a `T`, which may be any type"), "{stderr}");
+    // A plain `geometry` column takes each struct declared for the type.
     // Columns no call reads need no Potion type; nor do those of an
     // `unchecked` query, read when the program runs.
-    for body in ["App.Db.run(sql\"update users set age = 1 returning seen\")", "App.Db.all<Few>(sql\"select id, seen from users\")", "App.Db.all<Few>(unchecked sql\"select id, nme from users\")"] {
+    for body in ["App.Db.all<Point>(sql\"select shape from things\")", "App.Db.all<Line>(sql\"select shape from things\")", "App.Db.run(sql\"update users set age = 1 returning seen\")", "App.Db.all<Few>(sql\"select id, seen from users\")", "App.Db.all<Few>(unchecked sql\"select id, nme from users\")"] {
         let (code, stderr) = check(&returning(body));
         assert_eq!(code, Some(0), "{body}: {stderr}");
     }
