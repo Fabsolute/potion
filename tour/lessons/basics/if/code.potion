@@ -1,0 +1,17 @@
+module Main {
+    function weather(celsius: int): string {
+        if (celsius < 0) {
+            return "freezing";
+        } else if (celsius < 15) {
+            return "chilly";
+        } else {
+            return "lovely";
+        }
+    }
+
+    export function main(): (string, string, string) {
+        const cups = 3;
+        const word = cups == 1 ? "cup" : "cups";
+        return (weather(-5), weather(20), "${cups} ${word}");
+    }
+}

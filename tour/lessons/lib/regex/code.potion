@@ -1,0 +1,11 @@
+module Main {
+    export function main(): (bool, list<string>, string, Option<list<string>>) {
+        const text = "Tea at 15:30, cake at 16:05.";
+        return (
+            Regex.matches(text, r"tea"i),
+            Regex.find_all(text, r"\d\d:\d\d"),
+            Regex.replace(text, r"\d", "*"),
+            Regex.captures(text, r"(\d+):(\d+)"),
+        );
+    }
+}

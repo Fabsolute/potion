@@ -1,0 +1,21 @@
+extern module io {
+    function put_chars(text: string): #ok;
+}
+
+module Main {
+    function log(text: string) -> io.put_chars("${text}\n");
+
+    function brew(water: int): Result<string, string> {
+        log("heating");
+        defer log("heater off");
+        if (water < 200) {
+            return Error("not enough water");
+        }
+        log("brewing");
+        return Ok("a cup of tea");
+    }
+
+    export function main(): (Result<string, string>, Result<string, string>) {
+        return (brew(250), brew(50));
+    }
+}

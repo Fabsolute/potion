@@ -1,0 +1,11 @@
+module Main {
+    export function main(): string receives string {
+        const me = self();
+        spawn {
+            send(me, "hello from another process");
+        }
+        return receive {
+            text -> text,
+        };
+    }
+}

@@ -1,0 +1,22 @@
+server Counter(count: int = 0) {
+    export call get(state: Counter): int {
+        return state.count;
+    }
+
+    export call next(state: Counter): (int, Counter) {
+        const count = state.count + 1;
+        return (count, {...state, count: count});
+    }
+
+    export cast add(state: Counter, n: int): Counter {
+        return {...state, count: state.count + n};
+    }
+}
+
+module Main {
+    export function main(): (int, int, int) {
+        const counter = Counter.start(count: 10);
+        counter.add(5);
+        return (counter.next(), counter.next(), counter.get());
+    }
+}

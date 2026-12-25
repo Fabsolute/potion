@@ -1,0 +1,15 @@
+module Main {
+    function slow_square(n: int): int {
+        sleep(200);
+        return n * n;
+    }
+
+    export function main(): (int, list<int>, bool) {
+        const start = DateTime.now();
+        const task = Task.start(() => slow_square(12));
+        const squares = Task.map([1, 2, 3, 4], slow_square);
+        const answer = Task.await(task);
+        const took = DateTime.now().diff_ms(start);
+        return (answer, squares, took < 900);
+    }
+}

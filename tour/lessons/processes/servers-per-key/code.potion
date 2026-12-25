@@ -1,0 +1,27 @@
+server Cart(user: string, items: list<string> = []) {
+    export call add(state: Cart, item: string): (int, Cart) {
+        const items = [item, ...state.items];
+        return (List.length(items), {...state, items: items});
+    }
+
+    export call items(state: Cart): list<string> -> state.items;
+}
+
+supervisor App {
+    Cart(user: _);
+}
+
+module Main {
+    export function main(): (int, list<string>, list<string>, list<string>) {
+        App.start();
+        App.Cart("ada").add("tea");
+        const count = App.Cart("ada").add("cake");
+        App.Cart("joe").add("coffee");
+        return (
+            count,
+            App.Cart("ada").items(),
+            App.Cart("joe").items(),
+            List.sort(App.Cart.keys()),
+        );
+    }
+}

@@ -1,0 +1,16 @@
+struct User(name: string, age: int, active: bool = true) {
+    export function birthday(user: User): User {
+        return {...user, age: user.age + 1};
+    }
+
+    export function label(user: User): string {
+        return "${user.name} (${user.age})";
+    }
+}
+
+module Main {
+    export function main(): (User, string) {
+        const ada = User("Ada", age: 36);
+        return (ada, ada.birthday().label());
+    }
+}

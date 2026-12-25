@@ -1,0 +1,14 @@
+struct Order(id: int, total: int, lines: map<string, int> = {});
+
+module Main {
+    export function main(): (Order, Order) {
+        let order = Order(1, total: 0);
+        const before = order;
+
+        order.total += 60;
+        order.lines["tea"] = 2;
+        order.lines["cake"] = 1;
+
+        return (before, order);
+    }
+}

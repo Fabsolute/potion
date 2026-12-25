@@ -1,0 +1,112 @@
+# The tour's chapters and lessons, in order. Each lesson is the folder
+# lessons/<folder>/<lesson>/.
+
+[[chapter]]
+title = "Basics"
+folder = "basics"
+lessons = [
+    "hello-world",
+    "printing",
+    "type-checking",
+    "numbers",
+    "strings",
+    "booleans",
+    "atoms",
+    "variables",
+    "if",
+]
+
+[[chapter]]
+title = "Functions"
+folder = "functions"
+lessons = [
+    "functions",
+    "named-arguments",
+    "clauses",
+    "lambdas",
+    "pipes",
+    "generics",
+]
+
+[[chapter]]
+title = "Data"
+folder = "data"
+lessons = [
+    "tuples",
+    "lists",
+    "maps",
+    "structs",
+    "immutability",
+    "unions",
+    "named-patterns",
+    "recursive-types",
+]
+
+[[chapter]]
+title = "Matching and loops"
+folder = "flow"
+lessons = [
+    "match",
+    "guards",
+    "list-patterns",
+    "if-const",
+    "for",
+    "comprehensions",
+    "while",
+]
+
+[[chapter]]
+title = "Errors"
+folder = "errors"
+lessons = [
+    "option",
+    "result",
+    "question-mark",
+    "let-else",
+    "raise-and-try",
+    "defer",
+]
+
+[[chapter]]
+title = "Interfaces"
+folder = "interfaces"
+lessons = [
+    "interfaces",
+    "constraints",
+    "iterable",
+]
+
+[[chapter]]
+title = "The lib"
+folder = "lib"
+lessons = [
+    "streams",
+    "json",
+    "regex",
+    "dates",
+    "bytes",
+]
+
+[[chapter]]
+title = "Processes"
+folder = "processes"
+lessons = [
+    "processes",
+    "receive",
+    "tasks",
+    "monitors",
+    "servers",
+    "timers",
+    "supervisors",
+    "servers-per-key",
+    "topics",
+]
+
+[[chapter]]
+title = "Beyond Potion"
+folder = "beyond"
+lessons = [
+    "erlang-and-elixir",
+    "pure-functions",
+    "what-next",
+]

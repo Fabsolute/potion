@@ -1,0 +1,13 @@
+module Main {
+    export function main(): (int, Option<int>, int, map<string, int>) {
+        const prices = {"tea": 25, "coffee": 35};
+        const name = "cake";
+        const menu = {...prices, [name]: 45, "tea": 28};
+        return (
+            menu["tea"],
+            Map.get(menu, "juice"),
+            Map.get_or(menu, "juice", 0),
+            Map.filter(menu, (_, price) => price > 30),
+        );
+    }
+}

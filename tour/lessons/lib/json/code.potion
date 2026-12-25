@@ -1,0 +1,13 @@
+struct User(name: string, age: int, role: #admin | #member = #member, email: Option<string>);
+
+module Main {
+    export function main(): (string, Result<list<User>, string>, Result<list<User>, string>) {
+        const good = "[{\"name\": \"Ada\", \"age\": 36, \"role\": \"admin\"}]";
+        const bad = "[{\"name\": \"Joe\", \"age\": \"old\"}]";
+        return (
+            Json.encode(User("Ada", 36, email: Ok("ada@example.com"))),
+            Json.decode<list<User>>(good),
+            Json.decode<list<User>>(bad),
+        );
+    }
+}

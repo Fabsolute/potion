@@ -1,0 +1,6 @@
+heating
+brewing
+heater off
+heating
+heater off
+=> ((#ok, "a cup of tea"), (#error, "not enough water"))

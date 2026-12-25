@@ -1,0 +1,16 @@
+module Main {
+    function is_prime(n: int): bool {
+        return n > 1 && Stream.range(2, n - 1)
+            |> Stream.take_while((d) => d * d <= n)
+            |> Stream.find((d) => n % d == 0) == #none;
+    }
+
+    export function main(): (list<int>, list<int>) {
+        const powers = Stream.iterate(1, (n) => n * 2);
+        const primes = Stream.iterate(2, (n) => n + 1) |> Stream.filter(is_prime);
+        return (
+            powers |> Stream.take(10) |> Stream.to_list(),
+            primes |> Stream.take(10) |> Stream.to_list(),
+        );
+    }
+}

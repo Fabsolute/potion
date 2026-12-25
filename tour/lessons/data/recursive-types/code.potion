@@ -1,0 +1,26 @@
+module Main {
+    type Tree = (#node, Tree, int, Tree) | #leaf;
+
+    function insert(tree: Tree, x: int): Tree {
+        return match (tree) {
+            #leaf -> (#node, #leaf, x, #leaf),
+            (#node, left, y, right) if x < y -> (#node, insert(left, x), y, right),
+            (#node, left, y, right) -> (#node, left, y, insert(right, x)),
+        };
+    }
+
+    function to_list(tree: Tree): list<int> {
+        return match (tree) {
+            #leaf -> [],
+            (#node, left, x, right) -> [...to_list(left), x, ...to_list(right)],
+        };
+    }
+
+    export function main(): list<int> {
+        let tree: Tree = #leaf;
+        for (const x in [5, 2, 8, 1, 9]) {
+            tree = insert(tree, x);
+        }
+        return to_list(tree);
+    }
+}

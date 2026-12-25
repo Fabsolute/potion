@@ -1,0 +1,10 @@
+extern module io {
+    function put_chars(text: string): #ok;
+}
+
+module Main {
+    export function main() {
+        io.put_chars("Mixing the potion...\n");
+        io.put_chars("Done!\n");
+    }
+}

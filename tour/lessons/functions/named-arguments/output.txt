@@ -1,0 +1,1 @@
+=> ["Hello, Ada!", "Good morning, Ada!", "Hello, Ada?", "Bye, Joe!"]

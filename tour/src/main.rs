@@ -1,0 +1,121 @@
+//! The Potion language tour: `potion-tour serve` is the whole site.
+//! See README.md.
+
+mod lessons;
+mod program;
+mod runner;
+mod sandbox;
+mod server;
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const USAGE: &str = "usage:
+  potion-tour prepare          compile Potion's lib for the runs (once, after building)
+  potion-tour serve            serve the tour
+  potion-tour check [--write]  run every lesson and compare with its output.txt
+                               (--write: write output.txt instead)
+
+environment:
+  TOUR_ADDRESS   where to listen (127.0.0.1:8080)
+  TOUR_SLOTS     programs that run at the same time (the machine's cores)
+  TOUR_CONTENT   the folder with tour.toml, lessons/ and web/ (.)
+  TOUR_EBIN      the folder `prepare` fills (target/ebin)
+  TOUR_IP_HEADER the header in which a proxy gives the visitor's address,
+                 such as X-Real-IP; without it, the connection's address
+  ERLANG         Erlang's folder (/usr/local/lib/erlang)";
+
+fn setting(name: &str, default: &str) -> String {
+    std::env::var(name).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_string())
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let content = PathBuf::from(setting("TOUR_CONTENT", "."));
+    let ebin = std::path::absolute(setting("TOUR_EBIN", "target/ebin")).unwrap_or_default();
+    let slot = |s: &str| s.parse::<u32>().map_err(|e| e.to_string());
+    let result = match args.as_slice() {
+        ["prepare"] => program::prepare(&ebin),
+        ["serve"] => serve(&content, ebin),
+        ["check"] => check(&content, ebin, false),
+        ["check", "--write"] => check(&content, ebin, true),
+        // The server starts these two itself.
+        ["sandbox", s, ebin] => slot(s).and_then(|s| program::run(s, Path::new(ebin))),
+        ["reap", s] => slot(s).and_then(sandbox::reap),
+        _ => Err(USAGE.to_string()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn runner(ebin: PathBuf) -> Result<std::sync::Arc<runner::Runner>, String> {
+    if !ebin.join("tour_run.beam").is_file() {
+        return Err(format!("{} is empty: run `potion-tour prepare` first", ebin.display()));
+    }
+    if !sandbox::is_root() {
+        eprintln!("warning: not started as root, so programs run as this user. Fine on your own machine, not for a public server.");
+    }
+    if !sandbox::has_landlock() {
+        eprintln!("warning: this kernel has no Landlock, so programs can read this machine's public files.");
+    }
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    let slots = setting("TOUR_SLOTS", &cores.to_string()).parse::<u32>().ok().filter(|n| (1..=64).contains(n)).ok_or("TOUR_SLOTS is a number from 1 to 64")?;
+    Ok(runner::Runner::new(ebin, slots))
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Runtime::new().map_err(|e| e.to_string())
+}
+
+fn serve(content: &Path, ebin: PathBuf) -> Result<(), String> {
+    let tour = lessons::Tour::load(content)?;
+    let runner = runner(ebin)?;
+    let header = Some(setting("TOUR_IP_HEADER", "")).filter(|h| !h.is_empty());
+    runtime()?.block_on(server::serve(&setting("TOUR_ADDRESS", "127.0.0.1:8080"), &tour, content, runner, header))
+}
+
+/// Every lesson's program does what the page says it does.
+fn check(content: &Path, ebin: PathBuf, write: bool) -> Result<(), String> {
+    let tour = lessons::Tour::load(content)?;
+    let runner = runner(ebin)?;
+    let wrong = runtime()?.block_on(async {
+        let jobs: Vec<_> = tour
+            .lessons()
+            .map(|l| {
+                let (runner, code) = (runner.clone(), l.code.clone());
+                // Many at once: they wait for each other's slots.
+                (l, tokio::spawn(async move {
+                    loop {
+                        if let Ok(outcome) = runner.run(code.clone()).await {
+                            return outcome;
+                        }
+                    }
+                }))
+            })
+            .collect();
+        let mut wrong = 0;
+        for (l, job) in jobs {
+            let shown = lessons::as_text(&job.await.unwrap());
+            if write {
+                std::fs::write(l.dir.join("output.txt"), &shown).unwrap();
+            } else if shown != l.output {
+                wrong += 1;
+                eprintln!("{}: output.txt is not what the program does now:\n--- output.txt\n{}--- now\n{shown}", l.path, l.output);
+            }
+        }
+        wrong
+    });
+    match wrong {
+        0 => {
+            println!("{} lessons, all as written", tour.lessons().count());
+            Ok(())
+        }
+        n => Err(format!("{n} lessons differ")),
+    }
+}

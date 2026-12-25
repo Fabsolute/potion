@@ -1,0 +1,14 @@
+module Main {
+    pattern Circle(radius: float) -> (#circle, radius);
+    pattern Rect(width: float, height: float) -> (#rect, width, height);
+    type Shape = Circle(float) | Rect(float, float);
+
+    function area(shape: Shape): float -> match (shape) {
+        Circle(r) -> 3.0 * r * r,
+        Rect(w, h) -> w * h,
+    };
+
+    export function main(): (Shape, float, float) {
+        return (Circle(2), area(Circle(2)), area(Rect(2, height: 3)));
+    }
+}

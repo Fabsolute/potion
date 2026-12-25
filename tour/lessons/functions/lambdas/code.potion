@@ -1,0 +1,20 @@
+module Main {
+    function twice(f: (int) => int, x: int): int -> f(f(x));
+
+    function add_one(x: int): int -> x + 1;
+
+    function multiply_by(factor: int): (int) => int {
+        return (x) => x * factor;
+    }
+
+    export function main(): (int, int, int, int) {
+        const square = (x: int) => x * x;
+        const triple = multiply_by(3);
+        return (
+            square(5),
+            twice(add_one, 10),
+            twice(triple, 1),
+            twice((x) => x - 1, 0),
+        );
+    }
+}

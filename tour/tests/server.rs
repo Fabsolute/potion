@@ -1,0 +1,214 @@
+//! Starts the real server and sends it programs, friendly and not.
+//!
+//! Needs Erlang and a filled `target/ebin` (`cargo run -- prepare`). What
+//! the kernel enforces per user is only there when the tests run as root,
+//! as in the Docker image.
+
+use serde_json::Value;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::process::{Child, Command, Stdio};
+
+struct Server {
+    child: Child,
+    address: String,
+    /// One server at a time: two would share the slots' users, and each
+    /// kills what a slot's user still runs.
+    _alone: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Server {
+    fn start(slots: u32) -> Server {
+        static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("tour-test-{}-{slots}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        // As /tmp: every slot's user makes its folder here.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_potion-tour"))
+            .arg("serve")
+            .env("TOUR_ADDRESS", "127.0.0.1:0")
+            .env("TOUR_SLOTS", slots.to_string())
+            .env("TOUR_IP_HEADER", "X-Real-IP")
+            .env("TMPDIR", &tmp)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let address = line.trim().rsplit('/').next().unwrap().to_string();
+        assert!(address.contains(':'), "the server did not start: {line}");
+        Server { child, address, _alone: alone }
+    }
+
+    fn request(&self, text: &str) -> (u16, String) {
+        let mut s = TcpStream::connect(&self.address).unwrap();
+        s.write_all(text.as_bytes()).unwrap();
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out);
+        let out = String::from_utf8_lossy(&out).to_string();
+        let (head, body) = out.split_once("\r\n\r\n").unwrap_or((&out, ""));
+        (head.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0), body.to_string())
+    }
+
+    fn get(&self, path: &str) -> (u16, String) {
+        self.request(&format!("GET {path} HTTP/1.1\r\nHost: tour\r\nConnection: close\r\n\r\n"))
+    }
+
+    fn post(&self, ip: &str, program: &str) -> (u16, String) {
+        self.request(&format!(
+            "POST /run HTTP/1.1\r\nHost: tour\r\nX-Tour: 1\r\nX-Real-IP: {ip}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{program}",
+            program.len()
+        ))
+    }
+
+    fn run(&self, program: &str) -> Value {
+        // (An address of its own: the limit on runs is tested apart.)
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (status, body) = self.post(&format!("10.0.0.{n}"), program);
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    /// The value of a `main` with this body and return type.
+    fn value(&self, externs: &str, ret: &str, body: &str) -> Value {
+        self.run(&format!("{externs}\nmodule Main {{\n    export function main(): {ret} {{\n{body}\n    }}\n}}\n"))
+    }
+}
+
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+
+#[test]
+fn runs_programs() {
+    let s = Server::start(2);
+    let v = s.value("extern module io { function put_chars(text: string): #ok; }", "int", "io.put_chars(\"çay ☕\"); return 6 * 7;");
+    assert_eq!((text(&v["output"]), text(&v["value"])), ("çay ☕", "42"));
+
+    let v = s.run("module Main {\n    export function main(): int -> \"a\";\n}\n");
+    assert_eq!(v["compile_error"]["line"], 2);
+    assert!(v.get("value").is_none());
+
+    let v = s.run("module Main {\n    function f(n: int): int {\n        return 1 / n;\n    }\n    export function main(): int -> f(0);\n}\n");
+    assert_eq!((text(&v["error"]), &v["line"]), ("badarith", &Value::from(3)));
+
+    let v = s.run("module Other { }\n");
+    assert!(text(&v["compile_error"]["message"]).contains("export function main()"));
+    // A program's own module comes before the lib's of that name.
+    let v = s.run("module Math {\n    export function pi(): int -> 3;\n    export function main(): int -> pi();\n}\n");
+    assert_eq!(text(&v["value"]), "3");
+}
+
+#[test]
+fn serves_pages_and_limits_requests() {
+    let s = Server::start(1);
+    for path in ["/", "/basics/hello-world", "/contents", "/everything", "/app.js", "/health"] {
+        assert_eq!(s.get(path).0, 200, "{path}");
+    }
+    for path in ["/nope", "/../Cargo.toml", "/lessons", "/web/app.js"] {
+        assert_eq!(s.get(path).0, 404, "{path}");
+    }
+    let (status, _) = s.request("POST /run HTTP/1.1\r\nHost: tour\r\nConnection: close\r\nContent-Length: 1\r\n\r\nx");
+    assert_eq!(status, 403);
+    assert_eq!(s.post("10.1.0.1", &"x".repeat(40_000)).0, 413);
+    let codes: Vec<u16> = (0..40).map(|_| s.post("10.1.0.2", "x").0).collect();
+    assert!(codes.contains(&429), "{codes:?}");
+    assert_eq!(s.post("10.1.0.3", "x").0, 200);
+}
+
+/// Programs that try to use up the machine: each is stopped, and the server
+/// goes on.
+#[test]
+fn stops_what_uses_too_much() {
+    let s = Server::start(4);
+    let erlang = "extern module erlang { unchecked function halt(): void; unchecked function whereis(name: atom): pid<#stop>; function process_flag(f: atom, v: bool): bool; }
+extern module io { function put_chars(text: string): #ok; }
+extern module binary { function copy(b: string, n: int): string; }";
+    std::thread::scope(|t| {
+        t.spawn(|| {
+            let v = s.value("", "int", "while (true) { }");
+            assert!(text(&v["error"]).contains("stopped"), "{v}");
+        });
+        t.spawn(|| {
+            let v = s.value(erlang, "int", "let all: list<string> = []; while (true) { all = [binary.copy(\"x\", 1_000_000), ...all]; }");
+            assert!(text(&v["error"]).contains("memory"), "{v}");
+        });
+        t.spawn(|| {
+            let v = s.value(erlang, "int", "while (true) { io.put_chars(\"spam spam spam spam spam spam\\n\"); }");
+            assert!(text(&v["error"]).contains("printed too much"), "{v}");
+            assert!(text(&v["output"]).len() <= 128 * 1024);
+        });
+        t.spawn(|| {
+            let v = s.run("module Main {\n    function more() { while (true) { spawn { more(); } } }\n    export function main() { more(); }\n}\n");
+            assert!(v.get("value").is_none() && v.get("error").is_some(), "{v}");
+        });
+        t.spawn(|| {
+            let v = s.value(erlang, "int", "erlang.halt(); return 1;");
+            assert!(text(&v["error"]).contains("stopped"), "{v}");
+        });
+        // Many atoms; more nesting than the compiler can take.
+        t.spawn(|| {
+            let v = s.value("", "int", "let n = 0; while (true) { Atom.to_atom(\"a${n}\"); n++; }");
+            assert!(v.get("error").is_some(), "{v}");
+        });
+        t.spawn(|| {
+            let v = s.run(&format!("module Main {{ export function main(): int -> {}1{}; }}", "(".repeat(15_000), ")".repeat(15_000)));
+            assert!(text(&v["error"]).contains("nested too deeply"), "{v}");
+        });
+    });
+    // Every slot still works.
+    std::thread::scope(|t| {
+        for _ in 0..8 {
+            t.spawn(|| assert_eq!(text(&s.value("", "int", "return 1;")["value"]), "1"));
+        }
+    });
+}
+
+/// Programs that look for a way out.
+#[test]
+fn keeps_programs_in() {
+    let s = Server::start(3);
+    // Files: only its own folder, which is empty and new for each run.
+    let read = |path: &str| s.value("", "Result<string, FileError>", &format!("return File.read(\"{path}\");"));
+    for path in ["/etc/passwd", "/proc/self/environ", "/proc/1/cmdline", concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")] {
+        assert_eq!(text(&read(path)["value"]), "(#error, #no_access)", "{path}");
+    }
+    let v = s.value("", "(#ok | Error(FileError), Result<list<string>, FileError>)", "return (File.write(\"a.txt\", \"a\"), File.list(\".\"));");
+    assert_eq!(text(&v["value"]), "(#ok, (#ok, [\"a.txt\"]))");
+    for _ in 0..6 {
+        let v = s.value("", "Result<list<string>, FileError>", "return File.list(\".\");");
+        assert_eq!(text(&v["value"]), "(#ok, [])", "left by an earlier run");
+    }
+    let v = s.value("", "#ok | Error(FileError)", "return File.write(\"/tmp/x\", \"x\");");
+    assert_eq!(text(&v["value"]), "(#error, #no_access)");
+
+    // The network, Erlang's own and through its helpers.
+    let net = "extern module gen_tcp { unchecked function connect(h: (int, int, int, int), p: int, o: list<atom>, t: int): Ok(ref<#socket>) | Error(atom); }
+extern module gen_udp { unchecked function open(p: int): Ok(ref<#socket>) | Error(atom); }";
+    let v = s.value(net, "bool", "return match (gen_tcp.connect((127, 0, 0, 1), 80, [], 500)) { Error(#econnrefused | #timeout) -> false, Error(_) -> true, Ok(_) -> false };");
+    assert_eq!(text(&v["value"]), "true", "{v}");
+    let v = s.value(net, "bool", "return match (gen_udp.open(0)) { Ok(_) -> true, Error(_) -> false };");
+    assert_eq!(text(&v["value"]), "false", "{v}");
+
+    // Other programs, a shell among them.
+    let os = "extern module os { unchecked function cmd(c: list<int>): list<int>; }
+extern module erlang { unchecked function binary_to_list(s: string): list<int>; }";
+    for command in ["id", "/bin/sh -c id", "/bin/ls /"] {
+        let v = s.value(os, "int", &format!("return List.length(os.cmd(erlang.binary_to_list(\"{command}\")));"));
+        assert_ne!(v["value"].as_str().is_some_and(|n| n != "0"), true, "{command}: {v}");
+    }
+
+    // No program sees the server's environment.
+    let v = s.value("", "Option<string>", "return Env.get(\"TOUR_IP_HEADER\");");
+    assert_eq!(text(&v["value"]), "#none");
+}

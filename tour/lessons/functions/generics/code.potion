@@ -1,0 +1,19 @@
+module Main {
+    function last<T>(items: list<T>, default: T): T {
+        return match (items) {
+            [] -> default,
+            [x] -> x,
+            [_, ...rest] -> last(rest, default),
+        };
+    }
+
+    function swap<A, B>((a, b): (A, B)): (B, A) -> (b, a);
+
+    export function main(): (int, string, (string, int)) {
+        return (
+            last([1, 2, 3], 0),
+            last([], "nothing"),
+            swap((1, "one")),
+        );
+    }
+}

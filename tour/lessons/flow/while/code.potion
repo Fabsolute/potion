@@ -1,0 +1,25 @@
+module Main {
+    function collatz(start: int): int {
+        let n = start;
+        let steps = 0;
+        while (n != 1) {
+            n = n % 2 == 0 ? n / 2 : 3 * n + 1;
+            steps++;
+        }
+        return steps;
+    }
+
+    function total(queue: list<int>): int {
+        let rest = queue;
+        let sum = 0;
+        while (const [first, ...more] = rest) {
+            sum += first;
+            rest = more;
+        }
+        return sum;
+    }
+
+    export function main(): (int, int) {
+        return (collatz(27), total([5, 10, 15]));
+    }
+}

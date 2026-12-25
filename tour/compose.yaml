@@ -1,0 +1,45 @@
+# The tour behind a web server that gives it HTTPS. From the repository's
+# root:
+#   TOUR_DOMAIN=tour.example.com docker compose -f tour/compose.yaml up -d --build
+services:
+  tour:
+    build:
+      context: ..
+      dockerfile: tour/Dockerfile
+    restart: unless-stopped
+    init: true
+    environment:
+      TOUR_SLOTS: "4"
+      TOUR_IP_HEADER: X-Real-IP
+    # Nothing from outside but the web server, and no way out.
+    networks: [inside]
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777,noexec,nosuid,nodev"]
+    cap_drop: [ALL]
+    # To become the user of a run, and nothing more.
+    cap_add: [SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    pids_limit: 512
+    cpus: 2
+
+  web:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [tour]
+    environment:
+      TOUR_DOMAIN: ${TOUR_DOMAIN:-localhost}
+    ports: ["80:80", "443:443"]
+    networks: [inside, outside]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+
+networks:
+  inside:
+    internal: true
+  outside: {}
+
+volumes:
+  certificates: {}

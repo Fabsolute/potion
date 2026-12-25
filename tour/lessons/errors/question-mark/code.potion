@@ -1,0 +1,18 @@
+module Main {
+    function parse(text: string): Result<int, string> {
+        return match (Int.parse(text)) {
+            Ok(n) -> Ok(n),
+            #none -> Error("not a number: ${text}"),
+        };
+    }
+
+    function add(a: string, b: string): Result<int, string> {
+        const x = parse(a)?;
+        const y = parse(b)?;
+        return Ok(x + y);
+    }
+
+    export function main(): (Result<int, string>, Result<int, string>) {
+        return (add("20", "22"), add("20", "tea"));
+    }
+}

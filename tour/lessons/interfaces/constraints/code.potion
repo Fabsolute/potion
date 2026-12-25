@@ -1,0 +1,25 @@
+interface Money for T {
+    function zero(): T;
+    function add(a: T, b: T): T;
+}
+
+struct Krona(amount: int): Money {
+    export function zero(): Krona -> Krona(0);
+    export function add(a: Krona, b: Krona): Krona -> Krona(a.amount + b.amount);
+}
+
+module Main {
+    function total<T: Money>(items: list<T>): T {
+        let sum = T.zero();
+        for (const item in items) {
+            sum = sum.add(item);
+        }
+        return sum;
+    }
+
+    function largest<T: number>(a: T, b: T): T -> a > b ? a : b;
+
+    export function main(): (Krona, int, float) {
+        return (total([Krona(25), Krona(35)]), largest(3, 7), largest(2.5, 1.5));
+    }
+}

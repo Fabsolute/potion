@@ -1,0 +1,1 @@
+=> ["Hello Ada!", "3 drinks cost 75 kr", "QUIET", "space", "length: 5"]

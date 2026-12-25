@@ -68,6 +68,7 @@ cd ../application && potion repl             # the prompt, with the application 
 - [How the compiler works](docs/internals.md)
 - [Known limitations](docs/limitations.md)
 - [Editor support (Zed)](editors/README.md)
+- [The language tour](tour/README.md): a website with lessons whose programs can be changed and run
 - [lib/](lib): the built-in modules (`Core` types, `List`, `Map`, `String`, `Int`, `Float`, `Atom`, `Option`), Potion source compiled into `potion`
 
 ## Examples

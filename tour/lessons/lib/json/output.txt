@@ -1,0 +1,1 @@
+=> ("{\"name\":\"Ada\",\"age\":36,\"role\":\"member\",\"email\":\"ada@example.com\"}", (#ok, [User(name: "Ada", age: 36, role: #admin, email: #none)]), (#error, "[0].age: expected int, found string"))

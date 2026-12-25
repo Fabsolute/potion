@@ -1,0 +1,128 @@
+:root {
+  color-scheme: light dark;
+  --page: #f6f9f7;
+  --panel: #ffffff;
+  --ink: #17231e;
+  --quiet: #5a6b64;
+  --line: #d5e0da;
+  --accent: #0b6b50;
+  --on-accent: #ffffff;
+  --well: #eaf1ed;
+  --mark: #fbe3df;
+  --keyword: #7a3ea8;
+  --type: #0a6a80;
+  --string: #2f6f1f;
+  --number: #a04a06;
+  --atom: #a82f61;
+  --comment: #64756d;
+  --error: #b02a1c;
+  --warning: #85560a;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #111816;
+    --panel: #17201d;
+    --ink: #e3ebe7;
+    --quiet: #9bada5;
+    --line: #2b3934;
+    --accent: #4fd0a5;
+    --on-accent: #08241b;
+    --well: #1f2b27;
+    --mark: #4a2320;
+    --keyword: #cba0f0;
+    --type: #74cbe0;
+    --string: #a3d58d;
+    --number: #f0b07a;
+    --atom: #f295b8;
+    --comment: #8c9e96;
+    --error: #ff9a8c;
+    --warning: #e9bd6a;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 1.0625rem/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+a { color: var(--accent); text-underline-offset: 0.15em; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  height: 3.5rem;
+  padding: 0 1.5rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+header a { text-decoration: none; }
+header nav { display: flex; gap: 1.25rem; }
+.name { display: flex; align-items: center; gap: 0.5rem; color: var(--ink); font-weight: 700; white-space: nowrap; }
+.name span { color: var(--quiet); font-weight: 400; }
+h1, h2, h3 { line-height: 1.25; text-wrap: balance; }
+code, pre, textarea { font-family: var(--mono); font-size: 0.9rem; line-height: 1.55; tab-size: 4; }
+:not(pre) > code { padding: 0.1em 0.3em; border-radius: 4px; background: var(--well); font-size: 0.88em; overflow-wrap: anywhere; }
+pre { margin: 1rem 0; padding: 0.75rem 1rem; overflow-x: auto; border-radius: 6px; background: var(--well); }
+
+/* A lesson: the text beside its code. */
+.lesson main { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); height: calc(100dvh - 3.5rem); }
+article { display: flex; flex-direction: column; padding: 1.75rem 2rem 1.25rem; overflow-y: auto; }
+article > * { flex: none; max-width: 38rem; }
+article h1 { margin: 0 0 0.75rem; font-size: 1.75rem; }
+article p { margin: 0 0 1rem; }
+article ul { margin: 0 0 1rem; padding-left: 1.25rem; }
+.chapter { margin: 0 0 0.25rem !important; color: var(--quiet); font-size: 0.95rem; }
+.steps { display: flex; gap: 1.5rem; width: 100%; margin-top: auto; padding-top: 1.25rem; }
+.steps [rel="next"] { font-weight: 600; }
+.steps span { color: var(--quiet); }
+.code { display: grid; grid-template-rows: auto minmax(0, 1fr) minmax(7rem, auto); min-height: 0; border-left: 1px solid var(--line); background: var(--panel); }
+.bar { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem 0.5rem 1rem; border-bottom: 1px solid var(--line); }
+.file { margin-right: auto; color: var(--quiet); font: 0.85rem var(--mono); }
+button { min-height: 2.25rem; padding: 0 1rem; border: 1px solid var(--line); border-radius: 6px; background: none; color: var(--ink); font: inherit; font-size: 0.95rem; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+#run { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600; }
+#run:disabled { opacity: 0.6; cursor: progress; }
+.editor { position: relative; overflow: hidden; }
+.editor pre, .editor textarea { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0.9rem 1rem; border: 0; border-radius: 0; background: none; white-space: pre; overflow: auto; }
+.editor pre { overflow: hidden; pointer-events: none; }
+.editor textarea { resize: none; color: var(--ink); caret-color: var(--ink); }
+.painted textarea { color: transparent; }
+.editor textarea:focus-visible { outline-offset: -2px; }
+#output { max-height: 40dvh; margin: 0; padding: 0.75rem 1rem; overflow: auto; border-radius: 0; border-top: 1px solid var(--line); background: var(--well); white-space: pre-wrap; overflow-wrap: anywhere; }
+#output.running { opacity: 0.6; }
+.is-error { color: var(--error); }
+.is-warning { color: var(--warning); }
+.is-value { font-weight: 600; }
+.wrong { background: var(--mark); }
+
+.t-keyword { color: var(--keyword); }
+.t-type { color: var(--type); }
+.t-string { color: var(--string); }
+.t-number { color: var(--number); }
+.t-atom { color: var(--atom); }
+.t-comment { color: var(--comment); }
+
+/* Contents, the whole tour, and pages that are not there. */
+.text main { max-width: 46rem; margin: 0 auto; padding: 2rem 1.5rem 4rem; }
+.text section { margin-bottom: 3rem; }
+.text h2 { margin-top: 2.5rem; }
+.text ol { padding-left: 1.5rem; }
+.text li { padding: 0.15rem 0; }
+.shown { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+@media (max-width: 50rem) {
+  header { padding: 0 1rem; }
+  .lesson main { display: block; height: auto; }
+  article { padding: 1.25rem 1rem; }
+  .code { display: block; border: 0; border-top: 1px solid var(--line); }
+  .editor { height: min(24rem, 60dvh); }
+  #output { min-height: 7rem; max-height: none; }
+  /* Under 16px, iOS zooms the page when the editor is tapped. */
+  .editor pre, .editor textarea { font-size: 1rem; }
+  .steps a, .steps span { padding: 0.4rem 0; }
+}
+@media (max-width: 24rem) { .name span { display: none; } }

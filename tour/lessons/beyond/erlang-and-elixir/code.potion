@@ -1,0 +1,19 @@
+extern module math as Trig {
+    function sin(x: float): float;
+}
+
+extern module lists {
+    function seq(from: int, to: int): list<int>;
+    function nth(n: int, items: list<int>): string;
+}
+
+module Main {
+    export function main(): (float, list<int>, Result<string, Failure>) {
+        return (
+            Trig.sin(0),
+            lists.seq(1, 5),
+            // `nth` gives an int here, not the declared string.
+            try lists.nth(1, [7, 8, 9]),
+        );
+    }
+}

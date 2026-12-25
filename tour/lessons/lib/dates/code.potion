@@ -1,0 +1,17 @@
+module Main {
+    function party(year: int): Option<string> {
+        const day = Date.new(year, 2, 29)?;
+        return Ok("${day.to_string()} is day ${day.day_of_week()} of its week");
+    }
+
+    export function main(): (Option<string>, Option<string>, int, string) {
+        const start = Date(2026, 1, 1);
+        const launch = DateTime(0).add(Duration(days: 1, hours: 2));
+        return (
+            party(2028),
+            party(2027),
+            Date(2026, 12, 24).diff_days(start),
+            launch.to_string(),
+        );
+    }
+}

@@ -1,0 +1,18 @@
+struct Circle(radius: float);
+struct Rect(width: float, height: float);
+
+module Main {
+    type Shape = Circle | Rect;
+
+    function area(shape: Shape): float {
+        return match (shape) {
+            Circle(r) -> Math.pi() * r * r,
+            Rect(w, h) -> w * h,
+        };
+    }
+
+    export function main(): list<float> {
+        const shapes: list<Shape> = [Circle(1), Rect(2, 3)];
+        return List.map(shapes, area);
+    }
+}

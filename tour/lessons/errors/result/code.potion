@@ -1,0 +1,23 @@
+module Main {
+    type OrderError = #sold_out | (#too_many, int);
+
+    function order(stock: int, wanted: int): Result<int, OrderError> {
+        if (stock == 0) {
+            return Error(#sold_out);
+        }
+        if (wanted > stock) {
+            return Error((#too_many, stock));
+        }
+        return Ok(stock - wanted);
+    }
+
+    function message(result: Result<int, OrderError>): string -> match (result) {
+        Ok(left) -> "done, ${left} left",
+        Error(#sold_out) -> "sold out",
+        Error((#too_many, max)) -> "at most ${max}, please",
+    };
+
+    export function main(): list<string> {
+        return [message(order(5, 2)), message(order(0, 1)), message(order(3, 9))];
+    }
+}

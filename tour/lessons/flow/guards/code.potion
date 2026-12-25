@@ -1,0 +1,29 @@
+module Main {
+    function route(path: string, home: string): string {
+        return match (path) {
+            ==home -> "the front page",
+            "/user/" + name -> "the page of ${name}",
+            other -> "nothing at ${other}",
+        };
+    }
+
+    function show(value: int | string | #none): string {
+        return match (value) {
+            n: int if n > 1000 -> "a big number",
+            n: int -> "the number ${n}",
+            s: string -> "the text ${s}",
+            #none -> "nothing",
+        };
+    }
+
+    export function main(): list<string> {
+        return [
+            route("/start", "/start"),
+            route("/user/ada", "/start"),
+            route("/shop", "/start"),
+            show(7),
+            show(5000),
+            show("tea"),
+        ];
+    }
+}

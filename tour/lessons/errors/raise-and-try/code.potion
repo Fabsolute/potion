@@ -1,0 +1,18 @@
+module Main {
+    function withdraw(balance: int, amount: int): int {
+        if (amount < 0) {
+            raise "the amount cannot be negative";
+        }
+        return balance - amount;
+    }
+
+    function share(total: int, people: int): int -> total / people;
+
+    export function main(): list<Result<int, Failure>> {
+        return [
+            try withdraw(100, 30),
+            try withdraw(100, -5),
+            try share(100, 0),
+        ];
+    }
+}

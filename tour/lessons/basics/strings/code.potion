@@ -1,0 +1,13 @@
+module Main {
+    export function main(): list<string> {
+        const name = "Ada";
+        const drinks = 3;
+        return [
+            "Hello ${name}!",
+            "${drinks} drinks cost ${drinks * 25} kr",
+            String.upper("quiet"),
+            String.trim("   space   "),
+            "length: ${String.length("çay ☕")}",
+        ];
+    }
+}

@@ -1,0 +1,29 @@
+server Counter(count: int = 0) {
+    export call get(state: Counter): int -> state.count;
+
+    export cast add(state: Counter, n: int): Counter {
+        return {...state, count: state.count + n};
+    }
+
+    export cast share(state: Counter, people: int): Counter {
+        return {...state, count: state.count / people};
+    }
+}
+
+supervisor App(strategy: #one_for_one) {
+    Counter(count: 100);
+    Counter() as Errors;
+}
+
+module Main {
+    export function main(): (int, int, int) {
+        App.start();
+        App.Counter.add(5);
+        App.Errors.add(1);
+        const before = App.Counter.get();
+
+        App.Counter.share(0);
+        sleep(100);
+        return (before, App.Counter.get(), App.Errors.get());
+    }
+}

@@ -1,0 +1,1 @@
+=> ["done, 3 left", "sold out", "at most 3, please"]

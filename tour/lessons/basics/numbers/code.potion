@@ -1,0 +1,13 @@
+module Main {
+    export function main(): (int, int, int, float, int, int) {
+        const big = 1_000_000_000_000 * 1_000_000_000_000;
+        return (
+            big,
+            7 / 2,
+            7 % 2,
+            7 / 2.0,
+            (int) 3.9,
+            Float.round(3.9),
+        );
+    }
+}

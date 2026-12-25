@@ -1,0 +1,13 @@
+module Main {
+    export function main(): (list<int>, int, list<int>, int, list<string>) {
+        const xs = [3, 1, 2];
+        const more = [0, ...xs, 4];
+        return (
+            more,
+            List.length(more),
+            List.sort(more),
+            List.reduce(more, 0, (sum, x) => sum + x),
+            List.map(xs, (x) => "no. ${x}"),
+        );
+    }
+}

@@ -1,0 +1,18 @@
+module Main {
+    type Event = (#key, string) | (#click, int, int) | #quit;
+
+    function describe(event: Event): string {
+        return match (event) {
+            (#key, "q" | "Q") -> "the quit key",
+            (#key, k) -> "the key ${k}",
+            (#click, 0, 0) -> "a click in the corner",
+            (#click, x, y) -> "a click at ${x}, ${y}",
+            #quit -> "goodbye",
+        };
+    }
+
+    export function main(): list<string> {
+        const events: list<Event> = [(#key, "a"), (#key, "Q"), (#click, 0, 0), (#click, 3, 4), #quit];
+        return List.map(events, describe);
+    }
+}

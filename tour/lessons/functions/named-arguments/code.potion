@@ -1,0 +1,14 @@
+module Main {
+    function greet(name: string, greeting: string = "Hello", mark: string = "!"): string {
+        return "${greeting}, ${name}${mark}";
+    }
+
+    export function main(): list<string> {
+        return [
+            greet("Ada"),
+            greet("Ada", "Good morning"),
+            greet("Ada", mark: "?"),
+            greet(greeting: "Bye", name: "Joe"),
+        ];
+    }
+}

@@ -1,0 +1,19 @@
+module Main {
+    function count(xs: list<string>, wanted: string, found: int = 0): int;
+    function count([], _, found) -> found;
+    function count([x, ...rest], wanted, found) if (x == wanted) -> count(rest, wanted, found + 1);
+    function count([_, ...rest], wanted, found) -> count(rest, wanted, found);
+
+    function ends(xs: list<string>): string {
+        return match (xs) {
+            [] -> "empty",
+            [only] -> "just ${only}",
+            [first, second, ..._] -> "${first}, ${second} and so on",
+        };
+    }
+
+    export function main(): (int, string, string) {
+        const drinks = ["tea", "coffee", "tea", "juice"];
+        return (count(drinks, "tea"), ends(drinks), ends(["water"]));
+    }
+}

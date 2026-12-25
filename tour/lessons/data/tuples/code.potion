@@ -1,0 +1,11 @@
+module Main {
+    function divide(a: int, b: int): (int, int) {
+        return (a / b, a % b);
+    }
+
+    export function main(): string {
+        const (quotient, rest) = divide(17, 5);
+        const (_, other) = divide(20, 6);
+        return "17 = 5 * ${quotient} + ${rest}, and 20 / 6 leaves ${other}";
+    }
+}

@@ -1,0 +1,19 @@
+module Main {
+    function share(cake: int, people: int): int {
+        sleep(50);
+        return cake / people;
+    }
+
+    function watch(people: int): string receives Down<string> {
+        monitor(spawn share(12, people), "the cake");
+        return receive {
+            (#down, what, #normal) -> "${what} went fine",
+            (#down, what, (#crash, why)) -> "${what} failed: ${why}",
+            (#down, what, _) -> "${what} is gone",
+        };
+    }
+
+    export function main(): string receives Down<string> {
+        return watch(4);
+    }
+}

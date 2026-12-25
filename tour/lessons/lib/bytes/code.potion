@@ -1,0 +1,18 @@
+module Main {
+    function encode(version: int, text: string): bytes {
+        const body = String.to_bytes(text);
+        return bytes[u8(version), u16(Bytes.size(body)), ...body];
+    }
+
+    function decode(packet: bytes): Result<(int, Option<string>), #bad_packet> {
+        return match (packet) {
+            bytes[u8(version), u16(size), bytes(body, size)] -> Ok((version, Bytes.to_string(body))),
+            _ -> Error(#bad_packet),
+        };
+    }
+
+    export function main(): (string, Result<(int, Option<string>), #bad_packet>, Result<(int, Option<string>), #bad_packet>) {
+        const packet = encode(1, "tea");
+        return (Bytes.to_hex(packet), decode(packet), decode(bytes[1, 2]));
+    }
+}

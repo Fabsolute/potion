@@ -1,0 +1,11 @@
+module Main {
+    function describe(n: int): string;
+    function describe(0) -> "zero";
+    function describe(1..9) -> "one digit";
+    function describe(n) if (n < 0) -> "negative";
+    function describe(_) -> "big";
+
+    export function main(): list<string> {
+        return [describe(0), describe(7), describe(-3), describe(1234)];
+    }
+}

@@ -1,0 +1,9 @@
+module Main {
+    function add(x: int, y: int): int {
+        return x + y;
+    }
+
+    export function main(): int {
+        return add(1, "2");
+    }
+}

@@ -1,0 +1,23 @@
+[package]
+name = "potion-tour"
+version = "0.1.0"
+edition = "2021"
+description = "The Potion language tour: its pages, and the server that runs their code"
+publish = false
+
+# Apart from the compiler's crate: its dependencies stay out of the compiler.
+[workspace]
+
+[dependencies]
+potion = { path = ".." }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+libc = "0.2"
+landlock = "0.4"
+
+[profile.release]
+panic = "unwind"

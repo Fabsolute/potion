@@ -1,0 +1,1 @@
+=> (2, ["cake", "tea"], ["coffee"], ["ada", "joe"])

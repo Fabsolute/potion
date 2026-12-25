@@ -1,0 +1,16 @@
+module Main {
+    export function main(): (Option<int>, Option<int>, int, string) {
+        const numbers = [4, 8, 15];
+        const none: list<int> = [];
+        const found = match (List.find(numbers, (n) => n > 5)) {
+            Ok(n) -> "found ${n}",
+            #none -> "nothing",
+        };
+        return (
+            List.first(numbers),
+            List.first(none),
+            Option.unwrap_or(List.first(none), 0),
+            found,
+        );
+    }
+}

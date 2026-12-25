@@ -1,0 +1,23 @@
+module Main {
+    pure function mandelbrot(x: float, y: float): int {
+        let a = 0.0;
+        let b = 0.0;
+        for (const step in 1..50) {
+            const next = a * a - b * b + x;
+            b = 2.0 * a * b + y;
+            a = next;
+            if (a * a + b * b > 4.0) {
+                return step;
+            }
+        }
+        return 0;
+    }
+
+    export function main(): list<string> {
+        return [
+            row in -4..4 -> String.join([
+                col in -16..6 -> mandelbrot(col / 10.0, row / 4.0) == 0 ? "#" : "."
+            ], "")
+        ];
+    }
+}

@@ -1,0 +1,25 @@
+interface Drink for T {
+    function name(d: T): string;
+    function price(d: T): int;
+    function label(d: T): string -> "${d.name()}: ${d.price()} kr";
+}
+
+struct Tea(kind: string): Drink {
+    export function name(t: Tea): string -> "${t.kind} tea";
+    export function price(_: Tea): int -> 25;
+}
+
+struct Coffee(shots: int): Drink {
+    export function name(_: Coffee): string -> "coffee";
+    export function price(c: Coffee): int -> 25 + 10 * c.shots;
+}
+
+module Main {
+    export function main(): (list<string>, int) {
+        const order: list<Drink> = [Tea("green"), Coffee(shots: 2)];
+        return (
+            List.map(order, Drink.label),
+            List.sum(List.map(order, Drink.price)),
+        );
+    }
+}

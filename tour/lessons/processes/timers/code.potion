@@ -1,0 +1,24 @@
+server Clock(ticks: int = 0) {
+    function init(state: Clock): Clock {
+        send_after(self(), #tick, 50);
+        return state;
+    }
+
+    receive(state: Clock, _: #tick): Clock {
+        send_after(self(), #tick, 50);
+        return {...state, ticks: state.ticks + 1};
+    }
+
+    export call ticks_so_far(state: Clock): int {
+        return state.ticks;
+    }
+}
+
+module Main {
+    export function main(): (int, bool) {
+        const clock = Clock.start();
+        const before = clock.ticks_so_far();
+        sleep(500);
+        return (before, clock.ticks_so_far() > 5);
+    }
+}

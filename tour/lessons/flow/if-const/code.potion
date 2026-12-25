@@ -1,0 +1,13 @@
+module Main {
+    function first_price(prices: list<int>): string {
+        if (const [price, ..._] = prices) {
+            return "from ${price} kr";
+        } else {
+            return "sold out";
+        }
+    }
+
+    export function main(): (string, string) {
+        return (first_price([25, 40]), first_price([]));
+    }
+}

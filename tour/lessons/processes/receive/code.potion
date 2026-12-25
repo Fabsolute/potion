@@ -1,0 +1,29 @@
+module Main {
+    type Message = (#add, int) | (#get, pid<int>) | #stop;
+
+    function counter(total: int) receives Message {
+        receive {
+            (#add, n) -> {
+                counter(total + n);
+            }
+            (#get, from) -> {
+                send(from, total);
+                counter(total);
+            }
+            #stop -> {}
+        }
+    }
+
+    export function main(): Option<int> receives int {
+        const c = spawn counter(0);
+        send(c, (#add, 5));
+        send(c, (#add, 10));
+        send(c, (#get, self()));
+        const answer = receive {
+            n -> Ok(n),
+            after 1000 -> #none,
+        };
+        send(c, #stop);
+        return answer;
+    }
+}

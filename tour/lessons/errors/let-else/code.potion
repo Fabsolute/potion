@@ -1,0 +1,13 @@
+module Main {
+    function greet(users: map<int, string>, id: int): string {
+        const Ok(name) = Map.get(users, id) else {
+            return "Who are you?";
+        };
+        return "Hello, ${name}!";
+    }
+
+    export function main(): (string, string) {
+        const users = {1: "Ada", 2: "Joe"};
+        return (greet(users, 1), greet(users, 7));
+    }
+}

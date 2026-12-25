@@ -1,0 +1,12 @@
+module Main {
+    export function main(): (int, float) {
+        const price = 25;
+        let total = 0;
+        total += price;
+        total += price;
+        total++;
+
+        const limit: float = 10;
+        return (total, limit);
+    }
+}

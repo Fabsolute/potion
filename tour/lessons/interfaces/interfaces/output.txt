@@ -1,0 +1,1 @@
+=> (["green tea: 25 kr", "coffee: 45 kr"], 70)

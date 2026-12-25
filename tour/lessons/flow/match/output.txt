@@ -1,0 +1,1 @@
+=> ["the key a", "the quit key", "a click in the corner", "a click at 3, 4", "goodbye"]

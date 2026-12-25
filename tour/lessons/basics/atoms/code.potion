@@ -1,0 +1,15 @@
+module Main {
+    function size(ml: int): #small | #medium | #large {
+        if (ml < 250) {
+            return #small;
+        }
+        if (ml < 500) {
+            return #medium;
+        }
+        return #large;
+    }
+
+    export function main(): list<atom> {
+        return [size(200), size(330), size(700)];
+    }
+}

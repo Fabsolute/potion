@@ -1,0 +1,20 @@
+struct Countdown(from: int): Iterable<int> {
+    export function iterate(c: Countdown): stream<int> {
+        return Stream.iterate(c.from, (n) => n - 1) |> Stream.take_while((n) => n > 0);
+    }
+}
+
+module Main {
+    function count(items: Iterable<int>): int {
+        let n = 0;
+        for (const _ in items) {
+            n++;
+        }
+        return n;
+    }
+
+    export function main(): (list<string>, int, int) {
+        const launch = Countdown(3);
+        return ([n in launch -> "${n}..."], count(launch), count([10, 20]));
+    }
+}
