@@ -383,7 +383,7 @@ both is `'Potion.extern@'`, in `potion_lib`.
 | `ref<T>` | reference (`ref<#monitor>` from `erlang:monitor/2`, `ref<#timer>` from `erlang:send_after/3`) | reference |
 | `node` | the node's name, an atom (`'shop@10.0.0.5'`) | atom |
 | `Topic<K, M>` | the atom it is registered under (`'Potion.App.Chat'`) | atom |
-| `server<Cache>` | pid, `{Name, Node}` for a supervisor's child (`{'Potion.App.Cache', node()}`; a registered name alone, an atom, is taken too), or `{via, 'Potion.keyed@', {Pool, Key}}` for a server opened per key | pid, `{name, node}`, atom or `{:via, :"Potion.keyed@", {pool, key}}` |
+| `server<Cache>` | pid, `{Name, Node}` for a supervisor's child (`{'Potion.App.Cache', node()}`; a registered name alone, an atom, is taken too), or `{via, 'Potion.keyed@', {Pool, Key, Node}}` for a server opened per key (`{Pool, Key}` without the node is taken too) | pid, `{name, node}`, atom or `{:via, :"Potion.keyed@", {pool, key, node}}` |
 | `server<Groups>` of an extern server | the atom the library's process is registered under (`'Potion.App.Groups'`, or `'Potion.Groups@'` when started on its own) | atom |
 | `#ok` | the atom `ok` | `:ok` |
 | `A \| B` | either (a union in the spec) | either |

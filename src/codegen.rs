@@ -1778,12 +1778,10 @@ pub const DEST_OF_SERVER: &str = "dest@";
 /// server.
 pub const UNKNOWN_CALL: &str = "Potion.unknown_call@";
 
-/// The run-time module of servers a supervisor opens per key (see
-/// src/runtime/keyed.erl), built along when a supervisor has such an entry.
+/// The run-time module of servers a supervisor opens per key (`module
+/// "Potion.keyed@"` in lib/Core.potion), built along when a supervisor has
+/// such an entry.
 pub const KEYED_MODULE: &str = "Potion.keyed@";
-
-/// The module, as the `.abstr` contents of a build output.
-pub const KEYED_FORMS: &str = include_str!("runtime/keyed.forms");
 
 /// The run-time module of topics (`module "Potion.topic@"` in
 /// lib/Core.potion), built along when a module uses one.

@@ -21,6 +21,22 @@ module Office {
         return "${Node.name(there)}: ${count} orders, ${total} in all (this node, ${Node.name(Node.self())}: ${mine})";
     }
 
+    /// Servers opened per key, on the shop's node: `App.on(there).Basket("ada")`
+    /// opens Ada's basket there; `find` and `keys` ask that node too.
+    /// Run: potion run --name office@127.0.0.1 Office baskets '<<"shop@127.0.0.1">>'
+    export function baskets(shop: string): string {
+        const Ok(there) = Node.connect(shop) else {
+            return "${shop} does not answer";
+        };
+        App.on(there).Basket("ada").add(2);
+        App.on(there).Basket("ada").add(1);
+        App.on(there).Basket("bo").add(5);
+        const ada = App.on(there).Basket("ada").items();
+        const open = App.on(there).Basket.keys();
+        const cy = App.on(there).Basket.find("cy") == #none ? "not open" : "open";
+        return "ada has ${ada} items; open: ${String.join(open, ", ")}; cy's basket is ${cy}";
+    }
+
     /// Calls go to a node that may be gone: `try` catches the failure.
     export function safe_count(shop: string): Result<int, string> {
         const Ok(there) = Node.connect(shop) else {

@@ -3099,7 +3099,7 @@ module Store {
   `App.PaymentsEu.Cart(42)`. A server opened per key cannot be passed to a
   sibling (`Gateway(cart: Cart)`): there is no single one.
 - Keys never become atoms. A `server<Cart>` opened per key is the tuple
-  `{via, 'Potion.keyed@', {Pool, Key}}`, which `gen_server` takes as a name;
+  `{via, 'Potion.keyed@', {Pool, Key, Node}}`, which `gen_server` takes as a name;
   see [interop](interop.md). From Erlang, `gen_server:call` on it opens a closed
   server too, but does not send a call again that met the server closing;
   Potion's calls go through `'Potion.keyed@':'call@'/3`, which does.

@@ -4598,6 +4598,28 @@ impl FnCtx<'_> {
     /// `server<Counter>` as `App.Counter` is (`{Name, Node}`).
     fn on_node(&self, e: &mut Expr, sup: &str, path: &str, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
+        let node = self.on_node_arg(e, sup, path, scopes)?;
+        let ty = self.supervisor_path(sup, path, span)?;
+        let whole = format!("{sup}.on(...).{path}");
+        match &ty {
+            Type::Fn(keys, _) => {
+                let example: Vec<&str> = keys.iter().map(|k| example_of(k)).collect();
+                return Err(CompileError::new(format!("`{whole}` is opened per key: give the key, as in `{whole}({})`, or use its `find`, `keys`, `start` and `stop`", example.join(", ")), span));
+            }
+            Type::Native(n, _) if n == "Topic" => return Err(CompileError::new(format!("`{whole}`: a topic cannot be reached on another node yet; it reaches the processes of its own node"), span)),
+            _ if extern_server_of(&ty).is_some() => {
+                return Err(CompileError::new(format!("`{whole}`: an extern server is the library's process, used on its own node only"), span));
+            }
+            _ => {}
+        }
+        e.kind = server_handle(child_name(sup, path), &ty, Some(node), span);
+        e.ty = Some(ty.clone());
+        Ok(ty)
+    }
+
+    /// The node of `App.on(node)...` (`e` or what it is a path of), checked.
+    fn on_node_arg(&self, e: &mut Expr, sup: &str, path: &str, scopes: &Scopes) -> Result<Expr> {
+        let span = e.span;
         fn take(e: &mut Expr) -> Option<Vec<Expr>> {
             match &mut e.kind {
                 ExprKind::Field(target, _) => take(target),
@@ -4613,19 +4635,7 @@ impl FnCtx<'_> {
         let nt = self.expr(&mut node, scopes)?;
         let want = Type::Native("node".into(), Vec::new());
         coerce(&want, &mut node, &nt).map_err(|err| CompileError::new(format!("`{sup}.on` takes a `node` (`Node.connect(...)`, `Node.list()`): {}", err.message), err.span))?;
-        let ty = self.supervisor_path(sup, path, span)?;
-        let whole = format!("{sup}.on(...).{path}");
-        match &ty {
-            Type::Fn(..) => return Err(CompileError::new(format!("`{whole}`: a server opened per key cannot be reached on another node yet"), span)),
-            Type::Native(n, _) if n == "Topic" => return Err(CompileError::new(format!("`{whole}`: a topic cannot be reached on another node yet; it reaches the processes of its own node"), span)),
-            _ if extern_server_of(&ty).is_some() => {
-                return Err(CompileError::new(format!("`{whole}`: an extern server is the library's process, used on its own node only"), span));
-            }
-            _ => {}
-        }
-        e.kind = server_handle(child_name(sup, path), &ty, Some(node), span);
-        e.ty = Some(ty.clone());
-        Ok(ty)
+        Ok(node)
     }
 
     fn is_supervisor(&self, name: &str) -> bool {
@@ -4664,9 +4674,12 @@ impl FnCtx<'_> {
     /// `App.Cart(42)` (`KEYED`), `App.Cart.find(42)`, `.keys()`, `.start(42)`,
     /// `.stop(42)`: a server supervisor `App` opens per key, through the
     /// run-time module (`codegen::KEYED_MODULE`).
-    fn keyed_call(&self, e: &mut Expr, sup: &str, path: &str, keys: &[Type], server: &Type, f: &str, mut args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
+    /// `App.on(node).Cart(42)` and the others give `node` (the functions
+    /// `"get_on@"`, ...).
+    #[allow(clippy::too_many_arguments)]
+    fn keyed_call(&self, e: &mut Expr, sup: &str, path: &str, keys: &[Type], server: &Type, f: &str, mut args: Vec<Expr>, node: Option<Expr>, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
-        let whole = format!("{sup}.{path}");
+        let whole = if node.is_some() { format!("{sup}.on(...).{path}") } else { format!("{sup}.{path}") };
         if self.pure {
             return Err(CompileError::new(format!("a server (`{whole}`) can never be used in a pure function: it has side effects"), span));
         }
@@ -4710,8 +4723,12 @@ impl FnCtx<'_> {
             _ => ("keys@", Type::list(key_ty)),
         };
         let pool = typed(ExprKind::Atom(child_name(sup, path)), Type::Atom);
-        let args: Vec<Expr> = std::iter::once(pool).chain(key).collect();
-        e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::KEYED_MODULE.into(), function: function.into(), args, check: false, rust: None });
+        let function = match &node {
+            Some(_) => format!("{}_on@", function.trim_end_matches('@')),
+            None => function.to_string(),
+        };
+        let args: Vec<Expr> = std::iter::once(pool).chain(key).chain(node).collect();
+        e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::KEYED_MODULE.into(), function, args, check: false, rust: None });
         e.ty = Some(ret.clone());
         Ok(ret)
     }
@@ -4800,7 +4817,7 @@ impl FnCtx<'_> {
                 if scopes.lookup(sup).is_none() && self.is_supervisor(sup) {
                     let ty = self.supervisor_path(sup, path, recv.span)?;
                     if let Type::Fn(keys, server) = &ty {
-                        return self.keyed_call(e, &sup.clone(), &path.clone(), keys, server, &f, args, scopes);
+                        return self.keyed_call(e, &sup.clone(), &path.clone(), keys, server, &f, args, None, scopes);
                     }
                     if f == KEYED {
                         return Err(CompileError::new(format!("`{sup}.{path}` is one server, not one per key: call it as `{sup}.{path}.f(...)`"), span));
@@ -4808,17 +4825,23 @@ impl FnCtx<'_> {
                 }
             }
         }
-        // `App.on(node).Cart(42)`: a key's server of another node.
-        if let ExprKind::RemoteCall(sup, on, _) = &recv.kind {
-            if on == "on" && scopes.lookup(sup).is_none() && self.is_supervisor(sup) && resolve_upper(&f) {
-                let ty = self.supervisor_path(sup, &f, span)?;
-                return Err(CompileError::new(
-                    match ty {
-                        Type::Fn(..) => format!("`{sup}.on(...).{f}`: a server opened per key cannot be reached on another node yet"),
-                        _ => format!("`{sup}.on(...).{f}` is one server, not one per key: call it as `{sup}.on(node).{f}.f(...)`"),
-                    },
-                    span,
-                ));
+        // `App.on(node).Cart(42)`, `App.on(node).Cart.find(42)`: a key's
+        // server of another node.
+        if let Some((sup, path)) = self.on_node_path(&recv, scopes) {
+            if resolve_upper(&f) {
+                let full = if path.is_empty() { f.clone() } else { format!("{path}.{f}") };
+                let ty = self.supervisor_path(&sup, &full, span)?;
+                let Type::Fn(keys, server) = &ty else {
+                    return Err(CompileError::new(format!("`{sup}.on(...).{full}` is one server, not one per key: call it as `{sup}.on(node).{full}.f(...)`"), span));
+                };
+                let node = self.on_node_arg(&mut recv, &sup, &full, scopes)?;
+                return self.keyed_call(e, &sup, &full, keys, server, KEYED, args, Some(node), scopes);
+            }
+            if !path.is_empty() {
+                if let Type::Fn(keys, server) = &self.supervisor_path(&sup, &path, span)? {
+                    let node = self.on_node_arg(&mut recv, &sup, &path, scopes)?;
+                    return self.keyed_call(e, &sup, &path, keys, server, &f, args, Some(node), scopes);
+                }
             }
         }
         // `App.Counter.add(1)`: called by its name on this node.

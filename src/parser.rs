@@ -1003,6 +1003,8 @@ struct Parser {
     in_typed: bool,
     /// Reading a file of lib/.
     lib: bool,
+    /// In `module "Potion.x@" { }`: functions may be named by a string.
+    runtime_module: bool,
     /// Inside an `interface`: a signature with no clauses under it is a
     /// function each implementation writes (`required` is then set).
     in_interface: bool,
@@ -1061,7 +1063,7 @@ fn body_calls(body: &mut [Stmt], block: &str, own: &[String]) -> Result<()> {
 
 impl Parser {
     fn new(tokens: Vec<Token>, in_server: bool) -> Parser {
-        Parser { tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false, type_depth: 0, deep_types: Vec::new() }
+        Parser { tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false, runtime_module: false, type_depth: 0, deep_types: Vec::new() }
     }
 
     /// `user?` as a value: the lexer keeps a `?` right after a name in the
@@ -1392,7 +1394,10 @@ impl Parser {
                 None => return Err(CompileError::new(format!("`module \"{full}\"`: a module of the run time is named `\"Potion.<name>@\"`"), nspan)),
             };
             self.expect(Tok::LBrace)?;
-            return self.module_body(name, span, pure, None, Vec::new());
+            self.runtime_module = true;
+            let body = self.module_body(name, span, pure, None, Vec::new());
+            self.runtime_module = false;
+            return body;
         }
         let (name, _) = self.ident()?;
         if *self.peek() == Tok::Colon {
@@ -2725,7 +2730,14 @@ impl Parser {
             "receive".to_string()
         } else {
             self.expect(Tok::Function)?;
-            self.ident()?.0
+            // `export function "get@"(...)`: in a module of the run time, a
+            // function generated code calls by a name no program can write.
+            if let (Tok::Str(name), true) = (self.peek().clone(), self.runtime_module) {
+                self.advance();
+                name
+            } else {
+                self.ident()?.0
+            }
         };
         if handler.is_some() && (pure || inline) {
             return Err(CompileError::new("a server's `call`, `cast` and `receive` cannot be `pure` or `inline`", span));

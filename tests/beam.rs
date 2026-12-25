@@ -6658,13 +6658,13 @@ fn servers_carry_their_node() {
     let forms = built.unwrap_or_else(|e| panic!("{}", e.render())).iter().find(|o| o.module == "M").unwrap().forms.clone();
     assert!(forms.contains("'Potion.Big.Pay.Ledger'"), "{forms}");
     for (body, want) in [
-        ("App.on(n).Per", "a server opened per key cannot be reached on another node yet"),
+        ("App.on(n).Per", "is opened per key: give the key, as in `App.on(...).Per(42)`"),
         ("App.on(n).News", "a topic cannot be reached on another node yet"),
         ("App.on(n).Db", "an extern server is the library's process, used on its own node only"),
         ("App.on(1).C", "`App.on` takes a `node`"),
         ("App.on(n).Nope", "has no server `App.Nope`"),
-        ("App.on(n).Per(42)", "a server opened per key cannot be reached on another node yet"),
-        ("App.on(n).Per.find(42)", "a server opened per key cannot be reached on another node yet"),
+        ("App.on(n).Per(\"x\")", "the key of `App.on(...).Per` is `int`"),
+        ("App.on(n).Per.find()", "`App.on(...).Per.find` takes 1 argument"),
         ("App.on(n).C(1)", "is one server, not one per key"),
         ("App.on(n)", "reaches the servers of that node: name one"),
     ] {
@@ -6710,6 +6710,7 @@ server Counter(count: int = 0) {
 
 supervisor App {
     Counter() as C;
+    Counter(count: _) as Per;
 }
 
 module Use {
@@ -6735,6 +6736,29 @@ module Use {
         return (count, cancelled, connected, away);
     }
 
+    // Servers opened per key, on the other node: opened there, found,
+    // listed, started and stopped there; a handle names its node.
+    export function keyed(name: string): (int, bool, list<int>, bool, bool, bool, list<int>) {
+        const Ok(n) = Node.connect(name) else {
+            raise "unreachable";
+        };
+        const per = App.on(n).Per(5);
+        per.add(2);
+        per.add(1);
+        const count = per.get();
+        const found = App.on(n).Per.find(5) != #none && App.on(n).Per.find(9) == #none;
+        const started = match (App.on(n).Per.start(6)) {
+            Ok(six) -> six.get() == 6,
+            Error(_) -> false,
+        };
+        const again = App.on(n).Per.start(6) == Error(#already_started);
+        const keys = App.on(n).Per.keys();
+        App.on(n).Per.stop(6);
+        // This node's `App.Per(5)` is another server.
+        const here = App.Per(5).get() == 5;
+        return (count, found, keys, started, again, here, App.on(n).Per.keys());
+    }
+
     // The other node stops: its server's monitor says `#noproc`, a cast
     // is lost, a call raises.
     export function lost(name: string): (string, string) receives Down<string> {
@@ -6755,6 +6779,37 @@ module Use {
             Error(_) -> "raised",
         };
         return (why, gone);
+    }
+
+    // The node of servers opened per key stops: a kept handle's cast is
+    // lost, its call raises; opening, `find`, `keys`, `start` and `stop`
+    // raise.
+    export function keyed_lost(name: string): list<string> {
+        const Ok(n) = Node.connect(name) else {
+            raise "unreachable";
+        };
+        const per = App.on(n).Per(5);
+        App.on(n).C.stop();
+        sleep(500);
+        per.add(1);
+        return [
+            raised(() => per.get()),
+            raised(() => App.on(n).Per(7).get()),
+            raised(() => App.on(n).Per.find(5) == #none ? 0 : 1),
+            raised(() => List.length(App.on(n).Per.keys())),
+            raised(() => App.on(n).Per.start(8) == Error(#already_started) ? 0 : 1),
+            raised(() => {
+                App.on(n).Per.stop(5);
+                return 0;
+            }),
+        ];
+    }
+
+    function raised(work: () => int): string {
+        return match (try work()) {
+            Ok(_) -> "answered",
+            Error((_, why)) -> String.contains(why, "nodedown") ? "nodedown" : why,
+        };
     }
 }
 "#,
@@ -6788,12 +6843,28 @@ module Use {
     }
     let o = potion(&["run", "--name", &a, "Use", "remote", &format!("<<\"{b}\">>")]).output().unwrap();
     let out = String::from_utf8_lossy(&o.stdout).to_string();
+    let o3 = potion(&["run", "--name", &a, "Use", "keyed", &format!("<<\"{b}\">>")]).output().unwrap();
+    let keyed = String::from_utf8_lossy(&o3.stdout).to_string();
     let o2 = potion(&["run", "--name", &a, "Use", "lost", &format!("<<\"{b}\">>")]).output().unwrap();
     let lost = String::from_utf8_lossy(&o2.stdout).to_string();
+    drop(server);
+    // Again, for the keyed servers' node lost.
+    let server = Stop(potion(&["run", "--name", &b, "Use", "serve"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
+    for _ in 0..100 {
+        let names = Command::new("epmd").arg("-names").env("ERL_EPMD_PORT", &port).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        if names.contains(&format!("name {short} ")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let o4 = potion(&["run", "--name", &a, "Use", "keyed_lost", &format!("<<\"{b}\">>")]).output().unwrap();
+    let keyed_lost = String::from_utf8_lossy(&o4.stdout).to_string();
     drop(server);
     let _ = Command::new("epmd").arg("-kill").env("ERL_EPMD_PORT", &port).output();
     assert_eq!(out, "{4,true,true,true}\n", "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(lost, "{<<\"counter: noproc\">>,<<\"raised\">>}\n", "{}", String::from_utf8_lossy(&o2.stderr));
+    assert_eq!(keyed, "{8,true,[5,6],true,true,true,[5]}\n", "{}", String::from_utf8_lossy(&o3.stderr));
+    assert_eq!(keyed_lost.replace(char::is_whitespace, ""), format!("[{}]\n", ["<<\"nodedown\">>"; 6].join(",")).trim(), "{}", String::from_utf8_lossy(&o4.stderr));
     // Without a name, `Node.connect` says how to get one; `--name` is checked.
     let o = potion(&["run", "Use", "remote", "<<\"x@127.0.0.1\">>"]).output().unwrap();
     assert!(String::from_utf8_lossy(&o.stderr).contains("`Node.connect` needs a node with a name"), "{}", String::from_utf8_lossy(&o.stderr));
@@ -7088,9 +7159,9 @@ fn runtime_forms_match_source() {
         eprintln!("skipping: erl not found");
         return;
     }
-    // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
-    //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("erlang", potion::codegen::ERLANG_HELPER_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
+    // src/runtime/erlang.forms is made from erlang.erl; remake it after a change:
+    //   escript src/runtime/forms.escript src/runtime/erlang.erl > src/runtime/erlang.forms
+    for (erl, forms) in [("erlang", potion::codegen::ERLANG_HELPER_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");

@@ -93,14 +93,24 @@ module Office {
   `App.Orders`, not that node's. In Erlang it is `{'Potion.App.Orders',
   Node}` (see [interop](interop.md)). A call written `App.Orders.take()`
   goes to this node's server by its name.
-- Not yet through `App.on`: a server opened per key, a topic, and an
-  extern server (a library's process); each is an error that says so.
+- A server opened per key works the same way: `App.on(there).Cart(42)`
+  opens that node's `App.Cart(42)` if it is not running, and
+  `App.on(there).Cart.find(42)`, `.keys()`, `.start(42)` and `.stop(42)`
+  ask that node. The handle names its node, so it can be passed around as
+  any other. Each call asks the node for the server's process and then
+  sends to it directly: one caller's calls and casts arrive in order. That
+  is about twice as long as a call to a server by its name.
+- Not yet through `App.on`: a topic, and an extern server (a library's
+  process); each is an error that says so.
 
 ## When a connection is lost
 
 - A `call` raises (the reason names `nodedown` and the node); `try`
   catches it.
 - A `cast` and a `send` are lost, as to a server that is not running.
+- For a server opened per key, opening it (`App.on(there).Cart(42)`),
+  `find`, `keys`, `start` and `stop` raise too: each needs an answer from
+  the node, and a lost node gives none (the reason names `nodedown`).
 - `monitor` gives `Down` with `#noproc`, also when the node cannot be
   reached at all.
 - A `link` across nodes ends both sides when the connection is lost, as

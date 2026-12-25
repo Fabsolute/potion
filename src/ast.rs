@@ -262,7 +262,7 @@ impl Type {
             (Type::Interface(i, _), Type::Native(n, _)) | (Type::Native(n, _), Type::Interface(i, _)) if i == ITERABLE && n == "stream" => false,
             // A server may be a pid.
             (Type::Server(_), Type::Pid(_)) | (Type::Pid(_), Type::Server(_)) => false,
-            // A server opened per key is `{via, Module, {Pool, Key}}`, a
+            // A server opened per key is `{via, Module, {Pool, Key, Node}}`, a
             // supervisor's child `{Name, Node}`, two atoms.
             (Type::Server(_), Type::Tuple(ts)) | (Type::Tuple(ts), Type::Server(_)) => match ts.len() {
                 3 => false,

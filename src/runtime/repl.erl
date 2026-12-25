@@ -197,6 +197,7 @@ text(V, {union, Ts}, S) ->
 text(V, {struct, _}, S) -> text(V, any, S);
 %% A supervisor's child of this node: its name, as before it had its node.
 text({Name, Node}, server, S) when is_atom(Name), Node =:= node() -> shape(Name, S);
+text({via, M, {Pool, Key, Node}}, server, S) when Node =:= node() -> shape({via, M, {Pool, Key}}, S);
 text(V, {lit, A}, _) when V =:= A -> atom(A);
 text(V, _, S) -> shape(V, S).
 

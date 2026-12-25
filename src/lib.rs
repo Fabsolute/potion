@@ -1062,8 +1062,6 @@ fn compile_units(
     }
 
     let program: Vec<&ast::Module> = units.iter().map(|u| &u.module).collect();
-    // Servers a supervisor opens per key need the run-time module.
-    let keyed = units.iter().any(|u| u.module.supervisor.as_ref().is_some_and(|s| s.children.iter().any(|c| !c.keys.is_empty())));
     // `potion migrate`: the schema's files and the database entry.
     let migrations = match (&options.sql, project) {
         (Some(setup), Some(project)) => Some(migrations_output(setup, project, units.iter().filter(|u| !u.lib && u.package == 0).map(|u| &u.module), &program)?),
@@ -1185,7 +1183,7 @@ fn compile_units(
     // kept module (or a run-time module of Erlang) names them.
     let mut kept: Vec<bool> = outputs.iter().map(|o| !on_demand.contains(&o.module) || options.runtime.contains(&o.module)).collect();
     loop {
-        let runtimes = runtime_outputs(outputs.iter().zip(&kept).filter(|(_, k)| **k).map(|(o, _)| o), keyed, options);
+        let runtimes = runtime_outputs(outputs.iter().zip(&kept).filter(|(_, k)| **k).map(|(o, _)| o), options);
         let named: Vec<bool> = outputs
             .iter()
             .map(|o| {
@@ -1200,7 +1198,7 @@ fn compile_units(
         kept = more;
     }
     let outputs: Vec<CompileOutput> = outputs.into_iter().zip(kept).filter(|(_, k)| *k).map(|(o, _)| o).collect();
-    let runtimes = runtime_outputs(outputs.iter(), keyed, options);
+    let runtimes = runtime_outputs(outputs.iter(), options);
     Ok(outputs.into_iter().chain(runtimes).collect())
 }
 
@@ -1289,7 +1287,7 @@ pub fn write_runtime_modules(names: &[&str], forms_dir: &Path, out_dir: &Path) -
 }
 
 /// The run-time modules written in Erlang that `outputs` call.
-fn runtime_outputs<'a>(outputs: impl Iterator<Item = &'a CompileOutput> + Clone, keyed: bool, options: &Options) -> Vec<CompileOutput> {
+fn runtime_outputs<'a>(outputs: impl Iterator<Item = &'a CompileOutput> + Clone, options: &Options) -> Vec<CompileOutput> {
     let runtime = |module: &str, forms: &str, file: &str| CompileOutput {
         module: module.trim_start_matches("Potion.").to_string(),
         forms: forms.to_string(),
@@ -1311,9 +1309,6 @@ fn runtime_outputs<'a>(outputs: impl Iterator<Item = &'a CompileOutput> + Clone,
         ast: None,
     };
     let mut runtimes = Vec::new();
-    if keyed {
-        runtimes.push(runtime(codegen::KEYED_MODULE, codegen::KEYED_FORMS, "keyed.erl"));
-    }
     // `potion test`: the runner, which takes errors apart as `try` does
     // (with `Potion.monitor@`).
     if options.tests == Tests::Run {

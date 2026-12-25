@@ -15,6 +15,14 @@ server Orders(count: int = 0, total: int = 0) {
     }
 }
 
+/// A customer's basket: one server per customer, opened on first use.
+server Basket(customer: string, items: int = 0) {
+    export call items(s: Basket): int -> s.items;
+
+    export cast add(s: Basket, n: int): Basket -> {...s, items: s.items + n};
+}
+
 supervisor App {
     Orders() as Orders;
+    Basket(customer: _) as Basket;
 }
