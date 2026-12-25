@@ -10,12 +10,14 @@ USAGE:
     potion doc   [<file.potion>...] [-o <dir>]
                               write HTML pages of the exported declarations and
                               their `///` documentation (default: doc/)
-    potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] [-I <dir>]
+    potion run   <file.potion | Module> <function> [erlang-term-args...] [-o <dir>] [-I <dir>] [--name <node>]
     potion test  [<file.potion>[:<line>]...]
                               build the tests into <output>/test and run them
                               (a file: its tests, or its test file's; `:12`:
                               the test at line 12)
-    potion start [--watch]    build an [application] project and run it until stopped
+    potion start [--watch] [--name <node>]
+                              build an [application] project and run it until stopped;
+                              --name shop@10.0.0.5 makes it a node other nodes reach
                               (--watch: load each saved change into it, keeping
                               the servers' states)
     potion release [--target linux-x64|linux-arm64]
@@ -89,9 +91,29 @@ struct Opts {
     beam_fallback: bool,
     target: Option<String>,
     watch: bool,
+    /// `--name shop@10.0.0.5` (`start`, `run`): a node of that name.
+    name: Option<String>,
     rest: Vec<String>,
     /// `file.potion:12` (`potion test`): the line, for each of `files`.
     lines: Vec<Option<usize>>,
+}
+
+/// The VM's arguments for `--name shop@10.0.0.5`: long names when the host
+/// has a dot (or is an address), short names (`shop@laptop`) otherwise;
+/// the two cannot connect. With an IPv4 address, distribution listens on
+/// that address only.
+fn dist_args(name: &str) -> Result<Vec<String>, String> {
+    let bad = || format!("error: `--name {name}`: a node's name is `name@host`, as in `shop@10.0.0.5` (letters, digits, `_` and `-` before the `@`)\n");
+    let (n, host) = name.split_once('@').ok_or_else(bad)?;
+    if n.is_empty() || host.is_empty() || host.contains('@') || !n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Err(bad());
+    }
+    let long = host.contains('.') || host.contains(':');
+    let mut args = vec![if long { "-name" } else { "-sname" }.to_string(), name.to_string()];
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        args.extend(["-kernel".to_string(), "inet_dist_use_interface".to_string(), format!("{{{}}}", ip.octets().map(|o| o.to_string()).join(","))]);
+    }
+    Ok(args)
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
@@ -105,6 +127,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
     let mut rest = Vec::new();
     let mut target = None;
     let mut watch = false;
+    let mut name = None;
     let mut lines = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -123,6 +146,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--beam-fallback" => beam_fallback = true,
             "--target" => target = Some(it.next().ok_or("--target needs a target (linux-x64, linux-arm64)")?.clone()),
             "--watch" => watch = true,
+            "--name" => name = Some(it.next().ok_or("--name needs the node's name, as in `--name shop@10.0.0.5`")?.clone()),
             _ if a.ends_with(".potion") => {
                 files.push(PathBuf::from(a));
                 lines.push(None);
@@ -136,7 +160,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             _ => rest.push(a.clone()),
         }
     }
-    Ok(Opts { files, search, out_dir, emit_erl, keep_abstr, no_nif, beam_fallback, target, watch, rest, lines })
+    Ok(Opts { files, search, out_dir, emit_erl, keep_abstr, no_nif, beam_fallback, target, watch, name, rest, lines })
 }
 
 fn main() -> ExitCode {
@@ -203,6 +227,9 @@ fn build_package(cmd: &str, opts: &Opts, flags: &[&str]) -> Result<potion::packa
 }
 
 fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
+    if opts.name.is_some() && cmd != "start" && cmd != "run" {
+        return Err(format!("error: `--name` is for `potion start` and `potion run`, which start a node of that name; `potion {cmd}` does not take it\n"));
+    }
     if cmd == "package" {
         show_package(&build_package(cmd, opts, &["--lib"])?);
         return Ok(());
@@ -565,11 +592,16 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     });
     let start_app = Some(format!("{config}{}", only_app.clone().unwrap_or_default()));
     // `[application] sys_config`: read as the VM boots.
-    let boot: Vec<String> = match project.as_ref().and_then(|p| p.sys_config.as_ref()) {
+    let mut boot: Vec<String> = match project.as_ref().and_then(|p| p.sys_config.as_ref()) {
         Some(f) if !f.is_file() => return Err(format!("error: {} (`sys_config` in {}) is not there", f.display(), potion::project::FILE)),
         Some(f) => vec!["-config".into(), f.to_string_lossy().into_owned()],
         None => Vec::new(),
     };
+    // `--name`: a node (distribution on), with the cookie of
+    // ~/.erlang.cookie.
+    if let Some(name) = &opts.name {
+        boot.extend(dist_args(name)?);
+    }
     // `[env]`: the `.env` files, as the VM's own environment variables (the
     // machine's own values win).
     let env_vars = match project.as_ref() {
@@ -969,10 +1001,12 @@ fn watch(
                 Ok((vars, _)) if !now.env_files.is_empty() => vars,
                 _ => env_vars.to_vec(),
             };
-            let boot_now: Vec<String> = match &now.sys_config {
+            let mut boot_now: Vec<String> = match &now.sys_config {
                 Some(f) => vec!["-config".into(), f.to_string_lossy().into_owned()],
                 None => Vec::new(),
             };
+            // The node's name stays.
+            boot_now.extend(boot.iter().skip(if boot.first().is_some_and(|a| a == "-config") { 2 } else { 0 }).cloned());
             running = Some(start(&potion::config_call(&outputs), &env_now, &boot_now)?);
             now_settings = new_settings;
             restarted = true;

@@ -6645,6 +6645,125 @@ fn servers_carry_their_node() {
     );
     assert!(err.contains("server<Counter>"), "{err}");
     assert!(potion::compile_sources_with(vec![(PathBuf::from("M.potion"), "module M { export function f(x: server<Counter> | (int, atom)): int -> 1; }".into()), (PathBuf::from("Counter.potion"), counter.into())], &[], &potion::Options::default()).is_ok());
+    // `App.on(node)` reaches servers; not yet keyed ones, topics, extern servers.
+    let ext = "extern server Lib(): SqlDatabase {\n    function start(state: Lib, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> Error((#already_started, self()));\n    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> -> Ok(SqlRows(columns: [], rows: [], count: 0));\n    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> work(connection);\n}\n";
+    let sup = "supervisor Big {\n    Counter() as C;\n    Counter(count: _) as Per;\n    Topic<string, int>() as News;\n    Lib() as Db;\n}\n";
+    for (body, want) in [
+        ("App.on(n).Per", "a server opened per key cannot be reached on another node yet"),
+        ("App.on(n).News", "a topic cannot be reached on another node yet"),
+        ("App.on(n).Db", "an extern server is the library's process, used on its own node only"),
+        ("App.on(1).C", "`App.on` takes a `node`"),
+        ("App.on(n).Nope", "has no server `App.Nope`"),
+    ] {
+        let src = format!("module M {{ export function f(n: node): unknown -> {body}; }}").replace("App.", "Big.");
+        let err = compile_error(&[("M.potion", &src), ("Counter.potion", counter), ("Lib.potion", ext), ("Big.potion", sup)], &potion::Options::default());
+        assert!(err.contains(&want.replace("App.", "Big.")), "{body}: {err}");
+    }
+
+}
+
+#[test]
+fn nodes_reach_servers() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // Two nodes on loopback, with a cookie and an epmd of their own (a
+    // HOME of the test's, a port of its own), so nothing reaches past this
+    // machine and no ~/.erlang.cookie is written.
+    let d = out_dir("nodes_reach_servers");
+    std::fs::create_dir_all(d.join("src")).unwrap();
+    let home = d.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join(".erlang.cookie"), format!("potiontest{}", std::process::id())).unwrap();
+    Command::new("chmod").arg("400").arg(home.join(".erlang.cookie")).status().unwrap();
+    let port = (20000 + std::process::id() % 20000).to_string();
+    std::fs::write(d.join("potion.toml"), "[project]\nname = \"nodes\"\n\n[application]\nsupervisor = \"App\"\n").unwrap();
+    std::fs::write(
+        d.join("src/App.potion"),
+        r#"extern module erlang {
+    unchecked function halt(code: int): void;
+}
+
+server Counter(count: int = 0) {
+    export call get(state: Counter): int -> state.count;
+    export cast add(state: Counter, n: int): Counter -> {...state, count: state.count + n};
+    export cast stop(state: Counter): Counter {
+        erlang.halt(0);
+        return state;
+    }
+    receive(state: Counter, message: #tick): Counter -> {...state, count: state.count + 1};
+}
+
+supervisor App {
+    Counter() as C;
+}
+
+module Use {
+    // Waits for the other node, which stops it.
+    export function serve() {
+        sleep(30_000);
+    }
+
+    export function remote(name: string): (int, bool, bool, bool, string) {
+        const Ok(n) = Node.connect(name) else {
+            raise "unreachable";
+        };
+        const c = App.on(n).C;
+        c.add(2);
+        send(c, #tick);
+        const t = send_after(c, #tick, 5_000);
+        const cancelled = cancel_timer(t);
+        send_after(c, #tick, 10);
+        sleep(200);
+        const count = c.get();
+        const connected = List.any(Node.list(), (m) => m == n);
+        const away = Node.connect("nobody@127.0.0.1") == Error(#unreachable);
+        // The other node stops: a call raises, a cast is lost.
+        c.stop();
+        sleep(500);
+        c.add(1);
+        const gone = match (try c.get()) {
+            Ok(_) -> "answered",
+            Error(_) -> "raised",
+        };
+        return (count, cancelled, connected, away, gone);
+    }
+}
+"#,
+    )
+    .unwrap();
+    let potion = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_potion"));
+        c.args(args).current_dir(&d).env("HOME", &home).env("ERL_EPMD_PORT", &port).env("ERL_EPMD_ADDRESS", "127.0.0.1").stdin(std::process::Stdio::null());
+        c
+    };
+    let o = potion(&["build"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let b = format!("b{}@127.0.0.1", std::process::id());
+    let a = format!("a{}@127.0.0.1", std::process::id());
+    struct Stop(std::process::Child);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let server = Stop(potion(&["run", "--name", &b, "Use", "serve"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
+    // B registers with epmd once its VM is up.
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    let o = potion(&["run", "--name", &a, "Use", "remote", &format!("<<\"{b}\">>")]).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).to_string();
+    drop(server);
+    let _ = Command::new("epmd").arg("-kill").env("ERL_EPMD_PORT", &port).output();
+    assert_eq!(out, "{4,true,true,true,<<\"raised\">>}\n", "{}", String::from_utf8_lossy(&o.stderr));
+    // Without a name, `Node.connect` says how to get one; `--name` is checked.
+    let o = potion(&["run", "Use", "remote", "<<\"x@127.0.0.1\">>"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stderr).contains("`Node.connect` needs a node with a name"), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = potion(&["run", "--name", "nohost", "Use", "serve"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stderr).contains("a node's name is `name@host`"), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = potion(&["build", "--name", &a]).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stderr).contains("`--name` is for `potion start` and `potion run`"), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
 #[test]

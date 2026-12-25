@@ -2983,7 +2983,8 @@ module Site {
   and its node (`{'Potion.App.PaymentsEu.Ledger', Node}`), so it keeps
   working after a restart and can be passed around, also to another node,
   where it still means this node's server. A value kept from an older
-  version, the name alone, still works, but is not `==` to a new one.
+  version, the name alone, still works, but is not `==` to a new one. Another
+  node's servers are `App.on(node).Counter` (see [Nodes](nodes.md)).
 - Inside a supervisor, a server's initial state can name a server listed
   before it: `Gateway(ledger: Ledger)` gives `Gateway` the `Ledger` of the
   same copy, by its registered name, so it reaches the new `Ledger` after a

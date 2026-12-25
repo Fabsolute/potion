@@ -2925,6 +2925,12 @@ impl FnCtx<'_> {
         if matches!(e.kind, ExprKind::Cond(..)) {
             return self.cond_expr(e, None, scopes);
         }
+        // `App.on(node).Counter`.
+        if matches!(e.kind, ExprKind::Field(..)) {
+            if let Some((sup, path)) = self.on_node_path(e, scopes) {
+                return self.on_node(e, &sup, &path, scopes);
+            }
+        }
         let ty = match &mut e.kind {
             ExprKind::Match(..) | ExprKind::Cond(..) => unreachable!(),
             // An argument of a pattern used as a value (see `crate::patterns`):
@@ -4566,6 +4572,58 @@ impl FnCtx<'_> {
     }
 
     /// Whether `name` is a supervisor (this module or another).
+    /// `App.on(node).Counter`, `App.on(node).Payments.Ledger`: the
+    /// supervisor and the path, when `e` is such a field.
+    fn on_node_path(&self, e: &Expr, scopes: &Scopes) -> Option<(String, String)> {
+        let mut path = Vec::new();
+        let mut at = e;
+        while let ExprKind::Field(target, field) = &at.kind {
+            path.push(field.clone());
+            at = target;
+        }
+        match &at.kind {
+            ExprKind::RemoteCall(sup, f, _) if f == "on" && scopes.lookup(sup).is_none() && self.is_supervisor(sup) => {
+                path.reverse();
+                Some((sup.clone(), path.join(".")))
+            }
+            _ => None,
+        }
+    }
+
+    /// `App.on(node).Counter`: the server `App.Counter` of another node, a
+    /// `server<Counter>` as `App.Counter` is (`{Name, Node}`).
+    fn on_node(&self, e: &mut Expr, sup: &str, path: &str, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        fn take(e: &mut Expr) -> Option<Vec<Expr>> {
+            match &mut e.kind {
+                ExprKind::Field(target, _) => take(target),
+                ExprKind::RemoteCall(_, _, args) => Some(std::mem::take(args)),
+                _ => None,
+            }
+        }
+        let mut args = take(e).unwrap_or_default();
+        if args.len() != 1 {
+            return Err(CompileError::new(format!("`{sup}.on` takes the node, as in `{sup}.on(node).{path}`"), span));
+        }
+        let mut node = args.pop().unwrap();
+        let nt = self.expr(&mut node, scopes)?;
+        let want = Type::Native("node".into(), Vec::new());
+        coerce(&want, &mut node, &nt).map_err(|err| CompileError::new(format!("`{sup}.on` takes a `node` (`Node.connect(...)`, `Node.list()`): {}", err.message), err.span))?;
+        let ty = self.supervisor_path(sup, path, span)?;
+        let whole = format!("{sup}.on(...).{path}");
+        match &ty {
+            Type::Fn(..) => return Err(CompileError::new(format!("`{whole}`: a server opened per key cannot be reached on another node yet"), span)),
+            Type::Native(n, _) if n == "Topic" => return Err(CompileError::new(format!("`{whole}`: a topic cannot be reached on another node yet; it reaches the processes of its own node"), span)),
+            _ if extern_server_of(&ty).is_some() => {
+                return Err(CompileError::new(format!("`{whole}`: an extern server is the library's process, used on its own node only"), span));
+            }
+            _ => {}
+        }
+        e.kind = server_handle(child_name(sup, path), &ty, Some(node), span);
+        e.ty = Some(ty.clone());
+        Ok(ty)
+    }
+
     fn is_supervisor(&self, name: &str) -> bool {
         if name == self.module {
             self.sigs.contains_key(SUPERVISOR)
@@ -9008,6 +9066,7 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
         Type::Pid(_) | Type::Server(_) => never(t),
         Type::Native(n, _) if n == "Sql" => Err(CompileError::new(format!("cannot use `Sql` in a pure function (in `{name}`)"), span)),
         u if u.is_unknown() => Err(CompileError::new(format!("cannot use `unknown` in a pure function: native code holds values of known types (in `{name}`)"), span)),
+        Type::Native(n, _) if n == "node" => not_yet(t),
         Type::Native(n, _) if n != "regex" && n != "stream" => never(t),
         Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Void | Type::Atom | Type::AtomLit(_) | Type::Var(_) => Ok(()),
         Type::Tuple(ts) | Type::Union(ts) => ts.iter().try_for_each(|m| pure_type(name, m, span, fields)),

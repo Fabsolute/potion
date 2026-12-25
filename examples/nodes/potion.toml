@@ -1,0 +1,14 @@
+# Nodes: one program on two Erlang nodes, each reaching the other's
+# servers. Start one node, then ask it from a second (two terminals):
+#   cd examples/nodes && potion start --name shop@127.0.0.1
+#   cd examples/nodes && potion run --name office@127.0.0.1 Office report '<<"shop@127.0.0.1">>'
+# Both use the cookie of ~/.erlang.cookie. A name with an address
+# listens on that address only; 127.0.0.1 keeps this example on this
+# machine.
+
+[project]
+name = "nodes"
+version = "0.1.0"
+
+[application]
+supervisor = "App"

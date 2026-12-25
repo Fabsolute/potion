@@ -170,6 +170,12 @@ module Core {
     /// ends, its members end too.
     export native type Topic<K, M>;
 
+    /// A running Erlang system, a node (`shop@10.0.0.5`): what `Node.self()`,
+    /// `Node.list()` and `Node.connect(...)` give, and what `App.on(node)`
+    /// takes to reach that node's servers (see docs/nodes.md). Its value is
+    /// the node's name, an atom.
+    export native type node;
+
     /// A success and its value: `Ok(user)` is `(#ok, user)`, as a value,
     /// in patterns (`Ok(u) -> ...`) and in types (`Ok(User)`).
     export pattern Ok<T>(value: T) -> (#ok, value);

@@ -1,0 +1,20 @@
+// The servers every node of the program runs. On its own node a server is
+// `App.Orders`; another node's is `App.on(node).Orders`, a
+// `server<Orders>` like any other.
+
+/// The orders a shop has taken.
+server Orders(count: int = 0, total: int = 0) {
+    export call summary(s: Orders): (int, int) -> (s.count, s.total);
+
+    export cast take(s: Orders, amount: int): Orders -> {...s, count: s.count + 1, total: s.total + amount};
+
+    // A reminder sent with `send_after`, also from another node.
+    receive(s: Orders, message: #reminder): Orders {
+        IO.println("reminded, with ${s.count} orders");
+        return s;
+    }
+}
+
+supervisor App {
+    Orders() as Orders;
+}

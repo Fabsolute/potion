@@ -1,0 +1,34 @@
+// The office's side: it connects to the shop's node, takes two orders
+// there and reads them back, through the shop's own `Orders`.
+// Run: potion run --name office@127.0.0.1 Office report '<<"shop@127.0.0.1">>'
+// (with `potion start --name shop@127.0.0.1` running in examples/nodes).
+
+module Office {
+    export function report(shop: string): string {
+        const Ok(there) = Node.connect(shop) else {
+            return "${shop} does not answer: is it started with `--name ${shop}`, with the same cookie?";
+        };
+        const orders = App.on(there).Orders;
+        orders.take(30);
+        orders.take(12);
+        send_after(orders, #reminder, 100);
+        const (count, total) = orders.summary();
+        // This node's own `Orders` is another server.
+        const (mine, _) = App.Orders.summary();
+        // The reminder's timer is this node's: wait for it before this
+        // program ends.
+        sleep(200);
+        return "${Node.name(there)}: ${count} orders, ${total} in all (this node, ${Node.name(Node.self())}: ${mine})";
+    }
+
+    /// Calls go to a node that may be gone: `try` catches the failure.
+    export function safe_count(shop: string): Result<int, string> {
+        const Ok(there) = Node.connect(shop) else {
+            return Error("unreachable");
+        };
+        return match (try App.on(there).Orders.summary()) {
+            Ok((count, _)) -> Ok(count),
+            Error((_, why)) -> Error(why),
+        };
+    }
+}

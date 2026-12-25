@@ -80,7 +80,7 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 19] = [
+pub const NATIVE_TYPES: [(&str, usize); 20] = [
     ("int", 0),
     ("int64", 0),
     ("float", 0),
@@ -100,6 +100,7 @@ pub const NATIVE_TYPES: [(&str, usize); 19] = [
     ("unknown", 0),
     ("stream", 1),
     ("task", 1),
+    ("node", 0),
 ];
 
 /// The functions the compiler implements itself (checked and compiled by
@@ -643,7 +644,7 @@ fn upper_first(s: &str) -> String {
     c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
 }
 
-const BUILTIN_TYPES: [&str; 17] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "ref", "regex", "unknown", "stream", "task"];
+const BUILTIN_TYPES: [&str; 18] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "ref", "regex", "unknown", "stream", "task", "node"];
 
 /// Replaces `type` names with their definitions everywhere in the file, and
 /// checks every union.
@@ -3381,6 +3382,7 @@ impl Parser {
             "string" => Ok(Type::String),
             "bytes" => Ok(Type::Bytes),
             "regex" => Ok(Type::Native("regex".into(), Vec::new())),
+            "node" => Ok(Type::Native("node".into(), Vec::new())),
             "unknown" => Ok(Type::unknown()),
             "list" => {
                 if !self.eat(&Tok::Lt) {
