@@ -6530,3 +6530,45 @@ module M {
   (module_declaration
     (identifier)
     (module_body)))
+
+================================================================================
+Function types with rest parameters
+================================================================================
+
+struct Command(name: string, run: (..., string) => string, a: (string, ...) => int, b: (...) => unknown);
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (struct_fields
+      (struct_field
+        (field_name)
+        (type
+          (identifier)))
+      (struct_field
+        (field_name)
+        (type
+          (function_type
+            (rest_parameter)
+            (type
+              (identifier))
+            (type
+              (identifier)))))
+      (struct_field
+        (field_name)
+        (type
+          (function_type
+            (type
+              (identifier))
+            (rest_parameter)
+            (type
+              (identifier)))))
+      (struct_field
+        (field_name)
+        (type
+          (function_type
+            (rest_parameter)
+            (type
+              (identifier))))))))

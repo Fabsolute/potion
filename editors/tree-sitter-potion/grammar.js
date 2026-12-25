@@ -581,14 +581,17 @@ module.exports = grammar({
     keyword_type_entry: $ => seq(field('key', choice(alias($.identifier, $.map_key), $.string)), ':', field('type', $.type)),
 
     // `(int, int) => int`, `() => void`; grouped inside a union:
-    // `((int) => int) | :none`.
+    // `((int) => int) | :none`. One `...` stands for any further
+    // parameters: `(..., Request) => Reply`, `(...) => int`.
     function_type: $ => prec.right(-1, seq(
       '(',
-      optional(seq(commaSep1(field('parameter', $.type)), optional(','))),
+      optional(seq(commaSep1(field('parameter', choice($.type, $.rest_parameter))), optional(','))),
       ')',
       '=>',
       field('return_type', $.type),
     )),
+
+    rest_parameter: _ => '...',
 
     parenthesized_type: $ => seq('(', $.type, ')'),
 

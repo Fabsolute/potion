@@ -4769,6 +4769,10 @@
         "required": false,
         "types": [
           {
+            "type": "rest_parameter",
+            "named": true
+          },
+          {
             "type": "type",
             "named": true
           }
@@ -9716,6 +9720,11 @@
         ]
       }
     }
+  },
+  {
+    "type": "rest_parameter",
+    "named": true,
+    "fields": {}
   },
   {
     "type": "rest_pattern",
