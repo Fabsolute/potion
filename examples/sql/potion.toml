@@ -3,6 +3,7 @@
 # Nothing runs the queries yet: `show` prints each one's text as Postgres
 # gets it.
 # Run: cd examples/sql && potion run Queries show
+# and: potion run Profiles show (columns whose types take structs)
 
 [project]
 name = "sql_queries"
@@ -10,4 +11,4 @@ version = "0.1.0"
 
 [sql]
 dialect = "postgres"
-schema = "migrations"    # applied in name order: 001_users.sql, 002_orders.sql, 003_search.sql
+schema = "migrations"    # applied in name order: 001_users.sql, 002_orders.sql, ...

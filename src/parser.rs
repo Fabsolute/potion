@@ -924,6 +924,12 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
     for field in module.extern_structs.iter_mut().flat_map(|s| s.fields.iter_mut()) {
         f(&mut field.ty, field.span, &[])?;
     }
+    // The Potion side of `extern sql` types: `type geometry(Point) as
+    // Point;` names a struct as this file means it (the SQL types of its
+    // functions are SQL names).
+    for t in module.sql_externs.iter_mut().flat_map(|b| b.types.iter_mut()) {
+        f(&mut t.potion, t.span, &[])?;
+    }
     for p in module.patterns.iter_mut() {
         for param in p.params.iter_mut() {
             f(&mut param.ty, param.span, &p.type_params)?;
@@ -1219,7 +1225,7 @@ impl Parser {
             let at = self.span();
             if matches!(self.peek(), Tok::Export | Tok::Unchecked | Tok::Pure) {
                 return Err(CompileError::new(
-                    "an `extern sql` block declares SQL functions as `function name(a: T, ...): R;` and SQL types as `type name;`: they are for every query of the project, and nothing else is written before them",
+                    "an `extern sql` block declares SQL functions as `function name(a: T, ...): R;` and SQL types as `type name;` or `type name as Struct;`: they are for every query of the project, and nothing else is written before them",
                     at,
                 ));
             }
@@ -1242,19 +1248,38 @@ impl Parser {
             } else if self.word("type") {
                 self.advance();
                 let (name, _) = self.ident().map_err(|_| self.unexpected("the SQL type's name"))?;
-                if *self.peek() == Tok::LParen {
-                    return Err(CompileError::new("a SQL type is declared by its name alone, as in `type geometry;`: what is in its parentheses (`geometry(Point, 4326)`) is not part of it", self.span()));
+                // `geometry(Point, 4326)`: names and numbers.
+                let mut modifiers = Vec::new();
+                if self.eat(&Tok::LParen) {
+                    loop {
+                        match self.peek().clone() {
+                            Tok::Ident(m) | Tok::Int(m) => {
+                                self.advance();
+                                modifiers.push(m);
+                            }
+                            _ => return Err(self.unexpected("a modifier of the SQL type, a name or a number, as in `geometry(Point, 4326)`")),
+                        }
+                        if !self.eat(&Tok::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(Tok::RParen)?;
                 }
                 let potion = if self.word("as") {
                     self.advance();
                     self.ty()?
+                } else if !modifiers.is_empty() {
+                    return Err(CompileError::new(
+                        format!("a SQL type with modifiers is the type of a struct, as in `type {name}({}) as Point;`: the type itself is declared by its name alone, `type {name};`", modifiers.join(", ")),
+                        self.span(),
+                    ));
                 } else {
                     Type::Bytes
                 };
                 self.expect(Tok::Semi)?;
-                types.push(SqlTypeDecl { name, potion, span: at });
+                types.push(SqlTypeDecl { name, modifiers, potion, span: at });
             } else {
-                return Err(self.unexpected("`function name(a: T, ...): R;` or `type name;` in an `extern sql` block"));
+                return Err(self.unexpected("`function name(a: T, ...): R;`, `type name;` or `type name as Struct;` in an `extern sql` block"));
             }
         }
         self.expect(Tok::RBrace)?;
@@ -5726,6 +5751,16 @@ mod extern_sql_tests {
         );
         let ts: Vec<(&str, Type)> = block.types.iter().map(|t| (t.name.as_str(), t.potion.clone())).collect();
         assert_eq!(ts, [("geometry", Type::Bytes), ("ltree", Type::String)]);
+        // A struct for a type, or for the columns of some modifiers.
+        let m = super::parse(crate::lexer::lex("extern sql { type geometry(Point, 4326) as Point; type email as Shop.Email; }").unwrap()).unwrap();
+        let ts: Vec<(String, Vec<String>, Type)> = m.sql_externs[0].types.iter().map(|t| (t.shown(), t.modifiers.clone(), t.potion.clone())).collect();
+        assert_eq!(
+            ts,
+            [
+                ("geometry(Point, 4326)".to_string(), vec!["Point".to_string(), "4326".to_string()], Type::Named("Point".into(), vec![])),
+                ("email".to_string(), vec![], Type::Named("Shop.Email".into(), vec![])),
+            ]
+        );
         assert_eq!((block.span.line, block.functions[1].span.line, block.types[1].span.line), (1, 3, 6));
         // With a module and other extern blocks, in any order: the file's
         // first declaration holds them.
@@ -5739,7 +5774,9 @@ mod extern_sql_tests {
             ("extern sql { function f<T>(a: T): T; }", "no type parameters"),
             ("extern sql { function f(a: int = 1): int; }", "no defaults here"),
             ("extern sql { function f(): int { return 1; } }", "has no body"),
-            ("extern sql { type geometry(Point, 4326); }", "by its name alone"),
+            ("extern sql { type geometry(Point, 4326); }", "a SQL type with modifiers is the type of a struct, as in `type geometry(Point, 4326) as Point;`"),
+            ("extern sql { type geometry(); }", "a modifier of the SQL type, a name or a number"),
+            ("extern sql { type geometry(Point 4326) as Point; }", "`)`"),
             ("extern sql { table t; }", "in an `extern sql` block"),
             ("extern sql { function f(): int }", "`;`"),
         ] {

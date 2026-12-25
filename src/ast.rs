@@ -1013,9 +1013,24 @@ pub struct SqlFunctionDecl {
 #[derive(Debug, Clone)]
 pub struct SqlTypeDecl {
     pub name: String,
-    /// `bytes` without `as`.
+    /// `type geometry(Point, 4326) as Point;`: `Point` and `4326`, as
+    /// written (a struct for the columns of these modifiers).
+    pub modifiers: Vec<String>,
+    /// `bytes` without `as`; a struct that implements `SqlValue` with
+    /// `as Point`.
     pub potion: Type,
     pub span: Span,
+}
+
+impl SqlTypeDecl {
+    /// The SQL type as written: `geometry(Point, 4326)`.
+    pub fn shown(&self) -> String {
+        if self.modifiers.is_empty() {
+            self.name.to_lowercase()
+        } else {
+            format!("{}({})", self.name.to_lowercase(), self.modifiers.join(", "))
+        }
+    }
 }
 
 /// The private pure function that holds the Potion body of `extern rust`

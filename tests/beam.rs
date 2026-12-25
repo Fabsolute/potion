@@ -3204,7 +3204,8 @@ fn variance() {
 fn build_files(files: &[(&str, &str)], options: &potion::Options, dir: &Path) -> Vec<String> {
     let sources = files.iter().map(|(n, t)| (PathBuf::from(n), t.to_string())).collect();
     let outs = potion::compile_sources_with(sources, &[], options).unwrap_or_else(|e| panic!("{}", e.render()));
-    for out in &outs {
+    // A file of extern declarations has no module, as in a project's build.
+    for out in outs.iter().filter(|o| !o.extern_only) {
         let forms = potion::write_forms(out, dir).unwrap();
         potion::erlc(&forms, dir).unwrap();
     }
@@ -3694,6 +3695,20 @@ and tier = ${tier} and tier = any(${tiers}) and ${maybe}::tier[] is not null";
     assert!(stdout.contains("            where age >= $1\n            order by name\n            limit 20 offset $2\n"), "{stdout}");
     assert!(stdout.contains("            left join orders o on o.user_id = u.id\n"), "{stdout}");
     assert!(stdout.contains("            select id, name, similarity(name, $1) as score, last_ip\n            from users\n            where similarity(name, $2) > 0.3\n"), "{stdout}");
+    // Columns whose types take structs: pgvector's `vector(3)` a `Taste`,
+    // a domain an `Email`.
+    let (code, stdout, stderr) = potion(&example, &["run", "Profiles", "show"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stdout.ends_with(concat!(
+            "select user_id, contact from profiles order by l2_distance(taste, $1) limit 5\n",
+            "[1.0,0.5,0.0]\n",
+            "sweet 0.5, salty 1.0, sour 0.0\n",
+            "not a vector of 3 numbers: [1,2]\n",
+            "ok\n"
+        )),
+        "{stdout}"
+    );
 
     // A package checks its queries against its own schema, which it ships;
     // a project that uses it needs no `[sql]` of its own.
@@ -3835,6 +3850,114 @@ struct Tags(items: list<string>): SqlValue<list<string>> {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
         assert!(message.contains(want), "{src}: {message}");
     }
+}
+
+#[test]
+fn sql_struct_types() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("sql_struct_types");
+    std::fs::create_dir_all(&dir).unwrap();
+    let schema = "create extension if not exists postgis;\ncreate domain email as text;\ncreate table places (id int primary key, at geometry(Point, 4326) not null, area geometry(Polygon), shape geometry, owner email);\n";
+    let options = potion::Options {
+        sql: Some(potion::sql::Setup { dialect: "postgres".into(), files: vec![(PathBuf::from("schema.sql"), schema.to_string())] }),
+        ..Default::default()
+    };
+    // The structs of a type are named as their file means them: `Point`
+    // in namespace `Geo`, and a full name in a file of extern declarations.
+    let geo = r#"namespace Geo;
+
+struct Point(lon: float, lat: float): SqlValue<bytes> {
+    export function to_sql(p: Point): bytes -> String.to_bytes("POINT(${p.lon} ${p.lat})");
+    export function from_sql(raw: bytes): Result<Point, string> -> Error("not read yet");
+}
+
+struct Polygon(points: list<Point>): SqlValue<bytes> {
+    export function to_sql(p: Polygon): bytes -> String.to_bytes("POLYGON");
+    export function from_sql(raw: bytes): Result<Polygon, string> -> Error("not read yet");
+}
+
+extern sql {
+    type geometry;
+    type geometry(Point) as Point;
+    type geometry(Polygon) as Polygon;
+}
+"#;
+    let sql = "extern sql {\n    type email as Shop.Email;\n}\n";
+    let shop = r#"namespace Shop;
+
+struct Email(text: string): SqlValue<string> {
+    export function to_sql(e: Email): string -> String.lower(e.text);
+    export function from_sql(raw: string): Result<Email, string> -> Ok(Email(raw));
+}
+
+module Places {
+    export function add(id: int, at: Geo.Point, area: Option<Geo.Polygon>, owner: Email): Sql {
+        return sql"insert into places (id, at, area, shape, owner) values (${id}, ${at}, ${area}, ${at}, ${owner})";
+    }
+
+    export function owned(owner: string, raw: bytes): Sql {
+        return sql"select id from places where owner = ${owner} or shape = ${raw}";
+    }
+
+    export function text(q: Sql): string -> Sql.text(q);
+}
+"#;
+    let files = [("Geo.potion", geo), ("Sql.potion", sql), ("Shop.potion", shop)];
+    build_files(&files, &options, &dir);
+    assert_erlang(
+        &dir,
+        &[
+            // Each goes in as its `to_sql` gives it.
+            r#"'Potion.sql@':params('Potion.Shop.Places':add(1, 'Potion.Geo.Point':'$potion_new'(1.5, 2.5), none, 'Potion.Shop.Email':'$potion_new'(<<"A@B">>))) =:= [1, <<"POINT(1.5 2.5)">>, none, <<"POINT(1.5 2.5)">>, <<"a@b">>]"#,
+            r#"'Potion.sql@':params('Potion.Shop.Places':add(2, 'Potion.Geo.Point':'$potion_new'(0.0, 0.0), {ok, 'Potion.Geo.Polygon':'$potion_new'([])}, 'Potion.Shop.Email':'$potion_new'(<<"x">>))) =:= [2, <<"POINT(0.0 0.0)">>, <<"POLYGON">>, <<"POINT(0.0 0.0)">>, <<"x">>]"#,
+            // The stored forms fit too.
+            r#"'Potion.sql@':params('Potion.Shop.Places':owned(<<"o">>, <<1>>)) =:= [<<"o">>, <<1>>]"#,
+        ],
+    );
+
+    // Errors, at their place.
+    let error = |extra: &[(&str, &str)]| {
+        let mut all: Vec<(PathBuf, String)> = files.iter().map(|(p, s)| (PathBuf::from(p), s.to_string())).collect();
+        for (p, s) in extra {
+            match all.iter_mut().find(|(q, _)| q == Path::new(p)) {
+                Some(f) => f.1 = s.to_string(),
+                None => all.push((PathBuf::from(p), s.to_string())),
+            }
+        }
+        match potion::compile_sources_with(all, &[], &options) {
+            Ok(_) => panic!("expected an error: {extra:?}"),
+            Err(e) => (e.path.display().to_string(), e.error.span.line, e.error.message),
+        }
+    };
+    let query = |body: &str| format!("namespace Shop;\n\nstruct Email(text: string): SqlValue<string> {{\n    export function to_sql(e: Email): string -> e.text;\n    export function from_sql(raw: string): Result<Email, string> -> Ok(Email(raw));\n}}\n\nmodule Places {{\n    {body}\n}}\n");
+    let (path, line, message) = error(&[("Shop.potion", &query("export function f(p: Geo.Polygon): Sql -> sql\"update places set at = ${p}\";"))]);
+    assert_eq!((path.as_str(), line), ("Shop.potion", 9), "{message}");
+    assert!(
+        message.contains("this parameter is `Geo.Polygon`, which goes in as `bytes` (its `to_sql`), and here the query wants `geometry(Point, 4326)`, which is `Point` in Potion (or `bytes`, as it is stored)"),
+        "{message}"
+    );
+    let (_, _, message) = error(&[("Shop.potion", &query("export function f(e: Email): Sql -> sql\"update places set shape = ${e}\";"))]);
+    assert!(message.contains("here the query wants `geometry`, which is `Point` or `Polygon` in Potion (or `bytes`, as it is stored)"), "{message}");
+    let (_, _, message) = error(&[("Shop.potion", &query("export function f(): Sql -> sql\"update places set owner = ${Geo.Point(1.0, 2.0)}\";"))]);
+    assert!(message.contains("here the query wants `email`, which is `Email` in Potion (or `string`, as it is stored)"), "{message}");
+    // A struct name as the file means it: in a file of extern
+    // declarations, the full name.
+    let (path, line, message) = error(&[("Sql.potion", "extern sql {\n    type email as Email;\n}\n")]);
+    assert_eq!((path.as_str(), line), ("Sql.potion", 2), "{message}");
+    assert!(message.contains("unknown type `Email`"), "{message}");
+    // A declaration's error, in its own file.
+    let (path, line, message) = error(&[("Sql.potion", "extern sql {\n    type email as Shop.Email;\n    type geometry(Point) as Geo.Polygon;\n}\n")]);
+    assert_eq!((path.as_str(), line), ("Sql.potion", 3), "{message}");
+    assert!(message.contains("the SQL type `geometry(Point)` is declared twice: also in Geo.potion:15"), "{message}");
+    let (path, line, message) = error(&[("Sql.potion", "extern sql {\n    type email as Shop.Email;\n    type geometry(LineString) as Shop.Email;\n}\n")]);
+    assert_eq!((path.as_str(), line), ("Sql.potion", 3), "{message}");
+    assert!(message.contains("`Email` is stored as `string` (its `SqlValue<string>`), and `geometry` as `bytes`"), "{message}");
+    let (path, line, message) = error(&[("Sql.potion", "extern sql {\n    type email as Date;\n}\n")]);
+    assert_eq!((path.as_str(), line), ("Sql.potion", 2), "{message}");
+    assert!(message.contains("`Date` does not implement `SqlValue`, which gives what a column stores"), "{message}");
 }
 
 #[test]
