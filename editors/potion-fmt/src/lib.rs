@@ -1066,6 +1066,9 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     false
                 } else if t == "(" && after_generic_close {
                     false
+                } else if t == "(" && prev_kind == Some(Kind::Str) && idx >= 2 && tokens[idx - 2].text == "function" {
+                    // `export function "get@"(pool: atom)` (lib only)
+                    false
                 } else if t == "(" && assert_statement(&tokens, idx) {
                     // `assert (a, b) == c;` is not a call `assert(a, b)`.
                     true
@@ -1831,5 +1834,12 @@ return n;
         let src = format!("module M {{\n    function f(): string {{\n        return {s};\n    }}\n}}\n");
         let out = std::thread::Builder::new().stack_size(256 << 10).spawn(move || (format(&src).unwrap() == src, tokenize(&src).unwrap().len())).unwrap().join().unwrap();
         assert_eq!(out, (true, 15));
+    }
+
+    #[test]
+    fn function_named_by_a_string() {
+        let src = "module \"Potion.keyed@\" {\n    export function \"get@\"(pool: atom, key: unknown): unknown {\n        return key;\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), src);
+        assert_eq!(format(&src.replace("\"get@\"(", "\"get@\" (")).unwrap(), src);
     }
 }
