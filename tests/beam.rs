@@ -15110,3 +15110,60 @@ module Roots {
         assert_erlang(&dir, &all);
     }
 }
+
+/// Constants in the head of function clauses: the module's own and another
+/// module's, alone, inside other patterns and as the ends of a range.
+#[test]
+fn constants_in_clauses() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let sizes = r#"module Sizes { export const SMALL = 1; export const LARGE = 10; export const NAME = "xl"; }"#;
+    let clauses = r#"
+struct Box(size: int);
+module Clauses {
+    const MID = 5;
+    export pure function describe(n: int): string;
+    function describe(Sizes.LARGE) -> "the largest";
+    function describe(MID) -> "middle";
+    function describe(Sizes.SMALL..MID) -> "small";
+    function describe(6..Sizes.LARGE) -> "big";
+    function describe(_) -> "other";
+
+    export function within(b: (Option<int>, list<int>, string)): int;
+    function within((Ok(Sizes.LARGE), _, _)) -> 1;
+    function within((_, [Sizes.SMALL | MID, ..._], _)) -> 2;
+    function within((_, _, Sizes.NAME)) -> 3;
+    function within(_) -> 4;
+
+    export function boxed(size: int): bool -> large(Box(size));
+    function large(b: Box): bool;
+    function large(Box(Sizes.LARGE)) -> true;
+    function large(_) -> false;
+}
+"#;
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("constants-in-clauses-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        build_bodies(&[("Sizes.potion", sizes), ("Clauses.potion", clauses)], &options, &dir);
+        assert_erlang(
+            &dir,
+            &[
+                "['Potion.Clauses':describe(N) || N <- [10, 5, 1, 4, 6, 9, 11, 0]] =:= \
+                 [<<\"the largest\">>, <<\"middle\">>, <<\"small\">>, <<\"small\">>, <<\"big\">>, <<\"big\">>, <<\"other\">>, <<\"other\">>]",
+                "['Potion.Clauses':within(X) || X <- [{{ok, 10}, [], <<>>}, {none, [1], <<>>}, {none, [5, 2], <<>>}, {{ok, 1}, [2], <<\"xl\">>}, {none, [], <<>>}]] =:= [1, 2, 2, 3, 4]",
+                "['Potion.Clauses':boxed(N) || N <- [10, 1]] =:= [true, false]",
+            ],
+        );
+    }
+    for (pattern, want) in [
+        ("==n", "`==` does not go in a clause's patterns"),
+        ("Ok(==n)", "`==` does not go in a clause's patterns"),
+        ("Sizes.HUGE", "module `Sizes` has no constant `HUGE`"),
+    ] {
+        let src = format!("module V {{ export function f(a: Option<int>, n: int): int; function f({pattern}, _) -> 1; function f(_, _) -> 2; }}");
+        let message = compile_error(&[("Sizes.potion", sizes), ("V.potion", &src)], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
+}

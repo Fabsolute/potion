@@ -667,10 +667,12 @@ fn arrow_stmt(value: Expr, ret: &Type) -> Stmt {
     }
 }
 
-/// The place of an `==x` pattern inside `p`, if any.
+/// The place of an `==x` pattern inside `p`, if any (not of a constant,
+/// `Files.READ`, which is a path).
 fn equal_in(p: &Pattern) -> Option<Span> {
     match p {
-        Pattern::Equal(e) => Some(e.span),
+        Pattern::Equal(e) if matches!(e.kind, ExprKind::Var(_)) => Some(e.span),
+        Pattern::Struct(_, fields, _) => fields.iter().find_map(|(_, p)| equal_in(p)),
         Pattern::Tuple(ps, _) | Pattern::Or(ps, _) => ps.iter().find_map(equal_in),
         Pattern::List(ps, rest, _) => ps.iter().chain(rest.as_deref()).find_map(equal_in),
         Pattern::Map(entries, rest, _) => entries.iter().map(|(_, p)| p).chain(rest.as_deref()).find_map(equal_in),

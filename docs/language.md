@@ -873,8 +873,9 @@ module Disk {
 - Without a type, a constant acts as if its value were written in its
   place: `0xFF` is an `int` or an `int64`, and `const STATE = #ok;` is of
   type `#ok`. With one, the value converts to it.
-- In a pattern, `READ ->` and `Files.READ ->` compare with the value, and
-  count as that value for the missing-case check. So a name in capitals
+- In a pattern (of `match` or a clause's head), `READ ->` and
+  `Files.READ ->` compare with the value, and count as that value for the
+  missing-case check. So a name in capitals
   never makes a variable in a pattern: a misspelled `RAED ->` is an error.
   A constant that holds a map, a struct or a regular expression cannot be
   a pattern.
