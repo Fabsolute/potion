@@ -15042,7 +15042,6 @@ fn lambdas_in_pure_functions_errors() {
         ("export pure function f(xs: list<string>): list<string> -> List.map(xs, String.upper);", "in a pure function"),
         ("export pure function f(xs: list<int>): int { List.each(xs, (x) => IO.println(\"${x}\")); return 1; }", "in a pure function"),
         ("export pure function f(g: (map<int, int>) => int): int -> 1;", "cannot use `map<int, int>` in a pure function yet"),
-        ("export pure function f<T>(x: T, g: (T) => int): int -> g(x);", "pure"),
         ("struct Op(run: (int) => int) {} module M { export pure function f(a: Op, b: Op): bool -> a == b; }", "cannot compare `Op` values in a pure function: they hold functions"),
         ("struct Op(run: (int) => int) {} module M { export pure function f(a: Op, b: Op): int -> match (a) { ==b -> 1, _ -> 2 }; }", "functions"),
         ("struct Op(run: (int) => int) {} module M { export pure function f(a: list<Op>): list<Op> -> List.unique(a); }", "cannot look for equal elements in a `list<Op>` in a pure function: its elements hold functions"),
@@ -15223,4 +15222,204 @@ fn pieces_of_lists_and_wide_arithmetic() {
             ],
         );
     }
+}
+
+/// Generic pure functions: called from pure code they run in Rust, one copy
+/// for each set of types; ordinary code runs their BEAM copy with any types.
+#[test]
+fn generic_pure_functions() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let body = r#"
+struct NAMEBox<T>(value: T, tag: string) {
+    export PURE function put<T>(b: NAMEBox<T>, value: T): NAMEBox<T> -> {...b, value: value};
+    export PURE function same<T>(a: NAMEBox<T>, b: NAMEBox<T>): bool -> a.value == b.value;
+}
+module NAME {
+    type Tree<T> = #leaf | (Tree<T>, T, Tree<T>);
+
+    export PURE function count_if<T>(xs: list<T>, test: (T) => bool): int {
+        let n = 0;
+        for (const x in xs) { if (test(x)) { n += 1; } }
+        return n;
+    }
+    export PURE function counts(xs: list<int>, ws: list<string>): (int, int, int) ->
+        (count_if(xs, (x) => x > 1), count_if(ws, (w) => w == "b"), count_if([1.5, 2.5], (f) => f > 2.0));
+
+    // No function type: generic is enough.
+    export PURE function pair_up<A, B>(a: A, b: B): list<(A, B)> -> [(a, b), (a, b)];
+    export PURE function swap<A, B>(p: (A, B)): (B, A) { const (a, b) = p; return (b, a); }
+    export PURE function pairs(x: int, s: string): (list<(int, string)>, (string, int), ((bool, int), string)) ->
+        (pair_up(x, s), swap((x, s)), swap((s, swap((x, x > 1)))));
+
+    // Recursion, on itself and on another.
+    export PURE function last<T>(xs: list<T>, or: T): T -> match (xs) { [] -> or, [x] -> x, [_, ...rest] -> last(rest, or) };
+    PURE function evens<T>(xs: list<T>): list<T> -> match (xs) { [] -> [], [x, ...rest] -> [x, ...odds(rest)] };
+    PURE function odds<T>(xs: list<T>): list<T> -> match (xs) { [] -> [], [_, ...rest] -> evens(rest) };
+    export PURE function every_other(xs: list<int>, fs: list<float>): (list<int>, list<float>, int, float) ->
+        (evens(xs), odds(fs), last(xs, -1), last(fs, 0.5));
+
+    PURE function insert<T>(t: Tree<T>, x: T, less: (T, T) => bool): Tree<T> -> match (t) {
+        #leaf -> (#leaf, x, #leaf),
+        (l, y, r) -> less(x, y) ? (insert(l, x, less), y, r) : (l, y, insert(r, x, less)),
+    };
+    PURE function flat<T>(t: Tree<T>, rest: list<T>): list<T> -> match (t) { #leaf -> rest, (l, x, r) -> flat(l, [x, ...flat(r, rest)]) };
+    export PURE function tree_sort<T>(xs: list<T>, less: (T, T) => bool): list<T> {
+        let t: Tree<T> = #leaf;
+        for (const x in xs) { t = insert(t, x, less); }
+        return flat(t, []);
+    }
+    export PURE function sorted(xs: list<int>, fs: list<float>): (list<int>, list<float>) ->
+        (tree_sort(xs, (a, b) => a < b), tree_sort(fs, (a, b) => a > b));
+
+    // The wider of the types a parameter is given.
+    PURE function same<T>(a: T, b: T): bool -> a == b;
+    PURE function either<T>(a: T, b: T, first: bool): T -> first ? a : b;
+    export PURE function mixed(x: int | string, n: int): (bool, bool, int | string, list<atom | int>) ->
+        (same(n, x), same(x, x), either(n, x, n > 1), [either(#none, n, false), either(#none, 1, true)]);
+
+    // Named generic functions as values, and `Option` of `T`.
+    export PURE function firsts(xss: list<list<int>>): (list<Option<int>>, list<int>) -> (List.map(xss, head), List.map(xss, List.length));
+    export PURE function head<T>(xs: list<T>): Option<T> -> match (xs) { [x, ..._] -> Ok(x), [] -> #none };
+
+    PURE function compose<A, B, C>(f: (A) => B, g: (B) => C): (A) => C -> (x) => g(f(x));
+    export PURE function composed(x: int): string { const f = compose((n: int) => n * 2.5, Float.to_string); return f(x); }
+
+    export PURE function boxes(x: int): (string, bool, int) {
+        const b = NAMEBox(x, "t");
+        const c = b.put(x + 1);
+        return (c.tag, b.same(c), c.value);
+    }
+    // Wider type arguments.
+    PURE function tagged(b: NAMEBox<int | string>): string -> b.tag;
+    export PURE function wider(x: int, b: NAMEBox<int | string>): (string, NAMEBox<int | string>, bool) ->
+        (tagged(NAMEBox(x, "w")), b.put(x), NAMEBox(x, "t") == b);
+    export PURE function compared(xs: list<int>, ys: list<int | string>, o: Option<int | string>): (bool, bool) {
+        const first: Option<int> = head(xs);
+        return (xs == ys, first == o);
+    }
+    // `int` past 64 bits, where only the caller, or only the callee, has one.
+    PURE function twice<T>(x: T, f: (T) => T): T -> f(f(x));
+    export PURE function grown(x: int): int -> twice(x, (n) => n * n);
+    PURE function size<T>(xs: list<T>): int64 { let n: int64 = 0; for (const _ in xs) { n += 1; } return n; }
+    export PURE function sizes(xs: list<string>): int64 -> size(xs) + size([xs, xs]);
+    export PURE function sorts(xs: list<string>): list<string> -> order(xs);
+    export PURE function order<T>(xs: list<T>): list<T> -> List.unique(List.sort(xs));
+    export PURE function defaults<T>(x: T, times: int = 2): list<T> -> [_ in 1..times -> x];
+}
+"#;
+    let other = r#"
+module Other {
+    export pure function far(xs: list<string>): (int, string, list<string>) ->
+        (Pure.count_if(xs, (x) => x != ""), Pure.last(xs, "none"), Pure.defaults("x"));
+    export function ordinary(pids: list<pid<int>>): int -> Pure.count_if(pids, (p) => { send(p, 1); return true; });
+    export function sorted(xs: list<atom>): list<atom> -> Pure.order(xs);
+    export function wider(x: int): (string, bool, int | string) { const (t, b, same) = Pure.wider(x, PureBox(7, "t")); return (t, same, b.value); }
+}
+"#;
+    let calls = [
+        ("counts", "[[1, 2, 3], [<<\"a\">>, <<\"b\">>]]"),
+        ("count_if", "[[a, {b}], fun(X) -> X =:= a end]"),
+        ("pairs", "[1, <<\"s\">>]"),
+        ("pair_up", "[#{}, self()]"),
+        ("every_other", "[[1, 2, 3], [1.0, 2.0]]"),
+        ("every_other", "[lists:seq(1, 5000), []]"),
+        ("every_other", "[[1 bsl 80, 2, 3], []]"),
+        ("sorted", "[[3, 1, 2], [1.5, 2.5]]"),
+        ("sorted", "[lists:seq(1, 600), [1.0]]"),
+        ("tree_sort", "[[c, a, b], fun(A, B) -> A < B end]"),
+        ("mixed", "[1, 1]"),
+        ("mixed", "[<<\"x\">>, 2]"),
+        ("firsts", "[[[1, 2], [], [3]]]"),
+        ("composed", "[3]"),
+        ("boxes", "[3]"),
+        ("compared", "[[1], [1], {ok, 1}]"),
+        ("compared", "[[1], [1, <<\"a\">>], {ok, <<\"a\">>}]"),
+        ("grown", "[3]"),
+        ("grown", "[1 bsl 40]"),
+        ("sizes", "[[<<\"a\">>]]"),
+        ("sorts", "[[<<\"b\">>, <<\"a\">>, <<\"b\">>]]"),
+        ("defaults", "[x]"),
+        ("defaults", "[x, 3]"),
+    ];
+    let calls: Vec<String> = calls.iter().map(|(f, a)| format!("{{'{f}', {a}}}")).collect();
+    let same = format!(
+        "begin [] = [{{F, A, X, Y}} || {{F, A}} <- [{}], R <- [fun(M) -> try apply(M, F, A) catch C:E -> {{C, E}} end end], X <- [R('Potion.Pure')], Y <- [R('Potion.Plain')], X =/= Y], true end",
+        calls.join(", ")
+    );
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("generic-pure-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        let pure = body.replace("NAME", "Pure").replace("PURE", "pure");
+        let plain = body.replace("NAME", "Plain").replace("PURE ", "");
+        build_bodies(&[("Pure.potion", &pure), ("Other.potion", other)], &options, &dir);
+        build_bodies(&[("Plain.potion", &plain)], &options, &dir);
+        assert_erlang(
+            &dir,
+            &[
+                &mode.probe("Pure"),
+                &same,
+                "'Potion.Other':far([<<\"a\">>, <<>>]) =:= {1, <<>>, [<<\"x\">>, <<\"x\">>]}",
+                "'Potion.Other':wider(7) =:= {<<\"w\">>, true, 7}",
+                "'Potion.Other':ordinary([self()]) =:= 1",
+                "'Potion.Other':sorted([b, a, b]) =:= [a, b]",
+            ],
+        );
+    }
+}
+
+/// examples/PureGenerics.potion.
+#[test]
+fn pure_generics_example() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("pure-generics-example-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        build_bodies(&[("PureGenerics.potion", &read_example("PureGenerics.potion"))], &options, &dir);
+        assert_erlang(
+            &dir,
+            &[
+                &mode.probe("PureGenerics"),
+                "'Potion.PureGenerics':high_scores([5, 200, 100]) =:= {[200, 100, 5], 2}",
+                "'Potion.PureGenerics':by_price([{<<\"Sencha\">>, 2.0}, {<<\"Assam\">>, 1.0}]) =:= [<<\"Assam!\">>, <<\"Sencha!\">>]",
+                "'Potion.PureGenerics':sorted([b, c, a], fun(A, B) -> A < B end) =:= [a, b, c]",
+                "('Potion.PureGenerics':compose(fun(X) -> [X] end, fun length/1))(a) =:= 1",
+            ],
+        );
+    }
+}
+
+/// What a generic pure function cannot do.
+#[test]
+fn generic_pure_functions_errors() {
+    let mut wrong = Vec::new();
+    for (src, want) in [
+        ("export pure function f<T: number>(x: T): T -> x;", "a pure function cannot have constraints on its type parameters yet"),
+        ("export pure function f<T: json>(x: T): string -> Json.encode(x);", "a pure function cannot have constraints on its type parameters yet"),
+        ("export pure function f<T>(x: T): T -> g(x); function g<T>(x: T): T -> x;", "cannot call `g` in a pure function"),
+        ("export pure function f<T>(x: T, n: int): int -> n == 0 ? 0 : f([x], n - 1);", "`f` calls itself with ever larger types (`T` = `T`, then `T` = `list<T>`, ...)"),
+        ("export pure function f<T>(x: T, n: int): int -> g((x, x), n); pure function g<T>(x: T, n: int): int -> n == 0 ? 0 : f(x, n - 1);", "with ever larger types"),
+        ("pure function eq<T>(a: T, b: T): bool -> a == b; export pure function f(): bool { const g = (x: int) => x; return eq(g, g); }", "cannot call `M.eq` with `T` = `(int) => int` in a pure function: it compares"),
+        ("pure function top<T>(xs: list<T>): list<T> -> List.sort(xs); export pure function f(xs: list<atom>): list<atom> -> top(xs);", "cannot call `M.top` with `T` = `atom` in a pure function yet: it sorts `atom` values"),
+        ("pure function a<T>(xs: list<T>): Option<T> -> b(xs); pure function b<T>(xs: list<T>): Option<T> -> List.max(xs); export pure function f(xs: list<(atom, int)>): int -> match (a(xs)) { Ok(_) -> 1, _ -> 0 };", "in a pure function yet: it compares `(atom, int)` values (in `"),
+    ] {
+        let src = format!("module M {{ {src} }}");
+        let message = compile_error(&[("M.potion", &src)], &potion::Options::default());
+        if !message.contains(want) {
+            wrong.push(format!("{src}: {message}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // Handing types round comes to an end, and so do larger types that no
+    // call goes on with.
+    let fine = "module M { \
+        export pure function turn<A, B, C>(a: A, b: B, c: C, n: int): int -> n == 0 ? 0 : turn(b, c, [1], n - 1); \
+        pure function wrap<T>(x: T): list<list<T>> -> [[x]]; \
+        export pure function f(): int -> List.length(wrap(wrap(wrap(1)))) + turn(1, \"a\", 2.0, 5); }";
+    potion::compile_sources_with(vec![(PathBuf::from("M.potion"), fine.to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.error.message));
 }

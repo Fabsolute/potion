@@ -218,7 +218,8 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
             forms.push(spec(f, &f.name));
         }
         if plan.direct.contains(&f.name) {
-            // It takes or gives functions, so the BEAM runs its copy.
+            // It takes or gives functions, or is generic, so the BEAM runs
+            // its copy.
             let (l, args) = wrapper_args(f);
             forms.push(function(l, &f.name, args.len(), &[clause(l, &args, &[local(l, &beam_name(&f.name), &args)])]));
         }
@@ -248,8 +249,9 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
                 }
                 forms.extend(copy().function(f, &beam_name(&f.name)));
                 entries_at(&mut forms);
-            } else if plan.wide.contains(&f.name) {
+            } else if plan.beam.contains(&f.name) {
                 // `int`: when a number leaves 64 bits, the BEAM copy takes over.
+                // Or a function the BEAM always runs the copy of.
                 if entries.contains(&f.name) {
                     forms.push(dispatch_back(f, &nif_module, limited.contains(&f.name), resumes, &checkers));
                 }

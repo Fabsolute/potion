@@ -1094,6 +1094,10 @@ fn compile_units(
     }
 
     let program: Vec<&ast::Module> = units.iter().map(|u| &u.module).collect();
+    if let Err((module, error)) = rustgen::check_generics(&program) {
+        let u = units.iter().find(|u| u.module.name == module).expect("a module of the program");
+        return Err(u.err(error));
+    }
     // `potion migrate`: the schema's files and the database entry.
     let migrations = match (&options.sql, project) {
         (Some(setup), Some(project)) => Some(migrations_output(setup, project, units.iter().filter(|u| !u.lib && u.package == 0).map(|u| &u.module), &program)?),

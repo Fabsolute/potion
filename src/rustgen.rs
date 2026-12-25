@@ -34,6 +34,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
+use crate::error::Span;
 use crate::ast::*;
 use crate::codegen::{dirty_nif_name, native_entries, nif_name, FALLBACK, NATIVE_PROBE, RESUME, RETRY};
 
@@ -220,9 +221,10 @@ pub struct Plan {
     pub limited: HashSet<String>,
     /// With `beam_fallback`, they reach a Rust function (see [`rust_functions`]).
     pub strict: HashSet<String>,
-    /// Local pure functions with a function type in their signature: no NIF,
-    /// as a function of the BEAM cannot be called from Rust and the other
-    /// way round. The BEAM runs their copies; Rust calls the Rust ones.
+    /// Local pure functions with no fixed Rust form: with a function type in
+    /// their signature (a function of the BEAM cannot be called from Rust and
+    /// the other way round) or type parameters (Rust has one copy per set of
+    /// types). No NIF: the BEAM runs their copies; Rust calls the Rust ones.
     pub higher: HashSet<String>,
     /// Those of `higher` the BEAM calls under their own names.
     pub direct: HashSet<String>,
@@ -391,7 +393,9 @@ pub fn plan(module: &Module, program: &[&Module], beam_fallback: bool, no_nif: b
             }
         }
     }
-    plan.beam = module.functions.iter().filter(|f| f.pure && (beam_fallback || plan.wide.contains(&f.name))).map(|f| f.name.clone()).collect();
+    let higher = |f: &Function| !f.type_params.is_empty() || holds_fn(&f.ret) || f.params.iter().any(|p| holds_fn(&p.ty));
+    plan.higher = module.functions.iter().filter(|f| f.pure && higher(f)).map(|f| f.name.clone()).collect();
+    plan.beam = module.functions.iter().filter(|f| f.pure && (beam_fallback || plan.wide.contains(&f.name) || higher(f))).map(|f| f.name.clone()).collect();
     let reaches = |from: &(String, String), to: &(String, String)| {
         let mut seen = HashSet::new();
         let mut stack: Vec<&(String, String)> = graph.calls[from].iter().collect();
@@ -405,19 +409,19 @@ pub fn plan(module: &Module, program: &[&Module], beam_fallback: bool, no_nif: b
         }
         false
     };
-    plan.higher = module.functions.iter().filter(|f| f.pure && (holds_fn(&f.ret) || f.params.iter().any(|p| holds_fn(&p.ty)))).map(|f| f.name.clone()).collect();
     (plan.direct, plan.entries) = native_entries(module).into_iter().partition(|f| plan.higher.contains(f));
     for f in module.functions.iter().filter(|f| plan.beam.contains(&f.name)) {
         let me = key(module, f);
         let mut via = HashSet::new();
         // (With `beam_fallback`, the copy of a function without `int` runs
         // when its NIF failed or is missing: it calls copies only.)
-        if !no_nif && plan.wide.contains(&f.name) {
+        if !no_nif && (plan.wide.contains(&f.name) || plan.higher.contains(&f.name)) {
             for callee in graph.calls[&me].iter().filter(|c| local(c)) {
                 // Its own recursion runs as BEAM code (through the NIF, each
                 // call could fall back again), and so do small functions.
-                let own = callee == &me || (reaches(&me, callee) && reaches(callee, &me));
-                let small = plan.beam.contains(&callee.1) && !plan.limited.contains(&callee.1);
+                let copied = plan.beam.contains(&callee.1);
+                let own = callee == &me || (copied && reaches(&me, callee) && reaches(callee, &me));
+                let small = copied && !plan.limited.contains(&callee.1);
                 // (The BEAM always runs the copy of a function with function
                 // types, and Rust functions run in Rust while the NIF is
                 // loaded.)
@@ -2033,12 +2037,23 @@ fn instance(f: &Function, subst: &[(String, Type)], n: usize) -> Function {
     g
 }
 
-/// Finds the type parameters of `want` in `got` (the first finding wins).
+/// Finds the type parameters of `want` in `got`: a parameter found again takes
+/// the wider type (`same(1, x)` with an `int | string` `x`).
 fn unify(want: &Type, got: &Type, out: &mut Vec<(String, Type)>) {
     match (want, got) {
         (Type::Var(v), _) => {
-            if !out.iter().any(|(k, _)| k == v) && !matches!(got, Type::Void) {
-                out.push((v.clone(), got.clone()));
+            if matches!(got, Type::Void) {
+                return;
+            }
+            match out.iter_mut().find(|(k, _)| k == v) {
+                None => out.push((v.clone(), got.clone())),
+                Some((_, t)) if crate::rusttypes::within(got, t) => {}
+                Some((_, t)) if crate::rusttypes::within(t, got) => *t = got.clone(),
+                Some((_, t)) => {
+                    if let Ok(u) = Type::union(vec![t.clone(), got.clone()]) {
+                        *t = u;
+                    }
+                }
             }
         }
         (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() => a.iter().zip(b).for_each(|(x, y)| unify(x, y, out)),
@@ -2086,6 +2101,169 @@ fn type_args(f: &Function, args: &[&Type], ret: &Type) -> Vec<(String, Type)> {
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
+}
+
+/// Why a generic pure function cannot run in Rust as the program uses it,
+/// with the module whose code the error is about: native code has one copy of
+/// it for each set of types, which must come to an end, and cannot do with
+/// every type what the function does with its `T`.
+pub fn check_generics(program: &[&Module]) -> Result<(), (String, crate::CompileError)> {
+    /// The functions around the code looked at, outermost first: name, type
+    /// arguments; and where the code that is not generic calls them.
+    struct Walk {
+        done: HashSet<String>,
+        chain: Vec<(String, Vec<(String, Type)>)>,
+        call: (String, Span),
+    }
+    type Out = Result<(), (String, crate::CompileError)>;
+    fn size(t: &Type) -> usize {
+        1 + match t {
+            Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Rec(_, ts) => ts.iter().map(size).sum(),
+            Type::List(e) => size(e),
+            Type::Fn(ps, r) => ps.iter().map(size).sum::<usize>() + size(r),
+            _ => 0,
+        }
+    }
+    fn shown(subst: &[(String, Type)]) -> String {
+        subst.iter().map(|(v, t)| format!("`{v}` = `{t}`")).collect::<Vec<_>>().join(", ")
+    }
+    impl Walk {
+        fn stmts(&mut self, body: &[Stmt], module: &str) -> Out {
+            for s in body {
+                for e in s.exprs() {
+                    self.expr(e, module)?;
+                }
+                let patterns: Vec<&Pattern> = match s {
+                    Stmt::LetPattern { pattern, .. } | Stmt::IfLet { pattern, .. } => vec![pattern],
+                    Stmt::While { pattern: Some(p), .. } => vec![p],
+                    _ => vec![],
+                };
+                for p in patterns {
+                    self.pattern(p)?;
+                }
+                for b in s.blocks() {
+                    self.stmts(b, module)?;
+                }
+            }
+            Ok(())
+        }
+        fn pattern(&mut self, p: &Pattern) -> Out {
+            if let Pattern::Equal(e) = p {
+                self.equality(e)?;
+            }
+            p.children().into_iter().try_for_each(|c| self.pattern(c))
+        }
+        fn equality(&self, e: &Expr) -> Out {
+            let t = e.ty.as_ref().expect("typed");
+            if holds_fn(t) { self.refuse("compares", t, "functions", "") } else { Ok(()) }
+        }
+        /// (Outside a generic function the type checker has looked.)
+        fn refuse(&self, does: &str, t: &Type, held: &str, yet: &str) -> Out {
+            let Some((name, subst)) = self.chain.first() else { return Ok(()) };
+            let through = match self.chain.last() {
+                Some((last, _)) if last != name => format!(" (in `{last}`)"),
+                _ => String::new(),
+            };
+            let message = format!("cannot call `{name}` with {} in a pure function{yet}: it {does} `{t}` values{through}, which hold {held}", shown(subst));
+            Err((self.call.0.clone(), crate::CompileError::new(message, self.call.1)))
+        }
+        fn expr(&mut self, e: &Expr, module: &str) -> Out {
+            let ty = |e: &Expr| e.ty.clone().expect("typed");
+            match &e.kind {
+                ExprKind::Binary(BinOp::Eq | BinOp::Ne, l, r) => {
+                    self.equality(l)?;
+                    self.equality(r)?;
+                }
+                ExprKind::Match(_, arms) => arms.iter().try_for_each(|a| self.pattern(&a.pattern))?,
+                ExprKind::ExternCall(c) if c.module == "lists" => {
+                    let element = |k: usize| match c.args.get(k).and_then(|a| a.ty.as_ref()) {
+                        Some(Type::List(t)) => (**t).clone(),
+                        _ => Type::Void,
+                    };
+                    let (does, t, order) = match c.function.as_str() {
+                        "sort" => ("sorts", element(0), true),
+                        "min" | "max" => ("compares", element(0), true),
+                        "keysort" => match element(1) {
+                            Type::Tuple(ts) => ("sorts by", ts[0].clone(), true),
+                            _ => ("", Type::Void, false),
+                        },
+                        "uniq" => ("compares", element(0), false),
+                        "member" => ("compares", element(1), false),
+                        _ => ("", Type::Void, false),
+                    };
+                    if holds_fn(&t) {
+                        self.refuse(does, &t, "functions", "")?;
+                    }
+                    if order && crate::rusttypes::holds(&t, &|t| *t == Type::Atom) {
+                        self.refuse(does, &t, "an `atom` (native code cannot order those)", " yet")?;
+                    }
+                }
+                ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) => {
+                    let (home, name) = match &e.kind {
+                        ExprKind::RemoteCall(m, f, _) => (m.as_str(), f.as_str()),
+                        ExprKind::Call(f, _) => (module, f.as_str()),
+                        _ => unreachable!(),
+                    };
+                    if let Some(f) = crate::rusttypes::function(home, name).filter(|f| !f.type_params.is_empty()) {
+                        let types: Vec<Type> = args.iter().map(ty).collect();
+                        let subst = type_args(&f, &types.iter().collect::<Vec<_>>(), &ty(e));
+                        if self.chain.is_empty() {
+                            self.call = (module.to_string(), e.span);
+                        }
+                        self.function(home, &f, subst)?;
+                    }
+                }
+                _ => {}
+            }
+            for c in e.children() {
+                self.expr(c, module)?;
+            }
+            // (Blocks inside an expression are the statement's.)
+            Ok(())
+        }
+        fn function(&mut self, module: &str, f: &Function, subst: Vec<(String, Type)>) -> Out {
+            let full = format!("{module}.{}", f.name);
+            if !self.done.insert(format!("{full}{subst:?}")) {
+                return Ok(());
+            }
+            let large = |s: &[(String, Type)]| s.iter().map(|(_, t)| size(t)).sum::<usize>();
+            let before: Vec<&Vec<(String, Type)>> = self.chain.iter().filter(|(n, _)| *n == full).map(|(_, s)| s).collect();
+            // (A few rounds may only hand the types round.)
+            if before.len() >= 100 || (large(&subst) > 1000 && !before.is_empty()) {
+                let message = format!(
+                    "`{}` calls itself with ever larger types ({}, then {}, ...): in a pure function that has no end, since native code has a copy for each set of types",
+                    f.name,
+                    shown(before[0]),
+                    shown(before.iter().find(|s| large(s) > large(before[0])).unwrap_or(&before[0]))
+                );
+                return Err((module.to_string(), crate::CompileError::new(message, f.span)));
+            }
+            let g = instance(f, &subst, 0);
+            self.chain.push((full, subst));
+            self.stmts(&g.body, module)?;
+            self.chain.pop();
+            Ok(())
+        }
+    }
+    let used = |m: &&&Module| m.functions.iter().any(|f| f.pure);
+    if !program.iter().any(|m| used(&m)) {
+        return Ok(());
+    }
+    crate::rusttypes::reset(program);
+    let mut walk = Walk { done: HashSet::new(), chain: Vec::new(), call: (String::new(), Span::default()) };
+    // The calls with known types first, then each function with its own `T`.
+    for m in program.iter().filter(used) {
+        for f in m.functions.iter().filter(|f| f.pure && f.type_params.is_empty()) {
+            walk.stmts(&f.body, &m.name)?;
+        }
+    }
+    for m in program.iter().filter(used) {
+        for f in m.functions.iter().filter(|f| f.pure && !f.type_params.is_empty()) {
+            walk.call = (m.name.clone(), f.span);
+            walk.function(&m.name, f, f.type_params.iter().map(|v| (v.clone(), Type::Var(v.clone()))).collect())?;
+        }
+    }
+    Ok(())
 }
 
 struct Ctx<'a> {

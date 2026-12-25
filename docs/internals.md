@@ -155,8 +155,10 @@ into one crate per module under `_build/native/<Module>/`:
   `Encoder` and `Decoder` for the same BEAM term (a struct: the tuple of its
   fields that the Erlang wrapper makes from its record), and an `==` that compares
   floats by their bits. Union subtyping is an explicit `conv` in the code.
-  A generic `portable` lib function gets one Rust copy (`..__m<n>`) for each
-  set of types it is called with.
+  A generic function gets one Rust copy (`..__m<n>`) for each set of types
+  Rust code calls it with (`mono`); `check_generics` first makes sure that
+  these come to an end and that native code can sort and compare what they
+  sort and compare.
 - A list is the header's `List<T>`: a chain of `Arc` pieces and the place in
   the first one. A piece holds one element (`[x, ...xs]`) or many (a list
   made at once, such as an argument or what `List.map` gives), so a copy
@@ -186,7 +188,8 @@ into one crate per module under `_build/native/<Module>/`:
   The `u32` is the depth of the call. A lambda clones the variables it
   reads (`Lambda::free`). In the call graph, naming a function or making a
   lambda counts as calling it. A pure function whose signature holds a
-  function type (`Plan.higher`) has no NIF: `f` calls `'f$beam'`.
+  function type, or that is generic, (`Plan.higher`) has no NIF: `f` calls
+  `'f$beam'`.
 - Only functions reachable from the BEAM are exported as NIFs. Pure calls to
   other modules are compiled into the same crate.
 - Self tail calls become loops. Functions that are part of a call cycle keep

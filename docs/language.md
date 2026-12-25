@@ -1231,7 +1231,8 @@ module Boxes {
   `Option<T>`.
 - Types are erased: on the BEAM a generic function is one ordinary
   function, whatever the types at the call.
-- Pure functions cannot be generic yet.
+- Pure functions can be generic, without constraints; see
+  [generic pure functions](pure-functions.md#generic-pure-functions).
 
 ## Interfaces
 

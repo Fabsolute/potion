@@ -599,7 +599,7 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
                     return Err(CompileError::new(format!("parameter `{}` cannot have type `void`", p.name), p.span));
                 }
             }
-            generic_signature(&f.type_params, &f.params, &f.ret, false, &f.name, f.span)?;
+            generic_signature(&f.type_params, &f.params, &f.ret, &f.name, f.span)?;
             // How a stream or a task works at run time is the lib's own
             // business yet.
             let lib = crate::builtin::FILES.iter().any(|(file, _)| file.strip_suffix(".potion") == Some(module.name.as_str()));
@@ -1655,8 +1655,14 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     let module_name = module.name.clone();
     let struct_fields = |n: &str| (if n == module_name { Some(&sigs) } else { others.get(n) }).and_then(|i| i.get(STRUCT)).and_then(|s| s.fields.clone());
     for f in &mut module.functions {
-        generic_signature(&f.type_params, &f.params, &f.ret, f.pure, &f.name, f.span)?;
+        generic_signature(&f.type_params, &f.params, &f.ret, &f.name, f.span)?;
         check_bounds(f)?;
+        if let Some(b) = f.bounds.first().filter(|_| f.pure) {
+            return Err(CompileError::new(
+                format!("`{}`: a pure function cannot have constraints on its type parameters yet (`{}` has one); without them it can be generic", f.name, b.param),
+                b.span,
+            ));
+        }
         BOUNDS.with(|b| *b.borrow_mut() = f.bounds.clone());
         let mut scopes = Scopes::new();
         for p in &f.params {
@@ -8125,15 +8131,9 @@ impl FnCtx<'_> {
 
 /// Checks a generic function's type parameters: each appears in the
 /// signature, and pure functions have none.
-fn generic_signature(tparams: &[String], params: &[Param], ret: &Type, pure: bool, name: &str, span: Span) -> Result<()> {
+fn generic_signature(tparams: &[String], params: &[Param], ret: &Type, name: &str, span: Span) -> Result<()> {
     if tparams.is_empty() {
         return Ok(());
-    }
-    if pure {
-        return Err(CompileError::new(
-            format!("`{name}`: a pure function cannot be generic yet"),
-            span,
-        ));
     }
     let mut used = Vec::new();
     params.iter().for_each(|p| p.ty.vars(&mut used));
@@ -9787,8 +9787,8 @@ fn mentions_rec(t: &Type, name: &str, seen: &mut Vec<Type>) -> bool {
 }
 
 /// Whether pure functions can use values of type `t`. `fields` gives a
-/// struct's fields. (A type parameter only occurs in a generic `portable`
-/// lib function: user pure functions cannot be generic.)
+/// struct's fields. (A type parameter of a generic function stands for types
+/// that a pure caller can use.)
 fn pure_type(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Option<Vec<StructField>>) -> Result<()> {
     pure_type_in(name, t, span, fields, &mut Vec::new())
 }
@@ -10879,7 +10879,8 @@ mod tests {
         err("function f<T>(x: T, y: int): bool { return x == y; }", "cannot be applied to `T` and `int`");
         err("function f<T>(x: T): T | #none { return x; }", "may stand for any type");
         err("type Either<A, B> = A | B; function f() { }", "may stand for any type");
-        err("pure function f<T>(x: T): T { return x; }", "cannot be generic");
+        ok("pure function f<T>(x: T): T { return x; }");
+        err("pure function f<T: number>(x: T): T { return x; }", "cannot have constraints on its type parameters yet");
         err("function f<T>(x: int): int { return x; }", "not used in its parameters");
         err("function f<t>(x: t): t { return x; }", "uppercase");
         err("function f<T, T>(x: T): T { return x; }", "listed twice");

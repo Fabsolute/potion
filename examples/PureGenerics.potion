@@ -1,0 +1,59 @@
+// Generic pure functions: one definition for every type. Pure code runs a
+// Rust copy for each set of types it calls them with; ordinary code, Erlang
+// and Elixir run them on the BEAM.
+module PureGenerics {
+    type Tree<T> = #leaf | (Tree<T>, T, Tree<T>);
+
+    export pure function count_if<T>(xs: list<T>, test: (T) => bool): int {
+        let n = 0;
+        for (const x in xs) {
+            if (test(x)) {
+                n += 1;
+            }
+        }
+        return n;
+    }
+
+    // Two functions as one, for any types that fit together.
+    export pure function compose<A, B, C>(f: (A) => B, g: (B) => C): (A) => C -> (x) => g(f(x));
+
+    // A sorted tree; `before` says what comes first.
+    pure function insert<T>(tree: Tree<T>, x: T, before: (T, T) => bool): Tree<T> -> match (tree) {
+        #leaf -> (#leaf, x, #leaf),
+        (left, y, right) -> before(x, y)
+            ? (insert(left, x, before), y, right)
+            : (left, y, insert(right, x, before)),
+    };
+
+    pure function to_list<T>(tree: Tree<T>, rest: list<T>): list<T> -> match (tree) {
+        #leaf -> rest,
+        (left, x, right) -> to_list(left, [x, ...to_list(right, rest)]),
+    };
+
+    export pure function sorted<T>(xs: list<T>, before: (T, T) => bool): list<T> {
+        let tree: Tree<T> = #leaf;
+        for (const x in xs) {
+            tree = insert(tree, x, before);
+        }
+        return to_list(tree, []);
+    }
+
+    // Fixed types on the outside: these run in Rust for every caller.
+    export pure function high_scores(scores: list<int>): (list<int>, int) {
+        return (sorted(scores, (a, b) => a > b), count_if(scores, (s) => s >= 100));
+    }
+
+    export pure function by_price(teas: list<(string, float)>): list<string> {
+        const name = (tea: (string, float)): string => {
+            const (n, _) = tea;
+            return n;
+        };
+        return List.map(sorted(teas, cheaper), compose(name, (n) => "${n}!"));
+    }
+
+    pure function cheaper(a: (string, float), b: (string, float)): bool {
+        const (_, x) = a;
+        const (_, y) = b;
+        return x < y;
+    }
+}

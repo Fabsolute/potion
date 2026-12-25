@@ -2,9 +2,10 @@
 
 Potion is young. Things that do not exist yet:
 
-- Generic functions (also with constraints) cannot be pure. A pure function
-  that takes or returns a function runs in Rust only when pure code calls
-  it ([why](pure-functions.md#lambdas-and-function-values)). Built-in types cannot
+- Pure functions cannot have constraints on their type parameters. A generic
+  pure function, and one that takes or returns a function, runs in Rust
+  only when pure code calls it
+  ([why](pure-functions.md#lambdas-and-function-values)). Built-in types cannot
   implement interfaces (lists, maps and streams implement only the lib's
   `Iterable`). A parameter pattern in a function's
   own head must fit every value of its type; to choose between cases,

@@ -78,7 +78,7 @@ module Impure {
 |---|---|---|---|
 | Types | `int`, `int64`, `float`, `bool`, `atom`, atom literal types (`#ok`), `string`, `bytes`, tuples, unions, structs (with fields of these types), `Option`, `Result`, lists, recursive types, [function types](#lambdas-and-function-values) | maps, interfaces, streams (`stream<T>`), structs that hold themselves (`struct Node(next: Option<Node>)`), `Json`, `Regex`, `Date`, `DateTime`, `Duration` | `pid`, `server<S>`, `ref<T>`, `Topic<K, M>`, `task<T>`, `Sql`, extern types, function types with `...` |
 | Statements | `let`, `const`, assignment (`=`, `+=`, `++`, `p.x += 1.0`, ...), `if`, `return`, `while`, `for (let i = 0; ...; ...)`, `for (const n in 1..9)`, `for (const x in xs)`, `break`, `continue`, labels, `const (a, b) = t;`, `let ... else`, `raise` | `try`, `defer` | `receive`, `send`, `spawn`, `spawn_link`, `link`, `unlink`, `receives` |
-| Expressions | arithmetic, bit operations (`&`, `\|`, `^`, `~`, `<<`, `>>`), comparisons, `==` on any of these types, `&&`, `!`, `c ? a : b` (also with `raise` on a side), casts, `match` and `if (const ...)` with any pattern on these types (list patterns too), `?`, building structs, fields, `[a, b]`, `[x, ...rest]`, `[...a, ...b]`, `[x in xs -> ...]`, `"${...}"` (of numbers, strings, `bool` and atom literal types), string patterns (`"GET " + path`), building `bytes[...]` (whole bytes), calls of pure functions and of `extern rust` functions (lists are `Vec`s there, strings `String`s), default parameters, named arguments, lambdas, functions as values, `\|>` with a lambda | `{x in xs -> [k]: v}`, `"${a}"` of an `atom`, `bytes[...]` patterns, generic pure functions | server calls, topics, timers (`cancel_timer`), extern functions of BEAM modules, `sql"..."` |
+| Expressions | arithmetic, bit operations (`&`, `\|`, `^`, `~`, `<<`, `>>`), comparisons, `==` on any of these types, `&&`, `!`, `c ? a : b` (also with `raise` on a side), casts, `match` and `if (const ...)` with any pattern on these types (list patterns too), `?`, building structs, fields, `[a, b]`, `[x, ...rest]`, `[...a, ...b]`, `[x in xs -> ...]`, `"${...}"` (of numbers, strings, `bool` and atom literal types), string patterns (`"GET " + path`), building `bytes[...]` (whole bytes), calls of pure functions and of `extern rust` functions (lists are `Vec`s there, strings `String`s), default parameters, named arguments, lambdas, functions as values, `\|>` with a lambda, generic functions | `{x in xs -> [k]: v}`, `"${a}"` of an `atom`, `bytes[...]` patterns, constraints on type parameters (`T: number`) | server calls, topics, timers (`cancel_timer`), extern functions of BEAM modules, `sql"..."` |
 | Lib `Int` | `abs`, `min`, `max`, `parse`, `to_string` | | |
 | Lib `Float` | `abs`, `min`, `max`, `parse`, `to_string`, `round`, `floor`, `ceil` | | |
 | Lib `Math` | all functions: `sqrt`, `pow`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`; the constant PI too | | |
@@ -124,8 +124,6 @@ module Impure {
   more than 1000 digits, text nested more than 100000 deep (more than 256
   moves to a dirty scheduler), and a string to write that is not UTF-8 (the
   BEAM raises, as `json:encode` does). Long texts take fuel.
-- A generic lib function marked `portable` (`Option.unwrap_or`) is compiled
-  once for each set of types it is called with.
 - A list in the NIF is shared, like on the BEAM: `[x, ...rest]` and the
   rest of a list cost nothing, `[...a, ...b]` copies `a`.
   A `for` over a list that a BEAM copy goes on from (a number left 64 bits)
@@ -256,6 +254,54 @@ module Rules {
 
 Example: [examples/PureLambdas.potion](../examples/PureLambdas.potion).
 
+## Generic pure functions
+
+```potion
+module Search {
+    export pure function count_if<T>(xs: list<T>, test: (T) => bool): int {
+        let n = 0;
+        for (const x in xs) {
+            if (test(x)) {
+                n += 1;
+            }
+        }
+        return n;
+    }
+
+    export pure function last<T>(xs: list<T>, or: T): T -> match (xs) {
+        [] -> or,
+        [x] -> x,
+        [_, ...rest] -> last(rest, or),
+    };
+
+    // Fixed types on the outside: runs in Rust for every caller.
+    export pure function report(marks: list<int>, names: list<string>): (int, string) ->
+        (count_if(marks, (m) => m >= 50), last(names, "nobody"));
+}
+```
+
+- They are written as [other generic functions](language.md#generics). Pure
+  code that calls one runs a Rust copy made for those types (`count_if` for
+  `int`), also when it is in another module or the lib.
+- There is no Rust copy for types that are only known when the program
+  runs. So, as for functions with [function
+  types](#lambdas-and-function-values), ordinary code, Erlang and Elixir run
+  a generic pure function as BEAM code, with values of any type (also ones
+  pure functions cannot use, such as a `pid<int>`), and it is compiled
+  twice. This holds without function types too (`last`). To run it in Rust,
+  call it from a pure function with fixed types (`report`).
+- A generic pure function that calls itself with ever larger types (`f<T>`
+  calling `f` with a `list<T>`), directly or through others, is a compile
+  error: it would need a Rust copy for each.
+- What native code cannot do with some types is an error where a pure
+  function calls it with them: a function that sorts its `list<T>`, or looks
+  for its smallest or largest element, with a `T` that holds `atom` values,
+  and one that compares its `T` values with a `T` that holds functions.
+- Constraints (`<T: number>`, `<T: json>`, `<T: Shape>`) are not possible
+  in pure functions yet.
+
+Example: [examples/PureGenerics.potion](../examples/PureGenerics.potion).
+
 ## How it is built
 
 `potion build` writes a Rust crate to `_build/native/<Module>/`, builds it
@@ -275,7 +321,7 @@ The first build downloads rustler from crates.io.
   module's crate, so the call stays native.
 - By default pure functions exist only in Rust; there is no BEAM copy in the
   `.beam`, except for functions that use `int` (next section), function
-  values or recursive types. Errors are
+  values or recursive types, and generic ones. Errors are
   raised from the NIF exactly as the BEAM would raise them:
   - `int64` overflow, or an argument that does not fit in 64 bits:
     `int_overflow`;

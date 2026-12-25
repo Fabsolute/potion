@@ -228,25 +228,32 @@ pub fn holds_struct(t: &Type) -> bool {
 /// ...)? Then it stays in Rust: a pure function with such a type in its
 /// signature has no NIF, and runs as BEAM code when the BEAM calls it.
 pub fn holds_fn(t: &Type) -> bool {
-    fn go(t: &Type, seen: &mut Vec<Type>) -> bool {
+    holds(t, &|t| matches!(t, Type::Fn(..)))
+}
+
+/// Does a value of type `t` hold one of a type that `is` says yes to?
+pub fn holds(t: &Type, is: &dyn Fn(&Type) -> bool) -> bool {
+    fn go(t: &Type, is: &dyn Fn(&Type) -> bool, seen: &mut Vec<Type>) -> bool {
+        if is(t) {
+            return true;
+        }
         match t {
-            Type::Fn(..) => true,
-            Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(|m| go(m, seen)),
-            Type::List(e) => go(e, seen),
+            Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(|m| go(m, is, seen)),
+            Type::List(e) => go(e, is, seen),
             Type::Struct(..) | Type::Rec(..) => {
                 if seen.contains(t) {
                     return false;
                 }
                 seen.push(t.clone());
                 match t {
-                    Type::Rec(..) => go(&t.unfold(), seen),
-                    _ => fields(t).iter().any(|(_, f)| go(f, seen)),
+                    Type::Rec(..) => go(&t.unfold(), is, seen),
+                    _ => fields(t).iter().any(|(_, f)| go(f, is, seen)),
                 }
             }
             _ => false,
         }
     }
-    go(t, &mut Vec::new())
+    go(t, is, &mut Vec::new())
 }
 
 /// `dyn Fn(&mut Cx, u32, A, B) -> R<C> + Send + Sync`.
@@ -471,6 +478,27 @@ pub fn variant(t: &Type, i: usize) -> String {
     format!("{}::V{i}", rust_type(t))
 }
 
+/// Is every value of type `from` one of type `to` (where [`fits`] asks for
+/// some value)?
+pub fn within(from: &Type, to: &Type) -> bool {
+    if norm(from) == norm(to) {
+        return true;
+    }
+    match (from, to) {
+        (Type::Void, _) => true,
+        (Type::Union(fs), _) => fs.iter().all(|f| within(f, to)),
+        (_, Type::Union(ts)) => ts.iter().any(|t| within(from, t)),
+        (Type::AtomLit(_), Type::Atom) => true,
+        (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| within(x, y)),
+        (Type::List(a), Type::List(b)) => within(a, b),
+        (Type::Struct(a, xs), Type::Struct(b, ys)) => a == b && xs.iter().zip(ys).all(|(x, y)| within(x, y)),
+        (Type::Rec(..), Type::Rec(..)) => false,
+        (_, Type::Rec(..)) => within(from, &unfold(to)),
+        (Type::Rec(..), _) => within(&unfold(from), to),
+        _ => false,
+    }
+}
+
 /// A value of type `from` can become one of type `to` (for a union to a
 /// type, if the value is the right member).
 pub fn fits(from: &Type, to: &Type) -> bool {
@@ -482,6 +510,8 @@ pub fn fits(from: &Type, to: &Type) -> bool {
         (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| fits(x, y)),
         (Type::List(a), Type::List(b)) => **a == Type::Void || **b == Type::Void || fits(a, b),
         (Type::Fn(ps, r), Type::Fn(qs, s)) => ps.len() == qs.len() && qs.iter().zip(ps).all(|(q, p)| fits(q, p)) && (fits(r, s) || **s == Type::Void),
+        // (`Page<int>` as a `Page<int | string>`.)
+        (Type::Struct(a, _), Type::Struct(b, _)) => a == b && fields(from).iter().zip(fields(to)).all(|((_, x), (_, y))| fits(x, &y)),
         (Type::Rec(..), _) => fits(&unfold(from), to),
         (_, Type::Rec(..)) => fits(from, &unfold(to)),
         (Type::Union(fs), _) => fs.iter().any(|f| fits(f, to)),
@@ -492,7 +522,7 @@ pub fn fits(from: &Type, to: &Type) -> bool {
 
 /// The member of `to` a value of type `from` (not a union) becomes.
 fn member_for(from: &Type, ms: &[Type]) -> Option<usize> {
-    ms.iter().position(|m| same(from, m)).or_else(|| ms.iter().position(|m| fits(from, m)))
+    ms.iter().position(|m| same(from, m)).or_else(|| ms.iter().position(|m| within(from, m))).or_else(|| ms.iter().position(|m| fits(from, m)))
 }
 
 /// `code`, a value of type `from`, as a value of type `to`.
@@ -548,13 +578,22 @@ pub fn conv(code: &str, from: &Type, to: &Type) -> String {
             let items: Vec<String> = a.iter().zip(b).enumerate().map(|(i, (f, t))| conv(&format!("{x}.{i}"), f, t)).collect();
             format!("{{ let {x} = {code}; {}({}) }}", rust_type(to), items.join(", "))
         }
+        (Type::Struct(a, _), Type::Struct(b, _)) if a == b => {
+            let x = format!("x{}", fresh());
+            let items: Vec<String> = fields(from).iter().zip(fields(to)).map(|((n, f), (_, t))| format!("f_{n}: {}", conv(&format!("{x}.f_{n}"), f, &t))).collect();
+            format!("{{ let {x} = {code}; {} {{ {} }} }}", rust_type(to), items.join(", "))
+        }
         _ => panic!("`{from}` does not fit `{to}`"),
     }
 }
 
 /// A type both `a` and `b` fit (for `==`).
 pub fn common(a: &Type, b: &Type) -> Type {
-    if fits(b, a) && !matches!(b, Type::Union(_)) || same(a, b) {
+    if within(b, a) {
+        a.clone()
+    } else if within(a, b) {
+        b.clone()
+    } else if fits(b, a) && !matches!(b, Type::Union(_)) || same(a, b) {
         a.clone()
     } else if fits(a, b) && !matches!(a, Type::Union(_)) {
         b.clone()
