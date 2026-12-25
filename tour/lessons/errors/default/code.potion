@@ -1,0 +1,22 @@
+module Main {
+    function name(user: map<string, string>): string {
+        return Map.get(user, "nick") ?? Map.get(user, "name") ?? "guest";
+    }
+
+    function port(text: string): int -> Int.parse(text) ?? 8080;
+
+    function discount(sum: int): int | #none -> sum > 100 ? 10 : #none;
+
+    function price(prices: map<string, int>, drink: string): int {
+        return Map.get(prices, drink) ?? raise "we have no ${drink}";
+    }
+
+    export function main(): (list<string>, list<int>, list<int>, int) {
+        return (
+            [name({"name": "Ada", "nick": "ace"}), name({"name": "Joe"}), name({})],
+            [port("4000"), port("0"), port("tea")],
+            [discount(200) ?? 0, discount(50) ?? 0],
+            price({"tea": 25}, "tea"),
+        );
+    }
+}

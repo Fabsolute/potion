@@ -80,6 +80,7 @@ folder = "errors"
 lessons = [
     "option",
     "result",
+    "default",
     "question-mark",
     "let-else",
     "raise-and-try",

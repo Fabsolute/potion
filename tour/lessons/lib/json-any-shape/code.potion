@@ -5,7 +5,7 @@ module Main {
         _ -> 0,
     };
 
-    function deepest(values: list<Json>): int -> List.map(values, depth) |> List.max() |> Option.unwrap_or(0);
+    function deepest(values: list<Json>): int -> List.map(values, depth) |> List.max() ?? 0;
 
     function name(value: Json): string -> match (value) {
         {"name": n: string} -> n,

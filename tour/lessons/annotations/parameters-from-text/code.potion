@@ -24,7 +24,7 @@ module Chat {
     export function answer(bot: unknown, user: string, text: string): string {
         for (const found in annotations<Command, (..., string) => string>(bot)) {
             if (const Ok(names) = fit(found.value.words, String.split(text, " "))) {
-                return Option.unwrap_or(found.call(names, user), "I do not understand ${text}");
+                return found.call(names, user) ?? "I do not understand ${text}";
             }
         }
         return "I do not know ${text}";
