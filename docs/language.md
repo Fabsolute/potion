@@ -1132,7 +1132,7 @@ module Drawing {
 - Default bodies and implementations may be written as
   [clauses](#clauses-and---bodies) with a signature, or with `->`. In a
   default body, `T.empty()` is the implementing struct's own function.
-- On the BEAM an interface value is the struct's own value (a map), and the
+- On the BEAM an interface value is the struct's own value (a record), and the
   interface is a module whose functions pass each call on to the struct's
   module: `'Potion.Shape':area(V)` calls `'Potion.Circle':area(V)`.
 - Interfaces cannot be read or written as [JSON](#json), nor used in pure
