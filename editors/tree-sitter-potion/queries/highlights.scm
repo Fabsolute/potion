@@ -74,6 +74,7 @@
 (sql_type_declaration "type" @keyword)
 (sql_type_declaration name: (identifier) @type)
 (sql_type_declaration "as" @keyword)
+(sql_type_modifiers (identifier) @type)
 (function_declaration name: (identifier) @function)
 (call_expression function: (identifier) @function)
 (remote_function module: (identifier) @type)

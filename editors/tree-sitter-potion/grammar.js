@@ -161,13 +161,17 @@ module.exports = grammar({
       '}',
     ),
 
-    // `type geometry;` (read as bytes), `type inet as string;`
+    // `type geometry;` (read as bytes), `type inet as string;`, and a
+    // struct for some modifiers: `type geometry(Point, 4326) as Geo.Point;`
     sql_type_declaration: $ => seq(
       'type',
       field('name', $.identifier),
+      optional(field('modifiers', $.sql_type_modifiers)),
       optional(seq('as', field('as', $.type))),
       ';',
     ),
+
+    sql_type_modifiers: $ => seq('(', commaSep1(choice($.identifier, $.integer)), ')'),
 
     dotted_name: $ => seq($.identifier, repeat1(seq('.', $.identifier))),
 
