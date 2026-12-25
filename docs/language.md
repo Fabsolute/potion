@@ -4155,8 +4155,10 @@ so it needs no files next to it.
 A project with a `[package]` section in `potion.toml` is a package that
 other Potion projects (and Erlang and Elixir projects) can use. Its
 declarations are in a namespace named after it: package `geo_tools` in
-`namespace GeoTools;` or below it, or one module named `GeoTools`. A
-project that lists it under `[dependencies]` calls it with no `extern`:
+`namespace GeoTools;` or below it, or one module named `GeoTools`
+(package `potion_postgres` is in `namespace Postgres;`: a leading
+`potion_` is left out). A project that lists it under `[dependencies]`
+calls it with no `extern`:
 
 ```potion
 // file: packages/Plan.potion
