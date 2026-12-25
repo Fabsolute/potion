@@ -2658,6 +2658,19 @@ fn erlang_and_elixir_files_in_projects() {
     assert_eq!(built.len(), if with_elixir { 2 } else { 1 });
     // Nothing changed: nothing is compiled again.
     assert!(potion::foreign::compile(&project, &src, &[]).unwrap().is_empty());
+    if with_elixir {
+        // Elixir code compiled against the bridges of a Potion whose values
+        // differ (its stamp had no `potion values` line before struct values
+        // were native records) is compiled again, once.
+        let stamp = project.output.join(".elixir-stamp");
+        let line = format!("potion values: {}\n", potion::release::POTION_ENV_VSN);
+        let text = std::fs::read_to_string(&stamp).unwrap();
+        assert!(text.contains(&line), "{text}");
+        std::fs::write(&stamp, text.replace(&line, "")).unwrap();
+        let again = potion::foreign::compile(&project, &src, &[]).unwrap();
+        assert!(again.len() == 1 && again[0].ends_with("src/greeter.ex"), "{again:?}");
+        assert!(potion::foreign::compile(&project, &src, &[]).unwrap().is_empty());
+    }
     let mut checks = vec!["'Potion.Shop':twice() =:= 42"];
     if with_elixir {
         checks.push("'Elixir.Greeter':hello() =:= 84");
