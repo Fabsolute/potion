@@ -4010,7 +4010,7 @@ module Shop {
         ("export function f(u: User): int { return u.agee; }", "struct `User` has no field or function `agee`"),
         ("export function f(u: User): User { return {...u, nam: \"x\"}; }", "struct `User` has no field or function `nam`"),
         ("export function f(u: User): User { return u.guest(); }", "the first parameter of `User.guest` is not a `User`"),
-        ("export function f(x: int): int { return x.abs(); }", "unknown module `x`"),
+        ("export function f(x: int): int { return x.abs(); }", "`.abs(...)` calls a function of a struct, and `int` is not one"),
         ("export function f(): int { const g = (x: int) => x; return g(x: 2); }", "a function value takes its arguments by position"),
         ("export pure function f(u: User, m: map<string, int>): int64 { return 1; }", "cannot use `map<string, int>` in a pure function yet"),
         ("type T = User | map<string, int>; export function f(t: T): int { return 1; }", "cannot be told apart at run time"),
@@ -8193,6 +8193,35 @@ module M {
     let src = "struct Cat(name: string) {}\nstruct Dog(name: string) {}\nmodule Q { export function f(x: Cat | Dog): string -> Json.encode(x); }";
     let message = compile_error(&[("Q.potion", src)], &potion::Options::default());
     assert!(message.contains("look alike in JSON (both objects)"), "{message}");
+}
+
+#[test]
+fn method_calls_on_values_that_are_not_structs() {
+    // A name in a pattern has the type of the whole value: the error says
+    // how to pick the member (it said "unknown module `s`").
+    let shape = "interface Shape for T { function area(s: T): float; }\nstruct Circle(r: float): Shape { export function area(c: Circle): float -> 3.0 * c.r * c.r; }\n";
+    let cases = [
+        (
+            format!("{shape}module U {{ export function f(v: Shape | #none): float -> match (v) {{ #none -> 0.0, s -> s.area() }}; }}"),
+            "`.area(...)` calls a function of a struct, and `#none | Shape` is not one: pick the `Shape` with a typed pattern first, as in `s: Shape -> s.area(...)`",
+        ),
+        (format!("{shape}struct Order(shape: Shape | #none);\nmodule U {{ export function f(o: Order): float -> o.shape.area(); }}"), "as in `x: Shape -> x.area(...)`"),
+        ("module U { export function f(n: int): int -> n.foo(); }".to_string(), "`.foo(...)` calls a function of a struct, and `int` is not one"),
+        ("module U { export function f(): int -> nothing.here(1); }".to_string(), "unknown module `nothing` (no `nothing.potion` found)"),
+    ];
+    for (src, want) in &cases {
+        let got = compile_error(&[("U.potion", src.as_str())], &potion::Options::default());
+        assert!(got.contains(want), "{src}\n  wanted: {want}\n  got: {got}");
+    }
+    // A module of the variable's name still wins, and a typed name works.
+    let src = format!(
+        "{shape}extern module lists {{ function reverse(xs: list<int>): list<int>; }}\n\
+         module U {{\n\
+             export function f(): list<int> {{ const lists = [1]; return lists.reverse(lists); }}\n\
+             export function g(v: Shape | #none): float -> match (v) {{ #none -> 0.0, s: Shape -> s.area() }};\n\
+         }}"
+    );
+    potion::compile_sources_with(vec![(PathBuf::from("U.potion"), src)], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
 }
 
 #[test]

@@ -3624,6 +3624,19 @@ impl FnCtx<'_> {
                 let sig = self.iface_fn_sig(m, func, None, span)?;
                 self.call(&format!("{m}.{func}"), &sig, args, scopes, span)?
             }
+            // `s.area()` where `s` is a variable but not a struct (a union,
+            // say), and no module has that name: a call on the value, whose
+            // type the error then names.
+            ExprKind::RemoteCall(m, _, _) if self.others.get(m.as_str()).is_none() && scopes.lookup(m.split('.').next().unwrap_or(m)).is_some() => {
+                let ExprKind::RemoteCall(m, f, args) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
+                let mut parts = m.split('.');
+                let mut recv = Expr::new(ExprKind::Var(parts.next().unwrap_or_default().to_string()), span);
+                for p in parts {
+                    recv = Expr::new(ExprKind::Field(Box::new(recv), p.to_string()), span);
+                }
+                e.kind = ExprKind::MethodCall(Box::new(recv), f, args);
+                return self.method_call(e, scopes);
+            }
             ExprKind::RemoteCall(m, func, args) => {
                 self.check_private(m, span)?;
                 let iface = self.others.get(m.as_str()).ok_or_else(|| {
@@ -4298,7 +4311,22 @@ impl FnCtx<'_> {
         let (s, sig) = match &rt {
             Type::Struct(s, _) => (s, self.method_sig(s, &f, span)?),
             Type::Interface(i, iargs) => (i, self.iface_fn_sig(i, &f, Some(iargs), span)?),
-            _ => return Err(CompileError::new(format!("`.{f}(...)` calls a function of a struct, and `{rt}` is not one"), recv.span)),
+            _ => {
+                // A union with a member that has the function: a typed
+                // pattern picks it (a name in a pattern has the type of the
+                // whole value, without the members other arms took).
+                let has = |m: &Type| match m {
+                    Type::Struct(s, _) => self.struct_sig(s).is_some_and(|sig| extern_tag(sig).is_none()) && self.method_sig(s, &f, span).is_ok(),
+                    Type::Interface(i, iargs) => self.iface_fn_sig(i, &f, Some(iargs), span).is_ok(),
+                    _ => false,
+                };
+                let hint = match (&rt, &recv.kind) {
+                    (Type::Union(ms), ExprKind::Var(n)) => ms.iter().find(|m| has(m)).map(|m| format!(": pick the `{m}` with a typed pattern first, as in `{n}: {m} -> {n}.{f}(...)`")),
+                    (Type::Union(ms), _) => ms.iter().find(|m| has(m)).map(|m| format!(": pick the `{m}` with a typed pattern first, as in `x: {m} -> x.{f}(...)`")),
+                    _ => None,
+                };
+                return Err(CompileError::new(format!("`.{f}(...)` calls a function of a struct, and `{rt}` is not one{}", hint.unwrap_or_default()), recv.span));
+            }
         };
         // The checked value stands in as a variable while the call is checked.
         let tmp = fresh("recv");

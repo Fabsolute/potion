@@ -533,6 +533,11 @@ module Matching {
   Patterns nest. A typed name inside a map value needs parentheses:
   `{tea: (t: int)}`, because `{tea: int}` would bind a name; that is an
   error that says so.
+- A plain name has the type of the whole value, also after arms that took
+  some of its members: in `match (v) { #none -> 0.0, s -> s.area() }` on a
+  `Shape | #none`, `s` is still a `Shape | #none`, and the call is an
+  error that says to pick the member with a typed name: `s: Shape ->
+  s.area()`.
 - `as` works on any pattern, also nested (`[(a, _) as first, ...rest]`) and
   in `let` and `let ... else`. The name has the type of what the pattern
   matched: in `Ok(n) as whole` on a `Result<int, string>`, `whole` is
