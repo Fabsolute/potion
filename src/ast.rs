@@ -193,6 +193,28 @@ impl Type {
     /// Whether no value has both types, as told by shallow run-time tests:
     /// the kind of term, a tuple's size, and atom names. Two lists (or maps) are
     /// never disjoint: the empty one belongs to both.
+    /// `unknown`: any value, which only `match` and `Unknown.to` look into.
+    pub fn unknown() -> Type {
+        Type::Native(UNKNOWN.into(), Vec::new())
+    }
+
+    pub fn is_unknown(&self) -> bool {
+        matches!(self, Type::Native(n, _) if n == UNKNOWN)
+    }
+
+    /// Whether `unknown` occurs in the type (not looking into recursive
+    /// types or structs).
+    pub fn has_unknown(&self) -> bool {
+        match self {
+            t if t.is_unknown() => true,
+            Type::List(e) | Type::Pid(e) | Type::Server(e) => e.has_unknown(),
+            Type::Map(k, v) => k.has_unknown() || v.has_unknown(),
+            Type::Tuple(ts) | Type::Union(ts) | Type::Native(_, ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) | Type::Rec(_, ts) => ts.iter().any(Type::has_unknown),
+            Type::Fn(ps, r) => ps.iter().any(Type::has_unknown) || r.has_unknown(),
+            _ => false,
+        }
+    }
+
     pub fn disjoint(a: &Type, b: &Type) -> bool {
         Type::disjoint_at(a, b, 0)
     }
@@ -206,8 +228,9 @@ impl Type {
     fn disjoint_at(a: &Type, b: &Type, depth: u32) -> bool {
         let disjoint = |x: &Type, y: &Type| Type::disjoint_at(x, y, depth);
         match (a, b) {
-            // A type parameter may stand for any type.
+            // A type parameter may stand for any type, and an `unknown` is one.
             (Type::Var(_), _) | (_, Type::Var(_)) => false,
+            (u, _) | (_, u) if u.is_unknown() => false,
             // A recursive type is looked into a few levels deep; past that
             // (or before its definition is known) it may overlap anything.
             (Type::Rec(..), _) | (_, Type::Rec(..)) => {
@@ -254,6 +277,9 @@ impl Type {
                 Type::Void => return Err("`void` cannot be part of a union".into()),
                 m => flat.push(m),
             }
+        }
+        if let Some(other) = flat.iter().find(|t| !t.is_unknown()).filter(|_| flat.iter().any(Type::is_unknown)) {
+            return Err(format!("`unknown` is already any value, so it cannot form a union (`unknown | {other}`): write `unknown`"));
         }
         if flat.contains(&Type::Atom) {
             flat.retain(|t| !matches!(t, Type::AtomLit(_)));
@@ -940,6 +966,9 @@ pub const ITERABLE: &str = "Iterable";
 /// The lib's interface of the structs a query takes as values
 /// (lib/SqlValue.potion): `interface SqlValue<Raw> for T`.
 pub const SQL_VALUE: &str = "SqlValue";
+
+/// The name of the type of any value (lib/Core.potion).
+pub const UNKNOWN: &str = "unknown";
 
 /// The prefix that marks a Rust path where a BEAM module name is expected
 /// (`ExternModule::beam_name`, shared extern modules).
@@ -1723,6 +1752,10 @@ pub enum ExprKind {
     /// its type arguments given by hand. The type checker replaces it by
     /// the call.
     TypeArgs(Box<Expr>, Vec<Type>),
+    /// `Unknown.to<T>(value)`, made by the type checker: `Ok(value)` if the
+    /// value is a `T` (checked deeply when the program runs), else an
+    /// `Error` that says what it is not.
+    IsType(Box<Expr>, Type),
     /// Explicit cast `(int) e` / `(int64) e` / `(float) e`. Casting a float to an
     /// integer type truncates toward zero; `(int64)` raises `int_overflow` when
     /// the value does not fit in 64 bits.
@@ -1930,7 +1963,7 @@ impl Expr {
     /// The direct subexpressions, in evaluation order.
     pub fn children(&self) -> Vec<&Expr> {
         match &self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::IsType(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) => vec![a],
             ExprKind::Receive(after) => after.iter().map(|a| &**a).collect(),
             ExprKind::Template(pieces) => pieces
                 .iter()
@@ -2029,7 +2062,7 @@ impl Expr {
     /// The direct subexpressions, mutable.
     pub fn children_mut(&mut self) -> Vec<&mut Expr> {
         match &mut self.kind {
-            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) => vec![a],
+            ExprKind::Unary(_, a) | ExprKind::ToFloat(a) | ExprKind::Cast(_, a) | ExprKind::TypeArgs(a, _) | ExprKind::IsType(a, _) | ExprKind::Field(a, _) | ExprKind::Try(a) | ExprKind::TryCatch(a) | ExprKind::Raise(a) | ExprKind::Spawn(a, _) | ExprKind::Typed(a, _) => vec![a],
             ExprKind::Receive(after) => after.iter_mut().map(|a| &mut **a).collect(),
             ExprKind::Template(pieces) => pieces
                 .iter_mut()

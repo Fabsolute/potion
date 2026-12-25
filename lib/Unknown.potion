@@ -1,0 +1,11 @@
+/// Values of type `unknown`, whose type is not known where they are used:
+/// a message of `receives unknown`, what an Erlang function gives.
+/// `match` takes one apart; `Unknown.to<T>(value)` checks that it is a `T`.
+module Unknown {
+    /// `Ok(value)` if `value` is a `T`, checked whole when the program runs
+    /// (each element of a list, each field of a generic struct), else an
+    /// `Error` that names the type. Nothing is converted: `1` is not a
+    /// `float`. `T` is a concrete type, and not a function, a process, a
+    /// `ref`, a `task` or a `stream`, which a value does not show.
+    export function to<T>(value: unknown): Result<T, string> -> raise "the compiler replaces each call of Unknown.to";
+}

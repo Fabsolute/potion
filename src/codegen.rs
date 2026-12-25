@@ -463,6 +463,7 @@ fn type_spec(l: usize, ty: &Type) -> String {
     match ty {
         Type::Native(n, _) if n == "Topic" => format!("{{type,{l},atom,[]}}"),
         Type::Native(n, _) if n == "regex" || n == "Sql" => format!("{{type,{l},tuple,any}}"),
+        Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{type,{l},term,[]}}"),
         Type::Native(n, _) if n == "stream" => format!("{{type,{l},function,[]}}"),
         Type::Native(n, _) if n == "task" => format!("{{type,{l},pid,[]}}"),
         Type::Native(..) => format!("{{type,{l},reference,[]}}"),
@@ -928,6 +929,7 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::Native(n, _) if n == "Sql" => sql_test(l, &var_v),
         Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, 0)]),
         Type::Native(n, _) if n == "task" => bif("is_pid"),
+        Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
         Type::Native(..) => bif("is_reference"),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, &var_v)),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, ps.len() as i128)]),
@@ -999,6 +1001,7 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::Native(n, _) if n == "Sql" => sql_test(l, v),
         Type::Native(n, _) if n == "stream" => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},0}}")]),
         Type::Native(n, _) if n == "task" => bif("is_pid"),
+        Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
         Type::Native(..) => bif("is_reference"),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, v)),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},{}}}", ps.len())]),
@@ -4044,6 +4047,16 @@ impl FnGen {
         let l = e.span.line;
         match &e.kind {
             ExprKind::TypeArgs(inner, _) => self.expr(inner, env),
+            // case Value of Tmp -> case <Tmp is a T> of true -> {ok, Tmp};
+            //   false -> {error, <<"...">>} end end
+            ExprKind::IsType(inner, ty) => {
+                let value = self.expr(inner, env);
+                let t = self.fresh_tmp();
+                let test = type_test(l, ty, &t, &self.checkers);
+                let ok = format!("{{tuple,{l},[{{atom,{l},ok}},{}]}}", var(l, &t));
+                let error = format!("{{tuple,{l},[{{atom,{l},error}},{}]}}", binary_lit(l, &format!("the value is not of type `{ty}`")));
+                format!("{{'case',{l},{value},[{{clause,{l},[{tv}],[],[{inner}]}}]}}", tv = var(l, &t), inner = if_bool(l, test, &[ok], &[error]))
+            }
             ExprKind::Receive(after) => self.receive(e, after.as_deref(), env),
             // begin V1 = <first value>, ..., <<"Hello ", (as text V1)/binary, ...>> end:
             // the values run once each, left to right.

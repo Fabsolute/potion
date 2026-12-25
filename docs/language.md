@@ -35,6 +35,7 @@ Comments start with `//` and run to the end of the line.
 | `map<K, V>` | `{tea: 3}`, `{"tea": 3}`, `{}` | map `#{tea => 3}` |
 | `#ok` | only the atom `ok` | atom |
 | `A \| B` | a value of type `A` or `B` | either |
+| `unknown` | any value, see [`unknown`](#unknown) | the value as it is |
 
 - `int` is unbounded, like Erlang integers, also in pure functions (see
   [pure functions](pure-functions.md#int-in-pure-functions)). `int64` is
@@ -432,6 +433,104 @@ module Shapes {
   with `unchecked`); a struct inside is checked only for being that struct.
 - Values on the BEAM are the same as without the name. Pure functions do not
   take recursive types yet.
+
+## `unknown`
+
+`unknown` is the type of any value, as `unknown` in TypeScript: a message
+that any process may send, what an Erlang function gives, a value kept
+for someone else. It is written by hand only, never worked out by the
+compiler:
+
+```potion
+struct Point(x: int, y: int);
+
+module Inbox {
+    export function describe(v: unknown): string {
+        return match (v) {
+            0 -> "zero",
+            n: int -> "the int ${n}",
+            s: string -> "the string ${s}",
+            Point(x, y) -> "a point",
+            (#ok, inner) -> "ok and something",
+            items: list<unknown> -> "a list of ${List.length(items)}",
+            _ -> "something else",
+        };
+    }
+
+    export function sum(v: unknown): Result<int, string> {
+        const numbers = Unknown.to<list<int>>(v)?;
+        return Ok(List.sum(numbers));
+    }
+
+    export function demo(): list<string> {
+        const values: list<unknown> = [0, 7, "tea", Point(1, 2), (#ok, 1.5), [1, 2]];
+        return List.map(values, describe);
+    }
+}
+```
+
+- Every value but `void` converts to `unknown`, also inside a list, a
+  tuple or a map: a `list<int>` is a `list<unknown>`. Nothing converts
+  back on its own.
+- An `unknown` is stored, passed, returned and compared with `==` and
+  `!=`. Nothing else works on one: no arithmetic, no `${...}`, no fields.
+- `match` looks into it, and needs `_` (or a name): an `unknown` can be any
+  value. What a pattern takes apart is `unknown` again (`inner` above), and
+  a list's elements and a map's values too. A struct pattern gives its
+  fields their types, for a struct that is not generic.
+- A typed pattern names a type that a guard checks whole when the program
+  runs: `int`, `float`, `bool`, `atom`, `string`, `bytes` (a `string`
+  pattern takes any binary), a struct that is not generic, `list<unknown>`,
+  `map<unknown, unknown>` and `pid<void>`, or a union of these. `xs:
+  list<int>` is an error: the elements would not be checked.
+- `Unknown.to<T>(value)` of the lib gives `Ok(value)` if the value is a
+  `T`, checked all the way down (each element of a list, the fields of a
+  generic struct, a recursive type), else an `Error` that names `T`.
+  Nothing is converted: `1` is not a `float`. `T` must be known where it
+  is called, and cannot be a function, a `pid`, a server, a `ref`, a
+  `task` or a `stream`, which a value does not show. It is called, not
+  used as a function value.
+- `unknown | int` is an error: `unknown` is already any value. A type
+  parameter may stand for `unknown`, which fits no constraint (`number`,
+  `json`, an interface).
+- What an `extern` function gives as `unknown` is not checked, and needs no
+  `unchecked`. `receives unknown` takes any message.
+- `unknown` has no JSON form (check it first: `Unknown.to<Json>(value)`),
+  and is not used in pure functions or `extern rust`.
+
+```potion
+// error: this `match` does not cover every `unknown`: add a `_ -> ...` arm
+module Wrong {
+    export function f(v: unknown): int {
+        return match (v) {
+            n: int -> n,
+        };
+    }
+}
+```
+
+```potion
+// error: a typed pattern on an `unknown` names a type that can be checked whole when the program runs, and `list<int>` cannot
+module Wrong {
+    export function f(v: unknown): int {
+        return match (v) {
+            xs: list<int> -> List.sum(xs),
+            _ -> 0,
+        };
+    }
+}
+```
+
+```potion
+// error: `Unknown.to` cannot check a `(int) => int`: what a function takes and gives cannot be checked
+module Wrong {
+    export function f(v: unknown): Result<(int) => int, string> {
+        return Unknown.to<(int) => int>(v);
+    }
+}
+```
+
+Example: [examples/Unknowns.potion](../examples/Unknowns.potion).
 
 ## match
 

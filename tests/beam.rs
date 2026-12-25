@@ -12542,3 +12542,126 @@ module Bit {
         assert!(err.contains(want), "{body}: {err}");
     }
 }
+
+#[test]
+fn unknown_values() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let example = read_example("Unknowns.potion");
+    let extra = r#"struct Pair(a: int, b: string);
+struct Box<T>(v: T);
+
+module K {
+    type Tree = list<Tree> | int;
+
+    export function wrap(n: int, xs: list<int>, m: map<string, int>): (unknown, list<unknown>, map<unknown, unknown>, (unknown, unknown)) {
+        return (n, xs, m, (n, "x"));
+    }
+
+    export function same(a: unknown, b: unknown): bool -> a == b && !(a != b);
+
+    export function pick(c: bool, v: unknown): unknown -> c ? 1 : v;
+
+    export function kind(v: unknown): atom {
+        return match (v) {
+            1 | 2 -> #small,
+            3..9 -> #digit,
+            "GET " + path -> #get,
+            f: float -> #float,
+            b: bool -> #bool,
+            a: atom -> #atom,
+            s: string -> #string,
+            Pair(a, _) -> #pair,
+            [] -> #empty,
+            [x, ...rest] -> #list,
+            m: map<unknown, unknown> -> #map,
+            p: pid<void> -> #pid,
+            (a, b) -> #two,
+            _ -> #other,
+        };
+    }
+
+    export function parts(v: unknown): unknown {
+        return match (v) {
+            (#ok, inner) -> inner,
+            [first, ..._] -> first,
+            _ -> #none,
+        };
+    }
+
+    export function to_int(v: unknown): Result<int, string> -> Unknown.to<int>(v);
+    export function to_int64(v: unknown): Result<int64, string> -> Unknown.to<int64>(v);
+    export function to_float(v: unknown): Result<float, string> -> Unknown.to<float>(v);
+    export function to_pairs(v: unknown): Result<list<Pair>, string> -> Unknown.to<list<Pair>>(v);
+    export function to_box(v: unknown): Result<Box<list<int>>, string> -> Unknown.to<Box<list<int>>>(v);
+    export function to_tree(v: unknown): Result<Tree, string> -> Unknown.to<Tree>(v);
+    export function to_map(v: unknown): Result<map<string, Option<int>>, string> -> Unknown.to<map<string, Option<int>>>(v);
+    export function to_json(v: unknown): Result<Json, string> -> Unknown.to<Json>(v);
+    export function to_any(v: unknown): Result<unknown, string> -> Unknown.to<unknown>(v);
+    export function generic<T>(x: T): unknown -> x;
+    export function box(n: int): Box<int> -> Box(n);
+    export function pair(): Pair -> Pair(1, "b");
+}
+"#;
+    let dir = out_dir("unknown_values");
+    build_files(&[("Unknowns.potion", &example), ("K.potion", extra)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Unknowns':demo() =:= {[<<\"the int 7\">>, <<\"the string tea\">>, <<\"a point at 1, 2\">>, <<\"an addition of two values\">>, <<\"a list of 3\">>, <<\"something else\">>], {ok, [1, 2, 3]}, {error, <<\"the value is not of type `list<int>`\">>}, {ok, #'Potion.Tagged':'Tagged'{tag = <<\"price\">>, value = 2.5}}}",
+            "'Potion.K':wrap(1, [2], #{<<\"a\">> => 3}) =:= {1, [2], #{<<\"a\">> => 3}, {1, <<\"x\">>}}",
+            "'Potion.K':same([1, {a}], [1, {a}]) andalso not 'Potion.K':same(1, 1.0)",
+            "'Potion.K':pick(true, x) =:= 1 andalso 'Potion.K':pick(false, x) =:= x",
+            "[small, digit, get, float, bool, atom, string, pair, empty, list, map, pid, two, other] =:= [ 'Potion.K':kind(V) || V <- [2, 5, <<\"GET /\">>, 1.5, true, ok, <<\"tea\">>, 'Potion.K':pair(), [], [1], #{}, self(), {1, 2}, {1, 2, 3}]]",
+            "'Potion.K':parts({ok, 5}) =:= 5 andalso 'Potion.K':parts([a, b]) =:= a andalso 'Potion.K':parts(7) =:= none",
+            "'Potion.K':to_int(5) =:= {ok, 5} andalso 'Potion.K':to_int(5.0) =:= {error, <<\"the value is not of type `int`\">>}",
+            "'Potion.K':to_int64(1 bsl 63) =:= {error, <<\"the value is not of type `int64`\">>} andalso 'Potion.K':to_int64(-1) =:= {ok, -1}",
+            "'Potion.K':to_float(1) =:= {error, <<\"the value is not of type `float`\">>}",
+            "'Potion.K':to_pairs(['Potion.K':pair()]) =:= {ok, ['Potion.K':pair()]} andalso element(1, 'Potion.K':to_pairs([1])) =:= error",
+            "'Potion.K':to_box('Potion.K':generic(#'Potion.Box':'Box'{v = [1, 2]})) =:= {ok, #'Potion.Box':'Box'{v = [1, 2]}}",
+            "element(1, 'Potion.K':to_box('Potion.K':box(1))) =:= error",
+            "'Potion.K':to_tree([1, [2, [3]]]) =:= {ok, [1, [2, [3]]]} andalso element(1, 'Potion.K':to_tree([1, a])) =:= error",
+            "'Potion.K':to_map(#{<<\"a\">> => {ok, 1}, <<\"b\">> => none}) =:= {ok, #{<<\"a\">> => {ok, 1}, <<\"b\">> => none}}",
+            "element(1, 'Potion.K':to_map(#{<<\"a\">> => 1})) =:= error",
+            "element(1, 'Potion.K':to_json(#{<<\"a\">> => [1, true, null]})) =:= ok",
+            "'Potion.K':to_any(self()) =:= {ok, self()}",
+        ],
+    );
+    let lost = "a typed pattern on an `unknown` names a type that can be checked whole when the program runs";
+    let cases: &[(&str, &str)] = &[
+        ("module U { export function f(v: unknown): int -> match (v) { n: int -> n }; }", "this `match` does not cover every `unknown`: add a `_ -> ...` arm"),
+        ("module U { export function f(v: unknown): int -> match (v) { xs: list<int> -> 1, _ -> 0 }; }", lost),
+        ("module U { export function f(v: unknown): int -> match (v) { n: int64 -> 1, _ -> 0 }; }", "a guard does not check its range"),
+        ("module U { export function f(v: unknown): int -> match (v) { t: (int, int) -> 1, _ -> 0 }; }", lost),
+        ("module U { export function f(v: unknown): int -> match (v) { p: pid<int> -> 1, _ -> 0 }; }", "the messages a process takes cannot be checked"),
+        ("struct B<T>(v: T); module U { export function f(v: unknown): int -> match (v) { b: B<int> -> 1, _ -> 0 }; }", "its fields are not checked"),
+        ("struct B<T>(v: T); module U { export function f(v: unknown): int -> match (v) { B(x) -> 1, _ -> 0 }; }", "`B` is generic, and what its fields hold cannot be checked from an `unknown`"),
+        ("module U { export function f(v: unknown): int -> match (v) { n: int -> n, n: int -> 2, _ -> 0 }; }", "this arm can never run"),
+        ("module U { export function f(v: unknown): int -> v + 1; }", "operator `+` cannot be applied to `unknown` and `int`"),
+        ("module U { export function f(v: unknown): string -> \"${v}\"; }", "`${...}` cannot put a `unknown` into a string"),
+        ("module U { export function f(v: unknown): int -> match (v) { (a, b) -> a, _ -> 0 }; }", "expected `int`, found `unknown`"),
+        ("module U { export function f(v: unknown | int) {} }", "`unknown` is already any value, so it cannot form a union (`unknown | int`)"),
+        ("module U { export function f(): unknown { return IO.println(\"x\"); } }", "expected `unknown`, found `void`"),
+        ("module U { export function f(v: pid<int>): pid<unknown> -> v; }", "expected `pid<unknown>`, found `pid<int>`"),
+        ("module U { export function f(v: unknown): Option<int> -> v; }", "found `unknown`"),
+        ("module U { export function g<T: number>(x: T): T -> x; export function f(v: unknown): unknown -> g(v); }", "here it is `unknown`"),
+        ("module U { export function g<T: json>(x: T): string -> Json.encode(x); export function f(v: unknown): string -> g(v); }", "it has no JSON form"),
+        ("module U { export function f(v: unknown): string -> Json.encode(v); }", "check it first, as in `Unknown.to<Json>(value)`"),
+        ("module U { export function f(v: unknown): Result<(int) => int, string> -> Unknown.to<(int) => int>(v); }", "`Unknown.to` cannot check a `(int) => int`: what a function takes and gives cannot be checked"),
+        ("module U { export function f(v: unknown): Result<list<pid<int>>, string> -> Unknown.to<list<pid<int>>>(v); }", "what a process takes cannot be checked"),
+        ("module U { export function f(v: unknown): Result<ref<#timer>, string> -> Unknown.to<ref<#timer>>(v); }", "what a `ref` is about cannot be checked"),
+        ("module U { export function f(v: unknown): Result<task<int>, string> -> Unknown.to<task<int>>(v); }", "what a `task` is about cannot be checked"),
+        ("module U { export function f(v: unknown): Result<stream<int>, string> -> Unknown.to<stream<int>>(v); }", "what a `stream` is about cannot be checked"),
+        ("module U { export function f<T>(v: unknown): Result<T, string> -> Unknown.to<T>(v); }", "the type parameter `T` is not known when the program runs"),
+        ("module U { export function f(v: unknown): Result<int, string> -> Unknown.to(v); }", "cannot tell what `T` is in this call of `Unknown.to`"),
+        ("module U { export pure function f(v: unknown): int -> 1; }", "cannot use `unknown` in a pure function"),
+        ("extern rust module std::cmp as Cmp { pure function max(a: unknown, b: int64): int64; } module U {}", "not `unknown`"),
+        ("module U { export function f(): void receives unknown { receive { n: int -> IO.println(\"int\") } } }", "this `receive` does not cover every `unknown`"),
+    ];
+    for (src, expected) in cases {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+}
