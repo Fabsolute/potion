@@ -121,6 +121,7 @@ title = "Larger programs"
 folder = "programs"
 lessons = [
     "files",
+    "short-names",
     "partial",
     "tests",
     "documentation",

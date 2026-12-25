@@ -1,0 +1,1 @@
+=> ((#ok, Tea(name: "sencha", cents: 380)), "4.18 euros", ["2.5 euros", "1.3 euros"])

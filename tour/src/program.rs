@@ -172,7 +172,7 @@ pub fn run(slot: u32, ebin: &Path, job: Job) -> Result<(), String> {
 fn compile(version: &Version, home: &Path, job: Job) -> Result<Vec<potion::CompileOutput>, potion::FileError> {
     let is = |f: &Path, ending: &str| f.to_string_lossy().ends_with(ending);
     let mut sources: Vec<(PathBuf, String)> = version.files.iter().filter(|(f, _)| is(f, ".potion")).cloned().collect();
-    if sources.iter().any(|(_, text)| text.lines().any(|l| l.trim() == "use PotionWeb;")) {
+    if sources.iter().any(|(_, text)| text.lines().any(|l| l.trim().strip_prefix("use PotionWeb").is_some_and(|l| l.starts_with([';', '.', ' '])))) {
         sources.extend(WEB.iter().map(|(f, text)| (PathBuf::from(f), text.to_string())));
     }
     let mut schema: Vec<(PathBuf, String)> = version.files.iter().filter(|(f, _)| is(f, ".sql")).cloned().collect();

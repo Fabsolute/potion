@@ -1,0 +1,30 @@
+use Json.decode;
+use Shop.Labels.of as label;
+use Shop.Prices as P;
+
+struct Tea(name: string, cents: int);
+
+module Main {
+    export function main(): (Result<Tea, string>, string, list<string>) {
+        const tea = decode<Tea>("{\"name\": \"sencha\", \"cents\": 380}");
+        return (
+            tea,
+            P.with_tip(380) |> label(),
+            List.map([250, 130], label),
+        );
+    }
+}
+
+// file: Shop/Prices.potion
+namespace Shop;
+
+module Prices {
+    export function with_tip(cents: int): int -> cents + cents / 10;
+}
+
+// file: Shop/Labels.potion
+namespace Shop;
+
+module Labels {
+    export function of(cents: int): string -> "${cents / 100.0} euros";
+}
