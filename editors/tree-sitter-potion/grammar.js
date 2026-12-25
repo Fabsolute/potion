@@ -9,20 +9,22 @@ const PREC = {
   and: 2,
   equality: 3,
   compare: 4,
-  pipe: 5,
+  // `a ?? b`: tighter than comparisons, looser than `|>`; right-associative.
+  fallback: 5,
+  pipe: 6,
   // `a | b`, `a ^ b`, `a & b`, `a << n`: tighter than `|>` and comparisons,
   // looser than `+ -`.
-  bit_or: 6,
-  bit_xor: 7,
-  bit_and: 8,
-  shift: 9,
-  additive: 10,
-  multiplicative: 11,
-  unary: 12,
+  bit_or: 7,
+  bit_xor: 8,
+  bit_and: 9,
+  shift: 10,
+  additive: 11,
+  multiplicative: 12,
+  unary: 13,
   // `f(x)?`; `try f(x)?` is `(try f(x))?`.
-  question: 13,
-  catch: 14,
-  call: 15,
+  question: 14,
+  catch: 15,
+  call: 16,
 };
 
 module.exports = grammar({
@@ -964,6 +966,7 @@ module.exports = grammar({
       $.conditional_expression,
       $.catch_expression,
       $.raise_expression,
+      $.fallback_expression,
       $.index_expression,
       $.field_expression,
       $.parenthesized_expression,
@@ -1152,6 +1155,14 @@ module.exports = grammar({
 
     // `try withdraw(100, -5)`: an error raised inside becomes a value.
     catch_expression: $ => prec(PREC.catch, seq('try', field('value', $._expression))),
+
+    // `Map.get(m, "port") ?? "8080"`: the value of the left side, or the
+    // right side when it has none (`?? raise "..."` too).
+    fallback_expression: $ => prec.right(PREC.fallback, seq(
+      field('left', $._expression),
+      '??',
+      field('right', $._expression),
+    )),
 
     // `raise "amount can't be negative"`
     raise_expression: $ => prec.right(0, seq('raise', field('value', $._expression))),

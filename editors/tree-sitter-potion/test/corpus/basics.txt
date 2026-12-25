@@ -6909,3 +6909,85 @@ server Cache(n: int) {
       (const_declaration
         (identifier)
         (integer)))))
+
+================================================================================
+Fallbacks with ??
+================================================================================
+
+module M {
+    function f(user: string | #none): bool {
+        const a = user??"guest";
+        const b = Map.get(m, "a") ?? Map.get(m, "b") ?? raise "none";
+        const c = (g()?)?;
+        return Int.parse(a) ?? 0 >= 50;
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (union_type
+                (type
+                  (identifier))
+                (type
+                  (atom))))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (fallback_expression
+              (identifier)
+              (string
+                (string_content))))
+          (let_statement
+            (identifier)
+            (fallback_expression
+              (call_expression
+                (remote_function
+                  (identifier)
+                  (identifier))
+                (argument_list
+                  (identifier)
+                  (string
+                    (string_content))))
+              (fallback_expression
+                (call_expression
+                  (remote_function
+                    (identifier)
+                    (identifier))
+                  (argument_list
+                    (identifier)
+                    (string
+                      (string_content))))
+                (raise_expression
+                  (string
+                    (string_content))))))
+          (let_statement
+            (identifier)
+            (try_expression
+              (parenthesized_expression
+                (try_expression
+                  (call_expression
+                    (identifier)
+                    (argument_list))))))
+          (return_statement
+            (binary_expression
+              (fallback_expression
+                (call_expression
+                  (remote_function
+                    (identifier)
+                    (identifier))
+                  (argument_list
+                    (identifier)))
+                (integer))
+              (integer))))))))
