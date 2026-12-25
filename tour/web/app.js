@@ -57,7 +57,7 @@ function paintCode(code, at, out, inHole) {
       continue;
     }
     let kind = comment ? (/^\/\/ (?:file: |version )/.test(text) && /(?:^|\n)$/.test(code.slice(0, m.index)) ? "part" : "comment") : atom ? "atom" : number ? "number" : null;
-    if (word) kind = KEYWORDS.has(word) || (word === "sql" && code[m.index + 3] === '"') ? "keyword" : TYPES.has(word) || /^[A-Z]/.test(word) ? "type" : null;
+    if (word) kind = KEYWORDS.has(word) || (word === "sql" && code[m.index + 3] === '"') ? "keyword" : (TYPES.has(word) && code[m.index - 1] !== ".") || /^[A-Z]/.test(word) ? "type" : null;
     if (kind === null) continue;
     out.append(code.slice(end, m.index), span(`t-${kind}`, text));
     end = m.index + text.length;
