@@ -8,6 +8,7 @@
 
 mod project;
 mod resolve;
+mod sqlnav;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -374,7 +375,8 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                 let here = uri_to_path(&tdp.text_document.uri);
                 // Typed `.` with nothing known after it (`3.`): no keyword list.
                 let after_dot = p.context.as_ref().and_then(|c| c.trigger_character.as_deref()) == Some(".");
-                let items = in_string_text(text, tdp).then(Vec::new)
+                let items = sql_completions(docs, text, tdp)
+                    .or_else(|| in_string_text(text, tdp).then(Vec::new))
                     .or_else(|| match_case_completions(text, here.as_deref(), tdp))
                     .or_else(|| spread_completions(text, here.as_deref(), tdp))
                     .or_else(|| keyword_completions(text, here.as_deref(), tdp))
@@ -502,6 +504,10 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     Some(Location { uri: path_to_uri(&path)?, range: token_range(&text, &tok) })
                 });
                 if let Some(loc) = sigil {
+                    return serde_json::to_value(GotoDefinitionResponse::Scalar(loc)).unwrap();
+                }
+                // In `sql"..."`: a table, a column, a function, an alias.
+                if let Some(loc) = sql_definition(docs, &tdp) {
                     return serde_json::to_value(GotoDefinitionResponse::Scalar(loc)).unwrap();
                 }
                 // `App.Db.all(...)`: the lib's `SqlDatabase`, which gives
@@ -3390,6 +3396,54 @@ fn alias_rename(docs: &Docs, tdp: &TextDocumentPositionParams, new_name: &str) -
     )
 }
 
+/// The `[sql]` schema of the project of `path`, if `text` has a query.
+fn sql_schema_of(docs: &Docs, path: &Path, text: &str) -> Option<sqlnav::Schema> {
+    if !text.contains("sql\"") {
+        return None;
+    }
+    let open: Vec<(PathBuf, String)> = docs.iter().filter_map(|(u, t)| Some((uri_to_path(&Uri::from_str(u).ok()?)?, t.clone()))).collect();
+    sqlnav::schema(path, text, &open)
+}
+
+fn sql_definition(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<Location> {
+    let text = docs.get(&tdp.text_document.uri.to_string())?;
+    let path = uri_to_path(&tdp.text_document.uri)?;
+    let line0 = tdp.position.line as usize;
+    let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
+    if !sqlnav::in_query(text, line0, col) {
+        return None;
+    }
+    let schema = sql_schema_of(docs, &path, text)?;
+    let p = sqlnav::definition(&schema, text, &path, line0, col)?;
+    let target = file_text(docs, &p.file)?;
+    let line = target.lines().nth(p.line - 1).unwrap_or("");
+    let utf16 = |c: usize| line.chars().take(c).map(char::len_utf16).sum::<usize>() as u32;
+    let range = Range::new(Position::new(p.line as u32 - 1, utf16(p.col)), Position::new(p.line as u32 - 1, utf16(p.col + p.len)));
+    Some(Location { uri: path_to_uri(&p.file)?, range })
+}
+
+fn sql_completions(docs: &Docs, text: &str, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
+    let path = uri_to_path(&tdp.text_document.uri)?;
+    let line0 = tdp.position.line as usize;
+    let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
+    if !sqlnav::in_query(text, line0, col) {
+        return None;
+    }
+    let schema = sql_schema_of(docs, &path, text)?;
+    let items = sqlnav::completions(&schema, text, line0, col)?;
+    Some(
+        items
+            .into_iter()
+            .map(|(label, detail, table)| CompletionItem {
+                label,
+                kind: Some(if table { CompletionItemKind::STRUCT } else { CompletionItemKind::FIELD }),
+                detail: Some(detail),
+                ..Default::default()
+            })
+            .collect(),
+    )
+}
+
 fn project_occurrences(
     docs: &Docs,
     here: &Path,
@@ -3420,6 +3474,10 @@ fn type_name(t: &potion::ast::Type) -> String {
 /// compiler bound it, narrowed by its pattern), a function's signature, or a
 /// type declaration.
 fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<Hover> {
+    // In `sql"..."`: what the name is in the schema.
+    if let Some(value) = path.filter(|_| sqlnav::in_query(text, line0, col)).and_then(|p| sqlnav::hover(&sql_schema_of(docs, p, text)?, text, line0, col)) {
+        return Some(Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range: None });
+    }
     // `r"\d+"`: the sigil's declaration in Core.
     if let Some(sigil) = sigil_at(text, line0, col) {
         let shown = sigil_hover(&sigil)?;
@@ -5626,6 +5684,43 @@ mod tests {
         let col = |line: usize, needle: &str| src.lines().nth(line).unwrap().find(needle).unwrap() + 1;
         assert_eq!(hover_text(src, 0, col(0, "run")).unwrap(), "Command.run: (..., string) => string");
         assert_eq!(hover_text(src, 3, col(3, "g:")).unwrap(), "g: (int, ...) => int");
+    }
+
+    #[test]
+    fn names_in_sql_queries() {
+        let path = std::fs::canonicalize("../../examples/sql/src/Queries.potion").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let uri = path_to_uri(&path).unwrap();
+        let docs = Docs::from([(uri.to_string(), text.clone())]);
+        let at = |needle: &str, off: usize| {
+            let (l, line) = text.lines().enumerate().find(|(_, t)| t.contains(needle) && !t.trim_start().starts_with("//")).unwrap();
+            TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(l as u32, (line.find(needle).unwrap() + off) as u32) }
+        };
+        let def = |needle: &str, off: usize| {
+            let loc = sql_definition(&docs, &at(needle, off)).unwrap_or_else(|| panic!("{needle}"));
+            (loc.uri.to_string().rsplit('/').next().unwrap().to_string(), loc.range.start.line + 1)
+        };
+        assert_eq!(def("            from users", 17), ("001_users.sql".to_string(), 3));
+        assert_eq!(def("where age >=", 7), ("001_users.sql".to_string(), 7));
+        assert_eq!(def("select u.name", 9), ("001_users.sql".to_string(), 5));
+        assert_eq!(def("o.user_id", 3), ("002_orders.sql".to_string(), 3));
+        assert_eq!(def("select id, name, similarity(", 18), ("Sql.potion".to_string(), 8));
+        assert_eq!(def("select u.name", 7).0, "Queries.potion");
+        let shown = |needle: &str, off: usize| {
+            let p = at(needle, off);
+            match hover(&docs, Some(&path), &text, p.position.line as usize, p.position.character as usize).map(|h| h.contents) {
+                Some(HoverContents::Markup(m)) => m.value,
+                _ => String::new(),
+            }
+        };
+        assert!(shown("where age >=", 7).contains("users.age integer not null"));
+        assert!(shown("count(o.id)", 1).contains("A Postgres built-in function"));
+        // completion: the columns of the query's table, then the tables
+        let p = at("sql\"select id, name from users where name like", 39);
+        let labels: Vec<String> = sql_completions(&docs, &text, &p).unwrap().into_iter().map(|i| i.label).collect();
+        assert!(labels.starts_with(&["id".to_string(), "name".to_string()]) && labels.contains(&"orders".to_string()), "{labels:?}");
+        // not in a query
+        assert!(sql_definition(&docs, &at("export function adults", 20)).is_none());
     }
 
     #[test]
