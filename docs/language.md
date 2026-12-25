@@ -709,14 +709,18 @@ module Shapes {
   modules write `Shapes.Circle(2.0)`, as they [call](#calling-other-modules)
   functions. In values and patterns, a struct that the module sees by the
   same name comes before `Core`'s patterns; in a type, `Name(...)` is always
-  a pattern.
-- `Core` has three, which every module knows by name: `pattern Ok<T>(value:
+  a pattern. With a `struct Crash(...)` of the program, `Crash(why)` is that
+  struct and `Core.Crash(why)` the pattern; an error that comes of it says
+  so.
+- `Core` has four, which every module knows by name: `pattern Ok<T>(value:
   T) -> (#ok, value);`, `pattern Error<E>(reason: E) -> (#error,
-  reason);` and `pattern Down<K>(key: K, reason: ExitReason) -> (#down,
-  key, reason);`, what a [monitor](#monitors) sends. `Result<T, E>` is
-  `Ok(T) | Error(E)`, `Option<T>` is `Ok(T) | #none`, and `Down<K>` is
-  `Down(K, ExitReason)`. A module's own `pattern Ok` comes before `Core`'s,
-  which is then `Core.Ok(...)`.
+  reason);`, and for [monitors](#monitors) `pattern Down<K>(key: K,
+  reason: ExitReason) -> (#down, key, reason);` and `pattern
+  Crash(reason: string) -> (#crash, reason);`. `Result<T, E>` is `Ok(T) |
+  Error(E)`, `Option<T>` is `Ok(T) | #none`, `Down<K>` is `Down(K,
+  ExitReason)`, and `ExitReason` is `#normal | #shutdown | #noproc |
+  Crash(string)`. A module's own `pattern Ok` comes before `Core`'s, which
+  is then `Core.Ok(...)`.
 - A pattern and a `type` may have the same name, as `Down` has: `Down<K>`
   (with `<...>`) is the type, `Down(...)` the pattern.
 - `pattern` is a word only before a name: `const pattern = 1;` still works.
@@ -1444,7 +1448,7 @@ module Pair {
   ends the caller with `noproc`, as on the BEAM; `spawn_link` cannot
   miss that way.
 - A server with `terminate` traps exits, but behaves as without: a linked
-  process that crashes ends it (`terminate` gets `(#crash, text)`), one
+  process that crashes ends it (`terminate` gets `Crash(text)`), one
   that ends normally is ignored, and after `unlink` an exit already
   waiting does not end it.
 - Not in pure functions.
@@ -1580,10 +1584,11 @@ module Watch {
   compile. Erlang's `DOWN` message and its reference stay hidden.
 - `reason` is an `ExitReason`: `#normal` (the process's function
   returned), `#shutdown` (stopped, as by its supervisor), `#noproc` (it was
-  not running, or its node is gone), or `(#crash, why)`, the error as text
-  (`(#crash, "badarith")`, `(#crash, "killed")`). A `receive` can tell
-  them apart: `Down(what, #normal) -> ...`, `Down(what, (#crash, why)) ->
-  ...`, `Down(what, _) -> ...`.
+  not running, or its node is gone), or `Crash(why)`, the error as text
+  (`Crash("badarith")`, `Crash("killed")`), a pattern of lib/Core.potion
+  for `(#crash, why)`. A `receive` can tell them apart: `Down(what,
+  #normal) -> ...`, `Down(what, Crash(why)) -> ...`, `Down(what, _) ->
+  ...`.
 - If the process is already gone, the message comes at once with
   `#noproc`.
 - `monitor` gives a `ref<#monitor>`; after `demonitor(m)` no message of it
@@ -2727,7 +2732,7 @@ module Shop {
   exported, no return value) runs when the server ends, with its last
   state: `#normal` when it closed for being idle (see `idle_timeout`
   below), `#shutdown` when it was stopped or its supervisor stopped, and
-  `(#crash, text)` after an error in its own code (with the last state it
+  `Crash(text)` after an error in its own code (with the last state it
   returned) or when a linked process crashed. It does not run when the
   process is killed (`exit(Pid, kill)`), so it is no place for anything
   that must not be lost. A server with `terminate` traps exits; this does

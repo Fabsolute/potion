@@ -116,11 +116,16 @@ module Core {
     /// timed-out `call`, `#throw`) and the error's text.
     export type Failure = (#error | #exit | #throw, string);
 
+    /// A process that ended because of an error: `Crash(why)`, with the
+    /// error as text (`Crash("badarith")`), is `(#crash, why)`, as a value,
+    /// in patterns (`Down(what, Crash(why)) -> ...`) and in types.
+    export pattern Crash(reason: string) -> (#crash, reason);
+
     /// Why a process that `monitor` watched ended: `#normal` (its function
     /// returned), `#shutdown` (stopped, as by its supervisor), `#noproc` (it
-    /// was not running, or its node is gone), or `(#crash, why)` with the
-    /// error as text.
-    export type ExitReason = #normal | #shutdown | #noproc | (#crash, string);
+    /// was not running, or its node is gone), or `Crash(why)`, after an
+    /// error.
+    export type ExitReason = #normal | #shutdown | #noproc | Crash(string);
 
     /// What `monitor(target, key)` sends when `target` ends: `Down(key,
     /// reason)` is `(#down, key, reason)`, as a value, in patterns

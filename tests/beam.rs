@@ -5673,11 +5673,12 @@ fn monitors() {
         function next(): Option<(atom, ExitReason)> receives #tick | Down<atom> {\n\
             return receive { #tick -> next(), Down(k, r) -> Ok((k, r)), after 1000 -> #none };\n\
         }\n\
-        // `Down` is a pattern of Core: a value too, and the tuple it stands for.\n\
-        export function made(): (Down<string>, bool) {\n\
-            const d = Down(\"x\", (#crash, \"why\"));\n\
+        // `Down` and `Crash` are patterns of Core: values too, and the tuples they stand for.\n\
+        export function made(): (Down<string>, bool, string) {\n\
+            const d = Down(\"x\", Crash(\"why\"));\n\
             const Down(_, reason) = d;\n\
-            return (d, match ((#down, \"y\", #normal)) { Down(\"y\", #normal) -> reason != #normal, _ -> false });\n\
+            const Down(_, Crash(why)) = (#down, \"z\", (#crash, \"w\"));\n\
+            return (d, match ((#down, \"y\", #normal)) { Down(\"y\", #normal) -> reason != #normal, _ -> false }, why);\n\
         }\n\
         // A process already gone: `#noproc` at once.\n\
         export function gone(): Option<(atom, ExitReason)> receives #tick | Down<atom> {\n\
@@ -5709,7 +5710,7 @@ fn monitors() {
             "'Potion.Monitors':demo() =:= {[<<\"ada\">>, <<\"bob\">>], [<<\"bob\">>], {ok, {<<\"divide\">>, {crash, <<\"badarith\">>}}}}",
             "'Potion.Monitors':quiet() =:= none",
             "'Potion.Monitors':story() =:= {<<\"divide crashed: badarith\">>, <<\"one went fine\">>}",
-            "'Potion.Watch':made() =:= {{down, <<\"x\">>, {crash, <<\"why\">>}}, true}",
+            "'Potion.Watch':made() =:= {{down, <<\"x\">>, {crash, <<\"why\">>}}, true, <<\"w\">>}",
             "'Potion.Watch':gone() =:= {ok, {gone, noproc}}",
             "'Potion.Watch':dropped() =:= none",
             "'Potion.Watch':normal() =:= {ok, {s, normal}}",
@@ -5732,6 +5733,29 @@ fn monitors() {
         &dir,
     );
     assert_erlang(&dir, &["'Potion.Own':f() =:= <<\"mine\">>"]);
+    // A module's own `pattern Crash` comes before Core's, which is then
+    // `Core.Crash(...)`; a struct of the program named `Crash` hides it too,
+    // and the errors say so.
+    let dir = out_dir("monitors_crash");
+    build_files(
+        &[(
+            "Own.potion",
+            "module Own {\n    pattern Crash(code: int) -> (#crashed, code);\n\n    \
+             export function f(): (int, string) {\n        const Crash(n) = Crash(3);\n        const r: ExitReason = Core.Crash(\"x\");\n        \
+             return (n, match (r) { Core.Crash(why) -> why, _ -> \"\" });\n    }\n}\n",
+        )],
+        &potion::Options::default(),
+        &dir,
+    );
+    assert_erlang(&dir, &["'Potion.Own':f() =:= {3, <<\"x\">>}"]);
+    let hides = "(`Crash(...)` here is the struct `Crash`, which hides `Core`'s pattern `Crash`: write `Core.Crash(...)` for it)";
+    for src in [
+        "module U { export function f(d: Down<string>): string { return match (d) { Down(what, Crash(why)) -> why, _ -> \"\" }; } }",
+        "module U { export function f(): ExitReason { return Crash(\"y\"); } }",
+    ] {
+        let message = compile_error(&[("Crash.potion", "struct Crash(why: string);"), ("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(hides), "{src}: {message}");
+    }
     let cases: &[(&str, &str)] = &[
         ("module U { function w() {} export function f() { monitor(spawn w(), #k); } }", "`monitor` sends `Down<#k>` to this process when the other one ends, and `f` takes no messages: write `receives Down<#k>`"),
         ("module U { function w() {} export function f() receives #tick { monitor(spawn w(), #k); } }", "and it takes `#tick`: add `| Down<#k>` to the messages it takes"),
@@ -6693,7 +6717,7 @@ server Keeper(log: pid<string>, count: int = 0) {
 
     function terminate(state: Keeper, reason: ExitReason) {
         send(state.log, match (reason) {
-            (#crash, text) -> "crash: ${text}",
+            Crash(text) -> "crash: ${text}",
             _ -> "other",
         });
     }

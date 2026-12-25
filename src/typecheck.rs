@@ -2521,7 +2521,7 @@ impl FnCtx<'_> {
                     ExprKind::Map(entries) => shorthand_hint(err, entries),
                     _ => err,
                 })?;
-                return Err(CompileError::new(format!("this pattern can never match a `{vt}`"), span));
+                return Err(never_matches(pattern, &vt, span));
             }
         };
         match else_body {
@@ -5242,7 +5242,7 @@ impl FnCtx<'_> {
                     seen.push(name);
                 }
                 let Some(bound) = self.bind_pat(p, &vt, &inner)? else {
-                    return Err(CompileError::new(format!("this pattern can never match a `{vt}`"), p.span().unwrap_or(span)));
+                    return Err(never_matches(p, &vt, p.span().unwrap_or(span)));
                 };
                 for (name, t) in &bound {
                     if let Some((_, at)) = p.names().into_iter().find(|(n, _)| n == name) {
@@ -5435,9 +5435,7 @@ impl FnCtx<'_> {
                 }
                 seen.push(name);
             }
-            let bound = self
-                .bind_pat(&mut src.pattern, &et, inner)?
-                .ok_or_else(|| CompileError::new(format!("this pattern can never match a `{et}`"), src.span))?;
+            let bound = self.bind_pat(&mut src.pattern, &et, inner)?.ok_or_else(|| never_matches(&src.pattern, &et, src.span))?;
             for (name, s) in src.pattern.names() {
                 if let Some((_, t)) = bound.iter().find(|(n, _)| n == name) {
                     record(name, s, t);
@@ -5545,9 +5543,7 @@ impl FnCtx<'_> {
                 }
                 seen.push(name);
             }
-            let bound = self
-                .bind_pat(&mut arm.pattern, &vt, scopes)?
-                .ok_or_else(|| CompileError::new(format!("this pattern can never match a `{vt}`"), arm.span))?;
+            let bound = self.bind_pat(&mut arm.pattern, &vt, scopes)?.ok_or_else(|| never_matches(&arm.pattern, &vt, arm.span))?;
             for (name, s) in arm.pattern.names() {
                 if let Some((_, t)) = bound.iter().find(|(n, _)| n == name) {
                     record(name, s, t);
@@ -8667,6 +8663,65 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
     }
 }
 
+/// "this pattern can never match a `t`", saying when a struct of the program
+/// in `p` hides a pattern of `Core` that would (`Crash(why)` with a
+/// `struct Crash(...)` of the program, on an `ExitReason`).
+fn never_matches(p: &Pattern, t: &Type, span: Span) -> CompileError {
+    let hint = hidden_core_pattern(p, t).map(|n| hides_core(&n)).unwrap_or_default();
+    CompileError::new(format!("this pattern can never match a `{t}`{hint}"), span)
+}
+
+/// The words for struct `name` of the program hiding `Core`'s pattern of
+/// that name.
+fn hides_core(name: &str) -> String {
+    format!(" (`{name}(...)` here is the struct `{name}`, which hides `Core`'s pattern `{name}`: write `Core.{name}(...)` for it)")
+}
+
+/// Whether struct `name` (its full name) has the name of a pattern of
+/// `Core` whose shape (`(#crash, ...)`) `t` has.
+fn hides_core_in(name: &str, t: &Type) -> bool {
+    let short = name.rsplit('.').next().unwrap_or(name);
+    let core = crate::builtin::core_unresolved().patterns.iter().find(|d| d.name == short);
+    let tag = core.and_then(|d| match &d.body.kind {
+        ExprKind::Tuple(items) => match items.first().map(|e| &e.kind) {
+            Some(ExprKind::Atom(a)) => Some(a.clone()),
+            _ => None,
+        },
+        _ => None,
+    });
+    tag.is_some_and(|tag| has_tag(t, &tag))
+}
+
+/// The name of a struct pattern in `p` that hides a pattern of `Core` on a
+/// `t` (see [`never_matches`]).
+fn hidden_core_pattern(p: &Pattern, t: &Type) -> Option<String> {
+    let found = |p: &Pattern| hidden_core_pattern(p, t);
+    match p {
+        Pattern::Struct(name, fields, _) => {
+            if hides_core_in(name, t) {
+                return Some(name.rsplit('.').next().unwrap_or(name).to_string());
+            }
+            fields.iter().find_map(|(_, p)| found(p))
+        }
+        Pattern::Tuple(items, _) | Pattern::Or(items, _) => items.iter().find_map(found),
+        Pattern::List(items, rest, _) => items.iter().chain(rest.as_deref()).find_map(found),
+        Pattern::Map(entries, rest, _) => entries.iter().map(|(_, p)| p).chain(rest.as_deref()).find_map(found),
+        Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => found(p),
+        _ => None,
+    }
+}
+
+/// Whether `t` has a tuple whose first element is the atom `tag`, anywhere.
+fn has_tag(t: &Type, tag: &str) -> bool {
+    match t {
+        Type::Tuple(ts) => matches!(ts.first(), Some(Type::AtomLit(a)) if a == tag) || ts.iter().any(|t| has_tag(t, tag)),
+        Type::Union(ts) | Type::Struct(_, ts) | Type::Native(_, ts) => ts.iter().any(|t| has_tag(t, tag)),
+        Type::List(e) | Type::Pid(e) => has_tag(e, tag),
+        Type::Map(k, v) => has_tag(k, tag) || has_tag(v, tag),
+        _ => false,
+    }
+}
+
 /// Wraps an `int` expression so it evaluates to a `float`.
 fn to_float(e: &mut Expr) {
     let span = e.span;
@@ -8688,6 +8743,8 @@ fn expect_type(expected: &Type, found: &Type, span: Span) -> Result<()> {
                 let short = n.rsplit('.').next().unwrap_or(n);
                 format!(" (a map is not a struct: build one with `{short}(...)`, or copy one with `{{...value, field: ...}}`)")
             }
+            // `Crash("x")` with a `struct Crash(...)` of the program.
+            (_, Type::Struct(n, _)) if hides_core_in(n, expected) => hides_core(n.rsplit('.').next().unwrap_or(n)),
             // A type argument that would widen, but may not.
             (Type::Struct(a, xs), Type::Struct(b, ys)) if a == b && xs.len() == ys.len() => {
                 let short = a.rsplit('.').next().unwrap_or(a);

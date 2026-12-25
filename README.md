@@ -92,7 +92,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Results.potion](examples/Results.potion) | union types, `match`, `?` and `let ... else` |
 | [examples/Generics.potion](examples/Generics.potion) | generic functions and types, `Result` and `Option`; a generic struct holding a function (`Handler<T>`, whose `T` does not widen) |
 | [examples/Patterns.potion](examples/Patterns.potion) | `==id` and `as` patterns, alternatives (`#sat \| #sun`), `if (const ...)` |
-| [examples/NamedPatterns.potion](examples/NamedPatterns.potion) | named patterns: `pattern Circle(r: float) -> (#circle, r);` as a value (named arguments, `\|>`, a function value), in `match`, `let ... else`, `for` and clauses, and as a type; a recursive type through one; `Core`'s `Ok(x)` and `Error(e)` (and `Down(key, reason)`, in examples/Monitors.potion) |
+| [examples/NamedPatterns.potion](examples/NamedPatterns.potion) | named patterns: `pattern Circle(r: float) -> (#circle, r);` as a value (named arguments, `\|>`, a function value), in `match`, `let ... else`, `for` and clauses, and as a type; a recursive type through one; `Core`'s `Ok(x)` and `Error(e)` (and `Down(key, reason)` and `Crash(why)`, in examples/Monitors.potion) |
 | [examples/Processes.potion](examples/Processes.potion) | `spawn` (a function or a block), `send`, `receive` and `after` |
 | [examples/Assign.potion](examples/Assign.potion) | `let` and `const`, assignment through `if`/`for`, `break`/`continue`/`return`/`?` in loops, labels, `n as const` |
 | [examples/While.potion](examples/While.potion) | `while (...)`, `while (const ...)`, `while (true)` with `return`, a labelled `break` |
@@ -120,7 +120,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/For.potion](examples/For.potion) | comprehensions (`[x in xs -> v]`, `{x in xs -> k: v}`) and `for (const ...)`: lists, maps and ranges, filters, patterns, several sources; a range in a `for` statement makes no list |
 | [examples/Timers.potion](examples/Timers.potion) | `send_after` gives a `ref<#timer>`; `cancel_timer`, before and after it fires |
 | [examples/Topics.potion](examples/Topics.potion) | `Topic<K, M>`: `join`, `publish`, `leave`, `members` for many processes |
-| [examples/Monitors.potion](examples/Monitors.potion) | `monitor` and `demonitor`: `Down<K>` messages taken with `Core`'s `Down(key, reason)` pattern, `ExitReason` |
+| [examples/Monitors.potion](examples/Monitors.potion) | `monitor` and `demonitor`: `Down<K>` messages taken with `Core`'s `Down(key, reason)` pattern, `ExitReason` with `Crash(why)` |
 | [examples/Lambdas.potion](examples/Lambdas.potion) | lambdas, function types, closures, `List.map` / `filter` / `reduce` |
 | [examples/Pipes.potion](examples/Pipes.potion) | the pipe `\|>` and its `_` placeholder |
 | [examples/Conditional.potion](examples/Conditional.potion) | the conditional `c ? a : b`: chains, `raise` on a side, `?` in the condition, in lambdas, `${...}` and pure functions |

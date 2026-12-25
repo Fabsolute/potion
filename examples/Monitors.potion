@@ -1,6 +1,7 @@
 // Monitors: `monitor(process, key)` watches another process; when it ends,
 // the watching process gets `Down(key, reason)`, a `Down<K>`: a pattern of
-// lib/Core.potion for `(#down, key, reason)`.
+// lib/Core.potion for `(#down, key, reason)`. A process that crashed ends
+// with `Crash(why)`, a pattern for `(#crash, why)`.
 // Run: potion run examples/Monitors.potion demo
 
 // A chat room forgets a member whose process ends.
@@ -56,7 +57,7 @@ module Monitors {
     function told(): string receives Down<string> {
         return receive {
             Down(what, #normal) -> "${what} went fine",
-            Down(what, (#crash, why)) -> "${what} crashed: ${why}",
+            Down(what, Crash(why)) -> "${what} crashed: ${why}",
             Down(what, _) -> "${what} stopped",
             after 1000 -> "nothing ended",
         };
