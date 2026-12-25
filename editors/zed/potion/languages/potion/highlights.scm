@@ -286,3 +286,10 @@
 (assert) @keyword
 
 (config) @keyword
+
+; Constants: `export const READ = 0b100;`, and a name in capitals wherever
+; it stands (`READ ->`, `Files.READ`, `1..MAX`). Last, so they win.
+((identifier) @constant
+  (#match? @constant "^[A-Z][A-Z0-9_]*[A-Z0-9]$"))
+(const_declaration name: (identifier) @constant)
+(constant_pattern name: (identifier) @constant)
