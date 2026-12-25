@@ -8,7 +8,7 @@ module Main {
         monitor(spawn share(12, people), "the cake");
         return receive {
             Down(what, #normal) -> "${what} went fine",
-            Down(what, (#crash, why)) -> "${what} failed: ${why}",
+            Down(what, Crash(why)) -> "${what} failed: ${why}",
             Down(what, _) -> "${what} is gone",
         };
     }
