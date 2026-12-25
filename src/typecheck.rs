@@ -1313,6 +1313,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             s.insert(name, (sig.type_params.clone(), sig.params.clone()));
         }
     });
+    WIDENING.with(|w| *w.borrow_mut() = STRUCTS.with(|s| widening(&s.borrow())));
     IMPLEMENTS.with(|s| {
         let mut s = s.borrow_mut();
         s.clear();
@@ -1978,6 +1979,67 @@ thread_local! {
     /// The interfaces each struct the module being checked can see
     /// implements (`Container<A>`, with the struct's type parameters).
     static IMPLEMENTS: std::cell::RefCell<HashMap<String, (Vec<String>, Vec<Type>)>> = Default::default();
+    /// For each struct the module being checked can see, whether each of
+    /// its type arguments may widen (see [`widening`]).
+    static WIDENING: std::cell::RefCell<HashMap<String, Vec<bool>>> = Default::default();
+}
+
+/// Whether each type parameter of each struct of `structs` (and of each
+/// recursive type, keyed `type Name`) may widen: `Box<int>` is a
+/// `Box<int | string>` when `Box` holds its `T` only where values are read
+/// (a field, a list, a tuple, a map, a union, a stream or a task, or a
+/// struct's type argument that may widen itself). Where its values also go
+/// in, in a function type, a `pid`, a `server`, an interface or another
+/// type that takes exactly its type arguments, it may not: an
+/// `H<int>` holding an `(int) => int` is not an `H<int | string>`, whose
+/// function takes strings. Every parameter may widen until a use says
+/// otherwise, again until nothing changes (types hold each other).
+fn widening(structs: &HashMap<String, (Vec<String>, Vec<Type>)>) -> HashMap<String, Vec<bool>> {
+    let mut types: Vec<(String, Vec<String>, Vec<Type>)> = structs.iter().map(|(n, (ps, fs))| (n.clone(), ps.clone(), fs.clone())).collect();
+    for name in crate::ast::recursive_names() {
+        if let Some((params, body)) = crate::ast::recursive_definition(&name) {
+            types.push((format!("type {name}"), params, vec![body]));
+        }
+    }
+    let mut out: HashMap<String, Vec<bool>> = types.iter().map(|(n, ps, _)| (n.clone(), vec![true; ps.len()])).collect();
+    loop {
+        let mut changed = false;
+        for (name, params, fields) in &types {
+            for (i, p) in params.iter().enumerate() {
+                if out[name][i] && !fields.iter().all(|f| widens_through(f, p, true, &out)) {
+                    out.get_mut(name).expect("listed")[i] = false;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return out;
+        }
+    }
+}
+
+/// Whether every use of type parameter `p` in `t` lets it widen, `t` itself
+/// standing where a type may widen (`free`) or not (see [`widening`]).
+fn widens_through(t: &Type, p: &str, free: bool, known: &HashMap<String, Vec<bool>>) -> bool {
+    let may = |key: &str, i: usize| known.get(key).is_none_or(|w| w.get(i).copied().unwrap_or(true));
+    match t {
+        Type::Var(v) => v != p || free,
+        Type::List(e) => widens_through(e, p, free, known),
+        Type::Map(k, v) => widens_through(k, p, free, known) && widens_through(v, p, free, known),
+        Type::Tuple(ts) | Type::Union(ts) => ts.iter().all(|t| widens_through(t, p, free, known)),
+        Type::Native(n, ts) if n == "stream" || n == "task" => ts.iter().all(|t| widens_through(t, p, free, known)),
+        Type::Struct(s, args) => args.iter().enumerate().all(|(i, a)| widens_through(a, p, free && may(s, i), known)),
+        Type::Rec(r, args) => args.iter().enumerate().all(|(i, a)| widens_through(a, p, free && may(&format!("type {r}"), i), known)),
+        Type::Fn(ps, r) => ps.iter().chain(std::iter::once(&**r)).all(|t| widens_through(t, p, false, known)),
+        Type::Pid(t) | Type::Server(t) => widens_through(t, p, false, known),
+        Type::Interface(_, ts) | Type::Native(_, ts) | Type::Named(_, ts) | Type::Pattern(_, ts) => ts.iter().all(|t| widens_through(t, p, false, known)),
+        _ => true,
+    }
+}
+
+/// Whether type argument `i` of struct `s` may widen (see [`widening`]).
+fn arg_widens(s: &str, i: usize) -> bool {
+    WIDENING.with(|w| w.borrow().get(s).is_none_or(|v| v.get(i).copied().unwrap_or(true)))
 }
 
 thread_local! {
@@ -4442,7 +4504,7 @@ impl FnCtx<'_> {
             return Err(CompileError::new(format!("`{s}.{f}` takes messages (`receives {t}`), so it cannot be used as a value"), span));
         }
         // The type parameters from the value, then from the expected type.
-        let mut found: HashMap<String, Vec<Type>> = HashMap::new();
+        let mut found: Found = HashMap::new();
         collect_vars(&sig.params[0], &rt, &sig.type_params, &mut found);
         let want = self.want.borrow_mut().take();
         if let Some(Type::Fn(ps, r)) = &want {
@@ -4456,7 +4518,7 @@ impl FnCtx<'_> {
         }
         let mut bound = HashMap::new();
         for v in &sig.type_params {
-            let Some(t) = found.get(v).and_then(|ts| infer_var(ts)) else {
+            let Some(t) = found.get(v).and_then(infer_given) else {
                 return Err(CompileError::new(
                     format!("cannot tell what type parameter `{v}` of `{s}.{f}` is here: use it where a function type is expected, or wrap it in a lambda"),
                     span,
@@ -5100,11 +5162,11 @@ impl FnCtx<'_> {
                 let Some(zs) = implemented(name, &own, i) else {
                     return Err(CompileError::new(format!("`{}` does not implement `{short}`, so no `{m}` is one", name.rsplit('.').next().unwrap_or(name)), *s));
                 };
-                let mut found = HashMap::new();
+                let mut found: Found = HashMap::new();
                 for (z, a) in zs.iter().zip(iargs) {
                     collect_vars(z, a, &params, &mut found);
                 }
-                let args: Vec<Type> = params.iter().map(|p| found.get(p).and_then(|ts| infer_var(ts)).unwrap_or(Type::Void)).collect();
+                let args: Vec<Type> = params.iter().map(|p| found.get(p).and_then(infer_given).unwrap_or(Type::Void)).collect();
                 if args.contains(&Type::Void) {
                     return Err(CompileError::new(format!("cannot tell the type arguments of `{name}` from `{m}`: use a typed pattern"), *s));
                 }
@@ -6153,7 +6215,7 @@ impl FnCtx<'_> {
             (sig.params.clone(), sig.ret.clone())
         } else {
             // The type parameters come from the expected function type.
-            let mut found: HashMap<String, Vec<Type>> = HashMap::new();
+            let mut found: Found = HashMap::new();
             if let Some(Type::Fn(ps, r)) = &want {
                 if ps.len() == take {
                     for (p, a) in sig.params.iter().zip(ps).chain(std::iter::once((&sig.ret, &**r))) {
@@ -6165,7 +6227,7 @@ impl FnCtx<'_> {
             }
             let mut bound = HashMap::new();
             for v in &sig.type_params {
-                match found.get(v).and_then(|ts| infer_var(ts)) {
+                match found.get(v).and_then(infer_given) {
                     Some(t) => {
                         bound.insert(v.clone(), t);
                     }
@@ -6560,7 +6622,7 @@ impl FnCtx<'_> {
             args.extend(hidden);
             return subst(&sig.ret);
         }
-        let mut found: HashMap<String, Vec<Type>> = HashMap::new();
+        let mut found: Found = HashMap::new();
         let mut arg_types = vec![Type::Void; args.len()];
         // Lambdas last: their parameter types come from the other arguments.
         let later: Vec<bool> = args.iter().map(|a| self.takes_expected(a, scopes)).collect();
@@ -6574,7 +6636,7 @@ impl FnCtx<'_> {
         for (i, (arg, pt)) in args.iter_mut().zip(&sig.params).enumerate() {
             if later[i] {
                 let known: HashMap<String, Type> =
-                    found.iter().filter_map(|(v, ts)| infer_var(ts).map(|t| (v.clone(), t))).collect();
+                    found.iter().filter_map(|(v, g)| infer_given(g).map(|t| (v.clone(), t))).collect();
                 let expected = pt
                     .subst(&|n| sig.type_params.iter().any(|p| p == n).then(|| known.get(n).cloned().unwrap_or_else(unknown_var)))
                     .map_err(|m| CompileError::new(m, span))?;
@@ -6585,7 +6647,7 @@ impl FnCtx<'_> {
         }
         // `<T: Container<A>, A>`: `A` from what `T` implements.
         for b in &sig.bounds {
-            let Some(Type::Struct(st, sargs)) = found.get(&b.param).and_then(|ts| infer_var(ts)) else { continue };
+            let Some(Type::Struct(st, sargs)) = found.get(&b.param).and_then(infer_given) else { continue };
             for t in &b.interfaces {
                 if let Type::Interface(i, iargs) = t {
                     if let Some(zs) = implemented(&st, &sargs, i) {
@@ -6596,9 +6658,9 @@ impl FnCtx<'_> {
         }
         let mut bound: HashMap<String, Type> = HashMap::new();
         for v in &sig.type_params {
-            if let Some(ts) = found.get(v) {
-                let t = infer_var(ts).ok_or_else(|| {
-                    let ts: Vec<String> = ts.iter().map(|t| format!("`{t}`")).collect();
+            if let Some(g) = found.get(v) {
+                let t = infer_given(g).ok_or_else(|| {
+                    let ts: Vec<String> = g.types.iter().map(|t| format!("`{t}`")).collect();
                     CompileError::new(
                         format!("`{name}`: type parameter `{v}` cannot be both {}", ts.join(" and ")),
                         span,
@@ -6807,29 +6869,49 @@ fn generic_signature(tparams: &[String], params: &[Param], ret: &Type, pure: boo
 
 /// Records, for each type parameter (of `vars`) in a parameter type `p`, the
 /// part of the argument type `a` it lines up with.
-fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut HashMap<String, Vec<Type>>) {
+fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut Found) {
+    collect_at(p, a, vars, out, false);
+}
+
+/// [`collect_vars`]; `exact`: `p` stands where a type may not widen (see
+/// [`Given`]).
+fn collect_at(p: &Type, a: &Type, vars: &[String], out: &mut Found, exact: bool) {
+    let collect_vars = |p: &Type, a: &Type, vars: &[String], out: &mut Found| collect_at(p, a, vars, out, exact);
+    // Where values go in, as well as out: the type must be the same.
+    let collect_exact = |p: &Type, a: &Type, vars: &[String], out: &mut Found| collect_at(p, a, vars, out, true);
     match (p, a) {
         (Type::Var(n), a) if vars.contains(n) => {
             // The unknown element type of `[]` says nothing.
             if *a != Type::Void {
-                out.entry(n.clone()).or_default().push(a.clone());
+                let given = out.entry(n.clone()).or_default();
+                given.types.push(a.clone());
+                // (Not a lambda's parameter that waits for this one.)
+                if exact && !has_unknown_var(a) {
+                    given.exact.push(a.clone());
+                }
             }
         }
         (Type::Rec(pn, ps), Type::Rec(an, az)) if pn == an => {
-            ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
+            let key = format!("type {pn}");
+            ps.iter().zip(az).enumerate().for_each(|(i, (p, a))| collect_at(p, a, vars, out, exact || !arg_widens(&key, i)));
         }
         // Two different recursive types: nothing (opening both may never end).
         (Type::Rec(..), Type::Rec(..)) => {}
         (Type::Rec(..), a) => collect_vars(&p.unfold(), a, vars, out),
         (p, Type::Rec(..)) if !matches!(p, Type::Var(_)) => collect_vars(p, &a.unfold(), vars, out),
         (Type::List(pe), Type::List(ae)) => collect_vars(pe, ae, vars, out),
+        // `Ch(p)` of `struct Ch<T>(p: pid<T>)`: the pid's message type.
+        (Type::Pid(pe), Type::Pid(ae)) | (Type::Server(pe), Type::Server(ae)) => collect_exact(pe, ae, vars, out),
         // A `task<void>` is a real one: its `T` is `void`.
         (Type::Native(pn, ps), Type::Native(an, az)) if pn == "task" && an == "task" && matches!(&ps[0], Type::Var(n) if vars.contains(n)) && az[0] == Type::Void => {
             let Type::Var(n) = &ps[0] else { unreachable!() };
-            out.entry(n.clone()).or_default().push(Type::Void);
+            out.entry(n.clone()).or_default().types.push(Type::Void);
         }
+        // A stream or a task only gives its values; `ref<T>` and others
+        // take exactly their type arguments.
         (Type::Native(pn, ps), Type::Native(an, az)) if pn == an && ps.len() == az.len() => {
-            ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
+            let given = pn == "stream" || pn == "task";
+            ps.iter().zip(az).for_each(|(p, a)| collect_at(p, a, vars, out, exact || !given));
         }
         (Type::Map(pk, pv), Type::Map(ak, av)) => {
             collect_vars(pk, ak, vars, out);
@@ -6838,22 +6920,25 @@ fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut HashMap<String, V
         (Type::Tuple(ps), Type::Tuple(az)) if ps.len() == az.len() => {
             ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
         }
-        (Type::Struct(pn, ps), Type::Struct(an, az)) | (Type::Interface(pn, ps), Type::Interface(an, az)) if pn == an && ps.len() == az.len() => {
-            ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
+        (Type::Struct(pn, ps), Type::Struct(an, az)) if pn == an && ps.len() == az.len() => {
+            ps.iter().zip(az).enumerate().for_each(|(i, (p, a))| collect_at(p, a, vars, out, exact || !arg_widens(pn, i)));
+        }
+        (Type::Interface(pn, ps), Type::Interface(an, az)) if pn == an && ps.len() == az.len() => {
+            ps.iter().zip(az).for_each(|(p, a)| collect_exact(p, a, vars, out));
         }
         // A struct given for an interface: the interface's arguments it implements.
         (Type::Interface(pn, ps), Type::Struct(an, az)) => {
             if let Some(zs) = implemented(an, az, pn) {
-                ps.iter().zip(&zs).for_each(|(p, a)| collect_vars(p, a, vars, out));
+                ps.iter().zip(&zs).for_each(|(p, a)| collect_exact(p, a, vars, out));
             }
         }
         // A list, a map or a stream given for an `Iterable`: its elements.
         (Type::Interface(pn, ps), a) if pn == ITERABLE && ps.len() == 1 && native_iterable(a).is_some() => {
-            collect_vars(&ps[0], &native_iterable(a).unwrap_or(Type::Void), vars, out);
+            collect_exact(&ps[0], &native_iterable(a).unwrap_or(Type::Void), vars, out);
         }
         (Type::Fn(ps, pr), Type::Fn(az, ar)) if ps.len() == az.len() => {
-            ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
-            collect_vars(pr, ar, vars, out);
+            ps.iter().zip(az).for_each(|(p, a)| collect_exact(p, a, vars, out));
+            collect_exact(pr, ar, vars, out);
         }
         // `Option<T>` against `(#ok, int)`: each member of the argument lines
         // up with the parameter member it can belong to.
@@ -6880,6 +6965,30 @@ fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut HashMap<String, V
             }
         }
         _ => {}
+    }
+}
+
+/// What the arguments of a call say of each of its type parameters.
+type Found = HashMap<String, Given>;
+
+/// The types a type parameter lines up with (`types`), and those of them
+/// that stand where a type may not widen (`exact`): a function's parameter
+/// or result, a pid's message, an interface's type argument, a struct's
+/// type argument that stands there (see [`widening`]).
+#[derive(Debug, Default, Clone)]
+struct Given {
+    types: Vec<Type>,
+    exact: Vec<Type>,
+}
+
+/// The type a type parameter stands for (see [`Given`]): one that may not
+/// widen decides (`apply(go, #go)` of `apply<T>(f: (T) => int, x: T)` and
+/// `go(m: #go | #stop)`: `T` is `#go | #stop`, not `atom`; an argument that
+/// does not fit it is the error), else as [`infer_var`].
+fn infer_given(g: &Given) -> Option<Type> {
+    match g.exact.first() {
+        Some(x) if g.exact.iter().all(|e| e == x) => Some(x.clone()),
+        _ => infer_var(&g.types),
     }
 }
 
@@ -8474,7 +8583,11 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
         (Type::Native(a, xs), Type::Native(b, ys)) if a == b && (a == "stream" || a == "task") => fits(&xs[0], &ys[0]),
         (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| fits(a, b)),
         (Type::Map(ak, av), Type::Map(bk, bv)) => fits(ak, bk) && fits(av, bv),
-        (Type::Struct(a, xs), Type::Struct(b, ys)) => a == b && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| fits(x, y)),
+        // A type argument used where values go in (a function's parameter)
+        // must be the same (see `widening`).
+        (Type::Struct(a, xs), Type::Struct(b, ys)) => {
+            a == b && xs.len() == ys.len() && xs.iter().zip(ys).enumerate().all(|(i, (x, y))| fits(x, y) && (arg_widens(a, i) || fits(y, x)))
+        }
         (Type::Interface(a, xs), Type::Interface(b, ys)) => a == b && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| fits(x, y) && fits(y, x)),
         // A struct is a value of each interface it implements.
         (Type::Interface(i, xs), Type::Struct(s, ys)) => {
@@ -8504,6 +8617,19 @@ fn expect_type(expected: &Type, found: &Type, span: Span) -> Result<()> {
             (Type::Struct(n, _), Type::Map(..)) => {
                 let short = n.rsplit('.').next().unwrap_or(n);
                 format!(" (a map is not a struct: build one with `{short}(...)`, or copy one with `{{...value, field: ...}}`)")
+            }
+            // A type argument that would widen, but may not.
+            (Type::Struct(a, xs), Type::Struct(b, ys)) if a == b && xs.len() == ys.len() => {
+                let short = a.rsplit('.').next().unwrap_or(a);
+                let param = |i: usize| STRUCTS.with(|m| m.borrow().get(a).and_then(|(ps, _)| ps.get(i).cloned())).unwrap_or_else(|| "T".into());
+                match (0..xs.len()).find(|&i| !arg_widens(a, i) && xs[i] != ys[i] && list_widens(&xs[i], &ys[i])) {
+                    Some(i) => format!(
+                        " (`{short}`'s `{}` stands where values go in, as a function's parameter or a pid's message: its type argument must be the same, `{}` here)",
+                        param(i),
+                        xs[i]
+                    ),
+                    None => String::new(),
+                }
             }
             _ => String::new(),
         };

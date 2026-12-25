@@ -2491,6 +2491,7 @@ fn generics() {
             &g("first_of_first([])", "none"),
             &g("first_of_first([[]])", "none"),
             &g("last([1, 2, 3])", "{ok, 3}"),
+            &g("started()", "1"),
         ],
     );
     // Generic functions of another module, and generic extern functions whose
@@ -2540,6 +2541,86 @@ module UseGenerics {
             "'Potion.UseGenerics':empty() =:= []",
         ],
     );
+}
+
+/// A type argument that stands where values go in (a function's parameter,
+/// a pid's message) must be the same: an `H<int>` holding an `(int) => int`
+/// is not an `H<int | string>`, whose function takes strings.
+#[test]
+fn variance() {
+    let structs = "struct Handler<T>(run: (T) => int);\n\
+                   struct Wrapped<T>(inner: Handler<T>, n: int);\n\
+                   struct Inbox<T>(to: pid<T>);\n\
+                   struct Links<T>(chain: Var.Chain<T>);\n\
+                   struct Page<T>(items: list<T>, first: Option<T>);\n";
+    let module = |body: &str| {
+        format!(
+            "module Var {{\n    export type Chain<T> = ((T) => int, Chain<T>) | #end;\n\n    \
+             function apply<T>(h: Handler<T>, x: T): int {{\n        const run = h.run;\n        return run(x);\n    }}\n\n    \
+             function apply_fn<T>(f: (T) => int, x: T): int {{\n        return f(x);\n    }}\n\n    \
+             function go(m: #go | #stop): int {{\n        return match (m) {{\n            #go -> 1,\n            #stop -> 2,\n        }};\n    }}\n\n    \
+             function worker() receives int {{\n        receive {{\n            n -> {{}}\n        }}\n    }}\n\n{body}}}\n"
+        )
+    };
+    let error_at = |body: &str, word: &str, want: &str| {
+        let src = module(body);
+        let sources = vec![(PathBuf::from("Structs.potion"), structs.to_string()), (PathBuf::from("Var.potion"), src.clone())];
+        match potion::compile_sources_with(sources, &[], &potion::Options::default()) {
+            Ok(_) => panic!("expected an error: {src}"),
+            Err(e) => {
+                assert!(e.error.message.contains(want), "{src}: {}", e.error.message);
+                let line = src.lines().position(|l| l.contains(word)).expect("the word is in the source");
+                let col = src.lines().nth(line).unwrap().find(word).unwrap() + 1;
+                assert_eq!((e.error.span.line, e.error.span.col), (line + 1, col), "{src}: {}", e.error.message);
+            }
+        }
+    };
+    let take = |t: &str| format!("    function take(h: {t}<int | string>): int {{ return 0; }}\n\n");
+    error_at(
+        &format!("{}    export function f(): int {{\n        const h: Handler<int> = Handler((n: int) => n + 1);\n        return take(h);\n    }}\n", take("Handler")),
+        "h);",
+        "type mismatch: expected `Handler<int | string>`, found `Handler<int>` (`Handler`'s `T` stands where values go in, as a function's parameter or a pid's message: its type argument must be the same, `int | string` here)",
+    );
+    // Through another struct, a pid, a recursive type.
+    error_at(
+        &format!("{}    export function f(): int {{\n        const w: Wrapped<int> = Wrapped(Handler((n: int) => n), 1);\n        return take(w);\n    }}\n", take("Wrapped")),
+        "w);",
+        "`Wrapped`'s `T` stands where values go in",
+    );
+    error_at(
+        &format!("{}    export function f(): int {{\n        const p: pid<int> = spawn worker();\n        const i: Inbox<int> = Inbox(p);\n        return take(i);\n    }}\n", take("Inbox")),
+        "i);",
+        "`Inbox`'s `T` stands where values go in",
+    );
+    error_at(
+        &format!("{}    export function f(): int {{\n        const l: Links<int> = Links(((n: int) => n, #end));\n        return take(l);\n    }}\n", take("Links")),
+        "l);",
+        "`Links`'s `T` stands where values go in",
+    );
+    error_at(
+        "    function chain(c: Chain<int | string>): int { return 0; }\n\n    export function f(): int {\n        const c: Chain<int> = ((n: int) => n, #end);\n        return chain(c);\n    }\n",
+        "c);",
+        "type mismatch: expected `Var.Chain<int | string>`, found `Var.Chain<int>`",
+    );
+    // The function's parameter type decides `T`: the string is the error.
+    error_at("    export function f(): int {\n        return apply(Handler((n: int) => n + 1), \"a\");\n    }\n", "\"a\"", "type mismatch: expected `int`, found `string`");
+    error_at("    export function f(): int {\n        return apply_fn((n: int) => n + 1, \"a\");\n    }\n", "\"a\"", "type mismatch: expected `int`, found `string`");
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // A type argument that only gives values widens; `T` is `#go | #stop`
+    // (not `atom`), from where it may not widen; `Inbox(p)` takes the pid's
+    // message type.
+    let src = module(
+        "    function count(p: Page<int | string>): int { return List.length(p.items); }\n\n    \
+         export function pages(): int { return count(Page([1, 2], Ok(1))); }\n\n    \
+         export function handlers(): (int, int) { return (apply(Handler(go), #go), apply_fn(go, #stop)); }\n\n    \
+         export function inbox(): bool {\n        const p: pid<int> = spawn worker();\n        const i: Inbox<int> = Inbox(p);\n        send(i.to, 1);\n        return true;\n    }\n",
+    );
+    let dir = out_dir("variance");
+    build_files(&[("Structs.potion", structs), ("Var.potion", &src)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["'Potion.Var':pages() =:= 2", "'Potion.Var':handlers() =:= {1, 2}", "'Potion.Var':inbox() =:= true"]);
 }
 
 /// Compiles in-memory files (name, text) with options; writes every output.

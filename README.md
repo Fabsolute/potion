@@ -90,7 +90,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Streams.potion](examples/Streams.potion) | lazy streams: `Stream.iterate`, `unfold`, `range`, `zip`, `chunk`, `filter`, `take`, `reduce`, `first`; a `for` over a stream stops asking at `break` |
 | [examples/Inventory.potion](examples/Inventory.potion) | tuples and maps |
 | [examples/Results.potion](examples/Results.potion) | union types, `match`, `?` and `let ... else` |
-| [examples/Generics.potion](examples/Generics.potion) | generic functions and types, `Result` and `Option` |
+| [examples/Generics.potion](examples/Generics.potion) | generic functions and types, `Result` and `Option`; a generic struct holding a function (`Handler<T>`, whose `T` does not widen) |
 | [examples/Patterns.potion](examples/Patterns.potion) | `==id` and `as` patterns, alternatives (`#sat \| #sun`), `if (const ...)` |
 | [examples/NamedPatterns.potion](examples/NamedPatterns.potion) | named patterns: `pattern Circle(r: float) -> (#circle, r);` as a value (named arguments, `\|>`, a function value), in `match`, `let ... else`, `for` and clauses, and as a type; a recursive type through one; `Core`'s `Ok(x)` and `Error(e)` (and `Down(key, reason)`, in examples/Monitors.potion) |
 | [examples/Processes.potion](examples/Processes.potion) | `spawn` (a function or a block), `send`, `receive` and `after` |

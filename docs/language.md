@@ -1016,6 +1016,37 @@ module Boxes {
   that can be told apart make a union. A type parameter that no argument
   determines is unknown: allowed only where an empty list's element type
   could be (`let xs: list<int> = lists.reverse([]);`), and otherwise an error.
+- A value of a generic type is a value of the same type with wider type
+  arguments when its type parameter only gives values: a `list<int>` is a
+  `list<int | string>`, an `Option<int>` an `Option<int | float>`, and with
+  `struct Page<T>(items: list<T>)`, a `Page<int>` a `Page<int | string>`.
+  Where a type parameter also stands where values go in, in a function
+  type, a `pid<T>`, an interface's type arguments, the type arguments must
+  be the same. With `struct Handler<T>(run: (T) => int)`, a
+  `Handler<int>` is not a `Handler<int | string>`: its function would be
+  given strings.
+
+  ```potion
+  // error: `Handler`'s `T` stands where values go in
+  struct Handler<T>(run: (T) => int);
+
+  module Handlers {
+      function both(h: Handler<int | string>): int {
+          const run = h.run;
+          return run("a") + run(1);
+      }
+
+      export function demo(): int {
+          const h: Handler<int> = Handler((n: int) => n + 1);
+          return both(h);
+      }
+  }
+  ```
+
+  A type parameter inferred from such a place takes that type: with
+  `apply<T>(f: (T) => int, x: T)` and `signal(s: #go | #stop): int`,
+  `apply(signal, #go)` makes `T` a `#go | #stop` (not an `atom`, which
+  `signal` does not take), and `apply(signal, "a")` is an error at `"a"`.
 - Inside a generic function a value of type `T` can be stored, passed,
   returned, put in lists, tuples and maps, and compared with `==` to
   another `T`. It cannot be used with `+`, `<` and the like, nor matched by a
@@ -1922,6 +1953,9 @@ module Lambdas {
   values; wrap them in a lambda.
 - A variable holding a function is called like a function: `f(x)`. A
   variable hides a module function of the same name.
+- A function type is only the same function type: an `(int) => int` is not
+  an `(int | string) => int`, which may be given a string, nor is an
+  `() => int` an `() => int | string`.
 - `==` and `!=` on functions are compile errors. Two function types cannot
   form a union (they cannot be told apart at run time), but a function type
   and other types can.
