@@ -1,0 +1,9 @@
+// SQL that the schema's files do not make, for the queries of every file
+// of the project: `similarity`, which the pg_trgm extension makes, and
+// Postgres's `inet`, read and sent as a `string` (its text). A result
+// written `float` is NULL only when an argument is; `Option<float>`
+// would say the function can give NULL by itself.
+extern sql {
+    type inet as string;
+    function similarity(a: string, b: string): float;
+}

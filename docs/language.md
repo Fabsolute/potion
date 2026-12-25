@@ -3819,7 +3819,10 @@ the text, and it may span lines. A program that uses it needs a `[sql]`
 section in potion.toml, which names its schema: each query is checked
 against it when the program is built (its tables, columns and parameter
 types, and what it gives); see [SQL queries](sql.md). `unchecked sql"..."`
-is a query that is not checked against that schema.
+is a query that is not checked against that schema. An `extern sql { ...
+}` block, in any file, declares SQL functions and types that the schema's
+files do not make, such as an extension's: `function similarity(a:
+string, b: string): float;`, `type geometry;`.
 
 `lib/Core.potion` also declares the types the compiler implements itself,
 as `export native type int;`, `export native type list<T>;` and so on, so

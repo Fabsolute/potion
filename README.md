@@ -63,7 +63,7 @@ cd ../application && potion repl             # the prompt, with the application 
 - [The language](docs/language.md): types, tuples and maps, structs, functions, modules, namespaces, conversions
 - [Pure functions and native code](docs/pure-functions.md)
 - [Erlang and Elixir interop](docs/interop.md): `extern`, calling Potion from Erlang and Elixir
-- [SQL queries](docs/sql.md): `sql"..."` with parameters, merging queries, the `[sql]` schema, each query checked against it
+- [SQL queries](docs/sql.md): `sql"..."` with parameters, merging queries, the `[sql]` schema, each query checked against it, `extern sql` functions and types
 - [Projects](docs/projects.md): `potion.toml`, Hex dependencies, `.erl` and `.ex` files
 - [Command line](docs/cli.md)
 - [How the compiler works](docs/internals.md)
@@ -110,7 +110,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/ServerInterfaces.potion](examples/ServerInterfaces.potion) | Interfaces and servers: `interface Store for server { call ...; cast ...; }`, a server implementing an ordinary interface, `list<Describe>` of structs and servers |
 | [examples/JsonData.potion](examples/JsonData.potion) | JSON: `Json.decode<list<Customer>>(text)` with errors naming the place, `Json.encode(value)`, free-form `Json`; explicit type arguments `f<T>(...)` |
 | [examples/JsonBodies.potion](examples/JsonBodies.potion) | `<T: json>`: one `body<T>` reads a request's body as any type with a JSON form, `json<T>` writes one with a default status, `T` passed on, `Page<T>` and `Option<T>` of it |
-| [examples/sql](examples/sql) | SQL queries: `sql"..."` over several lines, `${...}` parameters (an `Option` as NULL, an enum, an array), parts merged in with `?:` and `match`, text from a user that stays a value; `[sql]` in potion.toml with the tables in `migrations/`, each query checked against them (a left join whose columns can be NULL); `Sql.text` |
+| [examples/sql](examples/sql) | SQL queries: `sql"..."` over several lines, `${...}` parameters (an `Option` as NULL, an enum, an array), parts merged in with `?:` and `match`, text from a user that stays a value; `[sql]` in potion.toml with the tables in `migrations/`, each query checked against them (a left join whose columns can be NULL); an extension's `similarity` and Postgres's `inet` declared in `extern sql` (`src/Sql.potion`); `Sql.text` |
 | [examples/Regexes.potion](examples/Regexes.potion) | regular expressions: `r"(\d+)"` literals checked at build time, flags (`r"^tea"i`), `Regex.find_all` / `captures` / `replace` / `split`, `Regex.parse` |
 | [examples/Printing.potion](examples/Printing.potion) | `IO.print` and `IO.println` |
 | [examples/Files.potion](examples/Files.potion) | `File` and `Path`: reading, changing and writing a file back through a temporary file removed by `defer`, listing a folder, `FileError` values |

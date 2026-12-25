@@ -165,6 +165,38 @@ pub struct Catalog {
     /// Composite types (`create type point2 as (x int, y int)`).
     pub composites: HashSet<String>,
     pub functions: BTreeMap<String, Vec<FunctionDef>>,
+    /// Types that `extern sql` blocks declare (`type geometry;`), by name.
+    pub declared_types: BTreeMap<String, DeclaredType>,
+    /// Functions that `extern sql` blocks declare, by name: each
+    /// declaration (one for each set of arguments).
+    pub declared_functions: BTreeMap<String, Vec<DeclaredFunction>>,
+}
+
+/// How a type of `extern sql` is read and sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclaredType {
+    /// `type geometry;`: its binary form, a `bytes`.
+    Bytes,
+    /// `type ltree as string;`: its text.
+    Text,
+}
+
+/// A function of `extern sql`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeclaredFunction {
+    pub args: Vec<SqlType>,
+    pub ret: SqlType,
+    /// Its result is declared `Option<...>`: it can be NULL whatever its
+    /// arguments are (else only when one of them is).
+    pub null: bool,
+    /// The declaration, for messages: `similarity(a: string, b: string): float`.
+    pub shown: String,
+}
+
+/// A type's name without what is in its parentheses: `geometry` for
+/// `geometry(Point, 4326)`.
+pub fn base_name(name: &str) -> &str {
+    name.split('(').next().unwrap_or(name).trim()
 }
 
 /// An error in a schema file: which file (an index into

@@ -10,4 +10,4 @@ version = "0.1.0"
 
 [sql]
 dialect = "postgres"
-schema = "migrations"    # applied in name order: 001_users.sql, 002_orders.sql
+schema = "migrations"    # applied in name order: 001_users.sql, 002_orders.sql, 003_search.sql

@@ -839,10 +839,29 @@ fn compile_units(
         setups.push(p.sql_setup().map_err(|e| FileError { path: p.root.join(project::FILE), source: String::new(), error: CompileError::new(e, Default::default()) })?);
     }
     let mut sqls: Vec<Option<std::rc::Rc<sql::Known>>> = Vec::new();
-    for setup in setups {
+    for (package, setup) in setups.into_iter().enumerate() {
+        // The package's `extern sql` blocks, each with its unit and file.
+        let blocks: Vec<(usize, &ast::ExternSql, &Path)> = units
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| !u.lib && u.package == package)
+            .flat_map(|(k, u)| u.module.sql_externs.iter().map(move |b| (k, b, u.parts.get(b.span.file as usize).map_or(u.path.as_path(), |(p, _)| p.as_path()))))
+            .collect();
         sqls.push(match setup {
-            Some(setup) => Some(std::rc::Rc::new(sql::Known::read(setup).map_err(|(path, source, error)| FileError { path, source, error })?)),
-            None => None,
+            Some(setup) => {
+                let mut known = sql::Known::read(setup).map_err(|(path, source, error)| FileError { path, source, error })?;
+                let given: Vec<(&Path, &ast::ExternSql)> = blocks.iter().map(|(_, b, path)| (*path, *b)).collect();
+                if let Err((k, error)) = sql::declare::declare(&mut known.catalog, &given) {
+                    return Err(units[blocks[k].0].err(error));
+                }
+                Some(std::rc::Rc::new(known))
+            }
+            None => {
+                if let Some((k, b, _)) = blocks.first() {
+                    return Err(units[*k].err(sql::missing_extern_error(b.span)));
+                }
+                None
+            }
         });
     }
     for u in &mut units {
@@ -2232,7 +2251,7 @@ fn called_shared(module: &ast::Module, shared: &externs::Shared) -> ast::Module 
             span: m.span,
         })
         .collect();
-    parser::extern_file(module.span, blocks)
+    parser::extern_file(module.span, blocks, Vec::new())
 }
 
 /// The parameter and result types of function `function` of extern block
@@ -2272,7 +2291,7 @@ fn resolve_shared_types(shared: &mut externs::Shared, declared: &dyn Fn(&Path, &
                     structure: None,
                     span: f.span,
                 };
-                let mut file = parser::extern_file(f.span, vec![block]);
+                let mut file = parser::extern_file(f.span, vec![block], Vec::new());
                 file.extern_structs = structs.clone();
                 resolve::qualified_types(&mut file, modules).ok()?;
                 extern_types(&file, &m.name, &f.name)

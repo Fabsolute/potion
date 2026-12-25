@@ -372,6 +372,7 @@ pub fn parse_group_in(files: &[(PathBuf, String)], prelude: &[TypeDecl], in_test
                 }
                 main.externs.push(e);
             }
+            main.sql_externs.extend(part.sql_externs);
             per_file[k].remove(i);
         }
         main.pure = all_pure;
