@@ -3429,8 +3429,17 @@
                         "type": "FIELD",
                         "name": "parameter",
                         "content": {
-                          "type": "SYMBOL",
-                          "name": "type"
+                          "type": "CHOICE",
+                          "members": [
+                            {
+                              "type": "SYMBOL",
+                              "name": "type"
+                            },
+                            {
+                              "type": "SYMBOL",
+                              "name": "rest_parameter"
+                            }
+                          ]
                         }
                       },
                       {
@@ -3446,8 +3455,17 @@
                               "type": "FIELD",
                               "name": "parameter",
                               "content": {
-                                "type": "SYMBOL",
-                                "name": "type"
+                                "type": "CHOICE",
+                                "members": [
+                                  {
+                                    "type": "SYMBOL",
+                                    "name": "type"
+                                  },
+                                  {
+                                    "type": "SYMBOL",
+                                    "name": "rest_parameter"
+                                  }
+                                ]
                               }
                             }
                           ]
@@ -3492,6 +3510,10 @@
           }
         ]
       }
+    },
+    "rest_parameter": {
+      "type": "STRING",
+      "value": "..."
     },
     "parenthesized_type": {
       "type": "SEQ",

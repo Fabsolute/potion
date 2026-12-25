@@ -5621,6 +5621,14 @@ mod tests {
     }
 
     #[test]
+    fn rest_in_a_function_type_as_written() {
+        let src = "struct Command(name: string, run: (..., string) => string);\n\nmodule M {\n    export function f(c: Command, g: (int, ...) => int): string -> c.name;\n}\n";
+        let col = |line: usize, needle: &str| src.lines().nth(line).unwrap().find(needle).unwrap() + 1;
+        assert_eq!(hover_text(src, 0, col(0, "run")).unwrap(), "Command.run: (..., string) => string");
+        assert_eq!(hover_text(src, 3, col(3, "g:")).unwrap(), "g: (int, ...) => int");
+    }
+
+    #[test]
     fn topic_on_all_nodes() {
         let src = "supervisor Site(strategy: #rest_for_one) {\n    Topic<string, string>(all_nodes: true) as Chat;\n    Topic<string, int>() as Local;\n}\n";
         let col = src.lines().nth(1).unwrap().find("all_nodes").unwrap();

@@ -1844,6 +1844,13 @@ return n;
     }
 
     #[test]
+    fn rest_in_a_function_type() {
+        let src = "struct Command(name: string, run: (..., string) => string, a: (string, ...) => int, b: (...) => unknown);\n";
+        assert_eq!(format(src).unwrap(), src);
+        assert_eq!(format(&src.replace("(..., string)", "( ... ,string)")).unwrap(), src);
+    }
+
+    #[test]
     fn use_of_a_function_and_as() {
         let src = "use Json.decode;\nuse Json.name as json;\nuse PotionWeb as Web;\nuse PotionWeb.Http as H;\n\nmodule M {\n    export function f(): int -> Web.Http.g(json(1));\n}\n";
         assert_eq!(format(src).unwrap(), src);
