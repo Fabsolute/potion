@@ -6574,3 +6574,170 @@ struct Command(name: string, run: (..., string) => string, a: (string, ...) => i
             (rest_parameter)
             (type
               (identifier))))))))
+
+================================================================================
+Annotations
+================================================================================
+
+struct Order(id: int, @Shop.column("created_at") @other created: string);
+
+module Shop {
+    /// doc
+    @annotation<(..., Request) => Reply>
+    @deprecated("x")
+    export function get(path: string): Route -> Route("GET", path);
+    @annotation<Field>
+    export native function column(name: string): string;
+}
+
+server S(n: int) {
+    @deprecated("no")
+    call get(s: S): int -> s.n;
+}
+
+interface Api for server {
+    @Shop.get("/a")
+    call size(): int;
+}
+
+extern module erlang {
+    @deprecated("old")
+    function now(): int;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (struct_fields
+      (struct_field
+        (field_name)
+        (type
+          (identifier)))
+      (struct_field
+        (annotation
+          (path
+            (identifier)
+            (identifier))
+          (argument_list
+            (string
+              (string_content))))
+        (annotation
+          (path
+            (identifier)))
+        (field_name)
+        (type
+          (identifier)))))
+  (module_declaration
+    (identifier)
+    (module_body
+      (doc_comment)
+      (function_declaration
+        (annotation
+          (path
+            (identifier))
+          (type_arguments
+            (type
+              (function_type
+                (rest_parameter)
+                (type
+                  (identifier))
+                (type
+                  (identifier))))))
+        (annotation
+          (path
+            (identifier))
+          (argument_list
+            (string
+              (string_content))))
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (arrow_body
+          (call_expression
+            (identifier)
+            (argument_list
+              (string
+                (string_content))
+              (identifier)))))
+      (function_declaration
+        (annotation
+          (path
+            (identifier))
+          (type_arguments
+            (type
+              (identifier))))
+        (visibility)
+        (native)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier)))))
+  (server_declaration
+    (identifier)
+    (server_fields
+      (struct_field
+        (field_name)
+        (type
+          (identifier))))
+    (server_body
+      (handler_declaration
+        (annotation
+          (path
+            (identifier))
+          (argument_list
+            (string
+              (string_content))))
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (arrow_body
+          (field_expression
+            (identifier)
+            (field_name))))))
+  (interface_declaration
+    (identifier)
+    (identifier)
+    (interface_body
+      (interface_handler
+        (annotation
+          (path
+            (identifier)
+            (identifier))
+          (argument_list
+            (string
+              (string_content))))
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier)))))
+  (extern_module
+    (identifier)
+    (extern_body
+      (extern_function
+        (annotation
+          (path
+            (identifier))
+          (argument_list
+            (string
+              (string_content))))
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier))))))

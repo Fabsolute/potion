@@ -82,6 +82,9 @@
 (use_declaration "use" @keyword)
 (path (identifier) @type)
 (rest_parameter) @operator
+; `@Http.get(...)`: the `@` and the annotation function's name
+(annotation "@" @attribute)
+(annotation name: (path (identifier) @attribute .))
 ; `use Json.decode;`: a function (its name starts in lower case)
 ((use_declaration path: (path (identifier) @function .))
   (#match? @function "^[a-z_]"))

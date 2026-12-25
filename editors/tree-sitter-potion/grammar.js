@@ -198,6 +198,7 @@ module.exports = grammar({
     ),
 
     extern_function: $ => seq(
+      repeat(field('annotation', $.annotation)),
       // `export`: shared with every file of the project.
       optional(field('visibility', $.visibility)),
       optional(field('unchecked', $.unchecked)),
@@ -309,6 +310,7 @@ module.exports = grammar({
 
     // `call get(key: string): Option<string>;` in a server interface.
     interface_handler: $ => seq(
+      repeat(field('annotation', $.annotation)),
       field('kind', choice('call', 'cast')),
       field('name', $.identifier),
       field('parameters', $.parameter_list),
@@ -354,6 +356,7 @@ module.exports = grammar({
     // `export cast put(...): Cache { ... }`, `receive(state: Cache, m: T): Cache { ... }`.
     handler_declaration: $ => choice(
       seq(
+        repeat(field('annotation', $.annotation)),
         optional(field('visibility', $.visibility)),
         field('kind', choice('call', 'cast')),
         field('name', $.identifier),
@@ -450,6 +453,7 @@ module.exports = grammar({
     ),
 
     struct_field: $ => seq(
+      repeat(field('annotation', $.annotation)),
       field('name', alias($.identifier, $.field_name)),
       ':',
       field('type', $.type),
@@ -484,7 +488,17 @@ module.exports = grammar({
 
     native: _ => 'native',
 
+    // `@Http.get("/orders/{id}")`, `@annotation<Field>`, `@deprecated("x")`:
+    // above a function, or before a struct field.
+    annotation: $ => seq(
+      '@',
+      field('name', $.path),
+      optional(field('type_arguments', $.type_arguments)),
+      optional(field('arguments', $.argument_list)),
+    ),
+
     function_declaration: $ => seq(
+      repeat(field('annotation', $.annotation)),
       optional(field('visibility', $.visibility)),
       // `export portable inline function abs(...)`: callable from pure
       // functions (lib only)
