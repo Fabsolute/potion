@@ -2298,6 +2298,12 @@ module Loops {
   `break 2`. They cannot leave a loop from inside a lambda. A label that no
   `break` or `continue` inside the loop names gets a warning (``label
   `outer` is never used``); removing the label is the only way to silence it.
+- `out = [...out, x]` in a loop gets a warning: it copies the whole list
+  every round, so twice as many elements take four times as long. Write
+  `out = [x, ...out]` and `List.reverse(out)` after the loop, or a
+  comprehension. No warning when the list is new in each round, when the
+  block then leaves the loop, or in a `for` over a list written out there
+  (`for (const x in [1, 2, 3])`).
 - `break`, `continue`, `return` and `?` are not allowed in a comprehension,
   nor `?` in a `for` head. In pure functions, `for` works over ranges of
   numbers and in its three-part form; over lists and as a comprehension
@@ -2326,9 +2332,9 @@ module Counting {
     export function evens_below(n: int): list<int> {
         let out: list<int> = [];
         for (let i = 0; i < n; i += 2) {
-            out = [...out, i];
+            out = [i, ...out];
         }
-        return out;
+        return List.reverse(out);
     }
 }
 ```

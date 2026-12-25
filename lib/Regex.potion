@@ -154,7 +154,7 @@ module Regex {
     /// after a literal (`"im"`); `#none` for a bad pattern or an unknown or
     /// repeated flag. It is compiled for the node that made it.
     export function parse(pattern: string, flags: string = ""): Option<regex> {
-        let options = [#unicode, #ucp];
+        let found: list<atom> = [];
         for (const f in unicode.characters_to_list(flags)) {
             const option = match (f) {
                 105 -> #caseless,
@@ -162,11 +162,12 @@ module Regex {
                 115 -> #dotall,
                 _ -> #bad,
             };
-            if (option == #bad || List.contains(options, option)) {
+            if (option == #bad || List.contains(found, option)) {
                 return #none;
             }
-            options = [...options, option];
+            found = [option, ...found];
         }
+        const options = [#unicode, #ucp, ...List.reverse(found)];
         return match (re.compile(pattern, options)) {
             Ok(c) -> Ok(Compiled.hd([(#"$potion_regex", pattern, options, c)])),
             Error(_) -> #none,

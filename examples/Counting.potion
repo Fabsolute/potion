@@ -1,6 +1,9 @@
 // Counting loops and assignment shorthands: `for (let i = 0; i < n; i++)`,
 // `for (let x in xs)`, `while (let ...)` and `if (let ...)` (whose names can
 // be assigned), and `+=`, `-=`, `*=`, `/=`, `++`, `--`.
+// The lists are made back to front and turned around at the end: a new
+// first element is cheap, `out = [...out, i]` would copy the whole list
+// every round (the compiler warns about it).
 // Run: potion run examples/Counting.potion demo
 
 module Counting {
@@ -10,9 +13,9 @@ module Counting {
         let sum = 0;
         for (let i = 1; i <= n; i++) {
             sum += i;
-            out = [...out, sum];
+            out = [sum, ...out];
         }
-        return out;
+        return List.reverse(out);
     }
 
     // `continue` runs the step too: the odd numbers below `n`, without 5.
@@ -22,9 +25,9 @@ module Counting {
             if (i == 5) {
                 continue;
             }
-            out = [...out, i];
+            out = [i, ...out];
         }
-        return out;
+        return List.reverse(out);
     }
 
     // The pairs `(i, j)` with `j < i`: `continue outer` runs the outer step.
@@ -35,10 +38,10 @@ module Counting {
                 if (j >= i) {
                     continue outer;
                 }
-                out = [...out, (i, j)];
+                out = [(i, j), ...out];
             }
         }
-        return out;
+        return List.reverse(out);
     }
 
     // Negative prices count as 0: `p` can be assigned, for its round.
@@ -61,10 +64,10 @@ module Counting {
             while (n % 2 == 0) {
                 n /= 2;
             }
-            out = [...out, n];
+            out = [n, ...out];
             rest = more;
         }
-        return out;
+        return List.reverse(out);
     }
 
     // `if (let ...)`: the name can be changed in the block.
@@ -81,19 +84,19 @@ module Counting {
         let out: list<int> = [];
         let n = from;
         while (n > 0) {
-            out = [...out, n];
+            out = [n, ...out];
             n--;
         }
-        return out;
+        return List.reverse(out);
     }
 
     // A lambda made in the loop reads that round's counter.
     export function multipliers(): list<int> {
         let fs: list<(int) => int> = [];
         for (let i = 1; i <= 3; i++) {
-            fs = [...fs, (x: int) => x * i];
+            fs = [(x: int) => x * i, ...fs];
         }
-        return [f in fs -> f(10)];
+        return [f in List.reverse(fs) -> f(10)];
     }
 
     export function demo(): (list<int>, list<int>, list<(int, int)>, int, list<int>, int, list<int>, list<int>) {

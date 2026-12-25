@@ -1832,6 +1832,7 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
     for f in &module.functions {
         unused_structs(&f.body, &mut out);
         loop_warnings(&f.body, &mut out);
+        growing_lists(&f.body, &mut out);
         // A `call` that returns only its reply keeps the state it got.
         let mut skip = None;
         if let (Some(crate::ast::Handler::Call { .. }), Some(state)) = (&f.handler, f.params.first()) {
@@ -7729,6 +7730,87 @@ fn loop_warnings(stmts: &[Stmt], out: &mut Vec<Warning>) {
             loop_warnings(b, out);
         }
     }
+}
+
+/// `xs = [...xs, x]` in a loop, for a list from before the loop: each round
+/// copies the whole list. Not where the block then leaves the loop, nor in
+/// a `for` over a list written out in the source, which is short.
+fn growing_lists(body: &[Stmt], out: &mut Vec<Warning>) {
+    fn grown(e: &Expr) -> Option<&str> {
+        match &e.kind {
+            ExprKind::ListConcat(front, _) => match &front.kind {
+                ExprKind::Var(n) => Some(n),
+                _ => grown(front),
+            },
+            _ => None,
+        }
+    }
+    fn names(p: &Pattern) -> impl Iterator<Item = String> + '_ {
+        p.names().into_iter().map(|(n, _)| n.to_string())
+    }
+    // `round`: in a loop, the names declared in it so far (new every round).
+    fn walk(stmts: &[Stmt], mut round: Option<Vec<String>>, out: &mut Vec<Warning>) {
+        let leaves = matches!(stmts.last(), Some(Stmt::Return { .. } | Stmt::Break { .. }));
+        for s in stmts {
+            s.exprs().into_iter().for_each(|e| expr(e, &round, out));
+            let with = |more: Vec<String>| round.as_ref().map(|r| r.iter().cloned().chain(more).collect());
+            match s {
+                Stmt::Assign { name, value, span, .. } if !leaves && round.as_ref().is_some_and(|r| !r.contains(name)) && grown(value) == Some(name) => {
+                    out.push(Warning::new(
+                        format!(
+                            "`{name} = [...{name}, ...]` in a loop copies the whole list every round: twice as many elements take four times as long. Put new elements in front, `{name} = [x, ...{name}]`, and turn the list around once after the loop with `List.reverse({name})`; or make the list with `[x in xs -> ...]`"
+                        ),
+                        *span,
+                    ));
+                }
+                Stmt::If { then_body, else_body, .. } => {
+                    walk(then_body, round.clone(), out);
+                    else_body.iter().for_each(|b| walk(b, round.clone(), out));
+                }
+                Stmt::IfLet { pattern, then_body, else_body, .. } => {
+                    walk(then_body, with(names(pattern).collect()), out);
+                    else_body.iter().for_each(|b| walk(b, round.clone(), out));
+                }
+                Stmt::LetPattern { else_body: Some(b), .. } => walk(b, round.clone(), out),
+                Stmt::Defer { body, .. } => walk(body, round.clone(), out),
+                Stmt::While { pattern, body, step, .. } => {
+                    let own: Vec<String> = pattern.iter().flat_map(names).collect();
+                    walk(body, Some(own.clone()), out);
+                    walk(step, Some(own), out);
+                }
+                _ => {}
+            }
+            if let Some(r) = &mut round {
+                match s {
+                    Stmt::Let { name, .. } => r.push(name.clone()),
+                    Stmt::LetPattern { pattern, .. } | Stmt::Assert { pattern: Some(pattern), .. } => r.extend(names(pattern)),
+                    _ => {}
+                }
+            }
+        }
+    }
+    fn expr(e: &Expr, round: &Option<Vec<String>>, out: &mut Vec<Warning>) {
+        match &e.kind {
+            ExprKind::Lambda(l) | ExprKind::SpawnBlock(_, l, _) => return walk(&l.body, None, out),
+            ExprKind::Match(_, arms) => {
+                for arm in arms {
+                    if let ArmBody::Block(b) = &arm.body {
+                        walk(b, round.as_ref().map(|r| r.iter().cloned().chain(names(&arm.pattern)).collect()), out);
+                    }
+                }
+            }
+            ExprKind::For(f) => {
+                if let ForBody::Each(b) = &f.body {
+                    let short = f.sources.iter().all(|s| s.to.is_none() && matches!(s.from.kind, ExprKind::List(_)));
+                    let own = f.sources.iter().flat_map(|s| names(&s.pattern)).collect();
+                    walk(b, if short { round.clone() } else { Some(own) }, out);
+                }
+            }
+            _ => {}
+        }
+        e.children().into_iter().for_each(|c| expr(c, round, out));
+    }
+    walk(body, None, out);
 }
 
 /// A `defer` as the last statement of its block runs at once.

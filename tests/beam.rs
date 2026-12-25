@@ -8303,6 +8303,35 @@ fn while_loops() {
 }
 
 #[test]
+fn growing_list_warning() {
+    let warned = |body: &str| -> Vec<(usize, usize)> {
+        let src = format!("module U {{ export function f(n: int, xs: list<int>): list<int> {{ let out: list<int> = [];\n{body}\nreturn out; }} }}");
+        let outs = potion::compile_sources_with(vec![(PathBuf::from("U.potion"), src)], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{body}: {}", e.render()));
+        outs.iter().flat_map(|o| &o.warnings).filter(|w| w.message.starts_with("`out = [...out, ...]` in a loop copies")).map(|w| (w.span.line, w.span.col)).collect()
+    };
+    for (body, at) in [
+        ("for (const x in xs) { out = [...out, x]; }", 23),
+        ("for (const x in 1..n) { if (x > 2) { out = [...out, x, ...xs]; } }", 38),
+        ("for (let i = 0; i < n; i++) { out = [...out, i]; }", 31),
+        ("let i = 0; while (i < n) { i++; out = [...out, i]; }", 33),
+        ("for (const x in xs) { match (x) { 1 -> { out = [...out, x]; } _ -> {} } }", 42),
+        ("for (const x in xs) { for (const y in [1, 2]) { out = [...out, x * y]; } }", 49),
+    ] {
+        assert_eq!(warned(body), [(2, at)], "{body}");
+    }
+    for quiet in [
+        "out = [...out, 1]; if (n > 0) { out = [...out, 2]; }",
+        "for (const x in xs) { out = [x, ...out]; }",
+        "for (const x in xs) { out = [...xs, x]; }",
+        "for (const x in xs) { if (x > 3) { out = [...out, x]; break; } }",
+        "for (const x in [1, 2, 3]) { out = [...out, x]; }",
+        "for (const x in xs) { let row = [x]; row = [...row, n]; out = [List.length(row), ...out]; }",
+    ] {
+        assert!(warned(quiet).is_empty(), "{quiet}");
+    }
+}
+
+#[test]
 fn idle_timeout_and_terminate() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
@@ -9718,7 +9747,8 @@ fn counting_loops() {
     }\n";
     let dir2 = out_dir("counting_cases");
     let outs = build_bodies(&[("C.potion", cases)], &potion::Options::default(), &dir2);
-    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    let others: Vec<_> = outs.iter().flat_map(|o| &o.warnings).filter(|w| !w.message.contains("in a loop copies the whole list")).collect();
+    assert!(others.is_empty(), "{others:?}");
     assert_erlang(
         &dir2,
         &[
