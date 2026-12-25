@@ -200,6 +200,16 @@ extern module erlang {
     unchecked function is_function(value: unknown, arity: int): bool;
     unchecked function apply(callee: unknown, name: atom, args: list<unknown>): unknown;
     unchecked function list_to_tuple(items: list<unknown>): unknown;
+    unchecked function exit as exit_now(reason: atom): unknown;
+    unchecked function link as link_any(process: unknown): bool;
+    unchecked function unlink as unlink_any(process: unknown): bool;
+    unchecked function make_ref(): unknown;
+    unchecked function put(key: unknown, value: unknown): unknown;
+    unchecked function erase(key: unknown): unknown;
+    unchecked function monitor as monitor_process(kind: atom, target: unknown): unknown;
+    unchecked function demonitor(ref: unknown, options: list<unknown>): bool;
+    unchecked function is_reference(value: unknown): bool;
+    unchecked function is_tuple(value: unknown): bool;
     // Never returns.
     unchecked function error(reason: unknown): unknown;
 }
@@ -208,6 +218,12 @@ extern module maps {
 }
 extern module records {
     unchecked function get_module(record: unknown): atom;
+}
+extern module unicode {
+    unchecked function characters_to_binary(text: unknown): string;
+}
+extern module io_lib {
+    unchecked function format(text: string, args: list<unknown>): unknown;
 }
 extern module gen_server {
     unchecked function start_link(name: (atom, atom), callbacks: atom, arg: unknown, options: list<unknown>): unknown;
@@ -227,6 +243,7 @@ extern module "Potion.erlang@" as Erl {
     unchecked function attempt(work: () => unknown): Result<unknown, (atom, unknown, unknown)>;
     // Never returns: the failure is raised again.
     unchecked function reraise(failure: (atom, unknown, unknown)): unknown;
+    unchecked function take_exit(process: unknown): unknown;
 }
 
 // Extern servers: a library's process (a database pool, a web server) that
@@ -500,5 +517,126 @@ module "Potion.iface@" {
     // the module).
     export function apply(struct_module: atom, name: atom, args: list<unknown>): unknown {
         return erlang.apply(struct_module, name, args);
+    }
+}
+
+// `monitor(target, key)`, `demonitor(m)`, `link(target)` and
+// `unlink(target)`, and the reasons and texts of errors.
+//
+// A monitor is an Erlang monitor whose key is kept in the process
+// dictionary of the process that made it, under `(#"Potion.monitor@",
+// ref)`. Where that process takes messages (a server's `receive`, a
+// `receive` in a function that `receives Down<K>`), `down` turns the Erlang
+// `(#DOWN, ref, #process, pid, reason)` into the Potion message `(#down,
+// key, exit_reason)`; a DOWN of no Potion monitor stays as it is.
+module "Potion.monitor@" {
+    // `link(target)`: a server is the process running now; one not running
+    // ends the caller with `#noproc`, as `erlang:link/1` does for a pid that
+    // is gone.
+    export function link(target: unknown): unknown {
+        const process = running(target);
+        if (process == #undefined) {
+            return erlang.exit_now(#noproc);
+        }
+        erlang.link_any(process);
+        return #ok;
+    }
+
+    // `unlink(target)`: where exits are trapped (a server with `terminate`),
+    // an EXIT of the link already waiting is taken too, so it does not end
+    // the server after all.
+    export function unlink(target: unknown): unknown {
+        const process = running(target);
+        if (process != #undefined) {
+            erlang.unlink_any(process);
+            Erl.take_exit(process);
+        }
+        return #ok;
+    }
+
+    function running(target: unknown): unknown {
+        return match (target) {
+            (#via, via, name) -> erlang.apply(via, #"lookup@", [name]),
+            name: atom -> erlang.whereis(name),
+            _ -> target,
+        };
+    }
+
+    // `target` is a pid, a registered name (a supervisor's child: the
+    // process registered now, or DOWN with `#noproc` at once), or a server
+    // opened per key, `(#via, module, name)`.
+    export function monitor(target: unknown, key: unknown): unknown {
+        if (const (#via, via, name) = target) {
+            const found = erlang.apply(via, #"lookup@", [name]);
+            if (found != #undefined) {
+                return monitor(found, key);
+            }
+            const made = erlang.make_ref();
+            erlang.put((#"Potion.monitor@", made), key);
+            erlang.send(erlang.self(), (#"DOWN", made, #process, name, #noproc));
+            return made;
+        }
+        const made = erlang.monitor_process(#process, target);
+        erlang.put((#"Potion.monitor@", made), key);
+        return made;
+    }
+
+    // No message of this monitor comes after: one already waiting is
+    // dropped.
+    export function demonitor(made: unknown): unknown {
+        erlang.demonitor(made, [#flush]);
+        erlang.erase((#"Potion.monitor@", made));
+        return #ok;
+    }
+
+    export function down(message: unknown): unknown {
+        if (const (#"DOWN", made, #process, _, why) = message) {
+            if (erlang.is_reference(made)) {
+                const key = erlang.erase((#"Potion.monitor@", made));
+                return key == #undefined ? message : (#down, key, reason(why));
+            }
+        }
+        return message;
+    }
+
+    // `ExitReason` = `#normal | #shutdown | #noproc | Crash(string)`, which
+    // is `(#crash, text)`; also what a server's `terminate` gets.
+    export function reason(why: unknown): unknown {
+        return match (why) {
+            #normal -> #normal,
+            #shutdown -> #shutdown,
+            (#shutdown, _) -> #shutdown,
+            #noproc -> #noproc,
+            #noconnection -> #noproc,
+            // (An error with its stack trace: `text` gives the error alone.)
+            _ -> (#crash, text(why)),
+        };
+    }
+
+    // The text of an error: the string of `raise`, an Elixir exception's
+    // message, the reason of a failed call (`(#noproc, (#gen_server, #call,
+    // ...))` gives "noproc"), or the term as Erlang writes it. `try` gives
+    // it too.
+    export function text(why: unknown): string {
+        return match (why) {
+            s: string -> s,
+            {__exception__: true} -> exception_text(why),
+            (inner, (#gen_server, #call, _)) -> text(inner),
+            // An error with its stack trace (a server's crash): the error
+            // alone.
+            (error, [frame, ..._]) -> erlang.is_tuple(frame) ? text(error) : format(why),
+            _ -> format(why),
+        };
+    }
+
+    function exception_text(exception: unknown): string {
+        return match (Erl.attempt(() => erlang.apply(#"Elixir.Exception", #message, [exception]))) {
+            Ok((message: string)) -> message,
+            _ -> format(exception),
+        };
+    }
+
+    function format(term: unknown): string {
+        return unicode.characters_to_binary(io_lib.format("~0tp", [term]));
     }
 }

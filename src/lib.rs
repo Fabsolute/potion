@@ -76,6 +76,10 @@ pub struct Options {
     /// without one a `sql"..."` is an error. [`compile_project`] reads the
     /// project's.
     pub sql: Option<sql::Setup>,
+    /// Run-time modules of the lib (`"monitor@"`, of `module
+    /// "Potion.monitor@"`) kept even when nothing calls them (see
+    /// [`runtime_modules`]).
+    pub runtime: Vec<String>,
 }
 
 /// See [`Options::prompt`].
@@ -1150,7 +1154,7 @@ fn compile_units(
         .collect();
     // The run-time modules, and the lib modules only they call: kept if a
     // kept module (or a run-time module of Erlang) names them.
-    let mut kept: Vec<bool> = outputs.iter().map(|o| !on_demand.contains(&o.module)).collect();
+    let mut kept: Vec<bool> = outputs.iter().map(|o| !on_demand.contains(&o.module) || options.runtime.contains(&o.module)).collect();
     loop {
         let runtimes = runtime_outputs(outputs.iter().zip(&kept).filter(|(_, k)| **k).map(|(o, _)| o), keyed, options);
         let named: Vec<bool> = outputs
@@ -1169,6 +1173,24 @@ fn compile_units(
     let outputs: Vec<CompileOutput> = outputs.into_iter().zip(kept).filter(|(_, k)| *k).map(|(o, _)| o).collect();
     let runtimes = runtime_outputs(outputs.iter(), keyed, options);
     Ok(outputs.into_iter().chain(runtimes).collect())
+}
+
+/// The lib's run-time modules `names` (`"monitor@"` for `Potion.monitor@`)
+/// and what they call, compiled apart from any program, for the tools that
+/// load them themselves (`potion repl`, `potion watch`, a release's
+/// `update`).
+pub fn runtime_modules(names: &[&str]) -> Result<Vec<CompileOutput>, String> {
+    let options = Options { runtime: names.iter().map(|n| n.to_string()).collect(), ..Default::default() };
+    compile_sources_with(Vec::new(), &[], &options).map_err(|e| e.render())
+}
+
+/// Writes the [`runtime_modules`] `names` to `dir` and compiles them there.
+pub fn write_runtime_modules(names: &[&str], dir: &Path) -> Result<(), String> {
+    for out in runtime_modules(names)? {
+        let forms = write_forms(&out, dir).map_err(|e| format!("error: {}: {e}", dir.display()))?;
+        erlc(&forms, dir)?;
+    }
+    Ok(())
 }
 
 /// The run-time modules written in Erlang that `outputs` call.
@@ -1202,14 +1224,10 @@ fn runtime_outputs<'a>(outputs: impl Iterator<Item = &'a CompileOutput> + Clone,
     if outputs.clone().any(|o| o.forms.contains(&migrate)) {
         runtimes.push(runtime(migrate::MODULE, migrate::FORMS, "migrate.erl"));
     }
-    // `monitor`, and the `receive`s that take its messages, call this one.
-    // `potion test`: the runner, which takes errors apart as `try` does.
+    // `potion test`: the runner, which takes errors apart as `try` does
+    // (with `Potion.monitor@`).
     if options.tests == Tests::Run {
         runtimes.push(runtime(codegen::TEST_MODULE, codegen::TEST_FORMS, "test.erl"));
-    }
-    let monitor = format!("'{}'", codegen::MONITOR_MODULE);
-    if options.tests == Tests::Run || outputs.clone().any(|o| o.forms.contains(&monitor)) {
-        runtimes.push(runtime(codegen::MONITOR_MODULE, codegen::MONITOR_FORMS, "monitor.erl"));
     }
     let task = format!("'{}'", codegen::TASK_MODULE);
     if outputs.clone().any(|o| o.forms.contains(&task)) {

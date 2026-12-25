@@ -57,7 +57,6 @@ const RUNTIME: &[(&str, &str)] = &[
     ("Potion.erlang@", include_str!("runtime/erlang.erl")),
     ("Potion.keyed@", include_str!("runtime/keyed.erl")),
     ("Potion.migrate@", include_str!("runtime/migrate.erl")),
-    ("Potion.monitor@", include_str!("runtime/monitor.erl")),
     ("Potion.task@", include_str!("runtime/task.erl")),
 ];
 

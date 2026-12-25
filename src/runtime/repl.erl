@@ -124,7 +124,7 @@ running(Vars, Pid, Ref, Names, Value, Structs) ->
             maps:merge(Vars, maps:from_list(lists:zip(Names, New)));
         {failed, Pid, Class, Reason} ->
             demonitor(Ref, [flush]),
-            answer(#{error => Class, text => 'Potion.monitor@':'text@'(Reason)}),
+            answer(#{error => Class, text => 'Potion.monitor@':text(Reason)}),
             Vars;
         {request, interrupt} ->
             demonitor(Ref, [flush]),
@@ -132,7 +132,7 @@ running(Vars, Pid, Ref, Names, Value, Structs) ->
             answer(#{interrupted => true}),
             Vars;
         {'DOWN', Ref, process, Pid, Why} ->
-            answer(#{error => exit, text => 'Potion.monitor@':'text@'(Why)}),
+            answer(#{error => exit, text => 'Potion.monitor@':text(Why)}),
             Vars;
         {linked, P, Why} ->
             linked(P, Why),
@@ -162,7 +162,7 @@ stay(Ctl) ->
     stay(Ctl).
 
 linked(P, Why) ->
-    answer(#{event => iolist_to_binary(io_lib:format("a linked process <pid ~s> ended: ~ts", [pid(P), 'Potion.monitor@':'text@'(Why)]))}).
+    answer(#{event => iolist_to_binary(io_lib:format("a linked process <pid ~s> ended: ~ts", [pid(P), 'Potion.monitor@':text(Why)]))}).
 
 %% Its report is printed as `potion start --watch` prints it.
 reload(Mods, From, To) ->
@@ -170,7 +170,7 @@ reload(Mods, From, To) ->
         'Potion.watch@':reload(Mods, From, To),
         #{ok => true}
     catch
-        Class:Reason -> #{error => Class, text => 'Potion.monitor@':'text@'(Reason)}
+        Class:Reason -> #{error => Class, text => 'Potion.monitor@':text(Reason)}
     end.
 
 answer(Map) ->

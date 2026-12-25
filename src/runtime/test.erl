@@ -59,7 +59,7 @@ body(Runner, Module, Function) ->
             Class:Reason:Stack ->
                 case failed_assert(Reason, 4) of
                     {ok, Assert} -> Assert;
-                    none -> (place(Stack))#{result => error, class => Class, reason => 'Potion.monitor@':'text@'(Reason)}
+                    none -> (place(Stack))#{result => error, class => Class, reason => 'Potion.monitor@':text(Reason)}
                 end
         end,
     {links, Links} = process_info(self(), links),
@@ -111,7 +111,7 @@ ended(Pid, Reason) ->
     after 0 ->
         case failed_assert(Reason, 4) of
             {ok, Assert} -> Assert;
-            none -> #{result => linked, reason => 'Potion.monitor@':'text@'(Reason)}
+            none -> #{result => linked, reason => 'Potion.monitor@':text(Reason)}
         end
     end.
 

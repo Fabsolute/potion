@@ -6283,7 +6283,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("erlang", potion::codegen::ERLANG_HELPER_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("erlang", potion::codegen::ERLANG_HELPER_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
@@ -12726,4 +12726,29 @@ module K {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
         assert!(message.contains(expected), "{src}: {message}");
     }
+}
+
+#[test]
+fn runtime_modules_compile_alone() {
+    // What `potion repl` loads next to its own code, with nothing that
+    // calls it.
+    let outputs = potion::runtime_modules(&["monitor@"]).unwrap();
+    let mut names: Vec<String> = outputs.iter().map(|o| o.beam()).collect();
+    names.sort();
+    assert_eq!(names, ["Potion.erlang@", "Potion.monitor@"]);
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("potion_runtime_alone_{}", std::process::id()));
+    potion::write_runtime_modules(&["monitor@"], &dir).unwrap();
+    let out = Command::new("erl")
+        .args(["-noshell", "-pa"])
+        .arg(&dir)
+        .args(["-eval", "io:put_chars(['Potion.monitor@':text(<<\"boom\">>), $\\s, 'Potion.monitor@':text({badarg, [{m, f, 1, []}]})]), halt()."])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "boom badarg");
 }

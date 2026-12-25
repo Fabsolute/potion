@@ -1784,12 +1784,10 @@ pub const EXTERN_MODULE: &str = "Potion.extern@";
 /// `Database.start(...)`.
 pub const EXTERN_START: &str = "start@extern";
 
-/// The run-time module of `monitor` (see src/runtime/monitor.erl), built
-/// along when a module uses it.
+/// The run-time module of `monitor`, `link` and the texts of errors
+/// (`module "Potion.monitor@"` in lib/Core.potion), built along when a
+/// module uses it.
 pub const MONITOR_MODULE: &str = "Potion.monitor@";
-
-/// The module, as the `.abstr` contents of a build output.
-pub const MONITOR_FORMS: &str = include_str!("runtime/monitor.forms");
 
 /// The test runner of `potion test` (src/runtime/test.erl).
 pub const TEST_MODULE: &str = "Potion.test@";
@@ -1957,9 +1955,9 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
     forms.push(function(l, "handle_call", 3, &calls));
     forms.push(function(l, "handle_cast", 2, &casts));
     if has_terminate {
-        // terminate(Reason, S) -> 'terminate@handler'(S, 'Potion.monitor@':'reason@'(Reason)).
+        // terminate(Reason, S) -> 'terminate@handler'(S, 'Potion.monitor@':reason(Reason)).
         let r = var(l, "Reason");
-        let why = remote(l, MONITOR_MODULE, "reason@", &[r.clone()]);
+        let why = remote(l, MONITOR_MODULE, "reason", &[r.clone()]);
         forms.push(function(l, "terminate", 2, &[clause(l, &[r, s.clone()], &[local(l, &handler_name("terminate"), &[s.clone(), why])])]));
     } else {
         forms.push(function(l, "terminate", 2, &[clause(l, &[var(l, "_Reason"), var(l, "_S")], &[void(l)])]));
@@ -2058,7 +2056,7 @@ fn handle_info(module: &Module, checkers: &Checkers) -> Vec<String> {
     let info = if takes {
         // A monitor's `DOWN` becomes its `Down<K>` first.
         let raw = var(l, "Raw");
-        let made = format!("{{match,{l},{m},{}}}", remote(l, MONITOR_MODULE, "down@", &[raw.clone()]));
+        let made = format!("{{match,{l},{m},{}}}", remote(l, MONITOR_MODULE, "down", &[raw.clone()]));
         function(l, "info@", 2, &[clause(l, &[raw, s.clone()], &[made, body])])
     } else {
         function(l, "info@", 2, &[clause(l, &[m.clone(), s.clone()], &[body])])
@@ -4017,7 +4015,7 @@ impl FnGen {
         let clause = if takes_down(&ty) {
             // A monitor's `DOWN` becomes its `Down<K>` first.
             let raw = self.fresh("Raw");
-            let made = format!("{{match,{l},{},{}}}", var(l, &m), remote(l, MONITOR_MODULE, "down@", &[var(l, &raw)]));
+            let made = format!("{{match,{l},{},{}}}", var(l, &m), remote(l, MONITOR_MODULE, "down", &[var(l, &raw)]));
             format!("{{clause,{l},[{}],[],[{made},{check}]}}", var(l, &raw))
         } else {
             format!("{{clause,{l},[{}],[],[{check}]}}", var(l, &m))
@@ -4179,7 +4177,7 @@ impl FnGen {
                     clause(l, &[v.clone()], &[format!("{{tuple,{l},[{{atom,{l},ok}},{v}]}}")])
                 };
                 let (class, reason) = (var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));
-                let text = remote(l, MONITOR_MODULE, "text@", &[reason.clone()]);
+                let text = remote(l, MONITOR_MODULE, "text", &[reason.clone()]);
                 let failed = format!("{{tuple,{l},[{{atom,{l},error}},{{tuple,{l},[{class},{text}]}}]}}");
                 let catch = clause(l, &[format!("{{tuple,{l},[{class},{reason},{{var,{l},'_'}}]}}")], &[failed]);
                 if self.in_tests {
