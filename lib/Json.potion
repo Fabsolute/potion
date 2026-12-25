@@ -1,3 +1,66 @@
+extern module json {
+    unchecked function decode(text: string, acc: atom, decoders: map<atom, unknown>): unknown;
+    unchecked function encode(value: unknown): unknown;
+    unchecked function encode as encode_with(value: unknown, encoder: (unknown, unknown) => unknown): unknown;
+    unchecked function encode_key_value_list(pairs: unknown, encoder: unknown): unknown;
+    unchecked function encode_value(value: unknown, encoder: unknown): unknown;
+}
+extern module erlang {
+    unchecked function iolist_to_binary(text: unknown): string;
+    unchecked function integer_to_binary(n: int): string;
+    unchecked function binary_to_integer(text: unknown): int;
+    unchecked function binary_to_list(text: string): unknown;
+    unchecked function atom_to_binary(name: unknown): string;
+    unchecked function float(n: int): float;
+    unchecked function is_record(value: unknown): bool;
+    unchecked function is_record as is_record_of(value: unknown, struct_module: atom, name: atom): bool;
+    unchecked function apply(callee: unknown, name: atom, args: list<unknown>): unknown;
+    // Never returns.
+    unchecked function error(reason: unknown): unknown;
+}
+extern module maps {
+    unchecked function from_list(pairs: unknown): unknown;
+    unchecked function to_list(entries: map<unknown, unknown>): list<unknown>;
+    unchecked function get(key: unknown, entries: map<unknown, unknown>): unknown;
+    unchecked function put(key: unknown, value: unknown, entries: map<unknown, unknown>): map<unknown, unknown>;
+    unchecked function find(key: unknown, entries: map<unknown, unknown>): unknown;
+    unchecked function map(f: (unknown, unknown) => unknown, entries: unknown): unknown;
+}
+extern module lists {
+    unchecked function reverse(items: list<unknown>): list<unknown>;
+    unchecked function join(separator: unknown, items: list<unknown>): unknown;
+    unchecked function member(item: unknown, items: list<unknown>): bool;
+    unchecked function keyfind(key: unknown, n: int, items: list<unknown>): unknown;
+    unchecked function keymember(key: unknown, n: int, items: list<unknown>): bool;
+    unchecked function duplicate(n: int, item: unknown): list<unknown>;
+    unchecked function append(items: list<unknown>, more: list<unknown>): list<unknown>;
+}
+extern module re {
+    unchecked function run(text: unknown, pattern: string, options: list<unknown>): unknown;
+}
+extern module io_lib {
+    unchecked function format(text: string, args: list<unknown>): unknown;
+}
+extern module calendar {
+    unchecked function valid_date(year: int, month: int, day: int): bool;
+    unchecked function datetime_to_gregorian_seconds(at: unknown): int;
+    unchecked function system_time_to_rfc3339(ms: unknown, options: list<unknown>): unknown;
+}
+extern module binary {
+    unchecked function part(text: string, start: int, length: int): string;
+}
+extern module unicode {
+    unchecked function characters_to_binary(text: unknown): string;
+}
+extern module records {
+    unchecked function get(field: unknown, record: unknown): unknown;
+    unchecked function get_module(record: unknown): atom;
+}
+extern module "Potion.erlang@" as Erl {
+    unchecked function attempt(work: () => unknown): Result<unknown, (atom, unknown, unknown)>;
+    // Never returns: the failure is raised again.
+    unchecked function reraise(failure: (atom, unknown, unknown)): unknown;
+}
 /// JSON text. `Json.decode<T>(text)` reads a value of a concrete type `T`
 /// (`Json.decode<list<User>>(text)`), and `Json.encode(value)` writes one.
 /// The compiler writes the reader and the writer for the type at each call:
@@ -15,4 +78,504 @@ module Json {
 
     /// `value` as JSON text (struct fields in the order they are declared).
     export portable function encode<T>(value: T): string -> raise "the compiler replaces each call of Json.encode";
+}
+
+// `Json.decode<T>(text)` and `Json.encode(value)`.
+//
+// The compiler turns each call into a call of `decode/2` or `encode/2` with
+// a description of the concrete type, a constant term (or, in a function
+// with `<T: json>`, one built from the description of `T` the call passed;
+// `option/1` and `number/1` help there):
+//
+//   int | int64 | float | bool | string | null | json | date | datetime
+//   {list, D} | {map, D} | {option, D}
+//   {atoms, [{Text, Atom}]}               atom literals, written as strings
+//   {struct, Module, [{Key, Field, D, required | {default, Value}}]}
+//                                         all the fields, in the order of
+//                                         the definition; a value is a
+//                                         record of Module
+//   {union, [D]}                          members of different JSON kinds
+//   {rec, Id, D} | {ref, Id}              a recursive type and a use of it
+//
+// It reads and writes JSON with Erlang's own `json` module (OTP 27+). Text
+// that is not sent as it is (what was expected and found, a path) is kept
+// as Erlang iodata until it is written.
+module "Potion.json@" {
+    export function decode(text: string, d: unknown): unknown {
+        // A key given twice: the last one wins.
+        const decoders = {object_finish: (pairs: list<unknown>, old: unknown) => (maps.from_list(lists.reverse(pairs)), old)};
+        return match (Erl.attempt(() => json.decode(text, #ok, decoders))) {
+            (#ok, (value, #ok, rest)) -> blank(rest) ? decoded(read(value, d, {}, [])) : (#error, "invalid JSON: text after the value"),
+            (#error, (#error, #unexpected_end, _)) -> (#error, "invalid JSON: the text ends before the value does"),
+            (#error, (#error, (#invalid_byte, byte: int), _)) -> (#error, erlang.iolist_to_binary(["invalid JSON: unexpected ", byte_text(byte)])),
+            (#error, (#error, (#unexpected_sequence, sequence), _)) -> (#error, erlang.iolist_to_binary(["invalid JSON: unexpected `", sequence, "`"])),
+            (#error, (class: atom, reason, stack)) -> Erl.reraise((class, reason, stack)),
+            other -> erlang.error((#case_clause, other)),
+        };
+    }
+
+    function decoded(result: unknown): unknown {
+        return match (result) {
+            (#ok, value) -> (#ok, value),
+            (#error, path: list<unknown>, expected, found) -> (#error, erlang.iolist_to_binary([place(path), "expected ", expected, ", found ", found])),
+            other -> erlang.error((#case_clause, other)),
+        };
+    }
+
+    // `Option<T>` of a `T: json`, whose description the call passed: `null`
+    // would mean two things if a `T` may be `null` itself (an `Option`,
+    // `Json`), which the compiler cannot tell there.
+    export function option(d: unknown): unknown {
+        if (lists.member(#null, kinds(d))) {
+            return erlang.error((#json_null_twice, d));
+        }
+        return (#option, d);
+    }
+
+    // A `T: number`, from what the call passed for it (see `Potion.num@`):
+    // `0` for an `int`, `0.0` for a `float`, `#int64`.
+    export function number(kind: unknown): unknown {
+        return match (kind) {
+            n: int -> #int,
+            f: float -> #float,
+            #int64 -> #int64,
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    function blank(text: unknown): bool {
+        return match (text) {
+            bytes[0x20, ...rest] | bytes[0x09, ...rest] | bytes[0x0A, ...rest] | bytes[0x0D, ...rest] -> blank(rest),
+            bytes[] -> true,
+            _ -> false,
+        };
+    }
+
+    function byte_text(byte: int): unknown {
+        if (byte >= 32 && byte < 127) {
+            return ["`", byte, "`"];
+        }
+        return io_lib.format("byte ~B", [byte]);
+    }
+
+    // `[2].age: `, `age: `, or nothing at the top.
+    function place(path: list<unknown>): unknown {
+        return match (lists.reverse(path)) {
+            [] -> [],
+            [first, ...rest] -> [segment(first, false), segments(rest), ": "],
+        };
+    }
+
+    function segments(path: list<unknown>): list<unknown> {
+        return match (path) {
+            [] -> [],
+            [s, ...rest] -> [segment(s, true), ...segments(rest)],
+        };
+    }
+
+    function segment(key: unknown, dot: bool): unknown {
+        return match (key) {
+            k: string -> key_text(k, dot),
+            i: int -> ["[", erlang.integer_to_binary(i), "]"],
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    function key_text(key: string, dot: bool): unknown {
+        if (re.run(key, "^[A-Za-z_][A-Za-z0-9_]*$", [(#capture, #none)]) == #match) {
+            return dot ? [".", key] : key;
+        }
+        return ["[", json.encode(key), "]"];
+    }
+
+    function found(v: unknown): unknown {
+        return match (v) {
+            #null -> "null",
+            b: bool -> "bool",
+            n: int -> "int",
+            f: float -> "float",
+            s: string -> "string",
+            items: list<unknown> -> "array",
+            entries: map<unknown, unknown> -> "object",
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    function expected(d: unknown, env: map<unknown, unknown>): unknown {
+        return match (d) {
+            #int -> "int",
+            #int64 -> "int64",
+            #float -> "float",
+            #bool -> "bool",
+            #string -> "string",
+            #null -> "null",
+            #json -> "JSON",
+            #date -> "a date (\"2026-12-24\")",
+            #datetime -> "a date and time (\"2026-12-24T09:30:00Z\")",
+            (#list, _) -> "array",
+            (#map, _) -> "object",
+            (#struct, _, _) -> "object",
+            (#option, inner) -> [expected(inner, env), " or null"],
+            (#atoms, pairs: list<unknown>) -> lists.join(" or ", texts(pairs)),
+            (#union, ds: list<unknown>) -> lists.join(" or ", expecteds(ds, env)),
+            (#rec, _, inner) -> expected(inner, env),
+            (#ref, id) -> expected(maps.get(id, env), env),
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    function texts(pairs: list<unknown>): list<unknown> {
+        return match (pairs) {
+            [] -> [],
+            [(text, _), ...rest] -> [json.encode(text), ...texts(rest)],
+            _ -> raise "not a JSON description",
+        };
+    }
+
+    function expecteds(ds: list<unknown>, env: map<unknown, unknown>): list<unknown> {
+        return match (ds) {
+            [] -> [],
+            [d, ...rest] -> [expected(d, env), ...expecteds(rest, env)],
+        };
+    }
+
+    function fail(v: unknown, d: unknown, env: map<unknown, unknown>, path: list<unknown>): unknown {
+        return (#error, path, expected(d, env), found(v));
+    }
+
+    function read(v: unknown, d: unknown, env: map<unknown, unknown>, path: list<unknown>): unknown {
+        return match ((v, d)) {
+            (n: int, #int) -> (#ok, n),
+            (n: int, #int64) -> n >= -9223372036854775808 && n <= 9223372036854775807 ? (#ok, n) : (#error, path, "int64", "a number out of its range"),
+            (x: float, #float) -> (#ok, x),
+            (n: int, #float) -> (#ok, erlang.float(n)),
+            (b: bool, #bool) -> (#ok, b),
+            (s: string, #string) -> (#ok, s),
+            (#null, #null) -> (#ok, #null),
+            (_, #json) -> (#ok, v),
+            (s: string, #date) -> match (parse_date(s)) {
+                #error -> (#error, path, expected(#date, {}), ["\"", s, "\""]),
+                date -> date,
+            },
+            (s: string, #datetime) -> match (parse_datetime(s)) {
+                (#ok, ms) -> (#ok, erlang.apply(#"Potion.DateTime", #"$potion_new", [ms])),
+                _ -> (#error, path, expected(#datetime, {}), ["\"", s, "\""]),
+            },
+            (items: list<unknown>, (#list, inner)) -> read_list(items, inner, env, path, 0, []),
+            (entries: map<unknown, unknown>, (#map, inner)) -> read_map(maps.to_list(entries), inner, env, path, {}),
+            (#null, (#option, _)) -> (#ok, #none),
+            (_, (#option, inner)) -> read_option(v, inner, env, path),
+            (s: string, (#atoms, pairs: list<unknown>)) -> match (lists.keyfind(s, 1, pairs)) {
+                (_, name) -> (#ok, name),
+                _ -> (#error, path, expected(d, {}), ["\"", s, "\""]),
+            },
+            (object: map<unknown, unknown>, (#struct, struct_module, fields: list<unknown>)) -> read_fields(fields, object, env, path, struct_module, []),
+            (_, (#union, _)) -> read_union(v, looked_up(d, env), env, path),
+            (_, (#rec, id, inner)) -> read(v, inner, maps.put(id, inner, env), path),
+            (_, (#ref, id)) -> read(v, maps.get(id, env), env, path),
+            _ -> fail(v, d, env, path),
+        };
+    }
+
+    function read_option(v: unknown, d: unknown, env: map<unknown, unknown>, path: list<unknown>): unknown {
+        const got = read(v, d, env, path);
+        return match (got) {
+            (#ok, x) -> (#ok, (#ok, x)),
+            (#error, p, _, f) -> p == path ? (#error, p, expected((#option, d), env), f) : got,
+            _ -> got,
+        };
+    }
+
+    function read_union(v: unknown, union: unknown, env: map<unknown, unknown>, path: list<unknown>): unknown {
+        return match (union) {
+            (#union, ds: list<unknown>) -> match (pick(v, ds)) {
+                (#ok, d) -> read(v, d, env, path),
+                _ -> fail(v, union, env, path),
+            },
+            _ -> erlang.error((#badmatch, union)),
+        };
+    }
+
+    function read_list(items: list<unknown>, d: unknown, env: map<unknown, unknown>, path: list<unknown>, i: int, acc: list<unknown>): unknown {
+        return match (items) {
+            [] -> (#ok, lists.reverse(acc)),
+            [x, ...rest] -> match (read(x, d, env, [i, ...path])) {
+                (#ok, y) -> read_list(rest, d, env, path, i + 1, [y, ...acc]),
+                failed -> failed,
+            },
+        };
+    }
+
+    function read_map(pairs: list<unknown>, d: unknown, env: map<unknown, unknown>, path: list<unknown>, acc: map<unknown, unknown>): unknown {
+        return match (pairs) {
+            [] -> (#ok, acc),
+            [(k, x), ...rest] -> match (read(x, d, env, [k, ...path])) {
+                (#ok, y) -> read_map(rest, d, env, path, maps.put(k, y, acc)),
+                failed -> failed,
+            },
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    // A missing or `null` Option field is `#none`; a missing field with a
+    // default takes the default; extra keys are left out. The struct's
+    // module builds the value from the fields (all of them, in the order of
+    // the definition: `fields` lists them so).
+    function read_fields(fields: list<unknown>, object: map<unknown, unknown>, env: map<unknown, unknown>, path: list<unknown>, struct_module: unknown, acc: list<unknown>): unknown {
+        return match (fields) {
+            [] -> (#ok, erlang.apply(struct_module, #"$potion_new", lists.reverse(acc))),
+            [(key, _, d, default), ...rest] -> match (field(key, d, default, object, env, path)) {
+                (#ok, y) -> read_fields(rest, object, env, path, struct_module, [y, ...acc]),
+                failed -> failed,
+            },
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    function field(key: unknown, d: unknown, default: unknown, object: map<unknown, unknown>, env: map<unknown, unknown>, path: list<unknown>): unknown {
+        return match (maps.find(key, object)) {
+            (#ok, x) -> read(x, d, env, [key, ...path]),
+            _ -> missing(key, d, default, env, path),
+        };
+    }
+
+    function missing(key: unknown, d: unknown, default: unknown, env: map<unknown, unknown>, path: list<unknown>): unknown {
+        return match ((default, nullable(d, env))) {
+            ((#default, value), _) -> (#ok, value),
+            (#required, true) -> (#ok, #none),
+            _ -> (#error, [key, ...path], expected(d, env), "nothing (the field is missing)"),
+        };
+    }
+
+    // A union member that is the type being defined (`struct Cell(v: int |
+    // Cell)`) looked up, so it has a kind.
+    function looked_up(union: unknown, env: map<unknown, unknown>): unknown {
+        return match (union) {
+            (#union, ds: list<unknown>) -> (#union, resolved(ds, env)),
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    function resolved(ds: list<unknown>, env: map<unknown, unknown>): list<unknown> {
+        return match (ds) {
+            [] -> [],
+            [(#ref, id), ...rest] -> [maps.get(id, env), ...resolved(rest, env)],
+            [d, ...rest] -> [d, ...resolved(rest, env)],
+        };
+    }
+
+    function nullable(d: unknown, env: map<unknown, unknown>): bool {
+        return match (d) {
+            (#option, _) -> true,
+            (#ref, id) -> nullable(maps.get(id, env), env),
+            (#rec, _, inner) -> nullable(inner, env),
+            _ -> false,
+        };
+    }
+
+    // The member of a union for a JSON value: one of its kind, an exact one
+    // first (`3` is an int before a float).
+    function pick(v: unknown, ds: list<unknown>): unknown {
+        const kind = kind_of(v);
+        if (const (#ok, d) = first_kind(kind, ds)) {
+            return (#ok, d);
+        }
+        return any_kind(kind, ds);
+    }
+
+    function first_kind(kind: atom, ds: list<unknown>): unknown {
+        return match (ds) {
+            [] -> #error,
+            [d, ...rest] -> match (kinds(d)) {
+                [k, ..._] -> k == kind ? (#ok, d) : first_kind(kind, rest),
+                _ -> erlang.error(#badarg),
+            },
+        };
+    }
+
+    function any_kind(kind: atom, ds: list<unknown>): unknown {
+        return match (ds) {
+            [] -> #error,
+            [d, ...rest] -> lists.member(kind, kinds(d)) ? (#ok, d) : any_kind(kind, rest),
+        };
+    }
+
+    function kind_of(v: unknown): atom {
+        return match (v) {
+            #null -> #null,
+            b: bool -> #bool,
+            n: int -> #integer,
+            f: float -> #float,
+            s: string -> #string,
+            items: list<unknown> -> #array,
+            entries: map<unknown, unknown> -> #object,
+            _ -> raise "not a JSON value",
+        };
+    }
+
+    function kinds(d: unknown): list<unknown> {
+        return match (d) {
+            #int -> [#integer],
+            #int64 -> [#integer],
+            #float -> [#float, #integer],
+            #bool -> [#bool],
+            #string -> [#string],
+            #null -> [#null],
+            #json -> [#null, #bool, #integer, #float, #string, #array, #object],
+            #date -> [#string],
+            #datetime -> [#string],
+            (#atoms, _) -> [#string],
+            (#list, _) -> [#array],
+            (#map, _) -> [#object],
+            (#struct, _, _) -> [#object],
+            (#option, inner) -> lists.append(kinds(inner), [#null]),
+            (#union, ds: list<unknown>) -> all_kinds(ds),
+            (#rec, _, inner) -> kinds(inner),
+            (#ref, _) -> [],
+            _ -> raise "not a JSON description",
+        };
+    }
+
+    function all_kinds(ds: list<unknown>): list<unknown> {
+        return match (ds) {
+            [] -> [],
+            [d, ...rest] -> lists.append(kinds(d), all_kinds(rest)),
+        };
+    }
+
+    function parse_date(text: string): unknown {
+        return match (re.run(text, "^(\\d{4})-(\\d{2})-(\\d{2})$", [(#capture, #all_but_first, #binary)])) {
+            (#match, [y, m, d]) -> date(erlang.binary_to_integer(y), erlang.binary_to_integer(m), erlang.binary_to_integer(d)),
+            _ -> #error,
+        };
+    }
+
+    function date(year: int, month: int, day: int): unknown {
+        if (calendar.valid_date(year, month, day)) {
+            return (#ok, erlang.apply(#"Potion.Date", #"$potion_new", [year, month, day]));
+        }
+        return #error;
+    }
+
+    // As `DateTime.parse` (lib/DateTime.potion): an offset is needed.
+    function parse_datetime(text: string): unknown {
+        const pattern = "^(\\d{4})-(\\d{2})-(\\d{2})[Tt ](\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d+))?(?:([Zz])|([+-])(\\d{2})(?::?(\\d{2}))?)$";
+        return match (re.run(text, pattern, [(#capture, #all_but_first, #binary)])) {
+            (#match, found_parts: list<unknown>) -> at(lists.append(found_parts, lists.duplicate(11 - List.length(found_parts), ""))),
+            _ -> #error,
+        };
+    }
+
+    function at(parts: list<unknown>): unknown {
+        return match (parts) {
+            [(y: string), (mo: string), (d: string), (h: string), (mi: string), (sec: string), (fraction: string), (z: string), (sign: string), (oh: string), (om: string)] -> {
+                const year = erlang.binary_to_integer(y);
+                const month = erlang.binary_to_integer(mo);
+                const day = erlang.binary_to_integer(d);
+                const hour = erlang.binary_to_integer(h);
+                const minute = erlang.binary_to_integer(mi);
+                const second = erlang.binary_to_integer(sec);
+                const ms = erlang.binary_to_integer(binary.part("${fraction}000", 0, 3));
+                const offset_minutes = om == "" ? 0 : erlang.binary_to_integer(om);
+                const whole = erlang.binary_to_integer(oh == "" ? "0" : oh) * 60 + offset_minutes;
+                const offset = z != "" ? 0 : sign == "-" ? -whole : whole;
+                const valid = calendar.valid_date(year, month, day) && hour < 24 && minute < 60 && second < 60 && offset_minutes < 60;
+                if (!valid) {
+                    return #error;
+                }
+                const seconds = calendar.datetime_to_gregorian_seconds(((year, month, day), (hour, minute, second))) - 62167219200;
+                return (#ok, seconds * 1000 + ms - offset * 60000);
+            },
+            _ -> erlang.error(#badmatch),
+        };
+    }
+
+    export function encode(value: unknown, d: unknown): unknown {
+        const encoder = (v: unknown, e: unknown) => match (v) {
+            (#"$object", pairs) -> json.encode_key_value_list(pairs, e),
+            _ -> json.encode_value(v, e),
+        };
+        return erlang.iolist_to_binary(json.encode_with(write(value, d, {}), encoder));
+    }
+
+    function write(v: unknown, d: unknown, env: map<unknown, unknown>): unknown {
+        return match ((v, d)) {
+            (_, #int) -> v,
+            (_, #int64) -> v,
+            (_, #float) -> v,
+            (_, #bool) -> v,
+            (_, #string) -> v,
+            (#null, #null) -> #null,
+            (_, #json) -> v,
+            (_, #date) -> erlang.iolist_to_binary(io_lib.format("~4..0B-~2..0B-~2..0B", [records.get(#year, v), records.get(#month, v), records.get(#day, v)])),
+            (_, #datetime) -> unicode.characters_to_binary(calendar.system_time_to_rfc3339(records.get(#unix_ms, v), [(#unit, #millisecond), (#offset, erlang.binary_to_list("Z"))])),
+            (items: list<unknown>, (#list, inner)) -> write_list(items, inner, env),
+            (_, (#map, inner)) -> maps.map((k: unknown, x: unknown) => write(x, inner, env), v),
+            (#none, (#option, _)) -> #null,
+            ((#ok, x), (#option, inner)) -> write(x, inner, env),
+            (_, (#atoms, _)) -> erlang.atom_to_binary(v),
+            (_, (#struct, _, fields: list<unknown>)) -> (#"$object", write_fields(fields, v, env)),
+            (_, (#union, ds: list<unknown>)) -> match (first_is(v, ds, env)) {
+                (#ok, member) -> write(v, member, env),
+                _ -> erlang.error((#badmatch, [])),
+            },
+            (_, (#rec, id, inner)) -> write(v, inner, maps.put(id, inner, env)),
+            (_, (#ref, id)) -> write(v, maps.get(id, env), env),
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    function write_list(items: list<unknown>, d: unknown, env: map<unknown, unknown>): list<unknown> {
+        return match (items) {
+            [] -> [],
+            [x, ...rest] -> [write(x, d, env), ...write_list(rest, d, env)],
+        };
+    }
+
+    function write_fields(fields: list<unknown>, v: unknown, env: map<unknown, unknown>): list<unknown> {
+        return match (fields) {
+            [] -> [],
+            [(key, name, d, _), ...rest] -> [(key, write(records.get(name, v), d, env)), ...write_fields(rest, v, env)],
+            _ -> raise "not a JSON description",
+        };
+    }
+
+    function first_is(v: unknown, ds: list<unknown>, env: map<unknown, unknown>): unknown {
+        return match (ds) {
+            [] -> #error,
+            [d, ...rest] -> is(v, d, env) ? (#ok, d) : first_is(v, rest, env),
+        };
+    }
+
+    // Whether a value is of the type a union member describes.
+    function is(v: unknown, d: unknown, env: map<unknown, unknown>): bool {
+        return match ((v, d)) {
+            (n: int, #int) -> true,
+            (n: int, #int64) -> true,
+            (f: float, #float) -> true,
+            (b: bool, #bool) -> true,
+            (s: string, #string) -> true,
+            (#null, #null) -> true,
+            (_, #json) -> true,
+            (_, #date) -> erlang.is_record_of(v, #"Potion.Date", #Date),
+            (_, #datetime) -> erlang.is_record_of(v, #"Potion.DateTime", #DateTime),
+            (items: list<unknown>, (#list, _)) -> true,
+            (entries: map<unknown, unknown>, (#map, _)) -> true,
+            (_, (#struct, struct_module, _)) -> erlang.is_record(v) && records.get_module(v) == struct_module,
+            (#none, (#option, _)) -> true,
+            ((#ok, _), (#option, _)) -> true,
+            (name: atom, (#atoms, pairs: list<unknown>)) -> lists.keymember(name, 2, pairs),
+            (_, (#union, ds: list<unknown>)) -> any_is(v, ds, env),
+            (_, (#rec, id, inner)) -> is(v, inner, maps.put(id, inner, env)),
+            (_, (#ref, id)) -> is(v, maps.get(id, env), env),
+            _ -> false,
+        };
+    }
+
+    function any_is(v: unknown, ds: list<unknown>, env: map<unknown, unknown>): bool {
+        return match (ds) {
+            [] -> false,
+            [d, ...rest] -> is(v, d, env) || any_is(v, rest, env),
+        };
+    }
 }

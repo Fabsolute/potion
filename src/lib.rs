@@ -1211,10 +1211,6 @@ fn runtime_outputs<'a>(outputs: impl Iterator<Item = &'a CompileOutput> + Clone,
     if options.tests == Tests::Run || outputs.clone().any(|o| o.forms.contains(&monitor)) {
         runtimes.push(runtime(codegen::MONITOR_MODULE, codegen::MONITOR_FORMS, "monitor.erl"));
     }
-    let json = format!("'{}'", codegen::JSON_MODULE);
-    if outputs.clone().any(|o| o.forms.contains(&json)) {
-        runtimes.push(runtime(codegen::JSON_MODULE, codegen::JSON_FORMS, "json.erl"));
-    }
     let task = format!("'{}'", codegen::TASK_MODULE);
     if outputs.clone().any(|o| o.forms.contains(&task)) {
         runtimes.push(runtime(codegen::TASK_MODULE, codegen::TASK_FORMS, "task.erl"));

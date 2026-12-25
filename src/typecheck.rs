@@ -6637,7 +6637,7 @@ impl FnCtx<'_> {
     /// arguments, like the element type of a list literal of the values it
     /// stands for (numbers mix to float, distinct types form a union).
     /// The description of type `t` the JSON runtime reads and writes by
-    /// (see src/runtime/json.erl), or an error for a type with no JSON
+    /// (see `Potion.json@` in lib/Json.potion), or an error for a type with no JSON
     /// form. `stack` holds the recursive types and structs being described.
     fn json_spec(&self, t: &Type, stack: &mut Vec<String>, what: &str, span: Span) -> Result<Expr> {
         let atom = |a: &str| Expr::new(ExprKind::Atom(a.to_string()), span);

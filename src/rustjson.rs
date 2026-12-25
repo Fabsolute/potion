@@ -1,5 +1,5 @@
 //! `Json.decode<T>(text)` and `Json.encode(value)` in pure functions: the
-//! Rust copy of the JSON runtime (src/runtime/json.erl, on Erlang's `json`
+//! Rust copy of the JSON runtime (`Potion.json@` in lib/Json.potion, on Erlang's `json`
 //! module), with the same results.
 //!
 //! The type checker turns each call into a call of the runtime with a
