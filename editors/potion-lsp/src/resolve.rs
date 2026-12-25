@@ -2214,7 +2214,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                         remote.insert(j, (t.text.clone(), None));
                     } else if let Some(&id) = functions.get(&t.text) {
                         refs.insert(j, id);
-                    } else if txt(j + 1) == "(" && potion::builtin::native_function(&t.text).is_some() {
+                    } else if called_with_types(&tokens, j) && potion::builtin::native_function(&t.text).is_some() {
                         lib_calls.insert(j, ("Core".to_string(), t.text.clone()));
                     }
                 }
@@ -2402,6 +2402,31 @@ pub fn pattern_head(tokens: &[Token], i: usize) -> bool {
 
 /// Whether Core exports a pattern `name` (`Ok`, `Error`), known everywhere
 /// by its name.
+/// Whether the name at `j` is called: `f(`, or `f<T, (int) => int>(`.
+fn called_with_types(tokens: &[Token], j: usize) -> bool {
+    let txt = |k: usize| tokens.get(k).map_or("", |t| t.text.as_str());
+    match txt(j + 1) {
+        "(" => true,
+        "<" => {
+            let mut d = 0i32;
+            for k in j + 1..tokens.len() {
+                match txt(k) {
+                    "<" => d += 1,
+                    ">" => d -= 1,
+                    ">>" => d -= 2,
+                    ";" | "{" | "}" => return false,
+                    _ => {}
+                }
+                if d <= 0 {
+                    return d == 0 && txt(k + 1) == "(";
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 pub fn lib_pattern(name: &str) -> bool {
     potion::builtin::modules().iter().any(|m| m.name == "Core" && m.patterns.iter().any(|p| p.export && p.name == name))
 }

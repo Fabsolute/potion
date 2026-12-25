@@ -1902,11 +1902,28 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
     // `state.chat.`: a member found through the type of what is before it.
     if !r.refs.contains_key(&k) && k > 0 && r.tokens[k - 1].text == "." {
         let typed = resolve_typed(path, &fixed)?;
-        let sym = *typed.refs.get(&k)?;
-        if typed.symbols[sym].kind != resolve::SymKind::Field {
-            return None;
-        }
-        let name = typed.member_type(sym)?;
+        // `r.value.` with `r: Annotated<Route, F>`: a `Route`'s
+        let generic = (|| {
+            let recv = *typed.refs.get(&(k.checked_sub(2)?))?;
+            let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, &fixed));
+            let Some(potion::ast::Type::Struct(st, args)) = binding_type(&typed, &bindings, recv) else { return None };
+            let short = st.rsplit('.').next().unwrap_or(st);
+            let src = struct_file(path, &typed, st)?.0;
+            let params = params_in(&src, short);
+            let field_ty = field_type_in(&src, short, &typed.tokens[k].text)?;
+            let i = params.iter().position(|p| *p == field_ty)?;
+            struct_type_name(args.get(i)?)
+        })();
+        let name = match generic {
+            Some(n) => n,
+            None => {
+                let sym = *typed.refs.get(&k)?;
+                if typed.symbols[sym].kind != resolve::SymKind::Field {
+                    return None;
+                }
+                typed.member_type(sym)?
+            }
+        };
         return members_anywhere(text, path, &typed, &name, true, false);
     }
     let sym = *r.refs.get(&k)?;
@@ -1950,7 +1967,19 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
             return Some(items);
         }
     }
-    members_anywhere(text, path, &r, &name, true, false)
+    let mut items = members_anywhere(text, path, &r, &name, true, false)?;
+    // `r.` with `r: Annotated<Route, F>`: `value: Route`
+    if let Some(potion::ast::Type::Struct(_, args)) = binding_type(&r, &bindings, sym) {
+        let params = struct_params(path, &r, &name);
+        if !args.is_empty() && params.len() == args.len() {
+            for i in &mut items {
+                if let Some(d) = &i.detail {
+                    i.detail = Some(fill_params(d, &params, args));
+                }
+            }
+        }
+    }
+    Some(items)
 }
 
 /// After `state.` in a server (a value of a server's type): its fields.
@@ -2068,7 +2097,7 @@ fn keyword_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositi
     let type_text = |from: usize, to: usize| -> String {
         let mut out = String::new();
         for i in from..to {
-            if !out.is_empty() && !matches!(tx(i), "," | ">" | ")" | "]") && !matches!(tx(i - 1), "<" | "(" | "[") && tx(i) != "<" {
+            if !out.is_empty() && !matches!(tx(i), "," | ">" | ")" | "]" | ".") && !matches!(tx(i - 1), "<" | "(" | "[" | ".") && tx(i) != "<" {
                 out.push(' ');
             }
             out.push_str(tx(i));
@@ -3743,6 +3772,7 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
                 shown = fill_type_arguments(&shown, &args);
             }
         }
+        let shown = instantiated_field(path, text, &r, tok, &target_text, shown);
         return Some(markdown(shown + &doc_comment(&target_text, &tr, sym)));
     };
     let sym = &r.symbols[sym_id];
@@ -3772,9 +3802,115 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
             r.symbols[sym_id].def = chosen[0];
             shown.join("\n") + &doc_comment(text, &r, sym_id)
         }
+        resolve::SymKind::Field => {
+            let shown = extern_call_shown(&r, tok, text, &r, sym_id, item_hover(text, &r, sym_id)?);
+            instantiated_field(path, text, &r, tok, text, shown) + &doc_comment(text, &r, sym_id)
+        }
         _ => extern_call_shown(&r, tok, text, &r, sym_id, item_hover(text, &r, sym_id)?) + &doc_comment(text, &r, sym_id),
     };
     Some(markdown(shown))
+}
+
+/// `r.value` with `r: Annotated<Route, F>`: `Annotated.value: Route`, the
+/// field's type with the struct's type parameters (from `decl`, the text
+/// that declares the struct) given as the receiver's type gives them.
+fn instantiated_field(path: Option<&Path>, text: &str, r: &resolve::Resolved, tok: usize, decl: &str, shown: String) -> String {
+    let Some((head, ty)) = shown.split_once(": ") else { return shown };
+    let Some((st, _)) = head.split_once('.') else { return shown };
+    if tok < 2 || r.tokens[tok - 1].text != "." || shown.contains('\n') {
+        return shown;
+    }
+    let Some(&recv) = r.refs.get(&(tok - 2)) else { return shown };
+    if !matches!(r.symbols[recv].kind, resolve::SymKind::Variable | resolve::SymKind::Parameter) {
+        return shown;
+    }
+    let params = params_in(decl, st);
+    if params.is_empty() {
+        return shown;
+    }
+    let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, text));
+    let Some(potion::ast::Type::Struct(_, args)) = binding_type(r, &bindings, recv) else { return shown };
+    if args.len() != params.len() {
+        return shown;
+    }
+    format!("{head}: {}", fill_params(ty, &params, args))
+}
+
+/// The type parameters of struct `short` as `src` declares it: `V`, `F` of
+/// `struct Annotated<V, F>(`.
+fn params_in(src: &str, short: &str) -> Vec<String> {
+    let Ok(toks) = potion_fmt::tokenize(src) else { return Vec::new() };
+    let Some(k) = (1..toks.len()).find(|&k| toks[k].text == short && matches!(toks[k - 1].text.as_str(), "struct" | "server") && toks.get(k + 1).is_some_and(|t| t.text == "<")) else {
+        return Vec::new();
+    };
+    toks[k + 2..].iter().take_while(|t| t.text != ">").filter(|t| t.kind == potion_fmt::Kind::Word).map(|t| t.text.clone()).collect()
+}
+
+/// The type of field `field` as `src` declares struct `short`, as written.
+fn field_type_in(src: &str, short: &str, field: &str) -> Option<String> {
+    let toks = potion_fmt::tokenize(src).ok()?;
+    let k = (1..toks.len()).find(|&k| toks[k].text == short && matches!(toks[k - 1].text.as_str(), "struct" | "server"))?;
+    let mut d = 0i32;
+    let mut j = k + 1;
+    while j < toks.len() {
+        match toks[j].text.as_str() {
+            "(" | "<" | "[" => d += 1,
+            ")" | ">" | "]" => {
+                d -= 1;
+                if d < 0 || (d == 0 && toks[j].text == ")") {
+                    return None;
+                }
+            }
+            _ if d == 1 && toks[j].text == field && toks.get(j + 1).is_some_and(|t| t.text == ":") && matches!(toks[j - 1].text.as_str(), "(" | ",") => {
+                let mut ty = String::new();
+                let mut e = 0i32;
+                for t in &toks[j + 2..] {
+                    match t.text.as_str() {
+                        "(" | "<" | "[" => e += 1,
+                        ")" | ">" | "]" if e == 0 => break,
+                        ")" | ">" | "]" => e -= 1,
+                        "," | "=" if e == 0 => break,
+                        _ => {}
+                    }
+                    ty.push_str(&t.text);
+                }
+                return Some(ty);
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    None
+}
+
+/// The type parameters of struct `name`, wherever it is declared.
+fn struct_params(path: Option<&Path>, r: &resolve::Resolved, name: &str) -> Vec<String> {
+    let short = name.rsplit('.').next().unwrap_or(name);
+    match struct_file(path, r, name) {
+        Some((src, _)) => params_in(&src, short),
+        None => Vec::new(),
+    }
+}
+
+/// `ty` with each whole word that is one of `params` replaced by its type.
+fn fill_params(ty: &str, params: &[String], args: &[potion::ast::Type]) -> String {
+    let mut out = String::new();
+    let mut word = String::new();
+    for c in ty.chars().chain(std::iter::once('\0')) {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+            continue;
+        }
+        match params.iter().position(|p| *p == word) {
+            Some(i) => out.push_str(&args[i].to_string()),
+            None => out.push_str(&word),
+        }
+        word.clear();
+        if c != '\0' {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The sigil under (0-based line, char column): the `r` of `r"\d+"`, or the
@@ -3896,9 +4032,13 @@ fn type_arguments_at(tokens: &[potion_fmt::Token], name: usize) -> Option<Vec<St
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut d = 0i32;
+    // `(` inside: a function type's (`<(..., Request) => Reply>`)
+    let mut paren = 0i32;
     for k in name + 1..tokens.len() {
         let s = tokens[k].text.as_str();
         match s {
+            "(" => paren += 1,
+            ")" if paren > 0 => paren -= 1,
             "<" => {
                 d += 1;
                 if d == 1 {
@@ -3912,15 +4052,18 @@ fn type_arguments_at(tokens: &[potion_fmt::Token], name: usize) -> Option<Vec<St
                     return (tokens.get(k + 1)?.text == "(").then_some(out);
                 }
             }
-            "," if d == 1 => {
+            "," if d == 1 && paren == 0 => {
                 out.push(std::mem::take(&mut cur));
                 continue;
             }
-            ";" | "{" | "}" | ")" if d >= 1 && s != ")" => return None,
+            ";" | "{" | "}" if d >= 1 => return None,
             _ => {}
         }
+        if s == "=>" || s == "|" {
+            cur.push(' ');
+        }
         cur.push_str(s);
-        if s == "," {
+        if matches!(s, "," | "=>" | "|") {
             cur.push(' ');
         }
     }
@@ -4732,7 +4875,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                         ")" => d -= 1,
                         _ => {}
                     }
-                    if !detail.is_empty() && !matches!(s, ")" | "," | ":") && !detail.ends_with(['(', ' ']) && !detail.ends_with(':') {
+                    if !detail.is_empty() && !matches!(s, ")" | "," | ":" | ".") && !detail.ends_with(['(', ' ', '.']) && !detail.ends_with(':') {
                         detail.push(' ');
                     }
                     if detail.ends_with(':') && s != ":" {
@@ -4885,7 +5028,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             let mut j = i + 2;
             while j < toks.len() && toks[j].text != "{" {
                 let s = toks[j].text.as_str();
-                if !sig.is_empty() && !matches!(s, "(" | ")" | "," | ":" | "<" | ">") && !sig.ends_with(['(', '<']) {
+                if !sig.is_empty() && !matches!(s, "(" | ")" | "," | ":" | "<" | ">" | ".") && !sig.ends_with(['(', '<', '.']) {
                     sig.push(' ');
                 }
                 sig.push_str(s);
@@ -4917,7 +5060,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             let mut sig = String::new();
             while j < toks.len() && !matches!(toks[j].text.as_str(), "{" | ";" | "->" | "if") {
                 let s = toks[j].text.as_str();
-                if !sig.is_empty() && !matches!(s, "(" | ")" | "," | ":" | "<" | ">") && !sig.ends_with(['(', '<']) {
+                if !sig.is_empty() && !matches!(s, "(" | ")" | "," | ":" | "<" | ">" | ".") && !sig.ends_with(['(', '<', '.']) {
                     sig.push(' ');
                 }
                 sig.push_str(s);
@@ -4952,7 +5095,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             let mut j = i + 2;
             while j < toks.len() && toks[j].text != "{" {
                 let s = toks[j].text.as_str();
-                if !detail.is_empty() && !matches!(s, "<" | ">" | ",") && !detail.ends_with(['<']) {
+                if !detail.is_empty() && !matches!(s, "<" | ">" | "," | ".") && !detail.ends_with(['<', '.']) {
                     detail.push(' ');
                 }
                 detail.push_str(s);
@@ -5046,7 +5189,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                         children: None,
                     });
                 }
-                if !detail.is_empty() && !matches!(s, "(" | ")" | "," | ":" | "<" | ">") && !detail.ends_with(['(', '<']) {
+                if !detail.is_empty() && !matches!(s, "(" | ")" | "," | ":" | "<" | ">" | ".") && !detail.ends_with(['(', '<', '.']) {
                     detail.push(' ');
                 }
                 detail.push_str(s);
@@ -5243,8 +5386,8 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             while j < toks.len() && !matches!(toks[j].text.as_str(), "{" | ";" | "->" | "if") {
                 let s = toks[j].text.as_str();
                 if !sig.is_empty()
-                    && !matches!(s, "(" | ")" | "," | ":" | "<" | ">")
-                    && !sig.ends_with(['(', '<'])
+                    && !matches!(s, "(" | ")" | "," | ":" | "<" | ">" | ".")
+                    && !sig.ends_with(['(', '<', '.'])
                 {
                     sig.push(' ');
                 }
@@ -5937,6 +6080,13 @@ mod tests {
         let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(l as u32, 5) };
         let labels: Vec<String> = annotation_completions(&typing, Some(&path), &tdp).unwrap().into_iter().map(|i| i.label).collect();
         assert!(["annotation", "deprecated", "Shop.get", "Shop.column", "Json.name"].iter().all(|n| labels.iter().any(|l| l == n)), "{labels:?}");
+        // reading them: Core's `annotations`, and `Annotated`'s fields as
+        // the receiver's type gives them
+        assert!(shown("annotations<Route", 2).contains("annotations<Route, (..., Request) => Reply>(value: unknown)"));
+        assert!(shown("r.value.path", 2).contains("Annotated.value: Route"));
+        assert!(shown("r.call(", 3).contains("Annotated.call: (map<string, string>, Request) =>"));
+        assert!(shown("c.call.name", 3).contains("Annotated.call: Field"));
+        assert!(shown("export function show", 17).contains("): Shop.Reply"));
         // a call of a `@deprecated` function is struck out
         assert!(deprecated_warning("`Orders.all` is deprecated: ask for one order") && !deprecated_warning("function `f` is never used"));
     }
