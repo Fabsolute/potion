@@ -97,9 +97,15 @@ module Impure {
   (`Ok(n)`), `|`, `as`, typed names (`n: int`), names, `_` and guards
   (`n if n < 0 -> ...`). `0.0` does not
   match `-0.0`, as on the BEAM.
-- Tuples, unions and structs are Rust types of their own in the NIF; they
-  are read from and written to the same BEAM terms (`{ok, 5}`, a struct's
-  map). `raise text` raises the same error as on the BEAM.
+- Tuples, unions and structs are Rust types of their own in the NIF.
+  Tuples and unions are read from and written to the same BEAM terms
+  (`{ok, 5}`); a struct crosses as the tuple of its fields, which the
+  function's Erlang wrapper makes from the struct and back (a union that
+  holds a struct also says there which member a value is). A value of
+  another type is a wrong argument, as for any type: the NIF answers
+  `badarg`, or the BEAM copy runs where there is one. That holds for any
+  term, a native record of OTP 29 too. `raise text` raises the same error
+  as on the BEAM.
 - A `string` and `bytes` are shared bytes in the NIF, as binaries are on
   the BEAM: a string need not be UTF-8 (a function that needs UTF-8, such
   as a Rust function taking a `String`, raises `badarg` for other text),

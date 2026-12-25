@@ -24,6 +24,7 @@
 //! * `'f'/N`: the public face; calls `'f$nif'` and, if the NIF answers
 //!   `'$potion_fallback'` (argument or result outside the native fast path), runs
 //!   `'f$beam'` instead. So results are always identical to pure BEAM code.
+//!   (A value that holds a struct is converted on the way, see `nif_convert`.)
 //!
 //! That is the layout with the `beam_fallback` compile option. Without it (the
 //! default) there is no `$beam` body: `'f'/N` calls `'f$nif'` and, if that
@@ -214,23 +215,25 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
             };
             if beam_fallback {
                 if entries.contains(&f.name) {
-                    forms.push(dispatch_back(f, &nif_module, strict.contains(&f.name), resumes));
+                    forms.push(dispatch_back(f, &nif_module, strict.contains(&f.name), resumes, &checkers));
                 }
                 forms.push(copy().function(f, &beam_name(&f.name)));
                 entries_at(&mut forms);
             } else if plan.wide.contains(&f.name) {
                 // `int`: when a number leaves 64 bits, the BEAM copy takes over.
                 if entries.contains(&f.name) {
-                    forms.push(dispatch_back(f, &nif_module, limited.contains(&f.name), resumes));
+                    forms.push(dispatch_back(f, &nif_module, limited.contains(&f.name), resumes, &checkers));
                 }
                 forms.push(copy().function(f, &beam_name(&f.name)));
                 entries_at(&mut forms);
             } else if entries.contains(&f.name) && limited.contains(&f.name) {
-                forms.push(dispatch(f, RETRY, &nif_module, Some(&nif_module)));
+                forms.push(dispatch(f, RETRY, &nif_module, Some(&nif_module), &checkers));
             } else if entries.contains(&f.name) {
                 // Cannot hit the limits: the native function itself.
                 let (l, args) = wrapper_args(f);
-                forms.push(function(l, &f.name, args.len(), &[clause(l, &args, &[remote(l, &nif_module, &f.name, &args)])]));
+                let (mut body, nargs) = nif_args(l, f, &args, &checkers);
+                body.push(nif_convert(l, &f.ret, remote(l, &nif_module, &f.name, &nargs), false, &checkers));
+                forms.push(function(l, &f.name, args.len(), &[clause(l, &args, &body)]));
             }
         } else {
             let gen = FnGen {
@@ -289,6 +292,13 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
         k += 1;
     }
     checkers.borrow_mut().making.clear();
+    // The NIF conversions (one can need another).
+    let mut k = 0;
+    while k < checkers.borrow().nif.len() {
+        let (ty, to) = checkers.borrow().nif[k].clone();
+        forms.push(nif_conversion(l, k, &ty, to, &checkers));
+        k += 1;
+    }
 
     let last = module.functions.iter().map(|f| f.span.line).max().unwrap_or(l) + 1;
     forms.push(format!("{{eof,{last}}}"));
@@ -613,7 +623,8 @@ fn any_struct_spec(l: usize) -> String {
     format!("{{type,{l},map,any}}")
 }
 
-/// The types whose checker functions `'$potion_is_<n>'/1` the module needs.
+/// The types whose checker functions `'$potion_is_<n>'/1` the module needs
+/// (and its other functions made last, the NIF conversions).
 type Checkers = std::rc::Rc<std::cell::RefCell<CheckerList>>;
 
 #[derive(Default)]
@@ -625,6 +636,142 @@ struct CheckerList {
     within: Vec<Vec<Type>>,
     /// The `within` of the checker being made.
     making: Vec<Type>,
+    /// The conversions to (`true`) and from the NIF (see [`nif_convert`]),
+    /// by number.
+    nif: Vec<(Type, bool)>,
+}
+
+/// `v`, a value of type `t`, as the NIF reads it (`to`), or a NIF's answer
+/// `v` as BEAM code holds it. Only a value that holds a struct differs
+/// (see [`crate::rusttypes::holds_struct`]): it goes through a function of
+/// the module, `'$potion_to_nif_<k>'/1` or `'$potion_from_nif_<k>'/1`.
+fn nif_convert(l: usize, t: &Type, v: String, to: bool, checkers: &Checkers) -> String {
+    if !crate::rusttypes::holds_struct(t) {
+        return v;
+    }
+    let k = {
+        let mut list = checkers.borrow_mut();
+        match list.nif.iter().position(|(ty, d)| ty == t && *d == to) {
+            Some(k) => k,
+            None => {
+                list.nif.push((t.clone(), to));
+                list.nif.len() - 1
+            }
+        }
+    };
+    local(l, &nif_conversion_name(k, to), &[v])
+}
+
+fn nif_conversion_name(k: usize, to: bool) -> String {
+    format!("$potion_{}_nif_{k}", if to { "to" } else { "from" })
+}
+
+/// Conversion `k` of a type that holds a struct (see [`nif_convert`]):
+/// a struct is the tuple of its fields (in [`crate::rusttypes::fields`]'
+/// order, as the Rust side reads it), a union `{I, V}` with the number of
+/// its member, picked by [`member_test`]; lists, tuples and recursive
+/// types convert their parts.
+///
+/// Towards the NIF, a value that does not fit becomes `#{}`, which no type
+/// of a pure function reads: the NIF finds a wrong argument there, and does
+/// what it does with one today (`badarg`, or the BEAM copy runs with the
+/// arguments as given).
+fn nif_conversion(l: usize, k: usize, t: &Type, to: bool, checkers: &Checkers) -> String {
+    let name = nif_conversion_name(k, to);
+    let conv = |t: &Type, v: String| nif_convert(l, t, v, to, checkers);
+    let tuple = |items: Vec<String>| format!("{{tuple,{l},[{}]}}", items.join(","));
+    let v = var(l, "V");
+    let mut clauses: Vec<String> = match t {
+        Type::Struct(n, _) => {
+            let fields = crate::rusttypes::fields(t);
+            let vars: Vec<String> = (1..=fields.len()).map(|i| var(l, &format!("F{i}"))).collect();
+            if to {
+                let matched: Vec<(String, String)> = fields.iter().zip(&vars).map(|((f, _), x)| (f.clone(), x.clone())).collect();
+                let items = fields.iter().zip(&vars).map(|((_, ft), x)| conv(ft, x.clone())).collect();
+                vec![clause(l, &[struct_pattern(l, n, &matched)], &[tuple(items)])]
+            } else {
+                let values: Vec<(String, String)> = fields.iter().zip(&vars).map(|((f, ft), x)| (f.clone(), conv(ft, x.clone()))).collect();
+                vec![clause(l, &[tuple(vars.clone())], &[struct_new(l, n, &values)])]
+            }
+        }
+        Type::Tuple(ts) => {
+            let vars: Vec<String> = (1..=ts.len()).map(|i| var(l, &format!("E{i}"))).collect();
+            let items = ts.iter().zip(&vars).map(|(et, x)| conv(et, x.clone())).collect();
+            vec![clause(l, &[tuple(vars.clone())], &[tuple(items)])]
+        }
+        // (Not tail recursive, as `lists:map`.)
+        Type::List(e) => {
+            let (h, rest) = (var(l, "H"), var(l, "T"));
+            let more = local(l, &name, &[rest.clone()]);
+            vec![
+                clause(l, &[format!("{{cons,{l},{h},{rest}}}")], &[format!("{{cons,{l},{},{more}}}", conv(e, h.clone()))]),
+                clause(l, &[format!("{{nil,{l}}}")], &[format!("{{nil,{l}}}")]),
+            ]
+        }
+        // The members in order: a value that is not one of those before
+        // is the next one when its test tells it from those after it,
+        // without looking into recursive types if that is enough; the
+        // last one needs no test (a wrong value fails in its conversion,
+        // or when the NIF reads it).
+        Type::Union(ms) if to => ms
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let value = tuple(vec![int_lit(l, i as i128), conv(m, v.clone())]);
+                if i + 1 == ms.len() {
+                    return clause(l, &[v.clone()], &[value]);
+                }
+                let depth = if ms[i + 1..].iter().all(|o| Type::disjoint_without_unfolding(m, o)) { RECURSION_DEPTH } else { 0 };
+                format!("{{clause,{l},[{v}],[[{}]],[{value}]}}", member_test(l, m, &v, depth))
+            })
+            .collect(),
+        Type::Union(ms) => ms.iter().enumerate().map(|(i, m)| clause(l, &[tuple(vec![int_lit(l, i as i128), v.clone()])], &[conv(m, v.clone())])).collect(),
+        // One level of the definition: where it holds itself, this function again.
+        Type::Rec(..) => vec![clause(l, &[v.clone()], &[conv(&t.unfold(), v.clone())])],
+        _ => unreachable!("only a type that holds a struct is converted"),
+    };
+    if to && !matches!(t, Type::Rec(..) | Type::Union(_)) {
+        clauses.push(clause(l, &[format!("{{var,{l},'_'}}")], &[format!("{{map,{l},[]}}")]));
+    }
+    function(l, &name, 1, &clauses)
+}
+
+/// A guard that `v` may be a value of type `t` and is not one of a type
+/// disjoint from it, as [`Type::disjoint`] tells them apart (the kind of
+/// term, a tuple's size, atom names, a struct's name; a recursive type a
+/// few levels deep, from `depth`: [`RECURSION_DEPTH`] does not look into
+/// one). So it picks the member of a union a value is.
+fn member_test(l: usize, t: &Type, v: &str, depth: u32) -> String {
+    let bif = |name: &str| remote(l, "erlang", name, &[v.to_string()]);
+    let yes = format!("{{atom,{l},true}}");
+    match t {
+        Type::Rec(..) => match t.unfold_known() {
+            Some(u) if depth < RECURSION_DEPTH => member_test(l, &u, v, depth + 1),
+            _ => yes,
+        },
+        Type::Union(ms) => ms.iter().map(|m| member_test(l, m, v, depth)).reduce(|a, b| op2(l, "orelse", a, b)).unwrap_or(yes),
+        Type::AtomLit(a) => op2(l, "=:=", v.to_string(), format!("{{atom,{l},{}}}", atom(a))),
+        Type::Bool => bif("is_boolean"),
+        Type::Atom => bif("is_atom"),
+        Type::Int | Type::Int64 => bif("is_integer"),
+        Type::Float => bif("is_float"),
+        Type::String | Type::Bytes => bif("is_binary"),
+        Type::List(_) => bif("is_list"),
+        Type::Tuple(ts) => {
+            let size = remote(l, "erlang", "tuple_size", &[v.to_string()]);
+            let mut test = op2(l, "andalso", bif("is_tuple"), op2(l, "=:=", size, int_lit(l, ts.len() as i128)));
+            for (i, et) in ts.iter().enumerate() {
+                let el = remote(l, "erlang", "element", &[int_lit(l, i as i128 + 1), v.to_string()]);
+                let sub = member_test(l, et, &el, depth);
+                if sub != yes {
+                    test = op2(l, "andalso", test, sub);
+                }
+            }
+            test
+        }
+        Type::Struct(n, _) => struct_test(l, n, v),
+        _ => yes,
+    }
 }
 
 /// The index of the checker for `ty` (a list type), registering it if new.
@@ -905,25 +1052,43 @@ fn wrapper_args(f: &Function) -> (usize, Vec<String>) {
     (l, args)
 }
 
+/// The wrapper's arguments as the NIF reads them: `(matches, args)`. An
+/// argument that holds a struct is converted (see [`nif_convert`]) once,
+/// into `Nif@<i>`; the others go as they are.
+fn nif_args(l: usize, f: &Function, args: &[String], checkers: &Checkers) -> (Vec<String>, Vec<String>) {
+    let mut matches = Vec::new();
+    let mut out = Vec::new();
+    for (i, (p, a)) in f.params.iter().zip(args).enumerate() {
+        if crate::rusttypes::holds_struct(&p.ty) {
+            let x = var(l, &format!("Nif@{}", i + 1));
+            matches.push(format!("{{match,{l},{x},{}}}", nif_convert(l, &p.ty, a.clone(), true, checkers)));
+            out.push(x);
+        } else {
+            out.push(a.clone());
+        }
+    }
+    (matches, out)
+}
+
 /// `f(Args) -> case Nif:'f$nif'(Args) of Marker -> Other(Args); R -> R end.`,
 /// where Other is the module's own `'f$beam'`, or `Nif:'f$nif_dirty'`.
-fn dispatch(f: &Function, marker: &str, nif: &str, dirty_in: Option<&str>) -> String {
+/// (The NIF's arguments and answers are converted, see [`nif_convert`].)
+fn dispatch(f: &Function, marker: &str, nif: &str, dirty_in: Option<&str>, checkers: &Checkers) -> String {
     let (l, args) = wrapper_args(f);
-    let n = args.len();
-    let a = args.join(",");
+    let (mut body, nargs) = nif_args(l, f, &args, checkers);
+    let back = |r: String| nif_convert(l, &f.ret, r, false, checkers);
     let r = var(l, "R");
-    format!(
-        "{{function,{l},{name},{n},[{{clause,{l},[{a}],[],[{{'case',{l},{call_nif},[\
-         {{clause,{l},[{{atom,{l},{marker}}}],[],[{call_other}]}},\
-         {{clause,{l},[{r}],[],[{r}]}}]}}]}}]}}",
-        name = atom(&f.name),
-        call_nif = remote(l, nif, &nif_name(&f.name), &args),
+    let call_other = match dirty_in {
+        Some(m) => back(remote(l, m, &dirty_nif_name(&f.name), &nargs)),
+        None => local(l, &beam_name(&f.name), &args),
+    };
+    body.push(format!(
+        "{{'case',{l},{call_nif},[{{clause,{l},[{{atom,{l},{marker}}}],[],[{call_other}]}},{}]}}",
+        clause(l, &[r.clone()], &[back(r.clone())]),
+        call_nif = remote(l, nif, &nif_name(&f.name), &nargs),
         marker = atom(marker),
-        call_other = match dirty_in {
-            Some(m) => remote(l, m, &dirty_nif_name(&f.name), &args),
-            None => local(l, &beam_name(&f.name), &args),
-        },
-    )
+    ));
+    function(l, &f.name, args.len(), &[clause(l, &args, &body)])
 }
 
 /// A function with a BEAM copy:
@@ -932,44 +1097,42 @@ fn dispatch(f: &Function, marker: &str, nif: &str, dirty_in: Option<&str>) -> St
 /// '$potion_retry' -> <the same on nif:'f$nif_dirty'(Args)>; R -> R end`.
 /// `retry`: the NIF may answer `'$potion_retry'`; `resume`: it may answer
 /// `{'$potion_resume', ...}` (the parameters of a loop's round).
-fn dispatch_back(f: &Function, nif: &str, retry: bool, resume: Option<&crate::rustgen::Rounds>) -> String {
+fn dispatch_back(f: &Function, nif: &str, retry: bool, resume: Option<&crate::rustgen::Rounds>, checkers: &Checkers) -> String {
     let (l, args) = wrapper_args(f);
-    let n = args.len();
-    let a = args.join(",");
-    // {'$potion_resume', K, V1, ..., Vm} -> 'f$beam'(...) or 'f$beam@K'(...).
-    let mut goes_on: Vec<(usize, usize, String)> = Vec::new();
+    let (mut body, nargs) = nif_args(l, f, &args, checkers);
+    // {'$potion_resume', K, V1, ..., Vm} -> 'f$beam'(...) or 'f$beam@K'(...),
+    // with the types of the round's values.
+    let mut goes_on: Vec<(usize, Vec<Type>, String)> = Vec::new();
     match resume {
-        Some(crate::rustgen::Rounds::Tail) => goes_on.push((0, n, beam_name(&f.name))),
+        Some(crate::rustgen::Rounds::Tail) => goes_on.push((0, f.params.iter().map(|p| p.ty.clone()).collect(), beam_name(&f.name))),
         Some(crate::rustgen::Rounds::Loops(loops)) => {
             for lp in loops {
-                goes_on.push((lp.k, lp.vars.len() + lp.extra().len(), format!("{}@{}", beam_name(&f.name), lp.k)));
+                let types = lp.vars.iter().map(|(_, t)| t.clone()).chain(lp.extra()).collect();
+                goes_on.push((lp.k, types, format!("{}@{}", beam_name(&f.name), lp.k)));
             }
         }
         None => {}
     }
     let back = |r: &str| {
         let mut clauses = vec![format!("{{clause,{l},[{{atom,{l},{}}}],[],[{}]}}", atom(FALLBACK), local(l, &beam_name(&f.name), &args))];
-        for (k, m, target) in &goes_on {
-            let round: Vec<String> = (1..=*m).map(|i| var(l, &format!("Round@{i}"))).collect();
+        for (k, types, target) in &goes_on {
+            let round: Vec<String> = (1..=types.len()).map(|i| var(l, &format!("Round@{i}"))).collect();
             let mut pat = vec![format!("{{atom,{l},{}}}", atom(RESUME)), int_lit(l, *k as i128)];
             pat.extend(round.iter().cloned());
-            clauses.push(format!("{{clause,{l},[{{tuple,{l},[{}]}}],[],[{}]}}", pat.join(","), local(l, target, &round)));
+            let values: Vec<String> = round.iter().zip(types).map(|(x, t)| nif_convert(l, t, x.clone(), false, checkers)).collect();
+            clauses.push(format!("{{clause,{l},[{{tuple,{l},[{}]}}],[],[{}]}}", pat.join(","), local(l, target, &values)));
         }
         let rv = var(l, r);
-        clauses.push(format!("{{clause,{l},[{rv}],[],[{rv}]}}"));
+        clauses.push(clause(l, &[rv.clone()], &[nif_convert(l, &f.ret, rv.clone(), false, checkers)]));
         clauses
     };
     let mut clauses = back("R");
     if retry {
-        let dirty = format!("{{'case',{l},{},[{}]}}", remote(l, nif, &dirty_nif_name(&f.name), &args), back("R@2").join(","));
+        let dirty = format!("{{'case',{l},{},[{}]}}", remote(l, nif, &dirty_nif_name(&f.name), &nargs), back("R@2").join(","));
         clauses.insert(clauses.len() - 1, format!("{{clause,{l},[{{atom,{l},{}}}],[],[{dirty}]}}", atom(RETRY)));
     }
-    format!(
-        "{{function,{l},{name},{n},[{{clause,{l},[{a}],[],[{{'case',{l},{call_nif},[{}]}}]}}]}}",
-        clauses.join(","),
-        name = atom(&f.name),
-        call_nif = remote(l, nif, &nif_name(&f.name), &args),
-    )
+    body.push(format!("{{'case',{l},{},[{}]}}", remote(l, nif, &nif_name(&f.name), &nargs), clauses.join(",")));
+    function(l, &f.name, args.len(), &[clause(l, &args, &body)])
 }
 
 /// The BEAM copy of `f` from the start of a round of its loop `lp`: the loop

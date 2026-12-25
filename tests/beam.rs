@@ -1361,6 +1361,198 @@ fn missing_nif_raises_clear_error() {
     );
 }
 
+/// Runs `setup` (Erlang expressions), then each of `exprs`, and gives what
+/// each one answered, as `~w` prints it: its value, or `{error, Reason}`.
+fn erlang_answers(out_dir: &Path, setup: &str, exprs: &[&str]) -> Vec<String> {
+    let prints: Vec<String> = exprs
+        .iter()
+        .enumerate()
+        .map(|(i, e)| format!("io:format(\"~w~n\", [case catch ({e}) of {{'EXIT', {{Reason{i}, _}}}} -> {{error, Reason{i}}}; Value{i} -> Value{i} end])"))
+        .collect();
+    let script = format!("{setup}, {}, halt(0).", prints.join(", "));
+    let output = Command::new("erl").args(["-noshell", "-pa"]).arg(out_dir).args(["-eval", &script]).output().unwrap();
+    assert!(
+        output.status.success(),
+        "erl failed for `{script}`:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let answers: Vec<String> = String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect();
+    assert_eq!(answers.len(), exprs.len(), "{answers:?}");
+    answers
+}
+
+/// Structs in what pure functions take and give: the NIF reads them as
+/// tuples of their fields, and a union that holds one with the number of
+/// its member, which the Erlang wrapper converts to and from. A loop's
+/// round that goes on in the BEAM copy is converted too. A wrong value
+/// does what it did before: `badarg` from the NIF, or the BEAM copy runs.
+#[test]
+fn structs_cross_into_rust() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"struct Pt(x: int64, y: int64);
+struct Circle(r: float);
+struct Square(side: float);
+struct Box<T>(value: T);
+struct Big(n: int, at: Pt);
+
+module Cross {
+    type Shape = Circle | Square;
+    type Chain = #end | (Pt, Chain);
+    type Mixed = Pt | (atom, int64, int64);
+
+    export pure function area(s: Shape): float {
+        return match (s) {
+            Circle(r) -> 3.0 * r * r,
+            Square(side) -> side * side,
+        };
+    }
+
+    export pure function areas(ss: list<Shape>): list<float> {
+        return [s in ss -> area(s)];
+    }
+
+    export pure function largest(ss: list<Shape>): Option<Shape> {
+        let best: Option<Shape> = #none;
+        let most = -1.0;
+        for (const s in ss) {
+            const a = area(s);
+            if (a > most) {
+                most = a;
+                best = Ok(s);
+            }
+        }
+        return best;
+    }
+
+    export pure function find(ps: list<Pt>, x: int64): Option<Pt> {
+        for (const p in ps) {
+            if (p.x == x) {
+                return Ok(p);
+            }
+        }
+        return #none;
+    }
+
+    export pure function chain(n: int64): Chain {
+        let c: Chain = #end;
+        let i: int64 = 1;
+        while (i <= n) {
+            c = (Pt(i, y: i * 10), c);
+            i += 1;
+        }
+        return c;
+    }
+
+    export pure function total(c: Chain): int64 {
+        return match (c) {
+            #end -> 0,
+            (p, rest) -> p.x + p.y + total(rest),
+        };
+    }
+
+    export pure function mixed(m: Mixed): int64 {
+        return match (m) {
+            Pt(x, y) -> x + y,
+            (_, b, c) -> b * c,
+        };
+    }
+
+    export pure function boxed(b: Box<int64>): Box<int64> {
+        return Box(b.value + 1);
+    }
+
+    export pure function swap(t: (Pt, Option<Pt>)): (Option<Pt>, Pt) {
+        const (a, b) = t;
+        return (b, a);
+    }
+
+    // A self tail call: the round holds a struct when a number leaves 64 bits.
+    export pure function walk(b: Big, n: int): Big {
+        if (n == 0) {
+            return b;
+        }
+        return walk(Big(b.n * 3, at: Pt(b.at.x + 1, y: 0)), n - 1);
+    }
+
+    // A loop: its round holds a struct.
+    export pure function grow(n: int): Big {
+        let b = Big(1, at: Pt(0, y: 0));
+        for (const i in 1..n) {
+            b = Big(b.n * 3, at: Pt(b.at.x + 1, y: 0));
+        }
+        return b;
+    }
+}
+"#;
+    // How BEAM code holds the structs.
+    let setup = "begin \
+        Pt = fun(X, Y) -> #{'__struct__' => 'Elixir.Potion.Pt', x => X, y => Y} end, \
+        Circle = fun(R) -> #{'__struct__' => 'Elixir.Potion.Circle', r => R} end, \
+        Square = fun(S) -> #{'__struct__' => 'Elixir.Potion.Square', side => S} end, \
+        Box = fun(V) -> #{'__struct__' => 'Elixir.Potion.Box', value => V} end, \
+        Big = fun(N, At) -> #{'__struct__' => 'Elixir.Potion.Big', n => N, at => At} end, \
+        true end";
+    let checks = [
+        "'Potion.Cross':area(Circle(1.0)) =:= 3.0 andalso 'Potion.Cross':area(Square(2.0)) =:= 4.0",
+        "'Potion.Cross':areas([Circle(1.0), Square(2.0)]) =:= [3.0, 4.0]",
+        "'Potion.Cross':largest([Circle(1.0), Square(2.0)]) =:= {ok, Square(2.0)}",
+        "'Potion.Cross':largest([]) =:= none",
+        "'Potion.Cross':find([Pt(1, 2), Pt(3, 4)], 3) =:= {ok, Pt(3, 4)}",
+        "'Potion.Cross':find([Pt(1, 2)], 9) =:= none",
+        "'Potion.Cross':chain(3) =:= {Pt(3, 30), {Pt(2, 20), {Pt(1, 10), 'end'}}}",
+        "'Potion.Cross':total('Potion.Cross':chain(3)) =:= 66",
+        "'Potion.Cross':mixed(Pt(1, 2)) =:= 3",
+        // A tuple member that looks like a struct's tuple is that member.
+        "'Potion.Cross':mixed({'Elixir.Potion.Pt', 2, 5}) =:= 10 andalso 'Potion.Cross':mixed({'Potion.Pt', 2, 5}) =:= 10",
+        "'Potion.Cross':mixed({other, 3, 4}) =:= 12",
+        "'Potion.Cross':boxed(Box(41)) =:= Box(42)",
+        "'Potion.Cross':swap({Pt(1, 2), {ok, Pt(3, 4)}}) =:= {{ok, Pt(3, 4)}, Pt(1, 2)}",
+        "'Potion.Cross':swap({Pt(1, 2), none}) =:= {none, Pt(1, 2)}",
+        "'Potion.Cross':walk(Big(1, Pt(0, 0)), 3) =:= Big(27, Pt(3, 0))",
+        "'Potion.Cross':walk(Big(1, Pt(0, 0)), 50) =:= Big(717897987691852588770249, Pt(50, 0))",
+        "'Potion.Cross':grow(3) =:= Big(27, Pt(3, 0))",
+        "'Potion.Cross':grow(50) =:= Big(717897987691852588770249, Pt(50, 0))",
+    ];
+    // Wrong values: the NIF answers `badarg`, except where a number of
+    // `int` inside could be too big for it (`walk`), or a value too deep
+    // (`total`): the BEAM copy runs.
+    let wrong = [
+        "'Potion.Cross':area(Pt(1, 2))",
+        "'Potion.Cross':area({1.0})",
+        "'Potion.Cross':areas([Circle(1.0) | Square(2.0)])",
+        "'Potion.Cross':find([Pt(1, 2), {1, 2}], 1)",
+        "'Potion.Cross':boxed(#{'__struct__' => 'Elixir.Potion.Box'})",
+        "'Potion.Cross':swap({{1, 2}, none})",
+        "'Potion.Cross':mixed({1, 2})",
+    ];
+    // (A recursive type has a BEAM copy for values too deep for the NIF.)
+    let copied = ["'Potion.Cross':walk(Pt(1, 2), 3)", "'Potion.Cross':walk(Big(1, {0, 0}), 3)", "'Potion.Cross':total({Pt(1, 2), stop})"];
+    let all_wrong: Vec<&str> = wrong.iter().chain(&copied).copied().collect();
+    let mut beam_answers = Vec::new();
+    for mode in [Mode::BeamOnly, Mode::NativeWithFallback, Mode::Native] {
+        let dir = out_dir(&format!("cross-{mode:?}"));
+        build_with("Cross.potion", src, &dir, mode);
+        let mut all = vec![mode.probe("Cross"), setup.to_string()];
+        all.extend(checks.iter().map(|c| c.to_string()));
+        assert_erlang(&dir, &all.iter().map(String::as_str).collect::<Vec<_>>());
+        let answers = erlang_answers(&dir, setup, &all_wrong);
+        match mode {
+            Mode::BeamOnly => beam_answers = answers,
+            Mode::NativeWithFallback => assert_eq!(answers, beam_answers, "{all_wrong:?}"),
+            Mode::Native => {
+                for (i, call) in all_wrong.iter().enumerate() {
+                    let expected = if copied.contains(call) { beam_answers[i].as_str() } else { "{error,badarg}" };
+                    assert_eq!(answers[i], expected, "{call}");
+                }
+            }
+        }
+    }
+}
+
 /// The running OTP's major version.
 fn otp_release() -> u32 {
     let out = Command::new("erl").args(["-noshell", "-eval", "io:put_chars(erlang:system_info(otp_release)), halt()."]).output().unwrap();
@@ -1369,8 +1561,8 @@ fn otp_release() -> u32 {
 
 /// A native record of OTP 29 (made by an Erlang module) given to a pure
 /// function is a wrong argument: the NIF answers `badarg` (or the BEAM copy
-/// runs) and the VM goes on. (The NIF never asks `enif_term_type` about a
-/// term, which stops the VM on a record.)
+/// runs, as it does for the BEAM build) and the VM goes on. (The NIF never
+/// asks `enif_term_type` about a term, which stops the VM on a record.)
 #[test]
 fn native_records_given_to_pure_functions() {
     if !have_erlang() {
@@ -1469,22 +1661,30 @@ module Rec {
     // A recursive type has a BEAM copy for values the NIF does not take
     // (too deep ones), which takes these too.
     let copied = ["'Potion.Rec':t(R)", "'Potion.Rec':t([1, [R]])"];
-    for mode in [Mode::Native, Mode::NativeWithFallback] {
+    let all: Vec<&str> = calls.iter().chain(&copied).copied().collect();
+    let mut beam_answers = Vec::new();
+    for mode in [Mode::BeamOnly, Mode::NativeWithFallback, Mode::Native] {
         let dir = out_dir(&format!("native-records-{mode:?}"));
         build_with("Rec.potion", src, &dir, mode);
-        let mut checks = vec![mode.probe("Rec"), make.to_string()];
-        for (i, c) in calls.iter().chain(&copied).enumerate() {
-            checks.push(if mode == Mode::Native && !copied.contains(c) {
-                // Only the NIF: a wrong argument.
-                format!("case catch {c} of {{'EXIT', {{badarg, _}}}} -> true; Other{i} -> io:format(\"~s: ~p~n\", [\"{c}\", Other{i}]), false end")
-            } else {
-                // The BEAM copy may take the call: any answer, but not a stopped VM.
-                format!("begin catch {c}, true end")
-            });
+        assert_erlang(&dir, &[&mode.probe("Rec"), make]);
+        // (Then still running, and still native.)
+        let mut exprs = all.clone();
+        let alive = format!("'Potion.Rec':l([1, 2, 3]) =:= 6 andalso {}", mode.probe("Rec"));
+        exprs.push(&alive);
+        let mut answers = erlang_answers(&dir, make, &exprs);
+        assert_eq!(answers.pop().as_deref(), Some("true"));
+        match mode {
+            Mode::BeamOnly => beam_answers = answers,
+            // The NIF does not take the value: the BEAM copy runs.
+            Mode::NativeWithFallback => assert_eq!(answers, beam_answers, "{all:?}"),
+            // Only the NIF: a wrong argument.
+            Mode::Native => {
+                for (i, call) in all.iter().enumerate() {
+                    let expected = if copied.contains(call) { beam_answers[i].as_str() } else { "{error,badarg}" };
+                    assert_eq!(answers[i], expected, "{call}");
+                }
+            }
         }
-        // Still running, and still native.
-        checks.push(format!("'Potion.Rec':l([1, 2, 3]) =:= 6 andalso {}", mode.probe("Rec")));
-        assert_erlang(&dir, &checks.iter().map(String::as_str).collect::<Vec<_>>());
     }
 }
 

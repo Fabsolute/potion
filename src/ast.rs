@@ -195,6 +195,12 @@ impl Type {
         Type::disjoint_at(a, b, 0)
     }
 
+    /// [`Type::disjoint`] without looking into recursive types: one may
+    /// overlap anything.
+    pub fn disjoint_without_unfolding(a: &Type, b: &Type) -> bool {
+        Type::disjoint_at(a, b, RECURSION_DEPTH)
+    }
+
     fn disjoint_at(a: &Type, b: &Type, depth: u32) -> bool {
         let disjoint = |x: &Type, y: &Type| Type::disjoint_at(x, y, depth);
         match (a, b) {

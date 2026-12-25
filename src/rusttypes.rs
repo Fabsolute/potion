@@ -9,8 +9,9 @@
 //! - a tuple is a tuple struct `T<n>(A, B)`;
 //! - a union is an enum `U<n>` with a variant `V<i>` per member, in the
 //!   order of [`Type::Union`];
-//! - a struct is `S<n>` with a field `f_<name>` per field (on the BEAM a map
-//!   with `__struct__`, like an Elixir struct);
+//! - a struct is `S<n>` with a field `f_<name>` per field; the NIF reads
+//!   and writes it as a tuple of its fields, in the order of the struct's
+//!   definition (the Erlang wrapper converts, see [`holds_struct`]);
 //! - a list is a `List<T>` of shared cells (the crate's header), so a copy
 //!   and the rest of a list cost nothing;
 //! - a recursive type is `R<n>(Arc<..>)` around its definition.
@@ -184,6 +185,35 @@ pub fn unfold(t: &Type) -> Type {
     t.unfold()
 }
 
+/// Does a value of type `t` hold a struct? Then the NIF does not read and
+/// write it as BEAM code holds it: its structs are tuples of their fields
+/// (see [`fields`] for the order), and each of its unions says which
+/// member a value is, `{I, V}` (I from 0, in the order of
+/// [`Type::Union`]), as a struct's tuple may look like another member. The
+/// Erlang wrapper of a pure function converts its arguments, results and
+/// a loop's round (`codegen`'s `nif_convert`); a value of any other type
+/// goes as it is.
+pub fn holds_struct(t: &Type) -> bool {
+    fn go(t: &Type, seen: &mut Vec<Type>) -> bool {
+        match t {
+            Type::Struct(..) => true,
+            Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(|m| go(m, seen)),
+            Type::List(e) => go(e, seen),
+            Type::Rec(..) => {
+                if seen.contains(t) {
+                    return false;
+                }
+                seen.push(t.clone());
+                let r = go(&t.unfold(), seen);
+                seen.pop();
+                r
+            }
+            _ => false,
+        }
+    }
+    go(t, &mut Vec::new())
+}
+
 /// The Rust type of values of type `t`.
 pub fn rust_type(t: &Type) -> String {
     match t {
@@ -268,7 +298,9 @@ pub fn rust_type(t: &Type) -> String {
     };
     writeln!(d, "impl Depth for {name} {{\n    fn rdepth(&self) -> u32 {{ {depth} }}\n}}").unwrap();
     // The quick look: a tuple's arity and its elements that are atoms or
-    // numbers (not its nested values), a struct's `__struct__`.
+    // numbers (not its nested values). (A value that holds a struct is not
+    // looked at this way: its unions say their member.)
+    let tuple_of = |n: usize| format!("rustler::types::tuple::get_tuple(t).is_ok_and(|ts| ts.len() == {n})");
     let shape = match t {
         Type::AtomLit(a) => format!("t.decode::<rustler::Atom>().is_ok_and(|x| x == {})", atom(a)),
         Type::Tuple(ts) => {
@@ -282,12 +314,9 @@ pub fn rust_type(t: &Type) -> String {
             }
             format!("{{ {} }}", checks.join(" && "))
         }
+        Type::Union(_) if holds_struct(t) => tuple_of(2),
         Type::Union(ms) => ms.iter().map(|m| format!("<{}>::shape(t)", rust_type(m))).collect::<Vec<_>>().join(" || "),
-        Type::Struct(s, _) => format!(
-            "t.map_get({}).and_then(|x| x.decode::<rustler::Atom>()).is_ok_and(|x| x == {})",
-            atom("__struct__"),
-            atom(&crate::codegen::struct_atom(s))
-        ),
+        Type::Struct(..) => tuple_of(fields(t).len()),
         Type::Rec(..) => format!("<{}>::shape(t)", rust_type(&unfold(t))),
         _ => unreachable!(),
     };
@@ -318,6 +347,20 @@ pub fn rust_type(t: &Type) -> String {
             )
             .unwrap();
         }
+        // `{I, V}`: member I.
+        Type::Union(ms) if holds_struct(t) => {
+            let variants: Vec<String> = ms.iter().enumerate().map(|(i, m)| format!("V{i}({})", rust_type(m))).collect();
+            writeln!(d, "{derive}\nenum {name} {{ {} }}", variants.join(", ")).unwrap();
+            let enc: String =
+                (0..ms.len()).map(|i| format!("{name}::V{i}(x) => rustler::types::tuple::make_tuple(env, &[{i}i64.encode(env), x.encode(env)]), ")).collect();
+            writeln!(d, "impl Encoder for {name} {{\n    fn encode<'a>(&self, env: Env<'a>) -> Term<'a> {{ match self {{ {enc}}} }}\n}}").unwrap();
+            let dec: String = (0..ms.len()).map(|i| format!("{i} => Ok({name}::V{i}(ts[1].decode()?)), ")).collect();
+            writeln!(
+                d,
+                "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{\n        spend()?;\n        let ts = rustler::types::tuple::get_tuple(t)?;\n        if ts.len() != 2 {{ return Err(rustler::Error::BadArg); }}\n        match ts[0].decode::<i64>()? {{ {dec}_ => Err(rustler::Error::BadArg) }}\n    }}\n}}"
+            )
+            .unwrap();
+        }
         Type::Union(ms) => {
             let variants: Vec<String> = ms.iter().enumerate().map(|(i, m)| format!("V{i}({})", rust_type(m))).collect();
             writeln!(d, "{derive}\nenum {name} {{ {} }}", variants.join(", ")).unwrap();
@@ -330,29 +373,18 @@ pub fn rust_type(t: &Type) -> String {
                 .collect();
             writeln!(d, "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{\n        spend()?;\n{dec}        Err(rustler::Error::BadArg)\n    }}\n}}").unwrap();
         }
-        Type::Struct(s, _) => {
+        // A tuple of the fields.
+        Type::Struct(..) => {
             let fs = fields(t);
             let items: Vec<String> = fs.iter().map(|(f, ty)| format!("f_{f}: {}", rust_type(ty))).collect();
             writeln!(d, "{derive}\nstruct {name} {{ {} }}", items.join(", ")).unwrap();
-            let key = atom("__struct__");
-            let tag = atom(&crate::codegen::struct_atom(s));
-            let mut keys = vec![format!("{key}.encode(env)")];
-            let mut values = vec![format!("{tag}.encode(env)")];
-            for (f, _) in &fs {
-                keys.push(format!("{}.encode(env)", atom(f)));
-                values.push(format!("self.f_{f}.encode(env)"));
-            }
+            let enc: Vec<String> = fs.iter().map(|(f, _)| format!("self.f_{f}.encode(env)")).collect();
+            writeln!(d, "impl Encoder for {name} {{\n    fn encode<'a>(&self, env: Env<'a>) -> Term<'a> {{ rustler::types::tuple::make_tuple(env, &[{}]) }}\n}}", enc.join(", ")).unwrap();
+            let dec: Vec<String> = fs.iter().enumerate().map(|(i, (f, _))| format!("f_{f}: ts[{i}].decode()?")).collect();
             writeln!(
                 d,
-                "impl Encoder for {name} {{\n    fn encode<'a>(&self, env: Env<'a>) -> Term<'a> {{ Term::map_from_arrays(env, &[{}], &[{}]).unwrap() }}\n}}",
-                keys.join(", "),
-                values.join(", ")
-            )
-            .unwrap();
-            let dec: Vec<String> = fs.iter().map(|(f, _)| format!("f_{f}: t.map_get({})?.decode()?", atom(f))).collect();
-            writeln!(
-                d,
-                "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{\n        spend()?;\n        if t.map_get({key})?.decode::<rustler::Atom>()? != {tag} {{ return Err(rustler::Error::BadArg); }}\n        Ok({name} {{ {} }})\n    }}\n}}",
+                "impl<'a> rustler::Decoder<'a> for {name} {{\n    fn decode(t: Term<'a>) -> NifResult<Self> {{\n        spend()?;\n        let ts = rustler::types::tuple::get_tuple(t)?;\n        if ts.len() != {} {{ return Err(rustler::Error::BadArg); }}\n        Ok({name} {{ {} }})\n    }}\n}}",
+                fs.len(),
                 dec.join(", ")
             )
             .unwrap();
