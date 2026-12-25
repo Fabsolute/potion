@@ -335,6 +335,8 @@ module.exports = grammar({
       'server',
       field('name', $.identifier),
       optional(field('fields', $.server_fields)),
+      // `extern server Pool(): SqlDatabase { ... }`
+      optional($._implements),
       field('body', $.server_body),
     ),
 

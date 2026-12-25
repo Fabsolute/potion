@@ -6352,3 +6352,66 @@ module "Potion.num@" {
         (block
           (return_statement
             (identifier)))))))
+
+================================================================================
+Extern server implementing an interface
+================================================================================
+
+extern server Pool(): SqlDatabase {
+    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> {
+        return Ok(SqlRows(columns: [], rows: [], count: 0));
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (extern_server
+    (identifier)
+    (server_fields)
+    (type
+      (identifier))
+    (server_body
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (identifier))))))
+        (type
+          (generic_type
+            (identifier)
+            (type
+              (identifier))
+            (type
+              (identifier))))
+        (block
+          (return_statement
+            (call_expression
+              (identifier)
+              (argument_list
+                (call_expression
+                  (identifier)
+                  (argument_list
+                    (named_argument
+                      (field_name)
+                      (list))
+                    (named_argument
+                      (field_name)
+                      (list))
+                    (named_argument
+                      (field_name)
+                      (integer))))))))))))
