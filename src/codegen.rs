@@ -465,19 +465,17 @@ fn type_spec(l: usize, ty: &Type) -> String {
             let ps: Vec<String> = ps.iter().map(|t| type_spec(l, t)).collect();
             format!("{{type,{l},'fun',[{{type,{l},product,[{}]}},{}]}}", ps.join(","), type_spec(l, ret))
         }
-        // `#{'__struct__' := 'Elixir.Potion.User', atom() => term()}`
-        Type::Struct(n, _) => format!(
-            "{{type,{l},map,[{{type,{l},map_field_exact,[{{atom,{l},'__struct__'}},{{atom,{l},{}}}]}},{{type,{l},map_field_assoc,[{{type,{l},atom,[]}},{{type,{l},term,[]}}]}}]}}",
-            atom(&struct_atom(n))
-        ),
+        Type::Struct(n, _) => struct_spec(l, n),
         // A recursive type would need a named `-type`: any term.
         Type::Rec(..) => format!("{{type,{l},term,[]}}"),
-        // A list, a map (a struct too) or a stream.
-        Type::Interface(i, items) if i == ITERABLE && items.len() == 1 => {
-            format!("{{type,{l},union,[{{type,{l},list,[{}]}},{{type,{l},map,any}},{{type,{l},function,[]}}]}}", type_spec(l, &items[0]))
-        }
+        // A list, a map, a stream or a struct.
+        Type::Interface(i, items) if i == ITERABLE && items.len() == 1 => format!(
+            "{{type,{l},union,[{{type,{l},list,[{}]}},{{type,{l},map,any}},{{type,{l},function,[]}},{}]}}",
+            type_spec(l, &items[0]),
+            any_struct_spec(l)
+        ),
         // Any struct that implements it.
-        Type::Interface(..) => format!("{{type,{l},map,any}}"),
+        Type::Interface(..) => any_struct_spec(l),
         Type::Named(..) | Type::Pattern(..) => unreachable!("the parser resolves type names"),
     }
 }
@@ -538,6 +536,11 @@ pub fn struct_atom(name: &str) -> String {
     extern_struct(name).map(|(tag, _)| tag).unwrap_or_else(|| bridge_module(name))
 }
 
+// Struct values on the BEAM. Every struct value that generated code
+// builds, reads, changes, matches or tests goes through the functions
+// below, so that how one looks is decided here. A struct of an `extern
+// elixir module` is Elixir's: a map with its `__struct__`.
+
 /// `is_map(V) andalso is_map_key('__struct__', V) andalso map_get('__struct__', V) =:= 'Elixir.Potion.User'`:
 /// a guard that the value is of that struct (its fields are not checked).
 fn struct_test(l: usize, name: &str, v: &str) -> String {
@@ -546,6 +549,68 @@ fn struct_test(l: usize, name: &str, v: &str) -> String {
     let has = remote(l, "erlang", "is_map_key", &[key.clone(), v.to_string()]);
     let eq = op2(l, "=:=", remote(l, "erlang", "map_get", &[key, v.to_string()]), format!("{{atom,{l},{}}}", atom(&struct_atom(name))));
     op2(l, "andalso", is_map, op2(l, "andalso", has, eq))
+}
+
+/// A guard that the value `v` is of some struct of the program (a value of
+/// an interface).
+fn any_struct_test(l: usize, v: &str) -> String {
+    let key = format!("{{atom,{l},'__struct__'}}");
+    op2(l, "andalso", remote(l, "erlang", "is_map", &[v.to_string()]), remote(l, "erlang", "is_map_key", &[key, v.to_string()]))
+}
+
+/// A guard that the value `v` may be an `Iterable`: a list, a map, a stream
+/// (a fun of no arguments) or a struct (which one implements it is not
+/// checked).
+fn iterable_test(l: usize, v: &str) -> String {
+    let bif = |name: &str| remote(l, "erlang", name, &[v.to_string()]);
+    op2(l, "orelse", op2(l, "orelse", bif("is_list"), bif("is_map")), remote(l, "erlang", "is_function", &[v.to_string(), int_lit(l, 0)]))
+}
+
+/// The value of struct `name` with `fields`: all of them, in the order of
+/// the struct's definition, each with the expression of its value.
+fn struct_new(l: usize, name: &str, fields: &[(String, String)]) -> String {
+    let mut parts = vec![format!("{{map_field_assoc,{l},{{atom,{l},'__struct__'}},{{atom,{l},{}}}}}", atom(&struct_atom(name)))];
+    for (f, v) in fields {
+        parts.push(format!("{{map_field_assoc,{l},{{atom,{l},{}}},{v}}}", atom(f)));
+    }
+    format!("{{map,{l},[{}]}}", parts.join(","))
+}
+
+/// Field `field` of `value`, a value of struct `name`. In a guard, a value
+/// that is not one makes the guard fail.
+fn struct_get(l: usize, _name: &str, value: String, field: &str, in_guard: bool) -> String {
+    let f = if in_guard { ("erlang", "map_get") } else { ("maps", "get") };
+    remote(l, f.0, f.1, &[format!("{{atom,{l},{}}}", atom(field)), value])
+}
+
+/// `value`, of struct `name`, with `fields` replaced.
+fn struct_set(l: usize, _name: &str, value: String, fields: &[(String, String)]) -> String {
+    let parts: Vec<String> = fields.iter().map(|(f, v)| format!("{{map_field_assoc,{l},{{atom,{l},{}}},{v}}}", atom(f))).collect();
+    format!("{{map,{l},{value},[{}]}}", parts.join(","))
+}
+
+/// A pattern of the values of struct `name` whose `fields` match their
+/// patterns (the other fields are not looked at).
+fn struct_pattern(l: usize, name: &str, fields: &[(String, String)]) -> String {
+    let mut parts = vec![format!("{{map_field_exact,{l},{{atom,{l},'__struct__'}},{{atom,{l},{}}}}}", atom(&struct_atom(name)))];
+    for (f, p) in fields {
+        parts.push(format!("{{map_field_exact,{l},{{atom,{l},{}}},{p}}}", atom(f)));
+    }
+    format!("{{map,{l},[{}]}}", parts.join(","))
+}
+
+/// The type of struct `name`'s values in a `-spec`:
+/// `#{'__struct__' := 'Elixir.Potion.User', atom() => term()}`.
+fn struct_spec(l: usize, name: &str) -> String {
+    format!(
+        "{{type,{l},map,[{{type,{l},map_field_exact,[{{atom,{l},'__struct__'}},{{atom,{l},{}}}]}},{{type,{l},map_field_assoc,[{{type,{l},atom,[]}},{{type,{l},term,[]}}]}}]}}",
+        atom(&struct_atom(name))
+    )
+}
+
+/// The type of any struct's values in a `-spec`.
+fn any_struct_spec(l: usize) -> String {
+    format!("{{type,{l},map,any}}")
 }
 
 /// The types whose checker functions `'$potion_is_<n>'/1` the module needs.
@@ -636,14 +701,11 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
             local(l, &checker_name(checker_index(checkers, ty)), &[var_v.clone()])
         }
         Type::Struct(n, _) => struct_test(l, n, &var_v),
-        // A list, a map (a struct too) or a stream.
-        Type::Interface(i, _) if i == ITERABLE => op2(l, "orelse", op2(l, "orelse", bif("is_list"), bif("is_map")), remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, 0)])),
+        Type::Interface(i, _) if i == ITERABLE => iterable_test(l, &var_v),
         // Some struct (which one implements it is not checked), or a server.
         Type::Interface(..) => {
-            let key = format!("{{atom,{l},'__struct__'}}");
-            let a_struct = op2(l, "andalso", bif("is_map"), remote(l, "erlang", "is_map_key", &[key, var_v.clone()]));
             let a_server = op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, &var_v));
-            op2(l, "orelse", a_struct, a_server)
+            op2(l, "orelse", any_struct_test(l, &var_v), a_server)
         }
         Type::Named(..) | Type::Pattern(..) => unreachable!("the parser resolves type names"),
     }
@@ -709,8 +771,8 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::Union(ms) => ms.iter().map(|m| guard_test(l, m, v)).reduce(|a, b| op2(l, "orelse", a, b)).unwrap(),
         Type::Var(_) => format!("{{atom,{l},true}}"),
         Type::Struct(n, _) => struct_test(l, n, v),
-        Type::Interface(i, _) if i == ITERABLE => op2(l, "orelse", op2(l, "orelse", bif("is_list"), bif("is_map")), remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},0}}")])),
-        Type::Interface(..) => op2(l, "orelse", op2(l, "orelse", op2(l, "orelse", bif("is_map"), bif("is_pid")), bif("is_atom")), via_test(l, v)),
+        Type::Interface(i, _) if i == ITERABLE => iterable_test(l, v),
+        Type::Interface(..) => op2(l, "orelse", op2(l, "orelse", op2(l, "orelse", any_struct_test(l, v), bif("is_pid")), bif("is_atom")), via_test(l, v)),
         Type::Named(..) | Type::Pattern(..) => unreachable!("the parser resolves type names"),
     }
 }
@@ -777,37 +839,32 @@ fn checker(l: usize, k: usize, ty: &Type, checkers: &Checkers) -> Vec<String> {
             )]
         }
         Type::Struct(n, args) => {
-            // '$potion_is_<k>'(#{'__struct__' := Tag, f1 := E1, ...}) -> <E1 ok> andalso ...;
+            // '$potion_is_<k>'(<a value of the struct, fields E1, ...>) -> <E1 ok> andalso ...;
             // '$potion_is_<k>'(_) -> false.
-            let (tag, fields): (String, Vec<(String, Type)>) = match extern_struct(n) {
-                Some((tag, fields)) => (tag, fields.into_iter().map(|f| (f.name, f.ty)).collect()),
+            let fields: Vec<(String, Type)> = match extern_struct(n) {
+                Some((_, fields)) => fields.into_iter().map(|f| (f.name, f.ty)).collect(),
                 // A generic struct's fields with its type arguments in place.
                 None => {
                     let c = checked_struct(n).expect("an extern struct or a generic struct");
-                    let fields = c
-                        .fields
+                    c.fields
                         .iter()
                         .map(|(f, t)| {
                             let t = t.subst(&|v| c.type_params.iter().position(|p| p == v).and_then(|i| args.get(i).cloned())).unwrap_or_else(|_| t.clone());
                             (f.clone(), t)
                         })
-                        .collect();
-                    (struct_atom(n), fields)
+                        .collect()
                 }
             };
             let names: Vec<String> = (1..=fields.len()).map(|i| format!("E{i}")).collect();
-            let mut keys = vec![format!("{{map_field_exact,{l},{{atom,{l},'__struct__'}},{{atom,{l},{}}}}}", atom(&tag))];
-            for ((f, _), n) in fields.iter().zip(&names) {
-                keys.push(format!("{{map_field_exact,{l},{{atom,{l},{}}},{}}}", atom(f), var(l, n)));
-            }
+            let matched: Vec<(String, String)> = fields.iter().zip(&names).map(|((f, _), n)| (f.clone(), var(l, n))).collect();
             let tests: Vec<String> = fields.iter().zip(&names).map(|((_, t), n)| type_test(l, t, n, checkers)).collect();
             let body = tests.into_iter().reduce(|a, b| op2(l, "andalso", a, b)).unwrap_or(format!("{{atom,{l},true}}"));
             vec![format!(
                 "{{function,{l},{name},1,[\
-                 {{clause,{l},[{{map,{l},[{keys}]}}],[],[{body}]}},\
+                 {{clause,{l},[{head}],[],[{body}]}},\
                  {{clause,{l},[{{var,{l},'_'}}],[],[{{atom,{l},false}}]}}]}}",
                 name = atom(&checker_name(k)),
-                keys = keys.join(","),
+                head = struct_pattern(l, n, &matched),
             )]
         }
         _ => unreachable!("only lists, tuples, maps, recursive types, extern structs and generic structs have checker functions"),
@@ -3216,14 +3273,14 @@ impl FnGen {
                 unreachable!("the type checker requires `else` for these patterns in `let`")
             }
             Pattern::Struct(name, fields, _) => {
-                let mut parts = vec![format!("{{map_field_exact,{l},{{atom,{l},'__struct__'}},{{atom,{l},{}}}}}", atom(&struct_atom(name)))];
+                let mut parts = Vec::new();
                 for (f, sub) in fields {
                     if !matches!(sub, Pattern::Skip) {
                         let sp = self.pattern(l, sub, key_env, env, post);
-                        parts.push(format!("{{map_field_exact,{l},{{atom,{l},{}}},{sp}}}", atom(f.as_deref().unwrap())));
+                        parts.push((f.clone().unwrap(), sp));
                     }
                 }
-                format!("{{map,{l},[{}]}}", parts.join(","))
+                struct_pattern(l, name, &parts)
             }
             Pattern::Or(..) => unreachable!("the type checker rejects `|` in `let`"),
             Pattern::Bytes(..) => {
@@ -3331,14 +3388,14 @@ impl FnGen {
                 format!("{{tuple,{l},[{}]}}", parts.join(","))
             }
             Pattern::Struct(name, fields, _) => {
-                let mut parts = vec![format!("{{map_field_exact,{l},{{atom,{l},'__struct__'}},{{atom,{l},{}}}}}", atom(&struct_atom(name)))];
+                let mut parts = Vec::new();
                 for (f, sub) in fields {
                     if !matches!(sub, Pattern::Skip) {
                         let sp = self.mpattern(l, sub, key_env, env, c);
-                        parts.push(format!("{{map_field_exact,{l},{{atom,{l},{}}},{sp}}}", atom(f.as_deref().unwrap())));
+                        parts.push((f.clone().unwrap(), sp));
                     }
                 }
-                format!("{{map,{l},[{}]}}", parts.join(","))
+                struct_pattern(l, name, &parts)
             }
             Pattern::List(items, rest, _) => {
                 let mut list = match rest {
@@ -3834,13 +3891,23 @@ impl FnGen {
             }
             ExprKind::Map(entries) => format!("{{map,{l},[{}]}}", self.map_fields(entries, env).join(",")),
             ExprKind::StructLit(name, fields) => {
-                let mut parts = vec![format!("{{map_field_assoc,{l},{{atom,{l},'__struct__'}},{{atom,{l},{}}}}}", atom(&struct_atom(name)))];
-                for (f, v) in fields {
-                    parts.push(format!("{{map_field_assoc,{l},{{atom,{l},{}}},{}}}", atom(f), self.expr(v, env)));
-                }
-                format!("{{map,{l},[{}]}}", parts.join(","))
+                let values: Vec<(String, String)> = fields.iter().map(|(f, v)| (f.clone(), self.expr(v, env))).collect();
+                struct_new(l, name, &values)
             }
             ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::Typed(..) => unreachable!("the type checker removes these"),
+            // `{...user, age: 37}` (fields by name).
+            ExprKind::MapUpdate(base, entries) if matches!(base.ty, Some(Type::Struct(..))) => {
+                let Some(Type::Struct(name, _)) = &base.ty else { unreachable!() };
+                let b = self.expr(base, env);
+                let values: Vec<(String, String)> = entries
+                    .iter()
+                    .map(|(k, v)| {
+                        let ExprKind::Atom(f) = &k.kind else { unreachable!("the type checker allows fields by name only") };
+                        (f.clone(), self.expr(v, env))
+                    })
+                    .collect();
+                struct_set(l, name, b, &values)
+            }
             ExprKind::MapUpdate(base, entries) => {
                 let b = self.expr(base, env);
                 format!("{{map,{l},{b},[{}]}}", self.map_fields(entries, env).join(","))
@@ -3861,8 +3928,13 @@ impl FnGen {
                 let (ac, bc) = (self.expr(a, env), self.expr(b, env));
                 remote(l, "maps", "merge", &[ac, bc])
             }
-            // maps:get/2 raises {badkey, Key} for a missing key; in a guard,
-            // map_get/2 makes the guard fail instead.
+            ExprKind::Field(m, field) if matches!(m.ty, Some(Type::Struct(..))) => {
+                let Some(Type::Struct(name, _)) = &m.ty else { unreachable!() };
+                let mc = self.expr(m, env);
+                struct_get(l, name, mc, field, self.in_guard)
+            }
+            // A map's atom key. maps:get/2 raises {badkey, Key} for a missing
+            // key; in a guard, map_get/2 makes the guard fail instead.
             ExprKind::Field(m, field) => {
                 let mc = self.expr(m, env);
                 let f = if self.in_guard { ("erlang", "map_get") } else { ("maps", "get") };
