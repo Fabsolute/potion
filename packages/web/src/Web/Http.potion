@@ -23,6 +23,11 @@ struct Response(status: int, body: string, headers: map<string, string>);
 /// `{"error": message}` as the body.
 struct HttpError(status: int, message: string);
 
+/// The method and the path of a route, as `@Http.get("/orders/{id}")`
+/// gives them: each `{name}` of the path is a segment given to the
+/// function's parameter of that name.
+struct Route(method: string, path: string);
+
 /// Requests and replies of a JSON API.
 module Http {
     /// What a handler gives: a response, or an error, which `?` returns
@@ -61,6 +66,32 @@ module Http {
     export function error(status: int, message: string): (#error, HttpError) {
         return Error(HttpError(status, message));
     }
+
+    /// A route of a controller's function, for `Router.of`: `GET` requests
+    /// of `path`, each `{name}` in it a segment that the parameter `name`
+    /// takes (a `string`, or an `int` for a number; another segment is a
+    /// 404).
+    ///
+    ///     @Http.get("/orders/{id}")
+    ///     export function show(c: Orders, id: int, req: Request): Http.Reply -> ...
+    @annotation<(..., Request) => Reply>
+    export function get(path: string): Route -> Route("GET", path);
+
+    /// A route of `POST` requests of `path` (see `get`).
+    @annotation<(..., Request) => Reply>
+    export function post(path: string): Route -> Route("POST", path);
+
+    /// A route of `PUT` requests of `path` (see `get`).
+    @annotation<(..., Request) => Reply>
+    export function put(path: string): Route -> Route("PUT", path);
+
+    /// A route of `PATCH` requests of `path` (see `get`).
+    @annotation<(..., Request) => Reply>
+    export function patch(path: string): Route -> Route("PATCH", path);
+
+    /// A route of `DELETE` requests of `path` (see `get`).
+    @annotation<(..., Request) => Reply>
+    export function delete(path: string): Route -> Route("DELETE", path);
 
     /// A header of the request, by its name in any case.
     export function header(req: Request, name: string): Option<string> {
