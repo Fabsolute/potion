@@ -489,7 +489,8 @@ module.exports = grammar({
       optional(field('portable', $.portable)),
       optional(field('purity', choice($.pure, $.native, $.inline))),
       'function',
-      field('name', $.identifier),
+      // `export function "get@"(...)`: a run-time module's (lib only)
+      field('name', choice($.identifier, $.string)),
       optional(field('type_parameters', $.type_parameters)),
       field('parameters', $.parameter_list),
       // No return type means `void`.

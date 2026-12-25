@@ -6415,3 +6415,39 @@ extern server Pool(): SqlDatabase {
                     (named_argument
                       (field_name)
                       (integer))))))))))))
+
+================================================================================
+Function named by a string
+================================================================================
+
+module "Potion.keyed@" {
+    export function "get@"(pool: atom, key: unknown): unknown {
+        return key;
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (string
+      (string_content))
+    (module_body
+      (function_declaration
+        (visibility)
+        (string
+          (string_content))
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (return_statement
+            (identifier)))))))
