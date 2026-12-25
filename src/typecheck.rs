@@ -3051,6 +3051,10 @@ impl FnCtx<'_> {
             }
             ExprKind::StructLit(..) => return Ok(e.ty.clone().expect("made typed by the type checker")),
             ExprKind::MethodCall(..) => return self.method_call(e, scopes),
+            // `App.on(node)` alone.
+            ExprKind::RemoteCall(m, f, _) if f == "on" && scopes.lookup(m).is_none() && self.is_supervisor(m) => {
+                return Err(CompileError::new(format!("`{m}.on(node)` reaches the servers of that node: name one, as in `{m}.on(node).Cache`"), span));
+            }
             // `App.Cart(42)`: a server supervisor `App` opens per key.
             ExprKind::RemoteCall(m, f, _) if resolve_upper(f) && scopes.lookup(m).is_none() && self.is_supervisor(m) => {
                 let ExprKind::RemoteCall(m, f, args) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
@@ -4802,6 +4806,19 @@ impl FnCtx<'_> {
                         return Err(CompileError::new(format!("`{sup}.{path}` is one server, not one per key: call it as `{sup}.{path}.f(...)`"), span));
                     }
                 }
+            }
+        }
+        // `App.on(node).Cart(42)`: a key's server of another node.
+        if let ExprKind::RemoteCall(sup, on, _) = &recv.kind {
+            if on == "on" && scopes.lookup(sup).is_none() && self.is_supervisor(sup) && resolve_upper(&f) {
+                let ty = self.supervisor_path(sup, &f, span)?;
+                return Err(CompileError::new(
+                    match ty {
+                        Type::Fn(..) => format!("`{sup}.on(...).{f}`: a server opened per key cannot be reached on another node yet"),
+                        _ => format!("`{sup}.on(...).{f}` is one server, not one per key: call it as `{sup}.on(node).{f}.f(...)`"),
+                    },
+                    span,
+                ));
             }
         }
         // `App.Counter.add(1)`: called by its name on this node.

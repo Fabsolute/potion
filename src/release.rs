@@ -325,7 +325,8 @@ start_node() {{
 }}
 # `start --name shop@10.0.0.5 [--port 9100]`: a node other machines reach,
 # listening on that address only (epmd too, when this starts it), with the
-# cookie of ~/.erlang.cookie. The name is kept in var/node, for `update`.
+# cookie of ~/.erlang.cookie. Once the node is up, its name is kept in
+# var/node, for `update` (which a start without --name takes away).
 named() {{
     case "$1" in
         ?*@*.*.*.*) ;;
@@ -366,7 +367,6 @@ named() {{
     fi
     mkdir -p "$VAR"
     chmod 700 "$VAR"
-    printf "%s\n" "$NODE_NAME@$IP" > "$VAR/node"
     if ! "$BINDIR/epmd" -names > /dev/null 2>&1; then
         ERL_EPMD_ADDRESS="$IP" "$BINDIR/epmd" -daemon
     fi
@@ -374,7 +374,7 @@ named() {{
 # Starts the named node, or says why not: an epmd that does not answer on
 # the node's address (one started for loopback only) would hide it.
 start_named() {{
-    printf "%s" "case gen_tcp:connect($IP_TUPLE, case os:getenv(\"ERL_EPMD_PORT\") of false -> 4369; EpmdPort -> list_to_integer(EpmdPort) end, [], 2000) of {{ok, EpmdSocket}} -> gen_tcp:close(EpmdSocket); {{error, _}} -> io:format(standard_error, \"error: the epmd that runs on this machine does not answer on $IP (it was started for loopback only, as by a start without --name), so other nodes would not find $NODE_NAME@$IP: stop it (epmd -kill) and start again~n\", []), halt(1) end, case erl_epmd:names(\"localhost\") of {{ok, Names}} -> lists:keymember(\"$NODE_NAME\", 1, Names) andalso begin io:format(standard_error, \"error: $NODE_NAME is already running on this machine~n\", []), halt(1) end; _ -> ok end, case net_kernel:start('$NODE_NAME@$IP', #{{name_domain => longnames}}) of {{ok, _}} -> ok; {{error, NodeWhy}} -> io:format(standard_error, \"error: the node $NODE_NAME@$IP did not start: ~tp~n\", [NodeWhy]), halt(1) end"
+    printf "%s" "case gen_tcp:connect($IP_TUPLE, case os:getenv(\"ERL_EPMD_PORT\") of false -> 4369; EpmdPort -> list_to_integer(EpmdPort) end, [], 2000) of {{ok, EpmdSocket}} -> gen_tcp:close(EpmdSocket); {{error, _}} -> io:format(standard_error, \"error: the epmd that runs on this machine does not answer on $IP (it was started for loopback only, as by a start without --name), so other nodes would not find $NODE_NAME@$IP: stop it (epmd -kill) and start again~n\", []), halt(1) end, case erl_epmd:names(\"localhost\") of {{ok, Names}} -> lists:keymember(\"$NODE_NAME\", 1, Names) andalso begin io:format(standard_error, \"error: $NODE_NAME is already running on this machine~n\", []), halt(1) end; _ -> ok end, case net_kernel:start('$NODE_NAME@$IP', #{{name_domain => longnames}}) of {{ok, _}} -> ok; {{error, NodeWhy}} -> io:format(standard_error, \"error: the node $NODE_NAME@$IP did not start: ~tp~n\", [NodeWhy]), halt(1) end, ok = file:write_file(\"$VAR/node\", [\"$NODE_NAME@$IP\", 10])"
 }}
 # release_handler's list of releases, made on the first start (and read
 # again by release_handler, which started without it).
@@ -419,10 +419,9 @@ case "${{1:-}}" in
             exit 1
         fi
         distribution
-        rm -f "$VAR/node"
         exec "$BINDIR/erlexec" -boot "$BOOT" ${{CONFIG:+-config "$CONFIG"}} -noshell +pc unicode -kernel standard_io_encoding unicode \
             -kernel inet_dist_use_interface "{{127,0,0,1}}" \
-            -eval "$(start_node), $(releases), $(start_app permanent)."
+            -eval "$(start_node), file:delete(\"$VAR/node\"), $(releases), $(start_app permanent)."
         ;;
     run)
         shift

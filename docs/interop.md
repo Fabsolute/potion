@@ -381,6 +381,7 @@ both is `'Potion.extern@'`, in `potion_lib`.
 | extern struct `Conn` of `Plug.Conn` | map with `'__struct__' => 'Elixir.Plug.Conn'` | `%Plug.Conn{}` |
 | `Iterable<T>` | the list, map, stream (a fun of arity 0) or struct itself; `'Potion.Iterable':iterate(V)` gives its stream | the same; `Potion.Iterable.iterate(v)` |
 | `ref<T>` | reference (`ref<#monitor>` from `erlang:monitor/2`, `ref<#timer>` from `erlang:send_after/3`) | reference |
+| `node` | the node's name, an atom (`'shop@10.0.0.5'`) | atom |
 | `Topic<K, M>` | the atom it is registered under (`'Potion.App.Chat'`) | atom |
 | `server<Cache>` | pid, `{Name, Node}` for a supervisor's child (`{'Potion.App.Cache', node()}`; a registered name alone, an atom, is taken too), or `{via, 'Potion.keyed@', {Pool, Key}}` for a server opened per key | pid, `{name, node}`, atom or `{:via, :"Potion.keyed@", {pool, key}}` |
 | `server<Groups>` of an extern server | the atom the library's process is registered under (`'Potion.App.Groups'`, or `'Potion.Groups@'` when started on its own) | atom |

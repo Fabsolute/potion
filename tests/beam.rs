@@ -6646,14 +6646,27 @@ fn servers_carry_their_node() {
     assert!(err.contains("server<Counter>"), "{err}");
     assert!(potion::compile_sources_with(vec![(PathBuf::from("M.potion"), "module M { export function f(x: server<Counter> | (int, atom)): int -> 1; }".into()), (PathBuf::from("Counter.potion"), counter.into())], &[], &potion::Options::default()).is_ok());
     // `App.on(node)` reaches servers; not yet keyed ones, topics, extern servers.
-    let ext = "extern server Lib(): SqlDatabase {\n    function start(state: Lib, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> Error((#already_started, self()));\n    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> -> Ok(SqlRows(columns: [], rows: [], count: 0));\n    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> work(connection);\n}\n";
-    let sup = "supervisor Big {\n    Counter() as C;\n    Counter(count: _) as Per;\n    Topic<string, int>() as News;\n    Lib() as Db;\n}\n";
+    let ext = "extern server Lib(): SqlDatabase {\n    function start(state: Lib, name: atom): Result<pid<void>, (#already_started, pid<void>)> {\n        raise \"not started here\";\n    }\n    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> -> Ok(SqlRows(columns: [], rows: [], count: 0));\n    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> work(connection);\n}\n";
+    let sup = "supervisor Big {\n    Counter() as C;\n    Counter(count: _) as Per;\n    Topic<string, int>() as News;\n    Lib() as Db;\n    Inner() as Pay;\n}\n\nsupervisor Inner {\n    Counter() as Ledger;\n}\n";
+    // A nested path.
+    let nested = "module M { export function f(n: node): server<Counter> -> Big.on(n).Pay.Ledger; export function g(n: node): int -> Big.on(n).Pay.Ledger.get(); }";
+    let built = potion::compile_sources_with(
+        vec![(PathBuf::from("M.potion"), nested.into()), (PathBuf::from("Counter.potion"), counter.into()), (PathBuf::from("Lib.potion"), ext.into()), (PathBuf::from("Big.potion"), sup.into())],
+        &[],
+        &potion::Options::default(),
+    );
+    let forms = built.unwrap_or_else(|e| panic!("{}", e.render())).iter().find(|o| o.module == "M").unwrap().forms.clone();
+    assert!(forms.contains("'Potion.Big.Pay.Ledger'"), "{forms}");
     for (body, want) in [
         ("App.on(n).Per", "a server opened per key cannot be reached on another node yet"),
         ("App.on(n).News", "a topic cannot be reached on another node yet"),
         ("App.on(n).Db", "an extern server is the library's process, used on its own node only"),
         ("App.on(1).C", "`App.on` takes a `node`"),
         ("App.on(n).Nope", "has no server `App.Nope`"),
+        ("App.on(n).Per(42)", "a server opened per key cannot be reached on another node yet"),
+        ("App.on(n).Per.find(42)", "a server opened per key cannot be reached on another node yet"),
+        ("App.on(n).C(1)", "is one server, not one per key"),
+        ("App.on(n)", "reaches the servers of that node: name one"),
     ] {
         let src = format!("module M {{ export function f(n: node): unknown -> {body}; }}").replace("App.", "Big.");
         let err = compile_error(&[("M.potion", &src), ("Counter.potion", counter), ("Lib.potion", ext), ("Big.potion", sup)], &potion::Options::default());
@@ -6705,7 +6718,7 @@ module Use {
         sleep(30_000);
     }
 
-    export function remote(name: string): (int, bool, bool, bool, string) {
+    export function remote(name: string): (int, bool, bool, bool) {
         const Ok(n) = Node.connect(name) else {
             raise "unreachable";
         };
@@ -6719,15 +6732,29 @@ module Use {
         const count = c.get();
         const connected = List.any(Node.list(), (m) => m == n);
         const away = Node.connect("nobody@127.0.0.1") == Error(#unreachable);
-        // The other node stops: a call raises, a cast is lost.
+        return (count, cancelled, connected, away);
+    }
+
+    // The other node stops: its server's monitor says `#noproc`, a cast
+    // is lost, a call raises.
+    export function lost(name: string): (string, string) receives Down<string> {
+        const Ok(n) = Node.connect(name) else {
+            raise "unreachable";
+        };
+        const c = App.on(n).C;
+        monitor(c, "counter");
         c.stop();
-        sleep(500);
+        const why = receive {
+            Down(key, #noproc) -> "${key}: noproc",
+            Down(key, _) -> "${key}: other",
+            after 5_000 -> "no Down",
+        };
         c.add(1);
         const gone = match (try c.get()) {
             Ok(_) -> "answered",
             Error(_) -> "raised",
         };
-        return (count, cancelled, connected, away, gone);
+        return (why, gone);
     }
 }
 "#,
@@ -6750,13 +6777,23 @@ module Use {
         }
     }
     let server = Stop(potion(&["run", "--name", &b, "Use", "serve"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
-    // B registers with epmd once its VM is up.
-    std::thread::sleep(std::time::Duration::from_millis(2500));
+    // B is up once it is registered with the epmd.
+    let short = b.split('@').next().unwrap().to_string();
+    for _ in 0..100 {
+        let names = Command::new("epmd").arg("-names").env("ERL_EPMD_PORT", &port).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        if names.contains(&format!("name {short} ")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
     let o = potion(&["run", "--name", &a, "Use", "remote", &format!("<<\"{b}\">>")]).output().unwrap();
     let out = String::from_utf8_lossy(&o.stdout).to_string();
+    let o2 = potion(&["run", "--name", &a, "Use", "lost", &format!("<<\"{b}\">>")]).output().unwrap();
+    let lost = String::from_utf8_lossy(&o2.stdout).to_string();
     drop(server);
     let _ = Command::new("epmd").arg("-kill").env("ERL_EPMD_PORT", &port).output();
-    assert_eq!(out, "{4,true,true,true,<<\"raised\">>}\n", "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out, "{4,true,true,true}\n", "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(lost, "{<<\"counter: noproc\">>,<<\"raised\">>}\n", "{}", String::from_utf8_lossy(&o2.stderr));
     // Without a name, `Node.connect` says how to get one; `--name` is checked.
     let o = potion(&["run", "Use", "remote", "<<\"x@127.0.0.1\">>"]).output().unwrap();
     assert!(String::from_utf8_lossy(&o.stderr).contains("`Node.connect` needs a node with a name"), "{}", String::from_utf8_lossy(&o.stderr));
@@ -9405,7 +9442,13 @@ fn release_nodes() {
         erts.join("bin/epmd"),
         port.clone(),
     );
-    std::thread::sleep(std::time::Duration::from_millis(3000));
+    // var/node is written once the node is up.
+    for _ in 0..100 {
+        if pkg.join("var/node").exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
     assert_eq!(std::fs::read_to_string(pkg.join("var/node")).unwrap(), format!("{shop}\n"));
     let office = format!("office{}@127.0.0.1", std::process::id());
     let o = Command::new(env!("CARGO_BIN_EXE_potion"))
@@ -9418,6 +9461,15 @@ fn release_nodes() {
         .unwrap();
     drop(node);
     assert_eq!(String::from_utf8_lossy(&o.stdout), format!("<<\"{shop}: 2 orders, 42 in all (this node, {office}: 0)\">>\n"), "{}", String::from_utf8_lossy(&o.stderr));
+    // An epmd that runs on loopback only would hide a node of another
+    // address: it says so. (192.0.2.1 is a documentation address: nothing
+    // answers, and nothing listens there.)
+    let epmd = erts.join("bin/epmd");
+    assert!(Command::new(&epmd).arg("-daemon").env("ERL_EPMD_PORT", &port).env("ERL_EPMD_ADDRESS", "127.0.0.1").status().unwrap().success());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let (ok, err) = bin(&["start", "--name", "hidden@192.0.2.1"], &home);
+    let _ = Command::new(&epmd).arg("-kill").env("ERL_EPMD_PORT", &port).output();
+    assert!(!ok && err.contains("does not answer on 192.0.2.1"), "{err}");
 }
 
 #[test]
