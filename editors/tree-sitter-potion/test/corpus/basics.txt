@@ -6051,3 +6051,123 @@ extern elixir module Plug.Conn as PlugConn {
               (identifier))))
         (type
           (identifier))))))
+
+================================================================================
+Bit operations
+================================================================================
+
+module M {
+    function f(a: int, b: list<list<int>>): int {
+        let m = a << 2 | a >> 1 & 0b1010_0001 ^ ~a;
+        m >>= 2;
+        m <<= 1;
+        m |= 1;
+        m &= ~0B11;
+        m ^= 0xFF;
+        const h: list<list<int>> = first<list<list<int>>>(b) >> 1;
+        return match (m) {
+            x | 0b1 -> 1,
+            _ -> m & 1 |> g(),
+        };
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (generic_type
+                    (identifier)
+                    (type
+                      (identifier))))))))
+        (type
+          (identifier))
+        (block
+          (let_statement
+            (identifier)
+            (binary_expression
+              (binary_expression
+                (identifier)
+                (integer))
+              (binary_expression
+                (binary_expression
+                  (binary_expression
+                    (identifier)
+                    (integer))
+                  (integer))
+                (unary_expression
+                  (identifier)))))
+          (assignment_statement
+            (identifier)
+            (integer))
+          (assignment_statement
+            (identifier)
+            (integer))
+          (assignment_statement
+            (identifier)
+            (integer))
+          (assignment_statement
+            (identifier)
+            (unary_expression
+              (integer)))
+          (assignment_statement
+            (identifier)
+            (integer))
+          (let_statement
+            (identifier)
+            (type
+              (generic_type
+                (identifier)
+                (type
+                  (generic_type
+                    (identifier)
+                    (type
+                      (identifier))))))
+            (binary_expression
+              (call_expression
+                (identifier)
+                (type_arguments
+                  (type
+                    (generic_type
+                      (identifier)
+                      (type
+                        (generic_type
+                          (identifier)
+                          (type
+                            (identifier)))))))
+                (argument_list
+                  (identifier)))
+              (integer)))
+          (return_statement
+            (match_expression
+              (parenthesized_expression
+                (identifier))
+              (match_arm
+                (or_pattern
+                  (identifier)
+                  (integer))
+                (integer))
+              (match_arm
+                (identifier)
+                (binary_expression
+                  (binary_expression
+                    (identifier)
+                    (integer))
+                  (call_expression
+                    (identifier)
+                    (argument_list)))))))))))
