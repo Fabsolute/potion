@@ -341,9 +341,10 @@ bin/shop update shop-0.2.0.tar.gz --allow-restart  # even if a server loses its 
   restart: `update` says so and changes nothing.
 - So does a package made by a Potion whose values differ from the running
   system's: struct values became native records with the `potion_env`
-  2.0.0 of releases (`lib/potion_env-2.0.0`), and were maps before. A
-  system made before that is stopped and started again once to move to a
-  newer version, or back. (Its own `update` says that the Erlang or Hex
+  2.0.0 of releases (`lib/potion_env-2.0.0`), and were maps before; with
+  3.0.0 a supervisor's child as a value became its name and its node, and
+  was its name alone before. A system made before one of these is stopped
+  and started again once to move to a newer version, or back. (Its own `update` says that the Erlang or Hex
   packages changed.)
 - `update` talks to the running system over Erlang distribution:
   `bin/<name> start` starts the node `<name>@localhost`, on the loopback

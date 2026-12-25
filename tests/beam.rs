@@ -6596,6 +6596,58 @@ fn servers_as_pids() {
 }
 
 #[test]
+fn servers_carry_their_node() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // A supervisor's child as a value is `{Name, Node}`, so that sent to
+    // another node it still means this one's; called directly, by its name.
+    let counter = "server Counter(count: int = 0) { export call get(state: Counter): int { return state.count; } \
+                   export cast add(state: Counter, n: int): Counter { return {...state, count: state.count + n}; } \
+                   receive(state: Counter, message: #tick): Counter { return {...state, count: state.count + 1}; } }";
+    let app = "supervisor App { Counter() as C; }";
+    let user = r#"module Use {
+        export function handle(): server<Counter> -> App.C;
+        export function direct(): int { App.C.add(2); return App.C.get(); }
+        export function through(s: server<Counter>): int { s.add(1); send(s, #tick); return s.get(); }
+        export function later(s: server<Counter>): bool { const t = send_after(s, #tick, 10); return cancel_timer(t); }
+        export function soon(s: server<Counter>) { send_after(s, #tick, 1); }
+        export function pid_of(s: server<Counter>): pid<#tick> -> s;
+        export function same(a: server<Counter>, b: server<Counter>): bool -> a == b;
+        export function either(x: server<Counter> | int): string -> match (x) { n: int -> "int", _ -> "server" };
+    }"#;
+    let dir = out_dir("servers_carry_their_node");
+    build_files(&[("Use.potion", user), ("App.potion", app), ("Counter.potion", counter)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "begin ok = 'Potion.App':start(), true end",
+            "{'Potion.App.C', node()} =:= 'Potion.Use':handle()",
+            "2 =:= 'Potion.Use':direct()",
+            // The new handle, and an atom kept from an older version.
+            "4 =:= 'Potion.Use':through('Potion.Use':handle())",
+            "6 =:= 'Potion.Use':through('Potion.App.C')",
+            "whereis('Potion.App.C') =:= 'Potion.Use':pid_of('Potion.Use':handle())",
+            "true =:= 'Potion.Use':later('Potion.Use':handle())",
+            "begin 'Potion.Use':soon('Potion.Use':handle()), timer:sleep(50), 7 =:= 'Potion.Counter':get('Potion.App.C') end",
+            "<<\"server\">> =:= 'Potion.Use':either('Potion.Use':handle())",
+            // A kept atom is not equal to a new handle.
+            "false =:= 'Potion.Use':same('Potion.App.C', 'Potion.Use':handle())",
+            // One of another node: asked of it (none here: not running).
+            "{server_not_running, 'Potion.App.C'} =:= element(1, element(2, catch 'Potion.Use':pid_of({'Potion.App.C', 'nobody@127.0.0.1'})))",
+        ],
+    );
+    // A server may be two atoms: such a tuple cannot be told apart from it.
+    let err = compile_error(
+        &[("M.potion", "module M { export function f(x: server<Counter> | (atom, atom)): int -> 1; }"), ("Counter.potion", counter)],
+        &potion::Options::default(),
+    );
+    assert!(err.contains("server<Counter>"), "{err}");
+    assert!(potion::compile_sources_with(vec![(PathBuf::from("M.potion"), "module M { export function f(x: server<Counter> | (int, atom)): int -> 1; }".into()), (PathBuf::from("Counter.potion"), counter.into())], &[], &potion::Options::default()).is_ok());
+}
+
+#[test]
 fn servers_take_calls_of_another_build() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

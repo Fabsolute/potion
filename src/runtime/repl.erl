@@ -253,7 +253,7 @@ fits(V, {struct, M}, _) ->
 fits(V, {union, Ts}, S) -> lists:any(fun(T) -> fits(V, T, S) end, Ts);
 fits(V, function, _) -> is_function(V);
 fits(V, pid, _) -> is_pid(V);
-fits(V, server, _) -> is_pid(V) orelse is_atom(V);
+fits(V, server, _) -> is_pid(V) orelse is_atom(V) orelse (is_tuple(V) andalso (tuple_size(V) =:= 2 orelse tuple_size(V) =:= 3));
 fits(_, _, _) -> true.
 
 %% A field of a struct value (one made by older code may not have it).

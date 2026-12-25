@@ -342,7 +342,11 @@ runs `gen_server:call(Pid, {get, <<"tea">>}, 5000)`. `start/1` and
 state) give `{ok, Pid}` as supervisors expect. A supervisor is a
 `supervisor` module with `start/0` and `start_link/0` (registered under
 its module name), and `start/2` and `stop/1` for an OTP application; it
-registers its servers by their paths, as `'Potion.App.PaymentsEu.Ledger'`. With `elixir = true` both have a
+registers its servers by their paths, as `'Potion.App.PaymentsEu.Ledger'`.
+Such a server as a value (`App.PaymentsEu.Ledger` passed on or kept) is
+`{'Potion.App.PaymentsEu.Ledger', Node}`, its name and its node, which
+`gen_server`, `!` and `monitor` take as they are; the name alone (what
+older versions gave) is taken too. With `elixir = true` both have a
 `child_spec/1`, so an Elixir supervisor starts them directly:
 
 ```elixir
@@ -378,7 +382,7 @@ both is `'Potion.extern@'`, in `potion_lib`.
 | `Iterable<T>` | the list, map, stream (a fun of arity 0) or struct itself; `'Potion.Iterable':iterate(V)` gives its stream | the same; `Potion.Iterable.iterate(v)` |
 | `ref<T>` | reference (`ref<#monitor>` from `erlang:monitor/2`, `ref<#timer>` from `erlang:send_after/3`) | reference |
 | `Topic<K, M>` | the atom it is registered under (`'Potion.App.Chat'`) | atom |
-| `server<Cache>` | pid, registered name (atom), or `{via, 'Potion.keyed@', {Pool, Key}}` for a server opened per key | pid, atom or `{:via, :"Potion.keyed@", {pool, key}}` |
+| `server<Cache>` | pid, `{Name, Node}` for a supervisor's child (`{'Potion.App.Cache', node()}`; a registered name alone, an atom, is taken too), or `{via, 'Potion.keyed@', {Pool, Key}}` for a server opened per key | pid, `{name, node}`, atom or `{:via, :"Potion.keyed@", {pool, key}}` |
 | `server<Groups>` of an extern server | the atom the library's process is registered under (`'Potion.App.Groups'`, or `'Potion.Groups@'` when started on its own) | atom |
 | `#ok` | the atom `ok` | `:ok` |
 | `A \| B` | either (a union in the spec) | either |
