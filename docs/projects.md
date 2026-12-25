@@ -442,9 +442,9 @@ geo_tools = { path = "../geo_tools" }
   Erlang and Elixir projects use the package without Potion
   (`'Potion.GeoTools.Area':square(4)`, `Potion.GeoTools.Area.square(4)`).
 
-That code, like `potion_lib`'s, needs Erlang/OTP 27 or newer, as Potion
-does (the run time's JSON uses Erlang's `json` module, which came with OTP
-27): say so in the package's README, which is copied as it is.
+That code, like `potion_lib`'s, needs Erlang/OTP 29 or newer, as Potion
+does (struct values are native records, which came with OTP 29): say so in
+the package's README, which is copied as it is.
 
 The lib's modules (`Potion.List`, ...) and the run time's (`Potion.keyed@`,
 ...) are not in packages, where two packages would clash: they are the Hex

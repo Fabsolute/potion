@@ -113,9 +113,19 @@ Details:
   files may use.
 - `spawn { ... }` is `erlang:spawn` of a fun of no arguments
   (`ExprKind::SpawnBlock`).
+- A struct value is a native record of its module (OTP 29). The struct
+  module (a server's too, for its state) declares and exports its record,
+  fields in the order of the definition, and `'$potion_new'/N`, which
+  builds one from all its fields. The module builds its own records; other
+  modules call `'$potion_new'` (a record of another module cannot be built
+  before that module is loaded). `struct_new`, `struct_get`, `struct_set`,
+  `struct_pattern`, `struct_test` and `struct_spec` in `codegen.rs` are
+  the only places that decide how a struct value looks; an extern Elixir
+  struct is Elixir's map there.
 - In a project with `elixir = true`, `codegen::bridge` writes
-  `'Elixir.Potion.X'`: delegating functions with specs, plus the
-  `__info__/1` that Elixir tooling expects.
+  `'Elixir.Potion.X'`: delegating functions with specs, `new/1`,
+  `update/2` and `to_map/1` for a struct's values, plus the `__info__/1`
+  that Elixir tooling expects.
 
 ## Native code
 
@@ -128,7 +138,8 @@ into one crate per module under `_build/native/<Module>/`:
   checked for being finite.
 - Atom literal types, tuples, unions and structs become Rust types of their
   own (`rusttypes.rs`: `L<n>`, `T<n>`, `U<n>` enums, `S<n>`), each with an
-  `Encoder` and `Decoder` for the same BEAM term, and an `==` that compares
+  `Encoder` and `Decoder` for the same BEAM term (a struct: the tuple of its
+  fields that the Erlang wrapper makes from its record), and an `==` that compares
   floats by their bits. Union subtyping is an explicit `conv` in the code.
   A generic `portable` lib function gets one Rust copy (`..__m<n>`) for each
   set of types it is called with.

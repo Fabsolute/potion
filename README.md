@@ -22,7 +22,8 @@ module Greeter {
 
 ## Install
 
-You need Rust (cargo) and Erlang/OTP 27 or newer (`erlc`, `erl`). Elixir is optional: it
+You need Rust (cargo) and Erlang/OTP 29 or newer (`erlc`, `erl`): struct values are
+native records, which came with OTP 29. Elixir is optional: it
 is needed for Hex dependencies and for `.ex` files in a project. On macOS:
 
 ```bash
