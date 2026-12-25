@@ -30,6 +30,22 @@ schema = "migrations"
   against the tables these files make, without a database. The same files
   will be the migrations, with no down files.
 - `dialect` is `"postgres"`.
+- The files are read when the program is built, statement by statement and
+  in order: `create table` (with `if not exists`, `primary key`, `not null`,
+  defaults, identity and serial columns, generated columns, `partition
+  of`), `alter table` (adding, dropping and renaming columns and the table,
+  `set` and `drop not null`, a column's type and default, an added `primary
+  key`), `create view` (also `materialized`), `create type ... as enum` and
+  `alter type ... add value`, `create domain`, `create function`, and
+  their `drop`s. Other statements, such as indexes, extensions, triggers,
+  grants, comments and `insert`s of data, change nothing a query needs and
+  are skipped.
+- A mistake in them is an error at its place in its file: a statement that
+  alters a table no earlier statement made, a table made twice, a column
+  dropped that is not there. So is a statement that would change the
+  schema and that Potion cannot read.
+- `potion start --watch` builds again when one of these files changes, or
+  a new one comes.
 
 The samples on this page use this schema:
 

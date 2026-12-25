@@ -272,13 +272,12 @@ impl Project {
         Ok(out)
     }
 
-    /// The schema of `[sql]`, its files read (`None` without the section):
-    /// a folder's `.sql` files in name order, or the one file.
-    pub fn sql_setup(&self) -> Result<Option<crate::sql::Setup>, String> {
-        let Some(s) = &self.sql else { return Ok(None) };
+    /// The files of `[sql]`'s schema, in the order they are applied: a
+    /// folder's `.sql` files in name order, or the one file (none without
+    /// the section).
+    pub fn sql_files(&self) -> Result<Vec<PathBuf>, String> {
+        let Some(s) = &self.sql else { return Ok(Vec::new()) };
         let path = self.root.join(&s.schema);
-        let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("[sql] {}: {e}", p.display()));
-        let mut files = Vec::new();
         if path.is_dir() {
             let mut names: Vec<PathBuf> = std::fs::read_dir(&path)
                 .map_err(|e| format!("[sql] {}: {e}", path.display()))?
@@ -287,14 +286,21 @@ impl Project {
                 .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "sql"))
                 .collect();
             names.sort();
-            for p in names {
-                let text = read(&p)?;
-                files.push((p, text));
-            }
+            Ok(names)
         } else if path.is_file() && path.extension().is_some_and(|x| x == "sql") {
-            files.push((path.clone(), read(&path)?));
+            Ok(vec![path])
         } else {
-            return Err(format!("[sql] `schema = \"{}\"`: there is no such folder or `.sql` file in {}", s.schema, self.root.display()));
+            Err(format!("[sql] `schema = \"{}\"`: there is no such folder or `.sql` file in {}", s.schema, self.root.display()))
+        }
+    }
+
+    /// The schema of `[sql]`, its files read (`None` without the section).
+    pub fn sql_setup(&self) -> Result<Option<crate::sql::Setup>, String> {
+        let Some(s) = &self.sql else { return Ok(None) };
+        let mut files = Vec::new();
+        for p in self.sql_files()? {
+            let text = std::fs::read_to_string(&p).map_err(|e| format!("[sql] {}: {e}", p.display()))?;
+            files.push((p, text));
         }
         Ok(Some(crate::sql::Setup { dialect: s.dialect.clone(), files }))
     }

@@ -2935,6 +2935,21 @@ and tier = ${tier} and tier = any(${tiers}) and ${maybe} is not null";
     let (code, _, stderr) = potion(&kit, &["check"]);
     assert_eq!(code, Some(1));
     assert!(stderr.contains("[sql] `schema = \"gone.sql\"`: there is no such folder or `.sql` file"), "{stderr}");
+    // An error in the schema is told at its place in its file; the watcher
+    // rebuilds when a schema file changes, or a new one comes.
+    std::fs::write(kit.join("potion.toml"), std::fs::read_to_string(kit.join("potion.toml")).unwrap().replace("gone.sql", "migrations")).unwrap();
+    std::fs::create_dir_all(kit.join("migrations")).unwrap();
+    std::fs::write(kit.join("migrations/001_users.sql"), "create table users (id bigint primary key, name text not null);
+").unwrap();
+    std::fs::write(kit.join("migrations/002_orders.sql"), "-- Orders.
+alter table orders add column total int;
+").unwrap();
+    let (code, _, stderr) = potion(&kit, &["check"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("error: there is no table `orders` at this point of the schema") && stderr.contains("002_orders.sql:2:1"), "{stderr}");
+    let project = potion::project::Project::load(&kit.join("potion.toml")).unwrap();
+    let watched: Vec<PathBuf> = potion::watch::snapshot(&project).into_keys().collect();
+    assert!(watched.contains(&kit.join("migrations/001_users.sql")) && watched.contains(&kit.join("migrations/002_orders.sql")), "{watched:?}");
 }
 
 #[test]

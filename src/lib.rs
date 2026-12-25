@@ -834,9 +834,16 @@ fn compile_units(
         .collect();
     // The schema each package's `sql"..."` queries are checked against: the
     // program's, or a package's own `[sql]`.
-    let mut sqls: Vec<Option<std::rc::Rc<sql::Setup>>> = vec![options.sql.clone().map(std::rc::Rc::new)];
+    let mut setups: Vec<Option<sql::Setup>> = vec![options.sql.clone()];
     for p in packages {
-        sqls.push(p.sql_setup().map_err(|e| FileError { path: p.root.join(project::FILE), source: String::new(), error: CompileError::new(e, Default::default()) })?.map(std::rc::Rc::new));
+        setups.push(p.sql_setup().map_err(|e| FileError { path: p.root.join(project::FILE), source: String::new(), error: CompileError::new(e, Default::default()) })?);
+    }
+    let mut sqls: Vec<Option<std::rc::Rc<sql::Known>>> = Vec::new();
+    for setup in setups {
+        sqls.push(match setup {
+            Some(setup) => Some(std::rc::Rc::new(sql::Known::read(setup).map_err(|(path, source, error)| FileError { path, source, error })?)),
+            None => None,
+        });
     }
     for u in &mut units {
         let interfaces = if u.lib { &lib_modules } else { &interfaces[u.package] };

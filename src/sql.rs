@@ -25,6 +25,8 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+pub mod catalog;
+
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::tokenizer::{Token, Tokenizer, Whitespace};
 
@@ -45,6 +47,26 @@ pub struct Setup {
     pub files: Vec<(PathBuf, String)>,
 }
 
+/// A `[sql]` section with its schema read.
+#[derive(Debug)]
+pub struct Known {
+    pub setup: Setup,
+    pub catalog: catalog::Catalog,
+}
+
+impl Known {
+    /// Reads the schema of `setup`; an error is in one of its files.
+    pub fn read(setup: Setup) -> std::result::Result<Known, (PathBuf, String, CompileError)> {
+        match catalog::Catalog::load(&setup.files) {
+            Ok(catalog) => Ok(Known { setup, catalog }),
+            Err(e) => {
+                let (path, text) = setup.files[e.file].clone();
+                Err((path, text, e.error))
+            }
+        }
+    }
+}
+
 /// What the type checker knows of the schema while it checks a module.
 #[derive(Debug, Clone, Default)]
 pub enum Schema {
@@ -54,8 +76,8 @@ pub enum Schema {
     Unknown,
     /// The program has no `[sql]` section: a `sql"..."` is an error.
     Missing,
-    /// The program's `[sql]` section.
-    Given(Rc<Setup>),
+    /// The program's `[sql]` section, its schema read.
+    Given(Rc<Known>),
 }
 
 thread_local! {
