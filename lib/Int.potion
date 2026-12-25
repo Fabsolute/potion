@@ -1,5 +1,9 @@
 extern module erlang {
     unchecked function integer_to_binary(n: int, base: int): string;
+    unchecked function binary_to_integer(s: string, base: int): int;
+    unchecked function float(x: unknown): float;
+    unchecked function trunc(x: unknown): int;
+    unchecked function error(reason: unknown): unknown;
 }
 extern module "Potion.num@" as Digits {
     unchecked function parse(s: string, base: int): Option<int>;
@@ -41,5 +45,135 @@ module Int {
             return a;
         }
         return b;
+    }
+}
+
+// The run-time part of `<T: number>`: arithmetic on a `T`, which may be an
+// `int`, an `int64` or a `float`. The first argument says which: `0`,
+// `#int64` or `0.0` (the compiler passes it to each function with such a
+// `T`). Also `Int.parse` (`parse`).
+module "Potion.num@" {
+    export function add(kind: unknown, a: unknown, b: unknown): unknown {
+        return match ((a, b)) {
+            (x: int, y: int) -> fit(kind, x + y),
+            (x: float, y: float) -> x + y,
+            (x: int, y: float) -> erlang.float(x) + y,
+            (x: float, y: int) -> x + erlang.float(y),
+            _ -> erlang.error(#badarith),
+        };
+    }
+
+    export function sub(kind: unknown, a: unknown, b: unknown): unknown {
+        return match ((a, b)) {
+            (x: int, y: int) -> fit(kind, x - y),
+            (x: float, y: float) -> x - y,
+            (x: int, y: float) -> erlang.float(x) - y,
+            (x: float, y: int) -> x - erlang.float(y),
+            _ -> erlang.error(#badarith),
+        };
+    }
+
+    export function mul(kind: unknown, a: unknown, b: unknown): unknown {
+        return match ((a, b)) {
+            (x: int, y: int) -> fit(kind, x * y),
+            (x: float, y: float) -> x * y,
+            (x: int, y: float) -> erlang.float(x) * y,
+            (x: float, y: int) -> x * erlang.float(y),
+            _ -> erlang.error(#badarith),
+        };
+    }
+
+    // `/` divides floats, and integers as `div`.
+    export function divide(kind: unknown, a: unknown, b: unknown): unknown {
+        return match ((kind, a, b)) {
+            (k: float, x: float, y: float) -> x / y,
+            (k: float, x: int, y: float) -> erlang.float(x) / y,
+            (k: float, x: float, y: int) -> x / erlang.float(y),
+            (k: float, x: int, y: int) -> erlang.float(x) / erlang.float(y),
+            (_, x: int, y: int) -> fit(kind, x / y),
+            _ -> erlang.error(#badarith),
+        };
+    }
+
+    export function neg(kind: unknown, a: unknown): unknown {
+        return match (a) {
+            x: int -> fit(kind, -x),
+            x: float -> -x,
+            _ -> erlang.error(#badarith),
+        };
+    }
+
+    // A number (a literal, or a cast `x as T`) as a `T`.
+    export function from(kind: unknown, x: unknown): unknown {
+        return match ((kind, x)) {
+            (k: float, _) -> erlang.float(x),
+            (_, f: float) -> fit(kind, erlang.trunc(f)),
+            (_, n: int) -> fit(kind, n),
+            _ -> erlang.error(#badarith),
+        };
+    }
+
+    // `x as int` and `x as int64` of a `T`.
+    export function to_int(x: unknown): unknown {
+        return match (x) {
+            f: float -> erlang.trunc(f),
+            _ -> x,
+        };
+    }
+
+    export function to_int64(x: unknown): unknown {
+        return match (x) {
+            f: float -> fit(#int64, erlang.trunc(f)),
+            n: int -> fit(#int64, n),
+            _ -> erlang.error(#badarith),
+        };
+    }
+
+    // An `int64` stays in 64 bits.
+    function fit(kind: unknown, v: int): int {
+        if (kind == #int64 && (v < -9223372036854775808 || v > 9223372036854775807)) {
+            erlang.error(#int_overflow);
+        }
+        return v;
+    }
+
+    // `Int.parse(s, base)`: the integer the whole text spells in a base from
+    // 2 to 36, as `Ok(n)`, or `#none`. Another base raises `badarg`, as
+    // `binary_to_integer/2` does.
+    export function parse(s: string, base: int): Option<int> {
+        if (base < 2 || base > 36 || spelled(s, base)) {
+            return Ok(erlang.binary_to_integer(s, base));
+        }
+        return #none;
+    }
+
+    // What `binary_to_integer/2` takes: a sign or none, then digits.
+    function spelled(text: unknown, base: int): bool {
+        return match (text) {
+            bytes[0x2B, ...rest] | bytes[0x2D, ...rest] -> digits(rest, base),
+            _ -> digits(text, base),
+        };
+    }
+
+    // One digit or more, each less than `base`.
+    function digits(text: unknown, base: int): bool {
+        return match (text) {
+            bytes[u8(c)] -> value(c) < base,
+            bytes[u8(c), ...rest] -> value(c) < base && digits(rest, base),
+            _ -> false,
+        };
+    }
+
+    function value(c: int): int {
+        if (c >= 0x30 && c <= 0x39) {
+            return c - 0x30;
+        }
+        if (c >= 0x41 && c <= 0x5A) {
+            return c - 0x37;
+        }
+        if (c >= 0x61 && c <= 0x7A) {
+            return c - 0x57;
+        }
+        return 36;
     }
 }

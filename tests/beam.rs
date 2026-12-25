@@ -6265,7 +6265,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("num", potion::codegen::NUM_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("extern", potion::codegen::EXTERN_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("erlang", potion::codegen::ERLANG_HELPER_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("extern", potion::codegen::EXTERN_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
@@ -12620,6 +12620,15 @@ module K {
         };
     }
 
+    // Two `bytes[...]` patterns: neither covers the other.
+    export function size(v: unknown): int {
+        return match (v) {
+            bytes[u8(c)] -> 1,
+            bytes[u8(c), ...rest] -> 2,
+            _ -> 0,
+        };
+    }
+
     export function to_int(v: unknown): Result<int, string> -> Unknown.to<int>(v);
     export function to_int64(v: unknown): Result<int64, string> -> Unknown.to<int64>(v);
     export function to_float(v: unknown): Result<float, string> -> Unknown.to<float>(v);
@@ -12645,6 +12654,7 @@ module K {
             "'Potion.K':pick(true, x) =:= 1 andalso 'Potion.K':pick(false, x) =:= x",
             "[small, digit, get, float, bool, atom, string, pair, empty, list, map, pid, two, other] =:= [ 'Potion.K':kind(V) || V <- [2, 5, <<\"GET /\">>, 1.5, true, ok, <<\"tea\">>, 'Potion.K':pair(), [], [1], #{}, self(), {1, 2}, {1, 2, 3}]]",
             "'Potion.K':parts({ok, 5}) =:= 5 andalso 'Potion.K':parts([a, b]) =:= a andalso 'Potion.K':parts(7) =:= none",
+            "[1, 2, 0, 0] =:= [ 'Potion.K':size(V) || V <- [<<1>>, <<1, 2>>, <<>>, 1]]",
             "'Potion.K':to_int(5) =:= {ok, 5} andalso 'Potion.K':to_int(5.0) =:= {error, <<\"the value is not of type `int`\">>}",
             "'Potion.K':to_int64(1 bsl 63) =:= {error, <<\"the value is not of type `int64`\">>} andalso 'Potion.K':to_int64(-1) =:= {ok, -1}",
             "'Potion.K':to_float(1) =:= {error, <<\"the value is not of type `float`\">>}",

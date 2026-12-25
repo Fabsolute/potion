@@ -54,13 +54,13 @@ const LIB_LINKS: &[(&str, &str)] = &[("GitHub", "https://github.com/Fabsolute/po
 
 /// The modules of the run time, in `potion_lib` as Erlang source.
 const RUNTIME: &[(&str, &str)] = &[
+    ("Potion.erlang@", include_str!("runtime/erlang.erl")),
     ("Potion.extern@", include_str!("runtime/extern.erl")),
     ("Potion.iface@", include_str!("runtime/iface.erl")),
     ("Potion.json@", include_str!("runtime/json.erl")),
     ("Potion.keyed@", include_str!("runtime/keyed.erl")),
     ("Potion.migrate@", include_str!("runtime/migrate.erl")),
     ("Potion.monitor@", include_str!("runtime/monitor.erl")),
-    ("Potion.num@", include_str!("runtime/num.erl")),
     ("Potion.task@", include_str!("runtime/task.erl")),
     ("Potion.topic@", include_str!("runtime/topic.erl")),
 ];

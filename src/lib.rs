@@ -743,6 +743,7 @@ fn compile_units(
     // are compiled along, and kept only if a kept module calls them (see
     // `on_demand`).
     let on_demand: Vec<String>;
+    let lib_mates: Vec<(usize, ast::Module)>;
     {
         let roots = |k: usize, u: &Unit| (options.all_lib && u.lib) || if project.is_some() { !u.lib } else { k < given };
         let reach = |mut reached: Vec<String>| {
@@ -764,6 +765,10 @@ fn compile_units(
             }
             reached
         };
+        // The other declarations of the lib files that have run-time
+        // modules, which the unused-extern warnings look at.
+        let hidden_groups: Vec<usize> = units.iter().filter(|u| u.lib && u.module.is_hidden()).map(|u| u.group).collect();
+        lib_mates = units.iter().filter(|u| hidden_groups.contains(&u.group)).map(|u| (u.group, u.module.clone())).collect();
         let first: Vec<String> = units.iter().enumerate().filter(|(k, u)| roots(*k, u)).map(|(_, u)| u.module.name.clone()).collect();
         let plain = reach(first.clone());
         let hidden = units.iter().filter(|u| u.lib && u.module.is_hidden()).map(|u| u.module.name.clone());
@@ -971,7 +976,10 @@ fn compile_units(
     let mut warnings: Vec<Vec<Warning>> = Vec::new();
     let mut given_once: Vec<(usize, error::Span, String)> = Vec::new();
     for (k, u) in units.iter().enumerate() {
-        let siblings: Vec<&ast::Module> = units.iter().enumerate().filter(|(j, v)| *j != k && v.group == u.group).map(|(_, v)| &v.module).collect();
+        let mut siblings: Vec<&ast::Module> = units.iter().enumerate().filter(|(j, v)| *j != k && v.group == u.group).map(|(_, v)| &v.module).collect();
+        let absent: Vec<&ast::Module> =
+            lib_mates.iter().filter(|(g, m)| *g == u.group && m.name != u.module.name && !siblings.iter().any(|s| s.name == m.name)).map(|(_, m)| m).collect();
+        siblings.extend(absent);
         let mut ws = u.notes.clone();
         for w in typecheck::file_warnings(&u.module, &siblings) {
             let key = (u.group, w.span, w.message.clone());
@@ -1207,10 +1215,6 @@ fn runtime_outputs<'a>(outputs: impl Iterator<Item = &'a CompileOutput> + Clone,
     if outputs.clone().any(|o| o.forms.contains(&iface)) {
         runtimes.push(runtime(codegen::IFACE_MODULE, codegen::IFACE_FORMS, "iface.erl"));
     }
-    let num = format!("'{}'", codegen::NUM_MODULE);
-    if outputs.clone().any(|o| o.forms.contains(&num)) {
-        runtimes.push(runtime(codegen::NUM_MODULE, codegen::NUM_FORMS, "num.erl"));
-    }
     let json = format!("'{}'", codegen::JSON_MODULE);
     if outputs.clone().any(|o| o.forms.contains(&json)) {
         runtimes.push(runtime(codegen::JSON_MODULE, codegen::JSON_FORMS, "json.erl"));
@@ -1222,6 +1226,10 @@ fn runtime_outputs<'a>(outputs: impl Iterator<Item = &'a CompileOutput> + Clone,
     let topic = format!("'{}'", codegen::TOPIC_MODULE);
     if outputs.clone().any(|o| o.forms.contains(&topic)) {
         runtimes.push(runtime(codegen::TOPIC_MODULE, codegen::TOPIC_FORMS, "topic.erl"));
+    }
+    let helper = format!("'{}'", codegen::ERLANG_HELPER_MODULE);
+    if outputs.clone().any(|o| o.forms.contains(&helper)) {
+        runtimes.push(runtime(codegen::ERLANG_HELPER_MODULE, codegen::ERLANG_HELPER_FORMS, "erlang.erl"));
     }
     let externs = format!("'{}'", codegen::EXTERN_MODULE);
     if outputs.clone().any(|o| o.forms.contains(&externs)) {

@@ -8245,9 +8245,10 @@ fn useful(rows: &[Vec<P>], q: &[P], tys: &[Type]) -> Option<Vec<W>> {
     }
     let rest_of = |r: &[P]| r[1..].to_vec();
     // An `unknown`: only `_` (or a name) covers every value; another
-    // pattern matches some, and is covered by the same pattern before it.
+    // pattern matches some, and is covered by the same pattern before it
+    // (two map, range, prefix or `bytes[...]` patterns are not compared).
     if t.is_unknown() {
-        let rows2: Vec<Vec<P>> = rows.iter().filter(|r| r[0] == P::Any || r[0] == q[0]).map(|r| rest_of(r)).collect();
+        let rows2: Vec<Vec<P>> = rows.iter().filter(|r| r[0] == P::Any || (r[0] == q[0] && !matches!(q[0], P::Some(_)))).map(|r| rest_of(r)).collect();
         let w = useful(&rows2, &q[1..], &tys[1..])?;
         return Some(std::iter::once(W::Any).chain(w).collect());
     }

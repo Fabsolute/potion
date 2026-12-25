@@ -1,0 +1,6 @@
+{attribute,9,module,'Potion.erlang@'}.
+{attribute,10,export,[{attempt,1},{reraise,1},{take_exit,1}]}.
+{function,13,attempt,1,[{clause,13,[{var,13,'Work'}],[],[{'try',14,[{call,14,{var,14,'Work'},[]}],[{clause,15,[{var,15,'Value'}],[],[{tuple,15,[{atom,15,ok},{var,15,'Value'}]}]}],[{clause,17,[{tuple,17,[{var,17,'Class'},{var,17,'Reason'},{var,17,'Stack'}]}],[],[{tuple,17,[{atom,17,error},{tuple,17,[{var,17,'Class'},{var,17,'Reason'},{var,17,'Stack'}]}]}]}],[]}]}]}.
+{function,21,reraise,1,[{clause,21,[{tuple,21,[{var,21,'Class'},{var,21,'Reason'},{var,21,'Stack'}]}],[],[{call,21,{remote,21,{atom,21,erlang},{atom,21,raise}},[{var,21,'Class'},{var,21,'Reason'},{var,21,'Stack'}]}]}]}.
+{function,24,take_exit,1,[{clause,24,[{var,24,'Pid'}],[],[{'receive',25,[{clause,26,[{tuple,26,[{atom,26,'EXIT'},{var,26,'Pid'},{var,26,'_'}]}],[],[{atom,26,ok}]}],{integer,27,0},[{atom,27,ok}]}]}]}.
+{eof,29}.

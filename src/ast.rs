@@ -875,6 +875,8 @@ impl Module {
             "struct"
         } else if self.interface.is_some() {
             "interface"
+        } else if self.name.ends_with('@') {
+            "runtime"
         } else {
             "module"
         }

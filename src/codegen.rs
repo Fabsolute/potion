@@ -1801,15 +1801,19 @@ pub const TEST_MODULE: &str = "Potion.test@";
 pub const TEST_FORMS: &str = include_str!("runtime/test.forms");
 
 /// The module `Json.decode` and `Json.encode` call (src/runtime/json.erl).
-/// The runtime of `<T: number>` arithmetic (src/runtime/num.erl).
+/// The runtime of `<T: number>` arithmetic and `Int.parse` (`module
+/// "Potion.num@"` in lib/Int.potion).
 pub const NUM_MODULE: &str = "Potion.num@";
-pub const NUM_FORMS: &str = include_str!("runtime/num.forms");
 pub const IFACE_MODULE: &str = "Potion.iface@";
 pub const IFACE_FORMS: &str = include_str!("runtime/iface.forms");
 /// The runtime of lib `Task` (src/runtime/task.erl).
 pub const TASK_MODULE: &str = "Potion.task@";
 pub const TASK_FORMS: &str = include_str!("runtime/task.forms");
 pub const JSON_MODULE: &str = "Potion.json@";
+/// What the run-time modules written in Potion call for what Potion cannot
+/// write (src/runtime/erlang.erl).
+pub const ERLANG_HELPER_MODULE: &str = "Potion.erlang@";
+pub const ERLANG_HELPER_FORMS: &str = include_str!("runtime/erlang.forms");
 pub const JSON_FORMS: &str = include_str!("runtime/json.forms");
 
 /// Whether messages of type `ty` may be a `monitor`'s `Down<K>`, which a
