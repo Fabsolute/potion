@@ -194,9 +194,83 @@ pub fn sql_schema(path: &Path, text: &str, open: &[(PathBuf, String)]) -> Result
         };
     };
     let mut known = potion::sql::Known::read(setup).map_err(|(file, _, e)| top(e.message, &file, e.span.line, e.span.col))?;
-    let given: Vec<(&Path, &potion::ast::ExternSql)> = blocks.iter().map(|(f, b)| (f.as_path(), b)).collect();
-    if let Err((k, e)) = potion::sql::declare::declare(&mut known.catalog, &given) {
-        return Err(if same(&blocks[k].0, path) { e } else { top(e.message, &blocks[k].0, e.span.line, e.span.col) });
+    // The blocks as a build reads them: each file checked, so that the
+    // structs of their types are named as the file means them, with those
+    // structs' interfaces (`Raw` of their `SqlValue<Raw>`). If a file does
+    // not check, the structs as written (its own error is said there).
+    let result = match resolved_blocks(path, &files, &blocks, open) {
+        Some((resolved, structs)) => {
+            let given: Vec<(&Path, &potion::ast::ExternSql)> = resolved.iter().map(|(f, b)| (f.as_path(), b)).collect();
+            let sql_raw = |t: &potion::ast::Type| -> Option<potion::ast::Type> {
+                let potion::ast::Type::Struct(name, args) = t else { return None };
+                let sig = structs.get(name)?.get(potion::typecheck::STRUCT)?;
+                sig.iface.as_ref()?.implements.iter().find_map(|(i, _)| match i {
+                    potion::ast::Type::Interface(n, a) if n == potion::ast::SQL_VALUE => a.first().map(|raw| {
+                        raw.subst(&|v| sig.type_params.iter().position(|p| p == v).and_then(|k| args.get(k).cloned())).unwrap_or_else(|_| raw.clone())
+                    }),
+                    _ => None,
+                })
+            };
+            let types = potion::sql::Types { is_json: &potion::typecheck::is_json, sql_raw: &sql_raw };
+            potion::sql::declare::declare_checked(&mut known.catalog, &given, &types).map_err(|(k, e)| (resolved[k].0.clone(), e))
+        }
+        None => {
+            let given: Vec<(&Path, &potion::ast::ExternSql)> = blocks.iter().map(|(f, b)| (f.as_path(), b)).collect();
+            potion::sql::declare::declare(&mut known.catalog, &given).map_err(|(k, e)| (blocks[k].0.clone(), e))
+        }
+    };
+    if let Err((file, e)) = result {
+        return Err(if same(&file, path) { e } else { top(e.message, &file, e.span.line, e.span.col) });
     }
     Ok(Schema::Given(std::rc::Rc::new(known)))
+}
+
+/// The `extern sql` blocks of `files` (those that have one) as the compiler
+/// resolves them, and the interfaces of the modules and structs those files
+/// and the blocks' structs declare; `None` when one of them does not check.
+fn resolved_blocks(
+    path: &Path,
+    files: &[(PathBuf, String)],
+    blocks: &[(PathBuf, potion::ast::ExternSql)],
+    open: &[(PathBuf, String)],
+) -> Option<(Vec<(PathBuf, potion::ast::ExternSql)>, potion::typecheck::Interfaces)> {
+    let index = index(path).ok()?;
+    let mut structs = potion::typecheck::Interfaces::new();
+    let check = |f: &Path, text: &str, structs: &mut potion::typecheck::Interfaces, checked_files: &mut Vec<PathBuf>| -> Option<potion::ast::Module> {
+        let others: Vec<(PathBuf, String)> = open.iter().filter(|(p, _)| p != f && potion::partial::same_group(p, f)).cloned().collect();
+        let m = potion::sql::with_schema(potion::sql::Schema::Unknown, || potion::check_file_open(f, text, &others, &[], &index)).ok()?;
+        for d in std::iter::once(&m).chain(&m.structs) {
+            structs.extend(potion::typecheck::interfaces_of(d));
+        }
+        checked_files.push(f.to_path_buf());
+        Some(m)
+    };
+    let mut checked_files: Vec<PathBuf> = Vec::new();
+    let mut resolved = Vec::new();
+    for (f, text) in files.iter().filter(|(f, _)| blocks.iter().any(|(b, _)| b == f)) {
+        let m = check(f, text, &mut structs, &mut checked_files)?;
+        for d in std::iter::once(&m).chain(&m.structs) {
+            resolved.extend(d.sql_externs.iter().map(|b| (f.clone(), b.clone())));
+        }
+    }
+    // The structs the blocks name, from their files.
+    for (_, b) in &resolved {
+        for t in &b.types {
+            let potion::ast::Type::Struct(name, _) = &t.potion else { continue };
+            if structs.contains_key(name) {
+                continue;
+            }
+            for file in index.module_files(name) {
+                if checked_files.iter().any(|c| c == file) {
+                    continue;
+                }
+                let text = match open.iter().find(|(o, _)| o == file) {
+                    Some((_, s)) => s.clone(),
+                    None => std::fs::read_to_string(file).ok()?,
+                };
+                check(file, &text, &mut structs, &mut checked_files)?;
+            }
+        }
+    }
+    Some((resolved, structs))
 }

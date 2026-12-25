@@ -5680,10 +5680,18 @@ mod tests {
         // `sql"..."` resolve at their own place.
         let dir = std::env::temp_dir().join(format!("potion-lsp-sql-{}", std::process::id()));
         let root = env!("CARGO_MANIFEST_DIR").to_string() + "/../../examples/sql/";
-        for f in ["potion.toml", "migrations/001_users.sql", "migrations/002_orders.sql", "migrations/003_search.sql", "src/Queries.potion", "src/Sql.potion"] {
-            std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
-            std::fs::copy(format!("{root}{f}"), dir.join(f)).unwrap();
+        // the whole example: potion.toml, migrations/, src/
+        let mut copied = 0;
+        for sub in ["", "migrations", "src"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+            for e in std::fs::read_dir(format!("{root}{sub}")).unwrap().flatten() {
+                if e.path().is_file() && e.path().extension().is_some_and(|x| matches!(x.to_str(), Some("toml" | "sql" | "potion"))) {
+                    std::fs::copy(e.path(), dir.join(sub).join(e.file_name())).unwrap();
+                    copied += 1;
+                }
+            }
         }
+        assert!(copied >= 8, "{copied}");
         let path = dir.join("src/Queries.potion");
         let text = std::fs::read_to_string(&path).unwrap();
         let docs = Docs::from([(path_to_uri(&path).unwrap().to_string(), text.clone())]);
@@ -5735,6 +5743,23 @@ mod tests {
         let bad = sql.replace("    type inet as string;", "    type inet as string;\n    type uuid;");
         let d = diagnostics_for(Some(&decls), &bad);
         assert!(d.len() == 1 && d[0].message.contains("`uuid` is one of Postgres's own types") && d[0].range.start.line == at(&bad, "type uuid").0, "{d:?}");
+        // Profiles.potion: structs for SQL types, checked as a build checks them
+        let profiles = dir.join("src/Profiles.potion");
+        let text = std::fs::read_to_string(&profiles).unwrap();
+        assert!(diagnostics_for(Some(&profiles), &text).is_empty(), "{:?}", diagnostics_for(Some(&profiles), &text));
+        std::fs::write(dir.join("src/Plain.potion"), "struct Plain(text: string) {\n}\n").unwrap();
+        std::fs::write(
+            dir.join("src/Blob.potion"),
+            "struct Blob(data: bytes): SqlValue<bytes> {\n    export function to_sql(b: Blob): bytes -> b.data;\n    export function from_sql(raw: bytes): Result<Blob, string> -> Ok(Blob(raw));\n}\n",
+        )
+        .unwrap();
+        crate::project::invalidate();
+        for (with, says) in [("Plain", "`Plain` does not implement `SqlValue`"), ("Blob", "`Blob` is stored as `bytes`")] {
+            let bad = text.replace("type email_address as Email;", &format!("type email_address as {with};"));
+            let d = diagnostics_for(Some(&profiles), &bad);
+            let line = bad.lines().position(|l| l.contains("type email_address")).unwrap() as u32;
+            assert!(d.len() == 1 && d[0].message.contains(says) && d[0].range.start.line == line, "{d:?}");
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

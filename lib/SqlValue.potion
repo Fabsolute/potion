@@ -1,0 +1,20 @@
+/// A struct that queries store in a column (see docs/sql.md): `to_sql`
+/// gives the value the column holds, `Raw` (a type a query takes as a
+/// parameter, such as `string` for a `text` column), and `from_sql` reads
+/// one back, or says why it cannot.
+///
+///     struct Email(text: string): SqlValue<string> {
+///         export function to_sql(e: Email): string -> e.text;
+///         export function from_sql(raw: string): Result<Email, string> ->
+///             String.contains(raw, "@") ? Ok(Email(raw)) : Error("not an email: ${raw}");
+///     }
+///
+/// A `${value}` of such a struct goes into a query as its `to_sql` gives
+/// it, where its `Raw` may go: `sql"update users set email = ${email}"`
+/// takes an `Email` for a `text` column.
+interface SqlValue<Raw> for T {
+    /// The value as the column holds it.
+    function to_sql(value: T): Raw;
+    /// A value the column holds, as the struct, or why it is not one.
+    function from_sql(raw: Raw): Result<T, string>;
+}

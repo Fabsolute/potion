@@ -9,64 +9,148 @@
 //! (`integer`, `double precision`, `boolean`). A result written `T` is
 //! NULL only when an argument is; `Option<T>` can be NULL whatever they
 //! are. Nothing here is compared with a database.
+//!
+//! A type may also have structs (that implement `SqlValue`): `type
+//! geometry(Point) as Point;` for the columns of these modifiers, `type
+//! email as Email;` for a domain of the schema. A column of such a type
+//! takes those structs, and its own form (see `Catalog::struct_forms`).
 
 use std::path::Path;
 
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
 
-use super::catalog::{base_name, Catalog, DeclaredFunction, DeclaredType, SqlType};
+use super::catalog::{base_name, Catalog, DeclaredFunction, DeclaredType, SqlType, StructForm};
 use crate::ast::{ExternSql, Type};
 use crate::error::{CompileError, Span};
 
 /// Adds the declarations of `blocks` (each with the path of its file, for
-/// messages) to `catalog`. An error is in block `k` of them.
+/// messages) to `catalog`, as a whole build does: the structs of types
+/// are resolved, and `types` tells the `Raw` of those that implement
+/// `SqlValue`. An error is in block `k` of them.
+pub fn declare_checked(catalog: &mut Catalog, blocks: &[(&Path, &ExternSql)], types: &super::Types) -> Result<(), (usize, CompileError)> {
+    declare_in(catalog, blocks, Some(types))
+}
+
+/// [`declare_checked`] for an editor, which reads the blocks alone: the
+/// structs of types are named as written, and not checked (a build checks
+/// them). A type declared by its struct alone, `type ltree as Path;`,
+/// takes both `bytes` and `string` (which it is stored as is not known).
 pub fn declare(catalog: &mut Catalog, blocks: &[(&Path, &ExternSql)]) -> Result<(), (usize, CompileError)> {
+    declare_in(catalog, blocks, None)
+}
+
+fn declare_in(catalog: &mut Catalog, blocks: &[(&Path, &ExternSql)], types: Option<&super::Types>) -> Result<(), (usize, CompileError)> {
     let err = |k: usize, message: String, span: Span| Err((k, CompileError::new(message, span)));
     let place = |k: usize, span: Span| format!("{}:{}", blocks[k].0.display(), span.line);
     // The types first: a function may name one declared in another file.
-    let mut seen: Vec<(String, usize, Span)> = Vec::new();
-    for (k, (_, block)) in blocks.iter().enumerate() {
-        for t in &block.types {
-            let name = t.name.to_lowercase();
-            if let Some((_, j, at)) = seen.iter().find(|(n, ..)| *n == name) {
-                return err(k, format!("the SQL type `{name}` is declared twice: also in {}", place(*j, *at)), t.span);
-            }
-            let made = if catalog.enums.contains_key(&name) {
-                Some("an enum")
-            } else if catalog.domains.contains_key(&name) {
-                Some("a domain")
-            } else if catalog.composites.contains(&name) {
-                Some("a composite type")
-            } else {
-                None
-            };
-            if let Some(what) = made {
-                return err(k, format!("`{name}` is made by the schema's files ({what}): it is not declared here"), t.span);
-            }
-            match postgres_type(catalog, &name) {
-                Some(SqlType::Other(_)) | None => {}
-                Some(known) => {
-                    let message = match super::check::potion_name(catalog, &known) {
-                        Some(p) => format!("`{name}` is one of Postgres's own types, which Potion reads as `{p}`: it needs no declaration"),
-                        None => format!("`{name}` is one of Postgres's own types, which Potion does not read yet: read it as text in the query, as in `::text`"),
+    // Each type itself before the structs of its modifiers.
+    let mut seen: Vec<(String, Vec<String>, usize, Span)> = Vec::new();
+    for with_modifiers in [false, true] {
+        for (k, (_, block)) in blocks.iter().enumerate() {
+            for t in block.types.iter().filter(|t| t.modifiers.is_empty() != with_modifiers) {
+                let name = t.name.to_lowercase();
+                let mods: Vec<String> = t.modifiers.iter().map(|m| m.to_lowercase()).collect();
+                if let Some((.., j, at)) = seen.iter().find(|(n, m, ..)| *n == name && *m == mods) {
+                    return err(k, format!("the SQL type `{}` is declared twice: also in {}", t.shown(), place(*j, *at)), t.span);
+                }
+                seen.push((name.clone(), mods.clone(), k, t.span));
+                let form = match (&t.potion, types) {
+                    (Type::Struct(s, args), Some(types)) => Some(struct_form(t, s, args, types).map_err(|m| (k, CompileError::new(m, t.span)))?),
+                    // As written, in an editor.
+                    (Type::Named(s, _) | Type::Struct(s, _), None) if s.starts_with(|c: char| c.is_ascii_uppercase()) => {
+                        Some(StructForm { modifiers: Vec::new(), name: s.clone(), raw: None, shown: t.shown() })
+                    }
+                    _ => None,
+                };
+                if with_modifiers {
+                    let Some(form) = form else {
+                        return err(k, format!("a SQL type with modifiers is the type of a struct that implements `SqlValue`, as in `type {}({}) as Point;`, not of `{}`", name, t.modifiers.join(", "), t.potion), t.span);
                     };
-                    return err(k, message, t.span);
+                    let Some(stored) = catalog.declared_types.get(&name).copied() else {
+                        let message = if catalog.enums.contains_key(&name) || catalog.domains.contains_key(&name) || catalog.composites.contains(&name) {
+                            format!("`{name}` is made by the schema's files, and has no modifiers: only a type declared in `extern sql` has structs for its modifiers")
+                        } else if matches!(postgres_type(catalog, &name), Some(known) if !matches!(known, SqlType::Other(_))) {
+                            format!("`{name}` is one of Postgres's own types: only a type declared in `extern sql` has structs for its modifiers (a struct that implements `SqlValue` fits where its `Raw` fits)")
+                        } else {
+                            format!("declare `{name}` itself too, as in `type {name};` (stored as `bytes`) or `type {name} as string;`: the structs of its modifiers are stored as it is")
+                        };
+                        return err(k, message, t.span);
+                    };
+                    let want = match stored {
+                        DeclaredType::Bytes => Type::Bytes,
+                        DeclaredType::Text => Type::String,
+                    };
+                    if let Some(raw) = form.raw.as_ref().filter(|raw| **raw != want) {
+                        return err(
+                            k,
+                            format!("`{}` is stored as `{raw}` (its `SqlValue<{raw}>`), and `{name}` as `{want}`: the structs of its modifiers are stored as it is", short(&form.name)),
+                            t.span,
+                        );
+                    }
+                    catalog.struct_types.entry(name).or_default().push(StructForm { modifiers: mods, ..form });
+                    continue;
+                }
+                let made = if catalog.enums.contains_key(&name) {
+                    Some("an enum")
+                } else if catalog.domains.contains_key(&name) {
+                    Some("a domain")
+                } else if catalog.composites.contains(&name) {
+                    Some("a composite type")
+                } else {
+                    None
+                };
+                // A domain's struct, stored as the domain's own type.
+                if let (Some("a domain"), Some(form)) = (made, &form) {
+                    let base = catalog.domains[&name].0.clone();
+                    if let (Some(raw), Some(types)) = (&form.raw, types) {
+                        if let Err(m) = super::check::fits_type(catalog, raw, &base, types) {
+                            return err(k, format!("`{}` is stored as `{raw}` (its `SqlValue<{raw}>`), and the domain `{name}` is a `{}`{m}", short(&form.name), base.name()), t.span);
+                        }
+                    }
+                    catalog.struct_types.entry(name).or_default().push(form.clone());
+                    continue;
+                }
+                if let Some(what) = made {
+                    let more = match (what, &form) {
+                        ("a domain", None) => format!(": it is not declared here (a struct for its values is, as in `type {name} as Email;`)"),
+                        ("an enum", Some(_)) => ": a struct that implements `SqlValue` with its values as atom literals fits its columns without a declaration".to_string(),
+                        _ => ": it is not declared here".to_string(),
+                    };
+                    return err(k, format!("`{name}` is made by the schema's files ({what}){more}"), t.span);
+                }
+                match postgres_type(catalog, &name) {
+                    Some(SqlType::Other(_)) | None => {}
+                    Some(known) => {
+                        let message = match (super::check::potion_name(catalog, &known), &form) {
+                            (Some(p), Some(_)) => format!("`{name}` is one of Postgres's own types, which Potion reads as `{p}`: a struct that implements `SqlValue<{p}>` fits its columns without a declaration"),
+                            (Some(p), None) => format!("`{name}` is one of Postgres's own types, which Potion reads as `{p}`: it needs no declaration"),
+                            (None, _) => format!("`{name}` is one of Postgres's own types, which Potion does not read yet: read it as text in the query, as in `::text`"),
+                        };
+                        return err(k, message, t.span);
+                    }
+                }
+                let stored = match form.as_ref().map(|f| f.raw.as_ref().unwrap_or(&Type::Bytes)).unwrap_or(&t.potion) {
+                    Type::Bytes => DeclaredType::Bytes,
+                    Type::String => DeclaredType::Text,
+                    other => {
+                        let message = match &form {
+                            Some(f) => format!(
+                                "`{}` is stored as `{other}` (its `SqlValue<{other}>`), and a SQL type of `extern sql` is stored as `bytes` (its binary form) or as `string` (its text)",
+                                short(&f.name)
+                            ),
+                            None => format!(
+                                "a SQL type of `extern sql` is read as `bytes` (its binary form, as with no `as`), as `string` (its text), or as a struct that implements `SqlValue`, not as `{other}`"
+                            ),
+                        };
+                        return err(k, message, t.span);
+                    }
+                };
+                catalog.declared_types.insert(name.clone(), stored);
+                if let Some(form) = form {
+                    catalog.struct_types.entry(name).or_default().push(form);
                 }
             }
-            let declared = match &t.potion {
-                Type::Bytes => DeclaredType::Bytes,
-                Type::String => DeclaredType::Text,
-                other => {
-                    return err(
-                        k,
-                        format!("a SQL type of `extern sql` is read as `bytes` (its binary form, as with no `as`) or as `string` (its text), not as `{other}`"),
-                        t.span,
-                    )
-                }
-            };
-            seen.push((name.clone(), k, t.span));
-            catalog.declared_types.insert(name, declared);
         }
     }
     let mut seen: Vec<(String, Vec<SqlType>, usize, Span)> = Vec::new();
@@ -108,6 +192,29 @@ pub fn declare(catalog: &mut Catalog, blocks: &[(&Path, &ExternSql)]) -> Result<
         }
     }
     Ok(())
+}
+
+/// The struct `name<args>` of declaration `t`, which must implement
+/// `SqlValue` (with no modifiers yet).
+fn struct_form(t: &crate::ast::SqlTypeDecl, name: &str, args: &[Type], types: &super::Types) -> Result<StructForm, String> {
+    let own = short(name);
+    if !args.is_empty() {
+        return Err(format!("the struct of a SQL type takes no type arguments (`{}`): declare a struct of its own for it", t.potion));
+    }
+    let Some(raw) = (types.sql_raw)(&t.potion) else {
+        return Err(format!(
+            "`{own}` does not implement `SqlValue`, which gives what a column stores: the struct of a SQL type does, as in `struct {own}(...): SqlValue<bytes> {{ ... }}`"
+        ));
+    };
+    if (types.sql_raw)(&raw).is_some() {
+        return Err(format!("`{own}` is stored as `{raw}`, another struct: the struct of a SQL type is stored as a value that its column holds, such as `bytes` or `string`"));
+    }
+    Ok(StructForm { modifiers: Vec::new(), name: name.to_string(), raw: Some(raw), shown: t.shown() })
+}
+
+/// A struct's name without its namespace.
+fn short(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
 }
 
 /// `T` of an `Option<T>`, as the parser gives it or spelled out.

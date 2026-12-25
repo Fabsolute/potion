@@ -1,3 +1,15 @@
+/// An email address as `users.email` stores it: a struct that implements
+/// the lib's `SqlValue<string>`, so a query takes it where a `text` goes,
+/// as its `to_sql` gives it (see docs/sql.md).
+struct Email(text: string): SqlValue<string> {
+    /// Stored in lower case, so `Ada@Example.com` finds `ada@example.com`.
+    export function to_sql(e: Email): string -> String.lower(e.text);
+
+    /// A stored value as an `Email`, or why it is not one.
+    export function from_sql(raw: string): Result<Email, string> ->
+        String.contains(raw, "@") ? Ok(Email(raw)) : Error("not an email: ${raw}");
+}
+
 /// Queries written in SQL itself (see docs/sql.md): each `${...}` is a
 /// parameter, sent apart from the text.
 module Queries {
@@ -62,6 +74,12 @@ module Queries {
         return sql"select id, name from users where name like '%' || ${text} || '%'";
     }
 
+    /// An `Email` goes in as its `to_sql` gives it, in lower case; a list
+    /// of them is an array of that text.
+    export function by_email(email: Email, others: list<Email>): Sql {
+        return sql"select id, name from users where email = ${email} or email = any(${others})";
+    }
+
     export function show() {
         IO.println(Sql.text(spending()));
         IO.println(Sql.text(similar("ahmet")));
@@ -71,5 +89,6 @@ module Queries {
         IO.println(Sql.text(orders(7, Ok(Date(2026, 12, 1)), true)));
         IO.println(Sql.text(orders(7, #none, false)));
         IO.println(Sql.text(search("x' or '1' = '1")));
+        IO.println(Sql.text(by_email(Email("Ada@Example.com"), [Email("grace@example.com")])));
     }
 }

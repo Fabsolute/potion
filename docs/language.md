@@ -1132,7 +1132,7 @@ module Drawing {
 - Default bodies and implementations may be written as
   [clauses](#clauses-and---bodies) with a signature, or with `->`. In a
   default body, `T.empty()` is the implementing struct's own function.
-- On the BEAM an interface value is the struct's own value (a map), and the
+- On the BEAM an interface value is the struct's own value (a record), and the
   interface is a module whose functions pass each call on to the struct's
   module: `'Potion.Shape':area(V)` calls `'Potion.Circle':area(V)`.
 - Interfaces cannot be read or written as [JSON](#json), nor used in pure
@@ -1860,9 +1860,23 @@ module Wrappers {
   pure function cannot be inline yet (a lib function can be `portable
   inline`). `inline` is only a keyword before
   `function`.
+- A struct's function that implements an [interface](#interfaces) cannot
+  be inline: a call through the interface finds it in the struct's module
+  when the program runs.
 - Thin wrappers of the [lib](#the-lib) (`List.reverse`, `List.map`,
   `String.upper`, `Int.to_string`, `IO.println`, `Task.await`, `t.add(d)`
   of `DateTime`, ...) are inline.
+
+```potion
+// error: `area` implements `Shape`, so it is called through the struct's module when the program runs: it cannot be `inline`
+interface Shape for T {
+    function area(s: T): float;
+}
+
+struct Circle(radius: float): Shape {
+    export inline function area(c: Circle): float -> 3.14 * c.radius * c.radius;
+}
+```
 
 ```potion
 // error: inline function `count` calls itself

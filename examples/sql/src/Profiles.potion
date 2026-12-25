@@ -1,0 +1,55 @@
+/// What a user likes, as three numbers, in a pgvector `vector(3)`, which
+/// is read and sent as its text, `[1,0.5,0]`: the `extern sql` block below
+/// declares the struct for that type.
+struct Taste(sweet: float, salty: float, sour: float): SqlValue<string> {
+    export function to_sql(t: Taste): string -> "[${t.sweet},${t.salty},${t.sour}]";
+
+    /// A stored vector as a `Taste`, or why it is not one.
+    export function from_sql(raw: string): Result<Taste, string> {
+        const numbers = match (Regex.captures(raw, r"^\[([^,]*),([^,]*),([^,]*)\]$")) {
+            Ok(parts) -> List.map(parts, (p) => Float.parse(p)),
+            #none -> [],
+        };
+        return match (numbers) {
+            [Ok(sweet), Ok(salty), Ok(sour)] -> Ok(Taste(sweet, salty, sour)),
+            _ -> Error("not a vector of 3 numbers: ${raw}"),
+        };
+    }
+}
+
+/// Profiles (migrations/004_profiles.sql), whose columns take structs: a
+/// `vector(3)` takes a `Taste` and the `email_address` domain an `Email`,
+/// as the block below declares. Another struct there would be an error.
+module Profiles {
+    export function save(user_id: int, contact: Email, taste: Taste): Sql {
+        return sql"
+            insert into profiles (user_id, contact, taste) values (${user_id}, ${contact}, ${taste})
+            on conflict (user_id) do update set contact = excluded.contact, taste = excluded.taste";
+    }
+
+    /// The five profiles whose tastes are nearest `taste`.
+    export function alike(taste: Taste): Sql {
+        return sql"select user_id, contact from profiles order by l2_distance(taste, ${taste}) limit 5";
+    }
+
+    export function show() {
+        IO.println(Sql.text(alike(Taste(1.0, 0.5, 0.0))));
+        IO.println(Taste.to_sql(Taste(1.0, 0.5, 0.0)));
+        for (const raw in ["[0.5,1,0]", "[1,2]"]) {
+            IO.println(match (Taste.from_sql(raw)) {
+                Ok(t) -> "sweet ${t.sweet}, salty ${t.salty}, sour ${t.sour}",
+                Error(why) -> why,
+            });
+        }
+    }
+}
+
+// pgvector's `vector` and its distance, which the schema's files do not
+// make: a `vector` is sent as its text, and a `vector(3)` as a `Taste`.
+// The schema's `email_address` domain is an `Email`, sent as its text.
+extern sql {
+    type vector as string;
+    type vector(3) as Taste;
+    type email_address as Email;
+    function l2_distance(a: vector, b: vector): float;
+}

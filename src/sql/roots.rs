@@ -70,7 +70,7 @@ struct Walk<'b> {
 
 /// Checks the whole queries of a function's body against the schema, and
 /// gives each its columns.
-pub fn check_function(params: &[&str], body: &mut [Stmt], known: &Known, is_json: &dyn Fn(&Type) -> bool) -> Result<()> {
+pub fn check_function(params: &[&str], body: &mut [Stmt], known: &Known, types: &super::Types) -> Result<()> {
     let mut columns: HashMap<Span, Vec<Output>> = HashMap::new();
     {
         let mut walk = Walk { frames: vec![params.iter().map(|p| (*p, Bind::Other)).collect()], consts: Vec::new(), names: HashMap::new(), roots: Vec::new() };
@@ -83,7 +83,7 @@ pub fn check_function(params: &[&str], body: &mut [Stmt], known: &Known, is_json
         }
         roots.sort_by_key(|e| (e.span.file, e.span.line, e.span.col));
         for root in roots {
-            if let Some(cols) = walk.check(root, known, is_json)? {
+            if let Some(cols) = walk.check(root, known, types)? {
                 columns.insert(root.span, cols);
             }
         }
@@ -345,13 +345,13 @@ impl<'b> Walk<'b> {
                         v.push(Bit::Text(t, spans));
                     }
                 }
-                SqlPiece::Value { value, at, merge: false } => {
+                SqlPiece::Value { value, at, merge: false, .. } => {
                     let Some(ty) = &value.ty else { return Ok(None) };
                     for v in variants.iter_mut() {
                         v.push(Bit::Param(ty, *at));
                     }
                 }
-                SqlPiece::Value { value, at, merge: true } => {
+                SqlPiece::Value { value, at, merge: true, .. } => {
                     let mut alternatives = Vec::new();
                     if !self.alternatives(value, &mut alternatives, 0) {
                         return Ok(None);
@@ -378,12 +378,12 @@ impl<'b> Walk<'b> {
 
     /// Checks a whole query, each way its parts can be put together: its
     /// columns (`None`: it is not checked).
-    fn check(&self, root: &'b Expr, known: &Known, is_json: &dyn Fn(&Type) -> bool) -> Result<Option<Vec<Output>>> {
+    fn check(&self, root: &'b Expr, known: &Known, types: &super::Types) -> Result<Option<Vec<Output>>> {
         let Some(variants) = self.variants(root, 0)? else { return Ok(None) };
         let mut columns: Option<Vec<Output>> = None;
         for v in &variants {
             let statement = Statement::new(v);
-            let outputs = check::check(&known.catalog, &statement.text, &statement.params, is_json)
+            let outputs = check::check(&known.catalog, &statement.text, &statement.params, types)
                 .map_err(|f| CompileError::new(f.message, statement.place(f.at, root.span)))?;
             columns = Some(match columns {
                 None => outputs,

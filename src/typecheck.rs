@@ -862,6 +862,12 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
                 span,
             ));
         }
+        if module.server && iname == crate::ast::SQL_VALUE {
+            return Err(CompileError::new(
+                format!("a server cannot implement `SqlValue`: a column holds a value, and `{mine}`'s state is in its process. Give a struct the state to store"),
+                span,
+            ));
+        }
         if info.server && !module.server {
             return Err(CompileError::new(format!("`{short}` is an interface `for server`: only a server implements it, and `{mine}` is a {kind}"), span));
         }
@@ -962,6 +968,13 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
                     }
                     if w.visibility != Visibility::Export {
                         return Err(CompileError::new(format!("`{name}` implements `{short}`, so it is exported: mark it `export`"), w.span));
+                    }
+                    // A call through the interface calls the struct's module.
+                    if w.inline {
+                        return Err(CompileError::new(
+                            format!("`{name}` implements `{short}`, so it is called through the struct's module when the program runs: it cannot be `inline`, which leaves no function there"),
+                            w.span,
+                        ));
                     }
                     // A call through the interface checks no constraint, and
                     // passes none of the arguments some of them take.
@@ -1506,7 +1519,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         // Its whole `sql"..."` queries, against the schema.
         if let crate::sql::Schema::Given(known) = crate::sql::schema() {
             let params: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
-            crate::sql::check_function(&params, &mut f.body, &known, &is_json)?;
+            crate::sql::check_function(&params, &mut f.body, &known, &sql_types())?;
         }
         if !returns && f.ret != Type::Void {
             return Err(CompileError::new(
@@ -2916,12 +2929,12 @@ impl FnCtx<'_> {
                     return Err(CompileError::new("cannot use `sql\"...\"` in a pure function", span));
                 }
                 for piece in lit.pieces.iter_mut() {
-                    if let SqlPiece::Value { value, merge, .. } = piece {
+                    if let SqlPiece::Value { value, merge, conv, .. } = piece {
                         let t = self.expr(value, scopes)?;
                         if t == sql_type() {
                             *merge = true;
-                        } else if let Err(m) = crate::sql::param_conv(&t, &is_json) {
-                            return Err(CompileError::new(m, value.span));
+                        } else {
+                            *conv = Some(crate::sql::param_conv(&t, &sql_types()).map_err(|m| CompileError::new(m, value.span))?);
                         }
                         // What the query is checked with (`crate::sql::check_function`).
                         value.ty = Some(t);
@@ -7626,6 +7639,22 @@ fn kind_name(kind: &str) -> &'static str {
 
 /// Whether a value of type `got` fits a parameter of type `want`; with
 /// `loose`, also after a conversion (`int` to `float`).
+/// What the SQL check needs to know about the types of the module being
+/// checked.
+fn sql_types() -> crate::sql::Types<'static> {
+    crate::sql::Types { is_json: &is_json, sql_raw: &sql_raw }
+}
+
+/// `Raw` of a struct (that the module being checked can see) that
+/// implements the lib's `SqlValue<Raw>`, or of a `SqlValue<Raw>` value.
+fn sql_raw(t: &Type) -> Option<Type> {
+    match t {
+        Type::Struct(s, args) => implemented(s, args, crate::ast::SQL_VALUE).and_then(|a| a.into_iter().next()),
+        Type::Interface(i, args) if i == crate::ast::SQL_VALUE => args.first().cloned(),
+        _ => None,
+    }
+}
+
 /// Whether `t` is the lib's `Json` (each module has its own copy of the
 /// type, as `Shop.Json`) or a type of the same shape.
 pub fn is_json(t: &Type) -> bool {

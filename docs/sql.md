@@ -5,10 +5,11 @@ its values are parameters, never text. There is no query builder.
 
 What is here now: the literal, its parameters, merging queries, the
 `[sql]` section with the schema, checking each query against the schema
-when the program is built, and `extern sql` for SQL functions and types
-the schema's files do not make. Next come `SqlValue` for structs stored
-in a column, and the calls that run queries (`App.Db.all<User>(sql"...")`).
-Postgres is the only dialect for now.
+when the program is built, `extern sql` for SQL functions and types the
+schema's files do not make, and `SqlValue` for structs stored in a column,
+also as the type of a column (`type geometry(Point) as Point;`). Next come
+the calls that run queries (`App.Db.all<User>(sql"...")`). Postgres is the
+only dialect for now.
 
 ## The schema: `[sql]`
 
@@ -113,6 +114,7 @@ module Sample {
 | `int`, `float`, `string`, `bytes`, `bool` | itself |
 | `Date`, `DateTime`, `Json` | itself (the driver turns it into what its database client takes) |
 | atom literals, `#free \| #pro` | its text, for a Postgres enum: `'free'` |
+| a struct that implements `SqlValue<Raw>` | what its `to_sql` gives, sent as a `Raw` is (see [Structs in columns](#structs-in-columns)) |
 | `list<T>` of these | an array: `where id = any(${ids})` |
 | `Option<T>` of these | the value, or NULL for `#none` (the atom `none`, which the driver turns into its client's NULL) |
 | `Sql` | its text and parameters, merged in (see below) |
@@ -141,6 +143,49 @@ module Search {
 A parameter's SQL type comes from where it stands in the query (see
 [Checking queries](#checking-queries)): `${tier} is null` alone gives it
 none, so `by_tier` gives it one with a cast.
+
+### Structs in columns
+
+A struct that implements the lib's `SqlValue<Raw>` (lib/SqlValue.potion)
+is a value that a column holds: `to_sql` gives what the column stores, a
+`Raw` that a query takes as a parameter, and `from_sql` reads it back, or
+says why it cannot.
+
+```potion
+struct Email(text: string): SqlValue<string> {
+    export function to_sql(e: Email): string -> String.lower(e.text);
+    export function from_sql(raw: string): Result<Email, string> ->
+        String.contains(raw, "@") ? Ok(Email(raw)) : Error("not an email: ${raw}");
+}
+
+module Accounts {
+    export function by_email(email: Email): Sql {
+        return sql"select id, name from users where email = ${email}";
+    }
+
+    export function any_of(emails: list<Email>): Sql {
+        return sql"select id from users where email = any(${emails})";
+    }
+}
+```
+
+- A `${value}` of such a struct goes into the query as its `to_sql` gives
+  it, when the query is made: `by_email(Email("Ada@Example.com"))` sends
+  `"ada@example.com"`. It goes where its `Raw` may go: an `Email` fits a
+  `text` column and not an `integer` one, and a `Raw` of atom literals
+  fits an enum.
+- `list<Email>` is an array and `Option<Email>` the value or NULL, as for
+  the other kinds. `Raw` cannot be an `Option`: NULL is the `#none` of an
+  `Option<Email>`, which the check sees.
+- A value of the interface, `SqlValue<string>`, goes in as the `to_sql` of
+  the struct it is, found when the program runs.
+- `from_sql` reads a column back, for the calls that run queries, which
+  come next: its `Error` will make the query give an `Error`.
+- A column of a type declared in `extern sql`, as `type inet as string;`,
+  takes its own form and the structs declared for it, not others (see
+  [Structs for SQL types](#structs-for-sql-types)).
+- `SqlValue` is the lib's: a declaration of that name is an error. A
+  server cannot implement it, as its state is in its process.
 
 ### Merging queries
 
@@ -264,9 +309,9 @@ module Spending {
 | `timestamptz` | `DateTime` |
 | `json`, `jsonb` | `Json` |
 | an enum, `create type tier as enum ('free', 'pro')` | its values as atom literals, `#free \| #pro` (a parameter may also be a `string`) |
-| a domain | the type it is made from |
+| a domain | the type it is made from, or a struct declared for it, `type email as Email;` |
 | `T[]` | `list<T>` |
-| a type declared in `extern sql`, `type geometry;` | `bytes`, or `string` with `as string` |
+| a type declared in `extern sql`, `type geometry;` | `bytes`, or `string` with `as string`; or a struct declared for it, `type geometry(Point) as Point;` |
 
 `timestamp` (without a time zone), `time`, `interval` and other types have
 no Potion type yet. They may be in the schema and in a query, but reading
@@ -373,11 +418,15 @@ module Search {
 - `type geometry;` declares a SQL type with no Potion type, such as
   PostGIS's `geometry`: it is read and sent as `bytes`, its binary form,
   whatever is in its parentheses (`geometry(Point, 4326)`). With `as
-  string` (`type inet as string;`) it is read and sent as its text.
+  string` (`type inet as string;`) it is read and sent as its text. A
+  type can also have structs (see [Structs for SQL
+  types](#structs-for-sql-types)).
 - Declaring one of Postgres's own functions that the check knows, a
-  function or type the schema makes, or one of Postgres's types that
-  Potion reads, is an error; so is a name declared twice, and an `extern
-  sql` block in a project without `[sql]`.
+  function or type the schema makes (a domain's struct, `type email as
+  Email;`, is declared), or one of Postgres's types that Potion reads, is
+  an error; so is a function declared twice with the same types, a type
+  declared twice with the same modifiers, and an `extern sql` block in a
+  project without `[sql]`.
 
 The check takes the declarations as they are written: it does not
 compare them with a database.
@@ -400,6 +449,113 @@ extern sql {
 module Wrong {
     export function names(): Sql {
         return sql"select lower(name) from users";
+    }
+}
+```
+
+#### Structs for SQL types
+
+A struct that implements `SqlValue` (see [Structs in
+columns](#structs-in-columns)) can be the type of a column: `extern sql`
+declares it for a type, `type email as Email;` for a domain of the
+schema, or for the columns of some modifiers of a declared type, `type
+geometry(Point) as Point;`. A column of such a type then takes those
+structs, and the form they are stored as.
+
+```sql
+-- file: migrations/003_places.sql
+create extension if not exists postgis;
+
+create domain email as text check (value like '%@%');
+
+create table places (
+    id bigint generated always as identity primary key,
+    owner email not null,
+    at geometry(Point, 4326) not null,
+    area geometry(Polygon),
+    shape geometry
+);
+```
+
+```potion
+// PostGIS's binary form, made and read by an Erlang module of the
+// project (src/wkb.erl).
+extern module wkb {
+    function point(lon: float, lat: float): bytes;
+    function read_point(raw: bytes): Result<(float, float), string>;
+}
+
+struct Point(lon: float, lat: float): SqlValue<bytes> {
+    export function to_sql(p: Point): bytes -> wkb.point(p.lon, p.lat);
+    export function from_sql(raw: bytes): Result<Point, string> -> match (wkb.read_point(raw)) {
+        Ok((lon, lat)) -> Ok(Point(lon, lat)),
+        Error(why) -> Error(why),
+    };
+}
+
+struct Email(text: string): SqlValue<string> {
+    export function to_sql(e: Email): string -> String.lower(e.text);
+    export function from_sql(raw: string): Result<Email, string> -> Ok(Email(raw));
+}
+
+extern sql {
+    type geometry;
+    type geometry(Point) as Point;
+    type email as Email;
+}
+
+module Places {
+    export function add(owner: Email, at: Point): Sql {
+        return sql"insert into places (owner, at, shape) values (${owner}, ${at}, ${at})";
+    }
+}
+```
+
+- A column whose modifiers start with those of a declaration takes its
+  struct: `geometry(Point, 4326)` takes a `Point`, and the longest
+  declared modifiers win. Their case does not matter.
+- A column of the type without modifiers, as `shape` here, takes any
+  struct declared for the type (a value read back will be checked by the
+  struct's `from_sql`). A column whose modifiers have no struct, as
+  `geometry(LineString)`, takes none.
+- The form a column is stored as fits it too: `bytes` for a `geometry`,
+  `string` for the `email` domain (whose struct is stored as its type is).
+  A column of a domain of the type, `create domain spot as
+  geometry(Point, 4326)`, takes what its type takes.
+- Another struct is an error, even one stored as the same form, and so
+  is a `SqlValue<bytes>` value, which may be any struct.
+- The type of a declaration with modifiers is declared too, as `type
+  geometry;` (its structs are stored as it is, here as `bytes`). A
+  declaration without modifiers, `type ltree as Path;`, declares the type
+  itself, stored as its struct is (`bytes` or `string`).
+- A struct is named as its file means it (its namespace, its `use`s); in
+  a file of extern declarations alone, by its full name, `Shop.Email`. It
+  takes no type arguments.
+- A type and its modifiers are declared once; the same struct may be
+  declared for several. The schema's enums, which take a struct of their
+  values (`SqlValue<#free | #pro>`) where their values go, and Postgres's
+  own types, where a struct goes as its `Raw` does, have no structs.
+
+```potion
+// error: here the query wants `geometry(Point, 4326)`, which is `Shape` in Potion (or `bytes`, as it is stored)
+struct Shape(wkb: bytes): SqlValue<bytes> {
+    export function to_sql(s: Shape): bytes -> s.wkb;
+    export function from_sql(raw: bytes): Result<Shape, string> -> Ok(Shape(raw));
+}
+
+struct Line(wkb: bytes): SqlValue<bytes> {
+    export function to_sql(l: Line): bytes -> l.wkb;
+    export function from_sql(raw: bytes): Result<Line, string> -> Ok(Line(raw));
+}
+
+extern sql {
+    type geometry;
+    type geometry(point) as Shape;
+}
+
+module Wrong {
+    export function move(line: Line): Sql {
+        return sql"update places set at = ${line}";
     }
 }
 ```

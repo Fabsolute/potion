@@ -170,6 +170,35 @@ pub struct Catalog {
     /// Functions that `extern sql` blocks declare, by name: each
     /// declaration (one for each set of arguments).
     pub declared_functions: BTreeMap<String, Vec<DeclaredFunction>>,
+    /// Structs that `extern sql` blocks declare for types (`type
+    /// geometry(Point) as Point;`, `type email as Email;`), by the type's
+    /// name: see [`Catalog::struct_forms`].
+    pub struct_types: BTreeMap<String, Vec<StructForm>>,
+}
+
+/// A struct that `extern sql` declares for a SQL type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructForm {
+    /// The modifiers it is for, in lower case (`point`): the columns whose
+    /// modifiers start with these, or (none) any column of the type.
+    pub modifiers: Vec<String>,
+    /// The struct's full name (`Shop.Point`); as written, in an editor
+    /// (see `declare::declare`).
+    pub name: String,
+    /// What its `to_sql` gives, and its `from_sql` takes (not known in an
+    /// editor).
+    pub raw: Option<crate::ast::Type>,
+    /// The declaration's type, for messages: `geometry(Point)`.
+    pub shown: String,
+}
+
+/// The modifiers in a type's name, in lower case: `point` and `4326` for
+/// `geometry(Point, 4326)`.
+pub fn modifiers(name: &str) -> Vec<String> {
+    match name.split_once('(') {
+        Some((_, rest)) => rest.trim_end().trim_end_matches(')').split(',').map(|m| m.trim().to_lowercase()).filter(|m| !m.is_empty()).collect(),
+        None => Vec::new(),
+    }
 }
 
 /// How a type of `extern sql` is read and sent.
@@ -323,6 +352,29 @@ fn changes_schema(tokens: &[TokenWithSpan]) -> bool {
 }
 
 impl Catalog {
+    /// The structs declared for the values of SQL type `t`, if its type
+    /// has any: a column with modifiers takes those declared for the
+    /// longest modifiers its own start with (`geometry(Point, 4326)` takes
+    /// those of `geometry(Point)`), and one without takes them all. A
+    /// domain's own come before its base's.
+    pub fn struct_forms(&self, t: &SqlType) -> Option<Vec<&StructForm>> {
+        let (name, mods) = match t {
+            SqlType::Domain(n, base) => match self.struct_types.get(n) {
+                Some(forms) => return Some(forms.iter().collect()),
+                None => return self.struct_forms(base),
+            },
+            SqlType::Other(n) => (base_name(n), modifiers(n)),
+            _ => return None,
+        };
+        let forms = self.struct_types.get(name)?;
+        if mods.is_empty() {
+            return Some(forms.iter().collect());
+        }
+        let fit: Vec<&StructForm> = forms.iter().filter(|f| mods.starts_with(&f.modifiers)).collect();
+        let longest = fit.iter().map(|f| f.modifiers.len()).max();
+        Some(fit.into_iter().filter(|f| Some(f.modifiers.len()) == longest).collect())
+    }
+
     /// Reads the schema files, in order.
     pub fn load(files: &[(PathBuf, String)]) -> Result<Catalog, SchemaError> {
         let mut catalog = Catalog::default();

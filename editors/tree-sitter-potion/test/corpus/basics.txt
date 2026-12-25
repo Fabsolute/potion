@@ -6239,6 +6239,8 @@ Extern SQL and unchecked queries
 extern sql {
     type inet as string;
     type geometry;
+    type geometry(Point, 4326) as Geo.Point;
+    type vector(3) as Taste;
     function similarity(a: string, b: string): float;
     function uuid_generate_v4(): uuid;
     function refresh();
@@ -6261,6 +6263,21 @@ module S {
         (identifier)))
     (sql_type_declaration
       (identifier))
+    (sql_type_declaration
+      (identifier)
+      (sql_type_modifiers
+        (identifier)
+        (integer))
+      (type
+        (qualified_type
+          (identifier)
+          (identifier))))
+    (sql_type_declaration
+      (identifier)
+      (sql_type_modifiers
+        (integer))
+      (type
+        (identifier)))
     (extern_function
       (identifier)
       (parameter_list

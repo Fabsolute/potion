@@ -851,7 +851,21 @@ fn compile_units(
             Some(setup) => {
                 let mut known = sql::Known::read(setup).map_err(|(path, source, error)| FileError { path, source, error })?;
                 let given: Vec<(&Path, &ast::ExternSql)> = blocks.iter().map(|(_, b, path)| (*path, *b)).collect();
-                if let Err((k, error)) = sql::declare::declare(&mut known.catalog, &given) {
+                // `Raw` of a struct that implements `SqlValue<Raw>`, for
+                // `type geometry(Point) as Point;`.
+                let structs = &interfaces[package];
+                let sql_raw = |t: &ast::Type| -> Option<ast::Type> {
+                    let ast::Type::Struct(name, args) = t else { return None };
+                    let sig = structs.get(name)?.get(typecheck::STRUCT)?;
+                    sig.iface.as_ref()?.implements.iter().find_map(|(i, _)| match i {
+                        ast::Type::Interface(n, a) if n == ast::SQL_VALUE => a.first().map(|raw| {
+                            raw.subst(&|v| sig.type_params.iter().position(|p| p == v).and_then(|k| args.get(k).cloned())).unwrap_or_else(|_| raw.clone())
+                        }),
+                        _ => None,
+                    })
+                };
+                let types = sql::Types { is_json: &typecheck::is_json, sql_raw: &sql_raw };
+                if let Err((k, error)) = sql::declare::declare_checked(&mut known.catalog, &given, &types) {
                     return Err(units[blocks[k].0].err(error));
                 }
                 Some(std::rc::Rc::new(known))

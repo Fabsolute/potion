@@ -2756,7 +2756,28 @@ impl FnGen {
                 let each = self.sql_param(l, inner, y.clone());
                 format!("{{lc,{l},{each},[{{generate,{l},{y},{x}}}]}}")
             }
+            // 'Potion.Email':to_sql(X), then converted.
+            Conv::ToSql(module, then) => {
+                let raw = remote(l, module, "to_sql", &[x]);
+                self.sql_converted(l, then, raw)
+            }
+            // A `SqlValue` value: the `to_sql` of its struct's module.
+            Conv::ToSqlAny(then) => {
+                let raw = remote(l, IFACE_MODULE, "call", &[x, format!("{{atom,{l},to_sql}}"), list_of(l, &[])]);
+                self.sql_converted(l, then, raw)
+            }
         }
+    }
+
+    /// `code` (a struct's `to_sql`) converted by `then`, through a variable
+    /// when `then` reads it more than once.
+    fn sql_converted(&mut self, l: usize, then: &crate::sql::Conv, code: String) -> String {
+        if *then == crate::sql::Conv::Same {
+            return code;
+        }
+        let y = var(l, &self.fresh_tmp());
+        let converted = self.sql_param(l, then, y.clone());
+        format!("{{block,{l},[{{match,{l},{y},{code}}},{converted}]}}")
     }
 
     fn fresh_tmp(&mut self) -> String {
@@ -4065,7 +4086,7 @@ impl FnGen {
                 for piece in &lit.pieces {
                     match piece {
                         SqlPiece::Text(text, _) => run.push(binary_lit(l, text)),
-                        SqlPiece::Value { value, merge, .. } => {
+                        SqlPiece::Value { value, merge, conv, .. } => {
                             let x = var(l, &self.fresh_tmp());
                             let code = self.expr(value, env);
                             body.push(format!("{{match,{l},{x},{code}}}"));
@@ -4075,8 +4096,7 @@ impl FnGen {
                                 }
                                 segments.push(remote(l, "erlang", "element", &[format!("{{integer,{l},2}}"), x]));
                             } else {
-                                let conv = crate::sql::param_conv(value.ty.as_ref().expect("typed"), &crate::typecheck::is_json).expect("checked");
-                                let v = self.sql_param(l, &conv, x);
+                                let v = self.sql_param(l, conv.as_ref().expect("the type checker's conversion"), x);
                                 run.push(format!("{{tuple,{l},[{{atom,{l},param}},{v}]}}"));
                             }
                         }
