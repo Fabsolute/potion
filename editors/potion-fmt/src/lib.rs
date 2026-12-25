@@ -48,7 +48,7 @@ impl std::fmt::Display for FormatError {
 
 impl std::error::Error for FormatError {}
 
-const TWO_CHAR_OPS: [&str; 10] = ["==", "!=", "<=", ">=", "&&", "||", "|>", "->", "=>", ".."];
+const TWO_CHAR_OPS: [&str; 11] = ["==", "!=", "<=", ">=", "&&", "||", "|>", "->", "=>", "..", "??"];
 const ONE_CHAR_PUNCT: &str = "+-*/%=<>!(){}:;,.[]|&?#~^@";
 
 /// Whether `line` (up to a `>>=`) leaves a `<` open: `list<list<int>>= []`.
@@ -155,8 +155,8 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
                 i += 1;
             }
-            // `#valid?`, `#save!` (not `#a != b`)
-            if i < chars.len() && (chars[i] == '?' || (chars[i] == '!' && chars.get(i + 1) != Some(&'='))) {
+            // `#valid?`, `#save!` (not `#a != b`, `#ok ?? x`)
+            if i < chars.len() && ((chars[i] == '?' && chars.get(i + 1) != Some(&'?')) || (chars[i] == '!' && chars.get(i + 1) != Some(&'='))) {
                 i += 1;
             }
             Kind::Atom
@@ -169,8 +169,9 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
                 i += 1;
             }
-            // Elixir names: `leap_year?`, `encode!` (but `a!=1` is not-equal).
-            if chars.get(i) == Some(&'?') || (chars.get(i) == Some(&'!') && chars.get(i + 1) != Some(&'=')) {
+            // Elixir names: `leap_year?`, `encode!` (but `a!=1` is not-equal,
+            // `user??b` is `user ?? b`).
+            if (chars.get(i) == Some(&'?') && chars.get(i + 1) != Some(&'?')) || (chars.get(i) == Some(&'!') && chars.get(i + 1) != Some(&'=')) {
                 i += 1;
             }
             Kind::Word
@@ -1922,5 +1923,13 @@ return n;
         let src = "use Json.decode;\nuse Json.name as json;\nuse Shop.Web as W;\nuse Shop.Web.Http as H;\n\nmodule M {\n    export function f(): int -> W.Http.g(json(1));\n}\n";
         assert_eq!(format(src).unwrap(), src);
         assert_eq!(format(&src.replace("name as", "name   as")).unwrap(), src);
+    }
+
+    #[test]
+    fn fallbacks() {
+        let src = "module M {\n    function f(user: string | #none): string {\n        const a = user ?? \"guest\";\n        const b = #ok ?? 1;\n        const c = (g()?)?;\n        const d = x ?? y ?? raise \"no\";\n        return f(a)? ? a : leap_year?(b);\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), src);
+        let messy = src.replace("user ?? ", "user??").replace("#ok ?? 1", "#ok??1").replace("x ?? y", "x?? y");
+        assert_eq!(format(&messy).unwrap(), src);
     }
 }
