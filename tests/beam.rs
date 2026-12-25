@@ -6953,10 +6953,26 @@ module Main {
         ("use Shapes as shapes;\nmodule M { }", "the name of a namespace or module starts with an upper-case letter: `as Shapes`"),
         ("use Shapes.double as Double;\nmodule M { }", "a function's name starts with a lower-case letter: `as double`"),
         ("use Shapes as S;\nuse Json as S;\nmodule M { }", "`S` is already a name of `Shapes` (line 1)"),
+        ("use Json as Shop;\nmodule M { export function f(): (int, string) -> Shop.Web.Http.text(\"a\"); }", "`Shop` is already a namespace (of `Shop.Web.Http`): choose another name"),
     ] {
-        let message = compile_error(&[("Shapes.potion", shapes), ("M.potion", src)], &potion::Options::default());
+        let message = compile_error(&[("Shapes.potion", shapes), ("Web.potion", web), ("M.potion", src)], &potion::Options::default());
         assert!(message.contains(want), "{src}: {message}");
     }
+    // A generic used function as a value, and in `spawn`, `defer`, `try`.
+    let more = r#"use Shapes.double;
+use Shapes.first as head;
+
+module More {
+    export function run(): (list<Option<int>>, Result<int, Failure>) {
+        spawn double(1);
+        defer double(2);
+        return (List.map([[1], [2]], head), try double(2));
+    }
+}
+"#;
+    let dir = out_dir("use_more");
+    build_files(&[("Shapes.potion", shapes), ("More.potion", more)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["{[{ok,1},{ok,2}],{ok,4}} =:= 'Potion.More':run()"]);
     // Unused ones warn.
     let outs = potion::compile_sources_with(
         vec![(PathBuf::from("Shapes.potion"), shapes.into()), (PathBuf::from("M.potion"), "use Shapes.double;\nuse Shapes.first as head;\nuse Shapes as S;\nmodule M { export function f(): int -> 1; }".into())],

@@ -664,6 +664,15 @@ fn compile_units(
         // module String` keeps meaning Elixir's `String`).
         let hidden = |c: &str| lib_names.iter().any(|n| n == c) && (shared_extern(c) || locals.iter().any(|l| l == c));
         let (lib, package) = (u.lib, u.package);
+        // `use X as Shop;` while modules `Shop.Web...` are in reach: their
+        // full names would be hidden.
+        for x in &u.module.uses {
+            let Some(alias) = &x.rename else { continue };
+            let prefix = format!("{alias}.");
+            if let Some(n) = names.iter().find(|n| n.starts_with(&prefix) && sees(lib, package, n)) {
+                return Err(u.err(CompileError::new(format!("`use {} as {alias};`: `{alias}` is already a namespace (of `{n}`): choose another name", x.path), x.span)));
+            }
+        }
         if !lib {
             give_shared_structs(&mut u.module, own_shared);
         }

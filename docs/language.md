@@ -4159,8 +4159,8 @@ module Pages {
   `Shop.Web.Http.text(...)`, also in types (`W.Request`), patterns and
   constructions. Only the start of the name is replaced: the line does not
   bring in `Http` by its short name, and full names keep working. The new
-  name may not be one already in reach (a module, struct, extern module or
-  another `as` name).
+  name may not be one already in reach (a module, namespace, struct, extern
+  module or another `as` name).
 - The function must be an exported function of a Potion module; functions
   of extern modules are called by their module as before.
 - An unused one is a warning, like any other `use`.

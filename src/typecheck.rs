@@ -693,6 +693,11 @@ fn used_function(file: u32, name: &str) -> Option<(String, String)> {
     })
 }
 
+/// Whether `name` in file `file` is a used function (`use Json.decode;`).
+fn is_used_function(file: u32, name: &str) -> bool {
+    FN_USES.with(|u| u.borrow().iter().any(|(f, alias, ..)| *f == file && alias == name))
+}
+
 /// Checks the `use` lines of functions: each names an exported function of
 /// a Potion module.
 fn check_function_uses(module: &Module, others: &Interfaces) -> Result<()> {
@@ -6843,7 +6848,7 @@ impl FnCtx<'_> {
     fn takes_expected(&self, e: &Expr, scopes: &Scopes) -> bool {
         match &e.kind {
             ExprKind::Lambda(_) | ExprKind::FnRef(..) => true,
-            ExprKind::Var(name) => scopes.lookup(name).is_none() && self.sigs.contains_key(name.as_str()),
+            ExprKind::Var(name) => scopes.lookup(name).is_none() && (self.sigs.contains_key(name.as_str()) || is_used_function(e.span.file, name)),
             // `ada.with_title`: maybe a struct's function as a value.
             ExprKind::Field(target, _) => matches!(self.expr(&mut (**target).clone(), scopes), Ok(Type::Struct(..))),
             _ => false,
