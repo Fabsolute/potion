@@ -918,6 +918,7 @@ module.exports = grammar({
       $.atom,
       $.string,
       $.regex,
+      $.sql_literal,
       $.list,
       $.bytes_literal,
     ),
@@ -1212,6 +1213,23 @@ module.exports = grammar({
       token.immediate(prec(1, /[^"\\\n$]+/)),
       token.immediate('$'),
     ),
+
+    // `sql"select id from users where age >= ${min}"`: a query, over
+    // several lines; only `\"` and `\$` are escapes, any other backslash
+    // stays with the character after it.
+    sql_literal: $ => seq(
+      alias(token(prec(2, 'sql"')), $.sql_open),
+      repeat(choice($.sql_content, alias($._sql_escape, $.escape_sequence), $.interpolation)),
+      token.immediate('"'),
+    ),
+
+    sql_content: _ => choice(
+      token.immediate(prec(1, /[^"\\$]+/)),
+      token.immediate('$'),
+      token.immediate(/\\[^"$]/),
+    ),
+
+    _sql_escape: _ => token.immediate(/\\["$]/),
 
     // `"Hello ${name}"`
     interpolation: $ => seq(
