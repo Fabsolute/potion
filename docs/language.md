@@ -650,6 +650,8 @@ module Matching {
   `#sat | #sun as day if open -> ...`. The alternatives count together for
   the missing-case check. In a typed name `n: int | float` the `|` belongs
   to the type; write `(n: int) | (n: float)` for alternatives.
+- A name in capitals is a [constant](#constants) (`READ ->`,
+  `Files.READ ->`), never a new variable.
 - `==id` takes a variable from before the pattern (never a name bound
   earlier in the same pattern) and compares with Potion's `==`: the types
   must be able to share values, so an `int` variable never matches a
@@ -823,6 +825,75 @@ module Shapes {
 - A pattern and a `type` may have the same name, as `Down` has: `Down<K>`
   (with `<...>`) is the type, `Down(...)` the pattern.
 - `pattern` is a word only before a name: `const pattern = 1;` still works.
+
+## Constants
+
+A `const` in the body of a `module`, `struct` or `server` names a value
+that is computed when compiling:
+
+```potion
+// file: Files.potion
+module Files {
+    export const READ = 0b100;
+    export const WRITE = 0b010;
+    export const ALL = READ | WRITE;
+    const LIMIT: float = 5;             // 5.0
+
+    export function name(mode: int): string -> match (mode) {
+        READ -> "read",
+        WRITE -> "write",
+        _ -> "other",
+    };
+
+    export function small(size: float): bool -> size < LIMIT;
+}
+```
+
+```potion
+// file: Disk.potion
+module Disk {
+    export function open(path: string, mode: int = Files.READ): bool {
+        return path != "" && mode & Files.WRITE != 0;
+    }
+}
+```
+
+- The name is written in capitals: `READ`, `MAX_SIZE`, `UTF8`. Without
+  `export` the constant is private. From outside it is always
+  `Files.READ`, with namespaces and `use` as for calls; `use Files.READ;`
+  is an error. Their order does not matter; a constant that needs itself
+  is an error that shows the way (`READ -> ALL -> READ`).
+- The value is made of numbers, strings (`"${...}"` too), atoms,
+  `true`/`false`, regular expressions, lists, tuples, maps, structs
+  (`Point(0, 0)`), [named patterns](#named-patterns) (`Ok(1)`) and other
+  constants, with the operators, casts and `c ? a : b`. It is computed as
+  the program would; what would raise there (a division by zero, an
+  `int64` overflow) is a compile error. It cannot call a function, or
+  hold one: `const KEY = Env.get("KEY");` is an error, write a function.
+- Without a type, a constant acts as if its value were written in its
+  place: `0xFF` is an `int` or an `int64`, and `const STATE = #ok;` is of
+  type `#ok`. With one, the value converts to it.
+- In a pattern, `READ ->` and `Files.READ ->` compare with the value, and
+  count as that value for the missing-case check. So a name in capitals
+  never makes a variable in a pattern: a misspelled `RAED ->` is an error.
+  A constant that holds a map, a struct or a regular expression cannot be
+  a pattern.
+- Constants work wherever their value does: in guards, ranges
+  (`1..MAX`), `after TIMEOUT`, defaults of parameters and fields, and in
+  annotations. A struct's fields can be read and its functions called:
+  `Point.ORIGIN.x`, `Point.ORIGIN.text()`. Pure functions use constants
+  of every type they support.
+- A `const` inside a function is a variable that cannot be assigned, as
+  before. It may have a name in capitals, but not the name of a constant
+  of the module; matching with it needs `==MAX`.
+- The value is copied to where it is used, so a changed constant changes
+  every module that uses it: `potion start --watch` and an update load
+  them all.
+- For Erlang and Elixir an exported constant is a function without
+  parameters: `'Potion.Files':'READ'()`, `Potion.Files."READ"()`.
+- A constant that is not exported and not used is a warning.
+
+Example: [examples/Constants.potion](../examples/Constants.potion).
 
 ## `raise` and `try`
 
@@ -1798,9 +1869,8 @@ module Greetings {
 ```
 
 - A parameter may have a default, written as a struct field's: `greeting:
-  string = "Hello"`. The default is a constant (a number, string, atom,
-  `true`/`false`, or a list, tuple or map of those) of the parameter's
-  type. Parameters with a default come last.
+  string = "Hello"`. The default is a value a [constant](#constants) can
+  have (`5 * SECOND`, `Files.READ`, `[]`), of the parameter's type. Parameters with a default come last.
 - Defaults work for every Potion function with a body: in modules,
   structs and servers (`call`, `cast`), generic, `inline` and `pure`
   ones, and ones written as clauses (in the signature). Not for lambdas, extern functions,
@@ -2176,8 +2246,9 @@ struct Orders(prefix: string) {
   `string` or an `int`. A parameter missing from the text, or a `{name}`
   that is no parameter, is an error. Without a `...`, `{}` in texts mean
   nothing.
-- Its arguments are constants (numbers, strings, atoms, `true`/`false`, and
-  lists, tuples and maps of those). Without arguments the parentheses are
+- Its arguments are constants (numbers, strings, atoms, `true`/`false`,
+  lists, tuples and maps of those, and [constants](#constants) with such
+  values: `@Http.get(Paths.ORDERS)`). Without arguments the parentheses are
   left out: `@annotation<Field>`.
 - A function with annotations is exported. One function or field may have
   several. An annotation is written with its module (`@Http.get`), or by
@@ -2828,7 +2899,7 @@ module Accounts {
   module cannot have the same full name.
 - `User("Ada", age: 36)` builds one: values for the first fields in order,
   then named ones (`name: value`). A field with a default (`active: bool =
-  true`, a constant) may be left out; any other missing field, an unknown
+  true`, a value a [constant](#constants) can have) may be left out; any other missing field, an unknown
   field or a field given twice is an error. Function calls take named
   arguments the same way ([defaults and named arguments](#defaults-and-named-arguments)).
 - `user.age` reads a field (an unknown field is an error).
@@ -3538,8 +3609,8 @@ partial struct User {
   `terminate` are in one part each.
 - `migrate` blocks can be in any part; a pair of versions has one block in
   all parts.
-- The declaration's private functions, `type`s and structs are visible in
-  every part. A name is defined once in all parts: the error shows both
+- The declaration's private functions, constants, `type`s and structs are
+  visible in every part. A name is defined once in all parts: the error shows both
   places.
 - `use` lines and `extern` blocks count only for their own file.
 - A `partial` declaration with only its main part is a warning (a part
@@ -3667,7 +3738,7 @@ module Area {
 ```
 
 - `///` lines right above a module, struct, server, supervisor,
-  interface, function, `call`, `cast`, `type` or `pattern` are its
+  interface, function, `call`, `cast`, `type`, `pattern` or constant are its
   documentation, in Markdown. `//` lines are never documentation.
 - A function written as clauses has it above the first line (the
   signature). The parts of a `partial` declaration may each have some
@@ -3675,7 +3746,7 @@ module Area {
 - `///` above anything else (a statement, a field, an `extern` block, the
   end of the file) is a warning.
 - `potion doc` writes HTML pages of the exported declarations: their
-  signatures, and their documentation if they have some (see
+  signatures (constants with their values), and their documentation if they have some (see
   [the command line](cli.md#documentation)). The documentation of a
   function that is not exported shows only in the editor.
 
@@ -3683,7 +3754,7 @@ module Area {
 module Notes {
     export function f(): int {
         /// one
-        // warning: `///` documents the module, struct, server, supervisor, interface, function, `type` or `pattern` right below it, and there is none here
+        // warning: `///` documents the module, struct, server, supervisor, interface, function, `type`, `pattern` or constant right below it, and there is none here
         return 1;
     }
 }
@@ -3785,7 +3856,7 @@ module LibTour {
 | `Atom` | `to_string(a)`, `to_atom(text)`, `to_existing_atom(text)`: `Option<atom>` |
 | `Int` | `to_string(n, base: 10)`, `parse(s, base: 10)`: `Option<int>` (bases 2 to 36); `abs(n)`, `min(a, b)`, `max(a, b)` |
 | `Float` | `to_string(x)`, `parse(s)`: `Option<float>`; `abs(x)`, `min(a, b)`, `max(a, b)`; `round(x)`, `floor(x)`, `ceil(x)`: `int` |
-| `Math` | `pi()`, `sqrt(x)`, `pow(x, y)`, `exp(x)`, `log(x)`, `log2(x)`, `log10(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan(x)`, `atan2(y, x)`: `float` |
+| `Math` | `PI`, `sqrt(x)`, `pow(x, y)`, `exp(x)`, `log(x)`, `log2(x)`, `log10(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan(x)`, `atan2(y, x)`: `float` |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
 | `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `#ok \| (#error, FileError)`; `exists(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
 | `IO` | `print(text)`, `println(text)`: `void` |
@@ -4340,7 +4411,7 @@ Besides types, the compiler checks that:
 - `?` only returns errors that the function's return type accepts.
 
 It warns about functions that no exported function can reach (not exported
-and never called, or only calling each other). They are still type-checked,
+and never called, or only calling each other) and constants that nothing uses. They are still type-checked,
 but left out of the generated code:
 
 ```potion

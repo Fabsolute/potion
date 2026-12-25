@@ -36,6 +36,8 @@ pub fn literals(module: &Module) -> Vec<Literal> {
         s.blocks().into_iter().flatten().for_each(|s| stmt(s, out));
     }
     let mut out = Vec::new();
+    // (First: where a constant is used, its literal is a copy.)
+    module.consts.iter().for_each(|c| expr(&c.value, &mut out));
     for f in &module.functions {
         f.params.iter().filter_map(|p| p.default.as_ref()).for_each(|d| expr(d, &mut out));
         f.body.iter().for_each(|s| stmt(s, &mut out));

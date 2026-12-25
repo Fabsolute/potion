@@ -6,7 +6,7 @@ module Main {
 
     function area(shape: Shape): float {
         return match (shape) {
-            Circle(r) -> Math.pi() * r * r,
+            Circle(r) -> Math.PI * r * r,
             Rect(w, h) -> w * h,
         };
     }

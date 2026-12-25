@@ -26,7 +26,7 @@ module Numbers {
     /// The length of a line and its angle in degrees: `Math` runs natively
     /// in pure functions.
     export pure function line(dx: float, dy: float): (float, float) {
-        return (Math.sqrt(dx * dx + dy * dy), Math.atan2(dy, dx) * 180.0 / Math.pi());
+        return (Math.sqrt(dx * dx + dy * dy), Math.atan2(dy, dx) * 180.0 / Math.PI);
     }
 
     /// What `start` grows to in `years` at `rate` a year.

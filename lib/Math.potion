@@ -1,5 +1,4 @@
 extern module math {
-    unchecked function pi(): float;
     unchecked function sqrt(x: float): float;
     unchecked function pow(x: float, y: float): float;
     unchecked function exp(x: float): float;
@@ -21,9 +20,7 @@ extern module math {
 /// `exp(1000.0)`, `asin(2.0)`.
 module Math {
     /// π, the ratio of a circle's circumference to its diameter.
-    export portable inline function pi(): float {
-        return math.pi();
-    }
+    export const PI = 3.141592653589793;
 
     /// The square root: `sqrt(9.0)` is 3.0.
     export portable inline function sqrt(x: float): float {

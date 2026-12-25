@@ -80,7 +80,7 @@ module Impure {
 | Expressions | arithmetic, bit operations (`&`, `\|`, `^`, `~`, `<<`, `>>`), comparisons, `==` on any of these types, `&&`, `!`, `c ? a : b` (also with `raise` on a side), casts, `match` and `if (const ...)` with any pattern on these types (list patterns too), `?`, building structs, fields, `[a, b]`, `[x, ...rest]`, `[...a, ...b]`, `[x in xs -> ...]`, `"${...}"` (of numbers, strings, `bool` and atom literal types), string patterns (`"GET " + path`), building `bytes[...]` (whole bytes), calls of pure functions and of `extern rust` functions (lists are `Vec`s there, strings `String`s), default parameters, named arguments | lambdas, `{x in xs -> [k]: v}`, `"${a}"` of an `atom`, `bytes[...]` patterns, generic pure functions | server calls, topics, timers (`cancel_timer`), extern functions of BEAM modules, `sql"..."` |
 | Lib `Int` | `abs`, `min`, `max`, `parse`, `to_string` | | |
 | Lib `Float` | `abs`, `min`, `max`, `parse`, `to_string`, `round`, `floor`, `ceil` | | |
-| Lib `Math` | all: `pi`, `sqrt`, `pow`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2` | | |
+| Lib `Math` | all functions: `sqrt`, `pow`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`; the constant PI too | | |
 | Lib `Option` | `unwrap_or` | `map` | |
 | Lib `Result` | `unwrap_or` | `map`, `map_error` | |
 | Lib `List` | `length`, `first`, `last`, `nth`, `reverse`, `contains`, `take`, `drop`, `zip`, `sort`, `unique`, `min`, `max` | `map`, `filter`, `reduce`, `each`, `any`, `all`, `find`, `sort_by`, `flat_map`, `sum` | |

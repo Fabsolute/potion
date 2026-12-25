@@ -2513,6 +2513,7 @@ fn const_code(l: usize, e: &Expr) -> String {
             "{{map,{l},[{}]}}",
             entries.iter().map(|(k, v)| format!("{{map_field_assoc,{l},{},{}}}", const_code(l, k), const_code(l, v))).collect::<Vec<_>>().join(",")
         ),
+        ExprKind::StructLit(name, fields) => remote(l, &beam_module(name), NEW_STRUCT, &fields.iter().map(|(_, x)| const_code(l, x)).collect::<Vec<_>>()),
         _ => unreachable!("the type checker allows only constants as defaults"),
     }
 }

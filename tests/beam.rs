@@ -4671,11 +4671,11 @@ fn lib_numbers() {
     export function rounding(x: float): (int, int, int) { return (Float.round(x), Float.floor(x), Float.ceil(x)); }
     export pure function native_rounding(x: float): (int, int, int) { return (Float.round(x), Float.floor(x), Float.ceil(x)); }
     export function maths(x: float, y: float): list<float> {
-        return [Math.pi(), Math.sqrt(x), Math.pow(x, y), Math.exp(x), Math.log(x), Math.log2(x), Math.log10(x),
+        return [Math.PI, Math.sqrt(x), Math.pow(x, y), Math.exp(x), Math.log(x), Math.log2(x), Math.log10(x),
             Math.sin(x), Math.cos(x), Math.tan(x), Math.asin(y), Math.acos(y), Math.atan(x), Math.atan2(y, x)];
     }
     export pure function native_maths(x: float, y: float): list<float> {
-        return [Math.pi(), Math.sqrt(x), Math.pow(x, y), Math.exp(x), Math.log(x), Math.log2(x), Math.log10(x),
+        return [Math.PI, Math.sqrt(x), Math.pow(x, y), Math.exp(x), Math.log(x), Math.log2(x), Math.log10(x),
             Math.sin(x), Math.cos(x), Math.tan(x), Math.asin(y), Math.acos(y), Math.atan(x), Math.atan2(y, x)];
     }
     export function sums(): (int, float, float, int64, int) {
@@ -7102,7 +7102,8 @@ struct Orders(prefix: string) {
     @get("/orders/{id}")
     export function show(c: Orders, id: int, req: Request): Web.Reply -> (200, "${c.prefix}${id}");
 
-    @Web.get("/orders")
+    const ALL = "/orders";
+    @Web.get(ALL)
     @deprecated("use show")
     export function index(c: Orders, req: Request): Web.Reply -> (200, "all");
 }
@@ -7124,7 +7125,8 @@ module Main {
     let o = "struct O(n: int) {\n";
     for (src, want) in [
         ("module M { function plain(): int -> 1;\n@plain export function f(): int -> 1; }".to_string(), "`plain` is not an annotation: an annotation is an exported function marked `@annotation<...>`"),
-        (format!("{o}@Web.get(\"/\" + \"x\") export function f(o: O, r: Request): Web.Reply -> (1, \"\"); }}"), "an annotation's arguments are constants"),
+        (format!("{o}@Web.get(\"/\" + \"x\") export function f(o: O, r: Request): Web.Reply -> (1, \"\"); }}"), "operator `+` cannot be applied to"),
+        (format!("{o}@Web.get(path()) export function f(o: O, r: Request): Web.Reply -> (1, \"\"); }}"), "an annotation's arguments are constants"),
         (format!("{o}@Web.get(\"/x\") function f(o: O, r: Request): Web.Reply -> (1, \"\"); }}"), "a function with annotations is exported: `export function f`"),
         (format!("{o}@Web.get(\"/x\") export function f(o: O, r: Request): int -> 1; }}"), "`@Web.get` goes on a function of type `(..., Request) => (int, string)`, but `f` without its struct is a `(Request) => int`"),
         (format!("{o}@Web.get(\"/x\") export function f(o: O, id: int, r: Request): Web.Reply -> (1, \"\"); }}"), "parameter `id` of `f` is not in the text of `@Web.get`: write `{id}` in it"),
@@ -10525,6 +10527,17 @@ fn start_watch_loads_changes() {
     assert!(read().contains("restarted 2 server(s) from the initial state (field `label`: its type changed from `string` to `atom`"), "{}", read());
     assert_eq!(probe("rpc:call(N, 'Potion.Counter', get, ['Potion.App.Counter'])"), "0");
 
+    // A changed constant: the modules that copied it are loaded too.
+    std::fs::write(d.join("src/limits.potion"), "module Limits { export const MAX = 5; }\n").unwrap();
+    let app5 = app4.replace("module Ping {", "module Ping {\n    export function max(): int -> Limits.MAX;\n    export pure function twice(): int -> 2 * Limits.MAX;");
+    std::fs::write(d.join("src/app.potion"), &app5).unwrap();
+    wait_for("updated:", 4);
+    let probe_max = "{rpc:call(N, 'Potion.Ping', max, []), rpc:call(N, 'Potion.Ping', twice, [])}";
+    assert_eq!(probe(probe_max), "{5,10}");
+    std::fs::write(d.join("src/limits.potion"), "module Limits { export const MAX = 6; }\n").unwrap();
+    wait_for("updated:", 5);
+    assert_eq!(probe(probe_max), "{6,12}");
+
     // Stopping `potion` stops the system.
     child.kill().unwrap();
     let _ = child.wait();
@@ -13154,7 +13167,7 @@ fn potion_doc() {
     // stray `///` is a warning; test files are left out; `-o`.
     std::fs::write(
         root.join("src/notes.potion"),
-        "namespace GeoTools;\n\n/// Notes, first part.\npartial module Notes {\n    /// Says what `n` is.\n    export function kind(n: int): atom;\n    function kind(0) -> #zero;\n    function kind(_) -> #other;\n\n    /// A note and its number.\n    export pattern Note(n: int) -> (#note, n);\n    pattern Hidden(n: int) -> (#hidden, n);\n}\n",
+        "namespace GeoTools;\n\n/// Notes, first part.\npartial module Notes {\n    /// Says what `n` is.\n    export function kind(n: int): atom;\n    function kind(0) -> #zero;\n    function kind(_) -> #other;\n\n    /// A note and its number.\n    export pattern Note(n: int) -> (#note, n);\n    pattern Hidden(n: int) -> (#hidden, n);\n\n    /// How long.\n    export const MAX = 0x10;\n    export const LINE = \"a; ${MAX}${SECRET}\";\n    const SECRET = \"!\";\n}\n",
     )
     .unwrap();
     std::fs::write(
@@ -13165,7 +13178,7 @@ fn potion_doc() {
     std::fs::write(root.join("src/notes.test.potion"), "namespace GeoTools;\n\npartial module Notes {\n    test \"kinds\" {\n        assert kind(0) == #zero;\n    }\n}\n").unwrap();
     let (code, stdout, stderr) = potion(&["doc", "-o", "pages"]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(stderr.contains("warning: `///` documents the module, struct, server, supervisor, interface, function, `type` or `pattern` right below it, and there is none here") && stderr.contains("notes.more.potion:7:9"), "{stderr}");
+    assert!(stderr.contains("warning: `///` documents the module, struct, server, supervisor, interface, function, `type`, `pattern` or constant right below it, and there is none here") && stderr.contains("notes.more.potion:7:9"), "{stderr}");
     let notes = std::fs::read_to_string(root.join("pages/GeoTools.Notes.html")).unwrap();
     assert!(notes.contains("<p>Notes, first part.</p>\n<p>Second part.</p>"), "{notes}");
     assert!(notes.contains("<span class=\"k\">function</span> kind(n: int): atom</code>"), "{notes}");
@@ -13174,6 +13187,9 @@ fn potion_doc() {
     // Exported patterns, with their shapes.
     assert!(notes.contains("<h2>Patterns</h2>") && notes.contains("id=\"pattern.Note\"") && notes.contains("A note and its number."), "{notes}");
     assert!(notes.contains("<span class=\"k\">pattern</span> <a href=\"GeoTools.Notes.html#pattern.Note\">Note</a>(n: int) -&gt; (#note, n)") && !notes.contains("Hidden"), "{notes}");
+    // Exported constants, with their values.
+    assert!(notes.contains("<h2>Constants</h2>") && notes.contains("<span class=\"k\">const</span> <a href=\"GeoTools.Notes.html#constant.MAX\">MAX</a> = 0x10</code>") && notes.contains("How long."), "{notes}");
+    assert!(notes.contains(" // &quot;a; 16!&quot;</code>") && !notes.contains("id=\"constant.SECRET\"") && !notes.contains("id=\"MAX\""), "{notes}");
     // The editor's check keeps the documentation.
     let path = root.join("src/area.potion");
     let m = potion::check_file(&path, &std::fs::read_to_string(&path).unwrap(), &[]).unwrap();
@@ -14568,5 +14584,243 @@ fn branches_in_a_row() {
     for (name, one) in shapes {
         let (few, many) = (size(10, one), size(40, one));
         assert!(many < few * 6, "{name}: {few} bytes for 10, {many} for 40");
+    }
+}
+
+/// `const READ = 0b100;` in a module, struct or server.
+#[test]
+fn module_constants() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let limits = r#"
+namespace Sys;
+module Limits {
+    export const MAX = 9;
+    export const HALF = MAX / 2;
+    export const SECOND = 1000;
+    export const ORIGIN = Spot(1, y: Knob.STEP);
+    export const FOUND = Ok(MAX);
+    const HIDDEN = 5;
+    export inline function hidden(x: int): int -> x + HIDDEN;
+    export pure function ported(x: int): int -> x + HIDDEN;
+}
+struct Spot(x: int, y: int = Limits.MAX) {
+    export const ONE = 1;
+    export function sum(p: Spot): int -> p.x + p.y;
+}
+server Knob(at: int = START) {
+    const START = 7;
+    export const STEP = 2;
+    export call turn(k: Knob): (int, Knob) -> (k.at + STEP, {...k, at: k.at + STEP});
+}
+"#;
+    let main = r#"
+use Sys;
+use Sys.Limits as L;
+module Con {
+    export const ALL = READ | WRITE;
+    export const READ = 0b100;
+    export const WRITE = 0b010;
+    export const MENU = {tea: 3, coffee: 5 * 2 - 1};
+    export const LABEL = "v${ALL}-${TENTH}-${#ok}-${true}";
+    const TENTH: float = 1 / 10.0;
+    const BIG = 1 << 200;
+    const WORD = r"^\d+$";
+    const NONE = #none;
+    const NAMES = ["read", ...["w"], ...(READ > WRITE ? ["x"] : [])];
+
+    export function name(mode: int): string -> match (mode) {
+        READ -> "read",
+        WRITE | 1 -> "write",
+        5..Limits.MAX -> "range",
+        n if n == BIG -> "big",
+        _ -> "other",
+    };
+    export pure function native(mode: int64): string -> match (mode) {
+        READ -> "read",
+        5..Limits.MAX -> "range",
+        n if n < WRITE -> "small",
+        _ -> LABEL,
+    };
+    export pure function native_menu(): list<string> -> NAMES;
+    export pure function native_sum(): int -> L.ORIGIN.x + L.ORIGIN.y + Limits.ported(1);
+    export pure function native_float(x: float): float -> x * TENTH + Math.PI;
+    export function full(o: Option<int>): string -> match (o) { NONE -> "none", Limits.FOUND -> "found", Ok(n) -> "${n}" };
+    export function wait(ms: int = 5 * L.SECOND, at: Spot = L.ORIGIN): int -> ms + at.y;
+    export function late(): atom receives int { return receive { _ -> #got, after L.HALF -> #late }; }
+    export function spots(): (int, int, int, int) -> (L.ORIGIN.sum(), Spot(0).y, Sys.Spot.ONE, L.hidden(1));
+    export function local(x: int): bool { const LOCAL = 3; return match (x) { ==LOCAL -> true, _ -> false }; }
+    export function rest(): (list<string>, bool, int) -> (NAMES, Regex.matches("12", WORD), BIG);
+    export function turn(): (int, int) { const k = Knob.start(); return (k.turn(), k.turn()); }
+}
+"#;
+    let checks = [
+        "[ 'Potion.Con':name(N) || N <- [4, 2, 1, 5, 9, 10, 1 bsl 200]] =:= [<<\"read\">>, <<\"write\">>, <<\"write\">>, <<\"range\">>, <<\"range\">>, <<\"other\">>, <<\"big\">>]",
+        "[ 'Potion.Con':native(N) || N <- [4, 9, 1, 10]] =:= [<<\"read\">>, <<\"range\">>, <<\"small\">>, <<\"v6-0.1-ok-true\">>]",
+        "'Potion.Con':native_menu() =:= [<<\"read\">>, <<\"w\">>, <<\"x\">>]",
+        "'Potion.Con':native_sum() =:= 9",
+        "'Potion.Con':native_float(10.0) =:= 1.0 + math:pi()",
+        "['Potion.Con':full(O) || O <- [none, {ok, 9}, {ok, 8}]] =:= [<<\"none\">>, <<\"found\">>, <<\"8\">>]",
+        "{'Potion.Con':wait(), 'Potion.Con':wait(1)} =:= {5002, 3}",
+        "'Potion.Con':late() =:= late",
+        "'Potion.Con':spots() =:= {3, 9, 1, 6}",
+        "{'Potion.Con':local(3), 'Potion.Con':local(4)} =:= {true, false}",
+        "'Potion.Con':rest() =:= {[<<\"read\">>, <<\"w\">>, <<\"x\">>], true, 1 bsl 200}",
+        "'Potion.Con':turn() =:= {9, 11}",
+        // For Erlang, functions; those that are not exported are not there.
+        "{'Potion.Con':'READ'(), 'Potion.Con':'ALL'(), 'Potion.Con':'MENU'(), 'Potion.Con':'LABEL'()} =:= {4, 6, #{tea => 3, coffee => 9}, <<\"v6-0.1-ok-true\">>}",
+        "'Potion.Sys.Limits':'ORIGIN'() =:= 'Potion.Sys.Spot':'$potion_new'(1, 2)",
+        "{'Potion.Sys.Spot':'ONE'(), 'Potion.Sys.Knob':'STEP'(), 'Potion.Sys.Limits':'FOUND'()} =:= {1, 2, {ok, 9}}",
+        "{erlang:function_exported('Potion.Con', 'TENTH', 0), erlang:function_exported('Potion.Con', 'READ', 0)} =:= {false, true}",
+    ];
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("consts-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        build_bodies(&[("Limits.potion", limits), ("Con.potion", main)], &options, &dir);
+        let mut all = vec![mode.probe("Con")];
+        all.extend(checks.iter().map(|c| c.to_string()));
+        assert_erlang(&dir, &all.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+
+    // The example.
+    let dir = out_dir("consts-example");
+    build_bodies(&[("Constants.potion", &read_example("Constants.potion"))], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &["'Potion.Constants':demo() =:= {[<<\"read\">>, <<\"write or run\">>, <<\"all\">>, <<\"other\">>], [{error, <<\"no name\">>}, {ok, 8}, {error, <<\"longer than 10\">>}], #{1 => <<\"run\">>, 2 => <<\"write\">>, 4 => <<\"read\">>}, true, 150000.0, gone, <<\"0, 0\">>}"],
+    );
+}
+
+/// A constant's value is what the program would compute.
+#[test]
+fn constants_compute_as_the_program() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // (type of a and b, their values, the result's type, expressions)
+    let ints = ["a + b", "a - b", "a * b", "a / b", "a % b", "a & b", "a | b", "a ^ b", "~a", "-a", "a << 3", "a >> 2", "b >> 70"];
+    let floats = ["a + b", "a - b", "a * b", "a / b", "-a"];
+    let mut table: Vec<(&str, String, String, &str, String)> = Vec::new();
+    for (a, b) in [("7", "2"), ("-7", "2"), ("7", "-2"), ("-9", "-4"), ("123456789012345678901234567890", "-98765432109876543210"), ("-9223372036854775808", "3")] {
+        ints.iter().for_each(|e| table.push(("int", a.into(), b.into(), "int", e.to_string())));
+        ["a < b", "a >= b", "a == b", "a != b && !(a > b)", "a == 7 || b == 0"].iter().for_each(|e| table.push(("int", a.into(), b.into(), "bool", e.to_string())));
+        table.push(("int", a.into(), b.into(), "float", "(float) a / b".into()));
+        table.push(("int", a.into(), b.into(), "string", "\"${a}:${b}\"".into()));
+    }
+    for (a, b) in [("7", "2"), ("-7", "2"), ("4611686018427387904", "-1")] {
+        ints.iter().filter(|e| **e != "a << 3" || a.len() < 3).for_each(|e| table.push(("int64", a.into(), b.into(), "int64", e.to_string())));
+    }
+    for (a, b) in [
+        ("0.1", "0.2"),
+        ("1.0e22", "3.0"),
+        ("5.0e-324", "2.0"),
+        ("1.7976931348623157e308", "3.0"),
+        ("123456789.125", "-0.001"),
+        ("9007199254740992.0", "1.0"),
+        ("9007199254740991.0", "10.0"),
+        ("0.0001", "1.0e-5"),
+        ("-0.0", "1.0e15"),
+        ("4.35", "100.0"),
+        ("1.0e23", "9.5367431640625e-7"),
+    ] {
+        floats.iter().filter(|e| !(a.starts_with("1.79") && **e == "a * b")).for_each(|e| table.push(("float", a.into(), b.into(), "float", e.to_string())));
+        table.push(("float", a.into(), b.into(), "string", "\"${a} ${b} ${a / b}\"".into()));
+        table.push(("float", a.into(), b.into(), "bool", "a < b".into()));
+        table.push(("float", a.into(), b.into(), "int", "(int) a".into()));
+    }
+    let mut src = String::from("module Fold {\n");
+    let mut names = Vec::new();
+    for (i, (ty, a, b, ret, e)) in table.iter().enumerate() {
+        let whole_word = |e: &str, name: &str, to: &str| -> String {
+            let cs: Vec<char> = e.chars().collect();
+            let word = |i: Option<usize>| i.and_then(|i| cs.get(i)).is_some_and(|c| c.is_alphanumeric());
+            cs.iter().enumerate().map(|(k, c)| if c.to_string() == name && !word(k.checked_sub(1)) && !word(Some(k + 1)) { to.to_string() } else { c.to_string() }).collect()
+        };
+        let folded = whole_word(&whole_word(e, "a", &format!("A{i}")), "b", &format!("B{i}"));
+        src.push_str(&format!("    export const A{i}: {ty} = {a};\n    export const B{i}: {ty} = {b};\n    export const C{i}: {ret} = {folded};\n    export const D{i} = {folded};\n"));
+        src.push_str(&format!("    export function f{i}(a: {ty}, b: {ty}): {ret} -> {e};\n"));
+        names.push(format!("{{'C{i}', 'D{i}', f{i}, 'A{i}', 'B{i}'}}"));
+    }
+    src.push('}');
+    let dir = out_dir("consts-fold");
+    build_bodies(&[("Fold.potion", &src)], &potion::Options::default(), &dir);
+    let check = format!(
+        "[] =:= [{{F, R, M:C(), M:D()}} || M <- ['Potion.Fold'], {{C, D, F, A, B}} <- [{}], R <- [M:F(M:A(), M:B())], R =/= M:C() orelse R =/= M:D()]",
+        names.join(", ")
+    );
+    assert_erlang(&dir, &[&check]);
+}
+
+/// The errors and warnings of constants.
+#[test]
+fn constant_errors() {
+    let cases: &[(&str, &str)] = &[
+        ("module M { const Read = 1; }", "a constant's name is in capitals, digits and `_`: `READ`"),
+        ("module M { const READ = 1; const READ = 2; }", "constant `READ` is also at line 1"),
+        ("module M { export const A = B; export const B = C; export const C = A; }", "a constant needs its own value: `A` -> `B` -> `C` -> `A`"),
+        ("module M { export const KEY = Env.get(\"KEY\"); }", "a constant's value is computed when compiling, so it cannot call `Env.get`: write a function that gives the value"),
+        ("module M { export const KEY = foo(); function foo(): int -> 1; }", "a constant's value is computed when compiling, so it cannot call `foo`: write a function that gives the value"),
+        ("module M { export const F = (x: int) => x; }", "a constant cannot hold a function: write a function"),
+        ("module M { export const D = 1 / 0; }", "this divides by zero"),
+        ("module M { export const D: int64 = 9223372036854775807; export const E = D + 1; }", "the result, 9223372036854775808, does not fit in an `int64`"),
+        ("module M { export const D: int64 = 9223372036854775808; }", "the value of constant `D` does not fit in an `int64`"),
+        ("module M { export const D: string = 5; }", "the value of constant `D` is an `int`, not a `string`"),
+        ("module M { export const D: list<float> = [1, \"a\"]; }", "the value of constant `D` is a `string`, not a `float`"),
+        ("module M { export const D = \"a\" + 1; }", "operator `+` cannot be applied to a `string` and an `int`"),
+        ("module M { export const D = XX; }", "no constant `XX` here (it has: `D`)"),
+        ("module M { export const T = Math.pi(); }", "cannot call `Math.pi`"),
+        ("module M { export function f(): float -> Math.pi(); }", "it is a constant, `Math.PI`"),
+        ("struct A(b: B | #none = B()); struct B(a: A = A()); module M { export function f(): A -> A(); }", "without an end"),
+        ("module M { export const D = Files.READ; }", "unknown module `Files` in `Files.READ`"),
+        ("module M { export const RED = 1; export function f(x: int): int -> match (x) { RAED -> 1, _ -> 2 }; }", "no constant `RAED` here (it has: `RED`): a name in capitals in a pattern is a constant, and a variable starts with a small letter"),
+        ("module M { export function f(x: int): int { const MAX = 5; return match (x) { MAX -> 1, _ -> 2 }; } }", "`MAX`, in capitals, is a constant of the module in a pattern, and here it is a variable of the function: write `==MAX` to compare with it"),
+        ("module M { const MAX = 5; export function f(x: int): int { const MAX = 5; return x + MAX; } }", "`MAX` is a constant of this module (line 1): give the variable another name"),
+        ("module M { const MAX = 5; export function f(MAX: int): int -> MAX; }", "`MAX` is a constant of this module (line 1): give the variable another name"),
+        ("module M { const P = {a: 1}; export function f(x: map<atom, int>): int -> match (x) { P -> 1, _ -> 2 }; }", "`P` is or holds a map, which cannot be a pattern: compare it in a guard (`x if x == P`)"),
+        ("module M { const P = Q(1); export function f(x: Q): int -> match (x) { P -> 1, _ -> 2 }; } struct Q(a: int);", "`P` is or holds a struct, which cannot be a pattern: compare it with `if (x == P) { ... }`"),
+        ("module M { const P = Q(1); export function f(x: Q): int -> match (x) { y if y == P -> 1, _ -> 2 }; } struct Q(a: int);", "a guard cannot use a new struct: guards may only compare, compute and read map keys; compute the value before the `match`, or test it inside the arm"),
+        ("module M { const P = 1; export function f(x: int): int { P = 2; return P(); } }", "`P` is a constant of this module: it has one value"),
+        ("module M { const P = 1; export function f(x: int): int { return P(); } }", "`P` is a constant, not a function: write it without `(...)`"),
+        ("module M { export function f(x: #a | #b): int -> match (x) { A -> 1 }; const A = #a; }", "this `match` does not cover `#b`: add an arm for it, or `_ -> ...`"),
+        ("module M { export function f(x: int): int -> match (x) { M.Z -> 1, _ -> 2 }; const A = #a; }", "module `M` has no constant `Z` (it has: `A`)"),
+        ("module M { export function f(x: int): int -> match (x) { A..B -> 1, _ -> 2 }; const A = 1; const B = \"x\"; }", "the ends of a range are numbers, and this constant is a `string`"),
+        ("const X = 1;", "a constant goes in the body of a `module`, `struct` or `server`: `module Limits { export const MAX = 100; }`, used as `Limits.MAX`"),
+        ("module M { const S = struct_x; export function f(): int -> 1; }", "`struct_x` is not a constant: a constant's value is made of literals and other constants"),
+        ("module M { struct P(x: int); export const O = P(1); }", "struct `P` is private to module `M`, so exported constant `O` cannot use it (declare the struct outside the module to share it)"),
+        ("module M { export const O = Z(1); }", "unknown function `Z`"),
+        ("struct A(a: A = O) { export const O = A(); }", "struct `A` can never be built: every value would need another `A` inside; let a field also be something else (`next: A | #none = #none`) or hold a list (`list<A>`)"),
+        ("module M { const O = 1; export function O(): int -> 1; }", "`O` is both a constant and a function of this module: give one of them another name"),
+        ("module M { export function f(x: int = g()): int -> x; function g(): int -> 1; }", "a parameter's default is a constant (a number, string, atom, `true`/`false`, a list, tuple, map or struct of those, or a value computed from those and constants such as `Files.READ`)"),
+        ("module M { export function f(x: int = 1 / 0): int -> x; }", "this divides by zero"),
+        ("module M { const R = r\"(\"; export function f(s: string): bool -> Regex.matches(s, R); }", "this regex is not valid: missing closing parenthesis"),
+        ("module M { export const X = Q.A; } struct Q(a: int) { const A = 1; }", "constant `A` of `Q` is not exported (mark it `export const`)"),
+        ("module M { export const X = Q.A; } struct Q(a: int) { export const A = 1 / 0; }", "constant `Q.A`, line 1: this divides by zero"),
+        ("module M { export const X = Q.A; } struct Q(a: int) { export const A = M.X; }", "a constant needs its own value: `M.X` -> `Q.A` -> `M.X`"),
+        ("module M { export function f(xs: list<int>): int { const [A, b] = xs; return b; } }", "no constant `A` here: a name in capitals in a pattern is a constant, and a variable starts with a small letter"),
+        ("module M { export function f(xs: list<int>): int -> List.sum([N in xs -> N]); }", "no constant `N` here: a name in capitals in a pattern is a constant, and a variable starts with a small letter"),
+        ("module M { const O = {x: 1}; const P = O.x; export function f(): int -> P; }", "a constant's value cannot read a part of a value: give the part a constant of its own"),
+        ("struct A(a: A | #none = O) { const O = A(); export function f(): A -> A(); }", "the default of field `a` of `A` builds another one, whose default builds another, without an end"),
+    ];
+    for (src, want) in cases {
+        let err = compile_error(&[("M.potion", src)], &potion::Options::default());
+        assert!(err.contains(want), "{src}: {err}");
+    }
+    let warnings = |src: &str| -> Vec<String> {
+        let outs = potion::compile_sources_with(vec![(PathBuf::from("M.potion"), src.to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{src}: {}", e.render()));
+        outs.iter().flat_map(|o| o.warnings.iter().map(|w| w.message.clone())).collect()
+    };
+    assert_eq!(warnings("module M { const N = 3; const L = N; }"), ["constant `N` is never used (it is not exported)", "constant `L` is never used (it is not exported)"]);
+    for fine in [
+        "module M { const N = 3; export const L = N; }",
+        "module M { export function f(x: #a | #b): int -> match (x) { A -> 1, B -> 2 }; const A = #a; const B = #b; }",
+        "module M { struct P(x: int); const O = P(1); export function f(): int -> O.x; }",
+        "module M { export function f(x: float = 2 * M.TWO): float -> x; const TWO = 2; }",
+        "module M { const N = 3; export pure function f(x: int64): int64 -> match (x) { N -> 1, _ -> x + N }; }",
+        "module M { export const E = []; }",
+    ] {
+        assert_eq!(warnings(fine), Vec::<String>::new(), "{fine}");
     }
 }

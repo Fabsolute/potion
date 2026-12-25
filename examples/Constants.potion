@@ -1,0 +1,65 @@
+// Constants of a module, struct or server: `const READ = 0b100;`, computed
+// when compiling, and their names in patterns, guards, ranges and defaults.
+// Run: potion run examples/Constants.potion demo
+
+struct Point(x: int, y: int) {
+    // From other modules it is `Point.ORIGIN`.
+    export const ORIGIN = Point(0, 0);
+
+    export function text(p: Point): string -> "${p.x}, ${p.y}";
+}
+
+module Constants {
+    /// One bit each.
+    export const READ = 0b100;
+    export const WRITE = 0b010;
+    export const RUN = 0b001;
+    // Made of the others, in any order.
+    export const ALL = READ | WRITE | RUN;
+
+    // With a type, the value converts to it: 1.5 * 60_000.0 below.
+    const MINUTE: float = 60_000;
+    const PATIENCE = (int) (1.5 * MINUTE);
+    const MAX_NAME = 8;
+    const LETTERS = r"^[a-z]+$";
+    const TITLES = {[READ]: "read", [WRITE]: "write", [RUN]: "run"};
+    const NOTHING = Error("no name");
+
+    // In a pattern a constant is its value; a name in capitals never makes
+    // a variable.
+    export function name(mode: int): string -> match (mode) {
+        READ -> "read",
+        WRITE | RUN -> "write or run",
+        ALL -> "all",
+        _ -> "other",
+    };
+
+    // In a range, a guard and the default of a parameter.
+    export function check(name: string, max: int = MAX_NAME): Result<int, string> {
+        return match (String.length(name)) {
+            0 -> NOTHING,
+            1..MAX_NAME if max == MAX_NAME -> Ok(MAX_NAME),
+            n if n > max -> Error("longer than ${max}"),
+            n -> Ok(n),
+        };
+    }
+
+    export function letters(name: string): bool -> Regex.matches(name, LETTERS);
+
+    // Pure functions copy the value into their native code.
+    export pure function minutes(n: float): float -> n * MINUTE;
+
+    export function wait(): atom receives #go {
+        send(self(), #go);
+        return receive {
+            #go -> #gone,
+            after PATIENCE -> #nobody,
+        };
+    }
+
+    export function demo(): (list<string>, list<Result<int, string>>, map<int, string>, bool, float, atom, string) receives #go {
+        const names = [name(READ), name(RUN), name(Constants.ALL), name(0)];
+        const checks: list<Result<int, string>> = [check(""), check("potion"), check("a long potion", 10)];
+        return (names, checks, TITLES, letters("tea"), minutes(2.5), wait(), Point.ORIGIN.text());
+    }
+}

@@ -600,6 +600,21 @@ pub enum AnnotationTarget {
     Field(String),
 }
 
+/// `export const READ = 0b100;`, `const TIMEOUT: float = 5;` in the body of
+/// a module, struct or server. After [`crate::consts`] `value` is the
+/// computed value (a literal); after the type checker `ty` is its type.
+#[derive(Debug, Clone)]
+pub struct ConstDecl {
+    pub name: String,
+    /// The type written, if any.
+    pub ty: Option<Type>,
+    pub value: Expr,
+    pub export: bool,
+    /// Used by code, or by a constant that is (set by [`crate::consts`]).
+    pub used: bool,
+    pub span: Span,
+}
+
 /// `@Http.get("/orders/{id}")` above a function, `@Json.name("created_at")`
 /// before a struct's field, `@annotation<Field>` above a function that is
 /// an annotation.
@@ -709,6 +724,9 @@ pub struct Module {
     pub docs: Docs,
     /// The annotations of its functions and fields, in written order.
     pub annotations: Vec<Annotation>,
+    /// `export const READ = 0b100;`: its constants, computed when compiling
+    /// and copied to where they are used (see [`crate::consts`]).
+    pub consts: Vec<ConstDecl>,
     /// Declared in the lib (lib/*.potion). Where a short name could mean it
     /// or a module of the program (`Math` with `use System;` and a
     /// `System.Math`), the program's wins.

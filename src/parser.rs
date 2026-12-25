@@ -107,6 +107,12 @@ pub const NATIVE_TYPES: [(&str, usize); 20] = [
 /// name): what `native function` may declare.
 pub const NATIVE_FUNCTIONS: [&str; 10] = ["send", "self", "send_after", "cancel_timer", "sleep", "monitor", "demonitor", "link", "unlink", "annotations"];
 
+/// A module constant's name: `READ`, `MAX_SIZE`, `HTTP2`.
+pub fn const_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_uppercase()) && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
 /// Core's native functions that work only after `@`.
 pub const ANNOTATION_FUNCTIONS: [&str; 2] = ["annotation", "deprecated"];
 
@@ -352,6 +358,9 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             continue;
         }
         let at_extern_server = !partial && p.at_extern_server();
+        if *p.peek() == Tok::Const || (*p.peek() == Tok::Export && p.tok_at(1) == Some(&Tok::Const)) {
+            return Err(CompileError::new("a constant goes in the body of a `module`, `struct` or `server`: `module Limits { export const MAX = 100; }`, used as `Limits.MAX`", p.span()));
+        }
         if !at_struct && !at_server && !at_supervisor && !at_interface && !at_extern_server && !matches!(p.peek(), Tok::Module | Tok::Pure) {
             break;
         }
@@ -480,6 +489,7 @@ pub fn extern_file(span: Span, externs: Vec<ExternModule>, sql_externs: Vec<crat
         tests: Default::default(),
         docs: Default::default(),
         annotations: Vec::new(),
+        consts: Vec::new(),
         lib: false,
     }
 }
@@ -590,6 +600,7 @@ fn attach_docs(tokens: &[Token], decls: &mut [Module]) -> Vec<Span> {
                     .chain(d.types.iter().map(|t| (t.span, t.span.line)))
                     .chain(d.patterns.iter().map(|p| (p.span, p.span.line)))
                     .chain(d.sigils.iter().map(|s| (s.span, s.span.line)))
+                    .chain(d.consts.iter().map(|c| (c.span, c.span.line)))
                     .find(|(_, l)| *l == line)
                     .map(|(s, _)| s)
             };
@@ -919,7 +930,7 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
     fn expr(e: &mut Expr, fix: &mut dyn FnMut(&mut Type, Span) -> Result<()>) -> Result<()> {
         let span = e.span;
         match &mut e.kind {
-            ExprKind::Cast(t, _) => fix(t, span)?,
+            ExprKind::Cast(t, _) | ExprKind::Typed(_, t) => fix(t, span)?,
             ExprKind::TypeArgs(_, ts) => {
                 for t in ts.iter_mut() {
                     fix(t, span)?;
@@ -1016,6 +1027,13 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
         for t in a.type_args.iter_mut() {
             f(t, a.span, &[])?;
         }
+    }
+    for c in module.consts.iter_mut() {
+        if let Some(t) = &mut c.ty {
+            f(t, c.span, &[])?;
+        }
+        let mut ffix = |t: &mut Type, span: Span| f(t, span, &[]);
+        expr(&mut c.value, &mut ffix)?;
     }
     let tparams = module.type_params.clone();
     for (t, span) in module.implements.iter_mut() {
@@ -1785,6 +1803,7 @@ impl Parser {
             tests: Default::default(),
             docs: Default::default(),
             annotations: Vec::new(),
+            consts: Vec::new(),
             lib: false,
         })
     }
@@ -2052,7 +2071,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            patterns: Vec::new(), sigils: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(), annotations: Vec::new(), lib: false,
+            patterns: Vec::new(), sigils: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(), annotations: Vec::new(), consts: Vec::new(), lib: false,
         })
     }
 
@@ -2067,7 +2086,30 @@ impl Parser {
         let mut sigils: Vec<SigilDecl> = Vec::new();
         let mut tests: Vec<TestBlock> = Vec::new();
         let mut annotations: Vec<Annotation> = Vec::new();
+        let mut consts: Vec<ConstDecl> = Vec::new();
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
+            // `export const READ = 0b100;`, `const TIMEOUT: float = 5;`.
+            if *self.peek() == Tok::Const || (*self.peek() == Tok::Export && self.tok_at(1) == Some(&Tok::Const)) {
+                let export = self.eat(&Tok::Export);
+                self.advance();
+                let span = self.span();
+                let Tok::Ident(cname) = self.peek().clone() else {
+                    return Err(self.unexpected("the constant's name, in capitals: `const MAX_SIZE = 100;`"));
+                };
+                self.advance();
+                if !const_name(&cname) {
+                    return Err(CompileError::new(format!("a constant's name is in capitals, digits and `_`: `{}`", cname.to_uppercase()), span));
+                }
+                if let Some(prev) = consts.iter().find(|c| c.name == cname) {
+                    return Err(CompileError::new(format!("constant `{cname}` is also at line {}", prev.span.line), span));
+                }
+                let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
+                self.expect(Tok::Assign)?;
+                let value = self.expr()?;
+                self.expect(Tok::Semi)?;
+                consts.push(ConstDecl { name: cname, ty, value, export, used: true, span });
+                continue;
+            }
             // `@get("/orders")` above a function.
             if *self.peek() == Tok::At {
                 let mut anns = self.annotations()?;
@@ -2310,7 +2352,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations,
-            patterns, sigils, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(), annotations, lib: false,
+            patterns, sigils, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(), annotations, consts, lib: false,
         })
     }
 
@@ -4125,7 +4167,7 @@ impl Parser {
             Tok::Int(_) | Tok::Float(_) | Tok::Minus => {
                 let lo = self.number_literal()?;
                 if self.eat(&Tok::DotDot) {
-                    let hi = self.number_literal()?;
+                    let hi = self.range_bound()?;
                     return Ok(Pattern::Range(lo, hi, start));
                 }
                 Ok(Pattern::Literal(lo))
@@ -4167,6 +4209,16 @@ impl Parser {
             Tok::Sql(_) => Err(CompileError::new("a `sql\"...\"` query is not a pattern", self.span())),
             _ => {
                 let (name, span) = self.ident().map_err(|_| self.unexpected("a pattern (a name, `_`, a literal, `(`, `[` or `{`)"))?;
+                // `Files.READ`, `MIN..MAX`: constants, compared with their
+                // values (see `crate::consts`).
+                if *self.peek() == Tok::Dot || (const_name(&name) && *self.peek() == Tok::DotDot) {
+                    let e = self.const_path(name, span)?;
+                    if self.eat(&Tok::DotDot) {
+                        let hi = self.range_bound()?;
+                        return Ok(Pattern::Range(e, hi, start));
+                    }
+                    return Ok(Pattern::Equal(e));
+                }
                 let p = if name == "_" { Pattern::Skip } else { self.name_pattern(name, span)? };
                 if self.eat(&Tok::Colon) {
                     let ty = self.ty()?;
@@ -4187,6 +4239,32 @@ impl Parser {
             ));
         }
         Ok(Pattern::Name(name, span))
+    }
+
+    /// The end of a range pattern: a number, or a constant (`1..MAX`).
+    fn range_bound(&mut self) -> Result<Expr> {
+        if let Tok::Ident(name) = self.peek().clone() {
+            let span = self.advance().span;
+            return self.const_path(name, span);
+        }
+        self.number_literal()
+    }
+
+    /// A constant in a pattern, after its first name: `READ`, `Files.READ`,
+    /// `Shop.Files.READ` (a `Var`, or a `Field` of its module).
+    fn const_path(&mut self, first: String, span: Span) -> Result<Expr> {
+        let mut parts = vec![first];
+        while self.eat(&Tok::Dot) {
+            parts.push(self.ident()?.0);
+        }
+        let last = parts.pop().expect("one name");
+        if !const_name(&last) {
+            return Err(CompileError::new(format!("`{last}` is no constant: a constant in a pattern is in capitals, as `Files.READ`"), span));
+        }
+        if parts.is_empty() {
+            return Ok(Expr::new(ExprKind::Var(last), span));
+        }
+        Ok(Expr::new(ExprKind::Field(Box::new(Expr::new(ExprKind::Var(parts.join(".")), span)), last), span))
     }
 
     /// `5`, `-1.5`: a number literal in a pattern.

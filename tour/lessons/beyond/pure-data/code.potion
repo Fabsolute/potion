@@ -12,7 +12,7 @@ pure module Main {
     function length(shape: Shape): Result<float, string> {
         return match (shape) {
             (#circle, r) if r < 0.0 -> Error("a radius of ${r}"),
-            (#circle, r) -> Ok(2.0 * Math.pi() * r),
+            (#circle, r) -> Ok(2.0 * Math.PI * r),
             (#path, points) -> Ok(walk(points, 0.0)),
         };
     }

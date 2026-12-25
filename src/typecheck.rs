@@ -1578,7 +1578,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             let Some(d) = &mut field.default else { continue };
             if !constant(d) {
                 return Err(CompileError::new(
-                    "a field's default is a constant (a number, string, atom, `true`/`false`, or a list, tuple or map of those)",
+                    format!("a field's default is a constant ({CONSTANT_KINDS})"),
                     d.span,
                 ));
             }
@@ -1591,7 +1591,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             let Some(d) = &mut p.default else { continue };
             if !constant(d) {
                 return Err(CompileError::new(
-                    "a parameter's default is a constant (a number, string, atom, `true`/`false`, or a list, tuple or map of those)",
+                    format!("a parameter's default is a constant ({CONSTANT_KINDS})"),
                     d.span,
                 ));
             }
@@ -1634,8 +1634,13 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             };
             let t = ctx.expr(d, &Scopes::new())?;
             coerce(&ty, d, &t)?;
+            // (`N(1)` may be a function whose name is in capitals.)
+            if !constant(d) || matches!(d.kind, ExprKind::Call(..)) {
+                return Err(CompileError::new(format!("a default is a constant ({CONSTANT_KINDS})"), d.span));
+            }
         }
     }
+    check_consts(module, &sigs, others)?;
     let table = check_annotations(module, &sigs, others)?;
     if !table.is_empty() {
         module.functions.push(annotation_table(module, table));
@@ -1851,18 +1856,24 @@ fn named_in(t: &Type, out: &mut Vec<String>) {
     }
 }
 
-/// A constant: a literal, or a list, tuple or map of constants.
-fn constant(e: &Expr) -> bool {
+/// A constant: a literal, or a list, tuple, map or struct of constants.
+pub(crate) fn constant(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Atom(_) | ExprKind::Bool(_) | ExprKind::Regex(..) => true,
         ExprKind::Unary(UnOp::Neg, inner) => matches!(inner.kind, ExprKind::Int(_) | ExprKind::Float(_)),
         ExprKind::List(items) | ExprKind::Tuple(items) => items.iter().all(constant),
         ExprKind::Map(entries) => entries.iter().all(|(k, v)| constant(k) && constant(v)),
         // An argument of a pattern (see `crate::patterns`).
-        ExprKind::Typed(inner, _) => constant(inner),
+        ExprKind::Typed(inner, _) | ExprKind::NamedArg(_, inner) | ExprKind::ToFloat(inner) => constant(inner),
+        // A struct, before and after the type checker.
+        ExprKind::Call(name, args) => name.rsplit('.').next().is_some_and(crate::resolve::upper) && args.iter().all(constant),
+        ExprKind::StructLit(_, fields) => fields.iter().all(|(_, v)| constant(v)),
         _ => false,
     }
 }
+
+/// What a default or an annotation's argument is, for errors.
+const CONSTANT_KINDS: &str = "a number, string, atom, `true`/`false`, a list, tuple, map or struct of those, or a value computed from those and constants such as `Files.READ`";
 
 /// The function an annotation calls, by module and name, with its
 /// signature (Core's `annotation` and `deprecated` by module `Core`).
@@ -1966,7 +1977,7 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
         }
         if let Some(bad) = a.args.iter().map(|x| if let ExprKind::NamedArg(_, v) = &x.kind { v } else { x }).find(|x| !constant(x)) {
             return Err(CompileError::new(
-                format!("an annotation's arguments are constants (numbers, strings, atoms, `true`/`false`, or lists, tuples and maps of those)"),
+                format!("an annotation's arguments are constants ({CONSTANT_KINDS})"),
                 bad.span,
             ));
         }
@@ -2105,6 +2116,53 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
     Ok(table)
 }
 
+/// Checks the module's constants, used or not, and gives each its type.
+fn check_consts(module: &mut Module, sigs: &Interface, others: &Interfaces) -> Result<()> {
+    let mut consts = std::mem::take(&mut module.consts);
+    for c in consts.iter_mut() {
+        let ctx = FnCtx {
+            sigs,
+            others,
+            module: &module.name,
+            ret: Type::Void,
+            name: &c.name,
+            pure: false,
+            portable: false,
+            try_ok: std::cell::Cell::new(true),
+            receives: None,
+            server_self: None,
+            spawning: std::cell::Cell::new(false),
+            in_lambda: false,
+            spawned: false,
+            test_code: false,
+            in_defer: std::cell::Cell::new(false),
+            in_for: std::cell::Cell::new(0),
+            loops: Default::default(),
+            infer: None,
+            pipe: Default::default(),
+            want: Default::default(),
+            clauses: None,
+            explicit: Default::default(),
+        };
+        let t = ctx.expr(&mut c.value, &Scopes::new())?;
+        if c.export {
+            let mut names = Vec::new();
+            struct_names(&t, &mut names);
+            if let Some(n) = names.iter().find(|n| module.private_structs.iter().any(|s| format!("{}.{s}", module.name) == **n)) {
+                let short = n.rsplit('.').next().unwrap_or(n);
+                return Err(CompileError::new(
+                    format!("struct `{short}` is private to module `{}`, so exported constant `{}` cannot use it (declare the struct outside the module to share it)", module.name, c.name),
+                    c.span,
+                ));
+            }
+        }
+        record(&c.name, c.span, &t);
+        c.ty = Some(t);
+    }
+    module.consts = consts;
+    Ok(())
+}
+
 /// Whether two constants (parameter defaults) are written the same.
 fn same_constant(a: &Expr, b: &Expr) -> bool {
     match (&a.kind, &b.kind) {
@@ -2230,7 +2288,7 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
     let mut out: Vec<Warning> = module.lints.clone();
     for &span in &module.docs.stray {
         out.push(Warning::new(
-            "`///` documents the module, struct, server, supervisor, interface, function, `type` or `pattern` right below it, and there is none here: write `//` for a comment",
+            "`///` documents the module, struct, server, supervisor, interface, function, `type`, `pattern` or constant right below it, and there is none here: write `//` for a comment",
             span,
         ));
     }
@@ -2248,6 +2306,9 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
                 f.span,
             )
         }));
+    for c in module.consts.iter().filter(|c| !c.used && !module.tests.used.contains(&c.name)) {
+        out.push(Warning::new(format!("constant `{}` is never used (it is not exported)", c.name), c.span));
+    }
     fn unused_structs(stmts: &[Stmt], out: &mut Vec<Warning>) {
         for s in stmts {
             if let Stmt::Expr { expr, span } = s {
@@ -4156,10 +4217,11 @@ impl FnCtx<'_> {
                 }
                 self.check_private(&m, span)?;
                 let iface = self.others.get(m.as_str()).ok_or_else(|| {
-                    CompileError::new(
-                        format!("unknown variable or module `{m}` (no `{m}.potion` found; to call a function of module `{m}`, write `{m}.{f}()`)"),
-                        span,
-                    )
+                    let message = match crate::parser::const_name(&f) {
+                        true => format!("unknown module `{m}` in `{m}.{f}` (no `{m}.potion` found)"),
+                        false => format!("unknown variable or module `{m}` (no `{m}.potion` found; to call a function of module `{m}`, write `{m}.{f}()`)"),
+                    };
+                    CompileError::new(message, span)
                 })?;
                 let sig = iface.get(f.as_str()).cloned().ok_or_else(|| no_function(&m, &f, iface, span))?;
                 if !sig.exported {
@@ -4903,6 +4965,12 @@ impl FnCtx<'_> {
                 span,
             ));
         }
+        let (mut path, mut done) = (Vec::new(), HashSet::new());
+        for (f, _) in fields.iter().zip(&slots).filter(|(_, s)| s.is_none()) {
+            if let Some(f) = self.endless_default(&name, f, &mut path, &mut done) {
+                return Err(CompileError::new(format!("the default of field {f} builds another one, whose default builds another, without an end: give the field a value here, or another default"), span));
+            }
+        }
         let mut values: Vec<Expr> = slots
             .into_iter()
             .zip(&fields)
@@ -4918,6 +4986,39 @@ impl FnCtx<'_> {
         e.kind = ExprKind::StructLit(name, fields.iter().map(|f| f.name.clone()).zip(values).collect());
         e.ty = Some(ty.clone());
         Ok(ty)
+    }
+
+    /// The field, as `` `next` of `Node` ``, whose default builds a struct
+    /// that takes the same default again (`struct Node(next: Node | #none =
+    /// Node())`), from field `f` of `name` on. `path` is the defaults being
+    /// looked at, `done` those that end.
+    fn endless_default(&self, name: &str, f: &StructField, path: &mut Vec<(String, String)>, done: &mut HashSet<(String, String)>) -> Option<String> {
+        let key = (name.to_string(), f.name.clone());
+        if path.contains(&key) {
+            return Some(format!("`{}` of `{}`", f.name, name.rsplit('.').next().unwrap_or(name)));
+        }
+        if f.default.is_none() || done.contains(&key) {
+            return None;
+        }
+        path.push(key.clone());
+        let mut todo: Vec<&Expr> = f.default.iter().collect();
+        while let Some(e) = todo.pop() {
+            todo.extend(e.children());
+            let ExprKind::Call(s, args) = &e.kind else { continue };
+            let Some(fields) = self.struct_sig(s).and_then(|s| s.fields.as_ref()) else { continue };
+            let given = |i: usize, n: &str| args.iter().enumerate().any(|(k, a)| match &a.kind {
+                ExprKind::NamedArg(x, _) => x == n,
+                _ => k == i,
+            });
+            for (_, g) in fields.iter().enumerate().filter(|(i, g)| !given(*i, &g.name)) {
+                if let Some(found) = self.endless_default(s, g, path, done) {
+                    return Some(found);
+                }
+            }
+        }
+        path.pop();
+        done.insert(key);
+        None
     }
 
     /// Function `f` of interface `i`, as called on a value of the interface:
@@ -9077,6 +9178,7 @@ fn guard_safe(e: &Expr) -> Result<()> {
         ExprKind::Try(_) => return bad("`?`"),
         ExprKind::TryCatch(_) | ExprKind::Raise(_) => return bad("`try` or `raise`"),
         ExprKind::Template(_) => return bad("`${...}` in a string"),
+        ExprKind::StructLit(..) => return bad("a new struct"),
         ExprKind::Cast(Type::Int64, _) => return bad("a cast to `int64`"),
         // A number is checked against its segment's size, which a guard cannot do.
         ExprKind::Bytes(segs) if segs.iter().any(|s| matches!(s.kind, SegKind::Int { .. }) && lit_int(&s.value).is_none()) => {
@@ -9498,6 +9600,9 @@ fn no_function(m: &str, f: &str, iface: &Interface, span: Span) -> CompileError 
             format!("`{m}` is an extern struct, with no functions of its own: declare `{f}` in the extern block of `{elixir}` and call it by the block's name"),
             span,
         );
+    }
+    if m == "Math" && f == "pi" {
+        return CompileError::new("module `Math` has no function `pi`: it is a constant, `Math.PI`", span);
     }
     CompileError::new(format!("module `{m}` has no function `{f}`"), span)
 }

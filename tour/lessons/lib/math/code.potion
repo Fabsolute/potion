@@ -10,7 +10,7 @@ module Main {
             [Int.parse("42"), Int.parse("42 cups")],
             Float.parse("1.5e3"),
             Int.max(Int.abs(-7), 3),
-            Math.cos(Math.pi()),
+            Math.cos(Math.PI),
         );
     }
 }

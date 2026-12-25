@@ -139,6 +139,23 @@ pub fn resolve(
             expr(d, &locals, &mut fix);
         }
     }
+    // Constants, parameters' defaults and annotations' arguments may name
+    // other modules' constants: `Files.READ`.
+    for c in module.consts.iter_mut() {
+        expr(&mut c.value, &locals, &mut fix);
+    }
+    for f in module.functions.iter_mut().chain(module.natives.iter_mut()) {
+        for p in f.params.iter_mut() {
+            if let Some(d) = &mut p.default {
+                expr(d, &locals, &mut fix);
+            }
+        }
+    }
+    for a in module.annotations.iter_mut() {
+        for x in a.args.iter_mut() {
+            expr(x, &locals, &mut fix);
+        }
+    }
     // A supervisor's children: `Cache();`, `Shop.Payments();`.
     for c in module.supervisor.iter_mut().flat_map(|s| s.children.iter_mut()).filter(|c| c.topic.is_none()) {
         fix(&mut c.ty, c.span);
@@ -154,6 +171,20 @@ pub fn resolve(
     }
     // `use Json.decode;`: the module by its full name (marking a namespace
     // `use` that finds it). The function is checked with the module's.
+    let mut const_use: Option<CompileError> = None;
+    // `use Files.READ;`: a constant is written with its module.
+    for u in me.uses.iter().filter(|u| u.function.is_none() && u.rename.is_none()) {
+        let Some((m, last)) = u.path.rsplit_once('.') else { continue };
+        let mut m = m.to_string();
+        if crate::parser::const_name(last) && fix(&mut m, u.span) {
+            let short = m.rsplit('.').next().unwrap_or(&m).to_string();
+            const_use = Some(CompileError::new(format!("`use {};`: `{last}` is a constant of `{short}`, written with its module: `{short}.{last}`", u.path), u.span));
+            break;
+        }
+    }
+    if let Some(e) = const_use {
+        return Err(e);
+    }
     let mut fn_uses: Vec<(usize, String)> = Vec::new();
     for (i, u) in me.uses.iter().enumerate() {
         let Some((function, alias)) = &u.function else { continue };
@@ -319,6 +350,11 @@ fn pat(p: &mut Pattern, span: Span, fix: &mut dyn FnMut(&mut String, Span) -> bo
             }
         }
     }
+    // `Files.MIN..Files.MAX`.
+    if let Pattern::Range(lo, hi, _) = p {
+        expr(lo, &[], fix);
+        expr(hi, &[], fix);
+    }
     for c in p.children_mut() {
         pat(c, span, fix);
     }
@@ -417,7 +453,8 @@ fn qualified_types_in(module: &mut Module, modules: &dyn Fn(&str) -> Option<Modu
             }
         }
     }
-    Ok(())
+    // Constants by their values.
+    crate::consts::expand(module, modules)
 }
 
 /// A supervisor's children that are supervisors (`Payments();`): marks them

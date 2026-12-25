@@ -3,7 +3,7 @@ interface Shape for T {
 }
 
 struct Circle(radius: float): Shape {
-    export function area(c: Circle): float -> Math.pi() * c.radius * c.radius;
+    export function area(c: Circle): float -> Math.PI * c.radius * c.radius;
 }
 
 struct Rect(width: float, height: float): Shape {

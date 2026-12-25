@@ -2,8 +2,9 @@
 //! `///` documentation (Markdown), with a search box. The project's
 //! README.md is the front page.
 
-use crate::ast::{AnnotationTarget, Clauses, ExprKind, Handler, Module, Visibility};
+use crate::ast::{AnnotationTarget, Clauses, ConstDecl, Expr, ExprKind, Handler, Module, UnOp, Visibility};
 use crate::error::Span;
+use crate::lexer::Tok;
 use crate::CompileOutput;
 use std::path::Path;
 
@@ -23,11 +24,11 @@ pub struct Page {
     pub items: Vec<Item>,
 }
 
-/// An exported function, `call`, `cast` or `type` of a page.
+/// An exported function, `call`, `cast`, `type` or constant of a page.
 #[derive(Debug, Clone)]
 pub struct Item {
     pub name: String,
-    /// `function`, `call`, `cast`, `type`, `pattern` or `sigil`.
+    /// `function`, `call`, `cast`, `type`, `pattern`, `sigil` or `constant`.
     pub kind: &'static str,
     /// The id of its place on the page.
     pub anchor: String,
@@ -78,6 +79,15 @@ fn page(o: &CompileOutput, m: &Module) -> Page {
             anchor: format!("pattern.{}", p.name),
             signature: signature(text(p.span), p.span, false),
             doc: m.doc(p.span),
+        }));
+    }
+    for c in m.consts.iter().filter(|c| c.export) {
+        items.push((c.span, Item {
+            name: c.name.clone(),
+            kind: "constant",
+            anchor: format!("constant.{}", c.name),
+            signature: constant(text(c.span), c),
+            doc: m.doc(c.span),
         }));
     }
     // (Only `Core` declares sigils, and the lib has no pages yet.)
@@ -188,6 +198,52 @@ fn signature(text: &str, span: Span, function: bool) -> String {
     s
 }
 
+/// The constant `c` with its value, as written; what a number, string or
+/// `bool` made of other constants comes to is said after it.
+fn constant(text: &str, c: &ConstDecl) -> String {
+    let span = c.span;
+    let rest = &text[offset(text, span)..];
+    let mut end = rest.len();
+    let mut depth = 0;
+    let mut computed = false;
+    // (Lexed, as a string in the value may hold a `;`.)
+    for t in crate::lexer::lex(text).unwrap_or_default().iter().skip_while(|t| (t.span.line, t.span.col) < (span.line, span.col)) {
+        match t.tok {
+            Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+            Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
+            Tok::Assign => computed = false,
+            Tok::Ident(_) | Tok::Template(_) if t.span != span => computed = true,
+            Tok::Semi if depth == 0 => {
+                end = offset(text, t.span) - offset(text, span);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let line = text.split('\n').nth(span.line.saturating_sub(1) as usize).unwrap_or("");
+    let indent = line.len() - line.trim_start().len();
+    let s = rest[..end]
+        .lines()
+        .enumerate()
+        .map(|(n, l)| if n == 0 { l } else { l.get(indent..).filter(|_| l[..indent].trim().is_empty()).unwrap_or(l.trim_start()) })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let value = if computed { scalar(&c.value) } else { None };
+    format!("const {}{}", s.trim_end(), value.map(|v| format!(" // {v}")).unwrap_or_default())
+}
+
+/// A number, string or `bool` as it is written.
+fn scalar(e: &Expr) -> Option<String> {
+    Some(match &e.kind {
+        ExprKind::Int(t) | ExprKind::Float(t) => t.clone(),
+        ExprKind::Bool(b) => b.to_string(),
+        ExprKind::Str(s) if !s.contains(['\n', '\r']) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")),
+        ExprKind::Unary(UnOp::Neg, x) => format!("-{}", scalar(x)?),
+        ExprKind::Typed(x, _) => scalar(x)?,
+        _ => return None,
+    })
+}
+
 /// The whole declaration starting at `span` (a supervisor: its children
 /// too), as written, its indentation removed.
 fn block(text: &str, span: Span) -> String {
@@ -276,7 +332,7 @@ fn markdown(text: &str, links: &Links, here: Option<&Page>) -> String {
 }
 
 const KEYWORDS: &[&str] = &[
-    "function", "pure", "type", "module", "struct", "server", "supervisor", "interface", "call", "cast", "receives", "for", "native", "as",
+    "function", "pure", "type", "module", "struct", "server", "supervisor", "interface", "call", "cast", "receives", "for", "native", "as", "const",
 ];
 
 /// A signature as HTML: keywords marked, documented names linked.
@@ -291,9 +347,9 @@ fn code(sig: &str, links: &Links, here: &Page) -> String {
         if KEYWORDS.contains(&word.as_str()) || (word == "pattern" && out.is_empty()) {
             out.push_str(&format!("<span class=\"k\">{word}</span>"));
         } else if word.starts_with(|c: char| c.is_uppercase()) {
-            // A declaration, or a type or pattern of one (this page's by its
+            // A declaration, or a type, pattern or constant of one (this page's by its
             // bare name).
-            let ty = |p: &Page, t: &str| p.items.iter().find(|i| (i.kind == "type" || i.kind == "pattern") && i.name == t).map(|i| format!("{}#{}", p.file, i.anchor));
+            let ty = |p: &Page, t: &str| p.items.iter().find(|i| matches!(i.kind, "type" | "pattern" | "constant") && i.name == t).map(|i| format!("{}#{}", p.file, i.anchor));
             let url = links.page(word).map(|p| p.file.clone()).or_else(|| match word.rsplit_once('.') {
                 Some((d, t)) => links.page(d).and_then(|p| ty(p, t)),
                 None => ty(here, word),
@@ -387,7 +443,7 @@ pub fn write(title: &str, readme: Option<&str>, pages: &[Page], dir: &Path) -> s
         if let Some(d) = &p.doc {
             main.push_str(&format!("<div class=\"doc\">\n{}</div>\n", markdown(d, &links, Some(p))));
         }
-        for (kind, heading) in [("type", "Types"), ("pattern", "Patterns"), ("sigil", "Sigils"), ("call", "Calls"), ("cast", "Casts"), ("function", "Functions")] {
+        for (kind, heading) in [("type", "Types"), ("pattern", "Patterns"), ("constant", "Constants"), ("sigil", "Sigils"), ("call", "Calls"), ("cast", "Casts"), ("function", "Functions")] {
             let items: Vec<&Item> = p.items.iter().filter(|i| i.kind == kind).collect();
             if items.is_empty() {
                 continue;

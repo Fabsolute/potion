@@ -4,6 +4,7 @@
 pub mod ast;
 pub mod builtin;
 pub mod codegen;
+pub mod consts;
 pub mod deps;
 pub mod doc;
 pub mod dotenv;
@@ -1004,7 +1005,10 @@ fn compile_units(
             &|n| shared.modules.contains_key(n) || locals.iter().any(|l| l == n),
             project.is_some().then_some(names.as_slice()),
         )
-        .and_then(|_| patterns::expand(&mut m, &|n| snapshot.iter().find(|s| s.name == n && !s.is_extern_only()).cloned()))
+        .and_then(|_| {
+            let load = |n: &str| snapshot.iter().find(|s| s.name == n && !s.is_extern_only()).cloned();
+            patterns::expand(&mut m, &load).and_then(|_| consts::expand(&mut m, &load))
+        })
         .and_then(|_| typecheck::check_with(&mut m, &interfaces[u.package]));
         if let Err(error) = result {
             return Err(u.err(error));
@@ -1059,6 +1063,11 @@ fn compile_units(
     }
     // For `potion doc`: the declarations as written, inline functions too.
     let asts: Vec<Option<Box<ast::Module>>> = units.iter().map(|u| (options.keep_ast && !u.lib).then(|| Box::new(u.module.clone()))).collect();
+    // `READ/0` of each exported constant, for Erlang and Elixir.
+    for u in &mut units {
+        let accessors = consts::accessors(&u.module);
+        u.module.functions.extend(accessors);
+    }
     // Calls of inline functions get their bodies; the functions go away.
     if let Err((i, error)) = inline::expand(units.iter_mut().map(|u| &mut u.module).collect()) {
         return Err(units[i].err(error));
@@ -1766,12 +1775,18 @@ fn check_declaration(
     // The structs those name too (a field of another struct's type).
     let mut k = 0;
     while k < deps.len() {
-        if let Some(m) = modules(&deps[k].0) {
+        if let Some(mut m) = modules(&deps[k].0) {
             // A supervisor's children too: `App` leads to `Payments`, and on.
             let children = m.supervisor.iter().flat_map(|s| &s.children).map(|c| c.supervisor.clone().unwrap_or_else(|| c.ty.clone()));
             // An interface's default bodies are checked in the struct being
             // checked: the modules they call too.
-            let called: Vec<String> = if m.interface.is_some() { remote_modules(&m).into_iter().map(|(n, _)| n).collect() } else { Vec::new() };
+            // Of others, what the defaults of parameters and fields build.
+            if m.interface.is_none() {
+                m.functions.iter_mut().for_each(|f| f.body.clear());
+                m.tests = Default::default();
+                m.consts.clear();
+            }
+            let called: Vec<String> = remote_modules(&m).into_iter().map(|(n, _)| n).collect();
             for s in resolve::type_structs(&m).into_iter().chain(children).chain(called) {
                 if !deps.iter().any(|(n, _)| *n == s) {
                     deps.push((s, deps[k].1));
@@ -1922,6 +1937,11 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
                 add(m, *s, out);
             }
         }
+        // `1..Limits.MAX`: a constant's module.
+        if let ast::Pattern::Range(lo, hi, _) = p {
+            expr(lo, out);
+            expr(hi, out);
+        }
         p.children().into_iter().for_each(|c| pat(c, span, out));
     }
     fn expr(e: &ast::Expr, out: &mut Vec<(String, error::Span)>) {
@@ -1977,9 +1997,14 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
     }
     let mut out = Vec::new();
     module.functions.iter().flat_map(|f| &f.body).for_each(|s| stmt(s, &mut out));
-    for d in module.fields.iter().flatten().filter_map(|f| f.default.as_ref()) {
+    // Defaults, constants and annotations' arguments: the modules of the
+    // constants and structs in them.
+    let defaults = module.functions.iter().chain(&module.natives).flat_map(|f| &f.params).filter_map(|p| p.default.as_ref());
+    for d in module.fields.iter().flatten().filter_map(|f| f.default.as_ref()).chain(defaults) {
         expr(d, &mut out);
     }
+    module.consts.iter().for_each(|c| expr(&c.value, &mut out));
+    module.annotations.iter().flat_map(|a| &a.args).for_each(|x| expr(x, &mut out));
     for c in module.supervisor.iter().flat_map(|s| &s.children) {
         add(c.supervisor.as_ref().unwrap_or(&c.ty), c.span, &mut out);
     }
