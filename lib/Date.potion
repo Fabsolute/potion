@@ -47,7 +47,7 @@ struct Date(year: int, month: int, day: int) {
     }
 
     /// 1 for Monday to 7 for Sunday.
-    export function day_of_week(d: Date): int {
+    export inline function day_of_week(d: Date): int {
         return calendar.day_of_the_week(d.year, d.month, d.day);
     }
 

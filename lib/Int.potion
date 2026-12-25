@@ -21,7 +21,7 @@ module Int {
     /// and nothing else (no spaces, no `0x`). Otherwise `#none`.
     /// `Int.parse("ff", base: 16)` is `Ok(255)`. Another base raises
     /// `badarg`.
-    export portable function parse(s: string, base: int = 10): Option<int> {
+    export portable inline function parse(s: string, base: int = 10): Option<int> {
         return Digits.parse(s, base);
     }
 

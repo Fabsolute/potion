@@ -77,7 +77,7 @@ module List {
     }
 
     /// Calls `f` with each element, in order.
-    export function each<T>(xs: list<T>, f: (T) => void) {
+    export inline function each<T>(xs: list<T>, f: (T) => void) {
         lists.foreach(f, xs);
     }
 

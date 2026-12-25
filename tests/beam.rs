@@ -4029,6 +4029,65 @@ module Main {
     build_files(&[("Util.potion", util), ("Main.potion", main)], &potion::Options::default(), &dir);
     assert_erlang(&dir, &["'Potion.Main':run() =:= {104, [2, 1], 100}"]);
 
+    // The lib's thin wrappers are inline: a call becomes the call it wraps,
+    // as a value too, and a struct's function as well (`t.add(d)`,
+    // `t.is_before` as a value, `DateTime.to_string_at(t, 180)`).
+    let uses = r#"
+module Uses {
+    export function dates(): (int, bool, bool, int, string, string, int, int) {
+        const t = DateTime(86400000);
+        const later = t.add(Duration(hours: 1));
+        const before = t.is_before;
+        const day = Date(2026, 12, 25);
+        return (later.diff_ms(t), later.is_after(t), before(later), Duration(minutes: 2).to_ms(), t.to_string(), DateTime.to_string_at(t, 180), day.day_of_week(), Date.day_of_week(day));
+    }
+
+    export function values(): (list<bool>, list<int>, list<string>) {
+        const t = DateTime(1000);
+        const ts = [DateTime(0), DateTime(2000)];
+        return (List.map(ts, t.is_after), List.map([Duration(ms: 5)], Duration.to_ms), List.map(ts, DateTime.to_string));
+    }
+
+    export function tasks(): (int, Option<int>, list<int>, list<int>, bool) {
+        const t = Task.start(() => 21 * 2);
+        const slow = Task.start(() => {
+            sleep(5000);
+            return 1;
+        });
+        const r = Task.await_within(slow, 10);
+        Task.stop(slow);
+        return (Task.await(t), r, Task.map([1, 2], (x) => x * 10), Task.map_limit([3], 1, (x) => x + 1), DateTime.now().unix_ms > 0);
+    }
+
+    export function misc(): (bool, Option<int>, Option<int>) {
+        List.each([], IO.println);
+        [""] |> List.each(IO.print);
+        return (File.exists("/no/such/file"), Int.parse("ff", base: 16), Int.parse("12"));
+    }
+}
+"#;
+    let outs = potion::compile_sources_with(vec![(PathBuf::from("Uses.potion"), uses.to_string())], &[], &potion::Options::default())
+        .unwrap_or_else(|e| panic!("{}", e.render()));
+    let own = outs.iter().find(|o| o.module.ends_with("Uses")).unwrap();
+    for m in ["IO", "List", "File", "Int", "Task", "DateTime", "Date", "Duration"] {
+        assert!(!own.forms.contains(&format!("'Potion.{m}'")), "a call of `{m}`: {}", own.forms);
+    }
+    // (What `Task.start` wraps.)
+    assert!(own.forms.contains("{remote,") && own.forms.contains("'Potion.task@'"), "{}", own.forms);
+    for out in &outs {
+        let forms = potion::write_forms(out, &dir).unwrap();
+        potion::erlc(&forms, &dir).unwrap();
+    }
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Uses':dates() =:= {3600000, true, true, 120000, <<\"1970-01-02T00:00:00.000Z\">>, <<\"1970-01-02T03:00:00.000+03:00\">>, 5, 5}",
+            "'Potion.Uses':values() =:= {[true, false], [5], [<<\"1970-01-01T00:00:00.000Z\">>, <<\"1970-01-01T00:00:02.000Z\">>]}",
+            "'Potion.Uses':tasks() =:= {42, none, [10, 20], [4], true}",
+            "'Potion.Uses':misc() =:= {false, {ok, 255}, {ok, 12}}",
+        ],
+    );
+
     for (src, want) in [
         ("module T { export inline function f(n: int): int { return f(n); } }", "inline function `f` calls itself:"),
         (

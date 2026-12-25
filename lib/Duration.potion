@@ -3,7 +3,7 @@
 /// `Duration(minutes: 90)` stays 90 minutes.
 struct Duration(days: int = 0, hours: int = 0, minutes: int = 0, seconds: int = 0, ms: int = 0) {
     /// The whole length in milliseconds.
-    export function to_ms(d: Duration): int {
+    export inline function to_ms(d: Duration): int {
         return (((d.days * 24 + d.hours) * 60 + d.minutes) * 60 + d.seconds) * 1000 + d.ms;
     }
 }

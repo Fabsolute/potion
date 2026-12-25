@@ -92,7 +92,7 @@ module File {
     }
 
     /// Whether there is a file or a folder at `path`.
-    export function exists(path: string): bool {
+    export inline function exists(path: string): bool {
         return filelib.is_file(path);
     }
 

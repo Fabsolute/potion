@@ -1814,7 +1814,8 @@ module Wrappers {
   inline`). `inline` is only a keyword before
   `function`.
 - Thin wrappers of the [lib](#the-lib) (`List.reverse`, `List.map`,
-  `String.upper`, `Int.to_string`, ...) are inline.
+  `String.upper`, `Int.to_string`, `IO.println`, `Task.await`, `t.add(d)`
+  of `DateTime`, ...) are inline.
 
 ```potion
 // error: inline function `count` calls itself
