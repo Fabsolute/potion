@@ -830,13 +830,16 @@ struct SqlRows(columns: list<string>, rows: list<list<unknown>>, count: int);
   migrate`](#applying-the-schema-potion-migrate): `transaction` unless the
   package writes its own, as one that drops its time limit, since a
   migration may take long.
-- **`Sql.declared_types()`** gives the SQL types the program's `extern sql`
-  declares, each with the Potion type its values travel as:
-  `[("geometry", #bytes), ("inet", #string)]` for `type geometry;` and
-  `type inet as string;`; a type declared for a struct has the raw type of
-  its `SqlValue`. A package reads it when it starts (to tell its client
-  which types come in their binary form), as it cannot see the program's
-  declarations; it is `[]` outside a project with `[sql]`.
+- **`Sql.declared_types()`** gives the SQL types that the `extern sql`
+  blocks of the program and its packages declare, each once, by the name
+  Postgres keeps (`pg_type.typname`: no schema, no modifiers), with
+  `#bytes` when their values travel in the type's binary form and
+  `#string` otherwise: `[("geometry", #bytes), ("inet", #string)]` for
+  `type geometry;` and `type inet as string;`. A type declared for a
+  struct is `#bytes` when the struct's `SqlValue` is `bytes`. A package
+  reads it in its server's `start` (to tell its client which types come
+  in their binary form), as it cannot see the program's declarations; it
+  is `[]` outside a project.
 - The server exports no `all`, `one` or `run` of its own, and only extern
   servers implement `SqlDatabase`. The program cannot call its `query`
   (`App.Db.query(...)` is an error: the text would go past `sql"..."` and
@@ -889,6 +892,14 @@ bin/shop migrate               # in a release (`potion release`)
 - **Two runs at once** (two machines deploying) do not apply a file twice:
   each file's transaction first locks `potion_migrations`, so the second
   run waits, then finds the file applied and goes on.
+- **A file is one transaction, so it cannot end one**: `begin`, `commit`,
+  `rollback`, `savepoint` and the like in a schema file are an error when
+  the program is built. Statements that must be apart go in files of
+  their own.
+- **A statement that fails** stops with its file and line and why: a
+  constraint by its kind and name ("the unique constraint users_email_key
+  failed"), anything else as the package raised it, and a deferred
+  constraint that fails at the commit says so.
 - **One `schema.sql`** is a migration too: applied once, then it cannot
   change. A project that wants to grow its schema moves to a folder, with
   `schema.sql` as its first file under the same name.

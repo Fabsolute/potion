@@ -20,7 +20,7 @@ extern module erlang {
     unchecked function is_record(value: unknown): bool;
 }
 extern module "Potion.sqltypes@" as SqlTypes {
-    unchecked function types(): list<(string, atom)>;
+    unchecked function types(): list<(string, #bytes | #string)>;
 }
 extern module records {
     unchecked function get_module(record: unknown): atom;
@@ -47,14 +47,16 @@ module Sql {
         return SqlParts.text(query);
     }
 
-    /// The SQL types the program's `extern sql` blocks declare, each with
-    /// the Potion type its values travel as: `type geometry;` is
-    /// `("geometry", #bytes)`, `type inet as string;` `("inet", #string)`,
-    /// and a type declared for a struct, `type email as Email;`, has the
-    /// raw type of the struct's `SqlValue` (`#string`). Names are in lower
-    /// case, each once. For a database package, which cannot see the
-    /// program's declarations: `[]` outside a project with `[sql]`.
-    export function declared_types(): list<(string, atom)> {
+    /// The SQL types the `extern sql` blocks of the program and its
+    /// packages declare, each once, by its name as Postgres keeps it
+    /// (`pg_type.typname`: lower case, no schema, no modifiers), with
+    /// `#bytes` when its values travel in the type's binary form and
+    /// `#string` otherwise: `type geometry;` and `type geometry(Point) as
+    /// Point;` (a struct whose `SqlValue` is `bytes`) are `("geometry",
+    /// #bytes)`, `type inet as string;` is `("inet", #string)`. For a
+    /// database package, which cannot see the program's declarations; it
+    /// can be called in the server's `start`. `[]` outside a project.
+    export function declared_types(): list<(string, #bytes | #string)> {
         return match (try SqlTypes.types()) {
             Ok(types) -> types,
             Error(_) -> [],
@@ -418,9 +420,15 @@ module "Potion.dbmigrate@" {
             }
             for (const statement in statements) {
                 const (line, sql) = statement;
-                const ran = query(db, conn, sql, []);
-                if (const Error((_, why)) = ran) {
-                    return Error("${file_name}, line ${line}: ${why}. Nothing of ${file_name} was applied");
+                // A constraint that fails is an `Error`; anything else
+                // raises in the package. Both roll the file back.
+                const why: Option<string> = match (try query(db, conn, sql, [])) {
+                    Ok(Ok(_)) -> #none,
+                    Ok(Error(error)) -> Ok(failed(error)),
+                    Error((_, text)) -> Ok(text),
+                };
+                if (const Ok(text) = why) {
+                    return Error("${file_name}, line ${line}: ${text}. Nothing of ${file_name} was applied");
                 }
             }
             done(query(db, conn, "insert into potion_migrations (name, checksum) values ($1, $2)", [file_name, checksum(file)]), "writing potion_migrations")?;
@@ -429,6 +437,8 @@ module "Potion.dbmigrate@" {
         return match (result) {
             Ok(done) -> Ok(done == true),
             Error((why: string)) -> Error(why),
+            // A deferred constraint fails at the commit.
+            Error(((kind: atom), (constraint: string))) -> Error("${file_name}: ${failed((kind, constraint))} at the commit. Nothing of ${file_name} was applied"),
             Error(other) -> Error("${file_name}: ${Monitor.text(other)}"),
         };
     }
@@ -437,10 +447,21 @@ module "Potion.dbmigrate@" {
         return erlang.call_query(db, #query, [connection, text, params]);
     }
 
+    // `(#unique, "users_email_key")`: "the unique constraint users_email_key failed".
+    function failed(error: (atom, string)): string {
+        const (kind, constraint) = error;
+        return match (kind) {
+            #read -> "a value of ${constraint} could not be read",
+            #foreign_key -> "the foreign key constraint ${constraint} failed",
+            #not_null -> "the not null constraint ${constraint} failed",
+            _ -> "the ${Atom.to_string(kind)} constraint ${constraint} failed",
+        };
+    }
+
     function must(result: Result<SqlRows, SqlError>, doing: string): Result<SqlRows, string> {
         return match (result) {
             Ok(rows) -> Ok(rows),
-            Error((_, why)) -> Error("${doing}: ${why}"),
+            Error(error) -> Error("${doing}: ${failed(error)}"),
         };
     }
 

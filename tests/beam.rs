@@ -3948,6 +3948,9 @@ extern server Fake(): SqlDatabase {
         if (String.contains(text, "boom")) {
             return Error((#check, "boom_check"));
         }
+        if (String.contains(text, "1/0")) {
+            raise "ERROR 22012 (division_by_zero) division by zero";
+        }
         if (String.contains(text, "select name, checksum from potion_migrations")) {
             return Ok(SqlRows(columns: ["name", "checksum"], rows: [(n, c) in Store.rows() -> [n, c]], count: 0));
         }
@@ -3963,7 +3966,13 @@ extern server Fake(): SqlDatabase {
     export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
         Store.log("begin");
         erlang.put(#pending, []);
-        const result = work((#tx, connection));
+        const worked = work((#tx, connection));
+        // A deferred constraint fails at the commit.
+        const late = Store.late();
+        const result: Result<unknown, unknown> = match (worked) {
+            Ok(_) if late -> Error((#unique, "late_key")),
+            other -> other,
+        };
         match (result) {
             Ok(_) -> {
                 Store.commit();
@@ -3987,6 +3996,19 @@ module Store {
             (xs: list<unknown>) -> xs,
             _ -> [],
         };
+    }
+
+    // Whether the transaction applied a file named `..._late.sql`.
+    export function late(): bool {
+        for (const p in pending()) {
+            const [(name: string), ..._] = p else {
+                continue;
+            };
+            if (String.contains(name, "late")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     export function commit() {
@@ -4080,10 +4102,28 @@ $$ language plpgsql;
     let (code, stdout, stderr) = migrate();
     assert_eq!(code, Some(1));
     assert_eq!(stdout, "applied 003_more.sql\n");
-    assert_eq!(stderr, "error: 004_boom.sql, line 1: boom_check. Nothing of 004_boom.sql was applied\n");
+    assert_eq!(stderr, "error: 004_boom.sql, line 1: the check constraint boom_check failed. Nothing of 004_boom.sql was applied\n");
     assert!(log().ends_with("create table boom (id int)\n---\nrollback\n---\n"), "{}", log());
     assert_eq!(applied().lines().count(), 3);
+    // A failure that is no constraint (the package raises): the same.
+    std::fs::write(dir.join("migrations/004_boom.sql"), "create table half (id int);\n\nselect 1/0;\n").unwrap();
+    let (code, stdout, stderr) = migrate();
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert_eq!(stderr, "error: 004_boom.sql, line 3: ERROR 22012 (division_by_zero) division by zero. Nothing of 004_boom.sql was applied\n");
+    assert!(log().ends_with("select 1/0\n---\nrollback\n---\n"), "{}", log());
     std::fs::remove_file(dir.join("migrations/004_boom.sql")).unwrap();
+    // A constraint that fails at the commit.
+    std::fs::write(dir.join("migrations/004_late.sql"), "create table late (id int);\n").unwrap();
+    let (code, _, stderr) = migrate();
+    assert_eq!(code, Some(1));
+    assert_eq!(stderr, "error: 004_late.sql: the unique constraint late_key failed at the commit. Nothing of 004_late.sql was applied\n");
+    assert_eq!(applied().lines().count(), 3);
+    // A file cannot end its transaction: an error when it is built.
+    std::fs::write(dir.join("migrations/004_late.sql"), "create table a (id int);\nCOMMIT;\nselect 1/0;\n").unwrap();
+    let (code, _, stderr) = migrate();
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("`commit` in a schema file: `potion migrate` runs each file in a transaction of its own") && stderr.contains("004_late.sql:2:1"), "{stderr}");
+    std::fs::remove_file(dir.join("migrations/004_late.sql")).unwrap();
 
     // A package's own transaction for migrations (one without a time limit).
     let own = fake.replace("    export function transaction(", "    export function migration_transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {\n        Store.log(\"no time limit\");\n        return transaction(connection, work);\n    }\n\n    export function transaction(");

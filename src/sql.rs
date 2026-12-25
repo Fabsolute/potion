@@ -75,6 +75,24 @@ pub fn split_statements(text: &str) -> std::result::Result<Vec<(usize, String)>,
     for (tokens, at) in catalog::statements(text)? {
         let last = tokens.iter().rev().find(|t| !matches!(t.token, sqlparser::tokenizer::Token::Whitespace(_))).expect("a statement has a token");
         let (from, to) = (index(at.line, at.column), index(last.span.end.line, last.span.end.column));
+        // Each file is one transaction of `potion migrate`: a statement that
+        // ends it, or begins another, would leave part of the file applied.
+        let words: Vec<String> = tokens.iter().filter_map(|t| match &t.token {
+            sqlparser::tokenizer::Token::Word(w) => Some(w.value.to_lowercase()),
+            sqlparser::tokenizer::Token::Whitespace(_) => None,
+            _ => Some(String::new()),
+        }).take(2).collect();
+        let control = match words.first().map(String::as_str) {
+            Some(w @ ("begin" | "commit" | "rollback" | "end" | "abort" | "savepoint" | "release")) => Some(w.to_string()),
+            Some(w @ ("start" | "prepare")) if words.get(1).map(String::as_str) == Some("transaction") => Some(format!("{w} transaction")),
+            _ => None,
+        };
+        if let Some(word) = control {
+            return Err(CompileError::new(
+                format!("`{word}` in a schema file: `potion migrate` runs each file in a transaction of its own, so a file cannot begin, end or split one; put the statements that must be apart in files of their own"),
+                catalog::span_at(at),
+            ));
+        }
         out.push((at.line as usize, chars[from..to.min(chars.len())].iter().collect::<String>()));
     }
     Ok(out)

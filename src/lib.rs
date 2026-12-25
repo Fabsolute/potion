@@ -891,17 +891,19 @@ fn compile_units(
                         _ => None,
                     })
                 };
-                if package == 0 {
-                    for (_, b) in &given {
-                        for t in &b.types {
-                            let form = match &t.potion {
-                                ast::Type::Struct(..) => sql_raw(&t.potion).map(|r| r.to_string()).unwrap_or_else(|| "bytes".into()),
-                                other => other.to_string(),
-                            };
-                            let name = t.name.to_lowercase();
-                            if !declared_types.iter().any(|(n, _)| *n == name) {
-                                declared_types.push((name, form));
-                            }
+                // The program's and its packages': the name as Postgres keeps
+                // it (pg_type.typname: no schema, no modifiers), and whether
+                // values travel in the type's binary form.
+                for (_, b) in &given {
+                    for t in &b.types {
+                        let raw = match &t.potion {
+                            ast::Type::Struct(..) => sql_raw(&t.potion),
+                            other => Some(other.clone()),
+                        };
+                        let form = if matches!(raw, Some(ast::Type::Bytes)) { "bytes" } else { "string" };
+                        let name = t.name.rsplit('.').next().unwrap_or(&t.name).trim_matches('"').to_lowercase();
+                        if !declared_types.iter().any(|(n, _)| *n == name) {
+                            declared_types.push((name, form.to_string()));
                         }
                     }
                 }
@@ -1176,7 +1178,7 @@ fn compile_units(
         })
         .collect();
     outputs.extend(migrations);
-    if options.sql.is_some() && project.is_some() {
+    if project.is_some() && (options.sql.is_some() || !declared_types.is_empty()) {
         outputs.push(runtime_output(codegen::SQL_TYPES_MODULE, codegen::sql_types_forms(&declared_types)));
     }
     // The run-time modules, and the lib modules only they call: kept if a
