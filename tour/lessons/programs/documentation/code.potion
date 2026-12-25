@@ -1,0 +1,27 @@
+module Main {
+    export function main(): (int, Brewing.Recipe) {
+        return (Brewing.cups(20), Brewing.recipe(#green));
+    }
+}
+
+// file: Brewing.potion
+/// Everything about brewing.
+module Brewing {
+    /// How many cups `grams` of tea make, at 4 grams a cup:
+    /// `cups(20)` is `5`.
+    export function cups(grams: int): int {
+        // Rounds down: half a cup is no cup.
+        return grams / 4;
+    }
+
+    /// A temperature in °C and a time in seconds.
+    export type Recipe = (int, int);
+
+    /// The recipe for a kind of tea.
+    export function recipe(kind: #green | #black): Recipe {
+        return match (kind) {
+            #green -> (80, 120),
+            #black -> (96, 240),
+        };
+    }
+}

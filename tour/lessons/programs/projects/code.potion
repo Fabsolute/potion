@@ -1,0 +1,18 @@
+server Visits(count: int = 0) {
+    export call visit(visits: Visits): (int, Visits) {
+        visits.count++;
+        return (visits.count, visits);
+    }
+}
+
+// What `potion start` would run.
+supervisor App(strategy: #one_for_one) {
+    Visits();
+}
+
+module Main {
+    export function main(): (int, int) {
+        App.start();
+        return (App.Visits.visit(), App.Visits.visit());
+    }
+}

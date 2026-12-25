@@ -1,0 +1,23 @@
+extern rust module f64 as F64 {
+    pure function sqrt(x: float): float {
+        return x == 0.0 ? 0.0 : Main.newton(x, x, 30);
+    }
+}
+
+module Main {
+    // Newton's method, for when there is no Rust.
+    export pure function newton(x: float, guess: float, steps: int64): float {
+        if (steps == 0) {
+            return guess;
+        }
+        return newton(x, (guess + x / guess) / 2.0, steps - 1);
+    }
+
+    pure function distance(x: float, y: float): float {
+        return F64.sqrt(x * x + y * y);
+    }
+
+    export function main(): float {
+        return distance(3.0, 4.0);
+    }
+}

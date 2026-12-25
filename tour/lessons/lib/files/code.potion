@@ -1,0 +1,22 @@
+module Main {
+    function add(path: string, note: string): Result<int, FileError> {
+        File.append(path, "${note}\n")?;
+        const text = File.read(path)?;
+        return Ok(List.length(String.split(text, "\n")) - 1);
+    }
+
+    export function main(): Result<list<string>, FileError> {
+        File.make_dir("notes")?;
+        const path = Path.join("notes", "today.txt");
+        add(path, "buy tea")?;
+        const count = add(path, "drink tea")?;
+        IO.println("${Path.name(path)} has ${count} notes");
+        const why = match (File.read("notes/tomorrow.txt")) {
+            Ok(_) -> "found",
+            Error(#not_found) -> "nothing for tomorrow",
+            Error(_) -> "something else",
+        };
+        IO.println(why);
+        return File.list("notes");
+    }
+}

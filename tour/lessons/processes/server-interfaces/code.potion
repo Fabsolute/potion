@@ -1,0 +1,31 @@
+interface Store for server {
+    call get(key: string): Option<string>;
+    cast put(key: string, value: string);
+}
+
+server Memory(items: map<string, string> = {}): Store {
+    export call get(state: Memory, key: string): Option<string> -> Map.get(state.items, key);
+
+    export cast put(state: Memory, key: string, value: string): Memory {
+        state.items[key] = value;
+        return state;
+    }
+}
+
+// Forgets everything.
+server Nowhere(): Store {
+    export call get(state: Nowhere, key: string): Option<string> -> #none;
+    export cast put(state: Nowhere, key: string, value: string): Nowhere -> state;
+}
+
+module Main {
+    function visit(store: Store): Option<string> {
+        store.put("ada", "green tea");
+        return store.get("ada");
+    }
+
+    export function main(): list<Option<string>> {
+        const stores: list<Store> = [Memory.start(), Nowhere.start()];
+        return List.map(stores, visit);
+    }
+}

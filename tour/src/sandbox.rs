@@ -81,8 +81,9 @@ fn limits() -> Result<(), String> {
         unsafe { check(libc::setrlimit(resource, &limit), "setrlimit") }
     };
     set(libc::RLIMIT_CPU, 10)?;
-    // Memory the process may touch; the BEAM reserves more than it uses.
-    set(libc::RLIMIT_DATA, 768 * MB)?;
+    // Memory each process may have, for what grows faster than the server
+    // looks (runner.rs counts the whole run).
+    set(libc::RLIMIT_DATA, 384 * MB)?;
     set(libc::RLIMIT_FSIZE, 4 * MB)?;
     set(libc::RLIMIT_NOFILE, 256)?;
     set(libc::RLIMIT_CORE, 0)?;

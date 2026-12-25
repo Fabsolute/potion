@@ -118,6 +118,43 @@ fn runs_programs() {
     assert_eq!(text(&v["value"]), "3");
 }
 
+/// `// file:` and `// version` lines (src/parts.rs).
+#[test]
+fn runs_files_and_versions() {
+    let s = Server::start(2);
+    // New code in a running system: the server keeps its state.
+    let v = s.run(
+        "module Main {\n    export function main(): int { App.start(); App.Till.add(250); return App.Till.total(); }\n}\n\
+        // file: App.potion\nsupervisor App { Till(); }\n\
+        // file: Till.potion\nserver Till(cents: int = 0) {\n    export cast add(t: Till, n: int): Till -> {...t, cents: t.cents + n};\n    export call total(t: Till): int -> t.cents;\n}\n\
+        // version 0.2\nmodule Main {\n    export function main(): float -> App.Till.total();\n}\n\
+        // file: Till.potion\nserver Till(euros: float = 0.0) {\n    migrate 0.1 to 0.2 { upgrade euros(cents: int): float { return cents / 100.0; } }\n    export call total(t: Till): float -> t.euros;\n}\n",
+    );
+    assert_eq!(text(&v["value"]), "2.5", "{v}");
+    assert!(text(&v["output"]).starts_with("0.1 => 250\n-- version 0.2 --\nTill: state kept"), "{v}");
+
+    // Tests, and the line of an error in another file.
+    let v = s.run(
+        "module Main {\n    function two(): int -> 2;\n    export function main() { }\n}\n\
+        // file: main.test.potion\npartial module Main {\n    test \"good\" { assert two() == 2; }\n    test \"bad\" { assert two() == 3; }\n}\n",
+    );
+    let output = text(&v["output"]);
+    assert!(output.contains("PASS  Main: good") && output.contains("line 8: left is 2, right is 3") && output.contains("2 tests, 1 failed"), "{v}");
+    let v = s.run("module Main {\n    export function main() { Other.f(0); }\n}\n// file: Other.potion\nmodule Other {\n    export function f(n: int): int -> 1 / n;\n}\n");
+    assert_eq!((text(&v["error"]), &v["line"]), ("badarith", &Value::from(6)));
+
+    // A schema checks the queries.
+    let sql = |column: &str| s.run(&format!("module Main {{\n    export function main(): string -> Sql.text(sql\"select {column} from users\");\n}}\n// file: schema.sql\ncreate table users (id bigint primary key);\n"));
+    assert_eq!(text(&sql("id")["value"]), "\"select id from users\"");
+    assert_eq!(sql("ids")["compile_error"]["line"], 2);
+
+    // Files stay in the run's folder.
+    for name in ["../a.potion", "/tmp/a.potion", "a/../../b.potion"] {
+        let v = s.run(&format!("module Main {{\n    export function main() {{ }}\n}}\n// file: {name}\nmodule A {{ }}\n"));
+        assert!(v.get("compile_error").is_some(), "{v}");
+    }
+}
+
 /// `prepare` compiles every run-time module a program can need.
 #[test]
 fn has_every_runtime_module() {
@@ -207,14 +244,14 @@ extern module binary { function copy(b: string, n: int): string; }";
             let v = s.value(erlang, "int", "erlang.halt(); return 1;");
             assert!(text(&v["error"]).contains("stopped"), "{v}");
         });
-        // Many atoms; more nesting than the compiler can take.
+        // Many atoms; more nesting than the compiler takes.
         t.spawn(|| {
             let v = s.value("", "int", "let n = 0; while (true) { Atom.to_atom(\"a${n}\"); n++; }");
             assert!(v.get("error").is_some(), "{v}");
         });
         t.spawn(|| {
             let v = s.run(&format!("module Main {{ export function main(): int -> {}1{}; }}", "(".repeat(15_000), ")".repeat(15_000)));
-            assert!(text(&v["error"]).contains("nested too deeply"), "{v}");
+            assert!(text(&v["compile_error"]["message"]).contains("nested more than"), "{v}");
         });
     });
     // Every slot still works.
@@ -326,4 +363,41 @@ fn leaves_slots_to_others() {
         assert_eq!(s.post("10.3.0.3", endless).0, 429);
     });
     assert_eq!(s.post("10.3.0.1", "module Main {\n    export function main(): int -> 1;\n}\n").0, 200);
+}
+
+/// A run can start Erlang again: the memory of all its processes counts.
+#[test]
+fn counts_the_memory_of_children() {
+    let s = Server::start(2);
+    let v = s.run(
+        r#"extern module os {
+    unchecked function getenv(name: list<int>): string;
+}
+
+extern module unicode {
+    function characters_to_binary(text: unknown): string;
+    unchecked function characters_to_list(text: string): list<int>;
+}
+
+extern module erlang {
+    unchecked function open_port(what: (#spawn_executable, string), options: [args: list<string>]): unknown;
+}
+
+module Main {
+    export function main() {
+        const bin = unicode.characters_to_binary(os.getenv(unicode.characters_to_list("BINDIR")));
+        const hog = "X = [binary:copy(<<1>>, 50000000) || _ <- lists:seq(1, 4)], timer:sleep(9000), X.";
+        for (const _ in 1..2) {
+            erlang.open_port((#spawn_executable, "${bin}/erlexec"), [args: ["-noinput", "+S", "1:1", "+SDcpu", "1:1", "+SDio", "1", "+A", "1", "+JMsingle", "true", "-eval", hog]]);
+        }
+        sleep(8000);
+        IO.println("still here");
+    }
+}
+"#,
+    );
+    // (As one user for all runs, only the main process is known.)
+    if unsafe { libc::geteuid() } == 0 {
+        assert_eq!(text(&v["error"]), "stopped: it used more than 256 MB of memory", "{v}");
+    }
 }

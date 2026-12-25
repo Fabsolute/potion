@@ -1,0 +1,26 @@
+module Main {
+    function find(rows: list<list<int>>, wanted: int): string {
+        let found = "${wanted} is not there";
+        let y = 0;
+        outer: for (const row in rows) {
+            y++;
+            let x = 0;
+            for (const n in row) {
+                x++;
+                if (n < 0) {
+                    continue outer;    // a closed row: on to the next one
+                }
+                if (n == wanted) {
+                    found = "${wanted} is in row ${y}, place ${x}";
+                    break outer;       // done with both loops
+                }
+            }
+        }
+        return found;
+    }
+
+    export function main(): (string, string) {
+        const rows = [[1, 2, 3], [-1, 5, 6], [4, 5, 6]];
+        return (find(rows, 5), find(rows, 7));
+    }
+}

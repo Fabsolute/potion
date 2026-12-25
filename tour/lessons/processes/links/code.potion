@@ -1,0 +1,19 @@
+module Main {
+    function kitchen() {
+        spawn_link {
+            sleep(20);
+            raise "the oven is on fire";
+        }
+        sleep(10_000);
+        IO.println("never printed");
+    }
+
+    export function main(): string receives Down<string> {
+        const pid = spawn kitchen();
+        monitor(pid, "kitchen");
+        return receive {
+            Down(name, Crash(why)) -> "the ${name} is gone: ${why}",
+            Down(name, _) -> "the ${name} closed",
+        };
+    }
+}

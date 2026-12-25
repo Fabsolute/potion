@@ -1,0 +1,43 @@
+struct User(id: int, name: string, email: Option<string>);
+
+supervisor App(strategy: #one_for_one) {
+    Database() as Db;
+}
+
+module Main {
+    function adults(): Result<list<User>, SqlError> {
+        return App.Db.all<User>(sql"select id, name, email from users where age >= ${18}");
+    }
+
+    export function main(): Result<list<string>, SqlError> {
+        App.start();
+        const users = adults()?;
+        return Ok([user in users -> user.name]);
+    }
+}
+
+// file: schema.sql
+create table users (
+    id bigint primary key,
+    name text not null,
+    email text,
+    age int not null
+);
+
+// file: Database.potion
+extern module pg {
+    unchecked function start_link(name: atom): Result<pid<void>, string>;
+}
+
+// Answers every query with the same two rows.
+extern server Database(): SqlDatabase {
+    function start(state: Database, name: atom): Result<pid<void>, string> -> pg.start_link(name);
+
+    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> {
+        IO.println("the database gets: ${text}");
+        const rows: list<list<unknown>> = [[1, "Ada", "ada@example.com"], [2, "Joe", #none]];
+        return Ok(SqlRows(["id", "name", "email"], rows, 2));
+    }
+
+    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> work(connection);
+}

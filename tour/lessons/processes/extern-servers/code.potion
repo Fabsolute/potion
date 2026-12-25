@@ -1,0 +1,31 @@
+extern module pg {
+    unchecked function start_link(scope: atom): Result<pid<void>, (#already_started, pid<void>)>;
+    function join(scope: atom, group: string, member: pid<string>): #ok;
+    unchecked function get_members(scope: atom, group: string): list<pid<string>>;
+}
+
+extern server Groups() {
+    function start(state: Groups, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(name);
+
+    export function join(groups: atom, group: string, member: pid<string>) {
+        pg.join(groups, group, member);
+    }
+
+    export function members(groups: atom, group: string): list<pid<string>> -> pg.get_members(groups, group);
+}
+
+supervisor App(strategy: #one_for_one) {
+    Groups() as Staff;
+}
+
+module Main {
+    export function main(): (int, string) receives string {
+        App.start();
+        App.Staff.join("tea", self());
+        const members = App.Staff.members("tea");
+        for (const member in members) {
+            send(member, "the kettle is on");
+        }
+        return (List.length(members), receive { text -> text });
+    }
+}

@@ -1,0 +1,19 @@
+module Main {
+    type Options = [port: int, name: string, #inet];
+
+    function describe(options: Options): string {
+        const port = Keyword.get(options, #port) |> Option.unwrap_or(80);
+        const name = Keyword.get(options, #name) |> Option.unwrap_or("a shop");
+        const network = Keyword.has(options, #inet) ? "IPv4" : "any network";
+        return "${name} on port ${port}, ${network}";
+    }
+
+    export function main(): list<string> {
+        const mine: Options = [port: 4000, name: "Tea house"];
+        return [
+            describe(mine),
+            describe([#inet, ...mine]),
+            describe([]),
+        ];
+    }
+}

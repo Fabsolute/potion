@@ -115,6 +115,8 @@ button:hover { border-color: var(--accent); }
 .t-number { color: var(--number); }
 .t-atom { color: var(--atom); }
 .t-comment { color: var(--comment); }
+/* The tour's own `// file:` and `// version` lines (src/parts.rs). */
+.t-part { color: var(--keyword); border-bottom: 1px solid var(--line); }
 
 /* Contents, the whole tour, and pages that are not there. */
 .text main { max-width: 46rem; margin: 0 auto; padding: 2rem 1.5rem 4rem; }

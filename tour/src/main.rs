@@ -3,6 +3,7 @@
 
 mod hook;
 mod lessons;
+mod parts;
 mod program;
 mod runner;
 mod sandbox;

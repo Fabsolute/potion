@@ -1,0 +1,2 @@
+the database gets: select id, name, email from users where age >= $1
+=> (#ok, ["Ada", "Joe"])

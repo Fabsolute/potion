@@ -1,0 +1,58 @@
+module Main {
+    export function main(): list<string> {
+        Shop.start();
+        Shop.Cart.add("tea");
+        Shop.Cart.add("cake");
+        return Shop.Cart.items();
+    }
+}
+
+// file: Shop.potion
+supervisor Shop(strategy: #one_for_one) {
+    Cart();
+}
+
+// file: Cart.potion
+server Cart(items: list<string> = []) {
+    export cast add(cart: Cart, item: string): Cart -> {...cart, items: [item, ...cart.items]};
+    export call items(cart: Cart): list<string> -> cart.items;
+}
+
+// version 0.2
+module Main {
+    export function main(): int {
+        return Shop.Cart.count();
+    }
+}
+
+// file: Cart.potion
+server Cart(items: list<string> = []) {
+    export cast add(cart: Cart, item: string): Cart -> {...cart, items: [item, ...cart.items]};
+    export call count(cart: Cart): int -> List.length(cart.items);
+}
+
+// version 0.3
+module Main {
+    export function main(): (int, list<string>) {
+        Shop.Stock.take(Shop.Cart.count());
+        return (Shop.Stock.left(), Shop.Cart.items());
+    }
+}
+
+// file: Shop.potion
+supervisor Shop(strategy: #one_for_one) {
+    Cart();
+    Stock(left: 10);
+}
+
+// file: Stock.potion
+server Stock(left: int) {
+    export cast take(stock: Stock, n: int): Stock -> {...stock, left: stock.left - n};
+    export call left(stock: Stock): int -> stock.left;
+}
+
+// file: Cart.potion
+server Cart(items: list<string> = []) {
+    export call items(cart: Cart): list<string> -> cart.items;
+    export call count(cart: Cart): int -> List.length(cart.items);
+}

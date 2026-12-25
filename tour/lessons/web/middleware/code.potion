@@ -1,0 +1,37 @@
+use PotionWeb;
+
+struct Me(): Controller {
+    export function index(c: Me, req: Request): Http.Reply {
+        const user = Auth.user(req)?;
+        return Http.text("hello ${user}");
+    }
+}
+
+module Main {
+    function branded(handler: Http.Handler): Http.Handler {
+        return (req) => {
+            const response = Http.response(handler(req));
+            return {...response, headers: {...response.headers, "x-made-with": "potion"}};
+        };
+    }
+
+    export function main(): (Http.Reply, Http.Reply) {
+        const api = Router.routes({"me": Me()}) |> branded();
+        return (
+            api(Request("GET", ["me"], {}, {"authorization": "Bearer ada"}, "")),
+            api(Request("GET", ["me"], {}, {}, "")),
+        );
+    }
+}
+
+// file: Auth.potion
+use PotionWeb;
+
+module Auth {
+    export function user(req: Request): Result<string, HttpError> {
+        return match (Http.header(req, "Authorization")) {
+            Ok("Bearer " + name) -> Ok(name),
+            _ -> Http.error(401, "who are you?"),
+        };
+    }
+}

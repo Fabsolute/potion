@@ -1,0 +1,27 @@
+use Shop;
+
+module Main {
+    export function main(): (int, int) {
+        return (
+            Prices.total([250, 130]),
+            Shop.Prices.with_tip(380),    // the full name always works
+        );
+    }
+}
+
+// file: Shop/Prices.potion
+namespace Shop;
+
+module Prices {
+    export function total(cents: list<int>): int -> List.sum(cents);
+
+    // The same namespace: no `use` needed.
+    export function with_tip(cents: int): int -> cents + Tips.of(cents);
+}
+
+// file: Shop/Tips.potion
+namespace Shop;
+
+module Tips {
+    export function of(cents: int): int -> cents / 10;
+}

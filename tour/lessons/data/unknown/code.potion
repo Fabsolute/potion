@@ -1,0 +1,22 @@
+struct Tea(name: string, grams: int);
+
+module Main {
+    function describe(v: unknown): string {
+        return match (v) {
+            n: int -> "the number ${n}",
+            s: string -> "the text ${s}",
+            Tea(name, grams) -> "${grams} grams of ${name}",
+            (#ok, _) -> "something that went well",
+            _ -> "no idea",
+        };
+    }
+
+    export function main(): (list<string>, Result<list<int>, string>, Result<list<int>, string>) {
+        const values: list<unknown> = [7, "seven", Tea("oolong", 50), Ok(1.5), [1, 2]];
+        return (
+            List.map(values, describe),
+            Unknown.to<list<int>>([1, 2]),
+            Unknown.to<list<int>>([1, "two"]),
+        );
+    }
+}

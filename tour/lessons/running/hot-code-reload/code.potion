@@ -1,0 +1,32 @@
+module Main {
+    export function main(): string {
+        App.start();
+        App.Till.sell(2);
+        return App.Till.report();
+    }
+}
+
+// file: App.potion
+supervisor App(strategy: #one_for_one) {
+    Till();
+}
+
+// file: Till.potion
+server Till(cups: int = 0) {
+    export cast sell(till: Till, cups: int): Till -> {...till, cups: till.cups + cups};
+    export call report(till: Till): string -> "${till.cups} cups";
+}
+
+// version 0.2
+module Main {
+    export function main(): string {
+        App.Till.sell(1);          // the App from before is still running
+        return App.Till.report();
+    }
+}
+
+// file: Till.potion
+server Till(cups: int = 0) {
+    export cast sell(till: Till, cups: int): Till -> {...till, cups: till.cups + cups};
+    export call report(till: Till): string -> "${till.cups} cups, ${till.cups * 3} euros";
+}

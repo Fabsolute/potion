@@ -1,0 +1,25 @@
+struct Tea(name: string, grams: int);
+
+module Main {
+    // What an API might wrap around every answer.
+    function envelope<T: json>(data: T): string {
+        return "{\"version\": 1, \"data\": ${Json.encode(data)}}";
+    }
+
+    function read_or<T: json>(text: string, other: T): T {
+        return match (Json.decode<T>(text)) {
+            Ok(value) -> value,
+            Error(_) -> other,
+        };
+    }
+
+    export function main(): (string, string, Tea, Tea) {
+        const none = Tea("none", 0);
+        return (
+            envelope(Tea("sencha", 100)),
+            envelope([1, 2, 3]),
+            read_or("{\"name\": \"assam\", \"grams\": 25}", none),
+            read_or("not JSON", none),
+        );
+    }
+}

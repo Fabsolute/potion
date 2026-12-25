@@ -1,0 +1,1 @@
+=> ("{\"version\": 1, \"data\": {\"name\":\"sencha\",\"grams\":100}}", "{\"version\": 1, \"data\": [1,2,3]}", Tea(name: "assam", grams: 25), Tea(name: "none", grams: 0))

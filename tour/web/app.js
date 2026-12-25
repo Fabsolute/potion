@@ -2,11 +2,11 @@
 "use strict";
 
 const KEYWORDS = new Set(
-  ("after as break call cast const continue defer else export extern elixir false for function idle_timeout if in inline interface " +
-    "let manual match module namespace native partial pattern pure raise receive receives return rust server spawn spawn_link struct " +
+  ("after as assert break call cast const continue defer else export extern elixir false for function idle_timeout if in inline interface " +
+    "let manual match migrate module namespace native partial pattern pure raise receive receives return rust server spawn spawn_link struct " +
     "supervisor test true try type unchecked use while").split(" "),
 );
-const TYPES = new Set("atom bool bytes float int int64 list map number pid ref regex stream string task void".split(" "));
+const TYPES = new Set("atom bool bytes float int int64 json list map number pid ref regex stream string task unknown void".split(" "));
 // A sigil's text has no `${...}`; of an ordinary string this finds only the quote.
 const TOKEN = /(\/\/[^\n]*)|(\br"(?:\\.|[^"\\\n])*(?:"[a-z]*)?)|(")|(#(?:"[^"\n]*"?|[A-Za-z_]\w*[?!]?))|(\b\d[\w]*(?:\.\d\w*)?)|([A-Za-z_]\w*)|([{}\n])/g;
 // In a regex: an escape or a class ([a-z]), or a sign with a meaning.
@@ -56,8 +56,8 @@ function paintCode(code, at, out, inHole) {
       end = m.index + text.length;
       continue;
     }
-    let kind = comment ? "comment" : atom ? "atom" : number ? "number" : null;
-    if (word) kind = KEYWORDS.has(word) ? "keyword" : TYPES.has(word) || /^[A-Z]/.test(word) ? "type" : null;
+    let kind = comment ? (/^\/\/ (?:file: |version )/.test(text) && /(?:^|\n)$/.test(code.slice(0, m.index)) ? "part" : "comment") : atom ? "atom" : number ? "number" : null;
+    if (word) kind = KEYWORDS.has(word) || (word === "sql" && code[m.index + 3] === '"') ? "keyword" : TYPES.has(word) || /^[A-Z]/.test(word) ? "type" : null;
     if (kind === null) continue;
     out.append(code.slice(end, m.index), span(`t-${kind}`, text));
     end = m.index + text.length;

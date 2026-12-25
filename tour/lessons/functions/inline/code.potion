@@ -1,0 +1,13 @@
+module Main {
+    inline function clamp(n: int, low: int, high: int): int {
+        if (n < low) {
+            return low;
+        }
+        return n > high ? high : n;
+    }
+
+    export function main(): (int, list<int>) {
+        const percent = clamp(130, 0, 100);
+        return (percent, [n in [0, 3, 9] -> clamp(n, 1, 6)]);
+    }
+}

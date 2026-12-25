@@ -1,0 +1,17 @@
+module Main {
+    export function main(): string {
+        return Tea("oolong", 80).label();
+    }
+}
+
+// file: Tea.potion
+partial struct Tea(name: string, grams: int) {
+    function cups(tea: Tea): int -> tea.grams / 4;
+}
+
+// file: Tea.text.potion
+partial struct Tea {
+    export function label(tea: Tea): string {
+        return "${tea.name}, enough for ${cups(tea)} cups";
+    }
+}

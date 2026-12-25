@@ -1,0 +1,10 @@
+0.1 => ["cake", "tea"]
+-- version 0.2 --
+Cart: state kept (1 server(s))
+updated: Main, Cart
+0.2 => 2
+-- version 0.3 --
+Cart: state kept (1 server(s))
+Shop: started child Stock
+updated: Main, Shop, Cart, Stock
+=> (8, ["cake", "tea"])

@@ -1,0 +1,17 @@
+module Main {
+    function adults(min: int, name: string): Sql {
+        return sql"select id from users where age >= ${min} and name <> ${name}";
+    }
+
+    export function main(): string {
+        // `Sql.text` shows what the database gets.
+        return Sql.text(adults(18, "x'; drop table users; --"));
+    }
+}
+
+// file: schema.sql
+create table users (
+    id bigint primary key,
+    name text not null,
+    age int not null
+);

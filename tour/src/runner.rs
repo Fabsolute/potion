@@ -186,7 +186,7 @@ impl Runner {
                     if started.elapsed() > TIME {
                         break End::Time;
                     }
-                    if memory(pid) > MEMORY {
+                    if memory(pid, slot) > MEMORY {
                         break End::Memory;
                     }
                 }
@@ -217,10 +217,22 @@ fn failed(error: &str) -> Outcome {
     Outcome { error: Some(error.to_string()), ..Default::default() }
 }
 
-/// The memory a process uses now, in bytes.
-fn memory(pid: u32) -> u64 {
-    let pages: u64 = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok().and_then(|s| s.split(' ').nth(1)?.parse().ok()).unwrap_or(0);
-    pages * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64
+/// The memory a run uses now, in bytes: that of every process of its slot's
+/// user, since a program can start Erlang again. Without root all runs have
+/// one user, and only the main process is known.
+fn memory(pid: u32, slot: u32) -> u64 {
+    let pages = |pid: u32| -> u64 { std::fs::read_to_string(format!("/proc/{pid}/statm")).ok().and_then(|s| s.split(' ').nth(1)?.parse().ok()).unwrap_or(0) };
+    let user = format!("Uid:\t{}\t", sandbox::FIRST_UID + slot);
+    let used: u64 = match std::fs::read_dir("/proc") {
+        Ok(all) if sandbox::is_root() => all
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse().ok())
+            .filter(|p| std::fs::read_to_string(format!("/proc/{p}/status")).is_ok_and(|s| s.contains(&user)))
+            .map(pages)
+            .sum(),
+        _ => pages(pid),
+    };
+    used * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64
 }
 
 /// Takes the output apart (see `program`).

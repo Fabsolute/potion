@@ -26,6 +26,7 @@ lessons = [
     "lambdas",
     "pipes",
     "generics",
+    "inline",
 ]
 
 [[chapter]]
@@ -38,11 +39,13 @@ lessons = [
     "map-keys",
     "changing-maps",
     "map-patterns",
+    "keyword-lists",
     "structs",
     "immutability",
     "unions",
     "named-patterns",
     "recursive-types",
+    "unknown",
 ]
 
 [[chapter]]
@@ -56,6 +59,8 @@ lessons = [
     "for",
     "comprehensions",
     "while",
+    "labels",
+    "building-lists",
 ]
 
 [[chapter]]
@@ -85,8 +90,10 @@ folder = "lib"
 lessons = [
     "streams",
     "json",
+    "json-constraint",
     "regex",
     "dates",
+    "files",
     "bytes",
 ]
 
@@ -98,11 +105,48 @@ lessons = [
     "receive",
     "tasks",
     "monitors",
+    "links",
     "servers",
     "timers",
     "supervisors",
     "servers-per-key",
+    "closing-servers",
     "topics",
+    "server-interfaces",
+    "extern-servers",
+]
+
+[[chapter]]
+title = "Larger programs"
+folder = "programs"
+lessons = [
+    "files",
+    "partial",
+    "tests",
+    "documentation",
+    "projects",
+]
+
+[[chapter]]
+title = "Running systems"
+folder = "running"
+lessons = [
+    "hot-code-reload",
+    "changing-state",
+    "migrate",
+    "releases",
+    "settings",
+]
+
+[[chapter]]
+title = "Databases and the web"
+folder = "web"
+lessons = [
+    "sql",
+    "query-parts",
+    "databases",
+    "web",
+    "middleware",
 ]
 
 [[chapter]]
@@ -111,6 +155,7 @@ folder = "beyond"
 lessons = [
     "erlang-and-elixir",
     "pure-functions",
+    "rust",
     "bit-operations",
     "what-next",
 ]

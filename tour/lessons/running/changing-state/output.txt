@@ -1,0 +1,5 @@
+0.1 => Till(cups: 2, note: "open")
+-- version 0.2 --
+Till: state kept (1 server(s))
+updated: Main, App, Till
+=> Till(cups: 3, tips: 0.5)

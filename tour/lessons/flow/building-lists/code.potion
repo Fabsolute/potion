@@ -1,0 +1,16 @@
+module Main {
+    function with_loop(limit: int): list<int> {
+        let squares: list<int> = [];
+        for (let n = 1; n <= limit; n++) {
+            squares = [n * n, ...squares];
+        }
+        return List.reverse(squares);
+    }
+
+    export function main(): (list<int>, list<int>) {
+        return (
+            with_loop(6),
+            [n in 1..6 -> n * n],
+        );
+    }
+}

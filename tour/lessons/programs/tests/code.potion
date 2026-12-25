@@ -1,0 +1,34 @@
+module Main {
+    export function main(): int {
+        return Fees.withdraw(1000, 300);
+    }
+}
+
+// file: Fees.potion
+module Fees {
+    function fee(amount: int): int -> amount / 100 + 1;
+
+    export function withdraw(balance: int, amount: int): int {
+        if (amount < 0) {
+            raise "the amount is negative";
+        }
+        return balance - amount - fee(amount);
+    }
+}
+
+// file: Fees.test.potion
+partial module Fees {
+    test "the fee grows with the amount" {
+        assert fee(100) == 2;
+        assert fee(500) > fee(100);
+    }
+
+    test "takes the fee too" {
+        assert withdraw(1000, 300) == 700;
+    }
+
+    test "refuses a negative amount" {
+        assert const Error((_, why)) = try withdraw(100, -5);
+        assert why == "the amount is negative";
+    }
+}

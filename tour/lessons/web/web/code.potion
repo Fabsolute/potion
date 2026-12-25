@@ -1,0 +1,30 @@
+use PotionWeb;
+
+struct Order(item: string, quantity: int = 1);
+
+struct Orders(): Controller {
+    export function show(c: Orders, id: string, req: Request): Http.Reply {
+        return id == "7" ? Http.json(Order("tea")) : Http.not_found("no order ${id}");
+    }
+
+    export function create(c: Orders, req: Request): Http.Reply {
+        const order = Http.body<Order>(req)?;
+        return Http.json(order, status: 201);
+    }
+}
+
+module Main {
+    function request(method: string, path: list<string>, body: string = "") {
+        const api = Router.routes({"orders": Orders()});
+        const response = Http.response(api(Request(method, path, {}, {}, body)));
+        IO.println("${response.status} ${response.body}");
+    }
+
+    export function main() {
+        request("GET", ["orders", "7"]);
+        request("GET", ["orders", "8"]);
+        request("POST", ["orders"], "{\"item\": \"cake\", \"quantity\": 2}");
+        request("POST", ["orders"], "{\"item\": \"cake\", \"quantity\": \"two\"}");
+        request("DELETE", ["orders", "7"]);
+    }
+}

@@ -36,13 +36,28 @@ cargo run --release -- serve
 `lessons/<chapter>/<lesson>/`, with three files:
 
 - `text.md`: the text. Its first line is the title (`# Servers`).
-- `code.potion`: the program. The tour runs `main` of the module that has one.
+- `code.potion`: the program. The tour runs `main` of the module that has one,
+  then its tests.
 - `output.txt`: what the program prints and returns. `check --write` makes it.
 
 ```bash
 cargo run --release -- check           # does every lesson still give its output.txt?
 cargo run --release -- check --write   # write the outputs anew, then read the diff
 ```
+
+A program can have more than one file, and more than one version. Lines of
+their own start them:
+
+```text
+// file: Shop/Prices.potion     (or schema.sql, Prices.test.potion)
+// version 0.2
+```
+
+The program begins in `main.potion`. The tour runs `main` of the first version,
+loads the next one into the running system as `potion start --watch` does, and
+runs its `main`. A version keeps the files it does not write again. A `.sql`
+file is the schema that queries are checked against, and `use PotionWeb;` brings
+in [the web package](../packages/web). `src/parts.rs` has the rules.
 
 Run `prepare` and `check` after a change to the language, the built-in library
 or the compiler's messages. The Docker build runs both too, and fails if a
@@ -138,7 +153,7 @@ program:
 - Landlock: it can read Erlang and the system's libraries, and write only in
   its folder
 - seccomp: no sockets, no namespaces, no tracing of other processes
-- limits: 10 seconds, 256 MB of memory, 128 KB of output
+- limits: 10 seconds, 256 MB of memory for all of its processes together, 128 KB of output
 
 The server gives each address 20 runs and then one every two seconds, and lets
 it use half of the slots at the same time.

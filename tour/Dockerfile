@@ -5,6 +5,7 @@ WORKDIR /potion
 COPY Cargo.toml Cargo.lock ./
 COPY src src
 COPY lib lib
+COPY packages/web/src packages/web/src
 COPY tour/Cargo.toml tour/Cargo.lock tour/build.rs tour/
 COPY tour/src tour/src
 COPY tour/runtime tour/runtime

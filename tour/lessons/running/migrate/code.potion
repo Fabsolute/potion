@@ -1,0 +1,41 @@
+module Main {
+    export function main(): int {
+        App.start();
+        App.Till.add(380);
+        return App.Till.total();
+    }
+}
+
+// file: App.potion
+supervisor App(strategy: #one_for_one) {
+    Till();
+}
+
+// file: Till.potion
+server Till(cents: int = 0) {
+    export cast add(till: Till, cents: int): Till -> {...till, cents: till.cents + cents};
+    export call total(till: Till): int -> till.cents;
+}
+
+// version 0.2
+module Main {
+    export function main(): float {
+        App.Till.add(1.2);
+        return App.Till.total();
+    }
+}
+
+// file: Till.potion
+server Till(euros: float = 0.0) {
+    migrate 0.1 to 0.2 {
+        upgrade euros(cents: int): float {
+            return cents / 100.0;
+        }
+        downgrade cents(euros: float): int {
+            return Float.round(euros * 100.0);
+        }
+    }
+
+    export cast add(till: Till, euros: float): Till -> {...till, euros: till.euros + euros};
+    export call total(till: Till): float -> till.euros;
+}

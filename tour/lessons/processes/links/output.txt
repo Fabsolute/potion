@@ -1,0 +1,2 @@
+error: Error in process <0.87.0> with exit value:, {<<"the oven is on fire">>,[{'Potion.Main','-kitchen/0-fun-0-',0,[{file,"main.potion"},{line,5}]}]}
+=> "the kitchen is gone: the oven is on fire"

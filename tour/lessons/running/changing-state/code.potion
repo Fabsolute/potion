@@ -1,0 +1,32 @@
+module Main {
+    export function main(): Till {
+        App.start();
+        App.Till.sell(2);
+        return App.Till.show();
+    }
+}
+
+// file: App.potion
+supervisor App(strategy: #one_for_one) {
+    Till();
+}
+
+// file: Till.potion
+server Till(cups: int = 0, note: string = "open") {
+    export cast sell(till: Till, cups: int): Till -> {...till, cups: till.cups + cups};
+    export call show(till: Till): Till -> till;
+}
+
+// version 0.2
+module Main {
+    export function main(): Till {
+        App.Till.sell(1);
+        return App.Till.show();
+    }
+}
+
+// file: Till.potion
+server Till(cups: int = 0, tips: float = 0.5) {
+    export cast sell(till: Till, cups: int): Till -> {...till, cups: till.cups + cups};
+    export call show(till: Till): Till -> till;
+}

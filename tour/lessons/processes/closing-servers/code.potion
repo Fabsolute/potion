@@ -1,0 +1,31 @@
+server Cart(user: string, items: list<string> = []) {
+    export call add(cart: Cart, item: string): (int, Cart) {
+        const items = [item, ...cart.items];
+        return (List.length(items), {...cart, items: items});
+    }
+
+    function terminate(cart: Cart, reason: ExitReason) {
+        const why = match (reason) {
+            #normal -> "idle",
+            #shutdown -> "stopped",
+            _ -> "crashed",
+        };
+        IO.println("${cart.user}'s cart is ${why}: ${String.join(cart.items, ", ")}");
+    }
+}
+
+supervisor App(strategy: #one_for_one) {
+    Cart(user: _) idle_timeout 100;
+}
+
+module Main {
+    export function main(): (int, int, int) {
+        App.start();
+        const one = App.Cart("ada").add("tea");
+        const two = App.Cart("ada").add("cake");
+        sleep(300);
+        const three = App.Cart("ada").add("milk");
+        App.Cart.stop("ada");
+        return (one, two, three);
+    }
+}
