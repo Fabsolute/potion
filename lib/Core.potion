@@ -184,3 +184,94 @@ module Core {
     /// A value, or nothing. `Ok` rather than a `Some`, so that `?` works on it.
     export type Option<T> = Ok(T) | #none;
 }
+
+// For the run-time modules below.
+extern module erlang {
+    unchecked function whereis(name: atom): unknown;
+    unchecked function process_info(process: pid<void>, item: atom): unknown;
+    unchecked function register(name: atom, process: pid<void>): bool;
+    unchecked function unlink(process: pid<void>): bool;
+    unchecked function exit(process: pid<void>, reason: atom): bool;
+    // Never returns.
+    unchecked function error(reason: unknown): unknown;
+}
+extern module "Potion.erlang@" as Erl {
+    unchecked function attempt(work: () => unknown): Result<unknown, (atom, unknown, unknown)>;
+    // Never returns: the failure is raised again.
+    unchecked function reraise(failure: (atom, unknown, unknown)): unknown;
+}
+
+// Extern servers: a library's process (a database pool, a web server) that
+// Potion starts and reaches by the name it is registered under.
+//
+// `extern server Database(...) { function start(state, name) ... }`
+// compiles to 'Potion.Database', where the extern server's own `start` is
+// 'start@extern' and
+//   'start@'(Name, State) ->
+//       'Potion.extern@':start(Name, fun() -> 'start@extern'(State, Name) end).
+//   start(State) ->
+//       'Potion.extern@':alone('Potion.Database', 'Potion.Database@',
+//                              fun() -> 'start@extern'(State, 'Potion.Database@') end).
+// A supervisor's child `Database(...) as Db` starts with
+// 'Potion.Database':'start@'('Potion.App.Db', State), in the supervisor's
+// own process: the library's process is its child, with no other process
+// in between.
+module "Potion.extern@" {
+    // Starts the library's process under `name`: `{ok, Pid}` or `{error,
+    // `Reason}`, as a supervisor expects. `run` runs the extern server's
+    // `start` in the calling process, which the new process is linked to. A
+    // name in use is an error. Once started, a process without a name is
+    // registered under `name`, unless the library registered `name` itself
+    // (maybe for another of its processes).
+    export function start(name: atom, run: () => unknown): unknown {
+        const running = erlang.whereis(name);
+        if (running != #undefined) {
+            return (#error, (#already_started, running));
+        }
+        const started = run();
+        return match (started) {
+            (#ok, process: pid<void>) -> named(name, process, started),
+            (#error, _) -> started,
+            _ -> (#error, (#bad_start, started)),
+        };
+    }
+
+    function named(name: atom, process: pid<void>, started: unknown): unknown {
+        if (erlang.whereis(name) != #undefined) {
+            return started;
+        }
+        return match (erlang.process_info(process, #registered_name)) {
+            // (It may end in between: its supervisor sees that.)
+            [] -> registered(name, process, started),
+            // Registered under a name of the library's own: `name` would
+            // reach nothing (`start` should give the library its `name`).
+            (#registered_name, other) -> refused(process, other),
+            // Ended already: its supervisor sees that.
+            _ -> started,
+        };
+    }
+
+    function registered(name: atom, process: pid<void>, started: unknown): unknown {
+        return match (Erl.attempt(() => erlang.register(name, process))) {
+            (#error, (#error, #badarg, _)) -> started,
+            (#error, failure) -> Erl.reraise(failure),
+            _ -> started,
+        };
+    }
+
+    function refused(process: pid<void>, other: unknown): unknown {
+        erlang.unlink(process);
+        erlang.exit(process, #kill);
+        return (#error, (#registered_as, other));
+    }
+
+    // `Database.start(...)`: started on its own, under `name` (one at a
+    // time); gives the name, or raises if it cannot start.
+    export function alone(server: atom, name: atom, run: () => unknown): unknown {
+        return match (start(name, run)) {
+            (#ok, _) -> name,
+            (#error, reason) -> erlang.error((#server_start_failed, server, reason)),
+            other -> erlang.error((#case_clause, other)),
+        };
+    }
+}

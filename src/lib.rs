@@ -1231,10 +1231,6 @@ fn runtime_outputs<'a>(outputs: impl Iterator<Item = &'a CompileOutput> + Clone,
     if outputs.clone().any(|o| o.forms.contains(&helper)) {
         runtimes.push(runtime(codegen::ERLANG_HELPER_MODULE, codegen::ERLANG_HELPER_FORMS, "erlang.erl"));
     }
-    let externs = format!("'{}'", codegen::EXTERN_MODULE);
-    if outputs.clone().any(|o| o.forms.contains(&externs)) {
-        runtimes.push(runtime(codegen::EXTERN_MODULE, codegen::EXTERN_FORMS, "extern.erl"));
-    }
     runtimes
 }
 

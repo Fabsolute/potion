@@ -1779,11 +1779,9 @@ pub const TOPIC_MODULE: &str = "Potion.topic@";
 /// The module, as the `.abstr` contents of a build output.
 pub const TOPIC_FORMS: &str = include_str!("runtime/topic.forms");
 
-/// The run-time module of extern servers (see src/runtime/extern.erl).
+/// The run-time module of extern servers (`module "Potion.extern@"` in
+/// lib/Core.potion).
 pub const EXTERN_MODULE: &str = "Potion.extern@";
-
-/// [`EXTERN_MODULE`] as abstract format.
-pub const EXTERN_FORMS: &str = include_str!("runtime/extern.forms");
 
 /// What an extern server's own `start` is called on the BEAM: `start/1` is
 /// `Database.start(...)`.
@@ -2108,7 +2106,7 @@ fn handle_info(module: &Module, checkers: &Checkers) -> Vec<String> {
 /// a name (a supervisor's child: its path), and `start/1`,
 /// `Database.start(...)`, which starts one on its own under
 /// `'Potion.Database@'` (a name no path has). Both go through
-/// src/runtime/extern.erl; its own `start` is [`EXTERN_START`].
+/// `Potion.extern@` (lib/Core.potion); its own `start` is [`EXTERN_START`].
 fn extern_server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
     let l = module.span.line.max(1);
     let m = beam_module(&module.name);

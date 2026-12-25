@@ -6265,7 +6265,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("erlang", potion::codegen::ERLANG_HELPER_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("extern", potion::codegen::EXTERN_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("erlang", potion::codegen::ERLANG_HELPER_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
@@ -6328,6 +6328,11 @@ fn extern_servers() {
             // ... and the next one cannot start under it.
             "try 'Potion.Probe':rooms(), false catch error:{server_start_failed, 'Potion.Rooms', {already_started, Running}} -> Running =:= whereis('Potion.Rooms@') end",
             "begin exit(whereis('Potion.Rooms@'), kill), timer:sleep(20), whereis('Potion.Rooms@') =:= undefined end",
+            // A start that gives neither `{ok, Pid}` nor `{error, _}`; the
+            // library's own error is not wrapped.
+            "'Potion.extern@':start(odd_start, fun() -> weird end) =:= {error, {bad_start, weird}} andalso \
+             'Potion.extern@':start(odd_start, fun() -> {ok, not_a_pid} end) =:= {error, {bad_start, {ok, not_a_pid}}} andalso \
+             'Potion.extern@':start(odd_start, fun() -> {error, own} end) =:= {error, own}",
             // A starter that ends for another reason takes it along.
             "begin Self = self(), spawn(fun() -> 'Potion.Probe':rooms(), Self ! started, exit(shutdown) end), receive started -> ok end, \
              timer:sleep(50), whereis('Potion.Rooms@') =:= undefined end",
