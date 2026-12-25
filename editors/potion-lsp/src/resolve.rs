@@ -348,6 +348,17 @@ impl Resolved {
         name.starts_with(|c: char| c.is_ascii_uppercase()).then_some(name)
     }
 
+    /// [`member`](Self::member) where the name is called (`name(`): a
+    /// server's handler before its field of that name
+    /// (`Basket("ada").items()` with `items: int` and `call items`).
+    pub fn member_called(&self, short: &str, name: &str, called: bool) -> Option<usize> {
+        let handler = called
+            .then(|| self.structs.get(short))
+            .flatten()
+            .and_then(|sd| sd.functions.iter().find(|(n, _)| n == name).map(|(_, s)| *s));
+        handler.or_else(|| self.member(short, name))
+    }
+
     /// Member `name` of struct `short` (a field or function), or for a
     /// supervisor the entry at path `name` (`PaymentsEu.Ledger`).
     pub fn member(&self, short: &str, name: &str) -> Option<usize> {
@@ -644,7 +655,8 @@ impl Resolved {
             Some(_) => {
                 // (its own, or an interface's default)
                 let short = st.rsplit('.').next().unwrap_or(st).to_string();
-                if let Some(id) = self.member(&short, name) {
+                let called = self.tokens.get(t + 1).is_some_and(|n| n.text == "(");
+                if let Some(id) = self.member_called(&short, name, called) {
                     self.refs.insert(t, id);
                 } else if let Some(i) = self.structs[&short].implements.iter().find(|i| self.other_interfaces.get(*i).is_some_and(|fs| fs.iter().any(|f| f == name))) {
                     // a default of an interface in another file

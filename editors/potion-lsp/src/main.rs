@@ -1211,8 +1211,9 @@ fn remote_target(
     // A struct: the struct itself, or one of its fields or functions.
     let short = module.rsplit('.').next().unwrap_or(&module);
     if let Some(sd) = tr.local_struct(short).filter(|_| tr.struct_full(short).as_deref() == Some(module.as_str())) {
+        let called = r.tokens.get(tok + 1).is_some_and(|n| n.text == "(");
         let sym = match &function {
-            Some(f) => match tr.member(short, f) {
+            Some(f) => match tr.member_called(short, f, called) {
                 Some(s) => s,
                 // a default of an interface in yet another file
                 None => {
@@ -1504,6 +1505,7 @@ fn keyed_items(c: &resolve::Child) -> Vec<CompletionItem> {
         kind: Some(CompletionItemKind::FUNCTION),
         detail: Some(detail),
         documentation: Some(Documentation::String(doc.into())),
+        data: Some(serde_json::json!("keyed")),
         ..Default::default()
     })
     .collect()
@@ -1568,18 +1570,19 @@ fn database_call_at(text: &str, path: Option<&Path>, line0: usize, col: usize) -
         end += 1;
     }
     let name: String = chars[start..end].iter().collect();
-    if start == 0 || chars[start - 1] != '.' || !matches!(name.as_str(), "all" | "one" | "run" | "transaction") {
+    if start == 0 || chars[start - 1] != '.' || !matches!(name.as_str(), "all" | "one" | "run" | "transaction" | "find" | "keys" | "start" | "stop") {
         return None;
     }
     let character = chars[..end].iter().map(|c| c.len_utf16()).sum::<usize>() as u32;
     let uri = path.and_then(path_to_uri).or_else(|| "file:///untitled.potion".parse().ok())?;
     let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri }, position: Position::new(line0 as u32, character) };
-    dot_completions(text, path, &tdp)?.into_iter().find(|i| i.label == name && i.data == Some(serde_json::json!("sql-database")))
+    dot_completions(text, path, &tdp)?
+        .into_iter()
+        .find(|i| i.label == name && (i.data == Some(serde_json::json!("sql-database")) || i.data == Some(serde_json::json!("keyed"))))
 }
 
 /// After `App.on(node).`: the entries of supervisor `sup` that another node
-/// gives (docs/nodes.md), not yet a server opened per key, a topic or an
-/// extern server.
+/// gives (docs/nodes.md): not a topic or an extern server.
 fn on_node_entries(text: &str, path: Option<&Path>, r: &resolve::Resolved, sup: &str) -> Option<Vec<CompletionItem>> {
     let is_sup = match r.local_struct(sup) {
         Some(sd) => sd.kind == resolve::DeclKind::Supervisor,
@@ -1598,7 +1601,7 @@ fn on_node_entries(text: &str, path: Option<&Path>, r: &resolve::Resolved, sup: 
                 Some(sd) => sd.external,
                 None => struct_file(path, r, t).is_some_and(|(_, tr)| tr.local_struct(t).is_some_and(|sd| sd.external)),
             });
-        matches!(i.kind, Some(CompletionItemKind::FIELD | CompletionItemKind::MODULE)) && !d.starts_with("Topic<") && !d.contains(" by ") && !extern_server
+        matches!(i.kind, Some(CompletionItemKind::FIELD | CompletionItemKind::MODULE)) && !d.starts_with("Topic<") && !extern_server
     });
     Some(items)
 }
@@ -3106,6 +3109,13 @@ fn database_definition(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<
     let line0 = tdp.position.line as usize;
     let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
     let item = database_call_at(text, path.as_deref(), line0, col)?;
+    // `App.Basket.keys()`: where the entry is listed.
+    if item.data == Some(serde_json::json!("keyed")) {
+        let tokens: Vec<potion_fmt::Token> = potion_fmt::tokenize(text).ok()?.into_iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
+        let k = tokens.iter().position(|t| t.line == line0 + 1 && t.col <= col && col <= t.col + t.text.chars().count() && t.text == item.label)?;
+        let receiver = tokens.get(k.checked_sub(2)?)?;
+        return callee_definition(docs, &tdp.text_document.uri, text, receiver);
+    }
     if item.label == "transaction" {
         return None;
     }
@@ -3340,7 +3350,7 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
             || r.remote.get(&(tok - 2)).is_some_and(|(_, f)| f.is_none());
         if known {
             return Some(markdown(format!(
-                "{sup}.on(node: node)\n\nThe servers of `{sup}` on another node: `{sup}.on(node).Name` is that node's `{sup}.Name`, a server like any other, and nested paths go on (`.Pay.Ledger`). Not yet a server opened per key, a topic or an extern server (see docs/nodes.md)."
+                "{sup}.on(node: node)\n\nThe servers of `{sup}` on another node: `{sup}.on(node).Name` is that node's `{sup}.Name`, a server like any other, and nested paths go on (`.Pay.Ledger`); a server opened per key too (`.Cart(42)`, `.Cart.keys()`). Not yet a topic or an extern server (see docs/nodes.md)."
             )));
         }
     }
@@ -5517,7 +5527,12 @@ mod tests {
         let c = typing.lines().nth(line).unwrap().len();
         let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///N.potion".parse().unwrap() }, position: Position::new(line as u32, c as u32) };
         let labels: Vec<String> = dot_completions(&typing, None, &tdp).unwrap().into_iter().map(|i| i.label).collect();
-        assert_eq!(labels, ["Payments", "Books"]);
+        assert_eq!(labels, ["Payments", "Cart", "Books"]);
+        // a server opened per key, through a node: its calls, and its handlers
+        let keyed = src.replace("return Shop.on(n).Payments.Ledger.total();", "return List.length(Shop.on(n).Cart.keys()) + Shop.on(n).Cart(\"a\").size();");
+        let col = |s: &str| keyed.lines().nth(line).unwrap().find(s).unwrap();
+        assert_eq!(hover_text(&keyed, line, col("keys") + 1).as_deref(), Some("keys(): list<key>"));
+        assert_eq!(hover_text(&keyed, line, col("size") + 1).as_deref(), Some("export call size(s: Cart): int"));
     }
 
     #[test]
