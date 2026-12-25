@@ -25,6 +25,7 @@ lessons = [
     "named-arguments",
     "clauses",
     "typed-clauses",
+    "constants",
     "lambdas",
     "as-const",
     "rest-types",

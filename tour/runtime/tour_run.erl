@@ -178,5 +178,13 @@ cut(Text) ->
     end.
 
 answer(Map) ->
+    logged(),
     io:put_chars([$\n, 31, json:encode(Map), $\n]),
     halt(0).
+
+%% The VM gives errors of processes to `logger`, which gives them to the
+%% handler, which prints them: waits for each in turn, so that the last ones
+%% are not lost, or printed after the answer.
+logged() ->
+    catch sys:get_status(logger, 1000),
+    catch logger_std_h:filesync(default).
