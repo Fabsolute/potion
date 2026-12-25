@@ -8,6 +8,7 @@
 (parameter_list ")" @end) @indent
 (argument_list ")" @end) @indent
 (extern_body "}" @end) @indent
+(extern_sql "}" @end) @indent
 (list "]" @end) @indent
 (list_comprehension "]" @end) @indent
 (map_comprehension "}" @end) @indent
