@@ -122,13 +122,17 @@ fn runs_programs() {
 #[test]
 fn has_every_runtime_module() {
     let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let has = |module: &str| assert!(here.join(format!("target/ebin/{module}.beam")).is_file(), "{module} is not there: run `prepare`");
+    // Written in Erlang, and in Potion.
     for file in std::fs::read_dir(here.join("../src/runtime")).unwrap() {
         let file = file.unwrap().path();
-        let name = file.file_stem().unwrap().to_str().unwrap();
-        // (Those of `potion test` and `potion start --watch`.)
-        if file.extension().is_some_and(|e| e == "forms") && !["test", "watch"].contains(&name) {
-            assert!(here.join(format!("target/ebin/Potion.{name}@.beam")).is_file(), "add {name} to `prepare` in src/program.rs, then run it");
+        if file.extension().is_some_and(|e| e == "forms") {
+            has(&format!("Potion.{}@", file.file_stem().unwrap().to_str().unwrap()));
         }
+    }
+    for file in std::fs::read_dir(here.join("../lib")).unwrap() {
+        let Ok(text) = std::fs::read_to_string(file.unwrap().path()) else { continue };
+        text.lines().filter_map(|l| l.strip_prefix("module \"")?.split('"').next()).for_each(has);
     }
 }
 

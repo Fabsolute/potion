@@ -184,6 +184,10 @@ fn become_erlang(erlexec: &Path, ebin: &Path, work: &Path, text: String, compile
     Err(format!("{}: {error}", erlexec.display()))
 }
 
+/// The run-time modules written in Erlang (build.rs). Those written in Potion
+/// come with the lib.
+const RUNTIME: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/runtime.rs"));
+
 /// `potion-tour prepare <ebin>`: compiles the lib, the run-time modules and
 /// tour_run.erl, once, when the server is built.
 pub fn prepare(ebin: &Path) -> Result<(), String> {
@@ -197,20 +201,7 @@ pub fn prepare(ebin: &Path) -> Result<(), String> {
     for o in outputs.iter().filter(|o| o.lib && !o.forms.is_empty()) {
         files.push(potion::write_forms(o, &work).map_err(io)?);
     }
-    use potion::codegen as c;
-    for (module, forms) in [
-        ("Potion.keyed@", c::KEYED_FORMS),
-        ("Potion.topic@", c::TOPIC_FORMS),
-        ("Potion.extern@", c::EXTERN_FORMS),
-        ("Potion.monitor@", c::MONITOR_FORMS),
-        ("Potion.num@", c::NUM_FORMS),
-        ("Potion.iface@", c::IFACE_FORMS),
-        ("Potion.task@", c::TASK_FORMS),
-        ("Potion.json@", c::JSON_FORMS),
-        ("Potion.sql@", c::SQL_FORMS),
-        ("Potion.migrate@", potion::migrate::FORMS),
-        ("Potion.repl@", potion::repl::FORMS),
-    ] {
+    for (module, forms) in RUNTIME {
         let file = work.join(format!("{module}.abstr"));
         std::fs::write(&file, forms).map_err(io)?;
         files.push(file);
