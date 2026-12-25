@@ -6493,3 +6493,40 @@ supervisor Site(strategy: #rest_for_one) {
             (identifier))
           (argument_list))
         (identifier)))))
+
+================================================================================
+Use of functions and names with as
+================================================================================
+
+use Json.decode;
+use Json.name as json;
+use PotionWeb as Web;
+use PotionWeb.Http as H;
+
+module M {
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (use_declaration
+    (path
+      (identifier)
+      (identifier)))
+  (use_declaration
+    (path
+      (identifier)
+      (identifier))
+    (identifier))
+  (use_declaration
+    (path
+      (identifier))
+    (identifier))
+  (use_declaration
+    (path
+      (identifier)
+      (identifier))
+    (identifier))
+  (module_declaration
+    (identifier)
+    (module_body)))
