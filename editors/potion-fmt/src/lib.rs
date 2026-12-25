@@ -330,31 +330,45 @@ fn sql_end(chars: &[char], mut i: usize) -> Option<usize> {
     }
 }
 
+/// The end of the string whose text starts at `i` (after its `"`): past
+/// its `${...}`, with strings and their own `${...}` inside, kept on a
+/// stack rather than one call per level.
 fn string_end(chars: &[char], mut i: usize) -> Option<usize> {
+    // `Some(depth)`: inside a `${...}`, with its `{` depth; `None`: a string.
+    let mut stack: Vec<Option<usize>> = vec![None];
     loop {
-        match chars.get(i)? {
-            '\n' => return None,
-            '\\' => i += 2,
-            '"' => return Some(i + 1),
-            '$' if chars.get(i + 1) == Some(&'{') => {
-                i += 2;
-                let mut depth = 1;
-                while depth > 0 {
-                    match chars.get(i)? {
-                        '\n' => return None,
-                        '"' => {
-                            i = string_end(chars, i + 1)?;
-                            continue;
-                        }
-                        '{' => depth += 1,
-                        '}' => depth -= 1,
-                        _ => {}
+        let c = *chars.get(i)?;
+        if c == '\n' {
+            return None;
+        }
+        match stack.last_mut()? {
+            None => match c {
+                '\\' => i += 1,
+                '"' => {
+                    stack.pop();
+                    if stack.is_empty() {
+                        return Some(i + 1);
                     }
+                }
+                '$' if chars.get(i + 1) == Some(&'{') => {
+                    stack.push(Some(1));
                     i += 1;
                 }
-            }
-            _ => i += 1,
+                _ => {}
+            },
+            Some(depth) => match c {
+                '"' => stack.push(None),
+                '{' => *depth += 1,
+                '}' => {
+                    *depth -= 1;
+                    if *depth == 0 {
+                        stack.pop();
+                    }
+                }
+                _ => {}
+            },
         }
+        i += 1;
     }
 }
 
@@ -1804,5 +1818,18 @@ return n;
         let out = format(src).unwrap();
         assert_eq!(out, src);
         assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn deep_strings_in_interpolation() {
+        // 20,000 strings inside `${...}`: one string token, read without a
+        // call per level (the compiler stops at 30 with an error).
+        let mut s = "\"x\"".to_string();
+        for _ in 0..20_000 {
+            s = format!("\"${{{s}}}\"");
+        }
+        let src = format!("module M {{\n    function f(): string {{\n        return {s};\n    }}\n}}\n");
+        let out = std::thread::Builder::new().stack_size(256 << 10).spawn(move || (format(&src).unwrap() == src, tokenize(&src).unwrap().len())).unwrap().join().unwrap();
+        assert_eq!(out, (true, 15));
     }
 }

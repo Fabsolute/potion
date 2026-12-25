@@ -941,9 +941,16 @@ fn is_ident(t: &Token) -> bool {
 /// code inside a string's `${...}` as tokens at their own columns, so that
 /// its names resolve like any other.
 pub fn expand_strings(tokens: Vec<Token>) -> Vec<Token> {
+    expand_strings_in(tokens, 0)
+}
+
+/// [`expand_strings`] for code `depth` strings deep. Past the compiler's
+/// limit (`nesting::MAX`, an error there) a string stays whole: one call
+/// per level would overflow the stack.
+fn expand_strings_in(tokens: Vec<Token>, depth: usize) -> Vec<Token> {
     let mut out = Vec::with_capacity(tokens.len());
     for t in tokens {
-        if t.kind != Kind::Str || !t.text.contains("${") {
+        if t.kind != Kind::Str || !t.text.contains("${") || depth >= potion::nesting::MAX {
             out.push(t);
             continue;
         }
@@ -967,32 +974,16 @@ pub fn expand_strings(tokens: Vec<Token>) -> Vec<Token> {
             match chars[i] {
                 '\\' => i += 2,
                 '$' if chars.get(i + 1) == Some(&'{') => {
-                    // The code: up to the matching `}`, past strings inside.
+                    // The code: up to the matching `}`, past strings inside
+                    // (and their own `${...}`).
                     let code_start = i + 2;
-                    let mut k = code_start;
-                    let mut depth = 1;
-                    let mut in_str = false;
-                    while k < chars.len() {
-                        match chars[k] {
-                            '\\' if in_str => k += 1,
-                            '"' => in_str = !in_str,
-                            '{' if !in_str => depth += 1,
-                            '}' if !in_str => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                        k += 1;
-                    }
+                    let k = interpolation_end(&chars, code_start);
                     out.push(piece(text_start, code_start, first));
                     first = false;
                     let code: String = chars[code_start..k.min(chars.len())].iter().collect();
                     if let Ok(inner) = potion_fmt::tokenize(&code) {
                         let (line, col) = at(code_start);
-                        for mut c in expand_strings(inner) {
+                        for mut c in expand_strings_in(inner, depth + 1) {
                             // (`c.line` counts from 1 in the code)
                             if c.line == 1 {
                                 c.col += col;
@@ -1011,6 +1002,44 @@ pub fn expand_strings(tokens: Vec<Token>) -> Vec<Token> {
         out.push(piece(text_start, chars.len(), first));
     }
     out
+}
+
+/// The `}` that closes the `${` whose code starts at `start` (or the end):
+/// strings inside are skipped, with their own `${...}` in them.
+fn interpolation_end(chars: &[char], start: usize) -> usize {
+    // Open code (with its `{` depth) and strings, innermost last.
+    enum Open {
+        Code(usize),
+        Str,
+    }
+    let mut stack = vec![Open::Code(1)];
+    let mut k = start;
+    while k < chars.len() {
+        match (stack.last_mut(), chars[k]) {
+            (Some(Open::Str), '\\') => k += 1,
+            (Some(Open::Str), '"') => {
+                stack.pop();
+            }
+            (Some(Open::Str), '$') if chars.get(k + 1) == Some(&'{') => {
+                stack.push(Open::Code(1));
+                k += 1;
+            }
+            (Some(Open::Code(_)), '"') => stack.push(Open::Str),
+            (Some(Open::Code(d)), '{') => *d += 1,
+            (Some(Open::Code(d)), '}') => {
+                *d -= 1;
+                if *d == 0 {
+                    stack.pop();
+                    if stack.is_empty() {
+                        return k;
+                    }
+                }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    chars.len()
 }
 
 pub fn resolve(text: &str) -> Option<Resolved> {
@@ -2228,6 +2257,33 @@ pub fn lib_pattern(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strings_inside_interpolation() {
+        // A string with its own `${...}` inside the code: `x` is the parameter.
+        let src = "module M {\n    function f(x: int): string {\n        return \"a ${g(\"b ${x} }\")} c\";\n    }\n}\n";
+        let col = src.lines().nth(2).unwrap().find("${x}").unwrap() + 2;
+        assert_eq!(defn(src, 2, col), Some((1, 15)));
+    }
+
+    #[test]
+    fn deep_interpolation_stops_at_the_limit() {
+        // 20,000 strings inside `${...}`: no call per level past
+        // `nesting::MAX`, where the compiler gives its error.
+        let mut s = "\"x\"".to_string();
+        for _ in 0..20_000 {
+            s = format!("\"${{{s}}}\"");
+        }
+        let src = format!("module M {{\n    function f(): string {{\n        return {s};\n    }}\n}}\n");
+        let tokens = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || expand_strings(potion_fmt::tokenize(&src).unwrap()).len())
+            .unwrap()
+            .join()
+            .unwrap();
+        // `"${`, then one level of code more for each level up to the limit
+        assert!(tokens < 20 + 3 * potion::nesting::MAX, "{tokens}");
+    }
 
     fn defn(src: &str, line0: usize, col: usize) -> Option<(usize, usize)> {
         let r = resolve(src).unwrap();
