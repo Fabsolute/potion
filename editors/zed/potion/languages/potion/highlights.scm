@@ -293,3 +293,13 @@
   (#match? @constant "^[A-Z][A-Z0-9_]*[A-Z0-9]$"))
 (const_declaration name: (identifier) @constant)
 (constant_pattern name: (identifier) @constant)
+((field_name) @constant
+  (#match? @constant "^[A-Z][A-Z0-9_]*[A-Z0-9]$"))
+; (but a module or a type in capitals stays one: `IO.puts`, `: URI`)
+(remote_function module: (identifier) @type)
+(constant_pattern module: (identifier) @type)
+(type (identifier) @type)
+(path (identifier) @type)
+(module_declaration name: (identifier) @type)
+(extern_module name: (identifier) @type)
+(struct_declaration name: (identifier) @type)
