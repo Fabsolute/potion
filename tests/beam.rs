@@ -8533,6 +8533,74 @@ fn extern_server_updates() {
 }
 
 #[test]
+fn migrate_converts_nested_struct_values_once() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // A struct value inside a struct value inside the state: its block runs
+    // once, going up and going down.
+    let root = out_dir("migrate_nested");
+    let project = |dir: &str, version: &str, src: &str| -> PathBuf {
+        let d = root.join(dir);
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        std::fs::write(d.join("potion.toml"), format!("[project]\nname = \"wallet\"\nversion = \"{version}\"\n")).unwrap();
+        std::fs::write(d.join("src/wallet.potion"), src).unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).arg("build").current_dir(&d).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        d.join("_build")
+    };
+    let v1 = project(
+        "v1",
+        "0.1",
+        "struct Item(name: string, cents: int) { }\n\
+         struct Box(item: Item, n: int) { }\n\
+         server Wallet(boxes: list<Box> = []) {\n\
+             export cast add(w: Wallet, cents: int): Wallet { return {...w, boxes: [Box(item: Item(name: \"x\", cents: cents), n: 1), ...w.boxes]}; }\n\
+             export call cents(w: Wallet): list<int> { return List.map(w.boxes, (b) => b.item.cents); }\n\
+         }\n\
+         module Main { export function go(): server<Wallet> { return Wallet.start_detached(); } }\n",
+    );
+    let v2 = project(
+        "v2",
+        "0.2.0",
+        "extern module erlang { function round(x: float): int; }\n\
+         struct Item(name: string, euros: float) {\n\
+             migrate 0.1 to 0.2 {\n\
+                 upgrade euros(cents: int): float { return cents / 100.0; }\n\
+                 downgrade cents(euros: float): int { return erlang.round(euros * 100.0); }\n\
+             }\n\
+         }\n\
+         struct Box(item: Item, n: int) { }\n\
+         server Wallet(boxes: list<Box> = []) {\n\
+             export call euros(w: Wallet): list<float> { return List.map(w.boxes, (b) => b.item.euros); }\n\
+         }\n\
+         module Main { export function go(): server<Wallet> { return Wallet.start_detached(); } }\n",
+    );
+    let load = |path: &Path| {
+        format!(
+            "code:add_patha(\"{}\"), [begin code:purge(M), {{module, M}} = code:load_file(M) end || M <- ['Potion.Item', 'Potion.Box', 'Potion.Wallet']]",
+            path.display()
+        )
+    };
+    let script = format!(
+        "code:add_patha(\"{v1}\"), P = 'Potion.Main':go(), ok = 'Potion.Wallet':add(P, 250), \
+         ok = sys:suspend(P), code:del_path(\"{v1}\"), {up}, \
+         io:format(\"~p~n\", [sys:change_code(P, 'Potion.Wallet', \"0.1.0\", {{potion, <<\"0.1.0\">>, <<\"0.2.0\">>}})]), \
+         ok = sys:resume(P), io:format(\"~p~n\", [catch 'Potion.Wallet':euros(P)]), \
+         S = sys:get_state(P), \
+         io:format(\"~p~n\", [element(1, 'Potion.migrate@':convert('Potion.Wallet', down, <<\"0.2.0\">>, <<\"0.1.0\">>, S, keep))]), \
+         halt()",
+        v1 = v1.display(),
+        up = load(&v2),
+    );
+    let o = Command::new("erl").args(["-noshell", "-eval", &script]).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).to_string();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines, ["ok", "[2.5]", "ok"], "{out}{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[test]
 fn migrate_block_params_come_from_the_older_state() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

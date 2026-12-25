@@ -60,19 +60,20 @@ get(F, S) ->
         _ -> throw({potion_migrate, {missing_field, F}})
     end.
 
-%% Struct values anywhere in a field's value (lists, tuples, maps).
+%% Struct values anywhere in a field's value (lists, tuples, maps). A
+%% struct's own blocks see its fields as they are, then `convert` converts
+%% the struct values in them (once: they are not converted before).
 inner(F, #{'__struct__' := Name} = V, Dir, From, To) when is_atom(Name) ->
-    V1 = maps:map(fun('__struct__', X) -> X; (_, X) -> inner(F, X, Dir, From, To) end, V),
     Mod = struct_module(Name),
     _ = code:ensure_loaded(Mod),
     case erlang:function_exported(Mod, '$potion_migrations', 0) of
         true ->
             T = case Dir of up -> own; down -> keep end,
-            case convert(Mod, Dir, From, To, V1, T) of
+            case convert(Mod, Dir, From, To, V, T) of
                 {ok, V2} -> V2;
                 {error, {potion_migrate, Why}} -> throw({potion_migrate, {field, F, Why}})
             end;
-        false -> V1
+        false -> maps:map(fun('__struct__', X) -> X; (_, X) -> inner(F, X, Dir, From, To) end, V)
     end;
 inner(F, V, Dir, From, To) when is_map(V) ->
     maps:map(fun(_, X) -> inner(F, X, Dir, From, To) end, V);
