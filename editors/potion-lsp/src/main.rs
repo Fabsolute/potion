@@ -2413,6 +2413,41 @@ fn match_case_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPos
     Some(items)
 }
 
+/// Whether the `(` at `open` starts a topic's arguments: `Topic<K, M>(`.
+fn topic_arguments_at(tokens: &[potion_fmt::Token], open: usize) -> bool {
+    if open == 0 || tokens[open - 1].text != ">" {
+        return false;
+    }
+    let mut d = 0i32;
+    for k in (0..open).rev() {
+        match tokens[k].text.as_str() {
+            ">" => d += 1,
+            "<" => {
+                d -= 1;
+                if d == 0 {
+                    return k > 0 && tokens[k - 1].text == "Topic";
+                }
+            }
+            ";" | "{" | "}" => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+const ALL_NODES_DOC: &str = "`true`: the topic reaches the processes of every connected node, each node running it (see docs/nodes.md, \"Topics on all nodes\"); `false`, as without it: the processes of its own node.";
+
+fn all_nodes_item() -> CompletionItem {
+    CompletionItem {
+        label: "all_nodes".into(),
+        kind: Some(CompletionItemKind::FIELD),
+        detail: Some("bool = false".into()),
+        documentation: Some(Documentation::String(ALL_NODES_DOC.into())),
+        insert_text: Some("all_nodes: ".into()),
+        ..Default::default()
+    }
+}
+
 fn ctor_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
     let r = resolve::resolve(text)?;
     let line0 = tdp.position.line as usize + 1;
@@ -2431,6 +2466,11 @@ fn ctor_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionP
             _ => {}
         }
         if d < 0 {
+            // `Topic<string, Msg>(`: the topic's one option.
+            if topic_arguments_at(&r.tokens, k) {
+                let given = r.tokens[k + 1..].iter().take_while(|t| t.text != ")").any(|t| t.text == "all_nodes");
+                return Some(if given { Vec::new() } else { vec![all_nodes_item()] });
+            }
             let mut name = &r.tokens[k.checked_sub(1)?].text;
             // `Cache.start(`: the server's fields.
             if matches!(name.as_str(), "start" | "start_detached") && k >= 3 && r.tokens[k - 2].text == "." {
@@ -3343,6 +3383,13 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
         }
         Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range }
     };
+    // `Topic<string, Msg>(all_nodes: true)`
+    if r.tokens[tok].text == "all_nodes" && r.tokens.get(tok + 1).is_some_and(|t| t.text == ":") {
+        let open = (0..tok).rev().find(|&k| r.tokens[k].text == "(");
+        if open.is_some_and(|o| topic_arguments_at(&r.tokens, o)) {
+            return Some(markdown(format!("all_nodes: bool = false\n\n{ALL_NODES_DOC}")));
+        }
+    }
     // `App.on(node)`: another node's `App`.
     if r.tokens[tok].text == "on" && tok >= 2 && r.tokens[tok - 1].text == "." && r.tokens.get(tok + 1).is_some_and(|t| t.text == "(") {
         let sup = &r.tokens[tok - 2].text;
@@ -5491,6 +5538,20 @@ mod tests {
         let col = |s: &str| keyed.lines().nth(line).unwrap().find(s).unwrap();
         assert_eq!(hover_text(&keyed, line, col("keys") + 1).as_deref(), Some("keys(): list<key>"));
         assert_eq!(hover_text(&keyed, line, col("size") + 1).as_deref(), Some("export call size(s: Cart): int"));
+    }
+
+    #[test]
+    fn topic_on_all_nodes() {
+        let src = "supervisor Site(strategy: #rest_for_one) {\n    Topic<string, string>(all_nodes: true) as Chat;\n    Topic<string, int>() as Local;\n}\n";
+        let col = src.lines().nth(1).unwrap().find("all_nodes").unwrap();
+        assert!(hover_text(src, 1, col + 2).unwrap().starts_with("all_nodes: bool = false"));
+        let tdp = |line: u32, c: usize| TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///S.potion".parse().unwrap() }, position: Position::new(line, c as u32) };
+        let open = src.lines().nth(2).unwrap().find("()").unwrap() + 1;
+        let labels: Vec<String> = ctor_completions(src, None, &tdp(2, open)).unwrap().into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["all_nodes"]);
+        // given already: nothing more
+        let after = src.lines().nth(1).unwrap().find("true").unwrap() + 4;
+        assert!(ctor_completions(src, None, &tdp(1, after)).unwrap().is_empty());
     }
 
     #[test]
