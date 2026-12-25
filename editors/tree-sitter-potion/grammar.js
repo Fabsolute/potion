@@ -404,7 +404,8 @@ module.exports = grammar({
       ';',
     ),
 
-    // `Topic<string, Rooms.ChatMsg>()`: processes joined per key.
+    // `Topic<string, Rooms.ChatMsg>()`: processes joined per key;
+    // `(all_nodes: true)` reaches those of every node.
     topic_value: $ => seq(
       field('name', alias('Topic', $.identifier)),
       '<',
@@ -412,8 +413,7 @@ module.exports = grammar({
       ',',
       field('message', $.type),
       '>',
-      '(',
-      ')',
+      field('arguments', $.argument_list),
     ),
 
     struct_body: $ => seq(

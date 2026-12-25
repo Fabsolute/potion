@@ -11419,6 +11419,16 @@
     "type": "topic_value",
     "named": true,
     "fields": {
+      "arguments": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "argument_list",
+            "named": true
+          }
+        ]
+      },
       "key": {
         "multiple": false,
         "required": true,

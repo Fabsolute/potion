@@ -2479,7 +2479,8 @@ module M {
           (type
             (qualified_type
               (identifier)
-              (identifier))))
+              (identifier)))
+          (argument_list))
         (identifier))
       (supervisor_child
         (call_expression
@@ -6451,3 +6452,44 @@ module "Potion.keyed@" {
         (block
           (return_statement
             (identifier)))))))
+
+================================================================================
+Topic on all nodes
+================================================================================
+
+supervisor Site(strategy: #rest_for_one) {
+    Topic<string, string>(all_nodes: true) as Chat;
+    Topic<string, int>() as Local;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (supervisor_declaration
+    (identifier)
+    (argument_list
+      (named_argument
+        (field_name)
+        (atom)))
+    (supervisor_body
+      (supervisor_child
+        (topic_value
+          (identifier)
+          (type
+            (identifier))
+          (type
+            (identifier))
+          (argument_list
+            (named_argument
+              (field_name)
+              (boolean))))
+        (identifier))
+      (supervisor_child
+        (topic_value
+          (identifier)
+          (type
+            (identifier))
+          (type
+            (identifier))
+          (argument_list))
+        (identifier)))))
