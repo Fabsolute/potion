@@ -6321,3 +6321,34 @@ module S {
               (interpolation
                 (identifier))
               (sql_content))))))))
+
+================================================================================
+Hidden module named by a string
+================================================================================
+
+module "Potion.num@" {
+    export function digits(n: int): int {
+        return n;
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (string
+      (string_content))
+    (module_body
+      (function_declaration
+        (visibility)
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (return_statement
+            (identifier)))))))

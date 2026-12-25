@@ -225,7 +225,9 @@ module.exports = grammar({
       // A pure module makes all of its functions pure.
       optional(field('purity', $.pure)),
       'module',
-      field('name', $.identifier),
+      // `module "Potion.num@" { }` (lib only): a hidden module named by a
+      // string.
+      field('name', choice($.identifier, $.string)),
       field('body', $.module_body),
     ),
 
