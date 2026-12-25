@@ -876,6 +876,20 @@ impl Module {
 
     /// `struct`, `server`, `extern server`, `supervisor` or `module`, for
     /// messages.
+    /// What `reference` means through `use` lines that rename a namespace
+    /// or module (`use PotionWeb as Web;`: `Web.Http` is `PotionWeb.Http`),
+    /// with the line, or `None`.
+    pub fn renamed(&self, reference: &str, file: Option<u32>) -> Option<(String, usize)> {
+        self.uses.iter().enumerate().filter(|(_, u)| file.is_none_or(|f| u.span.file == f)).find_map(|(i, u)| {
+            let alias = u.rename.as_deref()?;
+            if reference == alias {
+                Some((u.path.clone(), i))
+            } else {
+                reference.strip_prefix(alias).and_then(|rest| rest.strip_prefix('.')).map(|rest| (format!("{}.{rest}", u.path), i))
+            }
+        })
+    }
+
     pub fn kind(&self) -> &'static str {
         if self.server {
             "server"
@@ -920,7 +934,15 @@ impl Module {
 /// (see `resolve`), for the unused / unknown `use` warnings.
 #[derive(Debug, Clone)]
 pub struct Use {
+    /// The namespace (`use Shop;`), or for a function the module's path
+    /// (`use Json.decode;` has `Json`; its full name after `resolve`).
     pub path: String,
+    /// `use Json.decode;`, `use Json.name as json;`: a function, as
+    /// (function, the name it is called by in the file).
+    pub function: Option<(String, String)>,
+    /// `use PotionWeb as Web;`, `use PotionWeb.Http as H;`: names that start
+    /// with `Web` (`Web.Http.text`) or are `H` start with `path` instead.
+    pub rename: Option<String>,
     pub span: Span,
     pub used: bool,
     /// Some module is known to live in this namespace (always true when the

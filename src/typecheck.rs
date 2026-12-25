@@ -676,6 +676,44 @@ thread_local! {
     static RECEIVES: std::cell::RefCell<HashMap<String, Type>> = std::cell::RefCell::new(HashMap::new());
     /// The extern servers the module being checked can see.
     static EXTERN_SERVERS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+    /// The functions of other modules the module being checked uses (`use
+    /// Json.decode;`): (file, name in the file, module, function), and
+    /// whether each was used.
+    static FN_USES: std::cell::RefCell<Vec<(u32, String, String, String, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The function `name`, written in file `file`, stands for through a `use`
+/// line: (module, function). Marks the line used.
+fn used_function(file: u32, name: &str) -> Option<(String, String)> {
+    FN_USES.with(|u| {
+        let mut u = u.borrow_mut();
+        let found = u.iter_mut().find(|(f, alias, ..)| *f == file && alias == name)?;
+        found.4 = true;
+        Some((found.2.clone(), found.3.clone()))
+    })
+}
+
+/// Checks the `use` lines of functions: each names an exported function of
+/// a Potion module.
+fn check_function_uses(module: &Module, others: &Interfaces) -> Result<()> {
+    for u in &module.uses {
+        let Some((function, _)) = &u.function else { continue };
+        // (`resolve` found the module: one that is no Potion module is an
+        // extern module.)
+        if u.path == module.name {
+            return Err(CompileError::new(format!("`use {}.{function};`: `{}` is this file's own module: call `{function}` as it is", u.path, u.path), u.span));
+        }
+        let Some(iface) = others.get(u.path.as_str()) else {
+            return Err(CompileError::new(format!("`use {}.{function};`: `use` takes functions of Potion modules, not yet of extern modules: call it as `{}.{function}(...)`", u.path, u.path), u.span));
+        };
+        let Some(sig) = iface.get(function.as_str()).filter(|s| s.handler.is_none() && !function.contains('@')) else {
+            return Err(no_function(&u.path, function, iface, u.span));
+        };
+        if !sig.exported {
+            return Err(CompileError::new(format!("`use {}.{function};`: `{function}` is not exported by module `{}` (mark it `export`)", u.path, u.path), u.span));
+        }
+    }
+    Ok(())
 }
 
 /// Whether `name` is an extern server (see [`EXTERN_SERVERS`]).
@@ -1177,10 +1215,20 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
         .map(|(n, _)| n.to_string())
         .chain(module.extern_server.then(|| module.name.clone()))
         .collect();
+    check_function_uses(module, others)?;
+    let fn_uses: Vec<(u32, String, String, String, bool)> =
+        module.uses.iter().filter_map(|u| u.function.as_ref().map(|(f, alias)| (u.span.file, alias.clone(), u.path.clone(), f.clone(), false))).collect();
+    let outer_uses = FN_USES.with(|u| u.replace(fn_uses));
     let outer = RECEIVES.with(|r| r.replace(receives));
     let outer_externs = EXTERN_SERVERS.with(|e| e.replace(externs));
     let known = known_extern_structs(module, others);
     let result = crate::codegen::with_extern_structs(known.clone(), || check_module(module, others));
+    let fn_uses = FN_USES.with(|u| u.replace(outer_uses));
+    for u in module.uses.iter_mut() {
+        if let Some((_, alias)) = &u.function {
+            u.used |= fn_uses.iter().any(|(f, a, _, _, used)| *used && *f == u.span.file && a == alias);
+        }
+    }
     module.checked_structs = checked_structs(module, others);
     RECEIVES.with(|r| r.replace(outer));
     EXTERN_SERVERS.with(|e| e.replace(outer_externs));
@@ -1903,7 +1951,19 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
 
 fn file_level_warnings(module: &Module, siblings: &[&Module], out: &mut Vec<Warning>) {
     for u in &module.uses {
-        if !u.known {
+        if let (Some(alias), false) = (&u.rename, u.used) {
+            if u.known {
+                out.push(Warning::new(format!("`use {} as {alias}` is never used", u.path), u.span));
+            } else {
+                out.push(Warning::new(format!("`use {} as {alias}`: no module in the project is `{}` or in it", u.path, u.path), u.span));
+            }
+        } else if u.rename.is_some() {
+        } else if let Some((function, alias)) = &u.function {
+            if !u.used {
+                let line = if function == alias { format!("{}.{function}", u.path) } else { format!("{}.{function} as {alias}", u.path) };
+                out.push(Warning::new(format!("`use {line}` is never used"), u.span));
+            }
+        } else if !u.known {
             out.push(Warning::new(format!("`use {}`: no module in the project is in namespace `{}`", u.path, u.path), u.span));
         } else if !u.used {
             out.push(Warning::new(format!("`use {}` is never used", u.path), u.span));
@@ -2925,6 +2985,10 @@ impl FnCtx<'_> {
         if matches!(e.kind, ExprKind::Cond(..)) {
             return self.cond_expr(e, None, scopes);
         }
+        // `decode(text)`, `decode` as a value: a function of another
+        // module, by a `use` line, unless a variable or this module's
+        // function has the name.
+        self.used_functions(e, scopes);
         // `App.on(node).Counter`.
         if matches!(e.kind, ExprKind::Field(..)) {
             if let Some((sup, path)) = self.on_node_path(e, scopes) {
@@ -4030,6 +4094,29 @@ impl FnCtx<'_> {
     }
 
     /// An extern server (see [`EXTERN_SERVER`]).
+    /// Rewrites a call or a value of a used function (`use Json.decode;`)
+    /// in `e` (also as the callee of `decode<User>(...)` and the right side
+    /// of `|>`) to the module's function.
+    fn used_functions(&self, e: &mut Expr, scopes: &Scopes) {
+        let free = |name: &str| scopes.lookup(name).is_none() && !self.sigs.contains_key(name);
+        let file = e.span.file;
+        match &mut e.kind {
+            ExprKind::Call(name, args) if free(name) => {
+                if let Some((m, f)) = used_function(file, name) {
+                    e.kind = ExprKind::RemoteCall(m, f, std::mem::take(args));
+                }
+            }
+            ExprKind::Var(name) if free(name) => {
+                if let Some((m, f)) = used_function(file, name) {
+                    e.kind = ExprKind::FnRef(m, f);
+                }
+            }
+            ExprKind::TypeArgs(inner, _) => self.used_functions(inner, scopes),
+            ExprKind::Pipe(_, rhs) if !matches!(rhs.kind, ExprKind::Var(_)) => self.used_functions(rhs, scopes),
+            _ => {}
+        }
+    }
+
     fn is_extern(&self, name: &str) -> bool {
         let iface = if name == self.module { Some(self.sigs) } else { self.others.get(name) };
         iface.is_some_and(|i| i.contains_key(EXTERN_SERVER))

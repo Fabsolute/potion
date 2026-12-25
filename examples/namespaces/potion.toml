@@ -1,5 +1,6 @@
 # namespace and use.
 # Run: potion run App report 4
+#      potion run Names report 3   (`use` of functions, `as`)
 [project]
 name = "namespaces"
 

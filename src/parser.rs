@@ -231,11 +231,53 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     while p.word("use") {
         let span = p.advance().span;
         let (path, _) = p.path()?;
+        // `use Json.decode;`: a name in lower case is a function of a module.
+        let last = path.rsplit('.').next().unwrap_or_default().to_string();
+        let function = last.starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
+        if function && !path.contains('.') {
+            return Err(CompileError::new(format!("`use {path};`: a function is used with its module, as in `use Json.{path};`"), span));
+        }
+        let mut rename = None;
+        let alias = if p.word("as") && matches!(p.tok_at(1), Some(Tok::Ident(_))) {
+            p.advance();
+            let (name, nspan) = p.ident()?;
+            if function && !name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') {
+                return Err(CompileError::new(format!("a function's name starts with a lower-case letter: `as {}`", lower_first(&name)), nspan));
+            }
+            if !function && !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+                return Err(CompileError::new(format!("the name of a namespace or module starts with an upper-case letter: `as {}`", upper_first(&name)), nspan));
+            }
+            if !function && name.contains('.') {
+                return Err(CompileError::new("`as` gives one name, without dots", nspan));
+            }
+            if !function {
+                rename = Some(name.clone());
+            }
+            name
+        } else {
+            last.clone()
+        };
         p.expect(Tok::Semi)?;
-        if uses.iter().any(|u: &Use| u.path == path) {
+        // `use PotionWeb as Web;`: a namespace or module by another name.
+        if let Some(r) = rename {
+            if let Some(prev) = uses.iter().find(|u: &&Use| u.rename.as_deref() == Some(r.as_str())) {
+                return Err(CompileError::new(format!("`{r}` is already a name of `{}` (line {})", prev.path, prev.span.line), span));
+            }
+            uses.push(Use { path, function: None, rename: Some(r), span, used: false, known: true });
+            continue;
+        }
+        if function {
+            let module = path[..path.len() - last.len() - 1].to_string();
+            if let Some(prev) = uses.iter().find(|u: &&Use| u.function.as_ref().is_some_and(|(_, a)| *a == alias)) {
+                return Err(CompileError::new(format!("`{alias}` is already used (line {}): name one of them with `as`", prev.span.line), span));
+            }
+            uses.push(Use { path: module, function: Some((last, alias)), rename: None, span, used: false, known: true });
+            continue;
+        }
+        if uses.iter().any(|u: &Use| u.path == path && u.function.is_none() && u.rename.is_none()) {
             return Err(CompileError::new(format!("`use {path};` is written twice"), span));
         }
-        uses.push(Use { path, span, used: false, known: true });
+        uses.push(Use { path, function: None, rename: None, span, used: false, known: true });
     }
     if p.word("namespace") {
         return Err(CompileError::new("`namespace` comes first in a file, before any `use`", p.span()));
@@ -342,7 +384,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             s.uses = uses.clone();
             // The file's namespace stays visible inside the struct.
             if let Some(ns) = &namespace {
-                s.uses.push(Use { path: ns.clone(), span: s.span, used: true, known: true });
+                s.uses.push(Use { path: ns.clone(), function: None, rename: None, span: s.span, used: true, known: true });
             }
             s.private_to = Some(d.name.clone());
             if let Some(prev) = decls.iter().find(|m| m.name == s.name) {
@@ -637,6 +679,11 @@ pub fn unknown_type(name: &str) -> String {
             String::new()
         }
     )
+}
+
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_lowercase().chain(c).collect()).unwrap_or_default()
 }
 
 fn upper_first(s: &str) -> String {

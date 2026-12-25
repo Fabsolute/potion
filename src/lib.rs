@@ -344,6 +344,23 @@ fn compile_units(
         /// Warnings found while merging `partial` declarations.
         notes: Vec<Warning>,
     }
+    /// Gives every declaration of a file (of a group) a `use` line's `used` as
+    /// any of them has it.
+    fn share_uses(units: &mut [Unit]) {
+        let mut used: std::collections::HashMap<(usize, error::Span), bool> = Default::default();
+        for u in units.iter() {
+            for x in &u.module.uses {
+                *used.entry((u.group, x.span)).or_default() |= x.used;
+            }
+        }
+        for u in units.iter_mut() {
+            let group = u.group;
+            for x in &mut u.module.uses {
+                x.used = used[&(group, x.span)];
+            }
+        }
+    }
+
     impl Unit {
         /// The error, in the file of the part it is in.
         fn err(&self, error: CompileError) -> FileError {
@@ -712,21 +729,9 @@ fn compile_units(
     // A `use` line counts for every declaration that has it (the
     // declarations of its file, and a `partial` declaration with that part):
     // used by one, used by all, by a call or a type name; each warning is
-    // then given once.
-    {
-        let mut used: std::collections::HashMap<(usize, error::Span), bool> = Default::default();
-        for u in &units {
-            for x in &u.module.uses {
-                *used.entry((u.group, x.span)).or_default() |= x.used;
-            }
-        }
-        for u in &mut units {
-            let group = u.group;
-            for x in &mut u.module.uses {
-                x.used = used[&(group, x.span)];
-            }
-        }
-    }
+    // then given once. (Again after the types are checked, which mark the
+    // `use` lines of functions.)
+    share_uses(&mut units);
     // `potion repl`: the types of its function, which it cannot write.
     if let Some(p) = &options.prompt {
         for u in units.iter_mut().filter(|u| u.module.name == p.module) {
@@ -997,6 +1002,7 @@ fn compile_units(
     for p in packages {
         rusts.push(p.rust_setup().map_err(|e| FileError { path: p.root.join(project::FILE), source: String::new(), error: CompileError::new(e, Default::default()) })?);
     }
+    share_uses(&mut units);
     let mut warnings: Vec<Vec<Warning>> = Vec::new();
     let mut given_once: Vec<(usize, error::Span, String)> = Vec::new();
     for (k, u) in units.iter().enumerate() {
@@ -1954,6 +1960,10 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
     }
     for c in module.supervisor.iter().flat_map(|s| &s.children) {
         add(c.supervisor.as_ref().unwrap_or(&c.ty), c.span, &mut out);
+    }
+    // `use Json.decode;`: the module of a used function.
+    for u in module.uses.iter().filter(|u| u.function.is_some()) {
+        add(&u.path, u.span, &mut out);
     }
     out.retain(|(name, _)| !module.externs.iter().any(|e| &e.name == name));
     out

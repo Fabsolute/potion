@@ -4113,6 +4113,58 @@ module App {
 - `namespace` and `use` are only keywords at the top of a file; elsewhere
   they are ordinary names.
 
+### `use` of a function, and other names
+
+```potion
+// file: Shop/Web.potion
+namespace Shop.Web;
+
+module Http {
+    export function text(body: string): (int, string) -> (200, body);
+}
+```
+
+```potion
+// file: Pages.potion
+use Shop.Web as W;
+use Shop.Web.Http as H;
+use Shop.Web.Http.text;
+use Json.decode as read;
+
+module Pages {
+    export function all(): list<(int, string)> {
+        const a = W.Http.text("a");
+        const b = H.text("b");
+        const c = text("c");
+        const d = "d" |> text();
+        return [a, b, c, d, ...List.map(["e"], text)];
+    }
+
+    export function numbers(json: string): Result<list<int>, string> -> read<list<int>>(json);
+}
+```
+
+- A `use` line whose last name starts with a lower-case letter names a
+  function: `use Shop.Web.Http.text;` lets the file call `text(...)`, pipe
+  into `text()` and pass `text` as a value. Its generic types are given as
+  usual: `read<list<int>>(json)`.
+- `as` gives the function another name (starting with a lower-case
+  letter): `use Json.decode as read;`.
+- A function of the file's module, or a built-in, may not have the used
+  name: name the used one with `as`. Two `use` lines may not give one name.
+  A variable of that name wins over the used function, as it does over the
+  module's functions.
+- `as` also renames a namespace or a module, with a name that starts with
+  an upper-case letter: `use Shop.Web as W;` makes `W.Http.text(...)` mean
+  `Shop.Web.Http.text(...)`, also in types (`W.Request`), patterns and
+  constructions. Only the start of the name is replaced: the line does not
+  bring in `Http` by its short name, and full names keep working. The new
+  name may not be one already in reach (a module, struct, extern module or
+  another `as` name).
+- The function must be an exported function of a Potion module; functions
+  of extern modules are called by their module as before.
+- An unused one is a warning, like any other `use`.
+
 ## Compile-time checks
 
 Besides types, the compiler checks that:

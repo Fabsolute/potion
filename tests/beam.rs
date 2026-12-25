@@ -6875,6 +6875,102 @@ module Use {
 }
 
 #[test]
+fn use_functions_and_renames() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `use Shapes.double;`, `use Shapes.first as head;`, lib functions; a
+    // variable of the name wins.
+    let shapes = r#"module Shapes {
+    export function double(x: int): int -> x * 2;
+    export function first<T>(xs: list<T>): Option<T> -> List.first(xs);
+    function hidden(): int -> 1;
+}
+"#;
+    let main = r#"use Shapes.double;
+use Shapes.first as head;
+use Int.to_string;
+use Json.decode;
+
+module Main {
+    type User = (string, int);
+    export function run(): (int, list<int>, int, Option<int>, string, Result<list<int>, string>) {
+        const a = double(3);
+        const b = List.map([1, 2], double);
+        const c = 4 |> double();
+        const d = head<int>([7, 8]);
+        const e = 5 |> to_string();
+        const f = decode<list<int>>("[1, 2]");
+        return (a, b, c, d, e, f);
+    }
+
+    export function shadow(double: (int) => int): int -> double(10);
+}
+"#;
+    let dir = out_dir("use_functions");
+    build_files(&[("Shapes.potion", shapes), ("Main.potion", main)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &[r#"{6,[2,4],8,{ok,7},<<"5">>,{ok,[1,2]}} =:= 'Potion.Main':run()"#, "11 =:= 'Potion.Main':shadow(fun(X) -> X + 1 end)"]);
+    // `use Shop.Web as W;`, `use Shop.Web.Http as H;`: in calls, types,
+    // patterns and constructions.
+    let web = r#"namespace Shop.Web;
+
+struct Request(path: string, method: string = "GET");
+
+module Http {
+    export type Reply = (int, string);
+    export function text(body: string): Reply -> (200, body);
+}
+"#;
+    let renamed = r#"use Shop.Web as W;
+use Shop.Web.Http as H;
+use Shop.Web.Http.text as reply;
+
+module Main {
+    export function run(): (W.Http.Reply, H.Reply, string, string, (int, string)) {
+        const r = W.Request(path: "/a");
+        const W.Request(path: p) = r;
+        const m = match (r) {
+            W.Request(method: m) -> m,
+        };
+        return (W.Http.text("x"), H.text("y"), p, m, reply("z"));
+    }
+}
+"#;
+    let dir = out_dir("use_renames");
+    build_files(&[("Web.potion", web), ("Main.potion", renamed)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &[r#"{{200,<<"x">>},{200,<<"y">>},<<"/a">>,<<"GET">>,{200,<<"z">>}} =:= 'Potion.Main':run()"#]);
+    for (src, want) in [
+        ("use decode;\nmodule M { }", "a function is used with its module, as in `use Json.decode;`"),
+        ("use Shapes.double;\nuse Shapes.first as double;\nmodule M { }", "`double` is already used (line 1): name one of them with `as`"),
+        ("use Shapes.double;\nmodule M { export function double(): int -> 1; }", "this file's `M` has a function `double` too: name the used one with `as`"),
+        ("use Shapes.double as send;\nmodule M { }", "`send` is a built-in function: name the used one with `as`"),
+        ("use Nope.double;\nmodule M { }", "unknown module `Nope`"),
+        ("use Shapes.triple;\nmodule M { }", "triple"),
+        ("use Shapes.hidden;\nmodule M { }", "`hidden` is not exported by module `Shapes`"),
+        ("use erlang.node;\nextern module erlang { function node(): atom; }\nmodule M { }", "not yet of extern modules"),
+        ("use Shapes as Int;\nmodule M { }", "`Int` is already the module `Int`: choose another name"),
+        ("use Shapes as shapes;\nmodule M { }", "the name of a namespace or module starts with an upper-case letter: `as Shapes`"),
+        ("use Shapes.double as Double;\nmodule M { }", "a function's name starts with a lower-case letter: `as double`"),
+        ("use Shapes as S;\nuse Json as S;\nmodule M { }", "`S` is already a name of `Shapes` (line 1)"),
+    ] {
+        let message = compile_error(&[("Shapes.potion", shapes), ("M.potion", src)], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
+    // Unused ones warn.
+    let outs = potion::compile_sources_with(
+        vec![(PathBuf::from("Shapes.potion"), shapes.into()), (PathBuf::from("M.potion"), "use Shapes.double;\nuse Shapes.first as head;\nuse Shapes as S;\nmodule M { export function f(): int -> 1; }".into())],
+        &[],
+        &potion::Options::default(),
+    )
+    .unwrap_or_else(|e| panic!("{}", e.render()));
+    let warnings: Vec<String> = outs.iter().flat_map(|o| o.warnings.iter().map(|w| w.message.clone())).collect();
+    for w in ["`use Shapes.double` is never used", "`use Shapes.first as head` is never used", "`use Shapes as S` is never used"] {
+        assert!(warnings.iter().any(|x| x == w), "{w}: {warnings:?}");
+    }
+}
+
+#[test]
 fn topics_on_all_nodes() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
