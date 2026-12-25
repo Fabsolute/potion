@@ -2311,10 +2311,12 @@ fn supervisor_forms(module: &Module, sup: &Supervisor) -> (Vec<String>, Vec<Stri
                 module_of = Some(beam_module(child));
                 (format!("{{tuple,{cl},[{{atom,{cl},{}}},{{atom,{cl},start_link}},{}]}}", atom(&beam_module(child)), list_of(cl, &[p])), "supervisor")
             }
-            // A topic: 'Potion.topic@':start_link(binary_to_atom(<<Prefix/binary, ".Chat">>)).
+            // A topic: 'Potion.topic@':start_link(binary_to_atom(<<Prefix/binary, ".Chat">>)),
+            // start_link_all for one on all nodes.
             None if c.topic.is_some() => {
                 let name = remote(cl, "erlang", "binary_to_atom", &[under(cl, &c.name)]);
-                (format!("{{tuple,{cl},[{{atom,{cl},{}}},{{atom,{cl},start_link}},{}]}}", atom(TOPIC_MODULE), list_of(cl, &[name])), "worker")
+                let start = if c.all_nodes { "start_link_all" } else { "start_link" };
+                (format!("{{tuple,{cl},[{{atom,{cl},{}}},{{atom,{cl},{start}}},{}]}}", atom(TOPIC_MODULE), list_of(cl, &[name])), "worker")
             }
             None if !c.keys.is_empty() => {
                 let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name)).unwrap();

@@ -3171,6 +3171,8 @@ module News {
   runs only under a supervisor. When it is not running, `members` gives
   `[]`, `publish` and `leave` do nothing, and `join` raises.
 - Keys never become atoms, and no Elixir is needed.
+- `Topic<string, string>(all_nodes: true) as Chat` publishes to the
+  members of every connected node; see [Nodes](nodes.md#topics-on-all-nodes).
 
 ### Extern servers
 

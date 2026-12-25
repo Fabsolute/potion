@@ -232,6 +232,8 @@ extern module erlang {
     unchecked function is_process_alive(process: pid<void>): bool;
     unchecked function monitor as monitor_tagged(kind: atom, target: pid<void>, options: list<unknown>): unknown;
     unchecked function monotonic_time(unit: atom): int;
+    unchecked function nodes(): list<atom>;
+    unchecked function node as node_of(process: pid<void>): atom;
     // Never returns.
     unchecked function exit as exit_with(reason: unknown): unknown;
 }
@@ -246,6 +248,11 @@ extern module timer {
 }
 extern module erpc {
     unchecked function call(at: atom, callee: atom, name: atom, args: list<unknown>, timeout: int): unknown;
+    unchecked function multicall(nodes: list<atom>, callee: atom, name: atom, args: list<unknown>, timeout: int): list<unknown>;
+}
+extern module persistent_term {
+    unchecked function put(key: unknown, value: unknown): unknown;
+    unchecked function get(key: unknown, otherwise: unknown): unknown;
 }
 extern module maps {
     unchecked function to_list(entries: map<unknown, unknown>): list<unknown>;
@@ -403,12 +410,41 @@ module "Potion.extern@" {
 // owner: a member that ends is taken out of the table (the owner traps
 // exits), and if the owner ends, its members end too, as with `Registry`.
 // The owner is a `gen_server` of this module's callbacks.
+//
+// A topic on all nodes (`Topic<K, M>(all_nodes: true)`, started with
+// `start_link_all`) runs on every node, as each node runs the supervisor.
+// `publish` sends to this node's members, and one message to the topic of
+// each connected node, `(#"Potion.topic@", key, message)`, which its owner
+// sends to its own members: a sender's messages arrive in order. A node
+// without the topic drops it. A member is kept by the topic of its own
+// node: `join` and `leave` with a process of another node are done there.
+// `members` asks every connected node.
 module "Potion.topic@" {
     export function start_link(name: atom): unknown {
         return gen_server.start_link((#local, name), #"Potion.topic@", name, []);
     }
 
-    export function init(name: atom): unknown {
+    export function start_link_all(name: atom): unknown {
+        return gen_server.start_link((#local, name), #"Potion.topic@", (#all_nodes, name), []);
+    }
+
+    // Whether the topic `name` of this node is on all nodes.
+    function everywhere(name: atom): bool {
+        return persistent_term.get((#"Potion.topic@", name), false) == true;
+    }
+
+    export function init(start: unknown): unknown {
+        return match (start) {
+            (#all_nodes, name: atom) -> started(name, true),
+            name: atom -> started(name, false),
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    function started(name: atom, all_nodes: bool): unknown {
+        if (everywhere(name) != all_nodes) {
+            persistent_term.put((#"Potion.topic@", name), all_nodes);
+        }
         erlang.process_flag(#trap_exit, true);
         const options: list<unknown> = [#bag, #public, #named_table, (#read_concurrency, true), (#write_concurrency, true)];
         ets.new(name, options);
@@ -455,11 +491,21 @@ module "Potion.topic@" {
             }
             return (#noreply, name);
         }
+        // A member of this node leaves, asked from another node.
+        if (const (#leave, key, member: pid<void>) = request) {
+            left(name, key, member);
+            return (#noreply, name);
+        }
         return erlang.error(#function_clause);
     }
 
     // The reason is any term: a member's crash must not leave its row.
     export function handle_info(message: unknown, name: atom): unknown {
+        // Published on another node: for the members of this one.
+        if (const (#"Potion.topic@", key, published) = message) {
+            publish_here(name, key, published);
+            return (#noreply, name);
+        }
         if (const (#"EXIT", member, _) = message) {
             const by_pid = pids_table(name);
             for (const row in ets.lookup(by_pid, member)) {
@@ -472,8 +518,16 @@ module "Potion.topic@" {
         return (#noreply, name);
     }
 
-    // Joining twice is joining once (the table is a bag).
+    // Joining twice is joining once (the table is a bag). On all nodes, a
+    // process of another node joins there.
     export function join(name: atom, key: unknown, member: pid<void>): unknown {
+        const at = erlang.node_of(member);
+        if (at != erlang.node() && everywhere(name)) {
+            return match (Erl.attempt(() => gen_server.call((name, at), (#join, key, member)))) {
+                (#ok, answer) -> answer,
+                _ -> erlang.error((#topic_not_running, name, at)),
+            };
+        }
         return match (erlang.whereis(name)) {
             owner: pid<void> -> member == erlang.self() ? added(name, key, member, #self) : gen_server.call(owner, (#join, key, member)),
             _ -> erlang.error((#topic_not_running, name)),
@@ -481,6 +535,11 @@ module "Potion.topic@" {
     }
 
     export function leave(name: atom, key: unknown, member: pid<void>): unknown {
+        const at = erlang.node_of(member);
+        if (at != erlang.node() && everywhere(name)) {
+            gen_server.cast((name, at), (#leave, key, member));
+            return #ok;
+        }
         return quiet(Erl.attempt(() => left(name, key, member)), #ok);
     }
 
@@ -505,6 +564,16 @@ module "Potion.topic@" {
     // sender gets its own message when it is a member. A topic that is not
     // running has no members.
     export function publish(name: atom, key: unknown, message: unknown): unknown {
+        publish_here(name, key, message);
+        if (everywhere(name)) {
+            for (const at in erlang.nodes()) {
+                erlang.send((name, at), (#"Potion.topic@", key, message));
+            }
+        }
+        return #ok;
+    }
+
+    function publish_here(name: atom, key: unknown, message: unknown): unknown {
         const looked = Erl.attempt(() => ets.lookup(name, key));
         if (const (#ok, rows: list<unknown>) = looked) {
             for (const row in rows) {
@@ -517,7 +586,29 @@ module "Potion.topic@" {
         return quiet(looked, #ok);
     }
 
+    // On all nodes: this node's members, then those of each connected node
+    // that answers within 5 seconds.
     export function members(name: atom, key: unknown): unknown {
+        const here = members_here(name, key);
+        if (!everywhere(name)) {
+            return here;
+        }
+        const (mine: list<unknown>) = here else {
+            return here;
+        };
+        const answers = erpc.multicall(erlang.nodes(), #"Potion.topic@", #members_here, [name, key], 5000);
+        return lists.join_lists(mine, answered(answers));
+    }
+
+    function answered(answers: list<unknown>): list<unknown> {
+        return match (answers) {
+            [] -> [],
+            [(#ok, found: list<unknown>), ...rest] -> lists.join_lists(found, answered(rest)),
+            [_, ...rest] -> answered(rest),
+        };
+    }
+
+    export function members_here(name: atom, key: unknown): unknown {
         return match (Erl.attempt(() => ets.lookup(name, key))) {
             (#ok, rows: list<unknown>) -> pids(rows),
             failed -> quiet(failed, []),

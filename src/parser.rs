@@ -1780,7 +1780,24 @@ impl Parser {
                 let message = self.ty()?;
                 self.expect(Tok::Gt)?;
                 self.expect(Tok::LParen).map_err(|_| self.unexpected("`()` after a topic: `Topic<string, ChatMsg>()`"))?;
-                self.expect(Tok::RParen).map_err(|_| self.unexpected("`)`: a topic takes no values"))?;
+                // `(all_nodes: true)`: published on every connected node.
+                let mut all_nodes = false;
+                if *self.peek() != Tok::RParen {
+                    let at = self.span();
+                    let named_all = self.word("all_nodes") && self.tok_at(1) == Some(&Tok::Colon);
+                    if !named_all {
+                        return Err(CompileError::new("a topic takes only `all_nodes`, as in `Topic<string, ChatMsg>(all_nodes: true)`", at));
+                    }
+                    self.advance();
+                    self.advance();
+                    all_nodes = match self.peek() {
+                        Tok::True => true,
+                        Tok::False => false,
+                        _ => return Err(CompileError::new("`all_nodes` is `true` or `false`, as in `Topic<string, ChatMsg>(all_nodes: true)`", self.span())),
+                    };
+                    self.advance();
+                }
+                self.expect(Tok::RParen).map_err(|_| self.unexpected("`)`: a topic takes only `all_nodes: true`"))?;
                 let (cname, named) = if self.word("as") {
                     self.advance();
                     let (n, nspan) = self.ident()?;
@@ -1818,7 +1835,7 @@ impl Parser {
                     body: Vec::new(),
                     span: cspan,
                 });
-                sup.children.push(Child { name: cname, ty: "Topic".into(), named, keys: Vec::new(), manual: false, idle_timeout: None, topic: Some(ty), supervisor: None, extern_server: false, span: cspan });
+                sup.children.push(Child { name: cname, ty: "Topic".into(), named, keys: Vec::new(), manual: false, idle_timeout: None, topic: Some(ty), all_nodes, supervisor: None, extern_server: false, span: cspan });
                 continue;
             }
             let mut value = self.expr()?;
@@ -1910,7 +1927,7 @@ impl Parser {
                 body: vec![Stmt::Return { value: Some(value), span: cspan }],
                 span: cspan,
             });
-            sup.children.push(Child { name: cname, ty, named, keys, manual, idle_timeout, topic: None, supervisor: None, extern_server: false, span: cspan });
+            sup.children.push(Child { name: cname, ty, named, keys, manual, idle_timeout, topic: None, all_nodes: false, supervisor: None, extern_server: false, span: cspan });
         }
         self.expect(Tok::RBrace)?;
         if sup.children.is_empty() {

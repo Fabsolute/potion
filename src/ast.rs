@@ -801,6 +801,9 @@ pub struct Child {
     /// `Topic<string, ChatMsg>()`: a topic, of type `Topic<K, M>` (resolved
     /// in `resolve::qualified_types`; `ty` is then `Topic`).
     pub topic: Option<Type>,
+    /// `Topic<string, ChatMsg>(all_nodes: true)`: a topic whose `publish`
+    /// reaches the members on every connected node.
+    pub all_nodes: bool,
     /// For a supervisor child, its full name (set by
     /// `resolve::qualified_types`, which also drops its `child@` function);
     /// `None` for a server, whose type is the return type of `child@<name>`.

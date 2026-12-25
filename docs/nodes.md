@@ -100,8 +100,44 @@ module Office {
   any other. Each call asks the node for the server's process and then
   sends to it directly: one caller's calls and casts arrive in order. That
   is about twice as long as a call to a server by its name.
-- Not yet through `App.on`: a topic, and an extern server (a library's
-  process); each is an error that says so.
+- Not through `App.on`: a topic (see below), and an extern server (a
+  library's process); each is an error that says so.
+
+## Topics on all nodes
+
+A topic reaches the processes of its own node. Listed with `all_nodes:
+true`, it reaches those of every node:
+
+```potion
+// file: Chat.potion
+supervisor Site(strategy: #rest_for_one) {
+    Topic<string, string>(all_nodes: true) as Chat;
+}
+
+module Talk {
+    export function say(room: string, text: string) {
+        Site.Chat.publish(room, text);   // the members of "room" on every node
+    }
+}
+```
+
+- Each node runs the topic, as each runs the program's supervisor.
+  `publish` sends to this node's members itself, and one message to the
+  topic of each connected node, which sends it to that node's members.
+  Messages from one sender arrive in the order sent, at every member.
+- A node that connects later is reached by the next `publish`; one that
+  is gone is not. A node that runs a build without that topic drops the
+  message.
+- `members` gives this node's members, then those of each connected node
+  that answers within 5 seconds: a node that does not answer adds none.
+- A process is a member through the topic of its own node: `join` and
+  `leave` with a process of another node are done by that node's topic.
+  `join` raises when that node cannot be reached or has no such topic;
+  `leave` does nothing then. A member whose node is lost is no longer
+  reached; it is still a member there, for when the nodes connect again.
+- Without `all_nodes` (or with `all_nodes: false`), a topic stays on its
+  node, as before: a member of another node joined to it is kept on this
+  node and sent to from here.
 
 ## When a connection is lost
 

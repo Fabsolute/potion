@@ -6659,7 +6659,7 @@ fn servers_carry_their_node() {
     assert!(forms.contains("'Potion.Big.Pay.Ledger'"), "{forms}");
     for (body, want) in [
         ("App.on(n).Per", "is opened per key: give the key, as in `App.on(...).Per(42)`"),
-        ("App.on(n).News", "a topic cannot be reached on another node yet"),
+        ("App.on(n).News", "a topic is not reached through another node; to publish to the members of every node, list it as `Topic<...>(all_nodes: true)`"),
         ("App.on(n).Db", "an extern server is the library's process, used on its own node only"),
         ("App.on(1).C", "`App.on` takes a `node`"),
         ("App.on(n).Nope", "has no server `App.Nope`"),
@@ -6872,6 +6872,149 @@ module Use {
     assert!(String::from_utf8_lossy(&o.stderr).contains("a node's name is `name@host`"), "{}", String::from_utf8_lossy(&o.stderr));
     let o = potion(&["build", "--name", &a]).output().unwrap();
     assert!(String::from_utf8_lossy(&o.stderr).contains("`--name` is for `potion start` and `potion run`"), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[test]
+fn topics_on_all_nodes() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // Two nodes on loopback, as in `nodes_reach_servers`: B runs a member
+    // that repeats what it hears on `App.Chat`, a topic on all nodes, under
+    // the key "echo"; A publishes and listens.
+    let d = out_dir("topics_on_all_nodes");
+    std::fs::create_dir_all(d.join("src")).unwrap();
+    let home = d.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join(".erlang.cookie"), format!("potiontopic{}", std::process::id())).unwrap();
+    Command::new("chmod").arg("400").arg(home.join(".erlang.cookie")).status().unwrap();
+    let port = (21000 + std::process::id() % 20000).to_string();
+    std::fs::write(d.join("potion.toml"), "[project]\nname = \"topics\"\n\n[application]\nsupervisor = \"App\"\n").unwrap();
+    std::fs::write(
+        d.join("src/App.potion"),
+        r#"extern module erlang {
+    unchecked function halt(code: int): void;
+}
+
+supervisor App(strategy: #rest_for_one) {
+    Topic<string, string>(all_nodes: true) as Chat;
+    Topic<string, string>() as Local;
+}
+
+module Use {
+    // B: a member of "room" on both topics, which repeats what it hears
+    // under "echo" on `App.Chat`.
+    export function serve() {
+        const repeater = spawn repeat();
+        App.Chat.join("room", repeater);
+        App.Local.join("room", repeater);
+        sleep(30_000);
+    }
+
+    function repeat() receives string {
+        const heard = receive {
+            "stop" -> {
+                erlang.halt(0);
+                return;
+            }
+            text -> text,
+        };
+        App.Chat.publish("echo", "B heard ${heard}");
+        repeat();
+    }
+
+    function next(): string receives string {
+        return receive {
+            text -> text,
+            after 2_000 -> "nothing",
+        };
+    }
+
+    export function talk(name: string): (int, int, int, list<string>, int, int, bool) receives string {
+        const Ok(n) = Node.connect(name) else {
+            raise "unreachable";
+        };
+        // B's member of "room" was there before this node connected: it is
+        // found at once. This process is a member of "echo" only.
+        const me = self();
+        App.Chat.join("echo", me);
+        const everywhere = List.length(App.Chat.members("room"));
+        const local_here = List.length(App.Local.members("room"));
+        const Ok(theirs) = List.find(App.Chat.members("room"), (p) => p != me) else {
+            raise "no member on B";
+        };
+        // On B only: no echo comes for this one.
+        App.Local.publish("room", "local");
+        // A sender's messages arrive in order.
+        for (const i in 1..20) {
+            App.Chat.publish("room", "m${i}");
+        }
+        let heard: list<string> = [];
+        for (const i in 1..20) {
+            heard = [next(), ...heard];
+        }
+        // A member of another node leaves and joins there.
+        App.Chat.leave("room", theirs);
+        sleep(200);
+        const after_leave = List.length(App.Chat.members("room"));
+        App.Chat.join("room", theirs);
+        const after_join = List.length(App.Chat.members("room"));
+        App.Chat.publish("room", "again");
+        const again = next() == "B heard again";
+        const echo_members = List.length(App.Chat.members("echo"));
+        App.Chat.publish("room", "stop");
+        return (everywhere, local_here, echo_members, List.reverse(heard), after_leave, after_join, again);
+    }
+
+    // B is gone: `members` gives this node's, `publish` reaches them.
+    export function alone(name: string): (int, bool) receives string {
+        const Ok(n) = Node.connect(name) else {
+            return (List.length(App.Chat.members("room")), true);
+        };
+        return (-1, false);
+    }
+}
+"#,
+    )
+    .unwrap();
+    let potion = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_potion"));
+        c.args(args).current_dir(&d).env("HOME", &home).env("ERL_EPMD_PORT", &port).env("ERL_EPMD_ADDRESS", "127.0.0.1").stdin(std::process::Stdio::null());
+        c
+    };
+    let o = potion(&["build"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let b = format!("tb{}@127.0.0.1", std::process::id());
+    let a = format!("ta{}@127.0.0.1", std::process::id());
+    struct Stop(std::process::Child);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let server = Stop(potion(&["run", "--name", &b, "Use", "serve"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
+    let short = b.split('@').next().unwrap().to_string();
+    for _ in 0..100 {
+        let names = Command::new("epmd").arg("-names").env("ERL_EPMD_PORT", &port).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        if names.contains(&format!("name {short} ")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    // B's member joins once its VM is up.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let o = potion(&["run", "--name", &a, "Use", "talk", &format!("<<\"{b}\">>")]).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).replace(char::is_whitespace, "");
+    let mut server = server;
+    let _ = server.0.wait();
+    let o2 = potion(&["run", "--name", &a, "Use", "alone", &format!("<<\"{b}\">>")]).output().unwrap();
+    let alone = String::from_utf8_lossy(&o2.stdout).to_string();
+    let _ = Command::new("epmd").arg("-kill").env("ERL_EPMD_PORT", &port).output();
+    let heard: Vec<String> = (1..=20).map(|i| format!("<<\"Bheardm{i}\">>")).collect();
+    assert_eq!(out, format!("{{1,0,1,[{}],0,1,true}}", heard.join(",")), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(alone, "{0,true}\n", "{}", String::from_utf8_lossy(&o2.stderr));
 }
 
 #[test]
@@ -7602,6 +7745,16 @@ fn topics() {
     assert!(warned("supervisor S(strategy: #one_for_all) { B(); Topic<string, int>(); }").is_empty());
     let message = compile_error(&[("S.potion", "supervisor S { manual Topic<string, int>(); }")], &potion::Options::default());
     assert!(message.contains("`manual` is for servers opened per key, not topics"), "{message}");
+    // `all_nodes` is the only value a topic takes.
+    for (src, want) in [
+        ("supervisor S { Topic<string, int>(nodes: true); }", "a topic takes only `all_nodes`"),
+        ("supervisor S { Topic<string, int>(all_nodes: 1); }", "`all_nodes` is `true` or `false`"),
+        ("supervisor S { Topic<string, int>(all_nodes: true, x: 1); }", "a topic takes only `all_nodes: true`"),
+    ] {
+        let message = compile_error(&[("S.potion", src)], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
+    assert!(potion::compile_sources_with(vec![(PathBuf::from("S.potion"), "supervisor S { Topic<string, int>(all_nodes: false); Topic<string, int>(all_nodes: true) as All; }".into())], &[], &potion::Options::default()).is_ok());
     // Checked as the editor does: the supervisor, the message type's module
     // and the user in separate files; a named copy; a `use`d namespace.
     let plain = out_dir("topics_plain");

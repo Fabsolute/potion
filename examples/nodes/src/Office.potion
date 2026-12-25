@@ -37,6 +37,21 @@ module Office {
         return "ada has ${ada} items; open: ${String.join(open, ", ")}; cy's basket is ${cy}";
     }
 
+    /// A topic on all nodes: this process joins "orders" here, and hears the
+    /// shop's node publish an order taken there.
+    /// Run: potion run --name office@127.0.0.1 Office news '<<"shop@127.0.0.1">>'
+    export function news(shop: string): string receives string {
+        const Ok(there) = Node.connect(shop) else {
+            return "${shop} does not answer";
+        };
+        App.News.join("orders", self());
+        App.on(there).Orders.take(7);
+        return receive {
+            heard -> "heard: ${heard}",
+            after 2_000 -> "heard nothing",
+        };
+    }
+
     /// Calls go to a node that may be gone: `try` catches the failure.
     export function safe_count(shop: string): Result<int, string> {
         const Ok(there) = Node.connect(shop) else {

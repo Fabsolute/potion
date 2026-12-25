@@ -4606,7 +4606,7 @@ impl FnCtx<'_> {
                 let example: Vec<&str> = keys.iter().map(|k| example_of(k)).collect();
                 return Err(CompileError::new(format!("`{whole}` is opened per key: give the key, as in `{whole}({})`, or use its `find`, `keys`, `start` and `stop`", example.join(", ")), span));
             }
-            Type::Native(n, _) if n == "Topic" => return Err(CompileError::new(format!("`{whole}`: a topic cannot be reached on another node yet; it reaches the processes of its own node"), span)),
+            Type::Native(n, _) if n == "Topic" => return Err(CompileError::new(format!("`{whole}`: a topic is not reached through another node; to publish to the members of every node, list it as `Topic<...>(all_nodes: true)` and use `{sup}.{path}`"), span)),
             _ if extern_server_of(&ty).is_some() => {
                 return Err(CompileError::new(format!("`{whole}`: an extern server is the library's process, used on its own node only"), span));
             }
