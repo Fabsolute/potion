@@ -317,11 +317,13 @@ older = Potion.User.update(user, age: 40)
 - `new/1` takes the fields as keywords and fills in the defaults. A field
   without a default must be given, and a key that is not a field is an
   error (`ArgumentError`), as for an Elixir struct.
-- `update/2` changes the given fields; a key that is not a field raises.
+- `update/2` changes the given fields; a key that is not a field raises
+  (`{:badfield, ...}`, from Erlang's `records:update/4`).
 - `to_map/1` gives all the fields as a map, to match on.
 - A function of the struct with the same name and arity takes the place of
   one of these.
-- Values compare with `==` and match with `=` like any term.
+- Values compare with `==` like any term. Elixir has no pattern for a
+  record's fields: match on the map of `to_map/1`.
 
 Erlang sees a record of the struct's module: `#'Potion.User':'User'{name =
 <<"Ada">>, age = 36}`. `'Potion.User':'$potion_new'(<<"Ada">>, 36)` builds

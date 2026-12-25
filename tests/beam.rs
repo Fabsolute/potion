@@ -5366,9 +5366,9 @@ fn structs_from_elixir() {
     // A field without a default is required, a key it does not have is an
     // error, as for an Elixir struct; `update/2` knows the fields too.
     for (code, message) in [
-        ("Potion.User.new(age: 3)", "the following keys must also be given when building Potion.User: [:name]"),
-        ("Potion.User.new(name: \"Ada\", nick: \"A\")", "unknown keys for Potion.User: [:nick]"),
-        ("Potion.User.update(Potion.User.new(name: \"Ada\"), nick: \"A\")", "nick"),
+        ("Potion.User.new(age: 3)", "** (ArgumentError) the following keys must also be given when building Potion.User: [:name]"),
+        ("Potion.User.new(name: \"Ada\", nick: \"A\")", "** (ArgumentError) unknown keys for Potion.User: [:nick]"),
+        ("Potion.User.update(Potion.User.new(name: \"Ada\"), nick: \"A\")", ":badfield, {{:\"Potion.User\", :User}, :nick}"),
     ] {
         let out = Command::new("elixir").args(["-pa"]).arg(&dir).args(["-e", &format!("Code.eval_string(~S[{code}])")]).output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
