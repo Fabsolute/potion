@@ -276,15 +276,16 @@ pub fn interface(module: &Module) -> Interface {
                     name: if c.named { c.name.clone() } else { String::new() },
                     ty: Type::Struct(s.clone(), Vec::new()),
                     default: None,
+                    annotations: Vec::new(),
                     span: c.span,
                 }),
-                None if c.topic.is_some() => Some(StructField { name: c.name.clone(), ty: c.topic.clone().unwrap(), default: None, span: c.span }),
+                None if c.topic.is_some() => Some(StructField { name: c.name.clone(), ty: c.topic.clone().unwrap(), default: None, annotations: Vec::new(), span: c.span }),
                 None => {
                     let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name))?;
                     let server = Type::Server(Box::new(f.ret.clone()));
                     // `Cart(user_id: _)`: a server per key, `fn(key types) -> server<Cart>`.
                     let ty = if c.keys.is_empty() { server } else { Type::Fn(f.params[1..].iter().map(|p| p.ty.clone()).collect(), Box::new(server)) };
-                    Some(StructField { name: c.name.clone(), ty, default: None, span: c.span })
+                    Some(StructField { name: c.name.clone(), ty, default: None, annotations: Vec::new(), span: c.span })
                 }
             })
             .collect();
@@ -1323,7 +1324,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                     if name == &module.name {
                         return Err(CompileError::new(format!("supervisor `{name}` cannot contain itself"), c.span));
                     }
-                    let entry = StructField { name: if c.named { c.name.clone() } else { String::new() }, ty: Type::Struct(name.clone(), Vec::new()), default: None, span: c.span };
+                    let entry = StructField { name: if c.named { c.name.clone() } else { String::new() }, ty: Type::Struct(name.clone(), Vec::new()), default: None, annotations: Vec::new(), span: c.span };
                     let paths = entry_paths(&entry, &lookup, &mut vec![module.name.clone()]).map_err(|m| CompileError::new(m, c.span))?;
                     let short = name.rsplit('.').next().unwrap_or(name);
                     let written = if c.named { format!("{short}() as {}", c.name) } else { format!("{short}()") };
@@ -1393,6 +1394,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     // Field and parameter defaults: constants of their types.
     let mut defaults: Vec<(&mut Expr, Type, String)> = Vec::new();
     if let Some(fields) = &mut module.fields {
+        annotations(fields)?;
         for field in fields.iter_mut() {
             let Some(d) = &mut field.default else { continue };
             if !constant(d) {
@@ -1662,6 +1664,103 @@ fn named_in(t: &Type, out: &mut Vec<String>) {
         }
         Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) => ts.iter().for_each(|t| named_in(t, out)),
         _ => {}
+    }
+}
+
+/// Checks the annotations of a struct's fields: arguments of the right kind,
+/// on types that have what they check, and one field for each JSON key.
+fn annotations(fields: &[StructField]) -> Result<()> {
+    for f in fields {
+        let ty = crate::sql::option_of(&f.ty).unwrap_or(&f.ty);
+        for a in &f.annotations {
+            let name = a.kind.name();
+            let err = |m: String, span: Span| Err(CompileError::new(m, span));
+            match a.kind {
+                AnnotationKind::Json => {
+                    if !matches!(a.arg.kind, ExprKind::Str(_)) {
+                        return err("`@json` takes the field's key as a string: `@json(\"firstName\")`".into(), a.arg.span);
+                    }
+                }
+                AnnotationKind::Min | AnnotationKind::Max => {
+                    if !matches!(ty, Type::Int | Type::Int64 | Type::Float) {
+                        let hint = if matches!(ty, Type::String | Type::List(_)) { format!(" (its length: `@{name}_length`)") } else { String::new() };
+                        return err(format!("`@{name}` is for a number, and field `{}` is {} `{}`{hint}", f.name, a_or_an(&f.ty.to_string()), f.ty), a.span);
+                    }
+                    let float = *ty == Type::Float;
+                    let what = if float { "a number" } else { "a whole number" };
+                    let (negative, digits) = match &a.arg.kind {
+                        ExprKind::Unary(UnOp::Neg, inner) => (true, inner.as_ref()),
+                        _ => (false, &a.arg),
+                    };
+                    match &digits.kind {
+                        ExprKind::Int(n) => {
+                            let bound = n.replace('_', "").parse::<i128>().ok().map(|n| if negative { -n } else { n });
+                            let Some(bound) = bound.filter(|n| i64::try_from(*n).is_ok()) else {
+                                return err(format!("the bound of `@{name}` must fit in 64 bits"), digits.span);
+                            };
+                            if float {
+                                if bound.unsigned_abs() > 1 << 53 {
+                                    return err(format!("this whole number is not exact as a `float`: write the bound of `@{name}` as one"), digits.span);
+                                }
+                            }
+                        }
+                        ExprKind::Float(_) if float => {}
+                        _ => return err(format!("`@{name}` of {} `{ty}` takes {what}, as in `@{name}(18)`", a_or_an(&ty.to_string())), digits.span),
+                    }
+                }
+                AnnotationKind::MinLength | AnnotationKind::MaxLength => {
+                    if !matches!(ty, Type::String | Type::List(_)) {
+                        return err(format!("`@{name}` is for a `string` or a list, and field `{}` is {} `{}`", f.name, a_or_an(&f.ty.to_string()), f.ty), a.span);
+                    }
+                    if !matches!(&a.arg.kind, ExprKind::Int(n) if n.replace('_', "").parse::<i64>().is_ok()) {
+                        return err(format!("`@{name}` takes a length, as in `@{name}(3)`"), a.arg.span);
+                    }
+                }
+            }
+        }
+        for (low, high) in [(AnnotationKind::Min, AnnotationKind::Max), (AnnotationKind::MinLength, AnnotationKind::MaxLength)] {
+            let bound = |k| f.annotations.iter().find(|a| a.kind == k);
+            if let (Some(l), Some(h)) = (bound(low), bound(high)) {
+                if bound_order(&l.arg, &h.arg).is_gt() {
+                    return Err(CompileError::new(format!("no value fits: `@{}` is above `@{}`", low.name(), high.name()), h.span));
+                }
+            }
+        }
+    }
+    for (i, f) in fields.iter().enumerate() {
+        if let Some(g) = fields[..i].iter().find(|g| g.json_key() == f.json_key()) {
+            let span = f.annotations.iter().chain(&g.annotations).find(|a| a.kind == AnnotationKind::Json).map_or(f.span, |a| a.span);
+            return Err(CompileError::new(format!("fields `{}` and `{}` have the same JSON key, `{}`", g.name, f.name, f.json_key()), span));
+        }
+    }
+    Ok(())
+}
+
+/// The order of two bounds, both whole numbers or both floats.
+fn bound_order(a: &Expr, b: &Expr) -> std::cmp::Ordering {
+    let (a, b) = (bound_text(a), bound_text(b));
+    match (a.parse::<i64>(), b.parse::<i64>()) {
+        (Ok(a), Ok(b)) => a.cmp(&b),
+        _ => a.parse::<f64>().unwrap_or(0.0).total_cmp(&b.parse::<f64>().unwrap_or(0.0)),
+    }
+}
+
+/// `@min(1)` of a `float`: the bound `1.0`.
+fn float_bound(e: &Expr) -> Expr {
+    let kind = match &e.kind {
+        ExprKind::Int(n) => ExprKind::Float(format!("{}.0", n.replace('_', ""))),
+        ExprKind::Unary(op, inner) => ExprKind::Unary(*op, Box::new(float_bound(inner))),
+        k => k.clone(),
+    };
+    Expr::new(kind, e.span)
+}
+
+/// The bound of an annotation as written, without `_`.
+fn bound_text(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Unary(UnOp::Neg, inner) => format!("-{}", bound_text(inner)),
+        ExprKind::Int(n) | ExprKind::Float(n) => n.replace('_', ""),
+        _ => String::new(),
     }
 }
 
@@ -4581,7 +4680,7 @@ impl FnCtx<'_> {
             let i = if n == self.module { Some(self.sigs) } else { self.others.get(n) };
             i.and_then(|i| i.get(SUPERVISOR)).and_then(|s| s.fields.clone())
         };
-        let root = StructField { name: String::new(), ty: Type::Struct(name.to_string(), Vec::new()), default: None, span };
+        let root = StructField { name: String::new(), ty: Type::Struct(name.to_string(), Vec::new()), default: None, annotations: Vec::new(), span };
         let paths = entry_paths(&root, &lookup, &mut Vec::new()).map_err(|m| CompileError::new(m, span))?;
         match paths.iter().find(|(p, _)| p == path) {
             Some((_, Type::Void)) => Err(CompileError::new(
@@ -7015,7 +7114,21 @@ impl FnCtx<'_> {
                         }
                         None => atom("required"),
                     };
-                    fields.push(tuple(vec![text(&f.name), atom(&f.name), inner, default]));
+                    // `@min(18)`: the rule, its bound (of a `float` a float)
+                    // and what an error says was expected.
+                    let float = *crate::sql::option_of(&ft).unwrap_or(&ft) == Type::Float;
+                    let rules: Vec<Expr> = f
+                        .annotations
+                        .iter()
+                        .filter(|a| a.kind != AnnotationKind::Json)
+                        .map(|a| {
+                            let of = if matches!(a.kind, AnnotationKind::Min | AnnotationKind::Max) { "number" } else { "length" };
+                            let side = if matches!(a.kind, AnnotationKind::Min | AnnotationKind::MinLength) { "least" } else { "most" };
+                            tuple(vec![atom(a.kind.name()), if float { float_bound(&a.arg) } else { a.arg.clone() }, text(&format!("a {of} of at {side} {}", bound_text(&a.arg)))])
+                        })
+                        .collect();
+                    let inner = if rules.is_empty() { inner } else { tuple(vec![atom("check"), inner, list(rules)]) };
+                    fields.push(tuple(vec![text(f.json_key()), atom(&f.name), inner, default]));
                 }
                 stack.pop();
                 let body = tuple(vec![atom("struct"), atom(&crate::codegen::struct_atom(name)), list(fields)]);

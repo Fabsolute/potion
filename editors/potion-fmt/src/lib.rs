@@ -165,7 +165,9 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
                 i += 1;
             }
             Kind::Comment
-        } else if c.is_alphabetic() || c == '_' {
+        } else if c.is_alphabetic() || c == '_' || (c == '@' && chars.get(i + 1).is_some_and(|n| n.is_alphabetic() || *n == '_')) {
+            // (`@json`, an annotation after a field, is one word)
+            i += 1;
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
                 i += 1;
             }
@@ -1301,6 +1303,14 @@ module I {
     }
 }
 ";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn annotations() {
+        let src = "struct U(first_name:string@json( \"firstName\" )@min_length(1),age:Option<int> = #none   @min( -1 ) @max(150),tags:list<string> =[]@max_length(2)){}";
+        let want = "struct U(first_name: string @json(\"firstName\") @min_length(1), age: Option<int> = #none @min(-1) @max(150), tags: list<string> = [] @max_length(2)) {}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
     }

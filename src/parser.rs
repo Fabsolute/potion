@@ -1561,7 +1561,11 @@ impl Parser {
             }
             let ty = self.ty()?;
             let default = if self.eat(&Tok::Assign) { Some(self.expr()?) } else { None };
-            fields.push(StructField { name: fname, ty, default, span: fspan });
+            if *self.peek() == Tok::At && (server || self.extern_server) {
+                return Err(CompileError::new(format!("annotations say how a struct is read and written as JSON, and {} {kind} is not", if self.extern_server { "an" } else { "a" }), self.span()));
+            }
+            let annotations = self.annotations()?;
+            fields.push(StructField { name: fname, ty, default, annotations, span: fspan });
             if !self.eat(&Tok::Comma) {
                 break;
             }
@@ -1604,6 +1608,27 @@ impl Parser {
         m.parens = true;
         m.implements = implements;
         Ok(m)
+    }
+
+    /// `@json("firstName") @min(18)` after a field's type and default.
+    fn annotations(&mut self) -> Result<Vec<Annotation>> {
+        let mut out: Vec<Annotation> = Vec::new();
+        while *self.peek() == Tok::At {
+            let span = self.advance().span;
+            let (name, at) = self.ident()?;
+            let Some(kind) = AnnotationKind::ALL.into_iter().find(|k| k.name() == name) else {
+                let known: Vec<String> = AnnotationKind::ALL.iter().map(|k| format!("`@{}`", k.name())).collect();
+                return Err(CompileError::new(format!("unknown annotation `@{name}`: a field takes {}", known.join(", ")), at));
+            };
+            if out.iter().any(|a| a.kind == kind) {
+                return Err(CompileError::new(format!("`@{name}` is given twice"), at));
+            }
+            self.expect(Tok::LParen)?;
+            let arg = self.expr()?;
+            self.expect(Tok::RParen)?;
+            out.push(Annotation { kind, arg, span });
+        }
+        Ok(out)
     }
 
     /// `supervisor App(strategy: #one_for_one) { child cache = Cache(); child payments = Payments; }`
@@ -2529,7 +2554,10 @@ impl Parser {
                     self.span(),
                 ));
             }
-            fields.push(StructField { name: fname, ty, default: None, span: fspan });
+            if *self.peek() == Tok::At {
+                return Err(CompileError::new("an extern struct has no JSON form, so its fields have no annotations", self.span()));
+            }
+            fields.push(StructField { name: fname, ty, default: None, annotations: Vec::new(), span: fspan });
             if !self.eat(&Tok::Comma) {
                 break;
             }

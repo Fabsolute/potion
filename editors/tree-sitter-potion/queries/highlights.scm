@@ -59,6 +59,9 @@
 (type_parameters (identifier) @type)
 (default_type_parameter name: (identifier) @type)
 
+(annotation "@" @attribute)
+(annotation name: (identifier) @attribute)
+
 (module_declaration name: (identifier) @type)
 (extern_module name: (identifier) @type)
 (extern_module name: (dotted_name (identifier) @type))

@@ -453,7 +453,11 @@ module.exports = grammar({
       field('type', $.type),
       // A default: construction may leave the field out.
       optional(seq('=', field('default', $._expression))),
+      repeat($.annotation),
     ),
+
+    // `@json("firstName")`, `@min(18)`: how `Json` reads and writes a field.
+    annotation: $ => seq('@', field('name', $.identifier), '(', field('argument', $._expression), ')'),
 
     // `type Result = (:ok, int) | (:error, string);` (`type` is contextual).
     type_declaration: $ => seq(

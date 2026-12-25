@@ -86,6 +86,8 @@ pub enum Tok {
     PipeGt,
     /// `?` after a value: `find(id)?`
     Question,
+    /// `@` before an annotation: `@json("key")`
+    At,
     Eof,
 }
 
@@ -168,6 +170,7 @@ impl Tok {
             Tok::FatArrow => "=>",
             Tok::PipeGt => "|>",
             Tok::Question => "?",
+            Tok::At => "@",
             Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Regex(..) | Tok::Sql(_) | Tok::Atom(_) | Tok::Eof => "?",
         }
     }
@@ -683,6 +686,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             ('^', _) => (Tok::Caret, 1),
             ('~', _) => (Tok::Tilde, 1),
             ('?', _) => (Tok::Question, 1),
+            ('@', _) => (Tok::At, 1),
             _ => return Err(CompileError::new(format!("unexpected character `{c}`"), span)),
         };
         for _ in 0..len {

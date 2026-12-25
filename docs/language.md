@@ -3848,7 +3848,7 @@ module Api {
 
   | Potion | JSON |
   |---|---|
-  | a struct | an object, the keys are the field names |
+  | a struct | an object, the keys are the field names (or `@json("key")`, below) |
   | `list<T>`, `map<string, T>` | an array, an object |
   | `int`, `int64`, `float`, `bool`, `string` | a number, a boolean, a string |
   | `Option<T>` | the value, or `null` for `#none` |
@@ -3860,6 +3860,34 @@ module Api {
   field with a default takes the default; any other missing field is an
   error; keys the struct does not have are left out. A key given twice:
   the last one wins. Fields are written in the order they are declared.
+- Annotations after a struct's field (and its default) say how it is read
+  and written:
+
+  ```potion
+  struct Signup(
+      first_name: string @json("firstName") @min_length(1),
+      age: int @json("userAge") @min(18),
+      role: string = "member" @max_length(20),
+  ) {}
+
+  module Signups {
+      // {"firstName": "Ada", "userAge": 12} gives the error
+      // "userAge: expected a number of at least 18, found 12".
+      export pure function parse(text: string): Result<Signup, string> -> Json.decode<Signup>(text);
+  }
+  ```
+
+  | Annotation | On | Meaning |
+  |---|---|---|
+  | `@json("key")` | any field | the field's key, for reading and writing, instead of its name |
+  | `@min(n)`, `@max(n)` | `int`, `int64`, `float` | the smallest and largest value |
+  | `@min_length(n)`, `@max_length(n)` | `string`, `list<T>` | the bounds of its length, as `String.length` (graphemes) and `List.length` count it |
+
+  The bounds are included, and an `Option` of these types is checked when
+  there is a value. Errors name the JSON key. Only `Json.decode` checks:
+  building a struct, its defaults and `Json.encode` do not. As for a wrong
+  type, the first error ends the reading. Two fields of a struct cannot have
+  the same key, and servers and extern structs take no annotations.
 - `3` is read as a `float`, but `3.0` is not an `int`; an `int64` must fit
   in 64 bits. A union reads by the kind of JSON value (`int | string`
   takes `1` and `"a"`), so its members must be of different kinds:

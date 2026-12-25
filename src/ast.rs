@@ -844,7 +844,57 @@ pub struct StructField {
     pub ty: Type,
     /// A constant expression, used when a construction leaves the field out.
     pub default: Option<Expr>,
+    /// `@json("firstName") @min(18)`: how `Json` reads and writes the field.
+    pub annotations: Vec<Annotation>,
     pub span: Span,
+}
+
+impl StructField {
+    /// The key of the field in a JSON object: `@json("key")`, or its name.
+    pub fn json_key(&self) -> &str {
+        self.annotations
+            .iter()
+            .find_map(|a| match &a.arg.kind {
+                ExprKind::Str(key) if a.kind == AnnotationKind::Json => Some(key.as_str()),
+                _ => None,
+            })
+            .unwrap_or(&self.name)
+    }
+}
+
+/// `@min(18)` after a struct's field.
+#[derive(Debug, Clone)]
+pub struct Annotation {
+    pub kind: AnnotationKind,
+    /// A string for `@json`, a number for the others.
+    pub arg: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnnotationKind {
+    /// `@json("key")`: the field's key in a JSON object.
+    Json,
+    /// `@min(n)`, `@max(n)`: the bounds of a number.
+    Min,
+    Max,
+    /// `@min_length(n)`, `@max_length(n)`: of a string or a list.
+    MinLength,
+    MaxLength,
+}
+
+impl AnnotationKind {
+    pub const ALL: [AnnotationKind; 5] = [AnnotationKind::Json, AnnotationKind::Min, AnnotationKind::Max, AnnotationKind::MinLength, AnnotationKind::MaxLength];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            AnnotationKind::Json => "json",
+            AnnotationKind::Min => "min",
+            AnnotationKind::Max => "max",
+            AnnotationKind::MinLength => "min_length",
+            AnnotationKind::MaxLength => "max_length",
+        }
+    }
 }
 
 impl Module {

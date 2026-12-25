@@ -1,0 +1,40 @@
+// Annotations on a struct's fields: `@json("key")` is the field's key in
+// JSON, and `@min`, `@max`, `@min_length` and `@max_length` are checked by
+// `Json.decode`. They work in pure functions too, where the reader and the
+// writer are native code.
+// Run: potion run examples/JsonAnnotations.potion demo
+
+struct Signup(
+    first_name: string @json("firstName") @min_length(1) @max_length(20),
+    age: int @json("userAge") @min(18),
+    score: float = 0.5 @min(0) @max(1),
+    // The rules are for the value in an `Option`: `null` is fine.
+    nickname: Option<string> @json("nick-name") @min_length(2),
+    tags: list<string> = [] @max_length(2),
+) {}
+
+module JsonAnnotations {
+    export pure function parse(text: string): Result<Signup, string> {
+        return Json.decode<Signup>(text);
+    }
+
+    export pure function write(s: Signup): string {
+        return Json.encode(s);
+    }
+
+    function error(text: string): string {
+        return match (parse(text)) {
+            Ok(s) -> write(s),
+            Error(e) -> e,
+        };
+    }
+
+    export function demo(): list<string> {
+        return [
+            error("{\"firstName\": \"Ada\", \"userAge\": 36}"),
+            error("{\"firstName\": \"\", \"userAge\": 36}"),
+            error("{\"firstName\": \"Ada\", \"userAge\": 12}"),
+            error("{\"first_name\": \"Ada\", \"userAge\": 36}"),
+        ];
+    }
+}

@@ -12,6 +12,8 @@ extern module erlang {
     unchecked function binary_to_list(text: string): unknown;
     unchecked function atom_to_binary(name: unknown): string;
     unchecked function float(n: int): float;
+    unchecked function float_to_binary(x: float, options: list<unknown>): string;
+    unchecked function length(items: list<unknown>): int;
     unchecked function is_record(value: unknown): bool;
     unchecked function is_record as is_record_of(value: unknown, struct_module: atom, name: atom): bool;
     unchecked function apply(callee: unknown, name: atom, args: list<unknown>): unknown;
@@ -51,6 +53,9 @@ extern module binary {
 }
 extern module unicode {
     unchecked function characters_to_binary(text: unknown): string;
+}
+extern module string {
+    unchecked function length(text: string): int;
 }
 extern module records {
     unchecked function get(field: unknown, record: unknown): unknown;
@@ -95,6 +100,10 @@ module Json {
 //                                         the definition; a value is a
 //                                         record of Module
 //   {union, [D]}                          members of different JSON kinds
+//   {check, D, [{Rule, Bound, Text}]}     a field with annotations: Rule is
+//                                         min | max | min_length | max_length,
+//                                         Text what an error expected; writing
+//                                         checks nothing
 //   {rec, Id, D} | {ref, Id}              a recursive type and a use of it
 //
 // It reads and writes JSON with Erlang's own `json` module (OTP 27+). Text
@@ -219,6 +228,7 @@ module "Potion.json@" {
             (#atoms, pairs: list<unknown>) -> lists.join(" or ", texts(pairs)),
             (#union, ds: list<unknown>) -> lists.join(" or ", expecteds(ds, env)),
             (#rec, _, inner) -> expected(inner, env),
+            (#check, inner, _) -> expected(inner, env),
             (#ref, id) -> expected(maps.get(id, env), env),
             _ -> erlang.error(#function_clause),
         };
@@ -273,7 +283,52 @@ module "Potion.json@" {
             (_, (#union, _)) -> read_union(v, looked_up(d, env), env, path),
             (_, (#rec, id, inner)) -> read(v, inner, maps.put(id, inner, env), path),
             (_, (#ref, id)) -> read(v, maps.get(id, env), env, path),
+            (_, (#check, inner, rules: list<unknown>)) -> checked(read(v, inner, env, path), rules, path),
             _ -> fail(v, d, env, path),
+        };
+    }
+
+    // The rules of a field's annotations, on what was read: the value in an
+    // `Option`, where there is one.
+    function checked(got: unknown, rules: list<unknown>, path: list<unknown>): unknown {
+        return match (got) {
+            (#ok, #none) -> got,
+            (#ok, (#ok, x)) -> hold(x, rules, path, got),
+            (#ok, x) -> hold(x, rules, path, got),
+            _ -> got,
+        };
+    }
+
+    function hold(x: unknown, rules: list<unknown>, path: list<unknown>, got: unknown): unknown {
+        return match (rules) {
+            [] -> got,
+            [(rule, bound, text), ...rest] -> match (broken(rule, bound, x)) {
+                #none -> hold(x, rest, path, got),
+                what -> (#error, path, text, what),
+            },
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    // What was found, if it breaks the rule.
+    function broken(rule: unknown, bound: unknown, x: unknown): unknown {
+        return match ((rule, bound, x)) {
+            (#min, b: int, n: int) -> n >= b ? #none : erlang.integer_to_binary(n),
+            (#max, b: int, n: int) -> n <= b ? #none : erlang.integer_to_binary(n),
+            (#min, b: float, f: float) -> f >= b ? #none : erlang.float_to_binary(f, [#short]),
+            (#max, b: float, f: float) -> f <= b ? #none : erlang.float_to_binary(f, [#short]),
+            (#min_length, b: int, _) -> size(x) >= b ? #none : erlang.integer_to_binary(size(x)),
+            (#max_length, b: int, _) -> size(x) <= b ? #none : erlang.integer_to_binary(size(x)),
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    // As `String.length` and `List.length`.
+    function size(x: unknown): int {
+        return match (x) {
+            s: string -> string.length(s),
+            items: list<unknown> -> erlang.length(items),
+            _ -> raise "not a value with a length",
         };
     }
 
@@ -369,6 +424,7 @@ module "Potion.json@" {
             (#option, _) -> true,
             (#ref, id) -> nullable(maps.get(id, env), env),
             (#rec, _, inner) -> nullable(inner, env),
+            (#check, inner, _) -> nullable(inner, env),
             _ -> false,
         };
     }
@@ -521,6 +577,7 @@ module "Potion.json@" {
             },
             (_, (#rec, id, inner)) -> write(v, inner, maps.put(id, inner, env)),
             (_, (#ref, id)) -> write(v, maps.get(id, env), env),
+            (_, (#check, inner, _)) -> write(v, inner, env),
             _ -> erlang.error(#function_clause),
         };
     }

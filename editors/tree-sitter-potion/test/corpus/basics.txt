@@ -6415,3 +6415,36 @@ extern server Pool(): SqlDatabase {
                     (named_argument
                       (field_name)
                       (integer))))))))))))
+
+==================
+Annotations of struct fields
+==================
+
+struct User(name: string @json("fullName") @min_length(1), age: int = 18 @min(-1));
+
+---
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (struct_fields
+      (struct_field
+        (field_name)
+        (type
+          (identifier))
+        (annotation
+          (identifier)
+          (string
+            (string_content)))
+        (annotation
+          (identifier)
+          (integer)))
+      (struct_field
+        (field_name)
+        (type
+          (identifier))
+        (integer)
+        (annotation
+          (identifier)
+          (unary_expression
+            (integer)))))))

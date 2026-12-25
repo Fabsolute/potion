@@ -10689,6 +10689,140 @@ module M {
 }
 
 #[test]
+fn json_annotations_native_and_beam_agree() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `Page<T>`: annotations next to a type parameter; `Kid`: a struct in a
+    // struct, whose errors name both JSON keys; `Limits`: the ends of 64
+    // bits, negative and float bounds.
+    let extra = r#"struct Pet(pet_name: string @json("petName") @max_length(3)) {}
+struct Kid(pet_name: string @json("petName") @max_length(3), next_pets: list<Pet> = [] @json("next") @max_length(1)) {}
+struct Limits(
+    low: int = 0 @min(-9223372036854775808) @max(-1),
+    big: int64 = 0 @max(9_223_372_036_854_775_806),
+    ratio: Option<float> @json("a \"ratio\"\n") @min(-1.5) @max(2),
+    ids: Option<list<int>> @min_length(1),
+) {}
+struct Page<T>(all_items: list<T> @json("allItems") @min_length(1), page: int = 1 @min(1)) {}
+
+module A {
+    export pure function kid(t: string): Result<Kid, string> -> Json.decode<Kid>(t);
+    export pure function limits(t: string): Result<Limits, string> -> Json.decode<Limits>(t);
+    export pure function page(t: string): Result<Page<int>, string> -> Json.decode<Page<int>>(t);
+    export pure function kid_text(t: string): string {
+        return match (Json.decode<Kid>(t)) {
+            (#ok, k) -> Json.encode(k),
+            (#error, e) -> e,
+        };
+    }
+    export pure function limits_text(t: string): string {
+        return match (Json.decode<Limits>(t)) {
+            (#ok, k) -> Json.encode(k),
+            (#error, e) -> e,
+        };
+    }
+    export pure function page_text(t: string): string {
+        return match (Json.decode<Page<int>>(t)) {
+            (#ok, k) -> Json.encode(k),
+            (#error, e) -> e,
+        };
+    }
+    // Encoding checks nothing, and construction neither.
+    export pure function encoded(): string -> Json.encode(Page([1], page: -5));
+}
+"#
+    .to_string();
+    let cases = [
+        ("kid_text", r#"{"petName": "abc"}"#, r#"{"petName":"abc","next":[]}"#),
+        ("kid_text", r#"{"petName": "abcd"}"#, "petName: expected a length of at most 3, found 4"),
+        ("kid_text", r#"{"pet_name": "abc"}"#, "petName: expected string, found nothing (the field is missing)"),
+        ("kid_text", r#"{"petName": 1}"#, "petName: expected string, found int"),
+        ("kid_text", r#"{"petName": "a", "next": [{"petName": "abcd"}]}"#, "next[0].petName: expected a length of at most 3, found 4"),
+        ("kid_text", r#"{"petName": "a", "next": [{"petName": "a"}, {"petName": "b"}]}"#, "next: expected a length of at most 1, found 2"),
+        // The length of a string is its graphemes, as `String.length`.
+        ("kid_text", r#"{"petName": "e\u0301e\u0301e\u0301"}"#, "{\"petName\":\"e\u{301}e\u{301}e\u{301}\",\"next\":[]}"),
+        ("kid_text", r#"{"petName": "\r\n\r\n\r\n"}"#, r#"{"petName":"\r\n\r\n\r\n","next":[]}"#),
+        ("kid_text", r#"{"petName": "çöşü"}"#, "petName: expected a length of at most 3, found 4"),
+        // A default is not checked.
+        ("limits_text", "{}", r#"{"low":0,"big":0,"a \"ratio\"\n":null,"ids":null}"#),
+        ("limits_text", r#"{"low": 0}"#, "low: expected a number of at most -1, found 0"),
+        ("limits_text", r#"{"low": -9223372036854775808}"#, r#"{"low":-9223372036854775808,"big":0,"a \"ratio\"\n":null,"ids":null}"#),
+        // Past 64 bits: the BEAM copy.
+        ("limits_text", r#"{"low": -9223372036854775809}"#, "low: expected a number of at least -9223372036854775808, found -9223372036854775809"),
+        ("limits_text", r#"{"big": 9223372036854775807}"#, "big: expected a number of at most 9223372036854775806, found 9223372036854775807"),
+        ("limits_text", r#"{"a \"ratio\"\n": 2}"#, r#"{"low":0,"big":0,"a \"ratio\"\n":2.0,"ids":null}"#),
+        ("limits_text", r#"{"a \"ratio\"\n": 2.5}"#, r#"["a \"ratio\"\n"]: expected a number of at most 2, found 2.5"#),
+        ("limits_text", r#"{"a \"ratio\"\n": -1.75}"#, r#"["a \"ratio\"\n"]: expected a number of at least -1.5, found -1.75"#),
+        ("limits_text", r#"{"a \"ratio\"\n": "x"}"#, r#"["a \"ratio\"\n"]: expected float or null, found string"#),
+        ("limits_text", r#"{"ids": null}"#, r#"{"low":0,"big":0,"a \"ratio\"\n":null,"ids":null}"#),
+        ("limits_text", r#"{"ids": []}"#, "ids: expected a length of at least 1, found 0"),
+        ("limits_text", r#"{"ids": ["x"]}"#, "ids[0]: expected int, found string"),
+        ("page_text", r#"{"allItems": [1, 2], "page": 3}"#, r#"{"allItems":[1,2],"page":3}"#),
+        ("page_text", r#"{"allItems": []}"#, "allItems: expected a length of at least 1, found 0"),
+        ("page_text", r#"{"allItems": [1], "page": 0}"#, "page: expected a number of at least 1, found 0"),
+    ];
+    let mut checks: Vec<String> = cases
+        .iter()
+        .map(|(f, text, out)| {
+            let esc = |t: &str| t.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("'Potion.A':{f}(<<\"{}\"/utf8>>) =:= <<\"{}\"/utf8>>", esc(text), esc(out))
+        })
+        .collect();
+    checks.push("'Potion.A':encoded() =:= <<\"{\\\"allItems\\\":[1],\\\"page\\\":-5}\">>".into());
+    checks.push("length('Potion.JsonAnnotations':demo()) =:= 4".into());
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("json-annotations-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, ..Default::default() };
+        let sources = vec![(PathBuf::from("JsonAnnotations.potion"), read_example("JsonAnnotations.potion")), (PathBuf::from("A.potion"), extra.clone())];
+        let outs = potion::compile_sources_with(sources, &[], &options).unwrap_or_else(|e| panic!("{}", e.render()));
+        for out in &outs {
+            let forms = potion::write_forms(out, &dir).unwrap();
+            potion::erlc(&forms, &dir).unwrap();
+        }
+        if mode.native() {
+            for out in outs.iter().filter(|o| o.rust.is_some()) {
+                build_nif(out, &dir);
+            }
+        }
+        let mut all = vec![mode.probe("JsonAnnotations"), mode.probe("A")];
+        all.extend(checks.iter().cloned());
+        assert_erlang(&dir, &all.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn json_annotation_errors() {
+    let errors = [
+        ("struct S(a: int @key(\"b\"));", "unknown annotation `@key`: a field takes `@json`, `@min`, `@max`, `@min_length`, `@max_length`"),
+        ("struct S(a: int @min(1) @min(2));", "`@min` is given twice"),
+        ("struct S(a: int @json(1));", "`@json` takes the field's key as a string"),
+        ("struct S(a: string @min(1));", "`@min` is for a number, and field `a` is a `string` (its length: `@min_length`)"),
+        ("struct S<T>(a: T @min(1));", "`@min` is for a number, and field `a` is a `T`"),
+        ("struct S(a: int @min(1.5));", "`@min` of an `int` takes a whole number"),
+        ("struct S(a: int @max(9223372036854775808));", "the bound of `@max` must fit in 64 bits"),
+        ("struct S(a: float @max(9007199254740993));", "this whole number is not exact as a `float`"),
+        ("struct S(a: int @max_length(1));", "`@max_length` is for a `string` or a list, and field `a` is an `int`"),
+        ("struct S(a: string @min_length(-1));", "`@min_length` takes a length"),
+        ("struct S(a: int @min(2) @max(1));", "no value fits: `@min` is above `@max`"),
+        ("struct S(a: Option<float> @min(0.5) @max(0));", "no value fits: `@min` is above `@max`"),
+        ("struct S(a: int, b: int @json(\"a\"));", "fields `a` and `b` have the same JSON key, `a`"),
+        ("struct S(a: int @json(\"b\"), b: int);", "fields `a` and `b` have the same JSON key, `b`"),
+        ("server S(a: int = 0 @min(1)) {}", "annotations say how a struct is read and written as JSON, and a server is not"),
+        ("extern elixir module Foo { struct Bar(a: int @min(1)); }", "an extern struct has no JSON form"),
+    ];
+    for (decl, expected) in errors {
+        let src = format!("{decl}\nmodule Q {{ export function z(): int {{ return 0; }} }}");
+        let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
+        assert!(message.contains(expected), "{decl}\n  wanted: {expected}\n  got: {message}");
+    }
+    // Two fields may swap their names.
+    let fine = "struct S(a: int @json(\"b\"), b: int @json(\"a\"));";
+    potion::compile_sources_with(vec![(PathBuf::from("S.potion"), fine.to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+}
+
+#[test]
 fn json_constraint() {
     // `<T: json>`: the call passes how to read and write its `T`, as the
     // last argument.
