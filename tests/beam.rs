@@ -1879,6 +1879,24 @@ fn functions_named_like_bifs_call_the_module() {
     let dir = out_dir("bifs");
     build_source("Bifs", src, &dir);
     assert_erlang(&dir, &["'Potion.Bifs':run(-5) =:= 1044"]);
+    // The written Erlang keeps `erlang:` on a BIF a function of the module
+    // is named like (erl_pp would leave it out, calling the function).
+    let src = "extern module erlang { unchecked function abs(x: int): int; unchecked function length(xs: list<int>): int; }
+    module Named {
+        export function abs(x: int): int { return erlang.abs(x) + 1; }
+        export function length(xs: list<int>): int { return erlang.length(xs) * 10; }
+    }";
+    let outs = potion::compile_sources_with(vec![(PathBuf::from("Named.potion"), src.to_string())], &[], &potion::Options::default())
+        .unwrap_or_else(|e| panic!("{}", e.render()));
+    let dir = out_dir("bifs-erl");
+    let forms = potion::write_forms(&outs[0], &dir).unwrap();
+    let erl = potion::write_erl(&forms, &dir).unwrap();
+    let text = std::fs::read_to_string(&erl).unwrap();
+    assert!(text.contains("erlang:abs(X) + 1") && text.contains("erlang:length(Xs) * 10"), "{text}");
+    let beam_dir = dir.join("from-erl");
+    std::fs::create_dir_all(&beam_dir).unwrap();
+    assert!(Command::new("erlc").arg("-o").arg(&beam_dir).arg(&erl).status().unwrap().success());
+    assert_erlang(&beam_dir, &["'Potion.Named':abs(-5) =:= 6", "'Potion.Named':length([1, 2]) =:= 20"]);
 }
 
 #[test]
@@ -6265,7 +6283,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("erlang", potion::codegen::ERLANG_HELPER_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("erlang", potion::codegen::ERLANG_HELPER_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");

@@ -1799,8 +1799,9 @@ pub const TEST_FORMS: &str = include_str!("runtime/test.forms");
 /// The runtime of `<T: number>` arithmetic and `Int.parse` (`module
 /// "Potion.num@"` in lib/Int.potion).
 pub const NUM_MODULE: &str = "Potion.num@";
+/// The runtime of interface calls (`module "Potion.iface@"` in
+/// lib/Core.potion).
 pub const IFACE_MODULE: &str = "Potion.iface@";
-pub const IFACE_FORMS: &str = include_str!("runtime/iface.forms");
 /// The runtime of lib `Task` (src/runtime/task.erl).
 pub const TASK_MODULE: &str = "Potion.task@";
 pub const TASK_FORMS: &str = include_str!("runtime/task.forms");

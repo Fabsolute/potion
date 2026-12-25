@@ -196,13 +196,24 @@ extern module erlang {
     unchecked function link(process: pid<void>): bool;
     unchecked function self(): pid<void>;
     unchecked function send(process: unknown, message: unknown): unknown;
+    unchecked function is_record(value: unknown): bool;
+    unchecked function is_function(value: unknown, arity: int): bool;
+    unchecked function apply(callee: unknown, name: atom, args: list<unknown>): unknown;
+    unchecked function list_to_tuple(items: list<unknown>): unknown;
     // Never returns.
     unchecked function error(reason: unknown): unknown;
 }
+extern module maps {
+    unchecked function to_list(entries: map<unknown, unknown>): list<unknown>;
+}
+extern module records {
+    unchecked function get_module(record: unknown): atom;
+}
 extern module gen_server {
     unchecked function start_link(name: (atom, atom), callbacks: atom, arg: unknown, options: list<unknown>): unknown;
-    unchecked function call(server: pid<void>, request: unknown): unknown;
-    unchecked function cast(server: pid<void>, request: unknown): unknown;
+    unchecked function call(server: unknown, request: unknown): unknown;
+    unchecked function call as call_within(server: unknown, request: unknown, timeout: unknown): unknown;
+    unchecked function cast(server: unknown, request: unknown): unknown;
 }
 extern module ets {
     unchecked function new(name: atom, options: list<unknown>): atom;
@@ -413,5 +424,81 @@ module "Potion.topic@" {
             (#error, (class: atom, reason, stack)) -> Erl.reraise((class, reason, stack)),
             _ -> otherwise,
         };
+    }
+}
+
+// Interfaces: a call of an interface's function on a value finds the
+// implementation from the value. A struct's value is a native record of its
+// module (`'Potion.Euro'`), which holds the struct's functions.
+module "Potion.iface@" {
+    // `call(value, name, other_args)`: the value's own function `name`, with
+    // the value first. A server (a pid, a registered name, a `{via, ...}`
+    // handle) takes it as a `call`, as a server's own `call` is sent:
+    // `{name, arg1, ...}`. A list, a map that is not a struct, and a
+    // stream are values of `Iterable` only: their `iterate` is the
+    // compiler's (see `iterate`).
+    export function call(value: unknown, name: atom, args: list<unknown>): unknown {
+        if (erlang.is_record(value)) {
+            return erlang.apply(records.get_module(value), name, [value, ...args]);
+        }
+        if (name == #iterate && args == [] && iterable(value)) {
+            return iterate(value);
+        }
+        return server_call(value, name, args, 5000);
+    }
+
+    function iterable(value: unknown): bool {
+        return match (value) {
+            items: list<unknown> -> true,
+            entries: map<unknown, unknown> -> true,
+            _ -> erlang.is_function(value, 0),
+        };
+    }
+
+    // The stream of an `Iterable` value. A stream is a function of no
+    // arguments that gives `#done` or `(element, the rest as such a
+    // function)` (lib/Stream.potion). A list gives its elements, a map its
+    // `(key, value)` pairs in the order of `maps:to_list/1` (the order of a
+    // `for` over it), a stream is itself, and a struct gives what its own
+    // `iterate` gives.
+    export function iterate(value: unknown): unknown {
+        if (erlang.is_record(value)) {
+            return erlang.apply(records.get_module(value), #iterate, [value]);
+        }
+        return match (value) {
+            entries: map<unknown, unknown> -> listed(maps.to_list(entries)),
+            items: list<unknown> -> listed(items),
+            _ -> erlang.is_function(value, 0) ? value : erlang.error(#function_clause),
+        };
+    }
+
+    function listed(items: list<unknown>): unknown {
+        return () => match (items) {
+            [] -> #done,
+            [item, ...rest] -> (item, listed(rest)),
+        };
+    }
+
+    // A `call` of an interface `for server`, waiting `timeout` milliseconds.
+    // A key's server (`{via, m, _}`) goes through `m`, which retries a call
+    // that found it closing.
+    export function server_call(server: unknown, name: atom, args: list<unknown>, timeout: unknown): unknown {
+        const request = erlang.list_to_tuple([name, ...args]);
+        if (const (#via, via: atom, _) = server) {
+            return erlang.apply(via, #"call@", [server, request, timeout]);
+        }
+        return gen_server.call_within(server, request, timeout);
+    }
+
+    // A `cast` of an interface `for server`.
+    export function server_cast(server: unknown, name: atom, args: list<unknown>): unknown {
+        return gen_server.cast(server, erlang.list_to_tuple([name, ...args]));
+    }
+
+    // `apply(module, name, args)`: the function `name` of the struct of
+    // `module` (`T.empty()` in `function f<T: Money>(...)`, which is given
+    // the module).
+    export function apply(struct_module: atom, name: atom, args: list<unknown>): unknown {
+        return erlang.apply(struct_module, name, args);
     }
 }
