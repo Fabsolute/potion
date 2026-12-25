@@ -98,6 +98,32 @@ pub fn split_statements(text: &str) -> std::result::Result<Vec<(usize, String)>,
     Ok(out)
 }
 
+#[cfg(test)]
+mod split_tests {
+    use super::split_statements;
+
+    #[test]
+    fn statements_of_a_file() {
+        let text = "-- users\ncreate table users (name text default 'a; b');\n\ncreate function f() returns trigger as $$ begin return 1; end; $$ language plpgsql;\ncreate function g(x int) returns int language sql\nbegin atomic\n  select case when x > 0 then 1 else 2 end;\n  select 3;\nend;\n/* last */ create index on users (name)";
+        let got = split_statements(text).unwrap();
+        let lines: Vec<usize> = got.iter().map(|(l, _)| *l).collect();
+        assert_eq!(lines, [2, 4, 5, 10]);
+        assert_eq!(got[0].1, "create table users (name text default 'a; b')");
+        assert!(got[1].1.ends_with("$$ language plpgsql"));
+        assert!(got[2].1.starts_with("create function g") && got[2].1.ends_with("select 3;\nend"), "{}", got[2].1);
+        assert_eq!(got[3].1, "create index on users (name)");
+    }
+
+    #[test]
+    fn transaction_control_is_refused() {
+        for text in ["commit;", "create table a (id int);\nBEGIN;", "start transaction;", "savepoint s;", "end;"] {
+            let e = split_statements(text).unwrap_err();
+            assert!(e.message.contains("in a schema file: `potion migrate` runs each file in a transaction of its own"), "{text}: {}", e.message);
+        }
+        assert!(split_statements("create table start (transaction int);").is_ok());
+    }
+}
+
 /// A `[sql]` section with its schema read.
 #[derive(Debug)]
 pub struct Known {

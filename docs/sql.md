@@ -883,7 +883,7 @@ bin/shop migrate               # in a release (`potion release`)
   applied. Statements that Postgres does not run in a transaction, such as
   `create index concurrently`, cannot be in a migration yet.
 - **A file is sent a statement at a time**, split at its `;`s; strings,
-  quoted names, `$$` bodies and comments stay whole, and comments between
+  quoted names, `$$` bodies, a SQL function's `begin atomic ... end` body and comments stay whole, and comments between
   statements are not sent.
 - **A file applied and changed since** stops the run before anything is
   applied: a migration stays as it ran, so the change goes in a new file

@@ -5,6 +5,7 @@
 // answers from canned rows, so the example runs without a database.
 // Run: cd examples/sql && potion run Accounts demo
 // Apply the schema (migrations/) through it: potion migrate
+// The extern sql types a package is told of: potion run Accounts types
 
 extern module pg {
     unchecked function start_link(scope: atom): Result<pid<void>, (#already_started, pid<void>)>;
@@ -40,6 +41,13 @@ extern server Canned(): SqlDatabase {
             rows: [[1, "Ada", "ada@example.com", "pro"], [2, "Grace", #none, "free"]],
             count: 2
         ));
+    }
+
+    // `potion migrate` runs each file in this one: a package drops its time
+    // limit here (without it, `transaction` is used).
+    export function migration_transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
+        IO.println("  (a migration: no time limit)");
+        return transaction(connection, work);
     }
 
     // Runs `work` in a transaction: `Ok` commits, an `Error` or a raise
@@ -102,6 +110,10 @@ module Accounts {
         };
         return "${c.name} (${email}, ${c.tier})";
     }
+
+    /// What a database package learns of the program's `extern sql`
+    /// types (src/Sql.potion, src/Profiles.potion), to read them.
+    export function types(): list<(string, #bytes | #string)> -> Sql.declared_types();
 
     export function demo() {
         App.start();

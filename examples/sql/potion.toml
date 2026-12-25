@@ -6,6 +6,7 @@
 # and: potion run Profiles show (columns whose types take structs)
 # and: potion run Accounts demo (all, one, run and transaction)
 # and: potion migrate (migrations/ applied through Accounts' stand-in)
+# and: potion run Accounts types (the extern sql types, for a package)
 
 [project]
 name = "sql_queries"

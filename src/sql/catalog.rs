@@ -313,8 +313,25 @@ pub fn statements(text: &str) -> Result<Vec<(Vec<TokenWithSpan>, Location)>, Com
             current.clear();
         }
     };
+    // A SQL function's `begin atomic ... end` body holds statements of its
+    // own: its `;`s (and those of a `case ... end` in it) do not end the
+    // statement that makes it.
+    let mut nest = 0usize;
+    let mut last_word = String::new();
     for t in tokens {
-        if t.token == Token::SemiColon {
+        if let Token::Word(w) = &t.token {
+            let word = w.value.to_lowercase();
+            match word.as_str() {
+                "atomic" if last_word == "begin" => nest += 1,
+                "case" if nest > 0 => nest += 1,
+                "end" if nest > 0 => nest -= 1,
+                _ => {}
+            }
+            last_word = word;
+        } else if !matches!(t.token, Token::Whitespace(_)) {
+            last_word.clear();
+        }
+        if t.token == Token::SemiColon && nest == 0 {
             flush(&mut current, &mut out);
         } else if t.token != Token::EOF {
             current.push(t);
