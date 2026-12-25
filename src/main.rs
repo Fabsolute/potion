@@ -820,11 +820,10 @@ fn watch(
     std::fs::create_dir_all(&helper).map_err(|e| format!("error: {}: {e}", helper.display()))?;
     // The watcher, and the run time it converts states with: a project
     // with no server or struct state does not build that one.
-    for (module, text) in [(potion::watch::MODULE, potion::watch::FORMS), (potion::migrate::MODULE, potion::migrate::FORMS)] {
-        let forms = helper.join(format!("{module}.abstr"));
-        std::fs::write(&forms, text).map_err(|e| format!("error: {}: {e}", forms.display()))?;
-        potion::erlc(&forms, &helper)?;
-    }
+    let forms = helper.join(format!("{}.abstr", potion::watch::MODULE));
+    std::fs::write(&forms, potion::watch::FORMS).map_err(|e| format!("error: {}: {e}", forms.display()))?;
+    potion::erlc(&forms, &helper)?;
+    potion::write_runtime_modules(&["migrate@"], &helper, &helper)?;
     let erl = std::env::var("ERL").unwrap_or_else(|_| "erl".to_string());
     let start = |config: &str, env_vars: &[(String, String)], boot: &[String]| -> Result<(std::process::Child, std::process::ChildStdin), String> {
         let call = format!(

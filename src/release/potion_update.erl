@@ -13,7 +13,7 @@
 %%    modules, and the processes still on old code from the update before
 %%    (any of them stops the update).
 %% 3. Here, with the two versions' code loaded in this VM, each state is
-%%    planned and converted as a copy (src/runtime/migrate.erl): a server
+%%    planned and converted as a copy (`Potion.migrate@`, lib/Core.potion): a server
 %%    that would start from its initial state stops the update, unless
 %%    `--allow-restart`. `--check` stops after showing this.
 %% 4. The appup and relup are written, the release is unpacked, and

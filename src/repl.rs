@@ -997,14 +997,13 @@ fn start_vm(setup: &Setup, printer: Printer) -> Result<Vm, String> {
     for (module, forms) in [
         ("Potion.repl@", FORMS),
         (crate::watch::MODULE, crate::watch::FORMS),
-        (crate::migrate::MODULE, crate::migrate::FORMS),
     ] {
         let file = helper.join(format!("{module}.abstr"));
         std::fs::write(&file, forms).map_err(|e| format!("error: {}: {e}", file.display()))?;
         crate::erlc(&file, &helper)?;
     }
-    // Its answers name errors as `try` does.
-    crate::write_runtime_modules(&["monitor@"], &helper)?;
+    // Its answers name errors as `try` does; the watcher converts states.
+    crate::write_runtime_modules(&["monitor@", "migrate@"], &helper, &helper)?;
     let mut child = std::process::Command::new(&setup.erl)
         .args(["-noshell", "+pc", "unicode", "-kernel", "standard_io_encoding", "unicode", "-pa"])
         .arg(&setup.out_dir)

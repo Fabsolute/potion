@@ -210,14 +210,50 @@ extern module erlang {
     unchecked function demonitor(ref: unknown, options: list<unknown>): bool;
     unchecked function is_reference(value: unknown): bool;
     unchecked function is_tuple(value: unknown): bool;
+    unchecked function is_function as is_fun(value: unknown): bool;
+    unchecked function apply as apply_fun(f: unknown, args: list<unknown>): unknown;
+    unchecked function tuple_to_list(value: unknown): list<unknown>;
+    unchecked function function_exported(callee: unknown, name: atom, arity: int): bool;
+    // Never returns.
+    unchecked function throw(value: unknown): unknown;
+    unchecked function element(n: int, value: unknown): unknown;
+    unchecked function binary_to_integer(text: string): int;
     // Never returns.
     unchecked function error(reason: unknown): unknown;
 }
 extern module maps {
     unchecked function to_list(entries: map<unknown, unknown>): list<unknown>;
+    unchecked function from_list(pairs: list<unknown>): map<unknown, unknown>;
+    unchecked function merge(entries: map<unknown, unknown>, more: map<unknown, unknown>): map<unknown, unknown>;
+    unchecked function map(f: (unknown, unknown) => unknown, entries: map<unknown, unknown>): map<unknown, unknown>;
+    unchecked function find(key: unknown, entries: map<unknown, unknown>): unknown;
+    unchecked function values(entries: map<unknown, unknown>): list<unknown>;
+    unchecked function remove(key: unknown, entries: map<unknown, unknown>): map<unknown, unknown>;
 }
 extern module records {
     unchecked function get_module(record: unknown): atom;
+    unchecked function get(field: unknown, record: unknown): unknown;
+    unchecked function get_field_names(record: unknown): list<unknown>;
+}
+extern module lists {
+    unchecked function usort(items: list<unknown>): list<unknown>;
+    unchecked function subtract(items: list<unknown>, gone: list<unknown>): list<unknown>;
+    // `rest` may be any value: an improper list's tail stays as it is.
+    unchecked function append(items: list<unknown>, rest: unknown): unknown;
+    unchecked function append as join_lists(items: list<unknown>, more: list<unknown>): list<unknown>;
+    unchecked function member(item: unknown, items: list<unknown>): bool;
+    unchecked function keyfind(key: unknown, n: int, items: list<unknown>): unknown;
+    unchecked function reverse(items: list<unknown>): list<unknown>;
+    unchecked function max(items: list<unknown>): unknown;
+    unchecked function min(items: list<unknown>): unknown;
+    unchecked function sublist(items: list<unknown>, n: int): list<unknown>;
+}
+extern module code {
+    unchecked function ensure_loaded(name: unknown): unknown;
+}
+extern module binary {
+    unchecked function split(text: string, pattern: string): list<string>;
+    unchecked function split as split_all(text: string, pattern: string, options: list<atom>): list<string>;
 }
 extern module unicode {
     unchecked function characters_to_binary(text: unknown): string;
@@ -244,6 +280,7 @@ extern module "Potion.erlang@" as Erl {
     // Never returns: the failure is raised again.
     unchecked function reraise(failure: (atom, unknown, unknown)): unknown;
     unchecked function take_exit(process: unknown): unknown;
+    unchecked function less(a: unknown, b: unknown): bool;
 }
 
 // Extern servers: a library's process (a database pool, a web server) that
@@ -638,5 +675,418 @@ module "Potion.monitor@" {
 
     function format(term: unknown): string {
         return unicode.characters_to_binary(io_lib.format("~0tp", [term]));
+    }
+}
+
+// Converts a server's state (or a struct's value) between versions of the
+// project: the `migrate A to B { ... }` blocks of its module, then the
+// automatic rules (a field kept as it is, a new field with its default, a
+// removed field dropped). Struct values inside the state are converted by
+// their own modules' blocks.
+//
+// Every server and struct module `m` exports:
+//   `$potion_migrations/0`, `[(a, b, ups, downs)]`: one per block, versions
+//     as normalized strings ("0.1.0"). `ups` = `[(field, f, params)]`: the
+//     newer version's field is `f` applied to the older version's
+//     `params`. `downs` is the same backwards, or `#none` when the block
+//     has an `upgrade` and no `downgrade` (it cannot be gone back past).
+//   `$potion_state/0`, `(vsn, [(field, default, type)])`: the project's
+//     version (or `#undefined`), and the fields with `(#default, value)` or
+//     `#none` and their type as text.
+//
+// A version without a block did not change the state. With blocks, a
+// version older than the oldest block is not supported.
+//
+// A state, like any struct value, is a record of its module, made with the
+// fields its code had (a value made by older code keeps the older fields).
+// While converting, a struct value is a map of its fields with its module
+// under `$potion_struct`; the target version's module makes the record
+// again from it (`$potion_new`). A conversion that is not for the code
+// loaded now (going down, before the older code is loaded) leaves such
+// maps: the older code's `code_change` makes them records.
+//
+// `potion watch` and a release's `update` call it too
+// (src/runtime/watch.erl, src/release/potion_update.erl).
+module "Potion.migrate@" {
+    // A server's `code_change/3`: `extra = (#potion, from, to)` goes up.
+    export function code_change(m: unknown, old: unknown, s: unknown, extra: unknown): unknown {
+        if (const (#potion, from, to) = extra) {
+            return convert(m, #up, from, to, s, #own);
+        }
+        return (#ok, s);
+    }
+
+    // State of version `from` (a record of `m`, or such a map), as the
+    // module `m` of the newer version converts it, to version `to`.
+    // `target`: `#own` (`m`'s record, made by `m`), `#keep` (a map of the
+    // fields as the blocks leave them), or `[(field, default)]` (a map of an
+    // older version's fields, going down). Gives `(#ok, state)` or
+    // `(#error, (#potion_migrate, why))`.
+    export function convert(m: unknown, dir: unknown, from: unknown, to: unknown, state: unknown, target: unknown): unknown {
+        return match (Erl.attempt(() => converted(m, dir, from, to, state, target))) {
+            Ok(result) -> result,
+            Error((#throw, (#potion_migrate, why), _)) -> (#error, (#potion_migrate, why)),
+            Error((class, reason, _)) -> (#error, (#potion_migrate, (#failed, class, reason))),
+        };
+    }
+
+    function converted(m: unknown, dir: unknown, from: unknown, to: unknown, state: unknown, target: unknown): unknown {
+        const found = path(migrations(m), dir, from, to);
+        if (const (#ok, steps: list<unknown>) = found) {
+            // (`as_map` gives a map, or fails.)
+            if (const start: map<unknown, unknown> = as_map(state)) {
+                const s = run_steps([(_, conversions: list<unknown>) in steps -> conversions], start);
+                const done = maps.map((f: unknown, v: unknown) => f == #"$potion_struct" ? v : inner(f, v, dir, from, to), s);
+                return (#ok, normalize(m, done, target));
+            }
+        }
+        return found;
+    }
+
+    function migrations(m: unknown): unknown {
+        return erlang.apply(m, #"$potion_migrations", []);
+    }
+
+    function state_fields(m: unknown): list<unknown> {
+        return match (erlang.apply(m, #"$potion_state", [])) {
+            (_, fields: list<unknown>) -> fields,
+            _ -> raise "not the state of a struct",
+        };
+    }
+
+    // A struct value as a map of its fields, its module under
+    // `$potion_struct`.
+    function as_map(v: unknown): unknown {
+        if (erlang.is_record(v)) {
+            return maps.from_list([(#"$potion_struct", records.get_module(v)), ...[f in records.get_field_names(v) -> (f, records.get(f, v))]]);
+        }
+        return match (v) {
+            entries: map<unknown, unknown> -> match (maps.find(#"$potion_struct", entries)) {
+                (#ok, _) -> entries,
+                _ -> erlang.error(#function_clause),
+            },
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    function run_steps(blocks: list<unknown>, s: map<unknown, unknown>): map<unknown, unknown> {
+        return match (blocks) {
+            [] -> s,
+            [(conversions: list<unknown>), ...rest] -> run_steps(rest, step(conversions, s)),
+            _ -> raise "not a list of conversions",
+        };
+    }
+
+    // One block: every new value is computed from the state before it.
+    function step(conversions: list<unknown>, s: map<unknown, unknown>): map<unknown, unknown> {
+        const made = [(f, make, params: list<unknown>) in conversions -> (f, erlang.apply_fun(make, [p in params -> field(p, s)]))];
+        return maps.merge(s, maps.from_list(made));
+    }
+
+    function field(f: unknown, s: map<unknown, unknown>): unknown {
+        return match (maps.find(f, s)) {
+            (#ok, v) -> v,
+            _ -> erlang.throw((#potion_migrate, (#missing_field, f))),
+        };
+    }
+
+    // Struct values anywhere in a field's value (lists, tuples, maps,
+    // records). A struct's own blocks see its fields as they are, then
+    // `convert` converts the struct values in them (once: they are not
+    // converted before).
+    function inner(f: unknown, v: unknown, dir: unknown, from: unknown, to: unknown): unknown {
+        if (erlang.is_record(v)) {
+            return struct_value(f, v, records.get_module(v), dir, from, to);
+        }
+        return match (v) {
+            entries: map<unknown, unknown> -> match (maps.find(#"$potion_struct", entries)) {
+                (#ok, struct_module) -> struct_value(f, v, struct_module, dir, from, to),
+                _ -> maps.map((k: unknown, x: unknown) => inner(f, x, dir, from, to), entries),
+            },
+            items: list<unknown> -> inner_list(f, items, dir, from, to),
+            _ -> erlang.is_tuple(v) ? erlang.list_to_tuple([x in erlang.tuple_to_list(v) -> inner(f, x, dir, from, to)]) : v,
+        };
+    }
+
+    // An improper list's tail is left as it is.
+    function inner_list(f: unknown, v: unknown, dir: unknown, from: unknown, to: unknown): unknown {
+        return match (v) {
+            [x, ...rest] -> lists.append([inner(f, x, dir, from, to)], inner_list(f, rest, dir, from, to)),
+            _ -> v,
+        };
+    }
+
+    // A value of struct module `struct_module`, by its code (a record of a
+    // module that is not a Potion struct is left as it is).
+    function struct_value(f: unknown, v: unknown, struct_module: unknown, dir: unknown, from: unknown, to: unknown): unknown {
+        code.ensure_loaded(struct_module);
+        if (!erlang.function_exported(struct_module, #"$potion_migrations", 0)) {
+            return v;
+        }
+        return match (convert(struct_module, dir, from, to, v, dir == #up ? #own : #keep)) {
+            (#ok, converted_value) -> converted_value,
+            (#error, (#potion_migrate, why)) -> erlang.throw((#potion_migrate, (#field, f, why))),
+            other -> erlang.error((#case_clause, other)),
+        };
+    }
+
+    // The converted fields `s` as `target` wants them (see `convert`).
+    function normalize(m: unknown, s: map<unknown, unknown>, target: unknown): unknown {
+        return match (target) {
+            #keep -> s,
+            #own -> erlang.apply(m, #"$potion_new", [(f, d, _) in state_fields(m) -> value(f, d, s)]),
+            fields: list<unknown> -> maps.from_list([(#"$potion_struct", m), ...[(f, d) in fields -> (f, value(f, d, s))]]),
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    function value(f: unknown, d: unknown, s: map<unknown, unknown>): unknown {
+        if (const (#ok, v) = maps.find(f, s)) {
+            return v;
+        }
+        return match (d) {
+            (#default, v) -> v,
+            #none -> erlang.throw((#potion_migrate, (#missing_field, f))),
+            _ -> erlang.error((#case_clause, d)),
+        };
+    }
+
+    // Whether `state`, of the other version of `m`'s module (going up: the
+    // older; going down: the newer), can be converted by `m` (the newer
+    // version's module) without a restart: `#ok`, or `(#restart, why)`.
+    // `others` maps each module whose code changes to its other version's
+    // `$potion_state()`: `m`'s own, and those of the structs whose values
+    // are in `state`. A field is fine when a block on the way makes it,
+    // when the other version has it with the same type, or when it is new
+    // with a default. A function value in the state needs a restart: it
+    // holds the old code.
+    export function plan(m: unknown, dir: unknown, from: unknown, to: unknown, others: map<unknown, unknown>, state: unknown): unknown {
+        if (has_fun(state)) {
+            return (#restart, #function_value);
+        }
+        const structs = lists.subtract(lists.usort(structs_in(state, [])), [m]);
+        return first_problem([each in [m, ...structs] -> plan_one(each, dir, from, to, others)]);
+    }
+
+    function first_problem(results: list<unknown>): unknown {
+        return match (results) {
+            [] -> #ok,
+            [#ok, ...rest] -> first_problem(rest),
+            [problem, ..._] -> problem,
+        };
+    }
+
+    function plan_one(mod: unknown, dir: unknown, from: unknown, to: unknown, others: map<unknown, unknown>): unknown {
+        return match (maps.find(mod, others)) {
+            (#ok, (_, other_fields: list<unknown>)) -> planned(mod, dir, from, to, other_fields),
+            #error -> #ok,
+            other -> erlang.error((#case_clause, other)),
+        };
+    }
+
+    function planned(mod: unknown, dir: unknown, from: unknown, to: unknown, other_fields: list<unknown>): unknown {
+        code.ensure_loaded(mod);
+        if (!erlang.function_exported(mod, #"$potion_migrations", 0)) {
+            return (#restart, (#no_longer_a_struct, mod));
+        }
+        return match (path(migrations(mod), dir, from, to)) {
+            (#error, (#potion_migrate, why)) -> (#restart, (mod, why)),
+            (#ok, steps: list<unknown>) -> checked(mod, dir, steps, other_fields),
+            other -> erlang.error((#case_clause, other)),
+        };
+    }
+
+    function checked(mod: unknown, dir: unknown, steps: list<unknown>, other_fields: list<unknown>): unknown {
+        const made = lists.usort([(_, conversions: list<unknown>) in steps, (f, _, _) in conversions -> f]);
+        const my_fields = state_fields(mod);
+        const have = dir == #up ? other_fields : my_fields;
+        const want = dir == #up ? my_fields : other_fields;
+        if (const (#missing, p) = missing_param(steps, [(f, _, _) in have -> f])) {
+            return (#restart, (mod, (#missing_field, p)));
+        }
+        const bad = [(f, d, t) in want, why in (lists.member(f, made) ? [] : [field_problem(lists.keyfind(f, 1, have), d, t)]) if why != #ok -> (f, why)];
+        return match (bad) {
+            [] -> #ok,
+            [(f, why), ..._] -> (#restart, (mod, #field, f, why)),
+        };
+    }
+
+    // A block's parameter that the state before it has no field for (one
+    // from a version before the field existed, with no block that made it).
+    function missing_param(steps: list<unknown>, have: list<unknown>): unknown {
+        return match (steps) {
+            [] -> #ok,
+            [(_, conversions: list<unknown>), ...rest] -> match ([(_, _, params: list<unknown>) in conversions, p in params if !lists.member(p, have) -> p]) {
+                [p, ..._] -> (#missing, p),
+                _ -> missing_param(rest, lists.join_lists(have, [(f, _, _) in conversions -> f])),
+            },
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    // The modules of the struct values in a term.
+    function structs_in(v: unknown, acc: list<unknown>): list<unknown> {
+        if (erlang.is_record(v)) {
+            return structs_of(fields_of(v), [records.get_module(v), ...acc]);
+        }
+        return match (v) {
+            entries: map<unknown, unknown> -> match (maps.find(#"$potion_struct", entries)) {
+                (#ok, mod) -> structs_of(maps.values(maps.remove(#"$potion_struct", entries)), [mod, ...acc]),
+                _ -> structs_of(maps.values(entries), acc),
+            },
+            [x, ...rest] -> structs_in(rest, structs_in(x, acc)),
+            _ -> erlang.is_tuple(v) ? structs_in(erlang.tuple_to_list(v), acc) : acc,
+        };
+    }
+
+    function structs_of(items: list<unknown>, acc: list<unknown>): list<unknown> {
+        return match (items) {
+            [] -> acc,
+            [x, ...rest] -> structs_of(rest, structs_in(x, acc)),
+        };
+    }
+
+    function has_fun(v: unknown): bool {
+        if (erlang.is_fun(v)) {
+            return true;
+        }
+        if (erlang.is_record(v)) {
+            return any_fun(fields_of(v));
+        }
+        return match (v) {
+            entries: map<unknown, unknown> -> any_fun(maps.values(entries)),
+            [x, ...rest] -> has_fun(x) || has_fun(rest),
+            _ -> erlang.is_tuple(v) && has_fun(erlang.tuple_to_list(v)),
+        };
+    }
+
+    function any_fun(items: list<unknown>): bool {
+        return match (items) {
+            [] -> false,
+            [x, ...rest] -> has_fun(x) || any_fun(rest),
+        };
+    }
+
+    function fields_of(v: unknown): list<unknown> {
+        return [f in records.get_field_names(v) -> records.get(f, v)];
+    }
+
+    function field_problem(had: unknown, d: unknown, t: unknown): unknown {
+        return match ((had, d)) {
+            ((_, _, old), _) -> old == t ? #ok : (#type_changed, old, t),
+            (false, (#default, _)) -> #ok,
+            (false, #none) -> #no_default,
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    // The blocks to run, in order: `[(version, conversions)]`.
+    export function path(steps: unknown, dir: unknown, from: unknown, to: unknown): unknown {
+        if (from == to) {
+            return (#ok, []);
+        }
+        return match (steps) {
+            [] -> (#ok, []),
+            all: list<unknown> -> walk(all, dir, from, to),
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    function walk(steps: list<unknown>, dir: unknown, from: unknown, to: unknown): unknown {
+        const points = lists.usort([(a, b, _, _) in steps, v in [a, b] -> key(v)]);
+        const ks = [(a, b, up, down) in steps -> (key(a), key(b), up, down)];
+        const first = eff(key(from), points);
+        const last = eff(key(to), points);
+        if (first == #none) {
+            return (#error, (#potion_migrate, (#unsupported_version, from)));
+        }
+        if (last == #none) {
+            return (#error, (#potion_migrate, (#unsupported_version, to)));
+        }
+        return dir == #up ? walk_up(first, last, ks, points, []) : walk_down(first, last, ks, points, []);
+    }
+
+    // The newest version with a block at or before `v`: its state is `v`'s.
+    function eff(v: unknown, points: list<unknown>): unknown {
+        const before = [p in points if !Erl.less(v, p) -> p];
+        return before == [] ? #none : lists.max(before);
+    }
+
+    function walk_up(cur: unknown, goal: unknown, ks: list<unknown>, points: list<unknown>, acc: list<unknown>): unknown {
+        if (!Erl.less(cur, goal)) {
+            return (#ok, lists.reverse(acc));
+        }
+        // The block from here that goes furthest (a direct block wins).
+        const found = [(a, b, up, _) in ks if a == cur && !Erl.less(goal, b) -> (b, up)];
+        if (found == []) {
+            // No block from here: the next version has this state, if no
+            // block ends there.
+            const next = match ([p in points if Erl.less(cur, p) -> p]) {
+                [p, ..._] -> p,
+                other -> erlang.error((#badmatch, other)),
+            };
+            if ([(_, b, _, _) in ks if b == next -> b] != []) {
+                return (#error, (#potion_migrate, (#no_way, unkey(cur), unkey(next))));
+            }
+            return walk_up(next, goal, ks, points, acc);
+        }
+        return match (lists.max(found)) {
+            (b, up) -> walk_up(b, goal, ks, points, [(unkey(b), up), ...acc]),
+            other -> erlang.error((#badmatch, other)),
+        };
+    }
+
+    function walk_down(cur: unknown, goal: unknown, ks: list<unknown>, points: list<unknown>, acc: list<unknown>): unknown {
+        if (!Erl.less(goal, cur)) {
+            return (#ok, lists.reverse(acc));
+        }
+        const found = [(a, b, _, down) in ks if b == cur && !Erl.less(a, goal) -> (a, down)];
+        if (found == []) {
+            const prev = match (lists.reverse([p in points if Erl.less(p, cur) -> p])) {
+                [p, ..._] -> p,
+                other -> erlang.error((#badmatch, other)),
+            };
+            if ([(a, _, _, _) in ks if a == prev -> a] != []) {
+                return (#error, (#potion_migrate, (#no_way, unkey(cur), unkey(prev))));
+            }
+            return walk_down(prev, goal, ks, points, acc);
+        }
+        return match (lists.min(found)) {
+            (a, #none) -> (#error, (#potion_migrate, (#no_way_back, unkey(cur), unkey(a)))),
+            (a, down) -> walk_down(a, goal, ks, points, [(unkey(a), down), ...acc]),
+            other -> erlang.error((#badmatch, other)),
+        };
+    }
+
+    // A version as a term that compares as Semantic Versioning does.
+    export function key(v: unknown): unknown {
+        return match (v) {
+            text: string -> match (binary.split(text, "-")) {
+                [core] -> numbered(core, 1, [], text),
+                [core, pre] -> numbered(core, 0, [i in binary.split_all(pre, ".", [#global]) -> id(i)], text),
+                other -> erlang.error((#case_clause, other)),
+            },
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    function numbered(core: string, released: int, ids: list<unknown>, text: string): unknown {
+        const nums: list<unknown> = [n in binary.split_all(core, ".", [#global]) -> erlang.binary_to_integer(n)];
+        return match (lists.sublist(lists.join_lists(nums, [0, 0, 0]), 3)) {
+            [major, minor, patch] -> (major, minor, patch, released, ids, text),
+            other -> erlang.error((#badmatch, other)),
+        };
+    }
+
+    function id(i: string): unknown {
+        return match (Erl.attempt(() => erlang.binary_to_integer(i))) {
+            Ok(n) -> (0, n),
+            Error((#error, #badarg, _)) -> (1, i),
+            Error(failure) -> Erl.reraise(failure),
+        };
+    }
+
+    function unkey(k: unknown): unknown {
+        return erlang.element(6, k);
     }
 }

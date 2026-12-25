@@ -6283,7 +6283,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("erlang", potion::codegen::ERLANG_HELPER_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("erlang", potion::codegen::ERLANG_HELPER_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
@@ -12741,7 +12741,7 @@ fn runtime_modules_compile_alone() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("potion_runtime_alone_{}", std::process::id()));
-    potion::write_runtime_modules(&["monitor@"], &dir).unwrap();
+    potion::write_runtime_modules(&["monitor@"], &dir, &dir).unwrap();
     let out = Command::new("erl")
         .args(["-noshell", "-pa"])
         .arg(&dir)

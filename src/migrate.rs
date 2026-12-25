@@ -1,16 +1,14 @@
 //! `migrate 0.1 to 0.2 { ... }` blocks: checked here, compiled by `codegen`
 //! into the module's `'$potion_migrations'/0` and `code_change/3`, which
-//! `Potion.migrate@` (src/runtime/migrate.erl) runs.
+//! `Potion.migrate@` (`module "Potion.migrate@"` in lib/Core.potion) runs.
 
 use crate::ast::*;
 use crate::error::{CompileError, Result};
 use crate::version::Version;
 
-/// The run-time module that converts states (see src/runtime/migrate.erl).
+/// The run-time module that converts states (`module "Potion.migrate@"` in
+/// lib/Core.potion).
 pub const MODULE: &str = "Potion.migrate@";
-
-/// The module, as the `.abstr` contents of a build output.
-pub const FORMS: &str = include_str!("runtime/migrate.forms");
 
 /// The checks of a type-checked server or struct: the versions against the
 /// project's (`None` outside a project), the fields each block names and

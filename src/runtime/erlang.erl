@@ -1,13 +1,13 @@
 %% What the run-time modules written in Potion (`module "Potion.num@"` in
 %% lib/) cannot write themselves, called through `extern module
 %% "Potion.erlang@"`: a failure taken whole (class, reason and stack, which
-%% `try` turns into text) and raised again as it was, and an exit message
-%% taken out of the mailbox.
+%% `try` turns into text) and raised again as it was, an exit message
+%% taken out of the mailbox, and the order of any two values.
 %%
 %% The compiler embeds this module as abstract format (erlang.forms, made
 %% from this file; tests/beam.rs checks the two agree).
 -module('Potion.erlang@').
--export([attempt/1, reraise/1, take_exit/1]).
+-export([attempt/1, reraise/1, take_exit/1, less/2]).
 
 %% `{ok, Value}` of `Work()`, or `{error, {Class, Reason, Stack}}`.
 attempt(Work) ->
@@ -26,3 +26,7 @@ take_exit(Pid) ->
         {'EXIT', Pid, _} -> ok
     after 0 -> ok
     end.
+
+%% Whether A comes before B in the order of Erlang terms (Potion orders
+%% numbers and strings, not `unknown` values).
+less(A, B) -> A < B.

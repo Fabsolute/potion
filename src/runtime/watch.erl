@@ -9,7 +9,7 @@
 %% For each build: the servers of the changed modules are suspended, the
 %% code from the build before is purged (processes still running it, such
 %% as `spawn`ed ones from two builds ago, are closed), the new code is
-%% loaded, and each server's state is converted (src/runtime/migrate.erl);
+%% loaded, and each server's state is converted (`Potion.migrate@`, lib/Core.potion);
 %% a server whose state cannot be converted is restarted by its supervisor.
 %% A changed supervisor starts its new children and stops the removed ones;
 %% the others are untouched.

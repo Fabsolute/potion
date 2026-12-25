@@ -1184,11 +1184,12 @@ pub fn runtime_modules(names: &[&str]) -> Result<Vec<CompileOutput>, String> {
     compile_sources_with(Vec::new(), &[], &options).map_err(|e| e.render())
 }
 
-/// Writes the [`runtime_modules`] `names` to `dir` and compiles them there.
-pub fn write_runtime_modules(names: &[&str], dir: &Path) -> Result<(), String> {
+/// Writes the [`runtime_modules`] `names` to `forms_dir` and compiles them
+/// to `out_dir`.
+pub fn write_runtime_modules(names: &[&str], forms_dir: &Path, out_dir: &Path) -> Result<(), String> {
     for out in runtime_modules(names)? {
-        let forms = write_forms(&out, dir).map_err(|e| format!("error: {}: {e}", dir.display()))?;
-        erlc(&forms, dir)?;
+        let forms = write_forms(&out, forms_dir).map_err(|e| format!("error: {}: {e}", forms_dir.display()))?;
+        erlc(&forms, out_dir)?;
     }
     Ok(())
 }
@@ -1218,11 +1219,6 @@ fn runtime_outputs<'a>(outputs: impl Iterator<Item = &'a CompileOutput> + Clone,
     let mut runtimes = Vec::new();
     if keyed {
         runtimes.push(runtime(codegen::KEYED_MODULE, codegen::KEYED_FORMS, "keyed.erl"));
-    }
-    // Every server's `code_change` calls this one.
-    let migrate = format!("'{}'", migrate::MODULE);
-    if outputs.clone().any(|o| o.forms.contains(&migrate)) {
-        runtimes.push(runtime(migrate::MODULE, migrate::FORMS, "migrate.erl"));
     }
     // `potion test`: the runner, which takes errors apart as `try` does
     // (with `Potion.monitor@`).

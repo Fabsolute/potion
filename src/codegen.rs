@@ -1709,7 +1709,7 @@ fn started(l: usize, m: &str, start: String) -> String {
 }
 
 /// A server's or struct's `'$potion_state'/0` and `'$potion_migrations'/0`
-/// (see src/runtime/migrate.erl):
+/// (see `Potion.migrate@` in lib/Core.potion):
 ///   '$potion_state'() -> {<<"0.2.0">>, [{total, {default, 0}, <<"int">>}, ...]}.
 ///   '$potion_migrations'() -> [{<<"0.1.0">>, <<"0.2.0">>,
 ///       [{total, fun 'migrate@0.1.0@0.2.0@up@total'/1, [total]}], Downs}].
