@@ -188,6 +188,7 @@ module Core {
 // For the run-time modules below.
 extern module erlang {
     unchecked function whereis(name: atom): unknown;
+    unchecked function node(): atom;
     unchecked function process_info(process: pid<void>, item: atom): unknown;
     unchecked function register(name: atom, process: pid<void>): bool;
     unchecked function unlink(process: pid<void>): bool;
@@ -222,6 +223,9 @@ extern module erlang {
     unchecked function binary_to_atom(name: string): atom;
     // Never returns.
     unchecked function error(reason: unknown): unknown;
+}
+extern module erpc {
+    unchecked function call(at: atom, callee: atom, name: atom, args: list<unknown>, timeout: int): unknown;
 }
 extern module maps {
     unchecked function to_list(entries: map<unknown, unknown>): list<unknown>;
@@ -630,7 +634,18 @@ module "Potion.monitor@" {
         return match (target) {
             (#via, via, name) -> erlang.apply(via, #"lookup@", [name]),
             name: atom -> erlang.whereis(name),
+            // A supervisor's child, by its name on its node.
+            ((name: atom), (at: atom)) -> at == erlang.node() ? erlang.whereis(name) : whereis_on(at, name),
             _ -> target,
+        };
+    }
+
+    // The process registered as `name` on node `at`, or `#undefined` (also
+    // when the node cannot be reached).
+    function whereis_on(at: atom, name: atom): unknown {
+        return match (Erl.attempt(() => erpc.call(at, #erlang, #whereis, [name], 5000))) {
+            Ok(found) -> found,
+            Error(_) -> #undefined,
         };
     }
 

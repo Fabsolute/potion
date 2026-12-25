@@ -25,7 +25,7 @@ const BUILDER: &str = include_str!("release/builder.escript");
 const POTION_ENV: &str = include_str!("release/potion_env.erl");
 const POTION_UPDATE: &str = include_str!("release/potion_update.erl");
 /// The version of the `potion_env` application of a release (see `build`).
-pub const POTION_ENV_VSN: &str = "2.0.0";
+pub const POTION_ENV_VSN: &str = "3.0.0";
 
 /// A `--target`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -117,7 +117,9 @@ pub fn make(inputs: &Inputs) -> Result<PathBuf, String> {
 
     // potion_env, compiled here. Its version changes when the values of a
     // system made by an older Potion cannot go on in code made by this one
-    // (2.0.0: struct values are native records, they were maps): `update`
+    // (2.0.0: struct values are native records, they were maps; 3.0.0: a
+    // supervisor's child as a value is `{Name, Node}`, which older code
+    // does not take, it was the name): `update`
     // between the two then needs a full restart. Every updater says so,
     // those of older releases too, as for any other application whose
     // version changed (`same_platform` in potion_update.erl).

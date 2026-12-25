@@ -92,6 +92,24 @@ pub fn child_name(supervisor: &str, child: &str) -> String {
     format!("Potion.{supervisor}.{child}")
 }
 
+/// A supervisor's child as a value: a server is `{Name, Node}` (this node
+/// unless `node` is given), so that sent to another node it still means
+/// this one's; an extern server (the name its library registered) and a
+/// topic stay the atom.
+fn server_handle(name: String, ty: &Type, node: Option<Expr>, span: Span) -> ExprKind {
+    if !matches!(ty, Type::Server(_)) || extern_server_of(ty).is_some() {
+        return ExprKind::Atom(name);
+    }
+    let mut atom = Expr::new(ExprKind::Atom(name), span);
+    atom.ty = Some(Type::Atom);
+    let node = node.unwrap_or_else(|| {
+        let mut here = Expr::new(ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "node".into(), args: Vec::new(), check: false, rust: None }), span);
+        here.ty = Some(Type::Atom);
+        here
+    });
+    ExprKind::Tuple(vec![atom, node])
+}
+
 /// A fresh name for a value the type checker introduces.
 fn fresh(what: &str) -> String {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -3235,6 +3253,7 @@ impl FnCtx<'_> {
                     if let Some(s) = extern_server_of(&pt) {
                         return Err(extern_process(name, s, args[0].span));
                     }
+                    let to_server = matches!(pt, Type::Server(_));
                     // A server takes the messages of its `receive`.
                     // (A server is sent to by its pid or its registered name, as is;
                     // one opened per key by its pid now: `'Potion.S':'dest@'/1`.)
@@ -3276,9 +3295,11 @@ impl FnCtx<'_> {
                     if after {
                         let mt = self.expr(&mut args[2], scopes)?;
                         coerce(&Type::Int, &mut args[2], &mt)?;
-                        // `erlang:send_after(Time, Dest, Msg)`.
+                        // `erlang:send_after(Time, Dest, Msg)`; a server may be on
+                        // another node, which that does not take.
                         args.rotate_right(1);
-                        e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "send_after".into(), args, check: false, rust: None });
+                        let module = if to_server { crate::codegen::ERLANG_HELPER_MODULE } else { "erlang" };
+                        e.kind = ExprKind::ExternCall(ExternCall { module: module.into(), function: "send_after".into(), args, check: false, rust: None });
                         tagged_ref("timer")
                     } else {
                         e.kind = ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: "send".into(), args, check: false, rust: None });
@@ -3418,7 +3439,7 @@ impl FnCtx<'_> {
                                 span,
                             ));
                         }
-                        e.kind = ExprKind::Atom(child_name(name, field));
+                        e.kind = server_handle(child_name(name, field), &ty, None, span);
                         e.ty = Some(ty.clone());
                         return Ok(ty);
                     }
@@ -3610,7 +3631,16 @@ impl FnCtx<'_> {
                     let call = |f: &str, arg: Expr, t: Type| {
                         typed(ExprKind::ExternCall(ExternCall { module: "erlang".into(), function: f.into(), args: vec![arg], check: false, rust: None }), t)
                     };
-                    *e = call("binary_to_atom", call("iolist_to_binary", parts, Type::String), ty.clone());
+                    let named = call("binary_to_atom", call("iolist_to_binary", parts, Type::String), Type::Atom);
+                    // A server, as any child's value, with its node.
+                    let kind = match server_handle(String::new(), &ty, None, span) {
+                        ExprKind::Tuple(mut items) => {
+                            items[0] = named;
+                            ExprKind::Tuple(items)
+                        }
+                        _ => named.kind,
+                    };
+                    *e = typed(kind, ty.clone());
                     return Ok(ty);
                 }
                 None => return Err(CompileError::new(format!("unknown variable `{name}`"), span)),
@@ -4716,7 +4746,18 @@ impl FnCtx<'_> {
                 }
             }
         }
+        // `App.Counter.add(1)`: called by its name on this node.
+        let direct = match &recv.kind {
+            ExprKind::Field(target, path) => match &target.kind {
+                ExprKind::Var(sup) if scopes.lookup(sup).is_none() && self.is_supervisor(sup) => Some(child_name(sup, path)),
+                _ => None,
+            },
+            _ => None,
+        };
         let rt = self.expr(&mut recv, scopes)?;
+        if let (Some(name), ExprKind::Tuple(_)) = (direct, &recv.kind) {
+            recv.kind = ExprKind::Atom(name);
+        }
         if let Type::Native(n, ts) = &rt {
             if n == "Topic" && ts.len() == 2 {
                 let (k, m) = (ts[0].clone(), ts[1].clone());

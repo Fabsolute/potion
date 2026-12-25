@@ -2894,9 +2894,9 @@ module Shop {
   expected, and put in a list literal of them. The message type must be the
   same, as between pids; a `pid` is never a `server`, and a
   `list<server<Cache>>` variable is not a `list<pid<...>>`. A supervisor's
-  child (`App.Cache`) is its registered name: `send` and `send_after` use
-  the name, and the other conversions take the pid running now, raising
-  `{server_not_running, Name}` when there is none.
+  child (`App.Cache`) is its registered name on its node: `send` and
+  `send_after` use the name, and the other conversions take the pid
+  running now, raising `{server_not_running, Name}` when there is none.
 - A server with no state is `server Ticker() { ... }`. Servers cannot take
   type parameters yet; `call`, `cast`, `receive`, `server` and `timeout` are
   contextual words.
@@ -2980,8 +2980,10 @@ module Site {
   its name (`App.PaymentsEu.Ledger`). Two children on the same path are an
   error that asks for `as`, and so is a supervisor that contains itself.
 - A path gives a `server<Counter>`, the name the server is registered under
-  (`'Potion.App.PaymentsEu.Ledger'`), so it keeps working after a restart
-  and can be passed around.
+  and its node (`{'Potion.App.PaymentsEu.Ledger', Node}`), so it keeps
+  working after a restart and can be passed around, also to another node,
+  where it still means this node's server. A value kept from an older
+  version, the name alone, still works, but is not `==` to a new one.
 - Inside a supervisor, a server's initial state can name a server listed
   before it: `Gateway(ledger: Ledger)` gives `Gateway` the `Ledger` of the
   same copy, by its registered name, so it reaches the new `Ledger` after a

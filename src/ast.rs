@@ -166,7 +166,9 @@ fn tag(t: &Type) -> u8 {
     match t {
         Type::Int | Type::Int64 => 0,
         Type::Float => 1,
-        // A server may be a registered name, an atom.
+        // A server may be a registered name, an atom (or a pid or a tuple:
+        // see `disjoint_at`). A node is its name.
+        Type::Native(n, _) if n == "node" => 2,
         Type::Bool | Type::Atom | Type::AtomLit(_) | Type::Void | Type::Server(_) => 2,
         Type::String | Type::Bytes => 3,
         Type::List(_) => 4,
@@ -260,8 +262,13 @@ impl Type {
             (Type::Interface(i, _), Type::Native(n, _)) | (Type::Native(n, _), Type::Interface(i, _)) if i == ITERABLE && n == "stream" => false,
             // A server may be a pid.
             (Type::Server(_), Type::Pid(_)) | (Type::Pid(_), Type::Server(_)) => false,
-            // A server opened per key is `{via, Module, {Pool, Key}}`.
-            (Type::Server(_), Type::Tuple(ts)) | (Type::Tuple(ts), Type::Server(_)) => ts.len() != 3,
+            // A server opened per key is `{via, Module, {Pool, Key}}`, a
+            // supervisor's child `{Name, Node}`, two atoms.
+            (Type::Server(_), Type::Tuple(ts)) | (Type::Tuple(ts), Type::Server(_)) => match ts.len() {
+                3 => false,
+                2 => ts.iter().any(|t| disjoint(t, &Type::Atom)),
+                _ => true,
+            },
             _ => tag(a) != tag(b),
         }
     }

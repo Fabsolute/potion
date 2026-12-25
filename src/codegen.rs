@@ -495,7 +495,7 @@ fn type_spec(l: usize, ty: &Type) -> String {
         }
         Type::Var(n) => format!("{{var,{l},'{n}'}}"),
         Type::Pid(_) => format!("{{type,{l},pid,[]}}"),
-        Type::Server(_) => format!("{{type,{l},union,[{{type,{l},pid,[]}},{{type,{l},atom,[]}},{{type,{l},tuple,[{{atom,{l},via}},{{type,{l},atom,[]}},{{type,{l},term,[]}}]}}]}}"),
+        Type::Server(_) => format!("{{type,{l},union,[{{type,{l},pid,[]}},{{type,{l},atom,[]}},{{type,{l},tuple,[{{type,{l},atom,[]}},{{type,{l},atom,[]}}]}},{{type,{l},tuple,[{{atom,{l},via}},{{type,{l},atom,[]}},{{type,{l},term,[]}}]}}]}}"),
         Type::Fn(ps, ret) => {
             let ps: Vec<String> = ps.iter().map(|t| type_spec(l, t)).collect();
             format!("{{type,{l},'fun',[{{type,{l},product,[{}]}},{}]}}", ps.join(","), type_spec(l, ret))
@@ -931,7 +931,7 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::Native(n, _) if n == "task" => bif("is_pid"),
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
         Type::Native(..) => bif("is_reference"),
-        Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, &var_v)),
+        Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), op2(l, "orelse", via_test(l, &var_v), named_test(l, &var_v))),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, ps.len() as i128)]),
         // Types are erased: a type parameter's values are not checked.
         Type::Void | Type::Var(_) => format!("{{atom,{l},true}}"),
@@ -963,6 +963,14 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
 }
 
 /// `{via, _, _}`, a server opened per key, as a guard expression on `v`.
+/// `{Name, Node}`, a supervisor's child as a value (a guard).
+fn named_test(l: usize, v: &str) -> String {
+    let is_tuple = remote(l, "erlang", "is_tuple", &[v.to_string()]);
+    let size = op2(l, "=:=", remote(l, "erlang", "tuple_size", &[v.to_string()]), format!("{{integer,{l},2}}"));
+    let atom_at = |n: u8| remote(l, "erlang", "is_atom", &[remote(l, "erlang", "element", &[format!("{{integer,{l},{n}}}"), v.to_string()])]);
+    op2(l, "andalso", op2(l, "andalso", is_tuple, size), op2(l, "andalso", atom_at(1), atom_at(2)))
+}
+
 fn via_test(l: usize, v: &str) -> String {
     let is_tuple = remote(l, "erlang", "is_tuple", &[v.to_string()]);
     let size = op2(l, "=:=", remote(l, "erlang", "tuple_size", &[v.to_string()]), format!("{{integer,{l},3}}"));
@@ -1003,7 +1011,7 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::Native(n, _) if n == "task" => bif("is_pid"),
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
         Type::Native(..) => bif("is_reference"),
-        Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), via_test(l, v)),
+        Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), op2(l, "orelse", via_test(l, v), named_test(l, v))),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},{}}}", ps.len())]),
         Type::Void => op2(l, "=:=", v.to_string(), void(l)),
         Type::AtomLit(a) => op2(l, "=:=", v.to_string(), format!("{{atom,{l},{}}}", atom(a))),
@@ -1765,6 +1773,11 @@ pub const PID_OF_SERVER: &str = "pid@";
 /// A server's `dest@/1`: what `send` sends to (see `server_forms`).
 pub const DEST_OF_SERVER: &str = "dest@";
 
+/// What a server answers a call it does not know (one of another build,
+/// from another node), so that the call raises in the caller, not the
+/// server.
+pub const UNKNOWN_CALL: &str = "Potion.unknown_call@";
+
 /// The run-time module of servers a supervisor opens per key (see
 /// src/runtime/keyed.erl), built along when a supervisor has such an entry.
 pub const KEYED_MODULE: &str = "Potion.keyed@";
@@ -2028,10 +2041,23 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
             Handler::Receive => {}
         }
     }
-    // Messages no handler takes (only from code outside Potion).
-    let unknown = |what: &str| remote(l, "erlang", "error", &[format!("{{tuple,{l},[{{atom,{l},{}}},{msg}]}}", atom(what))]);
-    calls.push(clause(l, &[msg.clone(), var(l, "_From"), var(l, "_S")], &[unknown("unknown_call")]));
-    casts.push(clause(l, &[msg.clone(), var(l, "_S")], &[unknown("unknown_cast")]));
+    // Messages no handler takes: from code outside Potion, or from a node
+    // that runs another build. The server goes on: a call raises in the
+    // caller (see `call@`), a cast is logged and dropped.
+    //   handle_call(Msg, _From, S) -> {reply, {'Potion.unknown_call@', Msg}, S, idle@()};
+    //   handle_cast(Msg, S) -> logger:warning(...), {noreply, S, idle@()}.
+    let unknown_reply = format!("{{tuple,{l},[{{atom,{l},'{UNKNOWN_CALL}'}},{msg}]}}");
+    calls.push(clause(l, &[msg.clone(), var(l, "_From"), s.clone()], &[format!("{{tuple,{l},[{{atom,{l},reply}},{unknown_reply},{s},{idle}]}}")]));
+    let dropped = remote(
+        l,
+        "logger",
+        "warning",
+        &[
+            format!("{{string,{l},\"~p (server ~ts) dropped a cast it does not take: ~p\"}}"),
+            list_of(l, &[remote(l, "erlang", "self", &[]), binary_lit(l, &module.name), msg.clone()]),
+        ],
+    );
+    casts.push(clause(l, &[msg.clone(), s.clone()], &[dropped, format!("{{tuple,{l},[{{atom,{l},noreply}},{s},{idle}]}}")]));
     forms.push(function(l, "handle_call", 3, &calls));
     forms.push(function(l, "handle_cast", 2, &casts));
     if has_terminate {
@@ -2043,9 +2069,12 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
         forms.push(function(l, "terminate", 2, &[clause(l, &[var(l, "_Reason"), var(l, "_S")], &[void(l)])]));
     }
     // A call through the server's handle: {via, ...} for a key's server,
-    // whose module retries a call that found it closing.
-    //   'call@'({via, M, _} = H, Msg, T) -> M:'call@'(H, Msg, T);
-    //   'call@'(H, Msg, T) -> gen_server:call(H, Msg, T).
+    // whose module retries a call that found it closing; a call the server
+    // did not know (another build's) raises here.
+    //   'call@'({via, M, _} = H, Msg, T) -> 'answer@'(M:'call@'(H, Msg, T));
+    //   'call@'(H, Msg, T) -> 'answer@'(gen_server:call(H, Msg, T)).
+    //   'answer@'({'Potion.unknown_call@', Msg}) -> erlang:error({unknown_call, Msg});
+    //   'answer@'(R) -> R.
     let (h, vm2) = (var(l, "H"), var(l, "M"));
     let via_h = format!("{{match,{l},{{tuple,{l},[{{atom,{l},via}},{vm2},{{var,{l},'_'}}]}},{h}}}");
     let via_call = format!("{{call,{l},{{remote,{l},{vm2},{{atom,{l},'call@'}}}},[{h},{msg},{t}]}}");
@@ -2054,8 +2083,18 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
         "call@",
         3,
         &[
-            clause(l, &[via_h, msg.clone(), t.clone()], &[via_call]),
-            clause(l, &[h.clone(), msg.clone(), t.clone()], &[remote(l, "gen_server", "call", &[h.clone(), msg.clone(), t.clone()])]),
+            clause(l, &[via_h, msg.clone(), t.clone()], &[local(l, "answer@", &[via_call])]),
+            clause(l, &[h.clone(), msg.clone(), t.clone()], &[local(l, "answer@", &[remote(l, "gen_server", "call", &[h.clone(), msg.clone(), t.clone()])])]),
+        ],
+    ));
+    let r = var(l, "R");
+    forms.push(function(
+        l,
+        "answer@",
+        1,
+        &[
+            clause(l, &[unknown_reply.clone()], &[remote(l, "erlang", "error", &[format!("{{tuple,{l},[{{atom,{l},unknown_call}},{msg}]}}")])]),
+            clause(l, &[r.clone()], &[r.clone()]),
         ],
     ));
     // code_change(Old, S, Extra) -> 'Potion.migrate@':code_change(?MODULE, Old, S, Extra).
@@ -2090,13 +2129,34 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
     );
     let whereis = format!("{{call,{l},{{remote,{l},{vm},{{atom,{l},whereis_name}}}},[{vn}]}}");
     let via = clause(l, &[via_pat], &[format!("{{'case',{l},{whereis},[{missing_via},{}]}}", clause(l, &[p.clone()], &[p.clone()]))]);
-    forms.push(function(l, PID_OF_SERVER, 1, &[is_pid, via, clause(l, &[n.clone()], &[lookup])]));
-    // Where `send` goes: a pid or registered name as is, a server opened
-    // per key as its pid now.
-    //   'dest@'({via, _, _} = V) -> 'pid@'(V); 'dest@'(D) -> D.
+    // A supervisor's child, {Name, Node}: by the name on this node, else
+    // asked of its node.
+    //   'pid@'({N, Node}) when is_atom(N), Node =:= node() -> 'pid@'(N);
+    //   'pid@'({N, Node}) when is_atom(N), is_atom(Node) ->
+    //       case catch erpc:call(Node, erlang, whereis, [N], 5000) of P when is_pid(P) -> P; _ -> erlang:error({server_not_running, N}) end;
+    let node_v = var(l, "Node");
+    let named_pat = format!("{{tuple,{l},[{n},{node_v}]}}");
+    let here = op2(l, "=:=", node_v.clone(), format!("{{call,{l},{{atom,{l},node}},[]}}"));
+    let is_atom = |x: &str| format!("{{call,{l},{{atom,{l},is_atom}},[{x}]}}");
+    let local_named = format!("{{clause,{l},[{named_pat}],[[{},{here}]],[{}]}}", is_atom(&n), local(l, PID_OF_SERVER, &[n.clone()]));
+    let asked = format!(
+        "{{'catch',{l},{}}}",
+        remote(l, "erpc", "call", &[node_v.clone(), format!("{{atom,{l},erlang}}"), format!("{{atom,{l},whereis}}"), list_of(l, &[n.clone()]), format!("{{integer,{l},5000}}")])
+    );
+    let found_remote = format!("{{clause,{l},[{p}],[[{{call,{l},{{atom,{l},is_pid}},[{p}]}}]],[{p}]}}");
+    let missing_remote = clause(l, &[format!("{{var,{l},'_'}}")], &[remote(l, "erlang", "error", &[format!("{{tuple,{l},[{{atom,{l},server_not_running}},{n}]}}")])]);
+    let remote_named = format!("{{clause,{l},[{named_pat}],[[{},{}]],[{{'case',{l},{asked},[{found_remote},{missing_remote}]}}]}}", is_atom(&n), is_atom(&node_v));
+    forms.push(function(l, PID_OF_SERVER, 1, &[is_pid, local_named, remote_named, via, clause(l, &[n.clone()], &[lookup])]));
+    // Where `send` goes: a pid, a registered name or {Name, Node} as is
+    // ({Name, Node} of this node as the name, which `send_after` takes),
+    // a server opened per key as its pid now.
+    //   'dest@'({via, _, _} = V) -> 'pid@'(V);
+    //   'dest@'({N, Node}) when is_atom(N), Node =:= node() -> N;
+    //   'dest@'(D) -> D.
     let (v, d) = (var(l, "V"), var(l, "D"));
     let via_v = format!("{{match,{l},{{tuple,{l},[{{atom,{l},via}},{{var,{l},'_'}},{{var,{l},'_'}}]}},{v}}}");
-    forms.push(function(l, DEST_OF_SERVER, 1, &[clause(l, &[via_v], &[local(l, PID_OF_SERVER, &[v.clone()])]), clause(l, &[d.clone()], &[d.clone()])]));
+    let here_dest = format!("{{clause,{l},[{named_pat}],[[{},{here}]],[{n}]}}", is_atom(&n));
+    forms.push(function(l, DEST_OF_SERVER, 1, &[clause(l, &[via_v], &[local(l, PID_OF_SERVER, &[v.clone()])]), here_dest, clause(l, &[d.clone()], &[d.clone()])]));
     let exports = ["start/1", "start_detached/1", "start_link/1", "start_link/2", "start_link_idle/2", "call@/3", "init/1", "handle_call/3", "handle_cast/2", "handle_info/2", "terminate/2", "code_change/3", "pid@/1", "dest@/1"]
         .iter()
         .map(|e| {
