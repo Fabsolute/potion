@@ -1218,7 +1218,9 @@ module Totals {
   Its form belongs to the compiler and may change: from Erlang or Elixir,
   call a Potion function that names the type instead.
 - Only functions have constraints (not structs, `type`s, or the functions
-  of an interface), and there is no `default(T)`.
+  of an interface), and there is no `default(T)`. A struct's function that
+  implements a function of an interface has none either: a call through the
+  interface checks none.
 - In a guard, a `T: number` may be compared (`x > 10`), but not computed
   with (`x * 2`), nor compared with `==` to a literal: those depend on what
   `T` is when the program runs.

@@ -977,6 +977,27 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
                     if w.visibility != Visibility::Export {
                         return Err(CompileError::new(format!("`{name}` implements `{short}`, so it is exported: mark it `export`"), w.span));
                     }
+                    // A call through the interface checks no constraint, and
+                    // passes none of the arguments some of them take.
+                    if let Some(b) = w.bounds.first() {
+                        let mut shown: Vec<String> = Vec::new();
+                        if b.number {
+                            shown.push("number".into());
+                        }
+                        if b.json {
+                            shown.push("json".into());
+                        }
+                        shown.extend(b.interfaces.iter().map(|t| t.to_string()));
+                        return Err(CompileError::new(
+                            format!(
+                                "`{name}` implements `{short}`, whose `{name}` has no constraints: a call through `{short}` checks none, so `{}` cannot have one here (`<{}: {}>`)",
+                                b.param,
+                                b.param,
+                                shown.join(" & ")
+                            ),
+                            b.span,
+                        ));
+                    }
                     // A call through the interface takes the interface's defaults.
                     for (k, p) in w.params.iter().enumerate() {
                         let theirs = sig.defaults.get(k).cloned().flatten();
