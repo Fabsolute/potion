@@ -4124,6 +4124,38 @@ fn join_code<'a>(tokens: impl Iterator<Item = &'a str>) -> String {
 }
 
 #[allow(deprecated)] // DocumentSymbol::deprecated is a required field.
+/// The tokens without the lib's run-time modules (`module "Potion.num@" {
+/// ... }`): no program can name them, so they are not symbols.
+fn without_hidden_modules<'a>(toks: Vec<&'a potion_fmt::Token>) -> Vec<&'a potion_fmt::Token> {
+    let mut out = Vec::with_capacity(toks.len());
+    let mut i = 0;
+    while i < toks.len() {
+        let hidden = toks[i].text == "module"
+            && (i == 0 || toks[i - 1].text != "extern")
+            && toks.get(i + 1).is_some_and(|n| n.kind == potion_fmt::Kind::Str && n.text.ends_with("@\""))
+            && toks.get(i + 2).is_some_and(|b| b.text == "{");
+        if !hidden {
+            out.push(toks[i]);
+            i += 1;
+            continue;
+        }
+        let mut depth = 0usize;
+        i += 2;
+        while i < toks.len() {
+            match toks[i].text.as_str() {
+                "{" => depth += 1,
+                "}" => depth -= 1,
+                _ => {}
+            }
+            i += 1;
+            if depth == 0 {
+                break;
+            }
+        }
+    }
+    out
+}
+
 fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
     let Ok(tokens) = potion_fmt::tokenize(text) else { return Vec::new() };
     let code: Vec<_> = tokens.iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
@@ -4134,6 +4166,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
         .filter(|(i, t)| !(t.text == "partial" && code.get(i + 1).is_some_and(|n| matches!(n.text.as_str(), "module" | "pure" | "struct" | "server"))))
         .map(|(_, t)| *t)
         .collect();
+    let toks = without_hidden_modules(toks);
     let mut modules: Vec<DocumentSymbol> = Vec::new();
     // Open modules and structs: (symbol, brace depth inside its body).
     let mut stack: Vec<(DocumentSymbol, usize)> = Vec::new();
@@ -5127,6 +5160,19 @@ mod tests {
         let syms = document_symbols(src);
         let sq = &syms[0].children.as_ref().unwrap()[0];
         assert_eq!(sq.detail.as_deref(), Some("export pure (x: int): int"));
+    }
+
+    #[test]
+    fn outline_leaves_out_hidden_lib_modules() {
+        // lib/Int.potion: the lib module and its run time in one file.
+        let src = potion::builtin::source_of("Int").unwrap().1;
+        let syms = document_symbols(src);
+        let names: Vec<_> = syms.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"Int") && names.contains(&"Digits"), "{names:?}");
+        // Nothing of `module "Potion.num@" { ... }`, at the top or nested.
+        assert!(!names.contains(&"add"), "{names:?}");
+        let int = syms.iter().find(|s| s.name == "Int").unwrap();
+        assert!(int.children.iter().flatten().all(|c| c.name != "add"));
     }
 
     #[test]
