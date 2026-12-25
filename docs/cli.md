@@ -44,8 +44,8 @@ potion deps  [update]
   `_build/package/<name>-<version>` (or `-o <dir>`) and lists its files:
   its sources, the generated Erlang code, `.app.src` and `rebar.config`
   (see [Potion packages](projects.md#potion-packages)). `--lib` writes
-  `potion_lib`, the lib and the run time as Erlang code, with the
-  compiler's version. Nothing is uploaded.
+  `potion_lib`, the lib (its Potion sources too) and the run time as Erlang
+  code, with the compiler's version. Nothing is uploaded.
 - `publish` builds the package as `package` does, lists its files, its
   description, licenses, links and dependencies, and asks
   `Publish geo_tools 0.1.0 to Hex? [y/N]`. Only `y` or `yes` goes on (no

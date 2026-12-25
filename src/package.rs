@@ -303,6 +303,10 @@ pub fn build_lib(dir: &Path) -> Result<Built, String> {
         modules.push(erl.file_stem().unwrap().to_string_lossy().to_string());
     }
     std::fs::remove_dir_all(&work).map_err(io(&work))?;
+    // The lib's own sources, next to the Erlang code made from them.
+    for (file, text) in crate::builtin::FILES {
+        std::fs::write(src.join(file), text).map_err(io(&src))?;
+    }
     for (module, text) in RUNTIME {
         // The run time's sources name their modules as the compiler does.
         let text = text.replacen("-module(", "%% Part of Potion's run time.\n-module(", 1);
@@ -322,7 +326,7 @@ pub fn build_lib(dir: &Path) -> Result<Built, String> {
     std::fs::write(
         dir.join("README.md"),
         format!(
-            "# potion_lib\n\nThe lib modules (`Potion.List`, `Potion.String`, ...) and the run-time modules (`Potion.keyed@`, ...) of Potion {POTION_VERSION}, as Erlang code.\nEvery package written in Potion depends on it, so that Erlang and Elixir projects can use those packages without Potion.\nPotion projects do not load it: the compiler builds the lib itself.\n\nIt needs Erlang/OTP {min} or newer, as Potion does: `Potion.json@` uses Erlang's `json` module, which came with OTP {min}.\n\nSource: {source}\n",
+            "# potion_lib\n\nThe lib modules (`Potion.List`, `Potion.String`, ...) and the run-time modules (`Potion.keyed@`, ...) of Potion {POTION_VERSION}, as Erlang code.\nThe lib's Potion sources (`src/List.potion`, ...) are next to the Erlang code made from them.\nEvery package written in Potion depends on it, so that Erlang and Elixir projects can use those packages without Potion.\nPotion projects do not load it: the compiler builds the lib itself.\n\nIt needs Erlang/OTP {min} or newer, as Potion does: `Potion.json@` uses Erlang's `json` module, which came with OTP {min}.\n\nSource: {source}\n",
             min = crate::MIN_OTP,
             source = LIB_LINKS[0].1
         ),

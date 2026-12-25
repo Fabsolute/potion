@@ -9687,7 +9687,7 @@ fn potion_packages() {
     let potion_lib = base.join("potion_lib");
     let (code, stdout, stderr) = potion(&base, &["package", "--lib", "-o", "potion_lib"]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
-    for f in ["LICENSE", "src/potion_lib.app.src", "src/Potion.List.erl", "src/Potion.Math.erl", "src/Potion.keyed@.erl", "src/Potion.task@.erl", "src/Potion.extern@.erl"] {
+    for f in ["LICENSE", "src/potion_lib.app.src", "src/List.potion", "src/Core.potion", "src/Potion.List.erl", "src/Potion.Math.erl", "src/Potion.keyed@.erl", "src/Potion.task@.erl", "src/Potion.extern@.erl"] {
         assert!(potion_lib.join(f).is_file(), "{f}: {stdout}");
     }
     assert!(std::fs::read_to_string(potion_lib.join("LICENSE")).unwrap().contains("Apache License"));
