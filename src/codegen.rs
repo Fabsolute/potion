@@ -1765,6 +1765,11 @@ pub const PID_OF_SERVER: &str = "pid@";
 /// A server's `dest@/1`: what `send` sends to (see `server_forms`).
 pub const DEST_OF_SERVER: &str = "dest@";
 
+/// What a server answers a call it does not know (one of another build,
+/// from another node), so that the call raises in the caller, not the
+/// server.
+pub const UNKNOWN_CALL: &str = "Potion.unknown_call@";
+
 /// The run-time module of servers a supervisor opens per key (see
 /// src/runtime/keyed.erl), built along when a supervisor has such an entry.
 pub const KEYED_MODULE: &str = "Potion.keyed@";
@@ -2028,10 +2033,23 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
             Handler::Receive => {}
         }
     }
-    // Messages no handler takes (only from code outside Potion).
-    let unknown = |what: &str| remote(l, "erlang", "error", &[format!("{{tuple,{l},[{{atom,{l},{}}},{msg}]}}", atom(what))]);
-    calls.push(clause(l, &[msg.clone(), var(l, "_From"), var(l, "_S")], &[unknown("unknown_call")]));
-    casts.push(clause(l, &[msg.clone(), var(l, "_S")], &[unknown("unknown_cast")]));
+    // Messages no handler takes: from code outside Potion, or from a node
+    // that runs another build. The server goes on: a call raises in the
+    // caller (see `call@`), a cast is logged and dropped.
+    //   handle_call(Msg, _From, S) -> {reply, {'Potion.unknown_call@', Msg}, S, idle@()};
+    //   handle_cast(Msg, S) -> logger:warning(...), {noreply, S, idle@()}.
+    let unknown_reply = format!("{{tuple,{l},[{{atom,{l},'{UNKNOWN_CALL}'}},{msg}]}}");
+    calls.push(clause(l, &[msg.clone(), var(l, "_From"), s.clone()], &[format!("{{tuple,{l},[{{atom,{l},reply}},{unknown_reply},{s},{idle}]}}")]));
+    let dropped = remote(
+        l,
+        "logger",
+        "warning",
+        &[
+            format!("{{string,{l},\"~p (server ~ts) dropped a cast it does not take: ~p\"}}"),
+            list_of(l, &[remote(l, "erlang", "self", &[]), binary_lit(l, &module.name), msg.clone()]),
+        ],
+    );
+    casts.push(clause(l, &[msg.clone(), s.clone()], &[dropped, format!("{{tuple,{l},[{{atom,{l},noreply}},{s},{idle}]}}")]));
     forms.push(function(l, "handle_call", 3, &calls));
     forms.push(function(l, "handle_cast", 2, &casts));
     if has_terminate {
@@ -2043,9 +2061,12 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
         forms.push(function(l, "terminate", 2, &[clause(l, &[var(l, "_Reason"), var(l, "_S")], &[void(l)])]));
     }
     // A call through the server's handle: {via, ...} for a key's server,
-    // whose module retries a call that found it closing.
-    //   'call@'({via, M, _} = H, Msg, T) -> M:'call@'(H, Msg, T);
-    //   'call@'(H, Msg, T) -> gen_server:call(H, Msg, T).
+    // whose module retries a call that found it closing; a call the server
+    // did not know (another build's) raises here.
+    //   'call@'({via, M, _} = H, Msg, T) -> 'answer@'(M:'call@'(H, Msg, T));
+    //   'call@'(H, Msg, T) -> 'answer@'(gen_server:call(H, Msg, T)).
+    //   'answer@'({'Potion.unknown_call@', Msg}) -> erlang:error({unknown_call, Msg});
+    //   'answer@'(R) -> R.
     let (h, vm2) = (var(l, "H"), var(l, "M"));
     let via_h = format!("{{match,{l},{{tuple,{l},[{{atom,{l},via}},{vm2},{{var,{l},'_'}}]}},{h}}}");
     let via_call = format!("{{call,{l},{{remote,{l},{vm2},{{atom,{l},'call@'}}}},[{h},{msg},{t}]}}");
@@ -2054,8 +2075,18 @@ fn server_forms(module: &Module) -> (Vec<String>, Vec<String>) {
         "call@",
         3,
         &[
-            clause(l, &[via_h, msg.clone(), t.clone()], &[via_call]),
-            clause(l, &[h.clone(), msg.clone(), t.clone()], &[remote(l, "gen_server", "call", &[h.clone(), msg.clone(), t.clone()])]),
+            clause(l, &[via_h, msg.clone(), t.clone()], &[local(l, "answer@", &[via_call])]),
+            clause(l, &[h.clone(), msg.clone(), t.clone()], &[local(l, "answer@", &[remote(l, "gen_server", "call", &[h.clone(), msg.clone(), t.clone()])])]),
+        ],
+    ));
+    let r = var(l, "R");
+    forms.push(function(
+        l,
+        "answer@",
+        1,
+        &[
+            clause(l, &[unknown_reply.clone()], &[remote(l, "erlang", "error", &[format!("{{tuple,{l},[{{atom,{l},unknown_call}},{msg}]}}")])]),
+            clause(l, &[r.clone()], &[r.clone()]),
         ],
     ));
     // code_change(Old, S, Extra) -> 'Potion.migrate@':code_change(?MODULE, Old, S, Extra).

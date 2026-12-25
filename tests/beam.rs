@@ -6596,6 +6596,30 @@ fn servers_as_pids() {
 }
 
 #[test]
+fn servers_take_calls_of_another_build() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // A node running another build may send a call or cast this server does
+    // not know: the call raises in the caller, the cast is dropped, and the
+    // server goes on.
+    let counter = "server Counter(count: int = 0) { export call get(state: Counter): int { return state.count; } \
+                   export cast add(state: Counter, n: int): Counter { return {...state, count: state.count + n}; } }";
+    let dir = out_dir("servers_take_calls_of_another_build");
+    build_files(&[("Counter.potion", counter)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "begin S = 'Potion.Counter':start(#'Potion.Counter':'Counter'{count = 0}), \
+             {unknown_call, {nope, 1}} = try 'Potion.Counter':'call@'(S, {nope, 1}, 5000) catch error:E -> E end, \
+             logger:set_primary_config(level, none), gen_server:cast(S, {nope, 2}), 'Potion.Counter':add(S, 3), \
+             3 =:= 'Potion.Counter':get(S) andalso is_process_alive(S) end",
+        ],
+    );
+}
+
+#[test]
 fn default_type_arguments() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
