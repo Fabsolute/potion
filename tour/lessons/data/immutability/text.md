@@ -1,4 +1,4 @@
-# Values never change
+# Immutability
 
 Values are immutable. `order.total += 10` looks like a change, but it puts a changed copy into the variable `order`; whoever holds the old value still has it.
 

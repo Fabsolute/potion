@@ -1,0 +1,33 @@
+server Cart(user: string, items: int = 0) {
+    export call add(state: Cart): (int, Cart) -> (state.items + 1, {...state, items: state.items + 1});
+}
+
+server Room(name: string) {
+    export call welcome(state: Room): string -> "welcome to ${state.name}";
+}
+
+supervisor App {
+    Cart(user: _);
+    manual Room(name: _);
+}
+
+module Main {
+    function enter(name: string): string {
+        const Ok(room) = App.Room.find(name) else {
+            return "${name} is closed";
+        };
+        return room.welcome();
+    }
+
+    export function main(): (list<string>, list<string>, string, string) {
+        App.start();
+        App.Cart("ada").add();
+        App.Cart("joe").add();
+        const open = List.sort(App.Cart.keys());
+        App.Cart.stop("joe");
+
+        const before = enter("the library");
+        App.Room.start("the library");
+        return (open, App.Cart.keys(), before, enter("the library"));
+    }
+}

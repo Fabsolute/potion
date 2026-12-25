@@ -22,3 +22,6 @@ ctrlc = "3.5.4"
 # `sql"..."`: checked against the `[sql]` schema files (no stack growth
 # crate: queries in source are small).
 sqlparser = { version = "0.64.0", default-features = false, features = ["std"] }
+# Constants of `int`, which has no limit, computed when compiling.
+num-bigint = "0.4"
+num-traits = "0.2"

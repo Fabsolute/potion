@@ -1,0 +1,2 @@
+warning on line 3: `Shop.cost` is deprecated: use price
+=> 30

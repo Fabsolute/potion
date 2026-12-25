@@ -1,6 +1,6 @@
 PASS  Fees: the fee grows with the amount
 FAIL  Fees: takes the fee too
-      line 27: left is 696, right is 700
+      Fees.test.potion, line 8: left is 696, right is 700
 PASS  Fees: refuses a negative amount
 3 tests, 1 failed
 => 696

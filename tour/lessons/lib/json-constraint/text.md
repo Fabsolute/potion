@@ -1,4 +1,4 @@
-# Functions for anything with JSON
+# The json constraint
 
 `T: json` accepts every type that has a JSON form: numbers, text, lists, maps, and structs made of these. With it you write your own functions around `Json.encode` and `Json.decode`.
 

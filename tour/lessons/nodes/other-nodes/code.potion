@@ -1,0 +1,30 @@
+module Main {
+    // A cart is used the same way, wherever it is.
+    function fill(cart: server<Cart>): int {
+        cart.add("tea");
+        cart.add("cake");
+        return cart.size();
+    }
+
+    function shop(there: node): Result<(int, list<string>), string> {
+        return match (try fill(App.on(there).Cart("ada"))) {
+            Ok(size) -> Ok((size, App.on(there).Cart.keys())),
+            Error((_, why)) -> Error("the shop is gone: ${why}"),
+        };
+    }
+
+    export function main(): Result<(int, list<string>), string> {
+        App.start();
+        return shop(Node.self());
+    }
+}
+
+// file: App.potion
+server Cart(user: string, items: list<string> = []) {
+    export cast add(cart: Cart, item: string): Cart -> {...cart, items: [item, ...cart.items]};
+    export call size(cart: Cart): int -> List.length(cart.items);
+}
+
+supervisor App(strategy: #one_for_one) {
+    Cart(user: _);
+}

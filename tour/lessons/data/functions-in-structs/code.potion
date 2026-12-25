@@ -1,0 +1,24 @@
+struct Rule(name: string, applies: (int) => bool, price: (int) => int);
+
+module Main {
+    function rules(): list<Rule> {
+        return [
+            Rule("ten for the price of nine", (cups) => cups >= 10, (cups) => (cups - cups / 10) * 25),
+            Rule("happy hour", (cups) => cups >= 2, (cups) => cups * 20),
+            Rule("full price", (_) => true, (cups) => cups * 25),
+        ];
+    }
+
+    function bill(cups: int): string {
+        for (const rule in rules()) {
+            if (rule.applies(cups)) {
+                return "${cups} cups, ${rule.name}: ${rule.price(cups)} kr";
+            }
+        }
+        return "nothing";
+    }
+
+    export function main(): list<string> {
+        return List.map([1, 3, 20], bill);
+    }
+}

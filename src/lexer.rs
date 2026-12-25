@@ -86,7 +86,7 @@ pub enum Tok {
     PipeGt,
     /// `?` after a value: `find(id)?`
     Question,
-    /// `@` before an annotation: `@json("key")`
+    /// `@` before an annotation: `@Http.get("/orders")`
     At,
     Eof,
 }

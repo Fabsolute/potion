@@ -1,0 +1,15 @@
+module Main {
+    function next(id: int64): int64 -> id + 1;
+
+    export function main(): (int64, int, float, Result<int64, Failure>) {
+        const id: int64 = 41;
+        const largest: int64 = 9_223_372_036_854_775_807;
+        const n = 7;
+        return (
+            next((int64) n),
+            id * 1_000_000_000_000 / 41,
+            (float) n / 2.0,
+            try next(largest),
+        );
+    }
+}

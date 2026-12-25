@@ -1,4 +1,4 @@
-namespace PotionPostgres;
+namespace Postgres;
 
 // An array in Postgres's text form, `{a,"b c",NULL,{d}}`, for elements that
 // are sent and read as text (see Types.potion): each is a `string` in

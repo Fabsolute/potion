@@ -1,0 +1,31 @@
+struct House(name: string) {
+    @Jobs.at(7)
+    export function open_curtains(h: House, day: string): string -> "${h.name}: curtains open, it is ${day}";
+
+    @Jobs.at(7)
+    @Jobs.at(16)
+    export function make_tea(h: House, _: string): string -> "${h.name}: tea is ready";
+
+    export function burn_down(h: House, _: string): string -> "${h.name} is gone";
+}
+
+module Main {
+    export function main(): (list<string>, list<string>) {
+        const house = House("Number 9");
+        return (Jobs.run(house, 7, "Friday"), Jobs.run(house, 16, "Friday"));
+    }
+}
+
+// file: Jobs.potion
+struct Time(hour: int);
+
+module Jobs {
+    /// Runs every day at this hour.
+    @annotation<(string) => string>
+    export function at(hour: int): Time -> Time(hour);
+
+    export function run(owner: unknown, hour: int, day: string): list<string> {
+        const jobs = annotations<Time, (string) => string>(owner);
+        return [job in jobs if job.value.hour == hour -> job.call(day)];
+    }
+}

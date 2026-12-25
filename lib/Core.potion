@@ -50,6 +50,40 @@ module Core {
     /// `{server_not_running, Name}` if there is none).
     export native type server<T>: pid<T.receive>;
 
+    /// Marks a function as an annotation, to be written with `@` on other
+    /// declarations. `Where` is what it goes on: `Field` for a struct's
+    /// field, or a function type for a function (a struct's function
+    /// without its first parameter, the struct). The annotation's value is
+    /// the call's result; it never changes the function it is on.
+    ///
+    ///     @annotation<(..., Request) => Reply>
+    ///     export function get(path: string): Route -> Route("GET", path);
+    ///
+    /// Without arguments the parentheses are left out. It works only after
+    /// `@`, so a program may have a function of its own named `annotation`.
+    @annotation<(...) => unknown>
+    export native function annotation<Where>(): void;
+
+    /// The annotations of the struct of `value` whose function returns a
+    /// `V` and is marked `@annotation<Where>`, each an `Annotated<V, C>`
+    /// (see `Annotated`): for `Where` a function type with `...`, `C` is
+    /// `Where` with a `map<string, string>` in place of the `...` and its
+    /// result an `Option`; for `Field`, `Field`. Both type arguments are
+    /// written; a value that is no Potion struct, or a struct without them,
+    /// gives `[]`. Only the annotations of a struct's functions and fields
+    /// are there, not those of a module's functions.
+    ///
+    ///     annotations<Route, (..., Request) => Reply>(orders)
+    export native function annotations<V, Where>(value: unknown): list<unknown>;
+
+    /// Marks a function as one not to use anymore: each call of it warns
+    /// with `message`, and `potion doc` shows it. It works only after `@`.
+    ///
+    ///     @deprecated("use total_with_tax")
+    ///     export function total(xs: list<int>): int -> List.sum(xs);
+    @annotation<(...) => unknown>
+    export native function deprecated(message: string): void;
+
     /// Sends `message` to the process `to`. The message must fit the type
     /// the process takes (checked at compile time).
     export native function send<T>(to: pid<T>, message: T): void;
@@ -170,6 +204,12 @@ module Core {
     /// ends, its members end too.
     export native type Topic<K, M>;
 
+    /// A running Erlang system, a node (`shop@10.0.0.5`): what `Node.self()`,
+    /// `Node.list()` and `Node.connect(...)` give, and what `App.on(node)`
+    /// takes to reach that node's servers (see docs/nodes.md). Its value is
+    /// the node's name, an atom.
+    export native type node;
+
     /// A success and its value: `Ok(user)` is `(#ok, user)`, as a value,
     /// in patterns (`Ok(u) -> ...`) and in types (`Ok(User)`).
     export pattern Ok<T>(value: T) -> (#ok, value);
@@ -223,9 +263,30 @@ extern module erlang {
     unchecked function binary_to_atom(name: string): atom;
     // Never returns.
     unchecked function error(reason: unknown): unknown;
+    unchecked function is_process_alive(process: pid<void>): bool;
+    unchecked function monitor as monitor_tagged(kind: atom, target: pid<void>, options: list<unknown>): unknown;
+    unchecked function monotonic_time(unit: atom): int;
+    unchecked function nodes(): list<atom>;
+    unchecked function node as node_of(process: pid<void>): atom;
+    // Never returns.
+    unchecked function exit as exit_with(reason: unknown): unknown;
+}
+extern module supervisor {
+    unchecked function start_link(name: (atom, atom), callbacks: atom, arg: unknown): unknown;
+    unchecked function start_link as start_link_unnamed(callbacks: atom, arg: unknown): unknown;
+    unchecked function start_child(supervisor: atom, spec: map<atom, unknown>): unknown;
+    unchecked function terminate_child(supervisor: atom, id: unknown): unknown;
+}
+extern module timer {
+    unchecked function sleep(ms: int): unknown;
 }
 extern module erpc {
     unchecked function call(at: atom, callee: atom, name: atom, args: list<unknown>, timeout: int): unknown;
+    unchecked function multicall(nodes: list<atom>, callee: atom, name: atom, args: list<unknown>, timeout: int): list<unknown>;
+}
+extern module persistent_term {
+    unchecked function put(key: unknown, value: unknown): unknown;
+    unchecked function get(key: unknown, otherwise: unknown): unknown;
 }
 extern module maps {
     unchecked function to_list(entries: map<unknown, unknown>): list<unknown>;
@@ -253,6 +314,7 @@ extern module lists {
     unchecked function max(items: list<unknown>): unknown;
     unchecked function min(items: list<unknown>): unknown;
     unchecked function sublist(items: list<unknown>, n: int): list<unknown>;
+    unchecked function sort(items: list<unknown>): list<unknown>;
 }
 extern module code {
     unchecked function ensure_loaded(name: unknown): unknown;
@@ -272,6 +334,7 @@ extern module gen_server {
     unchecked function call(server: unknown, request: unknown): unknown;
     unchecked function call as call_within(server: unknown, request: unknown, timeout: unknown): unknown;
     unchecked function cast(server: unknown, request: unknown): unknown;
+    unchecked function start_link as start_link_unnamed(callbacks: atom, arg: unknown, options: list<unknown>): unknown;
 }
 extern module ets {
     unchecked function new(name: atom, options: list<unknown>): atom;
@@ -281,6 +344,7 @@ extern module ets {
     unchecked function delete(table: atom, key: unknown): bool;
     unchecked function delete_object(table: atom, row: unknown): bool;
     unchecked function lookup(table: atom, key: unknown): list<unknown>;
+    unchecked function tab2list(table: atom): list<unknown>;
 }
 extern module "Potion.erlang@" as Erl {
     unchecked function attempt(work: () => unknown): Result<unknown, (atom, unknown, unknown)>;
@@ -380,12 +444,41 @@ module "Potion.extern@" {
 // owner: a member that ends is taken out of the table (the owner traps
 // exits), and if the owner ends, its members end too, as with `Registry`.
 // The owner is a `gen_server` of this module's callbacks.
+//
+// A topic on all nodes (`Topic<K, M>(all_nodes: true)`, started with
+// `start_link_all`) runs on every node, as each node runs the supervisor.
+// `publish` sends to this node's members, and one message to the topic of
+// each connected node, `(#"Potion.topic@", key, message)`, which its owner
+// sends to its own members: a sender's messages arrive in order. A node
+// without the topic drops it. A member is kept by the topic of its own
+// node: `join` and `leave` with a process of another node are done there.
+// `members` asks every connected node.
 module "Potion.topic@" {
     export function start_link(name: atom): unknown {
         return gen_server.start_link((#local, name), #"Potion.topic@", name, []);
     }
 
-    export function init(name: atom): unknown {
+    export function start_link_all(name: atom): unknown {
+        return gen_server.start_link((#local, name), #"Potion.topic@", (#all_nodes, name), []);
+    }
+
+    // Whether the topic `name` of this node is on all nodes.
+    function everywhere(name: atom): bool {
+        return persistent_term.get((#"Potion.topic@", name), false) == true;
+    }
+
+    export function init(start: unknown): unknown {
+        return match (start) {
+            (#all_nodes, name: atom) -> started(name, true),
+            name: atom -> started(name, false),
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    function started(name: atom, all_nodes: bool): unknown {
+        if (everywhere(name) != all_nodes) {
+            persistent_term.put((#"Potion.topic@", name), all_nodes);
+        }
         erlang.process_flag(#trap_exit, true);
         const options: list<unknown> = [#bag, #public, #named_table, (#read_concurrency, true), (#write_concurrency, true)];
         ets.new(name, options);
@@ -432,11 +525,21 @@ module "Potion.topic@" {
             }
             return (#noreply, name);
         }
+        // A member of this node leaves, asked from another node.
+        if (const (#leave, key, member: pid<void>) = request) {
+            left(name, key, member);
+            return (#noreply, name);
+        }
         return erlang.error(#function_clause);
     }
 
     // The reason is any term: a member's crash must not leave its row.
     export function handle_info(message: unknown, name: atom): unknown {
+        // Published on another node: for the members of this one.
+        if (const (#"Potion.topic@", key, published) = message) {
+            publish_here(name, key, published);
+            return (#noreply, name);
+        }
         if (const (#"EXIT", member, _) = message) {
             const by_pid = pids_table(name);
             for (const row in ets.lookup(by_pid, member)) {
@@ -449,8 +552,16 @@ module "Potion.topic@" {
         return (#noreply, name);
     }
 
-    // Joining twice is joining once (the table is a bag).
+    // Joining twice is joining once (the table is a bag). On all nodes, a
+    // process of another node joins there.
     export function join(name: atom, key: unknown, member: pid<void>): unknown {
+        const at = erlang.node_of(member);
+        if (at != erlang.node() && everywhere(name)) {
+            return match (Erl.attempt(() => gen_server.call((name, at), (#join, key, member)))) {
+                (#ok, answer) -> answer,
+                _ -> erlang.error((#topic_not_running, name, at)),
+            };
+        }
         return match (erlang.whereis(name)) {
             owner: pid<void> -> member == erlang.self() ? added(name, key, member, #self) : gen_server.call(owner, (#join, key, member)),
             _ -> erlang.error((#topic_not_running, name)),
@@ -458,6 +569,11 @@ module "Potion.topic@" {
     }
 
     export function leave(name: atom, key: unknown, member: pid<void>): unknown {
+        const at = erlang.node_of(member);
+        if (at != erlang.node() && everywhere(name)) {
+            gen_server.cast((name, at), (#leave, key, member));
+            return #ok;
+        }
         return quiet(Erl.attempt(() => left(name, key, member)), #ok);
     }
 
@@ -482,6 +598,16 @@ module "Potion.topic@" {
     // sender gets its own message when it is a member. A topic that is not
     // running has no members.
     export function publish(name: atom, key: unknown, message: unknown): unknown {
+        publish_here(name, key, message);
+        if (everywhere(name)) {
+            for (const at in erlang.nodes()) {
+                erlang.send((name, at), (#"Potion.topic@", key, message));
+            }
+        }
+        return #ok;
+    }
+
+    function publish_here(name: atom, key: unknown, message: unknown): unknown {
         const looked = Erl.attempt(() => ets.lookup(name, key));
         if (const (#ok, rows: list<unknown>) = looked) {
             for (const row in rows) {
@@ -494,7 +620,29 @@ module "Potion.topic@" {
         return quiet(looked, #ok);
     }
 
+    // On all nodes: this node's members, then those of each connected node
+    // that answers within 5 seconds.
     export function members(name: atom, key: unknown): unknown {
+        const here = members_here(name, key);
+        if (!everywhere(name)) {
+            return here;
+        }
+        const (mine: list<unknown>) = here else {
+            return here;
+        };
+        const answers = erpc.multicall(erlang.nodes(), #"Potion.topic@", #members_here, [name, key], 5000);
+        return lists.join_lists(mine, answered(answers));
+    }
+
+    function answered(answers: list<unknown>): list<unknown> {
+        return match (answers) {
+            [] -> [],
+            [(#ok, found: list<unknown>), ...rest] -> lists.join_lists(found, answered(rest)),
+            [_, ...rest] -> answered(rest),
+        };
+    }
+
+    export function members_here(name: atom, key: unknown): unknown {
         return match (Erl.attempt(() => ets.lookup(name, key))) {
             (#ok, rows: list<unknown>) -> pids(rows),
             failed -> quiet(failed, []),
@@ -517,6 +665,397 @@ module "Potion.topic@" {
             (#error, (class: atom, reason, stack)) -> Erl.reraise((class, reason, stack)),
             _ -> otherwise,
         };
+    }
+}
+
+// Servers a supervisor opens at run time, one per key: the entry
+// `Cart(user_id: _)` of `supervisor App`.
+//
+// Each entry has a pool: a supervisor registered under the entry's path
+// ('Potion.App.Cart'), which owns an ETS table of the same name. The table
+// holds the entry `(#entry, entry)` and, per open key, `((#key, key), pid)`.
+// Under the pool each key has its own small supervisor (temporary in the
+// pool), which restarts the key's server within the limit of the entry's
+// supervisor: a key that keeps crashing closes alone, the others stay.
+//
+// The pool's first child, the sweeper, takes a key's row out when its
+// server ends, however it ends: idle, crashed, stopped. It monitors every
+// server in the table, so a key used once leaves nothing behind.
+//
+// A server is reached as `{via, 'Potion.keyed@', {Pool, Key, Node}}`, the
+// way gen_server names it; keys never become atoms. The node is where the
+// pool runs: on another node the server's pid is asked of that node
+// (`erpc`), and the caller then sends to it itself, so one caller's calls
+// and casts keep their order. A handle without a node (`{Pool, Key}`, from
+// before) is of this node.
+//
+// Entry = `(supervisor_module, child, prefix, manual, intensity, period,
+// idle, server_module)`. `supervisor_module:'start_key@'(child, key,
+// prefix)` starts the server. `server_module` is the child spec's
+// `modules`, which release_handler reads to find the processes running a
+// module.
+//
+// `idle` is the entry's `idle_timeout` (or `#infinity`): the server closes
+// itself after that long without a message, with reason `#normal`. It is
+// then transient and significant in the key's supervisor, which ends with
+// it (auto_shutdown): no restart, and no count against the restart limit.
+//
+// Unless the entry is `manual`, a handle kept from before opens the key's
+// server again when it is used (`whereis_name`), and a call that found the
+// server closing is sent once more (`"call@"`).
+//
+// The pool, the sweeper and each key's supervisor are processes of this
+// module's `supervisor` and `gen_server` callbacks (`init`, `handle_*`).
+module "Potion.keyed@" {
+    export function "pool@"(pool: atom, entry: unknown): unknown {
+        return supervisor.start_link((#local, pool), #"Potion.keyed@", (#pool, pool, entry));
+    }
+
+    export function init(start: unknown): unknown {
+        return match (start) {
+            (#pool, pool: atom, entry) -> pool_init(pool, entry),
+            (#sweeper, pool: atom) -> sweeper_init(pool),
+            (#key, pool: atom, key) -> key_init(pool, key),
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    function pool_init(pool: atom, entry: unknown): unknown {
+        const options: list<unknown> = [#named_table, #public, #set, (#read_concurrency, true)];
+        ets.new(pool, options);
+        ets.insert(pool, (#entry, entry));
+        const flags: map<atom, unknown> = {strategy: #one_for_one, intensity: 1, period: 1};
+        return (#ok, (flags, [sweeper(pool)]));
+    }
+
+    // In this order: a server that starts now is in the table before it
+    // looks for the sweeper (`"server@"`), so one of the two sees the other.
+    function sweeper_init(pool: atom): unknown {
+        ets.insert(pool, (#sweeper, erlang.self()));
+        for (const row in ets.tab2list(pool)) {
+            if (const ((#key, key), process: pid<void>) = row) {
+                watch(key, process);
+            }
+        }
+        return (#ok, pool);
+    }
+
+    function key_init(pool: atom, key: unknown): unknown {
+        const (_, _, _, _, intensity, period, idle, server_module) = entry(pool) else {
+            return erlang.error(#badarg);
+        };
+        const start: unknown = (#"Potion.keyed@", #"server@", [pool, key]);
+        const modules: list<unknown> = [server_module];
+        if (idle == #infinity) {
+            const flags: map<atom, unknown> = {strategy: #one_for_one, intensity: intensity, period: period};
+            const process: map<atom, unknown> = {id: #server, start: start, modules: modules};
+            return (#ok, (flags, [process]));
+        }
+        const flags: map<atom, unknown> = {strategy: #one_for_one, intensity: intensity, period: period, auto_shutdown: #any_significant};
+        const process: map<atom, unknown> = {id: #server, start: start, modules: modules, restart: #transient, significant: true};
+        return (#ok, (flags, [process]));
+    }
+
+    // The sweeper's id is an improper list: no key is one.
+    function sweeper(pool: atom): unknown {
+        const start: unknown = (#"Potion.keyed@", #"sweeper@", [pool]);
+        const modules: list<unknown> = [#"Potion.keyed@"];
+        const spec: map<atom, unknown> = {id: lists.append([#"Potion.keyed@"], #sweeper), start: start, modules: modules};
+        return spec;
+    }
+
+    export function "sweeper@"(pool: atom): unknown {
+        return gen_server.start_link_unnamed(#"Potion.keyed@", (#sweeper, pool), []);
+    }
+
+    export function handle_call(request: unknown, from: unknown, pool: atom): unknown {
+        return (#reply, #ok, pool);
+    }
+
+    export function handle_cast(request: unknown, pool: atom): unknown {
+        if (const (#watch, key, process: pid<void>) = request) {
+            watch(key, process);
+            return (#noreply, pool);
+        }
+        return erlang.error(#function_clause);
+    }
+
+    // The row goes only while it holds the server that ended: one started
+    // again for the key has put its own there.
+    export function handle_info(message: unknown, pool: atom): unknown {
+        if (const ((#ended, key), _, #process, process, _) = message) {
+            ets.delete_object(pool, ((#key, key), process));
+        }
+        return (#noreply, pool);
+    }
+
+    function watch(key: unknown, process: pid<void>): unknown {
+        return erlang.monitor_tagged(#process, process, [(#tag, (#ended, key))]);
+    }
+
+    export function "key@"(pool: atom, key: unknown): unknown {
+        return supervisor.start_link_unnamed(#"Potion.keyed@", (#key, pool, key));
+    }
+
+    export function "server@"(pool: atom, key: unknown): unknown {
+        const (owner: atom, child, prefix, _, _, _, _, _) = entry(pool) else {
+            return erlang.error(#badarg);
+        };
+        const started = erlang.apply(owner, #"start_key@", [child, key, prefix]);
+        if (const (#ok, process: pid<void>) = started) {
+            ets.insert(pool, ((#key, key), process));
+            if (const [(#sweeper, sweeper: pid<void>)] = ets.lookup(pool, #sweeper)) {
+                gen_server.cast(sweeper, (#watch, key, process));
+            }
+        }
+        return started;
+    }
+
+    function entry(pool: atom): unknown {
+        return match (ets.lookup(pool, #entry)) {
+            [(#entry, found)] -> found,
+            other -> erlang.error((#badmatch, other)),
+        };
+    }
+
+    // The pool's entry, or `#none` when the pool is not running.
+    function running(pool: atom): unknown {
+        return match (Erl.attempt(() => ets.lookup(pool, #entry))) {
+            (#ok, [(#entry, found)]) -> found,
+            (#ok, _) -> #none,
+            failed -> quiet(failed, #none),
+        };
+    }
+
+    // Whether the pool's entry is not `manual`: a closed key opens again.
+    function reopens(pool: atom): bool {
+        return match (running(pool)) {
+            (_, _, _, false, _, _, _, _) -> true,
+            _ -> false,
+        };
+    }
+
+    // What `attempt` gave: `otherwise` if it was `badarg`, which a table
+    // that is not there gives.
+    function quiet(result: unknown, otherwise: unknown): unknown {
+        return match (result) {
+            (#error, (#error, #badarg, _)) -> otherwise,
+            (#error, (class: atom, reason, stack)) -> Erl.reraise((class, reason, stack)),
+            _ -> otherwise,
+        };
+    }
+
+    // The key's server now, or `#undefined`; of another node, also
+    // `#undefined` when that node cannot be reached.
+    export function "lookup@"(name: unknown): unknown {
+        return match (name) {
+            (pool: atom, key, at: atom) -> at == erlang.node() ? lookup(pool, key) : asked(Erl.attempt(() => erpc.call(at, #"Potion.keyed@", #"lookup@", [(pool, key)], 5000))),
+            (pool: atom, key) -> lookup(pool, key),
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    function asked(result: unknown): unknown {
+        return match (result) {
+            (#ok, found) -> found,
+            _ -> #undefined,
+        };
+    }
+
+    function lookup(pool: atom, key: unknown): unknown {
+        return match (Erl.attempt(() => ets.lookup(pool, (#key, key)))) {
+            (#ok, [(_, process: pid<void>)]) -> erlang.is_process_alive(process) ? process : #undefined,
+            (#ok, _) -> #undefined,
+            failed -> quiet(failed, #undefined),
+        };
+    }
+
+    export function send(name: unknown, message: unknown): unknown {
+        const found = whereis_name(name);
+        if (found == #undefined) {
+            return erlang.exit_with((#badarg, (name, message)));
+        }
+        erlang.send(found, message);
+        return found;
+    }
+
+    // As `"lookup@"`, but a closed server of an entry that is not `manual`
+    // opens again: a kept handle goes on working. Of another node, that
+    // node answers; one that cannot be reached raises (an exit, as a call
+    // to it does), which a cast takes as lost.
+    export function whereis_name(name: unknown): unknown {
+        return match (name) {
+            (pool: atom, key, at: atom) -> at == erlang.node() ? here(pool, key) : on(at, #whereis_name, [(pool, key)]),
+            (pool: atom, key) -> here(pool, key),
+            _ -> erlang.error(#function_clause),
+        };
+    }
+
+    function here(pool: atom, key: unknown): unknown {
+        const found = lookup(pool, key);
+        if (found == #undefined && reopens(pool)) {
+            // Opens the key's server, if it can.
+            Erl.attempt(() => open(pool, key));
+            return lookup(pool, key);
+        }
+        return found;
+    }
+
+    // `name` of this module on node `at`: what it gives there, or an
+    // exit `(#nodedown, at)` when the node cannot be reached.
+    function on(at: atom, name: atom, args: list<unknown>): unknown {
+        return match (Erl.attempt(() => erpc.call(at, #"Potion.keyed@", name, args, 5000))) {
+            (#ok, found) -> found,
+            (#error, (#error, (#erpc, #noconnection), _)) -> erlang.exit_with((#nodedown, at)),
+            (#error, (class: atom, reason, stack)) -> Erl.reraise((class, reason, stack)),
+        };
+    }
+
+    // A call to a key's server. One that ends with `noproc` or `normal`
+    // was not taken (the server was closed, or closing for being idle): it
+    // is sent once more, which opens the server again unless `manual`.
+    export function "call@"(handle: unknown, message: unknown, timeout: unknown): unknown {
+        return match (Erl.attempt(() => gen_server.call_within(handle, message, timeout))) {
+            (#ok, answer) -> answer,
+            (#error, (#exit, (#noproc, _), _)) -> gen_server.call_within(handle, message, timeout),
+            (#error, (#exit, (#normal, _), _)) -> gen_server.call_within(handle, message, timeout),
+            (#error, (class: atom, reason, stack)) -> Erl.reraise((class, reason, stack)),
+        };
+    }
+
+    export function register_name(name: unknown, process: unknown): unknown {
+        return #no;
+    }
+
+    export function unregister_name(name: unknown): unknown {
+        return #ok;
+    }
+
+    function via(pool: atom, key: unknown): unknown {
+        return (#via, #"Potion.keyed@", (pool, key, erlang.node()));
+    }
+
+    // Starts the key's server: `#ok`, or `#already_started` (one start
+    // wins: the pool starts its children one at a time). Raises if it
+    // cannot start.
+    function open(pool: atom, key: unknown): unknown {
+        return open_by(pool, key, erlang.monotonic_time(#millisecond) + 1000);
+    }
+
+    function open_by(pool: atom, key: unknown, deadline: int): unknown {
+        const start: unknown = (#"Potion.keyed@", #"key@", [pool, key]);
+        const spec: map<atom, unknown> = {id: key, start: start, restart: #temporary, type: #supervisor};
+        return match (supervisor.start_child(pool, spec)) {
+            (#ok, _) -> #ok,
+            (#error, (#already_started, old: pid<void>)) -> settled(pool, key, old, deadline) == #gone ? open_by(pool, key, deadline) : #already_started,
+            (#error, (#already_started, _)) -> #already_started,
+            (#error, reason) -> erlang.error((#server_start_failed, pool, key, reason)),
+            other -> erlang.error((#case_clause, other)),
+        };
+    }
+
+    // The key has a supervisor, `old`, but no server: `old` is closing (its
+    // server just closed for being idle) or starting its server again
+    // after a crash. Waits, at most until `deadline`, for `old` to be gone
+    // (the key can be started) or for the server to run again (it is
+    // already started).
+    function settled(pool: atom, key: unknown, old: pid<void>, deadline: int): atom {
+        const late = erlang.monotonic_time(#millisecond) > deadline;
+        if (lookup(pool, key) != #undefined || late) {
+            return #running;
+        }
+        if (!erlang.is_process_alive(old)) {
+            return #gone;
+        }
+        timer.sleep(2);
+        return settled(pool, key, old, deadline);
+    }
+
+    // `App.Cart(42)`: opened first unless running, or `manual`, or the pool
+    // is not running (then a call fails as for any server that is not
+    // running).
+    export function "get@"(pool: atom, key: unknown): unknown {
+        return get_here(pool, key);
+    }
+
+    function get_here(pool: atom, key: unknown): unknown {
+        if (lookup(pool, key) == #undefined && reopens(pool)) {
+            open(pool, key);
+        }
+        return via(pool, key);
+    }
+
+    export function "find@"(pool: atom, key: unknown): unknown {
+        return find_here(pool, key);
+    }
+
+    function find_here(pool: atom, key: unknown): unknown {
+        return lookup(pool, key) == #undefined ? #none : (#ok, via(pool, key));
+    }
+
+    export function "keys@"(pool: atom): unknown {
+        return keys_here(pool);
+    }
+
+    function keys_here(pool: atom): unknown {
+        return match (Erl.attempt(() => ets.tab2list(pool))) {
+            (#ok, rows: list<unknown>) -> lists.sort(alive_keys(rows)),
+            failed -> quiet(failed, []),
+        };
+    }
+
+    function alive_keys(rows: list<unknown>): list<unknown> {
+        return match (rows) {
+            [] -> [],
+            [((#key, key), process: pid<void>), ...rest] -> erlang.is_process_alive(process) ? [key, ...alive_keys(rest)] : alive_keys(rest),
+            [_, ...rest] -> alive_keys(rest),
+        };
+    }
+
+    export function "stop@"(pool: atom, key: unknown): unknown {
+        return stop_here(pool, key);
+    }
+
+    function stop_here(pool: atom, key: unknown): unknown {
+        Erl.attempt(() => supervisor.terminate_child(pool, key));
+        return #ok;
+    }
+
+    export function "start@"(pool: atom, key: unknown): unknown {
+        return start_here(pool, key);
+    }
+
+    function start_here(pool: atom, key: unknown): unknown {
+        if (lookup(pool, key) != #undefined) {
+            return (#error, #already_started);
+        }
+        if (running(pool) == #none) {
+            return erlang.error((#server_not_running, pool));
+        }
+        return open(pool, key) == #ok ? (#ok, via(pool, key)) : (#error, #already_started);
+    }
+
+    // The same on node `at` (`App.on(node).Cart(42)`, ...): there, by
+    // `erpc`, unless `at` is this node. A node that cannot be reached
+    // raises `(#nodedown, at)`; the handles it gives name it.
+    export function "get_on@"(pool: atom, key: unknown, at: atom): unknown {
+        return at == erlang.node() ? get_here(pool, key) : on(at, #"get@", [pool, key]);
+    }
+
+    export function "find_on@"(pool: atom, key: unknown, at: atom): unknown {
+        return at == erlang.node() ? find_here(pool, key) : on(at, #"find@", [pool, key]);
+    }
+
+    export function "keys_on@"(pool: atom, at: atom): unknown {
+        return at == erlang.node() ? keys_here(pool) : on(at, #"keys@", [pool]);
+    }
+
+    export function "stop_on@"(pool: atom, key: unknown, at: atom): unknown {
+        return at == erlang.node() ? stop_here(pool, key) : on(at, #"stop@", [pool, key]);
+    }
+
+    export function "start_on@"(pool: atom, key: unknown, at: atom): unknown {
+        return at == erlang.node() ? start_here(pool, key) : on(at, #"start@", [pool, key]);
     }
 }
 
@@ -605,6 +1144,86 @@ module "Potion.iface@" {
 // `receive` in a function that `receives Down<K>`), `down` turns the Erlang
 // `(#DOWN, ref, #process, pid, reason)` into the Potion message `(#down,
 // key, exit_reason)`; a DOWN of no Potion monitor stays as it is.
+// `annotations<V, Where>(value)`: the entries of the hidden `annotations@/0`
+// of the struct's module, `{Tag, Value, Name, Target, Kind}`, whose tag (the
+// annotation function's result type and its `Where`) is the call's.
+module "Potion.annotations@" {
+    export function of(value: unknown, tag: string): unknown {
+        if (!erlang.is_record(value)) {
+            return [];
+        }
+        const m = records.get_module(value);
+        code.ensure_loaded(m);
+        if (!erlang.function_exported(m, #"annotations@", 0)) {
+            return [];
+        }
+        return match (erlang.apply(m, #"annotations@", [])) {
+            entries: list<unknown> -> [e in entries, a in entry(value, m, tag, e) -> a],
+            _ -> [],
+        };
+    }
+
+    // The entry as an `Annotated`, in a list of one, or `[]` for another tag.
+    function entry(self: unknown, m: atom, tag: string, e: unknown): list<unknown> {
+        return match (e) {
+            (t: string, v, n: string, _, #field) -> t == tag ? [Annotated(value: v, name: n, call: Field(n))] : [],
+            (t: string, v, n: string, f: atom, (#function, before: int, holes: list<unknown>, after: int, rest: bool)) -> t == tag ? [Annotated(value: v, name: n, call: caller(self, m, f, before, holes, after, rest))] : [],
+            _ -> [],
+        };
+    }
+
+    // A function of as many parameters as `call` takes, calling `f` on the
+    // struct.
+    function caller(self: unknown, m: atom, f: atom, before: int, holes: list<unknown>, after: int, rest: bool): unknown {
+        const run = (args: list<unknown>): unknown => rest ? fill(self, m, f, before, holes, args) : erlang.apply(m, f, lists.join_lists([self], args));
+        return match (rest ? before + 1 + after : before) {
+            0 -> () => run([]),
+            1 -> (a: unknown) => run([a]),
+            2 -> (a: unknown, b: unknown) => run([a, b]),
+            3 -> (a: unknown, b: unknown, c: unknown) => run([a, b, c]),
+            4 -> (a: unknown, b: unknown, c: unknown, d: unknown) => run([a, b, c, d]),
+            5 -> (a: unknown, b: unknown, c: unknown, d: unknown, e: unknown) => run([a, b, c, d, e]),
+            6 -> (a: unknown, b: unknown, c: unknown, d: unknown, e: unknown, g: unknown) => run([a, b, c, d, e, g]),
+            _ -> raise "an annotated function takes at most 6 parameters besides its struct",
+        };
+    }
+
+    // `Ok(f(self, ...before, ...the holes' values, ...after))`, or `#none`.
+    function fill(self: unknown, m: atom, f: atom, before: int, holes: list<unknown>, args: list<unknown>): unknown {
+        const params: map<unknown, unknown> = match (List.nth(args, before)) {
+            Ok((p: map<unknown, unknown>)) -> p,
+            _ -> ({}),
+        };
+        const values = [h in holes -> hole(params, h)];
+        if (lists.member(#none, values)) {
+            return #none;
+        }
+        const filled = [v in values -> match (v) {
+            (#ok, x) -> x,
+            _ -> v,
+        }];
+        return Ok(erlang.apply(m, f, lists.join_lists(lists.join_lists([self], List.take(args, before)), lists.join_lists(filled, List.drop(args, before + 1)))));
+    }
+
+    // The value of a `{name}`: `Ok(text)`, `Ok(number)` for an `int`, or `#none`.
+    function hole(params: map<unknown, unknown>, h: unknown): unknown {
+        return match (h) {
+            (name: string, #int) -> match (maps.find(name, params)) {
+                (#ok, text: string) -> match (Int.parse(text, 10)) {
+                    Ok(n) -> Ok(n),
+                    _ -> #none,
+                },
+                _ -> #none,
+            },
+            (name: string, _) -> match (maps.find(name, params)) {
+                (#ok, text: string) -> Ok(text),
+                _ -> #none,
+            },
+            _ -> #none,
+        };
+    }
+}
+
 module "Potion.monitor@" {
     // `link(target)`: a server is the process running now; one not running
     // ends the caller with `#noproc`, as `erlang:link/1` does for a pid that

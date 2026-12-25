@@ -1,0 +1,13 @@
+module Main {
+    export function main(): int {
+        return Shop.cost("tea");
+    }
+}
+
+// file: Shop.potion
+module Shop {
+    export function price(item: string, count: int = 1): int -> String.length(item) * 10 * count;
+
+    @deprecated("use price")
+    export function cost(item: string): int -> price(item);
+}

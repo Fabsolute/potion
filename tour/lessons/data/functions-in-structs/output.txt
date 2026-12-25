@@ -1,0 +1,1 @@
+=> ["1 cups, full price: 25 kr", "3 cups, happy hour: 60 kr", "20 cups, ten for the price of nine: 450 kr"]

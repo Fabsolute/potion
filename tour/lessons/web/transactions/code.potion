@@ -1,0 +1,58 @@
+supervisor App(strategy: #one_for_one) {
+    Database() as Db;
+}
+
+module Main {
+    type Moved = Result<int, SqlError | string>;
+
+    function move(from: int, to: int, amount: int): Moved {
+        return App.Db.transaction((tx): Moved => {
+            tx.run(sql"update accounts set money = money - ${amount} where id = ${from}")?;
+            const found = tx.run(sql"update accounts set money = money + ${amount} where id = ${to}")?;
+            if (found == 0) {
+                return Error("no account ${to}");
+            }
+            return Ok(amount);
+        });
+    }
+
+    export function main(): (Moved, Moved) {
+        App.start();
+        return (move(1, 2, 50), move(1, 9, 50));
+    }
+}
+
+// file: schema.sql
+create table accounts (
+    id bigint primary key,
+    money int not null
+);
+
+// file: Database.potion
+extern module pg {
+    unchecked function start_link(name: atom): Result<pid<void>, string>;
+}
+
+// Knows the accounts 1 and 2, and changes nothing.
+extern server Database(): SqlDatabase {
+    function start(state: Database, name: atom): Result<pid<void>, string> -> pg.start_link(name);
+
+    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> {
+        const changed = match (params) {
+            [_, (id: int)] if id > 2 -> 0,
+            _ -> 1,
+        };
+        IO.println("${text} (rows: ${changed})");
+        return Ok(SqlRows([], [], changed));
+    }
+
+    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
+        IO.println("begin");
+        const result = work(connection);
+        IO.println(match (result) {
+            Ok(_) -> "commit",
+            _ -> "rollback",
+        });
+        return result;
+    }
+}

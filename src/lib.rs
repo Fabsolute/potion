@@ -4,6 +4,7 @@
 pub mod ast;
 pub mod builtin;
 pub mod codegen;
+pub mod consts;
 pub mod deps;
 pub mod doc;
 pub mod dotenv;
@@ -344,6 +345,23 @@ fn compile_units(
         /// Warnings found while merging `partial` declarations.
         notes: Vec<Warning>,
     }
+    /// Gives every declaration of a file (of a group) a `use` line's `used` as
+    /// any of them has it.
+    fn share_uses(units: &mut [Unit]) {
+        let mut used: std::collections::HashMap<(usize, error::Span), bool> = Default::default();
+        for u in units.iter() {
+            for x in &u.module.uses {
+                *used.entry((u.group, x.span)).or_default() |= x.used;
+            }
+        }
+        for u in units.iter_mut() {
+            let group = u.group;
+            for x in &mut u.module.uses {
+                x.used = used[&(group, x.span)];
+            }
+        }
+    }
+
     impl Unit {
         /// The error, in the file of the part it is in.
         fn err(&self, error: CompileError) -> FileError {
@@ -436,6 +454,14 @@ fn compile_units(
         let text = u.parts.get(u.module.span.file as usize).map_or(u.source.as_str(), |(_, t)| t.as_str());
         if let Some(error) = package.and_then(|p| namespace_error(p, &u.module, text)) {
             return Err(u.err(error));
+        }
+    }
+    // The program's declarations stay out of its packages' namespaces.
+    for u in units.iter().filter(|u| u.package == 0 && !u.lib && !u.module.is_extern_only()) {
+        let name = &u.module.name;
+        if let Some(p) = packages.iter().find(|p| *name == p.namespace() || name.starts_with(&format!("{}.", p.namespace()))) {
+            let message = format!("`{name}` is in namespace `{}`, which is package `{}`'s: give it another namespace", p.namespace(), p.name);
+            return Err(u.err(CompileError::new(message, u.module.span)));
         }
     }
     // Shared extern declarations of each package (0: the program), with the
@@ -647,6 +673,15 @@ fn compile_units(
         // module String` keeps meaning Elixir's `String`).
         let hidden = |c: &str| lib_names.iter().any(|n| n == c) && (shared_extern(c) || locals.iter().any(|l| l == c));
         let (lib, package) = (u.lib, u.package);
+        // `use X as Shop;` while modules `Shop.Web...` are in reach: their
+        // full names would be hidden.
+        for x in &u.module.uses {
+            let Some(alias) = &x.rename else { continue };
+            let prefix = format!("{alias}.");
+            if let Some(n) = names.iter().find(|n| n.starts_with(&prefix) && sees(lib, package, n)) {
+                return Err(u.err(CompileError::new(format!("`use {} as {alias};`: `{alias}` is already a namespace (of `{n}`): choose another name", x.path), x.span)));
+            }
+        }
         if !lib {
             give_shared_structs(&mut u.module, own_shared);
         }
@@ -712,21 +747,9 @@ fn compile_units(
     // A `use` line counts for every declaration that has it (the
     // declarations of its file, and a `partial` declaration with that part):
     // used by one, used by all, by a call or a type name; each warning is
-    // then given once.
-    {
-        let mut used: std::collections::HashMap<(usize, error::Span), bool> = Default::default();
-        for u in &units {
-            for x in &u.module.uses {
-                *used.entry((u.group, x.span)).or_default() |= x.used;
-            }
-        }
-        for u in &mut units {
-            let group = u.group;
-            for x in &mut u.module.uses {
-                x.used = used[&(group, x.span)];
-            }
-        }
-    }
+    // then given once. (Again after the types are checked, which mark the
+    // `use` lines of functions.)
+    share_uses(&mut units);
     // `potion repl`: the types of its function, which it cannot write.
     if let Some(p) = &options.prompt {
         for u in units.iter_mut().filter(|u| u.module.name == p.module) {
@@ -982,7 +1005,10 @@ fn compile_units(
             &|n| shared.modules.contains_key(n) || locals.iter().any(|l| l == n),
             project.is_some().then_some(names.as_slice()),
         )
-        .and_then(|_| patterns::expand(&mut m, &|n| snapshot.iter().find(|s| s.name == n && !s.is_extern_only()).cloned()))
+        .and_then(|_| {
+            let load = |n: &str| snapshot.iter().find(|s| s.name == n && !s.is_extern_only()).cloned();
+            patterns::expand(&mut m, &load).and_then(|_| consts::expand(&mut m, &load))
+        })
         .and_then(|_| typecheck::check_with(&mut m, &interfaces[u.package]));
         if let Err(error) = result {
             return Err(u.err(error));
@@ -997,6 +1023,7 @@ fn compile_units(
     for p in packages {
         rusts.push(p.rust_setup().map_err(|e| FileError { path: p.root.join(project::FILE), source: String::new(), error: CompileError::new(e, Default::default()) })?);
     }
+    share_uses(&mut units);
     let mut warnings: Vec<Vec<Warning>> = Vec::new();
     let mut given_once: Vec<(usize, error::Span, String)> = Vec::new();
     for (k, u) in units.iter().enumerate() {
@@ -1036,6 +1063,11 @@ fn compile_units(
     }
     // For `potion doc`: the declarations as written, inline functions too.
     let asts: Vec<Option<Box<ast::Module>>> = units.iter().map(|u| (options.keep_ast && !u.lib).then(|| Box::new(u.module.clone()))).collect();
+    // `READ/0` of each exported constant, for Erlang and Elixir.
+    for u in &mut units {
+        let accessors = consts::accessors(&u.module);
+        u.module.functions.extend(accessors);
+    }
     // Calls of inline functions get their bodies; the functions go away.
     if let Err((i, error)) = inline::expand(units.iter_mut().map(|u| &mut u.module).collect()) {
         return Err(units[i].err(error));
@@ -1062,8 +1094,6 @@ fn compile_units(
     }
 
     let program: Vec<&ast::Module> = units.iter().map(|u| &u.module).collect();
-    // Servers a supervisor opens per key need the run-time module.
-    let keyed = units.iter().any(|u| u.module.supervisor.as_ref().is_some_and(|s| s.children.iter().any(|c| !c.keys.is_empty())));
     // `potion migrate`: the schema's files and the database entry.
     let migrations = match (&options.sql, project) {
         (Some(setup), Some(project)) => Some(migrations_output(setup, project, units.iter().filter(|u| !u.lib && u.package == 0).map(|u| &u.module), &program)?),
@@ -1185,7 +1215,7 @@ fn compile_units(
     // kept module (or a run-time module of Erlang) names them.
     let mut kept: Vec<bool> = outputs.iter().map(|o| !on_demand.contains(&o.module) || options.runtime.contains(&o.module)).collect();
     loop {
-        let runtimes = runtime_outputs(outputs.iter().zip(&kept).filter(|(_, k)| **k).map(|(o, _)| o), keyed, options);
+        let runtimes = runtime_outputs(outputs.iter().zip(&kept).filter(|(_, k)| **k).map(|(o, _)| o), options);
         let named: Vec<bool> = outputs
             .iter()
             .map(|o| {
@@ -1200,7 +1230,7 @@ fn compile_units(
         kept = more;
     }
     let outputs: Vec<CompileOutput> = outputs.into_iter().zip(kept).filter(|(_, k)| *k).map(|(o, _)| o).collect();
-    let runtimes = runtime_outputs(outputs.iter(), keyed, options);
+    let runtimes = runtime_outputs(outputs.iter(), options);
     Ok(outputs.into_iter().chain(runtimes).collect())
 }
 
@@ -1289,7 +1319,7 @@ pub fn write_runtime_modules(names: &[&str], forms_dir: &Path, out_dir: &Path) -
 }
 
 /// The run-time modules written in Erlang that `outputs` call.
-fn runtime_outputs<'a>(outputs: impl Iterator<Item = &'a CompileOutput> + Clone, keyed: bool, options: &Options) -> Vec<CompileOutput> {
+fn runtime_outputs<'a>(outputs: impl Iterator<Item = &'a CompileOutput> + Clone, options: &Options) -> Vec<CompileOutput> {
     let runtime = |module: &str, forms: &str, file: &str| CompileOutput {
         module: module.trim_start_matches("Potion.").to_string(),
         forms: forms.to_string(),
@@ -1311,9 +1341,6 @@ fn runtime_outputs<'a>(outputs: impl Iterator<Item = &'a CompileOutput> + Clone,
         ast: None,
     };
     let mut runtimes = Vec::new();
-    if keyed {
-        runtimes.push(runtime(codegen::KEYED_MODULE, codegen::KEYED_FORMS, "keyed.erl"));
-    }
     // `potion test`: the runner, which takes errors apart as `try` does
     // (with `Potion.monitor@`).
     if options.tests == Tests::Run {
@@ -1716,7 +1743,7 @@ fn check_declaration(
         let mut m = load(name)?;
         // An interface's default bodies are checked in the struct being
         // checked: their calls by full name, as written in the interface's
-        // namespace and `use` lines (`Router` is `PotionWeb.Router`).
+        // namespace and `use` lines (`Router` is `Web.Router`).
         if m.interface.is_some() {
             let externs: Vec<String> = m.externs.iter().map(|e| e.name.clone()).collect();
             let _ = resolve::resolve(
@@ -1748,12 +1775,18 @@ fn check_declaration(
     // The structs those name too (a field of another struct's type).
     let mut k = 0;
     while k < deps.len() {
-        if let Some(m) = modules(&deps[k].0) {
+        if let Some(mut m) = modules(&deps[k].0) {
             // A supervisor's children too: `App` leads to `Payments`, and on.
             let children = m.supervisor.iter().flat_map(|s| &s.children).map(|c| c.supervisor.clone().unwrap_or_else(|| c.ty.clone()));
             // An interface's default bodies are checked in the struct being
             // checked: the modules they call too.
-            let called: Vec<String> = if m.interface.is_some() { remote_modules(&m).into_iter().map(|(n, _)| n).collect() } else { Vec::new() };
+            // Of others, what the defaults of parameters and fields build.
+            if m.interface.is_none() {
+                m.functions.iter_mut().for_each(|f| f.body.clear());
+                m.tests = Default::default();
+                m.consts.clear();
+            }
+            let called: Vec<String> = remote_modules(&m).into_iter().map(|(n, _)| n).collect();
             for s in resolve::type_structs(&m).into_iter().chain(children).chain(called) {
                 if !deps.iter().any(|(n, _)| *n == s) {
                     deps.push((s, deps[k].1));
@@ -1904,6 +1937,11 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
                 add(m, *s, out);
             }
         }
+        // `1..Limits.MAX`: a constant's module.
+        if let ast::Pattern::Range(lo, hi, _) = p {
+            expr(lo, out);
+            expr(hi, out);
+        }
         p.children().into_iter().for_each(|c| pat(c, span, out));
     }
     fn expr(e: &ast::Expr, out: &mut Vec<(String, error::Span)>) {
@@ -1930,6 +1968,11 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
             }
             // A struct construction (a local function of that name is listed too: harmless).
             ExprKind::Call(name, _) if resolve::upper(name) => add(name, e.span, out),
+            // `annotations<V, Where>(value)` gives `Annotated`s, whose `call` may be a `Field`.
+            ExprKind::Call(name, _) if name == "annotations" => {
+                add("Annotated", e.span, out);
+                add("Field", e.span, out);
+            }
             ExprKind::StructLit(name, _) => add(name, e.span, out),
             ExprKind::Match(_, arms) => arms.iter().for_each(|a| pat(&a.pattern, a.span, out)),
             ExprKind::For(f) => f.sources.iter().for_each(|s| pat(&s.pattern, s.span, out)),
@@ -1954,11 +1997,26 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
     }
     let mut out = Vec::new();
     module.functions.iter().flat_map(|f| &f.body).for_each(|s| stmt(s, &mut out));
-    for d in module.fields.iter().flatten().filter_map(|f| f.default.as_ref()) {
+    // Defaults, constants and annotations' arguments: the modules of the
+    // constants and structs in them.
+    let defaults = module.functions.iter().chain(&module.natives).flat_map(|f| &f.params).filter_map(|p| p.default.as_ref());
+    for d in module.fields.iter().flatten().filter_map(|f| f.default.as_ref()).chain(defaults) {
         expr(d, &mut out);
     }
+    module.consts.iter().for_each(|c| expr(&c.value, &mut out));
+    module.annotations.iter().flat_map(|a| &a.args).for_each(|x| expr(x, &mut out));
     for c in module.supervisor.iter().flat_map(|s| &s.children) {
         add(c.supervisor.as_ref().unwrap_or(&c.ty), c.span, &mut out);
+    }
+    // `use Json.decode;`: the module of a used function.
+    for u in module.uses.iter().filter(|u| u.function.is_some()) {
+        add(&u.path, u.span, &mut out);
+    }
+    // `@Http.get(...)`: the annotation's module.
+    for a in &module.annotations {
+        if let Some((m, _)) = a.name.rsplit_once('.') {
+            add(m, a.span, &mut out);
+        }
     }
     out.retain(|(name, _)| !module.externs.iter().any(|e| &e.name == name));
     out

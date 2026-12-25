@@ -279,6 +279,9 @@ bin/settings run Settings show         # calls a function, prints the result
 - `start` needs `[application]`. It runs in the foreground, so a service
   manager (systemd, a container) can watch it; when the application's
   supervisor fails, the VM stops.
+- `start --name settings@10.0.0.5 [--port 9100]` starts it as a node that
+  other machines reach, on that address only, with the cookie of
+  `~/.erlang.cookie` (see [Nodes](nodes.md#releases)).
 - `run` starts the application first, as `potion run` does.
 - The package has its own `potion.toml`, with only `[project]` and `[env]`.
   `.env` files are never packed: `bin/settings start` and `run` read the
@@ -409,8 +412,18 @@ links = { Source = "https://example.com/geo_tools" }
 - Every module, struct, server, extern server, supervisor and interface of
   package `geo_tools` is in `namespace GeoTools;` (the name in CamelCase) or below
   it (`namespace GeoTools.Shapes;`); one module may instead be named
-  `GeoTools` itself. `check`, `build` and the editor give an error for any
-  other name (the `test/` folder is not checked).
+  `GeoTools` itself (a module, struct, server or extern server: an extern
+  server `Postgres` in package `potion_postgres` is written
+  `Postgres(url: ...)` in a supervisor, with no `use`). `check`, `build` and
+  the editor give an error for any other name (the `test/` folder is not
+  checked).
+- A leading `potion_` is left out of the namespace: package
+  `potion_postgres` is `namespace Postgres;`, `potion_web` is
+  `namespace Web;` (on the BEAM its modules are `'Potion.Web.Http'`
+  already). Its Hex name keeps the `potion_`.
+- Two packages with the same namespace cannot be used together, and a
+  project's own declarations cannot be in a namespace of a package it uses:
+  both are errors.
 
 A Potion project depends on a package in a folder, or on Hex:
 

@@ -1,0 +1,17 @@
+// `use` of a function, and other names with `as`.
+// Run: potion run Names report 3
+use System.Text.Format.label;          // `label(...)` is System.Text.Format.label
+use System.Math.cube as third_power;   // a function by another name
+use Legacy as Old;                     // `Old.Math` is Legacy.Math
+use System.Text.Format as F;           // `F.label` is System.Text.Format.label
+
+module Names {
+    export function report(x: int64): list<list<string>> {
+        return [
+            label("cube", third_power(x)),
+            F.label("legacy", Old.Math.square(x)),
+            x |> third_power() |> label("piped", _),
+            ...List.map([1, 2], (n) => label("each", n)),
+        ];
+    }
+}

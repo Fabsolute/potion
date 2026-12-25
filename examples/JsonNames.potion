@@ -1,0 +1,29 @@
+// JSON keys that are not the fields' names: `@Json.name("key")` on a field.
+// Reading and writing use the key, in pure functions too, and errors name
+// it. `use Json.name;` lets it be written `@name("key")`.
+// Run: potion run examples/JsonNames.potion demo
+
+use Json.name;
+
+struct Address(@name("zip_code") zip: string, city: string) {}
+
+struct Customer(@Json.name("full_name") name: string, @Json.name("e-mail") email: Option<string>, address: Address) {}
+
+module JsonNames {
+    // Read in Rust: a pure function.
+    pure function read(text: string): Result<Customer, string> -> Json.decode<Customer>(text);
+
+    export function demo(): list<string> {
+        const text = "{\"full_name\": \"Ada\", \"e-mail\": null, \"address\": {\"zip_code\": \"222 22\", \"city\": \"Lund\"}}";
+        const bad = "{\"full_name\": \"Ada\", \"address\": {\"zip_code\": 22222, \"city\": \"Lund\"}}";
+        const read_back = match (read(text)) {
+            Ok(c) -> Json.encode(c),
+            Error(e) -> e,
+        };
+        const error = match (read(bad)) {
+            Ok(_) -> "read",
+            Error(e) -> e,
+        };
+        return [read_back, error];
+    }
+}

@@ -1,4 +1,4 @@
-# The question mark
+# The question mark: ?
 
 `value?` takes the value out of an `Ok`. Anything else, an `Error` or `#none`, is returned from the function at once.
 

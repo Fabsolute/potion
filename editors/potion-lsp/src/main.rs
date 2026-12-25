@@ -8,6 +8,7 @@
 
 mod project;
 mod resolve;
+mod sqlnav;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -84,6 +85,8 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
         watch,
     )))?;
 
+    // One Erlang process checks the regex literals of all documents.
+    potion::regex::keep_running(std::time::Duration::from_secs(3));
     let mut docs: Docs = HashMap::new();
     for msg in &connection.receiver {
         match msg {
@@ -99,16 +102,13 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
                     || note.method == "workspace/didChangeWatchedFiles" =>
             {
                 project::invalidate();
-                REGEX_RUN.with(|r| r.set(true));
                 for (uri, text) in &docs {
                     if let Ok(uri) = Uri::from_str(uri) {
                         publish(&connection, uri, Some(text))?;
                     }
                 }
-                REGEX_RUN.with(|r| r.set(false));
             }
             Message::Notification(note) => {
-                REGEX_RUN.with(|r| r.set(note.method == DidOpenTextDocument::METHOD));
                 if let Some((uri, text)) = handle_notification(&mut docs, note) {
                     set_open(&docs);
                     // The other open parts of its partial declarations see
@@ -129,6 +129,7 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
             Message::Response(_) => {}
         }
     }
+    potion::regex::stop();
     // Close our channel ends so the writer thread can finish.
     drop(connection);
     io_threads.join()?;
@@ -374,7 +375,9 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                 let here = uri_to_path(&tdp.text_document.uri);
                 // Typed `.` with nothing known after it (`3.`): no keyword list.
                 let after_dot = p.context.as_ref().and_then(|c| c.trigger_character.as_deref()) == Some(".");
-                let items = in_string_text(text, tdp).then(Vec::new)
+                let items = sql_completions(docs, text, tdp)
+                    .or_else(|| annotation_completions(text, here.as_deref(), tdp))
+                    .or_else(|| in_string_text(text, tdp).then(Vec::new))
                     .or_else(|| match_case_completions(text, here.as_deref(), tdp))
                     .or_else(|| spread_completions(text, here.as_deref(), tdp))
                     .or_else(|| keyword_completions(text, here.as_deref(), tdp))
@@ -504,6 +507,10 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                 if let Some(loc) = sigil {
                     return serde_json::to_value(GotoDefinitionResponse::Scalar(loc)).unwrap();
                 }
+                // In `sql"..."`: a table, a column, a function, an alias.
+                if let Some(loc) = sql_definition(docs, &tdp) {
+                    return serde_json::to_value(GotoDefinitionResponse::Scalar(loc)).unwrap();
+                }
                 // `App.Db.all(...)`: the lib's `SqlDatabase`, which gives
                 // the call (`transaction` goes to the server's own).
                 if let Some(loc) = database_definition(docs, &tdp) {
@@ -616,6 +623,16 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
             if !valid {
                 return serde_json::Value::Null;
             }
+            // A `use ... as` name: only it, in this file (what it stands for
+            // keeps its name). Its case says what it names.
+            if let Some(edits) = alias_rename(docs, &tdp, &new_name) {
+                if edits.is_empty() {
+                    return serde_json::Value::Null;
+                }
+                #[allow(clippy::mutable_key_type)]
+                let changes = HashMap::from([(tdp.text_document.uri.clone(), edits)]);
+                return serde_json::to_value(WorkspaceEdit { changes: Some(changes), ..Default::default() }).unwrap();
+            }
             if let (Some(key), Some(here)) = (project_key(docs, &tdp), uri_to_path(&tdp.text_document.uri)) {
                 let is_extern = docs.get(&tdp.text_document.uri.to_string()).is_some_and(|text| {
                     resolve::resolve(text).is_some_and(|r| r.is_local_extern(&key))
@@ -633,6 +650,8 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     let Some(uri) = path_to_uri(&path) else { continue };
                     let edits = toks
                         .into_iter()
+                        // `use Json.decode as read;`: `read` stays.
+                        .filter(|t| !r.aliased.contains(t))
                         .map(|t| {
                             let range = token_range(&text, &r.tokens[t]);
                             if is_unaliased_extern_header(&r, t) {
@@ -783,12 +802,17 @@ fn link_supervisor_paths(path: Option<&Path>, r: &mut resolve::Resolved) -> bool
             k += 1;
             continue;
         };
-        let mut segs = Vec::new();
-        let mut p = k;
-        while txt(r, p + 1) == "." && r.tokens.get(p + 2).is_some_and(|n| n.kind == potion_fmt::Kind::Word) {
-            p += 2;
-            segs.push(p);
-        }
+        // `App.on(node).Orders`: the path after the call.
+        let on = resolve::on_node_path(&r.tokens, k);
+        let segs = on.clone().unwrap_or_else(|| {
+            let mut segs = Vec::new();
+            let mut p = k;
+            while txt(r, p + 1) == "." && r.tokens.get(p + 2).is_some_and(|n| n.kind == potion_fmt::Kind::Word) {
+                p += 2;
+                segs.push(p);
+            }
+            segs
+        });
         let names: Vec<String> = segs.iter().map(|&s| txt(r, s)).collect();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let path_syms = resolve::supervisor_path(&tr.structs, &t, &refs);
@@ -800,7 +824,8 @@ fn link_supervisor_paths(path: Option<&Path>, r: &mut resolve::Resolved) -> bool
             r.remote.insert(segs[n], (t.clone(), Some(names[..=n].join("."))));
         }
         found = true;
-        k = p + 1;
+        // (after `.on(`, the node's tokens are looked at too)
+        k = if on.is_some() { k + 1 } else { segs.last().copied().unwrap_or(k) + 1 };
     }
     found
 }
@@ -1205,8 +1230,9 @@ fn remote_target(
     // A struct: the struct itself, or one of its fields or functions.
     let short = module.rsplit('.').next().unwrap_or(&module);
     if let Some(sd) = tr.local_struct(short).filter(|_| tr.struct_full(short).as_deref() == Some(module.as_str())) {
+        let called = r.tokens.get(tok + 1).is_some_and(|n| n.text == "(");
         let sym = match &function {
-            Some(f) => match tr.member(short, f) {
+            Some(f) => match tr.member_called(short, f, called) {
                 Some(s) => s,
                 // a default of an interface in yet another file
                 None => {
@@ -1369,18 +1395,22 @@ fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<C
     if s.kind == SymbolKind::OBJECT {
         // The paths from it: an unnamed nested supervisor's entries are its
         // own (`App.Ledger`).
-        fn flatten(all: &[DocumentSymbol], s: &DocumentSymbol, depth: usize, out: &mut Vec<DocumentSymbol>) {
+        // (`Pay() as Pay;` is named: its entries go through `.Pay`)
+        fn flatten(text: &str, all: &[DocumentSymbol], s: &DocumentSymbol, depth: usize, out: &mut Vec<DocumentSymbol>) {
             for c in s.children.clone().unwrap_or_default() {
                 let sup = c.detail.as_deref().and_then(|d| d.strip_prefix("supervisor ")).map(str::to_string);
-                let unnamed = sup.as_deref().is_some_and(|t| t.rsplit('.').next() == Some(c.name.as_str()));
+                let line = text.lines().nth(c.selection_range.start.line as usize).unwrap_or("");
+                let before = utf16_to_char_col(line, c.selection_range.start.character as usize);
+                let written_as = line.chars().take(before).collect::<String>().trim_end().ends_with(" as");
+                let unnamed = !written_as && sup.as_deref().is_some_and(|t| t.rsplit('.').next() == Some(c.name.as_str()));
                 match sup.filter(|_| unnamed && depth < 8).and_then(|t| find(all.to_vec(), t.rsplit('.').next().unwrap_or(&t))) {
-                    Some(n) => flatten(all, &n, depth + 1, out),
+                    Some(n) => flatten(text, all, &n, depth + 1, out),
                     None => out.push(c),
                 }
             }
         }
         let mut entries = Vec::new();
-        flatten(&all, &s, 0, &mut entries);
+        flatten(text, &all, &s, 0, &mut entries);
         let mut items: Vec<CompletionItem> = entries
             .into_iter()
             .map(|c| CompletionItem {
@@ -1494,6 +1524,7 @@ fn keyed_items(c: &resolve::Child) -> Vec<CompletionItem> {
         kind: Some(CompletionItemKind::FUNCTION),
         detail: Some(detail),
         documentation: Some(Documentation::String(doc.into())),
+        data: Some(serde_json::json!("keyed")),
         ..Default::default()
     })
     .collect()
@@ -1558,13 +1589,40 @@ fn database_call_at(text: &str, path: Option<&Path>, line0: usize, col: usize) -
         end += 1;
     }
     let name: String = chars[start..end].iter().collect();
-    if start == 0 || chars[start - 1] != '.' || !matches!(name.as_str(), "all" | "one" | "run" | "transaction") {
+    if start == 0 || chars[start - 1] != '.' || !matches!(name.as_str(), "all" | "one" | "run" | "transaction" | "find" | "keys" | "start" | "stop") {
         return None;
     }
     let character = chars[..end].iter().map(|c| c.len_utf16()).sum::<usize>() as u32;
     let uri = path.and_then(path_to_uri).or_else(|| "file:///untitled.potion".parse().ok())?;
     let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri }, position: Position::new(line0 as u32, character) };
-    dot_completions(text, path, &tdp)?.into_iter().find(|i| i.label == name && i.data == Some(serde_json::json!("sql-database")))
+    dot_completions(text, path, &tdp)?
+        .into_iter()
+        .find(|i| i.label == name && (i.data == Some(serde_json::json!("sql-database")) || i.data == Some(serde_json::json!("keyed"))))
+}
+
+/// After `App.on(node).`: the entries of supervisor `sup` that another node
+/// gives (docs/nodes.md): not a topic or an extern server.
+fn on_node_entries(text: &str, path: Option<&Path>, r: &resolve::Resolved, sup: &str) -> Option<Vec<CompletionItem>> {
+    let is_sup = match r.local_struct(sup) {
+        Some(sd) => sd.kind == resolve::DeclKind::Supervisor,
+        None => struct_file(path, r, sup).is_some_and(|(_, tr)| tr.local_struct(sup).is_some_and(|sd| sd.kind == resolve::DeclKind::Supervisor)),
+    };
+    if !is_sup {
+        return None;
+    }
+    let mut items = members_anywhere(text, path, r, sup, false, false)?;
+    items.retain(|i| {
+        let d = i.detail.as_deref().unwrap_or("");
+        let extern_server = d
+            .strip_prefix("server<")
+            .and_then(|t| t.strip_suffix('>'))
+            .is_some_and(|t| match r.local_struct(t) {
+                Some(sd) => sd.external,
+                None => struct_file(path, r, t).is_some_and(|(_, tr)| tr.local_struct(t).is_some_and(|sd| sd.external)),
+            });
+        matches!(i.kind, Some(CompletionItemKind::FIELD | CompletionItemKind::MODULE)) && !d.starts_with("Topic<") && !extern_server
+    });
+    Some(items)
 }
 
 /// `Cache.` its functions and `start`; inside `Cache.start(` its fields;
@@ -1772,10 +1830,10 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
     let fixed = lines.join("\n");
     let mut r = resolve::resolve(&fixed)?;
     link_supervisor_paths(path, &mut r);
-    let k = r.token_at(line0, recv_end.saturating_sub(1)).or_else(|| {
-        // `User("Ada").`: ends in `)`.
-        r.tokens.iter().position(|t| t.line == line0 + 1 && t.col + 1 == recv_end && t.text == ")")
-    })?;
+    // `User("Ada").`, `App.on(n).`: ends in `)` (which `token_at` may read
+    // as the name before it).
+    let close = r.tokens.iter().position(|t| t.line == line0 + 1 && t.col + 1 == recv_end && t.text == ")");
+    let k = close.or_else(|| r.token_at(line0, recv_end.saturating_sub(1)))?;
     let tok = &r.tokens[k];
     if tok.text == ")" {
         let mut d = 0i32;
@@ -1790,6 +1848,12 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
                 break;
             }
             o -= 1;
+        }
+        // `App.on(node).`: the entries another node's `App` gives.
+        if o >= 3 && r.tokens[o - 1].text == "on" && r.tokens[o - 2].text == "." {
+            if let Some(items) = on_node_entries(text, path, &r, &r.tokens[o - 3].text) {
+                return Some(items);
+            }
         }
         // `User(...).` or `f(...).`: what the call gives.
         let typed = resolve_typed(path, &fixed)?;
@@ -1838,11 +1902,28 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
     // `state.chat.`: a member found through the type of what is before it.
     if !r.refs.contains_key(&k) && k > 0 && r.tokens[k - 1].text == "." {
         let typed = resolve_typed(path, &fixed)?;
-        let sym = *typed.refs.get(&k)?;
-        if typed.symbols[sym].kind != resolve::SymKind::Field {
-            return None;
-        }
-        let name = typed.member_type(sym)?;
+        // `r.value.` with `r: Annotated<Route, F>`: a `Route`'s
+        let generic = (|| {
+            let recv = *typed.refs.get(&(k.checked_sub(2)?))?;
+            let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, &fixed));
+            let Some(potion::ast::Type::Struct(st, args)) = binding_type(&typed, &bindings, recv) else { return None };
+            let short = st.rsplit('.').next().unwrap_or(st);
+            let src = struct_file(path, &typed, st)?.0;
+            let params = params_in(&src, short);
+            let field_ty = field_type_in(&src, short, &typed.tokens[k].text)?;
+            let i = params.iter().position(|p| *p == field_ty)?;
+            struct_type_name(args.get(i)?)
+        })();
+        let name = match generic {
+            Some(n) => n,
+            None => {
+                let sym = *typed.refs.get(&k)?;
+                if typed.symbols[sym].kind != resolve::SymKind::Field {
+                    return None;
+                }
+                typed.member_type(sym)?
+            }
+        };
         return members_anywhere(text, path, &typed, &name, true, false);
     }
     let sym = *r.refs.get(&k)?;
@@ -1886,7 +1967,19 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
             return Some(items);
         }
     }
-    members_anywhere(text, path, &r, &name, true, false)
+    let mut items = members_anywhere(text, path, &r, &name, true, false)?;
+    // `r.` with `r: Annotated<Route, F>`: `value: Route`
+    if let Some(potion::ast::Type::Struct(_, args)) = binding_type(&r, &bindings, sym) {
+        let params = struct_params(path, &r, &name);
+        if !args.is_empty() && params.len() == args.len() {
+            for i in &mut items {
+                if let Some(d) = &i.detail {
+                    i.detail = Some(fill_params(d, &params, args));
+                }
+            }
+        }
+    }
+    Some(items)
 }
 
 /// After `state.` in a server (a value of a server's type): its fields.
@@ -2004,7 +2097,7 @@ fn keyword_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositi
     let type_text = |from: usize, to: usize| -> String {
         let mut out = String::new();
         for i in from..to {
-            if !out.is_empty() && !matches!(tx(i), "," | ">" | ")" | "]") && !matches!(tx(i - 1), "<" | "(" | "[") && tx(i) != "<" {
+            if !out.is_empty() && !matches!(tx(i), "," | ">" | ")" | "]" | ".") && !matches!(tx(i - 1), "<" | "(" | "[" | ".") && tx(i) != "<" {
                 out.push(' ');
             }
             out.push_str(tx(i));
@@ -2368,6 +2461,41 @@ fn match_case_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPos
     Some(items)
 }
 
+/// Whether the `(` at `open` starts a topic's arguments: `Topic<K, M>(`.
+fn topic_arguments_at(tokens: &[potion_fmt::Token], open: usize) -> bool {
+    if open == 0 || tokens[open - 1].text != ">" {
+        return false;
+    }
+    let mut d = 0i32;
+    for k in (0..open).rev() {
+        match tokens[k].text.as_str() {
+            ">" => d += 1,
+            "<" => {
+                d -= 1;
+                if d == 0 {
+                    return k > 0 && tokens[k - 1].text == "Topic";
+                }
+            }
+            ";" | "{" | "}" => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+const ALL_NODES_DOC: &str = "`true`: the topic reaches the processes of every connected node, each node running it (see docs/nodes.md, \"Topics on all nodes\"); `false`, as without it: the processes of its own node.";
+
+fn all_nodes_item() -> CompletionItem {
+    CompletionItem {
+        label: "all_nodes".into(),
+        kind: Some(CompletionItemKind::FIELD),
+        detail: Some("bool = false".into()),
+        documentation: Some(Documentation::String(ALL_NODES_DOC.into())),
+        insert_text: Some("all_nodes: ".into()),
+        ..Default::default()
+    }
+}
+
 fn ctor_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
     let r = resolve::resolve(text)?;
     let line0 = tdp.position.line as usize + 1;
@@ -2386,6 +2514,11 @@ fn ctor_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionP
             _ => {}
         }
         if d < 0 {
+            // `Topic<string, Msg>(`: the topic's one option.
+            if topic_arguments_at(&r.tokens, k) {
+                let given = r.tokens[k + 1..].iter().take_while(|t| t.text != ")").any(|t| t.text == "all_nodes");
+                return Some(if given { Vec::new() } else { vec![all_nodes_item()] });
+            }
             let mut name = &r.tokens[k.checked_sub(1)?].text;
             // `Cache.start(`: the server's fields.
             if matches!(name.as_str(), "start" | "start_detached") && k >= 3 && r.tokens[k - 2].text == "." {
@@ -2612,6 +2745,13 @@ fn namespace_completions(text: &str, tdp: &TextDocumentPositionParams, here: Opt
     };
     let mut seen = std::collections::HashSet::new();
     let mut items = Vec::new();
+    // `use Shop.Web.Http.`: the module's functions too (`use ... .text;`).
+    if before.trim_start().starts_with("use ") && !prefix.is_empty() {
+        let module = &prefix[..prefix.len() - 1];
+        if let Some(target) = here.and_then(|h| project::module_file(h, module)).or_else(|| lib_file(module)) {
+            items.extend(module_exports(&target).unwrap_or_default().into_iter().filter(|i| i.kind == Some(CompletionItemKind::FUNCTION)));
+        }
+    }
     for (name, _) in here.map(project::modules).unwrap_or_default() {
         let Some((ns, _)) = name.rsplit_once('.') else { continue };
         let Some(rest) = format!("{ns}.").strip_prefix(prefix).map(str::to_string) else { continue };
@@ -2623,6 +2763,16 @@ fn namespace_completions(text: &str, tdp: &TextDocumentPositionParams, here: Opt
                 detail: Some(format!("namespace {prefix}{seg}")),
                 ..Default::default()
             });
+        }
+    }
+    // `use Shop.Web.` also names a module (`use Shop.Web.Http as H;`,
+    // `use Shop.Web.Http.text;`).
+    if before.trim_start().starts_with("use ") {
+        for (name, _) in here.map(project::modules).unwrap_or_default() {
+            let Some(rest) = name.strip_prefix(prefix) else { continue };
+            if !rest.contains('.') && seen.insert(rest.to_string()) {
+                items.push(CompletionItem { label: rest.to_string(), kind: Some(CompletionItemKind::MODULE), detail: Some(name.clone()), ..Default::default() });
+            }
         }
     }
     Some(items)
@@ -2656,6 +2806,21 @@ fn module_completions(text: &str, here: &Path) -> Vec<CompletionItem> {
                 push(short, name.clone(), CompletionItemKind::MODULE);
             }
         }
+    }
+    // `use Shop.Web as W;`, `use Json.decode as read;`
+    for (alias, target) in &r.use_as {
+        let is_module = modules.iter().any(|(n, _)| n == target);
+        push(alias, format!("{target} (use ... as)"), if is_module { CompletionItemKind::MODULE } else { CompletionItemKind::FOLDER });
+    }
+    for (name, module, function) in &r.use_fns {
+        let detail = project::module_file(here, module)
+            .or_else(|| lib_file(module))
+            .and_then(|t| module_exports(&t))
+            .and_then(|items| items.into_iter().find(|i| i.label == *function && i.kind == Some(CompletionItemKind::FUNCTION)))
+            .and_then(|i| i.detail)
+            .unwrap_or_default();
+        let sep = if detail.starts_with('(') { "" } else { " " };
+        push(name, format!("{module}.{function}{sep}{detail}").trim_end().to_string(), CompletionItemKind::FUNCTION);
     }
     for (name, _) in modules.iter().filter(|(n, _)| Some(n) != own.as_ref()) {
         match name.split_once('.') {
@@ -3064,6 +3229,13 @@ fn database_definition(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<
     let line0 = tdp.position.line as usize;
     let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
     let item = database_call_at(text, path.as_deref(), line0, col)?;
+    // `App.Basket.keys()`: where the entry is listed.
+    if item.data == Some(serde_json::json!("keyed")) {
+        let tokens: Vec<potion_fmt::Token> = potion_fmt::tokenize(text).ok()?.into_iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
+        let k = tokens.iter().position(|t| t.line == line0 + 1 && t.col <= col && col <= t.col + t.text.chars().count() && t.text == item.label)?;
+        let receiver = tokens.get(k.checked_sub(2)?)?;
+        return callee_definition(docs, &tdp.text_document.uri, text, receiver);
+    }
     if item.label == "transaction" {
         return None;
     }
@@ -3229,6 +3401,231 @@ fn project_key(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<ProjKey>
 
 /// Every file of the project mentioning `key`, with its text, resolution
 /// and the tokens that name it.
+/// Edits renaming the `use ... as` name at `tdp` (empty when `new_name`
+/// does not start as it must); `None` when there is none there.
+fn alias_rename(docs: &Docs, tdp: &TextDocumentPositionParams, new_name: &str) -> Option<Vec<TextEdit>> {
+    let text = docs.get(&tdp.text_document.uri.to_string())?;
+    let r = resolve::resolve(text)?;
+    let line = text.lines().nth(tdp.position.line as usize)?;
+    let at = r.token_at(tdp.position.line as usize, utf16_to_char_col(line, tdp.position.character as usize))?;
+    let name = &r.tokens[at].text;
+    let is_alias = r.use_as.iter().any(|(a, _)| a == name) || r.use_fns.iter().any(|(n, _, f)| n == name && n != f);
+    if !r.aliased.contains(&at) || !is_alias {
+        return None;
+    }
+    let upper = |s: &str| s.starts_with(|c: char| c.is_uppercase());
+    if upper(name) != upper(new_name) {
+        return Some(Vec::new());
+    }
+    Some(
+        r.aliased
+            .iter()
+            .filter(|&&t| r.tokens[t].text == *name)
+            .map(|&t| TextEdit { range: token_range(text, &r.tokens[t]), new_text: new_name.to_string() })
+            .collect(),
+    )
+}
+
+/// The `[sql]` schema of the project of `path`, if `text` has a query.
+fn sql_schema_of(docs: &Docs, path: &Path, text: &str) -> Option<sqlnav::Schema> {
+    if !text.contains("sql\"") {
+        return None;
+    }
+    let open: Vec<(PathBuf, String)> = docs.iter().filter_map(|(u, t)| Some((uri_to_path(&Uri::from_str(u).ok()?)?, t.clone()))).collect();
+    sqlnav::schema(path, text, &open)
+}
+
+fn sql_definition(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<Location> {
+    let text = docs.get(&tdp.text_document.uri.to_string())?;
+    let path = uri_to_path(&tdp.text_document.uri)?;
+    let line0 = tdp.position.line as usize;
+    let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
+    if !sqlnav::in_query(text, line0, col) {
+        return None;
+    }
+    let schema = sql_schema_of(docs, &path, text)?;
+    let p = sqlnav::definition(&schema, text, &path, line0, col)?;
+    let target = file_text(docs, &p.file)?;
+    let line = target.lines().nth(p.line - 1).unwrap_or("");
+    let utf16 = |c: usize| line.chars().take(c).map(char::len_utf16).sum::<usize>() as u32;
+    let range = Range::new(Position::new(p.line as u32 - 1, utf16(p.col)), Position::new(p.line as u32 - 1, utf16(p.col + p.len)));
+    Some(Location { uri: path_to_uri(&p.file)?, range })
+}
+
+/// The functions marked `@annotation<...>` in `src`: (module, name,
+/// `(params): result`), the module with its namespace.
+fn annotation_functions(src: &str) -> Vec<(String, String, String)> {
+    let Ok(tokens) = potion_fmt::tokenize(src) else { return Vec::new() };
+    let tokens: Vec<potion_fmt::Token> = tokens.into_iter().filter(|t| t.kind != potion_fmt::Kind::Comment).collect();
+    let txt = |k: usize| tokens.get(k).map_or("", |t| t.text.as_str());
+    let namespace = (txt(0) == "namespace").then(|| {
+        let mut n = String::new();
+        let mut k = 1;
+        while !matches!(txt(k), ";" | "") {
+            n.push_str(txt(k));
+            k += 1;
+        }
+        n
+    });
+    let mut out = Vec::new();
+    let mut module: Option<String> = None;
+    let mut depth = 0i32;
+    for k in 0..tokens.len() {
+        match txt(k) {
+            "{" => depth += 1,
+            "}" => {
+                depth -= 1;
+                if depth == 0 {
+                    module = None;
+                }
+            }
+            "module" if depth == 0 && tokens.get(k + 1).is_some_and(|t| t.kind == potion_fmt::Kind::Word) => {
+                let name = txt(k + 1);
+                module = Some(namespace.as_ref().map_or(name.to_string(), |n| format!("{n}.{name}")));
+            }
+            "@" if txt(k + 1) == "annotation" && depth == 1 => {
+                let Some(m) = module.clone() else { continue };
+                // the function below it: `... function name(params): result`
+                let Some(f) = (k..tokens.len()).find(|&j| txt(j) == "function") else { continue };
+                let Some(open) = (f..tokens.len()).find(|&j| txt(j) == "(") else { continue };
+                let end = (open..tokens.len()).find(|&j| matches!(txt(j), "->" | "{" | ";")).unwrap_or(tokens.len());
+                let mut sig = String::new();
+                for j in open..end {
+                    let t = txt(j);
+                    if !sig.is_empty() && !matches!(t, "," | ")" | ":" | "(" | "<" | ">" | ".") && !sig.ends_with(['(', '<', '.']) {
+                        sig.push(' ');
+                    }
+                    sig.push_str(t);
+                    if t == ":" || t == "," {
+                        sig.push(' ');
+                    }
+                }
+                out.push((m, txt(f + 1).to_string(), sig.replace("  ", " ")));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// After `@`: the functions marked `@annotation<...>` (as this file reaches
+/// them), and Core's `annotation` and `deprecated`.
+fn annotation_completions(text: &str, here: Option<&Path>, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
+    let line = text.lines().nth(tdp.position.line as usize)?;
+    let col = utf16_to_char_col(line, tdp.position.character as usize);
+    let chars: Vec<char> = line.chars().take(col).collect();
+    let mut k = chars.len();
+    while k > 0 && (chars[k - 1].is_alphanumeric() || chars[k - 1] == '_' || chars[k - 1] == '.') {
+        k -= 1;
+    }
+    if k == 0 || chars[k - 1] != '@' {
+        return None;
+    }
+    let r = resolve::resolve(text);
+    let mut items: Vec<CompletionItem> = Vec::new();
+    let mut push = |label: String, detail: String| {
+        if !items.iter().any(|i| i.label == label) {
+            items.push(CompletionItem { label, kind: Some(CompletionItemKind::FUNCTION), detail: Some(detail), ..Default::default() });
+        }
+    };
+    push("annotation".into(), "Core.annotation<Where>(): marks a function as an annotation".into());
+    push("deprecated".into(), "Core.deprecated(message: string): each call warns".into());
+    // The module whose block the place is in (its own functions bare).
+    let inside_module = {
+        let line0 = tdp.position.line as usize + 1;
+        let toks = potion_fmt::tokenize(text).unwrap_or_default();
+        let mut depth = 0i32;
+        let mut top: Option<(String, String)> = None;
+        let mut current = None;
+        for (j, t) in toks.iter().enumerate() {
+            if t.line > line0 {
+                break;
+            }
+            match t.text.as_str() {
+                "{" => {
+                    if depth == 0 {
+                        current = top.clone();
+                    }
+                    depth += 1;
+                }
+                "}" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        current = None;
+                    }
+                }
+                w if depth == 0 && matches!(w, "module" | "struct" | "server" | "supervisor" | "interface") => {
+                    top = toks.get(j + 1).map(|n| (w.to_string(), n.text.clone()));
+                }
+                _ => {}
+            }
+        }
+        current.filter(|(k, _)| k == "module").map(|(_, n)| n)
+    };
+    let own = r.as_ref().and_then(|r| r.module.as_ref().map(|(n, _)| n.clone())).filter(|n| inside_module.as_deref().is_some_and(|m| n.rsplit('.').next() == Some(m)));
+    let mut found: Vec<(String, String, String)> = annotation_functions(text);
+    if let Some(here) = here {
+        for (_, path) in project::modules(here) {
+            if path != here {
+                if let Some(src) = file_text_plain(&path) {
+                    found.extend(annotation_functions(&src));
+                }
+            }
+        }
+    }
+    found.extend(["Json"].iter().filter_map(|m| lib_file(m)).filter_map(|p| file_text_plain(&p)).flat_map(|s| annotation_functions(&s)));
+    for (module, f, sig) in found {
+        let detail = format!("{module}.{f}{sig}");
+        // as this file writes it: its own module's bare; a used function by
+        // its name; through `use M as X`; by the short name in reach
+        if own.as_deref() == Some(module.as_str()) || own.as_deref().is_some_and(|o| o.rsplit('.').next() == Some(module.as_str())) {
+            push(f.clone(), detail.clone());
+            continue;
+        }
+        let Some(r) = &r else { push(format!("{module}.{f}"), detail); continue };
+        for (name, m, func) in &r.use_fns {
+            if *m == module && *func == f {
+                push(name.clone(), detail.clone());
+            }
+        }
+        let mut label = module.clone();
+        for (alias, target) in &r.use_as {
+            if let Some(rest) = module.strip_prefix(target.as_str()) {
+                label = format!("{alias}{rest}");
+            }
+        }
+        if let Some((ns, short)) = module.rsplit_once('.') {
+            if r.namespace.as_deref() == Some(ns) || r.uses.iter().any(|(u, _)| u == ns) {
+                label = short.to_string();
+            }
+        }
+        push(format!("{label}.{f}"), detail);
+    }
+    Some(items)
+}
+
+fn sql_completions(docs: &Docs, text: &str, tdp: &TextDocumentPositionParams) -> Option<Vec<CompletionItem>> {
+    let path = uri_to_path(&tdp.text_document.uri)?;
+    let line0 = tdp.position.line as usize;
+    let col = utf16_to_char_col(text.lines().nth(line0).unwrap_or(""), tdp.position.character as usize);
+    if !sqlnav::in_query(text, line0, col) {
+        return None;
+    }
+    let schema = sql_schema_of(docs, &path, text)?;
+    let items = sqlnav::completions(&schema, text, line0, col)?;
+    Some(
+        items
+            .into_iter()
+            .map(|(label, detail, table)| CompletionItem {
+                label,
+                kind: Some(if table { CompletionItemKind::STRUCT } else { CompletionItemKind::FIELD }),
+                detail: Some(detail),
+                ..Default::default()
+            })
+            .collect(),
+    )
+}
+
 fn project_occurrences(
     docs: &Docs,
     here: &Path,
@@ -3259,6 +3656,10 @@ fn type_name(t: &potion::ast::Type) -> String {
 /// compiler bound it, narrowed by its pattern), a function's signature, or a
 /// type declaration.
 fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize) -> Option<Hover> {
+    // In `sql"..."`: what the name is in the schema.
+    if let Some(value) = path.filter(|_| sqlnav::in_query(text, line0, col)).and_then(|p| sqlnav::hover(&sql_schema_of(docs, p, text)?, text, line0, col)) {
+        return Some(Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range: None });
+    }
     // `r"\d+"`: the sigil's declaration in Core.
     if let Some(sigil) = sigil_at(text, line0, col) {
         let shown = sigil_hover(&sigil)?;
@@ -3291,6 +3692,35 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
         }
         Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range }
     };
+    // `Old` of `use Legacy as Old;` / `Old.Math`, where it names a namespace
+    // (a module's alias shows the module).
+    if r.aliased.contains(&tok) && !r.remote.get(&tok).is_some_and(|(_, f)| f.is_some()) {
+        let name = &r.tokens[tok].text;
+        if let Some((_, target)) = r.use_as.iter().find(|(a, _)| a == name) {
+            let is_module = path.is_some_and(|p| project::module_file(p, target).is_some()) || lib_file(target).is_some();
+            if !is_module {
+                return Some(markdown(format!("namespace {target}\n\n`use {target} as {name};`")));
+            }
+        }
+    }
+    // `Topic<string, Msg>(all_nodes: true)`
+    if r.tokens[tok].text == "all_nodes" && r.tokens.get(tok + 1).is_some_and(|t| t.text == ":") {
+        let open = (0..tok).rev().find(|&k| r.tokens[k].text == "(");
+        if open.is_some_and(|o| topic_arguments_at(&r.tokens, o)) {
+            return Some(markdown(format!("all_nodes: bool = false\n\n{ALL_NODES_DOC}")));
+        }
+    }
+    // `App.on(node)`: another node's `App`.
+    if r.tokens[tok].text == "on" && tok >= 2 && r.tokens[tok - 1].text == "." && r.tokens.get(tok + 1).is_some_and(|t| t.text == "(") {
+        let sup = &r.tokens[tok - 2].text;
+        let known = r.refs.get(&(tok - 2)).is_some_and(|&s| r.local_struct(&r.symbols[s].name).is_some_and(|sd| sd.kind == resolve::DeclKind::Supervisor))
+            || r.remote.get(&(tok - 2)).is_some_and(|(_, f)| f.is_none());
+        if known {
+            return Some(markdown(format!(
+                "{sup}.on(node: node)\n\nThe servers of `{sup}` on another node: `{sup}.on(node).Name` is that node's `{sup}.Name`, a server like any other, and nested paths go on (`.Pay.Ledger`); a server opened per key too (`.Cart(42)`, `.Cart.keys()`). Not yet a topic or an extern server (see docs/nodes.md)."
+            )));
+        }
+    }
     if let Some(item) = db_call {
         let doc = match item.documentation {
             Some(Documentation::String(d)) => d,
@@ -3342,6 +3772,7 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
                 shown = fill_type_arguments(&shown, &args);
             }
         }
+        let shown = instantiated_field(path, text, &r, tok, &target_text, shown);
         return Some(markdown(shown + &doc_comment(&target_text, &tr, sym)));
     };
     let sym = &r.symbols[sym_id];
@@ -3371,9 +3802,115 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
             r.symbols[sym_id].def = chosen[0];
             shown.join("\n") + &doc_comment(text, &r, sym_id)
         }
+        resolve::SymKind::Field => {
+            let shown = extern_call_shown(&r, tok, text, &r, sym_id, item_hover(text, &r, sym_id)?);
+            instantiated_field(path, text, &r, tok, text, shown) + &doc_comment(text, &r, sym_id)
+        }
         _ => extern_call_shown(&r, tok, text, &r, sym_id, item_hover(text, &r, sym_id)?) + &doc_comment(text, &r, sym_id),
     };
     Some(markdown(shown))
+}
+
+/// `r.value` with `r: Annotated<Route, F>`: `Annotated.value: Route`, the
+/// field's type with the struct's type parameters (from `decl`, the text
+/// that declares the struct) given as the receiver's type gives them.
+fn instantiated_field(path: Option<&Path>, text: &str, r: &resolve::Resolved, tok: usize, decl: &str, shown: String) -> String {
+    let Some((head, ty)) = shown.split_once(": ") else { return shown };
+    let Some((st, _)) = head.split_once('.') else { return shown };
+    if tok < 2 || r.tokens[tok - 1].text != "." || shown.contains('\n') {
+        return shown;
+    }
+    let Some(&recv) = r.refs.get(&(tok - 2)) else { return shown };
+    if !matches!(r.symbols[recv].kind, resolve::SymKind::Variable | resolve::SymKind::Parameter) {
+        return shown;
+    }
+    let params = params_in(decl, st);
+    if params.is_empty() {
+        return shown;
+    }
+    let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, text));
+    let Some(potion::ast::Type::Struct(_, args)) = binding_type(r, &bindings, recv) else { return shown };
+    if args.len() != params.len() {
+        return shown;
+    }
+    format!("{head}: {}", fill_params(ty, &params, args))
+}
+
+/// The type parameters of struct `short` as `src` declares it: `V`, `F` of
+/// `struct Annotated<V, F>(`.
+fn params_in(src: &str, short: &str) -> Vec<String> {
+    let Ok(toks) = potion_fmt::tokenize(src) else { return Vec::new() };
+    let Some(k) = (1..toks.len()).find(|&k| toks[k].text == short && matches!(toks[k - 1].text.as_str(), "struct" | "server") && toks.get(k + 1).is_some_and(|t| t.text == "<")) else {
+        return Vec::new();
+    };
+    toks[k + 2..].iter().take_while(|t| t.text != ">").filter(|t| t.kind == potion_fmt::Kind::Word).map(|t| t.text.clone()).collect()
+}
+
+/// The type of field `field` as `src` declares struct `short`, as written.
+fn field_type_in(src: &str, short: &str, field: &str) -> Option<String> {
+    let toks = potion_fmt::tokenize(src).ok()?;
+    let k = (1..toks.len()).find(|&k| toks[k].text == short && matches!(toks[k - 1].text.as_str(), "struct" | "server"))?;
+    let mut d = 0i32;
+    let mut j = k + 1;
+    while j < toks.len() {
+        match toks[j].text.as_str() {
+            "(" | "<" | "[" => d += 1,
+            ")" | ">" | "]" => {
+                d -= 1;
+                if d < 0 || (d == 0 && toks[j].text == ")") {
+                    return None;
+                }
+            }
+            _ if d == 1 && toks[j].text == field && toks.get(j + 1).is_some_and(|t| t.text == ":") && matches!(toks[j - 1].text.as_str(), "(" | ",") => {
+                let mut ty = String::new();
+                let mut e = 0i32;
+                for t in &toks[j + 2..] {
+                    match t.text.as_str() {
+                        "(" | "<" | "[" => e += 1,
+                        ")" | ">" | "]" if e == 0 => break,
+                        ")" | ">" | "]" => e -= 1,
+                        "," | "=" if e == 0 => break,
+                        _ => {}
+                    }
+                    ty.push_str(&t.text);
+                }
+                return Some(ty);
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    None
+}
+
+/// The type parameters of struct `name`, wherever it is declared.
+fn struct_params(path: Option<&Path>, r: &resolve::Resolved, name: &str) -> Vec<String> {
+    let short = name.rsplit('.').next().unwrap_or(name);
+    match struct_file(path, r, name) {
+        Some((src, _)) => params_in(&src, short),
+        None => Vec::new(),
+    }
+}
+
+/// `ty` with each whole word that is one of `params` replaced by its type.
+fn fill_params(ty: &str, params: &[String], args: &[potion::ast::Type]) -> String {
+    let mut out = String::new();
+    let mut word = String::new();
+    for c in ty.chars().chain(std::iter::once('\0')) {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+            continue;
+        }
+        match params.iter().position(|p| *p == word) {
+            Some(i) => out.push_str(&args[i].to_string()),
+            None => out.push_str(&word),
+        }
+        word.clear();
+        if c != '\0' {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The sigil under (0-based line, char column): the `r` of `r"\d+"`, or the
@@ -3495,9 +4032,13 @@ fn type_arguments_at(tokens: &[potion_fmt::Token], name: usize) -> Option<Vec<St
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut d = 0i32;
+    // `(` inside: a function type's (`<(..., Request) => Reply>`)
+    let mut paren = 0i32;
     for k in name + 1..tokens.len() {
         let s = tokens[k].text.as_str();
         match s {
+            "(" => paren += 1,
+            ")" if paren > 0 => paren -= 1,
             "<" => {
                 d += 1;
                 if d == 1 {
@@ -3511,15 +4052,18 @@ fn type_arguments_at(tokens: &[potion_fmt::Token], name: usize) -> Option<Vec<St
                     return (tokens.get(k + 1)?.text == "(").then_some(out);
                 }
             }
-            "," if d == 1 => {
+            "," if d == 1 && paren == 0 => {
                 out.push(std::mem::take(&mut cur));
                 continue;
             }
-            ";" | "{" | "}" | ")" if d >= 1 && s != ")" => return None,
+            ";" | "{" | "}" if d >= 1 => return None,
             _ => {}
         }
+        if s == "=>" || s == "|" {
+            cur.push(' ');
+        }
         cur.push_str(s);
-        if s == "," {
+        if matches!(s, "," | "=>" | "|") {
             cur.push(' ');
         }
     }
@@ -3754,7 +4298,18 @@ fn doc_comment(text: &str, r: &resolve::Resolved, sym_id: usize) -> String {
 fn compiler_doc(text: &str, line: usize) -> Option<String> {
     let tokens = potion::lexer::lex(text).ok()?;
     let first = tokens.iter().position(|t| t.span.line == line)?;
-    let own = tokens[first].doc.as_ref().map(|(_, d)| d.clone());
+    let mut own = tokens[first].doc.as_ref().map(|(_, d)| d.clone());
+    // `/// ...` then `@Http.get(...)` lines: the doc is on the first `@`.
+    let mut k = first;
+    while own.is_none() && k > 0 {
+        let prev_line = tokens[k - 1].span.line;
+        let start = tokens[..k].iter().rposition(|t| t.span.line < prev_line).map_or(0, |p| p + 1);
+        if !matches!(tokens[start].tok, potion::lexer::Tok::At) {
+            break;
+        }
+        own = tokens[start].doc.as_ref().map(|(_, d)| d.clone());
+        k = start;
+    }
     // `partial module P`: where the other parts start their own `P`.
     use potion::lexer::Tok;
     let header = |k: usize| -> Option<String> {
@@ -3911,13 +4466,6 @@ thread_local! {
     /// The open documents, by path: the compiler reads a partial
     /// declaration's other parts from them before the disk.
     static OPEN: std::cell::RefCell<Vec<(PathBuf, String)>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// Regex literals checked by Erlang's `re` (one `erl`, about 0.15 s):
-    /// for each set of literals (pattern, flags), the first bad one, its
-    /// message and the column of the error past the literal's start.
-    static REGEX_CHECKS: std::cell::RefCell<HashMap<Vec<(String, String)>, Option<(usize, String, usize)>>> = std::cell::RefCell::new(HashMap::new());
-    /// Whether a set of literals not checked yet may run `erl` now: on
-    /// open and save, not while typing.
-    static REGEX_RUN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A project module that replaces a lib one (`Date`) while the project
@@ -3952,41 +4500,6 @@ fn file_text_plain(path: &Path) -> Option<String> {
     OPEN.with(|o| o.borrow().iter().find(|(p, _)| p == path).map(|(_, t)| t.clone())).or_else(|| std::fs::read_to_string(path).ok())
 }
 
-/// The regex literals of `module` that Erlang's `re` rejects (the first
-/// one), as a build reports it. Runs `erl` only when allowed and the
-/// literals changed; without `erl` nothing is reported.
-fn check_regexes(module: &potion::ast::Module) -> Result<(), potion::CompileError> {
-    let literals = potion::regex::literals(module);
-    if literals.is_empty() {
-        return Ok(());
-    }
-    let key: Vec<(String, String)> = literals.iter().map(|l| (l.pattern.clone(), l.flags.clone())).collect();
-    let known = REGEX_CHECKS.with(|c| c.borrow().get(&key).cloned());
-    let result = match known {
-        Some(r) => r,
-        None if REGEX_RUN.with(|r| r.get()) => {
-            let r = potion::regex::check(&literals).err().map(|(i, e)| (i, e.message, e.span.col - literals[i].span.col));
-            REGEX_CHECKS.with(|c| {
-                let mut c = c.borrow_mut();
-                if c.len() > 256 {
-                    c.clear();
-                }
-                c.insert(key, r.clone());
-            });
-            r
-        }
-        None => return Ok(()),
-    };
-    match result {
-        Some((i, message, dcol)) => {
-            let mut span = literals[i].span;
-            span.col += dcol;
-            Err(potion::CompileError::new(message, span))
-        }
-        None => Ok(()),
-    }
-}
-
 fn set_open(docs: &Docs) {
     let open = docs.iter().filter_map(|(u, t)| Some((uri_to_path(&Uri::from_str(u).ok()?)?, t.clone()))).collect();
     OPEN.with(|o| *o.borrow_mut() = open);
@@ -4004,7 +4517,7 @@ fn check(path: Option<&Path>, text: &str) -> Result<Vec<potion::Warning>, potion
     };
     // (a partial declaration's literals may be in other parts: not here)
     if module.parts.is_empty() {
-        check_regexes(&module)?;
+        potion::regex::check(&potion::regex::literals(&module)).map_err(|(_, e)| e)?;
     }
     if let Some(path) = path.filter(|p| !is_lib_file(p)) {
         replaces_used_lib(path, &module)?;
@@ -4044,6 +4557,11 @@ fn unused_warning(message: &str) -> bool {
     message.contains(" is never used") || message.contains(" never called")
 }
 
+/// "`Web.Http.old` is deprecated: use get": a call of a `@deprecated` function.
+fn deprecated_warning(message: &str) -> bool {
+    message.starts_with('`') && (message.contains("` is deprecated: ") || message.ends_with("` is deprecated"))
+}
+
 #[cfg(test)]
 pub fn diagnostics(text: &str) -> Vec<Diagnostic> {
     diagnostics_for(None, text)
@@ -4054,12 +4572,17 @@ pub fn diagnostics_for(path: Option<&Path>, text: &str) -> Vec<Diagnostic> {
         Ok(warnings) => warnings
             .into_iter()
             .map(|w| Diagnostic {
-                range: warning_range(text, w.span.line, w.span.col),
+                range: if deprecated_warning(&w.message) { dotted_name_range(text, w.span.line, w.span.col) } else { warning_range(text, w.span.line, w.span.col) },
                 severity: Some(DiagnosticSeverity::WARNING),
                 source: Some("potion".into()),
                 // Editors grey out unused code: only the "never used" warnings
                 // (not "this loop may never end").
-                tags: unused_warning(&w.message).then(|| vec![DiagnosticTag::UNNECESSARY]),
+                // and strike out a call of a `@deprecated` function
+                tags: if unused_warning(&w.message) {
+                    Some(vec![DiagnosticTag::UNNECESSARY])
+                } else {
+                    deprecated_warning(&w.message).then(|| vec![DiagnosticTag::DEPRECATED])
+                },
                 message: w.message,
                 ..Default::default()
             })
@@ -4112,6 +4635,17 @@ fn place_collision(path: &Path, text: &str, d: &mut Diagnostic) {
 }
 
 /// An unused function: its name. A `use` line: the whole line up to `;`.
+/// The whole name at a place: `H.old` of `H.old(1)`, from its `H`.
+fn dotted_name_range(text: &str, line: usize, col: usize) -> Range {
+    let tokens = potion_fmt::tokenize(text).unwrap_or_default();
+    let Some(mut end) = tokens.iter().position(|t| (t.line, t.col + 1) == (line, col)) else { return span_range(text, line, col) };
+    let start = end;
+    while tokens.get(end + 1).is_some_and(|t| t.text == ".") && tokens.get(end + 2).is_some_and(|t| t.kind == potion_fmt::Kind::Word) {
+        end += 2;
+    }
+    Range::new(token_range(text, &tokens[start]).start, token_range(text, &tokens[end]).end)
+}
+
 fn warning_range(text: &str, line: usize, col: usize) -> Range {
     let tokens = potion_fmt::tokenize(text).unwrap_or_default();
     let at = tokens.iter().position(|t| (t.line, t.col + 1) == (line, col));
@@ -4341,7 +4875,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                         ")" => d -= 1,
                         _ => {}
                     }
-                    if !detail.is_empty() && !matches!(s, ")" | "," | ":") && !detail.ends_with(['(', ' ']) && !detail.ends_with(':') {
+                    if !detail.is_empty() && !matches!(s, ")" | "," | ":" | ".") && !detail.ends_with(['(', ' ', '.']) && !detail.ends_with(':') {
                         detail.push(' ');
                     }
                     if detail.ends_with(':') && s != ":" {
@@ -4494,7 +5028,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             let mut j = i + 2;
             while j < toks.len() && toks[j].text != "{" {
                 let s = toks[j].text.as_str();
-                if !sig.is_empty() && !matches!(s, "(" | ")" | "," | ":" | "<" | ">") && !sig.ends_with(['(', '<']) {
+                if !sig.is_empty() && !matches!(s, "(" | ")" | "," | ":" | "<" | ">" | ".") && !sig.ends_with(['(', '<', '.']) {
                     sig.push(' ');
                 }
                 sig.push_str(s);
@@ -4526,7 +5060,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             let mut sig = String::new();
             while j < toks.len() && !matches!(toks[j].text.as_str(), "{" | ";" | "->" | "if") {
                 let s = toks[j].text.as_str();
-                if !sig.is_empty() && !matches!(s, "(" | ")" | "," | ":" | "<" | ">") && !sig.ends_with(['(', '<']) {
+                if !sig.is_empty() && !matches!(s, "(" | ")" | "," | ":" | "<" | ">" | ".") && !sig.ends_with(['(', '<', '.']) {
                     sig.push(' ');
                 }
                 sig.push_str(s);
@@ -4561,7 +5095,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             let mut j = i + 2;
             while j < toks.len() && toks[j].text != "{" {
                 let s = toks[j].text.as_str();
-                if !detail.is_empty() && !matches!(s, "<" | ">" | ",") && !detail.ends_with(['<']) {
+                if !detail.is_empty() && !matches!(s, "<" | ">" | "," | ".") && !detail.ends_with(['<', '.']) {
                     detail.push(' ');
                 }
                 detail.push_str(s);
@@ -4655,7 +5189,7 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                         children: None,
                     });
                 }
-                if !detail.is_empty() && !matches!(s, "(" | ")" | "," | ":" | "<" | ">") && !detail.ends_with(['(', '<']) {
+                if !detail.is_empty() && !matches!(s, "(" | ")" | "," | ":" | "<" | ">" | ".") && !detail.ends_with(['(', '<', '.']) {
                     detail.push(' ');
                 }
                 detail.push_str(s);
@@ -4852,8 +5386,8 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             while j < toks.len() && !matches!(toks[j].text.as_str(), "{" | ";" | "->" | "if") {
                 let s = toks[j].text.as_str();
                 if !sig.is_empty()
-                    && !matches!(s, "(" | ")" | "," | ":" | "<" | ">")
-                    && !sig.ends_with(['(', '<'])
+                    && !matches!(s, "(" | ")" | "," | ":" | "<" | ">" | ".")
+                    && !sig.ends_with(['(', '<', '.'])
                 {
                     sig.push(' ');
                 }
@@ -5446,6 +5980,132 @@ mod tests {
     }
 
     #[test]
+    fn servers_on_another_node() {
+        let src = "extern module pg {\n    unchecked function start_link(scope: atom): Result<pid<void>, string>;\n}\n\nextern server Rooms() {\n    function start(state: Rooms, name: atom): Result<pid<void>, string> -> pg.start_link(name);\n}\n\nserver Ledger(n: int = 0) {\n    export call total(s: Ledger): int -> s.n;\n}\n\nserver Cart(user_id: string, items: int = 0) {\n    export call size(s: Cart): int -> s.items;\n}\n\nsupervisor Pay {\n    Ledger() as Ledger;\n}\n\nsupervisor Shop(strategy: #rest_for_one) {\n    Topic<string, string>() as News;\n    Pay() as Payments;\n    manual Cart(user_id: _);\n    Ledger() as Books;\n    Rooms() as Chat;\n}\n\nmodule M {\n    export function f(n: node): int {\n        return Shop.on(n).Payments.Ledger.total();\n    }\n}\n";
+        let line = 30;
+        let col = |s: &str| src.lines().nth(line).unwrap().find(s).unwrap();
+        // hover and definition along the path after `.on(n)`
+        assert_eq!(hover_text(src, line, col("Payments.") + 1).as_deref(), Some("Shop.Payments: supervisor Pay"));
+        assert_eq!(hover_text(src, line, col("Ledger.") + 1).as_deref(), Some("Pay.Ledger: server<Ledger>"));
+        assert!(hover_text(src, line, col("on(") + 1).unwrap().starts_with("Shop.on(node: node)"));
+        let r = resolve_typed(None, src).unwrap();
+        assert_eq!(r.symbol_at(line, col("Ledger.") + 1), Some(r.structs["Pay"].children[0].field));
+        assert_eq!(r.symbol_at(line, col("total") + 1), Some(r.structs["Ledger"].functions[0].1));
+        // `n` inside the call still resolves to the parameter
+        assert_eq!(r.symbol_at(line, col("(n)") + 1).map(|s| r.symbols[s].name.as_str()), Some("n"));
+        // completion: not a server per key, a topic or an extern server
+        let typing = src.replace("Shop.on(n).Payments.Ledger.total();", "Shop.on(n).");
+        let c = typing.lines().nth(line).unwrap().len();
+        let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///N.potion".parse().unwrap() }, position: Position::new(line as u32, c as u32) };
+        let labels: Vec<String> = dot_completions(&typing, None, &tdp).unwrap().into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["Payments", "Cart", "Books"]);
+        // a server opened per key, through a node: its calls, and its handlers
+        let keyed = src.replace("return Shop.on(n).Payments.Ledger.total();", "return List.length(Shop.on(n).Cart.keys()) + Shop.on(n).Cart(\"a\").size();");
+        let col = |s: &str| keyed.lines().nth(line).unwrap().find(s).unwrap();
+        assert_eq!(hover_text(&keyed, line, col("keys") + 1).as_deref(), Some("keys(): list<key>"));
+        assert_eq!(hover_text(&keyed, line, col("size") + 1).as_deref(), Some("export call size(s: Cart): int"));
+    }
+
+    #[test]
+    fn rest_in_a_function_type_as_written() {
+        let src = "struct Command(name: string, run: (..., string) => string);\n\nmodule M {\n    export function f(c: Command, g: (int, ...) => int): string -> c.name;\n}\n";
+        let col = |line: usize, needle: &str| src.lines().nth(line).unwrap().find(needle).unwrap() + 1;
+        assert_eq!(hover_text(src, 0, col(0, "run")).unwrap(), "Command.run: (..., string) => string");
+        assert_eq!(hover_text(src, 3, col(3, "g:")).unwrap(), "g: (int, ...) => int");
+    }
+
+    #[test]
+    fn names_in_sql_queries() {
+        let path = std::fs::canonicalize("../../examples/sql/src/Queries.potion").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let uri = path_to_uri(&path).unwrap();
+        let docs = Docs::from([(uri.to_string(), text.clone())]);
+        let at = |needle: &str, off: usize| {
+            let (l, line) = text.lines().enumerate().find(|(_, t)| t.contains(needle) && !t.trim_start().starts_with("//")).unwrap();
+            TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(l as u32, (line.find(needle).unwrap() + off) as u32) }
+        };
+        let def = |needle: &str, off: usize| {
+            let loc = sql_definition(&docs, &at(needle, off)).unwrap_or_else(|| panic!("{needle}"));
+            (loc.uri.to_string().rsplit('/').next().unwrap().to_string(), loc.range.start.line + 1)
+        };
+        assert_eq!(def("            from users", 17), ("001_users.sql".to_string(), 3));
+        assert_eq!(def("where age >=", 7), ("001_users.sql".to_string(), 7));
+        assert_eq!(def("select u.name", 9), ("001_users.sql".to_string(), 5));
+        assert_eq!(def("o.user_id", 3), ("002_orders.sql".to_string(), 3));
+        assert_eq!(def("select id, name, similarity(", 18), ("Sql.potion".to_string(), 8));
+        assert_eq!(def("select u.name", 7).0, "Queries.potion");
+        let shown = |needle: &str, off: usize| {
+            let p = at(needle, off);
+            match hover(&docs, Some(&path), &text, p.position.line as usize, p.position.character as usize).map(|h| h.contents) {
+                Some(HoverContents::Markup(m)) => m.value,
+                _ => String::new(),
+            }
+        };
+        assert!(shown("where age >=", 7).contains("users.age integer not null"));
+        assert!(shown("count(o.id)", 1).contains("A Postgres built-in function"));
+        // completion: the columns of the query's table, then the tables
+        let p = at("sql\"select id, name from users where name like", 39);
+        let labels: Vec<String> = sql_completions(&docs, &text, &p).unwrap().into_iter().map(|i| i.label).collect();
+        assert!(labels.starts_with(&["id".to_string(), "name".to_string()]) && labels.contains(&"orders".to_string()), "{labels:?}");
+        // not in a query
+        assert!(sql_definition(&docs, &at("export function adults", 20)).is_none());
+    }
+
+    #[test]
+    fn annotations() {
+        let path = std::fs::canonicalize("../../examples/Annotations.potion").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let uri = path_to_uri(&path).unwrap();
+        let docs = Docs::from([(uri.to_string(), text.clone())]);
+        let at = |needle: &str, off: usize| {
+            let (l, line) = text.lines().enumerate().find(|(_, t)| t.contains(needle) && !t.trim_start().starts_with("//")).unwrap();
+            (l, line.find(needle).unwrap() + off)
+        };
+        let shown = |needle: &str, off: usize| {
+            let (l, c) = at(needle, off);
+            match hover(&docs, Some(&path), &text, l, c).map(|h| h.contents) {
+                Some(HoverContents::Markup(m)) => m.value,
+                _ => String::new(),
+            }
+        };
+        // the annotation's function, with its doc above its own `@annotation`
+        assert!(shown("@Shop.get(\"/orders/{id}\")", 7).contains("export function get(path: string): Route"));
+        assert!(shown("@Shop.get(\"/orders/{id}\")", 7).contains("A route of a struct's function"));
+        assert!(shown("@Shop.column", 8).contains("column(name: string)"));
+        assert!(shown("@deprecated", 4).contains("function deprecated(message: string)"));
+        assert!(shown("@annotation<Field>", 3).contains("function annotation<Where>()"));
+        // after `@`: annotations, and Core's two
+        let typing = text.replace("    @Shop.get(\"/orders\")", "    @");
+        let (l, _) = text.lines().enumerate().find(|(_, t)| *t == "    @Shop.get(\"/orders\")").unwrap();
+        let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(l as u32, 5) };
+        let labels: Vec<String> = annotation_completions(&typing, Some(&path), &tdp).unwrap().into_iter().map(|i| i.label).collect();
+        assert!(["annotation", "deprecated", "Shop.get", "Shop.column", "Json.name"].iter().all(|n| labels.iter().any(|l| l == n)), "{labels:?}");
+        // reading them: Core's `annotations`, and `Annotated`'s fields as
+        // the receiver's type gives them
+        assert!(shown("annotations<Route", 2).contains("annotations<Route, (..., Request) => Reply>(value: unknown)"));
+        assert!(shown("r.value.path", 2).contains("Annotated.value: Route"));
+        assert!(shown("r.call(", 3).contains("Annotated.call: (map<string, string>, Request) =>"));
+        assert!(shown("c.call.name", 3).contains("Annotated.call: Field"));
+        assert!(shown("export function show", 17).contains("): Shop.Reply"));
+        // a call of a `@deprecated` function is struck out
+        assert!(deprecated_warning("`Orders.all` is deprecated: ask for one order") && !deprecated_warning("function `f` is never used"));
+    }
+
+    #[test]
+    fn topic_on_all_nodes() {
+        let src = "supervisor Site(strategy: #rest_for_one) {\n    Topic<string, string>(all_nodes: true) as Chat;\n    Topic<string, int>() as Local;\n}\n";
+        let col = src.lines().nth(1).unwrap().find("all_nodes").unwrap();
+        assert!(hover_text(src, 1, col + 2).unwrap().starts_with("all_nodes: bool = false"));
+        let tdp = |line: u32, c: usize| TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///S.potion".parse().unwrap() }, position: Position::new(line, c as u32) };
+        let open = src.lines().nth(2).unwrap().find("()").unwrap() + 1;
+        let labels: Vec<String> = ctor_completions(src, None, &tdp(2, open)).unwrap().into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["all_nodes"]);
+        // given already: nothing more
+        let after = src.lines().nth(1).unwrap().find("true").unwrap() + 4;
+        assert!(ctor_completions(src, None, &tdp(1, after)).unwrap().is_empty());
+    }
+
+    #[test]
     fn server_state_fields() {
         let src = "server C(count: int = 0, name: string = \"\") {\n    export call get(state: C): int {\n        return state.;\n    }\n}\nmodule M {\n    export function f(): int {\n        let c = C.start();\n        return c.;\n    }\n}\n";
         let tdp = |line: u32, col: u32| TextDocumentPositionParams {
@@ -5497,22 +6157,20 @@ mod tests {
     }
 
     #[test]
-    fn regex_literals_checked_on_open_and_save() {
+    fn regex_literals_are_checked() {
         let src = "module B {\n    export function f(t: string): bool {\n        return Regex.matches(t, r\"x(y\"i);\n    }\n}\n";
-        // While typing: no `erl` for literals not checked yet.
-        assert!(diagnostics(src).is_empty());
-        REGEX_RUN.with(|r| r.set(true));
         let d = diagnostics(src);
-        REGEX_RUN.with(|r| r.set(false));
         if std::process::Command::new("erl").arg("-version").output().is_err() {
+            assert!(d.is_empty());
             return;
         }
         assert_eq!(d.len(), 1, "{d:?}");
         assert!(d[0].message.starts_with("this regex is not valid"));
         assert_eq!(d[0].range.start.line, 2);
-        // known now: reported while typing too, wherever the literal moves
+        // wherever the literal moves, and gone once it is right
         let d = diagnostics(&format!("\n{src}"));
         assert_eq!(d[0].range.start.line, 3);
+        assert!(diagnostics(&src.replace("x(y", "x(y)")).is_empty());
     }
 
     #[test]
@@ -5820,6 +6478,51 @@ mod tests {
         assert!(!labels(&bank).iter().any(|l| l == "Fixtures" || l == "CheckoutTest"));
         assert!(labels(&dir.join("test/checkout.test.potion")).iter().any(|l| l == "Fixtures"));
         assert!(!labels(&fixtures).iter().any(|l| l == "CheckoutTest" || l.contains('@')));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn use_of_functions_and_as() {
+        let dir = std::env::temp_dir().join(format!("potion-lsp-use-as-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Shop/Web")).unwrap();
+        std::fs::write(dir.join("potion.toml"), "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n").unwrap();
+        std::fs::write(dir.join("Shop/Web/Http.potion"), "namespace Shop.Web;\n\nmodule Http {\n    export function text(body: string): string -> body;\n}\n").unwrap();
+        let pages = dir.join("Pages.potion");
+        let text = "use Shop.Web as W;\nuse Shop.Web.Http as H;\nuse Shop.Web.Http.text;\nuse Shop.Web.Http.text as say;\n\nmodule Pages {\n    export function all(): list<string> -> [W.Http.text(\"a\"), H.text(\"b\"), text(\"c\"), say(\"d\")];\n}\n";
+        std::fs::write(&pages, text).unwrap();
+        let uri = path_to_uri(&pages).unwrap();
+        let docs = Docs::from([(uri.to_string(), text.to_string())]);
+        let at = |needle: &str, off: usize| {
+            let (l, line) = text.lines().enumerate().find(|(_, t)| t.contains(needle)).unwrap();
+            (l, line.find(needle).unwrap() + off)
+        };
+        // definition: the used function, its alias, a renamed prefix
+        for (needle, off) in [("text;", 1), ("say;", 1), ("text(\"c\")", 1), ("say(\"d\")", 1), ("H.text", 3), ("W.Http.text", 6)] {
+            let (l, c) = at(needle, off);
+            let (path, _, _, _) = remote_target(&docs, Some(&pages), text, l, c).unwrap_or_else(|| panic!("{needle}"));
+            assert!(path.ends_with("Shop/Web/Http.potion"), "{needle}");
+        }
+        // completion: used names and aliases; after `H.`; in a `use` line
+        let labels: Vec<String> = module_completions(text, &pages).into_iter().map(|i| i.label).collect();
+        assert!(["W", "H", "text", "say"].iter().all(|n| labels.iter().any(|l| l == n)), "{labels:?}");
+        let labels: Vec<String> = potion_module_completions(text, &pages, "W.Http").unwrap().into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["text"]);
+        let tdp = |line: &str| {
+            let t = format!("{line}\n");
+            let p = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(0, line.len() as u32) };
+            namespace_completions(&t, &p, Some(&pages)).unwrap().into_iter().map(|i| i.label).collect::<Vec<_>>()
+        };
+        assert_eq!(tdp("use Shop.Web.Http."), ["text"]);
+        assert_eq!(tdp("use Shop.Web."), ["Http"]);
+        // rename: an alias only in this file; the function keeps the alias
+        let (l, c) = at("say;", 1);
+        let p = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(l as u32, c as u32) };
+        assert_eq!(alias_rename(&docs, &p, "speak").unwrap().len(), 2);
+        assert!(alias_rename(&docs, &p, "Speak").unwrap().is_empty());
+        let r = resolve::resolve(text).unwrap();
+        let say_tokens: Vec<usize> = (0..r.tokens.len()).filter(|&t| r.tokens[t].text == "say").collect();
+        assert!(say_tokens.iter().all(|t| r.aliased.contains(t)));
+        assert!(!r.tokens.iter().enumerate().any(|(t, k)| k.text == "text" && r.aliased.contains(&t)));
         std::fs::remove_dir_all(&dir).ok();
     }
 

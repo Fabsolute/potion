@@ -1,0 +1,38 @@
+module Main {
+    export function main(): (string, Result<string, Failure>) {
+        App.start();
+        return (
+            Office.order(Node.self()),
+            // Needs `--name`, which this program was started without.
+            try Office.visit("shop@127.0.0.1"),
+        );
+    }
+}
+
+// file: Office.potion
+module Office {
+    export function visit(shop: string): string {
+        const Ok(there) = Node.connect(shop) else {
+            return "${shop} does not answer";
+        };
+        return order(there);
+    }
+
+    export function order(there: node): string {
+        const orders = App.on(there).Orders;
+        orders.take();
+        orders.take();
+        return "${Node.name(there)} has ${orders.count()} orders";
+    }
+}
+
+// file: App.potion
+server Orders(count: int = 0) {
+    export call count(s: Orders): int -> s.count;
+    export cast take(s: Orders): Orders -> {...s, count: s.count + 1};
+}
+
+// Every node runs these servers.
+supervisor App(strategy: #one_for_one) {
+    Orders();
+}

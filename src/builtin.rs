@@ -15,6 +15,8 @@ use crate::ast::{Module, TypeDecl};
 /// The lib files: their names in `lib/` and their text, built into the binary.
 pub const FILES: &[(&str, &str)] = &[
     ("Core.potion", include_str!("../lib/Core.potion")),
+    ("Field.potion", include_str!("../lib/Field.potion")),
+    ("Annotated.potion", include_str!("../lib/Annotated.potion")),
     ("Date.potion", include_str!("../lib/Date.potion")),
     ("DateTime.potion", include_str!("../lib/DateTime.potion")),
     ("Atom.potion", include_str!("../lib/Atom.potion")),
@@ -28,6 +30,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("Iterable.potion", include_str!("../lib/Iterable.potion")),
     ("Json.potion", include_str!("../lib/Json.potion")),
     ("Keyword.potion", include_str!("../lib/Keyword.potion")),
+    ("Node.potion", include_str!("../lib/Node.potion")),
     ("List.potion", include_str!("../lib/List.potion")),
     ("Map.potion", include_str!("../lib/Map.potion")),
     ("Math.potion", include_str!("../lib/Math.potion")),
@@ -115,6 +118,17 @@ pub fn modules() -> &'static [Module] {
 /// The built-in function `name` as `lib/Core.potion` declares it (`native
 /// function`); the compiler checks and compiles its calls itself.
 pub fn native_function(name: &str) -> Option<&'static crate::ast::Function> {
+    if crate::parser::ANNOTATION_FUNCTIONS.contains(&name) {
+        return None;
+    }
+    modules().iter().find(|m| m.name == "Core")?.natives.iter().find(|f| f.name == name)
+}
+
+/// Core's `annotation` or `deprecated`, which work only after `@`.
+pub fn annotation_function(name: &str) -> Option<&'static crate::ast::Function> {
+    if !crate::parser::ANNOTATION_FUNCTIONS.contains(&name) {
+        return None;
+    }
     modules().iter().find(|m| m.name == "Core")?.natives.iter().find(|f| f.name == name)
 }
 

@@ -1,0 +1,1 @@
+=> ((#ok, User(name: "Ada", email: (#ok, "ada@example.com"), age: 36)), (#error, "user_name: expected string, found int"), "{\"user_name\":\"Joe\",\"e-mail\":null,\"age\":41}")

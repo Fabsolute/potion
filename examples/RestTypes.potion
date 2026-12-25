@@ -1,0 +1,28 @@
+// Function types with `...`: functions that take different parameters, kept
+// in one list, and called by Erlang, which decides what to pass.
+// Run: potion run examples/RestTypes.potion demo
+
+struct Command(name: string, run: (..., string) => string);
+
+module RestTypes {
+    function shout(text: string): string -> String.upper(text);
+    function repeat(times: int, text: string): string -> String.join([_ in 1..times -> text], " ");
+
+    export function commands(): list<Command> {
+        return [
+            Command("shout", shout),
+            Command("repeat", repeat),
+            Command("wrap", (left: string, right: string, text: string) => "${left}${text}${right}"),
+        ];
+    }
+
+    // The arguments come from outside, as a command line would give them.
+    export function demo(): list<string> {
+        const args: list<list<unknown>> = [["hello"], [3, "hey"], ["<", ">", "tag"]];
+        return [(c, a) in List.zip(commands(), args) -> "${c.name}: ${erlang.apply(c.run, a)}"];
+    }
+}
+
+extern module erlang {
+    function apply(f: (...) => unknown, args: list<unknown>): string;
+}

@@ -650,6 +650,8 @@ module Matching {
   `#sat | #sun as day if open -> ...`. The alternatives count together for
   the missing-case check. In a typed name `n: int | float` the `|` belongs
   to the type; write `(n: int) | (n: float)` for alternatives.
+- A name in capitals is a [constant](#constants) (`READ ->`,
+  `Files.READ ->`), never a new variable.
 - `==id` takes a variable from before the pattern (never a name bound
   earlier in the same pattern) and compares with Potion's `==`: the types
   must be able to share values, so an `int` variable never matches a
@@ -823,6 +825,75 @@ module Shapes {
 - A pattern and a `type` may have the same name, as `Down` has: `Down<K>`
   (with `<...>`) is the type, `Down(...)` the pattern.
 - `pattern` is a word only before a name: `const pattern = 1;` still works.
+
+## Constants
+
+A `const` in the body of a `module`, `struct` or `server` names a value
+that is computed when compiling:
+
+```potion
+// file: Files.potion
+module Files {
+    export const READ = 0b100;
+    export const WRITE = 0b010;
+    export const ALL = READ | WRITE;
+    const LIMIT: float = 5;             // 5.0
+
+    export function name(mode: int): string -> match (mode) {
+        READ -> "read",
+        WRITE -> "write",
+        _ -> "other",
+    };
+
+    export function small(size: float): bool -> size < LIMIT;
+}
+```
+
+```potion
+// file: Disk.potion
+module Disk {
+    export function open(path: string, mode: int = Files.READ): bool {
+        return path != "" && mode & Files.WRITE != 0;
+    }
+}
+```
+
+- The name is written in capitals: `READ`, `MAX_SIZE`, `UTF8`. Without
+  `export` the constant is private. From outside it is always
+  `Files.READ`, with namespaces and `use` as for calls; `use Files.READ;`
+  is an error. Their order does not matter; a constant that needs itself
+  is an error that shows the way (`READ -> ALL -> READ`).
+- The value is made of numbers, strings (`"${...}"` too), atoms,
+  `true`/`false`, regular expressions, lists, tuples, maps, structs
+  (`Point(0, 0)`), [named patterns](#named-patterns) (`Ok(1)`) and other
+  constants, with the operators, casts and `c ? a : b`. It is computed as
+  the program would; what would raise there (a division by zero, an
+  `int64` overflow) is a compile error. It cannot call a function, or
+  hold one: `const KEY = Env.get("KEY");` is an error, write a function.
+- Without a type, a constant acts as if its value were written in its
+  place: `0xFF` is an `int` or an `int64`, and `const STATE = #ok;` is of
+  type `#ok`. With one, the value converts to it.
+- In a pattern, `READ ->` and `Files.READ ->` compare with the value, and
+  count as that value for the missing-case check. So a name in capitals
+  never makes a variable in a pattern: a misspelled `RAED ->` is an error.
+  A constant that holds a map, a struct or a regular expression cannot be
+  a pattern.
+- Constants work wherever their value does: in guards, ranges
+  (`1..MAX`), `after TIMEOUT`, defaults of parameters and fields, and in
+  annotations. A struct's fields can be read and its functions called:
+  `Point.ORIGIN.x`, `Point.ORIGIN.text()`. Pure functions use constants
+  of every type they support.
+- A `const` inside a function is a variable that cannot be assigned, as
+  before. It may have a name in capitals, but not the name of a constant
+  of the module; matching with it needs `==MAX`.
+- The value is copied to where it is used, so a changed constant changes
+  every module that uses it: `potion start --watch` and an update load
+  them all.
+- For Erlang and Elixir an exported constant is a function without
+  parameters: `'Potion.Files':'READ'()`, `Potion.Files."READ"()`.
+- A constant that is not exported and not used is a warning.
+
+Example: [examples/Constants.potion](../examples/Constants.potion).
 
 ## `raise` and `try`
 
@@ -1798,9 +1869,8 @@ module Greetings {
 ```
 
 - A parameter may have a default, written as a struct field's: `greeting:
-  string = "Hello"`. The default is a constant (a number, string, atom,
-  `true`/`false`, or a list, tuple or map of those) of the parameter's
-  type. Parameters with a default come last.
+  string = "Hello"`. The default is a value a [constant](#constants) can
+  have (`5 * SECOND`, `Files.READ`, `[]`), of the parameter's type. Parameters with a default come last.
 - Defaults work for every Potion function with a body: in modules,
   structs and servers (`call`, `cast`), generic, `inline` and `pure`
   ones, and ones written as clauses (in the signature). Not for lambdas, extern functions,
@@ -2089,6 +2159,153 @@ module Lambdas {
   from Erlang or Elixir is only checked to be a function with the right
   number of parameters (`is_function(F, N)`); what it returns is not checked.
 
+### Function types with `...`
+
+```potion
+struct Route(path: string, handler: (..., string) => int);
+
+module Routes {
+    function size(text: string): int -> String.length(text);
+    function scaled(factor: int, text: string): int -> factor * String.length(text);
+
+    export function all(): list<Route> {
+        return [
+            Route("/size", size),
+            Route("/scaled", scaled),
+            Route("/twice", (n: int, flag: bool, text: string) => flag ? n * 2 : 0),
+        ];
+    }
+
+    // Erlang decides what to pass.
+    export function run(r: Route, args: list<unknown>): int -> erlang.apply(r.handler, args);
+}
+
+extern module erlang {
+    function apply(f: (...) => unknown, args: list<unknown>): int;
+}
+```
+
+- `...` among a function type's parameters stands for any number of
+  parameters of any type, also none: `(..., string) => int`,
+  `(Request, ...) => Reply`, `(...) => unknown`. A type has at most one.
+- A function whose other parameters take those types and whose result fits
+  converts to it: `(string) => int` and `(int, string) => int` are both
+  `(..., string) => int`. Where the result is `unknown`, any result fits,
+  `void` too. A type with `...` fits another one whose `...` covers it
+  (`(..., string) => int` is a `(...) => unknown`).
+- Such a value can be stored, passed on and given to Erlang or Elixir, but
+  not called from Potion, because the type does not say what to pass. It
+  does not convert back to a function type without `...`.
+- A lambda given for such a type writes the types of its parameters:
+  `(n: int, text: string) => ...`.
+- Not in pure functions. On the BEAM it is checked with `is_function(F)`,
+  without a number of parameters.
+
+## Annotations
+
+```potion
+struct Request(path: string);
+struct Route(method: string, path: string);
+
+module Http {
+    export type Reply = (int, string);
+
+    /// A route: `@Http.get("/orders/{id}")` on a struct's function.
+    @annotation<(..., Request) => Reply>
+    export function get(path: string): Route -> Route("GET", path);
+
+    /// A column's name: `@Http.column("created_at")` on a field.
+    @annotation<Field>
+    export function column(name: string): string -> name;
+}
+
+struct Order(id: int, @Http.column("created_at") created: string);
+
+struct Orders(prefix: string) {
+    @Http.get("/orders/{id}")
+    export function show(c: Orders, id: int, req: Request): Http.Reply -> (200, "${c.prefix}${id}");
+
+    @Http.get("/orders")
+    @deprecated("ask for one order: show")
+    export function index(c: Orders, req: Request): Http.Reply -> (200, "all");
+}
+```
+
+- An annotation is an ordinary exported function marked
+  `@annotation<Where>`, and `@` writes it on a declaration:
+  `@Http.get("/orders/{id}")`. Its value is the call's result (a `Route`
+  here). It never changes the function or field it is on.
+- `Where` says what it goes on: `Field` for a struct's field, or a function
+  type for a function. On a struct's function the type leaves out the
+  struct, its first parameter: `show` above is a
+  `(int, Request) => Http.Reply`, which fits
+  `(..., Request) => Reply`. On a module's function it is the function's
+  whole type. See [function types with `...`](#function-types-with-).
+- The parameters under a `...` of `Where` (`id` above) come from the
+  annotation's text: each is a `{name}` in a string argument, and is a
+  `string` or an `int`. A parameter missing from the text, or a `{name}`
+  that is no parameter, is an error. Without a `...`, `{}` in texts mean
+  nothing.
+- Its arguments are constants (numbers, strings, atoms, `true`/`false`,
+  lists, tuples and maps of those, and [constants](#constants) with such
+  values: `@Http.get(Paths.ORDERS)`). Without arguments the parentheses are
+  left out: `@annotation<Field>`.
+- A function with annotations is exported. One function or field may have
+  several. An annotation is written with its module (`@Http.get`), or by
+  its name after `use Http.get;` (`@get("/orders")`); `@` with a function
+  that is not marked `@annotation<...>` is an error.
+- Core has two: `@annotation<Where>` itself, and `@deprecated("text")`,
+  which makes each call of the function warn with the text and is shown by
+  `potion doc`. They work only after `@`: a program may name its own
+  functions `annotation` or `deprecated`.
+
+### Reading annotations: `annotations<V, Where>(value)`
+
+```potion
+struct Request(path: string);
+struct Route(method: string, path: string);
+
+module Http {
+    export type Reply = (int, string);
+
+    @annotation<(..., Request) => Reply>
+    export function get(path: string): Route -> Route("GET", path);
+
+    /// The path and the reply of each route of `controller`, called with
+    /// `{"id": "12"}`.
+    export function replies(controller: unknown): list<(string, Option<Reply>)> {
+        const routes = annotations<Route, (..., Request) => Reply>(controller);
+        return [r in routes -> (r.value.path, r.call({"id": "12"}, Request("/")))];
+    }
+}
+
+struct Orders(prefix: string) {
+    @Http.get("/orders/{id}")
+    export function show(c: Orders, id: int, req: Request): Http.Reply -> (200, "${c.prefix}-${id}");
+}
+```
+
+- `annotations<V, Where>(value)` gives the annotations of the struct of
+  `value` made by functions that return a `V` and are marked
+  `@annotation<Where>`, each an `Annotated<V, C>`: its `value` (`r.value`,
+  the `Route`), `name` (the function's or field's name) and `call`. Both
+  type arguments are written; `value` may be of any type. A value that is
+  no Potion struct, or a struct without such annotations, gives `[]`.
+  `Http.replies(Orders("o"))` above gives `[("/orders/{id}", Ok((200,
+  "o-12")))]`.
+- `call` calls the function on `value`. For a `Where` with `...` it takes
+  a `map<string, string>` in place of the `...`, each `{name}` with its
+  text, and gives `Ok(result)`, or `#none` when a `{name}` is missing from
+  the map or is not a number for an `int` parameter: here a
+  `(map<string, string>, Request) => Option<Reply>`. For a `Where` without
+  `...` it is `Where` itself; for `Field`, the field (`Field("created")`).
+- A field whose value is a function is called as `r.call(...)`, when the
+  struct has no function of that name.
+- Only the annotations of a struct's functions and fields are read, not
+  those of a module's functions, a server's or an extern server's. An
+  annotation goes on a plain function: not on a server's `call`, `cast` or
+  `receive`, an `inline`, native or generic function.
+
 ## Statements
 
 ```potion
@@ -2308,22 +2525,22 @@ module Loops {
   nor `?` in a `for` head. In pure functions, `for` works over ranges of
   numbers and in its three-part form; over lists and as a comprehension
   not yet.
-- A `for` statement's elements are taken before its body runs (but for a
-  stream's, see [streams](#streams), and a range's, below); the `if`
-  filter is tested for each element when its turn comes, so it sees the
-  values the body assigned. Each round runs in constant stack space.
-- A range as the first source of a `for` statement makes no list: both
-  ends are evaluated once, before the first round, and each number comes
-  when its turn does, so `for (const n in 1..10_000_000)` takes no memory
-  and a `return` after a few rounds ends it. Later sources are then
-  evaluated for each number in turn, unless that could be seen (they call
-  a function, or compute something that can fail, such as `a / b`): then
-  all the elements come first, as with a list. Later sources see the
-  values from before the loop either way. A comprehension builds its list
-  of numbers.
-- Comprehensions compile to Erlang list and map comprehensions; a `for`
-  statement to a recursive fun that carries the variables its body
-  assigns.
+- A `for` statement's sources are evaluated before its body runs (but for
+  a stream after another source, see [streams](#streams)); the `if` filter
+  is tested for each element when its turn comes, so it sees the values
+  the body assigned. Each round runs in constant stack space.
+- A `for` statement goes over the list itself, without a copy, and a range
+  makes no list: `for (const n in 1..10_000_000)` takes no memory, and a
+  `return` after a few rounds ends it. With several sources, the later
+  ones are loops inside the first. If evaluating a later source could be
+  seen (it calls a function, or computes something that can fail, such as
+  `a / b`), all the elements are put in a list first. Later sources see
+  the values from before the loop either way. A comprehension over a range
+  builds its list of numbers.
+- Comprehensions compile to Erlang list and map comprehensions; a `for` or
+  `while` statement to a function of its own that calls itself for each
+  round, with the variables its body assigns or reads as parameters. In a
+  crash's stack trace the first loop of `total` is `'total$loop1'`.
 
 #### `for (let i = 0; i < n; i++)`
 
@@ -2682,7 +2899,7 @@ module Accounts {
   module cannot have the same full name.
 - `User("Ada", age: 36)` builds one: values for the first fields in order,
   then named ones (`name: value`). A field with a default (`active: bool =
-  true`, a constant) may be left out; any other missing field, an unknown
+  true`, a value a [constant](#constants) can have) may be left out; any other missing field, an unknown
   field or a field given twice is an error. Function calls take named
   arguments the same way ([defaults and named arguments](#defaults-and-named-arguments)).
 - `user.age` reads a field (an unknown field is an error).
@@ -2983,7 +3200,8 @@ module Site {
   and its node (`{'Potion.App.PaymentsEu.Ledger', Node}`), so it keeps
   working after a restart and can be passed around, also to another node,
   where it still means this node's server. A value kept from an older
-  version, the name alone, still works, but is not `==` to a new one.
+  version, the name alone, still works, but is not `==` to a new one. Another
+  node's servers are `App.on(node).Counter` (see [Nodes](nodes.md)).
 - Inside a supervisor, a server's initial state can name a server listed
   before it: `Gateway(ledger: Ledger)` gives `Gateway` the `Ledger` of the
   same copy, by its registered name, so it reaches the new `Ledger` after a
@@ -3098,7 +3316,7 @@ module Store {
   `App.PaymentsEu.Cart(42)`. A server opened per key cannot be passed to a
   sibling (`Gateway(cart: Cart)`): there is no single one.
 - Keys never become atoms. A `server<Cart>` opened per key is the tuple
-  `{via, 'Potion.keyed@', {Pool, Key}}`, which `gen_server` takes as a name;
+  `{via, 'Potion.keyed@', {Pool, Key, Node}}`, which `gen_server` takes as a name;
   see [interop](interop.md). From Erlang, `gen_server:call` on it opens a closed
   server too, but does not send a call again that met the server closing;
   Potion's calls go through `'Potion.keyed@':'call@'/3`, which does.
@@ -3170,6 +3388,8 @@ module News {
   runs only under a supervisor. When it is not running, `members` gives
   `[]`, `publish` and `leave` do nothing, and `join` raises.
 - Keys never become atoms, and no Elixir is needed.
+- `Topic<string, string>(all_nodes: true) as Chat` publishes to the
+  members of every connected node; see [Nodes](nodes.md#topics-on-all-nodes).
 
 ### Extern servers
 
@@ -3389,8 +3609,8 @@ partial struct User {
   `terminate` are in one part each.
 - `migrate` blocks can be in any part; a pair of versions has one block in
   all parts.
-- The declaration's private functions, `type`s and structs are visible in
-  every part. A name is defined once in all parts: the error shows both
+- The declaration's private functions, constants, `type`s and structs are
+  visible in every part. A name is defined once in all parts: the error shows both
   places.
 - `use` lines and `extern` blocks count only for their own file.
 - A `partial` declaration with only its main part is a warning (a part
@@ -3518,7 +3738,7 @@ module Area {
 ```
 
 - `///` lines right above a module, struct, server, supervisor,
-  interface, function, `call`, `cast`, `type` or `pattern` are its
+  interface, function, `call`, `cast`, `type`, `pattern` or constant are its
   documentation, in Markdown. `//` lines are never documentation.
 - A function written as clauses has it above the first line (the
   signature). The parts of a `partial` declaration may each have some
@@ -3526,7 +3746,7 @@ module Area {
 - `///` above anything else (a statement, a field, an `extern` block, the
   end of the file) is a warning.
 - `potion doc` writes HTML pages of the exported declarations: their
-  signatures, and their documentation if they have some (see
+  signatures (constants with their values), and their documentation if they have some (see
   [the command line](cli.md#documentation)). The documentation of a
   function that is not exported shows only in the editor.
 
@@ -3534,7 +3754,7 @@ module Area {
 module Notes {
     export function f(): int {
         /// one
-        // warning: `///` documents the module, struct, server, supervisor, interface, function, `type` or `pattern` right below it, and there is none here
+        // warning: `///` documents the module, struct, server, supervisor, interface, function, `type`, `pattern` or constant right below it, and there is none here
         return 1;
     }
 }
@@ -3636,7 +3856,7 @@ module LibTour {
 | `Atom` | `to_string(a)`, `to_atom(text)`, `to_existing_atom(text)`: `Option<atom>` |
 | `Int` | `to_string(n, base: 10)`, `parse(s, base: 10)`: `Option<int>` (bases 2 to 36); `abs(n)`, `min(a, b)`, `max(a, b)` |
 | `Float` | `to_string(x)`, `parse(s)`: `Option<float>`; `abs(x)`, `min(a, b)`, `max(a, b)`; `round(x)`, `floor(x)`, `ceil(x)`: `int` |
-| `Math` | `pi()`, `sqrt(x)`, `pow(x, y)`, `exp(x)`, `log(x)`, `log2(x)`, `log10(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan(x)`, `atan2(y, x)`: `float` |
+| `Math` | `PI`, `sqrt(x)`, `pow(x, y)`, `exp(x)`, `log(x)`, `log2(x)`, `log10(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan(x)`, `atan2(y, x)`: `float` |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
 | `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `#ok \| (#error, FileError)`; `exists(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
 | `IO` | `print(text)`, `println(text)`: `void` |
@@ -3848,7 +4068,7 @@ module Api {
 
   | Potion | JSON |
   |---|---|
-  | a struct | an object, the keys are the field names (or `@json("key")`, below) |
+  | a struct | an object, the keys are the field names (or their `@Json.name`) |
   | `list<T>`, `map<string, T>` | an array, an object |
   | `int`, `int64`, `float`, `bool`, `string` | a number, a boolean, a string |
   | `Option<T>` | the value, or `null` for `#none` |
@@ -3860,34 +4080,40 @@ module Api {
   field with a default takes the default; any other missing field is an
   error; keys the struct does not have are left out. A key given twice:
   the last one wins. Fields are written in the order they are declared.
-- Annotations after a struct's field (and its default) say how it is read
-  and written:
+- `@Json.name("key")` on a field gives it another key, for reading and
+  writing (pure functions too), and errors name that key
+  (`user_name: expected string, found int`). Two fields with one key are an
+  error. It is an [annotation](#annotations):
 
   ```potion
-  struct Signup(
-      first_name: string @json("firstName") @min_length(1),
-      age: int @json("userAge") @min(18),
-      role: string = "member" @max_length(20),
-  ) {}
+  struct User(@Json.name("user_name") name: string, age: int);
+
+  module Users {
+      export function show(u: User): string -> Json.encode(u);    // {"user_name":"ada","age":36}
+  }
+  ```
+- Other annotations of `Json` check what a field is read as (pure
+  functions too):
+
+  | Annotation | On | Checks |
+  |---|---|---|
+  | `@Json.min(n)`, `@Json.max(n)` | `int`, `int64`, `float` | the smallest and largest value |
+  | `@Json.min_length(n)`, `@Json.max_length(n)` | `string`, `list<T>` | its length, as `String.length` (graphemes) and `List.length` count it |
+
+  ```potion
+  struct Signup(@Json.min_length(1) name: string, @Json.min(18) age: int);
 
   module Signups {
-      // {"firstName": "Ada", "userAge": 12} gives the error
-      // "userAge: expected a number of at least 18, found 12".
-      export pure function parse(text: string): Result<Signup, string> -> Json.decode<Signup>(text);
+      // {"name": "Ada", "age": 12} gives the error
+      // "age: expected a number of at least 18, found 12".
+      export function parse(text: string): Result<Signup, string> -> Json.decode<Signup>(text);
   }
   ```
 
-  | Annotation | On | Meaning |
-  |---|---|---|
-  | `@json("key")` | any field | the field's key, for reading and writing, instead of its name |
-  | `@min(n)`, `@max(n)` | `int`, `int64`, `float` | the smallest and largest value |
-  | `@min_length(n)`, `@max_length(n)` | `string`, `list<T>` | the bounds of its length, as `String.length` (graphemes) and `List.length` count it |
-
   The bounds are included, and an `Option` of these types is checked when
-  there is a value. Errors name the JSON key. Only `Json.decode` checks:
-  building a struct, its defaults and `Json.encode` do not. As for a wrong
-  type, the first error ends the reading. Two fields of a struct cannot have
-  the same key, and servers and extern structs take no annotations.
+  there is a value. Only `Json.decode` checks: building a struct, its
+  defaults and `Json.encode` do not. As for a wrong type, the first error
+  ends the reading.
 - `3` is read as a `float`, but `3.0` is not an `int`; an `int64` must fit
   in 64 bits. A union reads by the kind of JSON value (`int | string`
   takes `1` and `"a"`), so its members must be of different kinds:
@@ -4069,8 +4295,10 @@ so it needs no files next to it.
 A project with a `[package]` section in `potion.toml` is a package that
 other Potion projects (and Erlang and Elixir projects) can use. Its
 declarations are in a namespace named after it: package `geo_tools` in
-`namespace GeoTools;` or below it, or one module named `GeoTools`. A
-project that lists it under `[dependencies]` calls it with no `extern`:
+`namespace GeoTools;` or below it, or one module named `GeoTools`
+(package `potion_postgres` is in `namespace Postgres;`: a leading
+`potion_` is left out). A project that lists it under `[dependencies]`
+calls it with no `extern`:
 
 ```potion
 // file: packages/Plan.potion
@@ -4138,6 +4366,58 @@ module App {
 - `namespace` and `use` are only keywords at the top of a file; elsewhere
   they are ordinary names.
 
+### `use` of a function, and other names
+
+```potion
+// file: Shop/Web.potion
+namespace Shop.Web;
+
+module Http {
+    export function text(body: string): (int, string) -> (200, body);
+}
+```
+
+```potion
+// file: Pages.potion
+use Shop.Web as W;
+use Shop.Web.Http as H;
+use Shop.Web.Http.text;
+use Json.decode as read;
+
+module Pages {
+    export function all(): list<(int, string)> {
+        const a = W.Http.text("a");
+        const b = H.text("b");
+        const c = text("c");
+        const d = "d" |> text();
+        return [a, b, c, d, ...List.map(["e"], text)];
+    }
+
+    export function numbers(json: string): Result<list<int>, string> -> read<list<int>>(json);
+}
+```
+
+- A `use` line whose last name starts with a lower-case letter names a
+  function: `use Shop.Web.Http.text;` lets the file call `text(...)`, pipe
+  into `text()` and pass `text` as a value. Its generic types are given as
+  usual: `read<list<int>>(json)`.
+- `as` gives the function another name (starting with a lower-case
+  letter): `use Json.decode as read;`.
+- A function of the file's module, or a built-in, may not have the used
+  name: name the used one with `as`. Two `use` lines may not give one name.
+  A variable of that name wins over the used function, as it does over the
+  module's functions.
+- `as` also renames a namespace or a module, with a name that starts with
+  an upper-case letter: `use Shop.Web as W;` makes `W.Http.text(...)` mean
+  `Shop.Web.Http.text(...)`, also in types (`W.Request`), patterns and
+  constructions. Only the start of the name is replaced: the line does not
+  bring in `Http` by its short name, and full names keep working. The new
+  name may not be one already in reach (a module, namespace, struct, extern
+  module or another `as` name).
+- The function must be an exported function of a Potion module; functions
+  of extern modules are called by their module as before.
+- An unused one is a warning, like any other `use`.
+
 ## Compile-time checks
 
 Besides types, the compiler checks that:
@@ -4153,7 +4433,7 @@ Besides types, the compiler checks that:
 - `?` only returns errors that the function's return type accepts.
 
 It warns about functions that no exported function can reach (not exported
-and never called, or only calling each other). They are still type-checked,
+and never called, or only calling each other) and constants that nothing uses. They are still type-checked,
 but left out of the generated code:
 
 ```potion

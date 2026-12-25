@@ -49,7 +49,7 @@ impl std::fmt::Display for FormatError {
 impl std::error::Error for FormatError {}
 
 const TWO_CHAR_OPS: [&str; 10] = ["==", "!=", "<=", ">=", "&&", "||", "|>", "->", "=>", ".."];
-const ONE_CHAR_PUNCT: &str = "+-*/%=<>!(){}:;,.[]|&?#~^";
+const ONE_CHAR_PUNCT: &str = "+-*/%=<>!(){}:;,.[]|&?#~^@";
 
 /// Whether `line` (up to a `>>=`) leaves a `<` open: `list<list<int>>= []`.
 fn open_generic(line: &[char]) -> bool {
@@ -165,9 +165,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
                 i += 1;
             }
             Kind::Comment
-        } else if c.is_alphabetic() || c == '_' || (c == '@' && chars.get(i + 1).is_some_and(|n| n.is_alphabetic() || *n == '_')) {
-            // (`@json`, an annotation after a field, is one word)
-            i += 1;
+        } else if c.is_alphabetic() || c == '_' {
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
                 i += 1;
             }
@@ -383,6 +381,57 @@ const KEYWORDS: [&str; 20] = [
 /// parameters. A `<` right after a word opens them when a matching `>`
 /// follows with only names, atoms, `,`, `|`, `.`, `(`, `)` and nested `<...>` in
 /// between; anything else (`a < b;`) makes it a comparison.
+/// The last token of each annotation that stands on its own line, above a
+/// function (`@Http.get("/orders/{id}")`, `@annotation<Field>`): not one of
+/// a field, inside a struct's parentheses.
+fn annotation_ends(tokens: &[Token]) -> std::collections::HashSet<usize> {
+    let code: Vec<usize> = (0..tokens.len()).filter(|&i| tokens[i].kind != Kind::Comment).collect();
+    let txt = |ci: usize| code.get(ci).map_or("", |&i| tokens[i].text.as_str());
+    let mut out = std::collections::HashSet::new();
+    let mut depth = 0i32;
+    for ci in 0..code.len() {
+        match txt(ci) {
+            "(" | "[" => depth += 1,
+            ")" | "]" => depth -= 1,
+            "@" if depth == 0 => {
+                // the dotted name
+                let mut k = ci + 1;
+                while code.get(k + 1).is_some_and(|_| txt(k + 1) == ".") {
+                    k += 2;
+                }
+                // `<...>`, then `(...)`
+                for (open, close) in [("<", ">"), ("(", ")")] {
+                    if txt(k + 1) != open {
+                        continue;
+                    }
+                    let mut d = 0i32;
+                    let mut j = k + 1;
+                    while j < code.len() {
+                        let t = txt(j);
+                        if t == open || (open == "(" && t == "[") || (open == "<" && t == "(") {
+                            d += 1;
+                        } else if t == close || (open == "(" && t == "]") || (open == "<" && t == ")") {
+                            d -= 1;
+                        } else if open == "<" && t == ">>" {
+                            d -= 2;
+                        }
+                        if d <= 0 {
+                            break;
+                        }
+                        j += 1;
+                    }
+                    k = j;
+                }
+                if let Some(&i) = code.get(k) {
+                    out.insert(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn generic_brackets(tokens: &[Token]) -> std::collections::HashSet<usize> {
     let code: Vec<usize> = (0..tokens.len()).filter(|&i| tokens[i].kind != Kind::Comment).collect();
     let mut out = std::collections::HashSet::new();
@@ -413,7 +462,8 @@ fn generic_brackets(tokens: &[Token]) -> std::collections::HashSet<usize> {
                 }
                 // `.`: qualified type names (`Shop.Price`)
                 // `=>`: function types (`list<(int) => bool>`)
-                "," | "|" | "(" | ")" | "." | "=>" => {}
+                // `...`: any further parameters (`<(..., Request) => Reply>`)
+                "," | "|" | "(" | ")" | "." | "=>" | "..." => {}
                 "=" if declares && depth == 1 => {}
                 ":" | "&" if constrains && depth == 1 => {}
                 _ if matches!(t.kind, Kind::Word | Kind::Atom) => {}
@@ -874,6 +924,8 @@ pub fn format(src: &str) -> Result<String, FormatError> {
     // `<`/`>` pairs of type arguments and parameters (`list<int>`,
     // `first<T>(`), told apart from comparisons up front.
     let generics = generic_brackets(&tokens);
+    // Annotations above a function: each ends its line, as a statement does.
+    let annotations = annotation_ends(&tokens);
     // Open `<` of `list<...>` types.
     let mut generic_depth = 0usize;
     // In `migrate 1.0.0-rc.1 to 0.2 {`: versions keep their `-` joined.
@@ -1064,9 +1116,12 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     true
                 } else if matches!(t, ")" | "]" | "}" | "," | ";" | ":" | "." | "?" | ".." | "::" | "++" | "--") {
                     false
-                } else if matches!(p, "(" | "[" | "{" | "!" | "~" | "." | "..." | ".." | "::") || prev_unary {
+                } else if matches!(p, "(" | "[" | "{" | "!" | "~" | "." | "..." | ".." | "::" | "@") || prev_unary {
                     false
                 } else if t == "(" && after_generic_close {
+                    false
+                } else if t == "(" && prev_kind == Some(Kind::Str) && idx >= 2 && tokens[idx - 2].text == "function" {
+                    // `export function "get@"(pool: atom)` (lib only)
                     false
                 } else if t == "(" && assert_statement(&tokens, idx) {
                     // `assert (a, b) == c;` is not a call `assert(a, b)`.
@@ -1109,6 +1164,11 @@ pub fn format(src: &str) -> Result<String, FormatError> {
                     generic_depth -= 1;
                 }
                 prev_generic_open = generic_open;
+                if annotations.contains(&idx) {
+                    out.cont = 0;
+                    stmt_cont = false;
+                    out.newline();
+                }
                 match t {
                     "(" | "[" => {
                         brackets.push(false);
@@ -1303,14 +1363,6 @@ module I {
     }
 }
 ";
-        assert_eq!(format(src).unwrap(), want);
-        assert_eq!(format(want).unwrap(), want);
-    }
-
-    #[test]
-    fn annotations() {
-        let src = "struct U(first_name:string@json( \"firstName\" )@min_length(1),age:Option<int> = #none   @min( -1 ) @max(150),tags:list<string> =[]@max_length(2)){}";
-        let want = "struct U(first_name: string @json(\"firstName\") @min_length(1), age: Option<int> = #none @min(-1) @max(150), tags: list<string> = [] @max_length(2)) {}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
     }
@@ -1841,5 +1893,34 @@ return n;
         let src = format!("module M {{\n    function f(): string {{\n        return {s};\n    }}\n}}\n");
         let out = std::thread::Builder::new().stack_size(256 << 10).spawn(move || (format(&src).unwrap() == src, tokenize(&src).unwrap().len())).unwrap().join().unwrap();
         assert_eq!(out, (true, 15));
+    }
+
+    #[test]
+    fn function_named_by_a_string() {
+        let src = "module \"Potion.keyed@\" {\n    export function \"get@\"(pool: atom, key: unknown): unknown {\n        return key;\n    }\n}\n";
+        assert_eq!(format(src).unwrap(), src);
+        assert_eq!(format(&src.replace("\"get@\"(", "\"get@\" (")).unwrap(), src);
+    }
+
+    #[test]
+    fn annotations() {
+        let src = "struct Order(id: int, @Shop.column(\"created_at\") @Shop.other created: string);\n\nmodule M {\n    /// doc\n    @annotation<(..., Request) => Reply>\n    @deprecated(\"x\")\n    export function f(): int -> 1;\n    @Http.get(\"/a/{id}\", [1, 2], {a: 1})\n    export native function g(): int;\n}\n\nserver S(n: int) {\n    @deprecated(\"no\")\n    call get(s: S): int -> s.n;\n}\n";
+        assert_eq!(format(src).unwrap(), src);
+        let messy = src.replace("@deprecated(\"x\")\n    export", "@deprecated( \"x\" )   export").replace("@annotation<(..., Request) => Reply>", "@ annotation < (..., Request) => Reply >").replace("int, @Shop", "int,   @Shop");
+        assert_eq!(format(&messy).unwrap(), src);
+    }
+
+    #[test]
+    fn rest_in_a_function_type() {
+        let src = "struct Command(name: string, run: (..., string) => string, a: (string, ...) => int, b: (...) => unknown);\n";
+        assert_eq!(format(src).unwrap(), src);
+        assert_eq!(format(&src.replace("(..., string)", "( ... ,string)")).unwrap(), src);
+    }
+
+    #[test]
+    fn use_of_a_function_and_as() {
+        let src = "use Json.decode;\nuse Json.name as json;\nuse Shop.Web as W;\nuse Shop.Web.Http as H;\n\nmodule M {\n    export function f(): int -> W.Http.g(json(1));\n}\n";
+        assert_eq!(format(src).unwrap(), src);
+        assert_eq!(format(&src.replace("name as", "name   as")).unwrap(), src);
     }
 }

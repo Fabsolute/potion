@@ -1,0 +1,65 @@
+// The office's side: it connects to the shop's node, takes two orders
+// there and reads them back, through the shop's own `Orders`.
+// Run: potion run --name office@127.0.0.1 Office report '<<"shop@127.0.0.1">>'
+// (with `potion start --name shop@127.0.0.1` running in examples/nodes).
+
+module Office {
+    export function report(shop: string): string {
+        const Ok(there) = Node.connect(shop) else {
+            return "${shop} does not answer: is it started with `--name ${shop}`, with the same cookie?";
+        };
+        const orders = App.on(there).Orders;
+        orders.take(30);
+        orders.take(12);
+        send_after(orders, #reminder, 100);
+        const (count, total) = orders.summary();
+        // This node's own `Orders` is another server.
+        const (mine, _) = App.Orders.summary();
+        // The reminder's timer is this node's: wait for it before this
+        // program ends.
+        sleep(200);
+        return "${Node.name(there)}: ${count} orders, ${total} in all (this node, ${Node.name(Node.self())}: ${mine})";
+    }
+
+    /// Servers opened per key, on the shop's node: `App.on(there).Basket("ada")`
+    /// opens Ada's basket there; `find` and `keys` ask that node too.
+    /// Run: potion run --name office@127.0.0.1 Office baskets '<<"shop@127.0.0.1">>'
+    export function baskets(shop: string): string {
+        const Ok(there) = Node.connect(shop) else {
+            return "${shop} does not answer";
+        };
+        App.on(there).Basket("ada").add(2);
+        App.on(there).Basket("ada").add(1);
+        App.on(there).Basket("bo").add(5);
+        const ada = App.on(there).Basket("ada").items();
+        const open = App.on(there).Basket.keys();
+        const cy = App.on(there).Basket.find("cy") == #none ? "not open" : "open";
+        return "ada has ${ada} items; open: ${String.join(open, ", ")}; cy's basket is ${cy}";
+    }
+
+    /// A topic on all nodes: this process joins "orders" here, and hears the
+    /// shop's node publish an order taken there.
+    /// Run: potion run --name office@127.0.0.1 Office news '<<"shop@127.0.0.1">>'
+    export function news(shop: string): string receives string {
+        const Ok(there) = Node.connect(shop) else {
+            return "${shop} does not answer";
+        };
+        App.News.join("orders", self());
+        App.on(there).Orders.take(7);
+        return receive {
+            heard -> "heard: ${heard}",
+            after 2_000 -> "heard nothing",
+        };
+    }
+
+    /// Calls go to a node that may be gone: `try` catches the failure.
+    export function safe_count(shop: string): Result<int, string> {
+        const Ok(there) = Node.connect(shop) else {
+            return Error("unreachable");
+        };
+        return match (try App.on(there).Orders.summary()) {
+            Ok((count, _)) -> Ok(count),
+            Error((_, why)) -> Error(why),
+        };
+    }
+}

@@ -1,0 +1,54 @@
+extern module erlang {
+    unchecked function node(): node;
+    unchecked function nodes(): list<node>;
+    unchecked function is_alive(): bool;
+    unchecked function atom_to_binary(name: node): string;
+    unchecked function binary_to_atom(text: string): node;
+}
+extern module net_kernel {
+    unchecked function connect_node(name: node): bool;
+}
+
+/// Nodes: Erlang systems, on this machine or others, whose servers a
+/// program reaches with `App.on(node).Counter` (see docs/nodes.md). A
+/// program is a node when it is started with a name: `potion start --name
+/// shop@10.0.0.5`, or `bin/shop start --name shop@10.0.0.5` in a release.
+module Node {
+    /// This node: its name, or `nonode@nohost` when it was started without
+    /// one.
+    export inline function self(): node {
+        return erlang.node();
+    }
+
+    /// The other nodes this one is connected to.
+    export inline function list(): list<node> {
+        return erlang.nodes();
+    }
+
+    /// The name of `node`: `"shop@10.0.0.5"`.
+    export inline function name(node: node): string {
+        return erlang.atom_to_binary(node);
+    }
+
+    /// Connects to the node named `name` (`"shop@10.0.0.5"`), with the
+    /// cookie of `~/.erlang.cookie`, and gives it, or `#unreachable` when it
+    /// does not answer (a machine that does not answer at all takes about 7
+    /// seconds), takes another cookie, or uses the other kind of names
+    /// (`shop@host` and `shop@host.example.com` cannot connect). Connecting
+    /// to a node already connected, or to this one, gives it at once.
+    /// Raises when this node was started without a name, or `name` is not
+    /// `name@host`.
+    export function connect(name: string): Result<node, #unreachable> {
+        if (!erlang.is_alive()) {
+            raise "`Node.connect` needs a node with a name: start the program with `--name`, as in `potion start --name app@10.0.0.4` (this machine's address)";
+        }
+        const [_, host] = String.split(name, "@") else {
+            raise "`Node.connect(\"${name}\")`: a node's name is `name@host`, as in \"shop@10.0.0.5\"";
+        };
+        if (host == "") {
+            raise "`Node.connect(\"${name}\")`: a node's name is `name@host`, as in \"shop@10.0.0.5\"";
+        }
+        const node = erlang.binary_to_atom(name);
+        return net_kernel.connect_node(node) ? Ok(node) : Error(#unreachable);
+    }
+}

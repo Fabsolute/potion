@@ -1,4 +1,4 @@
-namespace PotionPostgres;
+namespace Postgres;
 
 // Postgres's `numeric` in its binary form (`numeric_send`): how many groups
 // of 4 decimal digits, the first group's weight (in groups), the sign, how

@@ -1,6 +1,3 @@
-; The text of `sql"..."`, as SQL (when a SQL grammar is installed). The
-; parts between the `${...}` are read as one text.
-((sql_literal
-  (sql_content) @injection.content)
-  (#set! injection.language "sql")
-  (#set! injection.combined))
+; `sql"..."` is read by this grammar itself, token by token (see
+; highlights.scm): read as SQL by a SQL grammar, each part between the
+; `${...}` would be a query of its own, and coloured as one.

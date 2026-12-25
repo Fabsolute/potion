@@ -1,0 +1,5 @@
+fetching page 1
+fetching page 2
+1a
+2b
+=> (["item 1", "item 2", "item 3"], [[1, 2, 3], [4, 5, 6], [7]])

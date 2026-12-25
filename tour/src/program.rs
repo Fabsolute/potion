@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-/// The package that a program with `use PotionWeb;` gets.
+/// The package that a program with `use Web;` gets.
 const WEB: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/web.rs"));
 
 /// The compiler's answer.
@@ -36,14 +36,11 @@ pub enum Job {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Finding {
     pub message: String,
+    pub file: String,
+    /// The version that wrote the file, in a program with versions.
+    pub version: Option<String>,
     pub line: usize,
     pub col: usize,
-}
-
-impl Finding {
-    fn new(message: &str, span: potion::error::Span) -> Finding {
-        Finding { message: message.to_string(), line: span.line, col: span.col }
-    }
 }
 
 /// Where Erlang is (`ERLANG`, or where Docker's `erlang` images have it).
@@ -81,14 +78,24 @@ pub fn run(slot: u32, ebin: &Path, job: Job) -> Result<(), String> {
     // The compiler asks it about regex literals.
     std::env::set_var("ERL", &erlexec);
 
-    let wrong = |message: String, line: usize, col: usize| {
-        answer(&Compiled { error: Some(Finding { message, line, col }), ..Default::default() });
+    let wrong = |error: Finding| {
+        answer(&Compiled { error: Some(error), ..Default::default() });
         Ok(())
     };
     let mut versions = match parts::split(&source) {
         Ok(versions) => versions,
-        Err((message, line)) => return wrong(message, line, 1),
+        Err(error) => return wrong(error),
     };
+    let names: Vec<Option<String>> = versions.iter().map(|v| v.name.clone()).collect();
+    // Where something is: the version is the one that wrote the file.
+    let found = |v: &Version, message: &str, file: &Path, span: Option<potion::error::Span>| Finding {
+        message: message.to_string(),
+        file: file.display().to_string(),
+        version: v.from.get(file).and_then(|n| names[*n].clone()),
+        line: span.map_or(1, |s| s.line),
+        col: span.map_or(1, |s| s.col),
+    };
+    let main_file = Path::new(parts::MAIN);
     if job == Job::Show {
         versions.drain(..versions.len() - 1);
     }
@@ -100,14 +107,14 @@ pub fn run(slot: u32, ebin: &Path, job: Job) -> Result<(), String> {
         let outputs = match compile(version, &home, job) {
             Ok(outputs) => outputs,
             // (The web package's own files are not in the editor.)
-            Err(e) if version.files.iter().any(|(f, _)| *f == e.path) => return wrong(e.error.message, e.error.span.line, e.error.span.col),
-            Err(e) => return wrong(format!("{}: {}", e.path.display(), e.error.message), 1, 1),
+            Err(e) if version.files.iter().any(|(f, _)| *f == e.path) => return wrong(found(version, &e.error.message, &e.path, Some(e.error.span))),
+            Err(e) => return wrong(found(version, &format!("{}: {}", e.path.display(), e.error.message), main_file, None)),
         };
         let own = |o: &&potion::CompileOutput| !o.lib && !o.extern_only && o.kind != "runtime";
         let forms = work.join(n.to_string());
         std::fs::create_dir(&forms).map_err(|e| e.to_string())?;
         // (The web package runs along, but is not shown.)
-        let shown = |o: &&potion::CompileOutput| own(o) && (job == Job::Run || !o.module.starts_with("PotionWeb."));
+        let shown = |o: &&potion::CompileOutput| own(o) && (job == Job::Run || !o.module.starts_with("Web."));
         let files = write_forms(outputs.iter().filter(shown), &forms)?;
         if job == Job::Show {
             let rust: Vec<String> = outputs.iter().filter(own).filter_map(|o| Some(own_rust(&o.module, o.rust.as_ref()?))).collect();
@@ -116,7 +123,7 @@ pub fn run(slot: u32, ebin: &Path, job: Job) -> Result<(), String> {
         }
         for o in outputs.iter().filter(own).filter(|o| version.files.iter().any(|(f, _)| *f == o.path)) {
             for w in &o.warnings {
-                let found = Finding::new(&w.message, w.span);
+                let found = found(version, &w.message, &o.path, Some(w.span));
                 // (A file that two versions share.)
                 if !compiled.warnings.contains(&found) {
                     compiled.warnings.push(found);
@@ -136,7 +143,7 @@ pub fn run(slot: u32, ebin: &Path, job: Job) -> Result<(), String> {
         let main = match main {
             Some((module, void)) => format!("{{{}, {void}}}", potion::codegen::atom(&module)),
             None if !tests.is_empty() => "none".to_string(),
-            None => return wrong("the tour runs `export function main()`, and no module here has one".to_string(), 1, 1),
+            None => return wrong(found(version, "the tour runs `export function main()`, and no module here has one", main_file, None)),
         };
         // Tests run once, at the end.
         let tests = if n == last { tests.join(", ") } else { String::new() };
@@ -148,11 +155,15 @@ pub fn run(slot: u32, ebin: &Path, job: Job) -> Result<(), String> {
             structs.push(format!("{name} => {{{}, [{}]}}", potion::repl::erl_string(&o.module), fields.join(", ")));
         }
         let name = potion::repl::erl_string(version.name.as_deref().unwrap_or(""));
-        plans.push(format!("{{{name}, [{}], {main}, [{tests}], #{{{}}}}}", files.join(", "), structs.join(", ")));
+        let sources: Vec<String> = version
+            .files
+            .iter()
+            .map(|(f, _)| format!("{} => <<{}/utf8>>", potion::repl::erl_string(&f.display().to_string()), potion::repl::erl_string(names[version.from[f]].as_deref().unwrap_or(""))))
+            .collect();
+        plans.push(format!("{{{name}, [{}], {main}, [{tests}], #{{{}}}, #{{{}}}}}", files.join(", "), structs.join(", "), sources.join(", ")));
     }
-    let names: Vec<String> = versions.iter().flat_map(|v| &v.files).map(|(f, _)| potion::repl::erl_string(&f.display().to_string())).collect();
     // The lib and the run-time modules are in `ebin`, already compiled.
-    let plan = format!("{{[{}], [{}]}}.\n", plans.join(", "), names.join(", "));
+    let plan = format!("{{run, [{}]}}.\n", plans.join(", "));
     become_erlang(&erlexec, ebin, &work, plan, &compiled)
 }
 
@@ -161,7 +172,7 @@ pub fn run(slot: u32, ebin: &Path, job: Job) -> Result<(), String> {
 fn compile(version: &Version, home: &Path, job: Job) -> Result<Vec<potion::CompileOutput>, potion::FileError> {
     let is = |f: &Path, ending: &str| f.to_string_lossy().ends_with(ending);
     let mut sources: Vec<(PathBuf, String)> = version.files.iter().filter(|(f, _)| is(f, ".potion")).cloned().collect();
-    if sources.iter().any(|(_, text)| text.lines().any(|l| l.trim() == "use PotionWeb;")) {
+    if sources.iter().any(|(_, text)| text.lines().any(|l| l.trim().strip_prefix("use Web").is_some_and(|l| l.starts_with([';', '.', ' '])))) {
         sources.extend(WEB.iter().map(|(f, text)| (PathBuf::from(f), text.to_string())));
     }
     let mut schema: Vec<(PathBuf, String)> = version.files.iter().filter(|(f, _)| is(f, ".sql")).cloned().collect();

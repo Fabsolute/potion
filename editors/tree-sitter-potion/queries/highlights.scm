@@ -50,7 +50,7 @@
 (cast_expression type: (type) @type.builtin)
 (cast_expression type: (type (identifier) @type))
 ((type (identifier) @type.builtin)
-  (#any-of? @type.builtin "int" "int64" "float" "bool" "void" "atom" "string" "pid" "bytes" "regex" "unknown"))
+  (#any-of? @type.builtin "int" "int64" "float" "bool" "void" "atom" "string" "pid" "bytes" "regex" "unknown" "node"))
 (generic_type name: (identifier) @type)
 ((generic_type name: (identifier) @type.builtin)
   (#any-of? @type.builtin "list" "map" "pid" "Result" "Option" "server" "Topic" "ref" "stream" "task"))
@@ -58,9 +58,6 @@
   (#any-of? @type.builtin "Result" "Option"))
 (type_parameters (identifier) @type)
 (default_type_parameter name: (identifier) @type)
-
-(annotation "@" @attribute)
-(annotation name: (identifier) @attribute)
 
 (module_declaration name: (identifier) @type)
 (extern_module name: (identifier) @type)
@@ -84,6 +81,18 @@
 (namespace_declaration "namespace" @keyword)
 (use_declaration "use" @keyword)
 (path (identifier) @type)
+(rest_parameter) @operator
+; `@Http.get(...)`: the `@` and the annotation function's name
+(annotation "@" @attribute)
+(annotation name: (path (identifier) @attribute .))
+; `use Json.decode;`: a function (its name starts in lower case)
+((use_declaration path: (path (identifier) @function .))
+  (#match? @function "^[a-z_]"))
+(use_declaration "as" @keyword)
+((use_declaration alias: (identifier) @type)
+  (#match? @type "^[A-Z]"))
+((use_declaration alias: (identifier) @function)
+  (#match? @function "^[a-z_]"))
 (remote_function name: (identifier) @function)
 (parameter name: (identifier) @variable.parameter)
 (parameter_list (identifier) @variable.parameter)
@@ -92,10 +101,22 @@
 ; Only the text: code inside `${...}` keeps its own colours.
 (string "\"" @string)
 (string_content) @string
-; `sql"..."`: its text as a string, `${...}` as in other strings
+; `sql"..."`: SQL, each token the same wherever a `${...}` stands
 (sql_open) @string
 (sql_literal "\"" @string)
-(sql_content) @string
+((sql_word) @property
+  (#not-match? @property "^(?i:select|from|where|and|or|not|in|is|null|like|ilike|similar|between|exists|as|on|join|left|right|inner|outer|full|cross|natural|using|group|by|order|having|limit|offset|fetch|union|all|intersect|except|distinct|insert|into|values|update|set|delete|returning|with|recursive|case|when|then|else|end|asc|desc|nulls|first|last|true|false|default|conflict|do|nothing|any|some|array|cast|over|partition|filter|within|window|lateral|only|for|of|share|skip|locked|nowait|create|alter|drop|table|add|column|primary|key|references|unique|check|constraint|index|view|if)$"))
+((sql_word) @keyword
+  (#match? @keyword "^(?i:select|from|where|and|or|not|in|is|null|like|ilike|similar|between|exists|as|on|join|left|right|inner|outer|full|cross|natural|using|group|by|order|having|limit|offset|fetch|union|all|intersect|except|distinct|insert|into|values|update|set|delete|returning|with|recursive|case|when|then|else|end|asc|desc|nulls|first|last|true|false|default|conflict|do|nothing|any|some|array|cast|over|partition|filter|within|window|lateral|only|for|of|share|skip|locked|nowait|create|alter|drop|table|add|column|primary|key|references|unique|check|constraint|index|view|if)$"))
+((sql_call name: (sql_word) @function)
+  (#not-match? @function "^(?i:select|from|where|and|or|not|in|is|null|like|ilike|similar|between|exists|as|on|join|left|right|inner|outer|full|cross|natural|using|group|by|order|having|limit|offset|fetch|union|all|intersect|except|distinct|insert|into|values|update|set|delete|returning|with|recursive|case|when|then|else|end|asc|desc|nulls|first|last|true|false|default|conflict|do|nothing|any|some|array|cast|over|partition|filter|within|window|lateral|only|for|of|share|skip|locked|nowait|create|alter|drop|table|add|column|primary|key|references|unique|check|constraint|index|view|if)$"))
+(sql_cast "::" @operator)
+(sql_cast type: (sql_word) @type)
+(sql_quoted_name) @property
+(sql_number) @number
+(sql_string) @string
+(sql_comment) @comment
+(sql_operator) @operator
 (escape_sequence) @string.escape
 (regex) @string.regex
 (atom) @string.special.symbol
@@ -265,3 +286,10 @@
 (assert) @keyword
 
 (config) @keyword
+
+; Constants: `export const READ = 0b100;`, and a name in capitals wherever
+; it stands (`READ ->`, `Files.READ`, `1..MAX`). Last, so they win.
+((identifier) @constant
+  (#match? @constant "^[A-Z][A-Z0-9_]*[A-Z0-9]$"))
+(const_declaration name: (identifier) @constant)
+(constant_pattern name: (identifier) @constant)

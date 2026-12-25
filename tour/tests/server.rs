@@ -139,9 +139,12 @@ fn runs_files_and_versions() {
         // file: main.test.potion\npartial module Main {\n    test \"good\" { assert two() == 2; }\n    test \"bad\" { assert two() == 3; }\n}\n",
     );
     let output = text(&v["output"]);
-    assert!(output.contains("PASS  Main: good") && output.contains("line 8: left is 2, right is 3") && output.contains("2 tests, 1 failed"), "{v}");
+    assert!(output.contains("PASS  Main: good") && output.contains("main.test.potion, line 3: left is 2, right is 3") && output.contains("2 tests, 1 failed"), "{v}");
     let v = s.run("module Main {\n    export function main() { Other.f(0); }\n}\n// file: Other.potion\nmodule Other {\n    export function f(n: int): int -> 1 / n;\n}\n");
-    assert_eq!((text(&v["error"]), &v["line"]), ("badarith", &Value::from(6)));
+    assert_eq!((text(&v["error"]), text(&v["file"]), &v["line"]), ("badarith", "Other.potion", &Value::from(2)));
+    let v = s.run("module Main {\n    export function main(): int -> 1;\n}\n// version 0.2\nmodule Main {\n    export function main(): int -> \"a\";\n}\n");
+    let e = &v["compile_error"];
+    assert_eq!((text(&e["file"]), text(&e["version"]), &e["line"]), ("main.potion", "0.2", &Value::from(2)));
 
     // A schema checks the queries.
     let sql = |column: &str| s.run(&format!("module Main {{\n    export function main(): string -> Sql.text(sql\"select {column} from users\");\n}}\n// file: schema.sql\ncreate table users (id bigint primary key);\n"));

@@ -1,0 +1,18 @@
+module Main {
+    type Reply<T, E = string> = Ok(T) | Error(E);
+
+    function largest<T: number>(a: T, b: T): T -> a > b ? a : b;
+
+    function age(text: string): Reply<int> {
+        const Ok(n) = Int.parse(text) else {
+            return Error("not a number");
+        };
+        return Ok(n);
+    }
+
+    function stock(name: string): Reply<int, #unknown_item> -> name == "tea" ? Ok(12) : Error(#unknown_item);
+
+    export function main(): (int, float, Reply<int>, Reply<int>, Reply<int, #unknown_item>) {
+        return (largest(1, 2), largest<float>(1, 2), age("36"), age("old"), stock("cake"));
+    }
+}

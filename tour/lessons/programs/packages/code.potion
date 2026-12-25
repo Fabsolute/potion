@@ -1,0 +1,22 @@
+module Main {
+    export function main(): (int, float) {
+        return (GeoTools.Area.square(4), GeoTools.Distance.between((0, 0), (3, 4)));
+    }
+}
+
+// file: GeoTools/Area.potion
+namespace GeoTools;
+
+module Area {
+    export function square(side: int): int -> side * side;
+}
+
+// file: GeoTools/Distance.potion
+namespace GeoTools;
+
+module Distance {
+    /// The distance between two points, as the crow flies.
+    export function between((x1, y1): (float, float), (x2, y2): (float, float)): float {
+        return Math.sqrt(Math.pow(x2 - x1, 2) + Math.pow(y2 - y1, 2));
+    }
+}

@@ -1,4 +1,4 @@
-# If with a pattern
+# if (const ...)
 
 When only one case matters, `if (const pattern = value)` is shorter than a `match`. The block runs if the pattern fits, and only there do its names exist.
 

@@ -116,7 +116,20 @@ pub fn expand(module: &mut Module, modules: Loader) -> Result<(), CompileError> 
             finder.stmts(body)?;
         }
     }
+    for c in module.consts.iter_mut() {
+        finder.expr(&mut c.value)?;
+    }
     finder.types(module)
+}
+
+/// [`expand`] for the values of a module's constants only, which another
+/// module uses (see `crate::consts`).
+pub fn expand_consts(module: &mut Module, modules: Loader) -> Result<(), CompileError> {
+    if module.consts.is_empty() {
+        return Ok(());
+    }
+    let finder = Finder::new(Some(modules), module);
+    module.consts.iter_mut().try_for_each(|c| finder.expr(&mut c.value))
 }
 
 /// A pattern, with the module that declares it: the names in its shape

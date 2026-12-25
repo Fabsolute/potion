@@ -8,6 +8,7 @@ potion test  [<file.potion>[:<line>]...] [-o <dir>] [-I <dir>]
 potion doc   [<file.potion>...] [-o <dir>] [-I <dir>]
 potion repl  [<file.potion>...] [--no-start] [-I <dir>]
 potion migrate
+potion start [--watch] [--name <node>]
 potion package [--lib] [-o <dir>]
 potion publish [--lib] [--dry-run]
 potion deps  [update]
@@ -20,6 +21,9 @@ potion deps  [update]
   files, it compiles the whole project, its Erlang and Elixir files, and
   fetches missing Hex packages.
 - `check` type-checks only, prints warnings, and writes nothing.
+- `--name shop@10.0.0.5` (`start`, `run`) starts the VM as a node of that
+  name, which other nodes reach with `Node.connect` and `App.on(node)`;
+  without it the program is no node. See [Nodes](nodes.md).
 - `migrate` builds the project, then applies the files of its `[sql]`
   schema that the database has not had yet, each in a transaction, through
   the database entry of its supervisors (only that entry is started). See

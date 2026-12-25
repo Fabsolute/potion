@@ -1,4 +1,4 @@
-use PotionWeb;
+use Web;
 
 module ApiTest {
     test "orders over HTTP" {

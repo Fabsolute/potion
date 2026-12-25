@@ -191,13 +191,13 @@ module TransactionsTest {
     }
 
     test "on its own, without a supervisor" {
-        const db = PotionPostgres.Postgres.start(url: Env.require("DATABASE_URL"), pool_size: 1);
+        const db = Postgres.start(url: Env.require("DATABASE_URL"), pool_size: 1);
         assert db.one<int>(sql"select 1 as n") == Ok(Ok(1));
         assert db.transaction((tx): Result<int, SqlError> => Ok(2)) == Ok(2);
     }
 
     test "a URL that is wrong stops the start, and does not show the password" {
-        const Error((_, why)) = try PotionPostgres.Postgres.start(url: "mysql://me:hunter2@localhost/db") else {
+        const Error((_, why)) = try Postgres.start(url: "mysql://me:hunter2@localhost/db") else {
             raise "it started";
         };
         assert String.contains(why, "the database's URL is not one");

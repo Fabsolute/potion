@@ -1,4 +1,4 @@
-# Functions as values
+# Lambdas
 
 A function can be stored in a variable, passed to another function and returned from one. Its type is written like `(int) => int`.
 

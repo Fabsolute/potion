@@ -1,0 +1,14 @@
+module Main {
+    export function main(): string {
+        return Sql.text(sql"select name, email from users where email is not null");
+    }
+}
+
+// file: migrations/001_users.sql
+create table users (
+    id bigint primary key,
+    name text not null
+);
+
+// file: migrations/002_email.sql
+alter table users add column email text;

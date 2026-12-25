@@ -1,4 +1,4 @@
-use PotionWeb;
+use Web;
 
 extern module binary {
     function copy(text: string, times: int): string;
@@ -39,6 +39,23 @@ module WebTest {
         assert body == "{\"error\":\"not found\"}";
         assert Client.status(Client.send("GET", port, "/")) == 404;
         assert Client.status(Client.send("GET", port, "/things/7/8/9")) == 404;
+    }
+
+    test "Router.of routes by the annotations of each controller's functions" {
+        const port = WebServer.start(port: 0, handler: Client.routed()).port();
+        assert Client.text(Client.send("GET", port, "/items")) == "items";
+        assert Client.text(Client.send("GET", port, "/items/7")) == "item 7";
+        const (status, body, _) = Client.send("POST", port, "/items", body: "{\"name\": \"cup\"}");
+        assert status == 201;
+        assert body == "{\"name\":\"cup\",\"size\":1}";
+        assert Client.text(Client.send("DELETE", port, "/items/3/parts/lid")) == "lid of 3 removed";
+        // Another method on a path of a route: a 405; a segment that is no
+        // number for an `int`, or a path of no route: a 404.
+        assert Client.status(Client.send("PUT", port, "/items/7", body: "{}")) == 405;
+        assert Client.status(Client.send("DELETE", port, "/items")) == 405;
+        assert Client.status(Client.send("GET", port, "/items/seven")) == 404;
+        assert Client.status(Client.send("GET", port, "/items/7/8")) == 404;
+        assert Client.status(Client.send("GET", port, "/")) == 404;
     }
 
     test "a body that is not the JSON wanted is a 422" {

@@ -83,6 +83,33 @@ module Json {
 
     /// `value` as JSON text (struct fields in the order they are declared).
     export portable function encode<T>(value: T): string -> raise "the compiler replaces each call of Json.encode";
+
+    /// The JSON key of a struct's field, when it is not the field's name:
+    /// `struct User(@Json.name("user_name") name: string);` reads and
+    /// writes `{"user_name": ...}`. Pure functions read and write it too.
+    @annotation<Field>
+    export function name(key: string): string -> key;
+
+    /// The smallest value of a number field, included:
+    /// `struct User(@Json.min(18) age: int);`. `decode` gives an error for
+    /// a smaller one (`age: expected a number of at least 18, found 12`),
+    /// in pure functions too; nothing else checks it. In an `Option` it is
+    /// for the value, where there is one.
+    @annotation<Field>
+    export function min(bound: int | float): int | float -> bound;
+
+    /// The largest value of a number field, as `min`.
+    @annotation<Field>
+    export function max(bound: int | float): int | float -> bound;
+
+    /// The smallest length of a `string` or list field, as `String.length`
+    /// and `List.length` count it; see `min`.
+    @annotation<Field>
+    export function min_length(length: int): int -> length;
+
+    /// The largest length of a `string` or list field, as `min_length`.
+    @annotation<Field>
+    export function max_length(length: int): int -> length;
 }
 
 // `Json.decode<T>(text)` and `Json.encode(value)`.

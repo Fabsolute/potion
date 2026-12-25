@@ -1,4 +1,4 @@
-use PotionWeb;
+use Web;
 
 struct Me(): Controller {
     export function index(c: Me, req: Request): Http.Reply {
@@ -25,7 +25,7 @@ module Main {
 }
 
 // file: Auth.potion
-use PotionWeb;
+use Web;
 
 module Auth {
     export function user(req: Request): Result<string, HttpError> {

@@ -88,6 +88,22 @@ pub struct Child {
 /// symbol per segment: `App.Ledger` (an unnamed nested supervisor adds
 /// nothing), `App.PaymentsEu.Ledger` (a named one adds its name). Stops at
 /// a server, or at a segment that names nothing.
+/// `App.on(node).Pay.Ledger` with `App` at `sup`: the tokens of the path
+/// after the call (`Pay`, `Ledger`); `None` without `.on(`.
+pub fn on_node_path(tokens: &[Token], sup: usize) -> Option<Vec<usize>> {
+    let txt = |i: usize| tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
+    if txt(sup + 1) != "." || txt(sup + 2) != "on" || txt(sup + 3) != "(" {
+        return None;
+    }
+    let mut p = matching_close(tokens, sup + 3);
+    let mut out = Vec::new();
+    while txt(p + 1) == "." && tokens.get(p + 2).is_some_and(|t| t.kind == Kind::Word) {
+        p += 2;
+        out.push(p);
+    }
+    Some(out)
+}
+
 pub fn supervisor_path(structs: &HashMap<String, StructDecl>, sup: &str, segs: &[&str]) -> Vec<usize> {
     fn find<'a>(structs: &'a HashMap<String, StructDecl>, sup: &str, name: &str, depth: usize) -> Option<&'a Child> {
         let sd = structs.get(sup).filter(|sd| sd.kind == DeclKind::Supervisor)?;
@@ -142,6 +158,15 @@ pub struct Resolved {
     pub other_interfaces: HashMap<String, Vec<String>>,
     /// `use System;` lines: (path, token index of its last segment).
     pub uses: Vec<(String, usize)>,
+    /// `use Json.decode;`, `use Json.name as json;`: (the name the file
+    /// calls, module, function).
+    pub use_fns: Vec<(String, String, String)>,
+    /// `use Shop.Web as W;`: (alias, the name it stands for).
+    pub use_as: Vec<(String, String)>,
+    /// Tokens that name something by an alias of a `use ... as` line (the
+    /// alias, its calls, `Web` of `Web.Http`): renaming what they stand for
+    /// leaves them as they are.
+    pub aliased: std::collections::HashSet<usize>,
     /// Extern modules declared in this file (Potion-side name -> symbol).
     pub extern_modules: HashMap<String, usize>,
     /// Their functions: (module, function) -> symbol.
@@ -173,6 +198,15 @@ impl Resolved {
     /// The full names `reference` may mean here, most specific first (as
     /// the compiler's `resolve::candidates`).
     pub fn candidates(&self, reference: &str) -> Vec<String> {
+        // `W.Http` with `use Shop.Web as W;`: only what it stands for.
+        for (alias, target) in &self.use_as {
+            if reference == alias {
+                return vec![target.clone()];
+            }
+            if let Some(rest) = reference.strip_prefix(alias.as_str()).and_then(|r| r.strip_prefix('.')) {
+                return vec![format!("{target}.{rest}")];
+            }
+        }
         let mut out: Vec<String> = Vec::new();
         let all = self
             .namespace
@@ -330,6 +364,17 @@ impl Resolved {
             k += 2;
         }
         name.starts_with(|c: char| c.is_ascii_uppercase()).then_some(name)
+    }
+
+    /// [`member`](Self::member) where the name is called (`name(`): a
+    /// server's handler before its field of that name
+    /// (`Basket("ada").items()` with `items: int` and `call items`).
+    pub fn member_called(&self, short: &str, name: &str, called: bool) -> Option<usize> {
+        let handler = called
+            .then(|| self.structs.get(short))
+            .flatten()
+            .and_then(|sd| sd.functions.iter().find(|(n, _)| n == name).map(|(_, s)| *s));
+        handler.or_else(|| self.member(short, name))
     }
 
     /// Member `name` of struct `short` (a field or function), or for a
@@ -628,7 +673,8 @@ impl Resolved {
             Some(_) => {
                 // (its own, or an interface's default)
                 let short = st.rsplit('.').next().unwrap_or(st).to_string();
-                if let Some(id) = self.member(&short, name) {
+                let called = self.tokens.get(t + 1).is_some_and(|n| n.text == "(");
+                if let Some(id) = self.member_called(&short, name, called) {
                     self.refs.insert(t, id);
                 } else if let Some(i) = self.structs[&short].implements.iter().find(|i| self.other_interfaces.get(*i).is_some_and(|fs| fs.iter().any(|f| f == name))) {
                     // a default of an interface in another file
@@ -1097,9 +1143,34 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             k = next + (txt(next) == ";") as usize;
         }
     }
+    let mut use_fns: Vec<(String, String, String)> = Vec::new();
+    let mut use_as: Vec<(String, String)> = Vec::new();
+    let mut aliased: std::collections::HashSet<usize> = std::collections::HashSet::new();
     while txt(k) == "use" {
-        let Some((p, last, next)) = path_at(k + 1) else { break };
-        uses.push((p, last));
+        let Some((p, last, mut next)) = path_at(k + 1) else { break };
+        // `as Name`
+        let alias = (txt(next) == "as" && tokens.get(next + 1).is_some_and(is_ident)).then(|| next + 1);
+        if let Some(a) = alias {
+            next = a + 1;
+            aliased.insert(a);
+        }
+        let lower = txt(last).starts_with(|c: char| c.is_lowercase() || c == '_');
+        if lower && last > k + 1 {
+            // `use Shop.Web.Http.text;`: a function of module `Shop.Web.Http`.
+            let module = p[..p.len() - txt(last).len() - 1].to_string();
+            let function = txt(last).to_string();
+            remote.insert(last - 2, (module.clone(), None));
+            remote.insert(last, (module.clone(), Some(function.clone())));
+            if let Some(a) = alias {
+                remote.insert(a, (module.clone(), Some(function.clone())));
+            }
+            use_fns.push((alias.map_or(function.clone(), |a| txt(a).to_string()), module, function));
+        } else if let Some(a) = alias {
+            remote.insert(a, (p.clone(), None));
+            use_as.push((txt(a).to_string(), p));
+        } else {
+            uses.push((p, last));
+        }
         k = next + (txt(next) == ";") as usize;
     }
 
@@ -2071,6 +2142,16 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     // server's type (`link_members`).
                     if let Some(sd) = structs.get(txt(segs[0])).filter(|sd| sd.kind == DeclKind::Supervisor) {
                         refs.insert(segs[0], sd.sym);
+                        // `App.on(node).Orders`: the path goes on after the
+                        // call; the node's tokens resolve as usual.
+                        if let Some(after) = on_node_path(&tokens, segs[0]) {
+                            let names: Vec<&str> = after.iter().map(|&s| txt(s)).collect();
+                            for (n, f) in supervisor_path(&structs, txt(segs[0]), &names).iter().enumerate() {
+                                refs.insert(after[n], *f);
+                            }
+                            j += 1;
+                            continue;
+                        }
                         let names: Vec<&str> = segs[1..].iter().map(|&s| txt(s)).collect();
                         let path = supervisor_path(&structs, txt(segs[0]), &names);
                         for (n, f) in path.iter().enumerate() {
@@ -2133,7 +2214,7 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                         remote.insert(j, (t.text.clone(), None));
                     } else if let Some(&id) = functions.get(&t.text) {
                         refs.insert(j, id);
-                    } else if txt(j + 1) == "(" && potion::builtin::native_function(&t.text).is_some() {
+                    } else if called_with_types(&tokens, j) && potion::builtin::native_function(&t.text).is_some() {
                         lib_calls.insert(j, ("Core".to_string(), t.text.clone()));
                     }
                 }
@@ -2234,7 +2315,78 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             lib_calls.insert(k, ("Core".to_string(), name.to_string()));
         }
     }
-    Some(Resolved { other_interfaces: HashMap::new(), tokens, symbols, refs, remote, namespace, uses, extern_modules, extern_fns, module, functions, shorthand, types, remote_types, lib_types, lib_calls, structs })
+    // `@Http.get(...)`, `@get(...)` after `use Http.get;`, `@deprecated(...)`:
+    // the annotation's function.
+    for at in 0..tokens.len() {
+        if txt(at) != "@" || !tokens.get(at + 1).is_some_and(is_ident) {
+            continue;
+        }
+        let mut segs = vec![at + 1];
+        while txt(segs[segs.len() - 1] + 1) == "." && tokens.get(segs[segs.len() - 1] + 2).is_some_and(is_ident) {
+            segs.push(segs[segs.len() - 1] + 2);
+        }
+        let last = *segs.last().unwrap();
+        let name = txt(last).to_string();
+        if segs.len() > 1 {
+            let module = segs[..segs.len() - 1].iter().map(|&s| txt(s)).collect::<Vec<_>>().join(".");
+            refs.remove(&last);
+            lib_calls.remove(&last);
+            remote.insert(segs[segs.len() - 2], (module.clone(), None));
+            remote.insert(last, (module, Some(name)));
+        } else if use_fns.iter().any(|(n, _, _)| *n == name) {
+            // (the pass below links it)
+        } else if let Some(&sym) = functions.get(&name) {
+            remote.remove(&last);
+            refs.insert(last, sym);
+        } else if matches!(name.as_str(), "annotation" | "deprecated") {
+            refs.remove(&last);
+            remote.remove(&last);
+            lib_calls.insert(last, ("Core".to_string(), name));
+        }
+    }
+    // A used function's name (`text(...)`, `xs |> text()`, `text` as a
+    // value) and an alias's prefix (`W.Http`), where nothing nearer has it.
+    for j in 0..tokens.len() {
+        let t = &tokens[j];
+        if t.kind != Kind::Word || refs.contains_key(&j) || (j > 0 && matches!(txt(j - 1), "." | "function" | "call" | "cast")) {
+            continue;
+        }
+        if let Some((name, module, function)) = use_fns.iter().find(|(n, _, _)| *n == t.text) {
+            // (not a named argument `name: value`, nor a map key)
+            if txt(j + 1) == ":" && matches!(txt(j - 1), "(" | "," | "{") {
+                continue;
+            }
+            lib_calls.remove(&j);
+            remote.insert(j, (module.clone(), Some(function.clone())));
+            if name != function {
+                aliased.insert(j);
+            }
+        } else if txt(j + 1) == "." && use_as.iter().any(|(a, _)| *a == t.text) {
+            aliased.insert(j);
+        }
+    }
+    Some(Resolved {
+        other_interfaces: HashMap::new(),
+        tokens,
+        symbols,
+        refs,
+        remote,
+        namespace,
+        uses,
+        use_fns,
+        use_as,
+        aliased,
+        extern_modules,
+        extern_fns,
+        module,
+        functions,
+        shorthand,
+        types,
+        remote_types,
+        lib_types,
+        lib_calls,
+        structs,
+    })
 }
 
 /// `pattern Name(` or `pattern Name<` at item level (after `{`, `}`, `;` or
@@ -2250,6 +2402,31 @@ pub fn pattern_head(tokens: &[Token], i: usize) -> bool {
 
 /// Whether Core exports a pattern `name` (`Ok`, `Error`), known everywhere
 /// by its name.
+/// Whether the name at `j` is called: `f(`, or `f<T, (int) => int>(`.
+fn called_with_types(tokens: &[Token], j: usize) -> bool {
+    let txt = |k: usize| tokens.get(k).map_or("", |t| t.text.as_str());
+    match txt(j + 1) {
+        "(" => true,
+        "<" => {
+            let mut d = 0i32;
+            for k in j + 1..tokens.len() {
+                match txt(k) {
+                    "<" => d += 1,
+                    ">" => d -= 1,
+                    ">>" => d -= 2,
+                    ";" | "{" | "}" => return false,
+                    _ => {}
+                }
+                if d <= 0 {
+                    return d == 0 && txt(k + 1) == "(";
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 pub fn lib_pattern(name: &str) -> bool {
     potion::builtin::modules().iter().any(|m| m.name == "Core" && m.patterns.iter().any(|p| p.export && p.name == name))
 }

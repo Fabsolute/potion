@@ -80,7 +80,7 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 19] = [
+pub const NATIVE_TYPES: [(&str, usize); 20] = [
     ("int", 0),
     ("int64", 0),
     ("float", 0),
@@ -100,11 +100,21 @@ pub const NATIVE_TYPES: [(&str, usize); 19] = [
     ("unknown", 0),
     ("stream", 1),
     ("task", 1),
+    ("node", 0),
 ];
 
 /// The functions the compiler implements itself (checked and compiled by
 /// name): what `native function` may declare.
-pub const NATIVE_FUNCTIONS: [&str; 9] = ["send", "self", "send_after", "cancel_timer", "sleep", "monitor", "demonitor", "link", "unlink"];
+pub const NATIVE_FUNCTIONS: [&str; 10] = ["send", "self", "send_after", "cancel_timer", "sleep", "monitor", "demonitor", "link", "unlink", "annotations"];
+
+/// A module constant's name: `READ`, `MAX_SIZE`, `HTTP2`.
+pub fn const_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_uppercase()) && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Core's native functions that work only after `@`.
+pub const ANNOTATION_FUNCTIONS: [&str; 2] = ["annotation", "deprecated"];
 
 /// The sigils the compiler implements itself, with the type of their
 /// literals: what `native sigil` may declare.
@@ -230,11 +240,53 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
     while p.word("use") {
         let span = p.advance().span;
         let (path, _) = p.path()?;
+        // `use Json.decode;`: a name in lower case is a function of a module.
+        let last = path.rsplit('.').next().unwrap_or_default().to_string();
+        let function = last.starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
+        if function && !path.contains('.') {
+            return Err(CompileError::new(format!("`use {path};`: a function is used with its module, as in `use Json.{path};`"), span));
+        }
+        let mut rename = None;
+        let alias = if p.word("as") && matches!(p.tok_at(1), Some(Tok::Ident(_))) {
+            p.advance();
+            let (name, nspan) = p.ident()?;
+            if function && !name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') {
+                return Err(CompileError::new(format!("a function's name starts with a lower-case letter: `as {}`", lower_first(&name)), nspan));
+            }
+            if !function && !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+                return Err(CompileError::new(format!("the name of a namespace or module starts with an upper-case letter: `as {}`", upper_first(&name)), nspan));
+            }
+            if !function && name.contains('.') {
+                return Err(CompileError::new("`as` gives one name, without dots", nspan));
+            }
+            if !function {
+                rename = Some(name.clone());
+            }
+            name
+        } else {
+            last.clone()
+        };
         p.expect(Tok::Semi)?;
-        if uses.iter().any(|u: &Use| u.path == path) {
+        // `use Shop.Web as W;`: a namespace or module by another name.
+        if let Some(r) = rename {
+            if let Some(prev) = uses.iter().find(|u: &&Use| u.rename.as_deref() == Some(r.as_str())) {
+                return Err(CompileError::new(format!("`{r}` is already a name of `{}` (line {})", prev.path, prev.span.line), span));
+            }
+            uses.push(Use { path, function: None, rename: Some(r), span, used: false, known: true });
+            continue;
+        }
+        if function {
+            let module = path[..path.len() - last.len() - 1].to_string();
+            if let Some(prev) = uses.iter().find(|u: &&Use| u.function.as_ref().is_some_and(|(_, a)| *a == alias)) {
+                return Err(CompileError::new(format!("`{alias}` is already used (line {}): name one of them with `as`", prev.span.line), span));
+            }
+            uses.push(Use { path: module, function: Some((last, alias)), rename: None, span, used: false, known: true });
+            continue;
+        }
+        if uses.iter().any(|u: &Use| u.path == path && u.function.is_none() && u.rename.is_none()) {
             return Err(CompileError::new(format!("`use {path};` is written twice"), span));
         }
-        uses.push(Use { path, span, used: false, known: true });
+        uses.push(Use { path, function: None, rename: None, span, used: false, known: true });
     }
     if p.word("namespace") {
         return Err(CompileError::new("`namespace` comes first in a file, before any `use`", p.span()));
@@ -306,6 +358,9 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             continue;
         }
         let at_extern_server = !partial && p.at_extern_server();
+        if *p.peek() == Tok::Const || (*p.peek() == Tok::Export && p.tok_at(1) == Some(&Tok::Const)) {
+            return Err(CompileError::new("a constant goes in the body of a `module`, `struct` or `server`: `module Limits { export const MAX = 100; }`, used as `Limits.MAX`", p.span()));
+        }
         if !at_struct && !at_server && !at_supervisor && !at_interface && !at_extern_server && !matches!(p.peek(), Tok::Module | Tok::Pure) {
             break;
         }
@@ -341,7 +396,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             s.uses = uses.clone();
             // The file's namespace stays visible inside the struct.
             if let Some(ns) = &namespace {
-                s.uses.push(Use { path: ns.clone(), span: s.span, used: true, known: true });
+                s.uses.push(Use { path: ns.clone(), function: None, rename: None, span: s.span, used: true, known: true });
             }
             s.private_to = Some(d.name.clone());
             if let Some(prev) = decls.iter().find(|m| m.name == s.name) {
@@ -433,6 +488,8 @@ pub fn extern_file(span: Span, externs: Vec<ExternModule>, sql_externs: Vec<crat
         implements: Vec::new(),
         tests: Default::default(),
         docs: Default::default(),
+        annotations: Vec::new(),
+        consts: Vec::new(),
         lib: false,
     }
 }
@@ -534,14 +591,18 @@ fn attach_docs(tokens: &[Token], decls: &mut [Module]) -> Vec<Span> {
             let span = if d.span.line == line {
                 Some(d.span)
             } else {
+                // (A function's annotations come between its `///` lines and it.)
+                let annotated = |f: &Function| d.annotations.iter().find(|a| a.target == AnnotationTarget::Function(f.name.clone())).map(|a| a.span);
                 d.functions
                     .iter()
                     .chain(&d.natives)
-                    .map(|f| f.span)
-                    .chain(d.types.iter().map(|t| t.span))
-                    .chain(d.patterns.iter().map(|p| p.span))
-                    .chain(d.sigils.iter().map(|s| s.span))
-                    .find(|s| s.line == line)
+                    .map(|f| (f.span, annotated(f).unwrap_or(f.span).line))
+                    .chain(d.types.iter().map(|t| (t.span, t.span.line)))
+                    .chain(d.patterns.iter().map(|p| (p.span, p.span.line)))
+                    .chain(d.sigils.iter().map(|s| (s.span, s.span.line)))
+                    .chain(d.consts.iter().map(|c| (c.span, c.span.line)))
+                    .find(|(_, l)| *l == line)
+                    .map(|(s, _)| s)
             };
             span.map(|s| (d, s))
         });
@@ -638,12 +699,17 @@ pub fn unknown_type(name: &str) -> String {
     )
 }
 
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_lowercase().chain(c).collect()).unwrap_or_default()
+}
+
 fn upper_first(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()
 }
 
-const BUILTIN_TYPES: [&str; 17] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "ref", "regex", "unknown", "stream", "task"];
+const BUILTIN_TYPES: [&str; 18] = ["int", "int64", "float", "bool", "void", "atom", "string", "bytes", "list", "map", "pid", "server", "ref", "regex", "unknown", "stream", "task", "node"];
 
 /// Replaces `type` names with their definitions everywhere in the file, and
 /// checks every union.
@@ -864,7 +930,7 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
     fn expr(e: &mut Expr, fix: &mut dyn FnMut(&mut Type, Span) -> Result<()>) -> Result<()> {
         let span = e.span;
         match &mut e.kind {
-            ExprKind::Cast(t, _) => fix(t, span)?,
+            ExprKind::Cast(t, _) | ExprKind::Typed(_, t) => fix(t, span)?,
             ExprKind::TypeArgs(_, ts) => {
                 for t in ts.iter_mut() {
                     fix(t, span)?;
@@ -957,6 +1023,18 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
     for s in module.sigils.iter_mut() {
         f(&mut s.ty, s.span, &[])?;
     }
+    for a in module.annotations.iter_mut() {
+        for t in a.type_args.iter_mut() {
+            f(t, a.span, &[])?;
+        }
+    }
+    for c in module.consts.iter_mut() {
+        if let Some(t) = &mut c.ty {
+            f(t, c.span, &[])?;
+        }
+        let mut ffix = |t: &mut Type, span: Span| f(t, span, &[]);
+        expr(&mut c.value, &mut ffix)?;
+    }
     let tparams = module.type_params.clone();
     for (t, span) in module.implements.iter_mut() {
         f(t, *span, &tparams)?;
@@ -1002,6 +1080,8 @@ struct Parser {
     in_typed: bool,
     /// Reading a file of lib/.
     lib: bool,
+    /// In `module "Potion.x@" { }`: functions may be named by a string.
+    runtime_module: bool,
     /// Inside an `interface`: a signature with no clauses under it is a
     /// function each implementation writes (`required` is then set).
     in_interface: bool,
@@ -1060,7 +1140,7 @@ fn body_calls(body: &mut [Stmt], block: &str, own: &[String]) -> Result<()> {
 
 impl Parser {
     fn new(tokens: Vec<Token>, in_server: bool) -> Parser {
-        Parser { tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false, type_depth: 0, deep_types: Vec::new() }
+        Parser { tokens, pos: 0, in_server, partial_struct: false, extern_server: false, cond_memo: std::collections::HashMap::new(), assign_at: None, extra: Vec::new(), in_typed: false, in_interface: false, bounds: Vec::new(), numbers: Vec::new(), allow_bounds: false, iface_target: String::new(), required: false, current_fn: String::new(), lib: false, runtime_module: false, type_depth: 0, deep_types: Vec::new() }
     }
 
     /// `user?` as a value: the lexer keeps a `?` right after a name in the
@@ -1337,6 +1417,23 @@ impl Parser {
         ok.then_some(end)
     }
 
+    /// `@Http.get("/orders/{id}")`, `@annotation<Field>`, `@deprecated("...")`
+    /// lines (their target is set by the caller).
+    fn annotations(&mut self) -> Result<Vec<Annotation>> {
+        let mut out = Vec::new();
+        while *self.peek() == Tok::At {
+            let span = self.advance().span;
+            if !matches!(self.peek(), Tok::Ident(_)) {
+                return Err(self.unexpected("the name of an annotation after `@`, as in `@deprecated(\"use f2\")`"));
+            }
+            let (name, _) = self.path()?;
+            let type_args = if *self.peek() == Tok::Lt { self.type_args()? } else { Vec::new() };
+            let args = if self.eat(&Tok::LParen) { self.args()? } else { Vec::new() };
+            out.push(Annotation { target: AnnotationTarget::Function(String::new()), name, type_args, args, span });
+        }
+        Ok(out)
+    }
+
     /// `<T, U>` of a call.
     fn type_args(&mut self) -> Result<Vec<Type>> {
         self.expect(Tok::Lt)?;
@@ -1391,7 +1488,10 @@ impl Parser {
                 None => return Err(CompileError::new(format!("`module \"{full}\"`: a module of the run time is named `\"Potion.<name>@\"`"), nspan)),
             };
             self.expect(Tok::LBrace)?;
-            return self.module_body(name, span, pure, None, Vec::new());
+            self.runtime_module = true;
+            let body = self.module_body(name, span, pure, None, Vec::new());
+            self.runtime_module = false;
+            return body;
         }
         let (name, _) = self.ident()?;
         if *self.peek() == Tok::Colon {
@@ -1550,22 +1650,25 @@ impl Parser {
         }
         self.expect(Tok::LParen)?;
         let mut fields: Vec<StructField> = Vec::new();
+        let mut field_annotations: Vec<Annotation> = Vec::new();
         while *self.peek() != Tok::RParen {
+            // `@Json.name("created_at") created: DateTime`.
+            let mut anns = self.annotations()?;
             if !(matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Colon)) {
                 return Err(self.unexpected("a field (`name: type`)"));
             }
             let (fname, fspan) = self.ident()?;
+            for a in anns.iter_mut() {
+                a.target = AnnotationTarget::Field(fname.clone());
+            }
+            field_annotations.extend(anns);
             self.advance();
             if fields.iter().any(|f| f.name == fname) {
                 return Err(CompileError::new(format!("field `{fname}` is declared twice"), fspan));
             }
             let ty = self.ty()?;
             let default = if self.eat(&Tok::Assign) { Some(self.expr()?) } else { None };
-            if *self.peek() == Tok::At && (server || self.extern_server) {
-                return Err(CompileError::new(format!("annotations say how a struct is read and written as JSON, and {} {kind} is not", if self.extern_server { "an" } else { "a" }), self.span()));
-            }
-            let annotations = self.annotations()?;
-            fields.push(StructField { name: fname, ty, default, annotations, span: fspan });
+            fields.push(StructField { name: fname, ty, default, span: fspan });
             if !self.eat(&Tok::Comma) {
                 break;
             }
@@ -1607,28 +1710,8 @@ impl Parser {
         m.type_defaults = type_defaults;
         m.parens = true;
         m.implements = implements;
+        m.annotations.splice(0..0, field_annotations);
         Ok(m)
-    }
-
-    /// `@json("firstName") @min(18)` after a field's type and default.
-    fn annotations(&mut self) -> Result<Vec<Annotation>> {
-        let mut out: Vec<Annotation> = Vec::new();
-        while *self.peek() == Tok::At {
-            let span = self.advance().span;
-            let (name, at) = self.ident()?;
-            let Some(kind) = AnnotationKind::ALL.into_iter().find(|k| k.name() == name) else {
-                let known: Vec<String> = AnnotationKind::ALL.iter().map(|k| format!("`@{}`", k.name())).collect();
-                return Err(CompileError::new(format!("unknown annotation `@{name}`: a field takes {}", known.join(", ")), at));
-            };
-            if out.iter().any(|a| a.kind == kind) {
-                return Err(CompileError::new(format!("`@{name}` is given twice"), at));
-            }
-            self.expect(Tok::LParen)?;
-            let arg = self.expr()?;
-            self.expect(Tok::RParen)?;
-            out.push(Annotation { kind, arg, span });
-        }
-        Ok(out)
     }
 
     /// `supervisor App(strategy: #one_for_one) { child cache = Cache(); child payments = Payments; }`
@@ -1719,6 +1802,8 @@ impl Parser {
             implements: Vec::new(),
             tests: Default::default(),
             docs: Default::default(),
+            annotations: Vec::new(),
+            consts: Vec::new(),
             lib: false,
         })
     }
@@ -1799,7 +1884,24 @@ impl Parser {
                 let message = self.ty()?;
                 self.expect(Tok::Gt)?;
                 self.expect(Tok::LParen).map_err(|_| self.unexpected("`()` after a topic: `Topic<string, ChatMsg>()`"))?;
-                self.expect(Tok::RParen).map_err(|_| self.unexpected("`)`: a topic takes no values"))?;
+                // `(all_nodes: true)`: published on every connected node.
+                let mut all_nodes = false;
+                if *self.peek() != Tok::RParen {
+                    let at = self.span();
+                    let named_all = self.word("all_nodes") && self.tok_at(1) == Some(&Tok::Colon);
+                    if !named_all {
+                        return Err(CompileError::new("a topic takes only `all_nodes`, as in `Topic<string, ChatMsg>(all_nodes: true)`", at));
+                    }
+                    self.advance();
+                    self.advance();
+                    all_nodes = match self.peek() {
+                        Tok::True => true,
+                        Tok::False => false,
+                        _ => return Err(CompileError::new("`all_nodes` is `true` or `false`, as in `Topic<string, ChatMsg>(all_nodes: true)`", self.span())),
+                    };
+                    self.advance();
+                }
+                self.expect(Tok::RParen).map_err(|_| self.unexpected("`)`: a topic takes only `all_nodes: true`"))?;
                 let (cname, named) = if self.word("as") {
                     self.advance();
                     let (n, nspan) = self.ident()?;
@@ -1837,7 +1939,7 @@ impl Parser {
                     body: Vec::new(),
                     span: cspan,
                 });
-                sup.children.push(Child { name: cname, ty: "Topic".into(), named, keys: Vec::new(), manual: false, idle_timeout: None, topic: Some(ty), supervisor: None, extern_server: false, span: cspan });
+                sup.children.push(Child { name: cname, ty: "Topic".into(), named, keys: Vec::new(), manual: false, idle_timeout: None, topic: Some(ty), all_nodes, supervisor: None, extern_server: false, span: cspan });
                 continue;
             }
             let mut value = self.expr()?;
@@ -1929,7 +2031,7 @@ impl Parser {
                 body: vec![Stmt::Return { value: Some(value), span: cspan }],
                 span: cspan,
             });
-            sup.children.push(Child { name: cname, ty, named, keys, manual, idle_timeout, topic: None, supervisor: None, extern_server: false, span: cspan });
+            sup.children.push(Child { name: cname, ty, named, keys, manual, idle_timeout, topic: None, all_nodes: false, supervisor: None, extern_server: false, span: cspan });
         }
         self.expect(Tok::RBrace)?;
         if sup.children.is_empty() {
@@ -1969,7 +2071,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            patterns: Vec::new(), sigils: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(), lib: false,
+            patterns: Vec::new(), sigils: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(), annotations: Vec::new(), consts: Vec::new(), lib: false,
         })
     }
 
@@ -1983,7 +2085,55 @@ impl Parser {
         let mut patterns: Vec<PatternDecl> = Vec::new();
         let mut sigils: Vec<SigilDecl> = Vec::new();
         let mut tests: Vec<TestBlock> = Vec::new();
+        let mut annotations: Vec<Annotation> = Vec::new();
+        let mut consts: Vec<ConstDecl> = Vec::new();
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
+            // `export const READ = 0b100;`, `const TIMEOUT: float = 5;`.
+            if *self.peek() == Tok::Const || (*self.peek() == Tok::Export && self.tok_at(1) == Some(&Tok::Const)) {
+                let export = self.eat(&Tok::Export);
+                self.advance();
+                let span = self.span();
+                let Tok::Ident(cname) = self.peek().clone() else {
+                    return Err(self.unexpected("the constant's name, in capitals: `const MAX_SIZE = 100;`"));
+                };
+                self.advance();
+                if !const_name(&cname) {
+                    return Err(CompileError::new(format!("a constant's name is in capitals, digits and `_`: `{}`", cname.to_uppercase()), span));
+                }
+                if let Some(prev) = consts.iter().find(|c| c.name == cname) {
+                    return Err(CompileError::new(format!("constant `{cname}` is also at line {}", prev.span.line), span));
+                }
+                let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
+                self.expect(Tok::Assign)?;
+                let value = self.expr()?;
+                self.expect(Tok::Semi)?;
+                consts.push(ConstDecl { name: cname, ty, value, export, used: true, span });
+                continue;
+            }
+            // `@get("/orders")` above a function.
+            if *self.peek() == Tok::At {
+                let mut anns = self.annotations()?;
+                let k = usize::from(*self.peek() == Tok::Export);
+                let function = matches!(self.tok_at(k), Some(Tok::Function | Tok::Pure))
+                    || ["native", "inline", "portable", "call", "cast"].iter().any(|w| self.word_at(k, w))
+                    || (self.word_at(k, "receive") && self.tok_at(k + 1) == Some(&Tok::LParen));
+                if !function {
+                    return Err(self.unexpected("a function after its annotations (an annotation goes on a function, or on a struct's field)"));
+                }
+                let mut f = self.function()?;
+                for a in anns.iter_mut() {
+                    a.target = AnnotationTarget::Function(f.name.clone());
+                }
+                annotations.extend(anns);
+                if f.native {
+                    natives.push(f);
+                    continue;
+                }
+                f.pure |= pure;
+                functions.push(f);
+                functions.append(&mut self.extra);
+                continue;
+            }
             // `test "name" { ... }`: `test` is a word only before a string.
             if self.word("test") && matches!(self.tok_at(1), Some(Tok::Str(_) | Tok::Template(_))) {
                 let tspan = self.advance().span;
@@ -2202,7 +2352,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations,
-            patterns, sigils, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(), lib: false,
+            patterns, sigils, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(), annotations, consts, lib: false,
         })
     }
 
@@ -2554,10 +2704,7 @@ impl Parser {
                     self.span(),
                 ));
             }
-            if *self.peek() == Tok::At {
-                return Err(CompileError::new("an extern struct has no JSON form, so its fields have no annotations", self.span()));
-            }
-            fields.push(StructField { name: fname, ty, default: None, annotations: Vec::new(), span: fspan });
+            fields.push(StructField { name: fname, ty, default: None, span: fspan });
             if !self.eat(&Tok::Comma) {
                 break;
             }
@@ -2752,7 +2899,14 @@ impl Parser {
             "receive".to_string()
         } else {
             self.expect(Tok::Function)?;
-            self.ident()?.0
+            // `export function "get@"(...)`: in a module of the run time, a
+            // function generated code calls by a name no program can write.
+            if let (Tok::Str(name), true) = (self.peek().clone(), self.runtime_module) {
+                self.advance();
+                name
+            } else {
+                self.ident()?.0
+            }
         };
         if handler.is_some() && (pure || inline) {
             return Err(CompileError::new("a server's `call`, `cast` and `receive` cannot be `pure` or `inline`", span));
@@ -2817,7 +2971,7 @@ impl Parser {
         let mut clauses = Clauses::None;
         let mut body = if native {
             self.expect(Tok::Semi).map_err(|_| self.unexpected("`;`: a `native function` has no body"))?;
-            if !NATIVE_FUNCTIONS.contains(&name.as_str()) {
+            if !NATIVE_FUNCTIONS.contains(&name.as_str()) && !ANNOTATION_FUNCTIONS.contains(&name.as_str()) {
                 return Err(CompileError::new(format!("the compiler has no built-in function `{name}`"), span));
             }
             Vec::new()
@@ -3363,14 +3517,28 @@ impl Parser {
             // type `(int, string) => bool`; `((int) => int)` groups.
             let mut items = Vec::new();
             let mut comma = false;
+            let mut rest = None;
             while *self.peek() != Tok::RParen {
-                items.push(self.ty()?);
+                // `(..., Request) => Reply`: any further parameters.
+                if *self.peek() == Tok::Ellipsis {
+                    let at = self.advance().span;
+                    if rest.is_some() {
+                        return Err(CompileError::new("a function type has at most one `...`", at));
+                    }
+                    rest = Some(at);
+                    items.push(Type::Rest);
+                } else {
+                    items.push(self.ty()?);
+                }
                 comma = self.eat(&Tok::Comma);
                 if !comma {
                     break;
                 }
             }
             self.expect(Tok::RParen)?;
+            if let (Some(at), false) = (rest, *self.peek() == Tok::FatArrow) {
+                return Err(CompileError::new("`...` stands for parameters of a function type, as in `(..., Request) => Reply`", at));
+            }
             if self.eat(&Tok::FatArrow) {
                 if items.contains(&Type::Void) {
                     return Err(CompileError::new("a function cannot take a `void` parameter", span));
@@ -3409,6 +3577,7 @@ impl Parser {
             "string" => Ok(Type::String),
             "bytes" => Ok(Type::Bytes),
             "regex" => Ok(Type::Native("regex".into(), Vec::new())),
+            "node" => Ok(Type::Native("node".into(), Vec::new())),
             "unknown" => Ok(Type::unknown()),
             "list" => {
                 if !self.eat(&Tok::Lt) {
@@ -3998,7 +4167,7 @@ impl Parser {
             Tok::Int(_) | Tok::Float(_) | Tok::Minus => {
                 let lo = self.number_literal()?;
                 if self.eat(&Tok::DotDot) {
-                    let hi = self.number_literal()?;
+                    let hi = self.range_bound()?;
                     return Ok(Pattern::Range(lo, hi, start));
                 }
                 Ok(Pattern::Literal(lo))
@@ -4040,6 +4209,16 @@ impl Parser {
             Tok::Sql(_) => Err(CompileError::new("a `sql\"...\"` query is not a pattern", self.span())),
             _ => {
                 let (name, span) = self.ident().map_err(|_| self.unexpected("a pattern (a name, `_`, a literal, `(`, `[` or `{`)"))?;
+                // `Files.READ`, `MIN..MAX`: constants, compared with their
+                // values (see `crate::consts`).
+                if *self.peek() == Tok::Dot || (const_name(&name) && *self.peek() == Tok::DotDot) {
+                    let e = self.const_path(name, span)?;
+                    if self.eat(&Tok::DotDot) {
+                        let hi = self.range_bound()?;
+                        return Ok(Pattern::Range(e, hi, start));
+                    }
+                    return Ok(Pattern::Equal(e));
+                }
                 let p = if name == "_" { Pattern::Skip } else { self.name_pattern(name, span)? };
                 if self.eat(&Tok::Colon) {
                     let ty = self.ty()?;
@@ -4060,6 +4239,32 @@ impl Parser {
             ));
         }
         Ok(Pattern::Name(name, span))
+    }
+
+    /// The end of a range pattern: a number, or a constant (`1..MAX`).
+    fn range_bound(&mut self) -> Result<Expr> {
+        if let Tok::Ident(name) = self.peek().clone() {
+            let span = self.advance().span;
+            return self.const_path(name, span);
+        }
+        self.number_literal()
+    }
+
+    /// A constant in a pattern, after its first name: `READ`, `Files.READ`,
+    /// `Shop.Files.READ` (a `Var`, or a `Field` of its module).
+    fn const_path(&mut self, first: String, span: Span) -> Result<Expr> {
+        let mut parts = vec![first];
+        while self.eat(&Tok::Dot) {
+            parts.push(self.ident()?.0);
+        }
+        let last = parts.pop().expect("one name");
+        if !const_name(&last) {
+            return Err(CompileError::new(format!("`{last}` is no constant: a constant in a pattern is in capitals, as `Files.READ`"), span));
+        }
+        if parts.is_empty() {
+            return Ok(Expr::new(ExprKind::Var(last), span));
+        }
+        Ok(Expr::new(ExprKind::Field(Box::new(Expr::new(ExprKind::Var(parts.join(".")), span)), last), span))
     }
 
     /// `5`, `-1.5`: a number literal in a pattern.

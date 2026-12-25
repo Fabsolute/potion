@@ -1,0 +1,25 @@
+module Main {
+    function name((name, _): (string, int)): string -> name;
+    function price((_, price): (string, int)): int -> price;
+
+    export function main() {
+        const drinks = [("coffee", 35), ("tea", 25), ("juice", 30), ("tea", 25)];
+        const prices = List.map(drinks, price);
+
+        IO.println("dearest: ${List.max(prices) |> Option.unwrap_or(0)}");
+        IO.println("any over 30: ${List.any(prices, (p) => p > 30)}");
+        IO.println("all over 30: ${List.all(prices, (p) => p > 30)}");
+
+        const names = drinks
+            |> List.unique()
+            |> List.sort_by(price)
+            |> List.take(2)
+            |> List.map(name)
+            |> String.join(", ");
+        IO.println("cheapest: ${names}");
+
+        for (const (i, drink) in List.zip([1, 2, 3], drinks)) {
+            IO.println("${i}. ${name(drink)}");
+        }
+    }
+}

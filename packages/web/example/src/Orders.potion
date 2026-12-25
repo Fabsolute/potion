@@ -1,4 +1,4 @@
-use PotionWeb;
+use Web;
 
 /// `/orders`: each function answers a method on the collection or on one
 /// order; the ones it does not write give a 405.

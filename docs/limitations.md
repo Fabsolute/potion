@@ -3,7 +3,8 @@
 Potion is young. Things that do not exist yet:
 
 - Generic functions (also with constraints) cannot be pure. Built-in types cannot
-  implement interfaces. A parameter pattern in a function's
+  implement interfaces (lists, maps and streams implement only the lib's
+  `Iterable`). A parameter pattern in a function's
   own head must fit every value of its type; to choose between cases,
   write the function as [clauses](language.md#clauses-and---bodies).
   `==id` takes only a variable (no `==f(x)`, `>10` or `!=id`).
@@ -19,7 +20,7 @@ Potion is young. Things that do not exist yet:
   does not exist (use `c ? a : b`, or `match`).
 - Pure functions have numbers, booleans, atoms, strings, bytes, tuples,
   unions, structs, lists, recursive types, loops, `match` and JSON, but not yet
-  maps, lambdas, streams or `bytes[...]` patterns (see
+  maps, lambdas, streams, `try`, `defer` or `bytes[...]` patterns (see
   [what works in pure functions](pure-functions.md#what-works-in-pure-functions)).
 - Values never change: `user.age = 37;` puts a changed copy into `user`,
   and other variables holding the old value keep it. A list cannot be
@@ -43,7 +44,7 @@ Potion is young. Things that do not exist yet:
 - `potion publish` needs Elixir's Mix (and the Hex archive) and publishes
   public packages only: there is no `--organization` or `--replace`;
   reverting a version is `mix hex.publish --revert` in the package's folder.
-- `///` documents declarations, functions and `type`s only: not a
+- `///` documents declarations, functions, `type`s and `pattern`s only: not a
   struct's fields, a function's parameters or an `extern` function. Code
   in the documentation is not run as a test, and `potion doc` writes one
   set of pages, without versions.
@@ -70,9 +71,6 @@ Potion is young. Things that do not exist yet:
   `bool`, `string`, `bytes` and lists of these, and Erlang or Elixir code reaches them only through an exported
   pure function. A wrong declaration is found when cargo builds the NIF,
   not by `potion check` or the editor.
-- Generics have no constraints (`T: number`), no explicit type arguments
-  (`first<int>(...)`), and pure functions cannot be generic.
-- Pure functions have no maps, lambdas or `try` yet.
 - Reading a missing map key with `m[k]` raises `{badkey, Key}`; `Map.get`
   and `Map.get_or` do not.
 
@@ -89,8 +87,6 @@ Behaviour to be aware of:
   `add(x: int, y: int)` called as `add(1.5, 2)` returns `3.5`. Pure functions raise `badarg` in the default mode.
 - Results of extern functions are checked at run time, which costs time
   proportional to the size of a list result. `unchecked` turns it off.
-- Code after an `if` without `else` is copied into each branch, so many
-  `if`s in a row make the generated code grow.
 - With `--emit-erl`, a Potion function with the name of an Erlang BIF
   (`error/1`, `trunc/1`) is called instead of the BIF in the `.erl` output.
   The `.beam` is not affected.

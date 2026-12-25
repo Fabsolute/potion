@@ -1,0 +1,88 @@
+namespace Web;
+
+extern elixir module Bandit {
+    unchecked function start_link(options: [plug: (Conn, unknown) => Conn, port: int, display_plug: atom, startup_log: #info | bool]): Result<pid<void>, unknown>;
+}
+
+extern elixir module ThousandIsland {
+    unchecked function listener_info(server: atom): Result<(unknown, int), unknown> | #error;
+}
+
+extern elixir module Plug.Conn as PlugConn {
+    struct Conn(method: string, path_info: list<string>, query_string: string, req_headers: list<(string, string)>);
+    unchecked function read_body(conn: Conn, options: [length: int]): (#ok, string, Conn) | (#more, string, Conn) | (#error, unknown);
+    unchecked function merge_resp_headers(conn: Conn, headers: map<string, string>): Conn;
+    unchecked function send_resp(conn: Conn, status: int, body: string): Conn;
+}
+
+extern elixir module URI {
+    unchecked function decode_query(query: string): map<string, string>;
+}
+
+/// A web server on Bandit: each request, its body read whole, goes to
+/// `handler`, and the reply goes back. Under a supervisor
+/// (`WebServer(port: 4000, handler: Api.handler()) as Web;`), or on its
+/// own, `WebServer.start(port: 4000, handler: ...)`.
+///
+/// A body over 8 MB is a 413, and a `raise` in the handler a 500, which
+/// Bandit logs.
+extern server WebServer(port: int = 4000, handler: Http.Handler) {
+    function start(state: WebServer, name: atom): Result<pid<void>, unknown> {
+        const handler = state.handler;
+        return Bandit.start_link([
+            plug: (conn: Conn, options: unknown): Conn => call(handler, conn),
+            port: state.port,
+            display_plug: #"Elixir.Web",
+            startup_log: #info,
+        ]);
+    }
+
+    /// The port the server listens on: the one it was given, or the one
+    /// the system chose for port 0.
+    export function port(server: atom): int {
+        return match (ThousandIsland.listener_info(server)) {
+            Ok((_, port)) -> port,
+            _ -> raise "the web server is not listening",
+        };
+    }
+
+    // Each request: its body read, then the handler's reply sent.
+    function call(handler: Http.Handler, conn: Conn): Conn {
+        return match (PlugConn.read_body(conn, [length: 8_000_000])) {
+            (#ok, body, read) -> answer(handler, read, body),
+            (#more, _, read) -> send(read, Http.response(Http.error(413, "the body is larger than 8 MB"))),
+            (#error, _) -> raise "the body could not be read",
+        };
+    }
+
+    function answer(handler: Http.Handler, conn: Conn, body: string): Conn {
+        const req = Request(
+            method: conn.method,
+            path: conn.path_info,
+            query: URI.decode_query(conn.query_string),
+            headers: headers(conn.req_headers, {}),
+            body: body
+        );
+        return send(conn, Http.response(handler(req)));
+    }
+
+    // Plug gives header names in lower case; a name given twice has its
+    // values joined.
+    function headers(pairs: list<(string, string)>, acc: map<string, string>): map<string, string> {
+        return match (pairs) {
+            [] -> acc,
+            [(name, value), ...rest] -> headers(rest, {...acc, [name]: joined(Map.get(acc, name), value)}),
+        };
+    }
+
+    function joined(before: Option<string>, value: string): string {
+        return match (before) {
+            Ok(text) -> "${text}, ${value}",
+            #none -> value,
+        };
+    }
+
+    function send(conn: Conn, r: Response): Conn {
+        return PlugConn.send_resp(PlugConn.merge_resp_headers(conn, r.headers), r.status, r.body);
+    }
+}

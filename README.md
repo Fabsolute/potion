@@ -66,6 +66,7 @@ cd ../application && potion repl             # the prompt, with the application 
 - [Erlang and Elixir interop](docs/interop.md): `extern`, calling Potion from Erlang and Elixir
 - [SQL queries](docs/sql.md): `sql"..."` with parameters, merging queries, the `[sql]` schema, each query checked against it, `extern sql` functions and types, running queries on a database (`App.Db.all<User>(sql"...")`, `one`, `run`, `transaction`, `SqlDatabase`)
 - [packages/postgres](packages/postgres): the Postgres package, a pool of connections for these queries
+- [Nodes](docs/nodes.md): one program on several Erlang nodes, `--name`, `Node.connect`, `App.on(node).Orders`
 - [Projects](docs/projects.md): `potion.toml`, Hex dependencies, `.erl` and `.ex` files
 - [Command line](docs/cli.md)
 - [How the compiler works](docs/internals.md)
@@ -80,6 +81,7 @@ cd ../application && potion repl             # the prompt, with the application 
 |---|---|
 | [examples/Shapes.potion](examples/Shapes.potion), [Geometry.potion](examples/Geometry.potion) | calls between modules |
 | [examples/Big.potion](examples/Big.potion) | `int` and `int64` |
+| [examples/Constants.potion](examples/Constants.potion) | `const READ = 0b100;` in a module and a struct: made of other constants, with a type, in patterns, guards, ranges, `after`, defaults and a pure function; a struct, a map and a regular expression as constants |
 | [examples/Bits.potion](examples/Bits.potion) | bit operations: `&`, `\|`, `^`, `~`, `<<`, `>>`, `0b1010` literals, `\|=` and `&= ~flag`, colors packed in one number, flags tested in guards, a masked 32-bit hash in a pure function, `int64` `<<` raising `int_overflow`, `Int.to_string(n, base: 16)` |
 | [examples/Pure.potion](examples/Pure.potion), [Crypto.potion](examples/Crypto.potion) | pure functions compiled to Rust |
 | [examples/PureInt.potion](examples/PureInt.potion) | `int` in pure functions: 64-bit in Rust, the BEAM copy where a number does not fit (resuming a self tail call), 128-bit `a * b % m` |
@@ -111,9 +113,11 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Iterables.potion](examples/Iterables.potion) | `Iterable<Item>`: `for`, `[x in page -> v]` and `{x in page -> k: v}` over structs that implement it (`iterate` gives a stream), an endless one with `break`, `xs: Iterable<int>` taking lists, streams and structs, `<T: Iterable<int>>`, a map's pairs |
 | [examples/Constraints.potion](examples/Constraints.potion) | Constraints on type parameters: `<T: number>` arithmetic and casts, `<T: Money>` with `T.empty()` and `m.add(x)`, `<T: Money & Named>` |
 | [examples/ServerInterfaces.potion](examples/ServerInterfaces.potion) | Interfaces and servers: `interface Store for server { call ...; cast ...; }`, a server implementing an ordinary interface, `list<Describe>` of structs and servers |
-| [examples/JsonAnnotations.potion](examples/JsonAnnotations.potion) | annotations on struct fields: other JSON keys (`@json("firstName")`) and checks (`@min`, `@max`, `@min_length`, `@max_length`), native in pure functions |
 | [examples/JsonData.potion](examples/JsonData.potion) | JSON: `Json.decode<list<Customer>>(text)` with errors naming the place, `Json.encode(value)`, free-form `Json`; explicit type arguments `f<T>(...)` |
+| [examples/JsonNames.potion](examples/JsonNames.potion) | JSON keys other than the field names: `@Json.name("full_name")` on a field (or `@name(...)` after `use Json.name;`), read in a pure function, written back, and an error naming `address.zip_code` |
+| [examples/JsonChecks.potion](examples/JsonChecks.potion) | checks on struct fields made by `Json.decode` (`@Json.min`, `@Json.max`, `@Json.min_length`, `@Json.max_length`), native in pure functions |
 | [examples/JsonBodies.potion](examples/JsonBodies.potion) | `<T: json>`: one `body<T>` reads a request's body as any type with a JSON form, `json<T>` writes one with a default status, `T` passed on, `Page<T>` and `Option<T>` of it |
+| [examples/nodes](examples/nodes) | One program on two nodes: `potion start --name shop@127.0.0.1`, then from a second node `Node.connect`, `App.on(node).Orders` (a call, casts and a `send_after` to the other node's server), `Node.name`, `Node.self()`, servers opened per key on the other node (`App.on(node).Basket("ada")`, `.keys()`, `.find(...)`), a topic on all nodes (`Topic<string, string>(all_nodes: true)`, heard from the other node), `try` around a call to a node that may be gone (`src/Office.potion`) |
 | [examples/sql](examples/sql) | SQL queries: `sql"..."` over several lines, `${...}` parameters (an `Option` as NULL, an enum, an array), parts merged in with `?:` and `match`, text from a user that stays a value; `[sql]` in potion.toml with the tables in `migrations/`, each query checked against them (a left join whose columns can be NULL); an extension's `similarity` and Postgres's `inet` declared in `extern sql` (`src/Sql.potion`); an `Email` struct stored as its text with `SqlValue<string>`; pgvector's `vector(3)` and a domain whose columns take structs, `type vector(3) as Taste;` and `type email_address as Email;` (`src/Profiles.potion`); `Sql.text`; running queries on a database, a stand-in for a package's extern server that implements `SqlDatabase`: `App.Db.all<Customer>(sql"...")` with its columns checked against the struct, `one<Option<int>>`, `run`, a `transaction` that rolls back on a `SqlError` (`src/Accounts.potion`); `potion migrate` applying `migrations/` through that stand-in, a file per transaction in its `migration_transaction`; `Sql.declared_types()` |
 | [packages/web/example](packages/web/example) | JSON APIs on the `potion_web` package ([packages/web](packages/web)): a `Controller` struct per path name (`index`, `show`, `create`, `update`, `delete`, the others a 405), `Router.routes({"orders": Orders(store), ...})`, `Http.body<OrderInput>(req)?` (a 422 on bad JSON), `Http.json(order, status: 201)`, the user from `Auth.user(req)?`, middleware piped on (`|> Http.logged() |> Http.cors("*")`), `WebServer(port: ..., handler: ...) as Web` on Bandit under the supervisor; a test over real HTTP requests (`test/api.test.potion`) |
 | [examples/Regexes.potion](examples/Regexes.potion) | regular expressions: `r"(\d+)"` literals checked at build time, flags (`r"^tea"i`), `Regex.find_all` / `captures` / `replace` / `split`, `Regex.parse` |
@@ -128,6 +132,8 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Topics.potion](examples/Topics.potion) | `Topic<K, M>`: `join`, `publish`, `leave`, `members` for many processes |
 | [examples/Monitors.potion](examples/Monitors.potion) | `monitor` and `demonitor`: `Down<K>` messages taken with `Core`'s `Down(key, reason)` pattern, `ExitReason` with `Crash(why)` |
 | [examples/Lambdas.potion](examples/Lambdas.potion) | lambdas, function types, closures, `List.map` / `filter` / `reduce` |
+| [examples/RestTypes.potion](examples/RestTypes.potion) | function types with `...`: `(..., string) => string` holds functions with different parameters, called by Erlang (`erlang.apply`) |
+| [examples/Annotations.potion](examples/Annotations.potion) | annotations: `@annotation<(..., Request) => Reply>` and `@annotation<Field>` functions, written as `@Shop.get("/orders/{id}")` on a struct's functions and `@Shop.column("created_at")` on a field; `@deprecated("...")`; read back with `annotations<Route, (..., Request) => Reply>(controller)`, each route's `r.value.path` and `r.call({"id": "7"}, req)` |
 | [examples/Pipes.potion](examples/Pipes.potion) | the pipe `\|>` and its `_` placeholder |
 | [examples/Conditional.potion](examples/Conditional.potion) | the conditional `c ? a : b`: chains, `raise` on a side, `?` in the condition, in lambdas, `${...}` and pure functions |
 | [examples/Inline.potion](examples/Inline.potion) | `inline` functions |
@@ -157,7 +163,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/hex_json](examples/hex_json) | Hex packages (`jason`, `jsx`) |
 | [examples/mixed](examples/mixed) | Potion, Erlang, Elixir and Rust files in one project; Elixir builds a Potion struct (`Potion.Item.new`, `update`, `to_map`) |
 | [examples/elixir_structs](examples/elixir_structs) | structs of Elixir modules in `extern elixir module` blocks: Elixir's `URI` (for one file) and `Date` / `Date.Range` (shared with `export struct`), field reads, changes, patterns, checked results and `unchecked` |
-| [examples/namespaces](examples/namespaces) | `namespace` and `use` |
+| [examples/namespaces](examples/namespaces) | `namespace` and `use`; `use` of a function (`use System.Text.Format.label;`, `use System.Math.cube as third_power;`) and other names for a namespace or module (`use Legacy as Old;`) in `src/Names.potion` |
 | [examples/native_off](examples/native_off) | `no_nif = true` |
 | [examples/rust](examples/rust) | pure functions calling Rust: std, a crate, the project's `.rs` files |
 

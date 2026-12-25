@@ -9,6 +9,7 @@ lessons = [
     "printing",
     "type-checking",
     "numbers",
+    "int64",
     "strings",
     "booleans",
     "atoms",
@@ -23,9 +24,13 @@ lessons = [
     "functions",
     "named-arguments",
     "clauses",
+    "typed-clauses",
     "lambdas",
+    "as-const",
+    "rest-types",
     "pipes",
     "generics",
+    "type-arguments",
     "inline",
 ]
 
@@ -41,6 +46,11 @@ lessons = [
     "map-patterns",
     "keyword-lists",
     "structs",
+    "struct-patterns",
+    "struct-functions",
+    "functions-in-structs",
+    "generic-structs",
+    "private-structs",
     "immutability",
     "unions",
     "named-patterns",
@@ -80,7 +90,10 @@ title = "Interfaces"
 folder = "interfaces"
 lessons = [
     "interfaces",
+    "matching-interfaces",
+    "generic-interfaces",
     "constraints",
+    "several-constraints",
     "iterable",
 ]
 
@@ -88,13 +101,21 @@ lessons = [
 title = "The lib"
 folder = "lib"
 lessons = [
+    "list-module",
+    "math",
+    "atoms-and-text",
     "streams",
+    "making-streams",
     "json",
+    "json-names",
     "json-constraint",
+    "json-any-shape",
     "regex",
+    "regex-parse",
     "dates",
     "files",
     "bytes",
+    "binary-formats",
 ]
 
 [[chapter]]
@@ -103,13 +124,17 @@ folder = "processes"
 lessons = [
     "processes",
     "receive",
+    "spawn-receives",
     "tasks",
+    "task-limits",
     "monitors",
     "links",
     "servers",
     "timers",
+    "cancelling",
     "supervisors",
     "servers-per-key",
+    "manual-servers",
     "closing-servers",
     "topics",
     "server-interfaces",
@@ -121,10 +146,14 @@ title = "Larger programs"
 folder = "programs"
 lessons = [
     "files",
+    "short-names",
     "partial",
     "tests",
     "documentation",
+    "deprecated",
     "projects",
+    "prompt",
+    "packages",
 ]
 
 [[chapter]]
@@ -139,14 +168,38 @@ lessons = [
 ]
 
 [[chapter]]
+title = "Several machines"
+folder = "nodes"
+lessons = [
+    "nodes",
+    "other-nodes",
+    "topics-on-all-nodes",
+]
+
+[[chapter]]
 title = "Databases and the web"
 folder = "web"
 lessons = [
     "sql",
+    "writing",
     "query-parts",
+    "sql-values",
+    "extern-sql",
     "databases",
+    "transactions",
+    "migrations",
     "web",
+    "routes",
     "middleware",
+]
+
+[[chapter]]
+title = "Annotations"
+folder = "annotations"
+lessons = [
+    "your-own",
+    "on-functions",
+    "parameters-from-text",
 ]
 
 [[chapter]]
@@ -154,7 +207,10 @@ title = "Beyond Potion"
 folder = "beyond"
 lessons = [
     "erlang-and-elixir",
+    "unchecked",
+    "from-erlang",
     "pure-functions",
+    "pure-data",
     "rust",
     "bit-operations",
     "what-next",

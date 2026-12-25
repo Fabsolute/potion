@@ -1,4 +1,4 @@
-# The pipe
+# The pipe: |>
 
 `x |> f(y)` is `f(x, y)`: the pipe passes the value on its left as the first argument of the call on its right. Steps then read in the order they happen.
 

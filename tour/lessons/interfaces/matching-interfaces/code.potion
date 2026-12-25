@@ -1,0 +1,29 @@
+interface Shape for T {
+    function area(s: T): float;
+}
+
+struct Circle(radius: float): Shape {
+    export function area(c: Circle): float -> Math.PI * c.radius * c.radius;
+}
+
+struct Rect(width: float, height: float): Shape {
+    export function area(r: Rect): float -> r.width * r.height;
+}
+
+struct Blob(size: float): Shape {
+    export function area(b: Blob): float -> b.size;
+}
+
+module Main {
+    function describe(shape: Shape): string -> match (shape) {
+        _: Circle -> "round",
+        Rect(width, height) if width == height -> "a square of ${width}",
+        Rect(width) -> "${width} wide",
+        other -> "something of size ${other.area()}",
+    };
+
+    export function main(): list<string> {
+        const shapes: list<Shape> = [Circle(1), Rect(2, 2), Rect(2, 3), Blob(4.5)];
+        return List.map(shapes, describe);
+    }
+}

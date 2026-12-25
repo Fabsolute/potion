@@ -1,0 +1,1 @@
+=> (["good day, Ada", "hi Tim", "Joe has left"], ["Tom, as good as new", "Felix, 3 lives left", "Rex the dog"], 85)

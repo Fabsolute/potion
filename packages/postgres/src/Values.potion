@@ -1,4 +1,4 @@
-namespace PotionPostgres;
+namespace Postgres;
 
 extern module json {
     unchecked function encode(value: unknown): unknown;

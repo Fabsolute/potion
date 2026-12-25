@@ -7,7 +7,7 @@ runs it on the BEAM, in a sandbox.
 The code is a Rust crate of its own (`potion-tour`), which uses the compiler
 as a library. The website needs no JavaScript packages.
 
-The tabs `main.erl` and `main.rs` show the program as `potion build` compiles it.
+`main.erl` and `main.rs`, at the bottom of the page, show the program as `potion build` compiles it.
 The tour itself runs pure functions on the BEAM, so the server needs no Rust.
 
 ## Try it
@@ -53,10 +53,13 @@ their own start them:
 // version 0.2
 ```
 
+The page shows each file in a tab of its own, with a row of tabs for each
+version. (Such a line typed into a file starts a new tab at the next run.)
+
 The program begins in `main.potion`. The tour runs `main` of the first version,
 loads the next one into the running system as `potion start --watch` does, and
 runs its `main`. A version keeps the files it does not write again. A `.sql`
-file is the schema that queries are checked against, and `use PotionWeb;` brings
+file is the schema that queries are checked against, and `use Web;` brings
 in [the web package](../packages/web). `src/parts.rs` has the rules.
 
 Run `prepare` and `check` after a change to the language, the built-in library

@@ -1,0 +1,35 @@
+// The servers every node of the program runs. On its own node a server is
+// `App.Orders`; another node's is `App.on(node).Orders`, a
+// `server<Orders>` like any other.
+
+/// The orders a shop has taken.
+server Orders(count: int = 0, total: int = 0) {
+    export call summary(s: Orders): (int, int) -> (s.count, s.total);
+
+    // Each order is news for the members of "orders" on every node.
+    export cast take(s: Orders, amount: int): Orders {
+        App.News.publish("orders", "${Node.name(Node.self())} took ${amount}");
+        return {...s, count: s.count + 1, total: s.total + amount};
+    }
+
+    // A reminder sent with `send_after`, also from another node.
+    receive(s: Orders, message: #reminder): Orders {
+        IO.println("reminded, with ${s.count} orders");
+        return s;
+    }
+}
+
+/// A customer's basket: one server per customer, opened on first use.
+server Basket(customer: string, items: int = 0) {
+    export call items(s: Basket): int -> s.items;
+
+    export cast add(s: Basket, n: int): Basket -> {...s, items: s.items + n};
+}
+
+// The topic first, as a topic's crash ends its members (see the docs).
+supervisor App(strategy: #rest_for_one) {
+    // On all nodes: `publish` reaches the members of every node.
+    Topic<string, string>(all_nodes: true) as News;
+    Orders() as Orders;
+    Basket(customer: _) as Basket;
+}

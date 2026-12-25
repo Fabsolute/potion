@@ -16,14 +16,14 @@ fn main() {
     let out = std::env::var("OUT_DIR").unwrap();
     std::fs::write(Path::new(&out).join("runtime.rs"), list + "]\n").unwrap();
 
-    // The web package, for programs with `use PotionWeb;`.
-    let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../packages/web/src/PotionWeb");
+    // The web package, for programs with `use Web;`.
+    let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../packages/web/src/Web");
     println!("cargo::rerun-if-changed={}", web.display());
     let mut files: Vec<_> = std::fs::read_dir(&web).unwrap().map(|f| f.unwrap().path()).collect();
     files.sort();
     let mut list = String::from("&[\n");
     for file in files {
-        list += &format!("    ({:?}, include_str!({:?})),\n", format!("PotionWeb/{}", file.file_name().unwrap().to_str().unwrap()), file);
+        list += &format!("    ({:?}, include_str!({:?})),\n", format!("Web/{}", file.file_name().unwrap().to_str().unwrap()), file);
     }
     std::fs::write(Path::new(&out).join("web.rs"), list + "]\n").unwrap();
 }

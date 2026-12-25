@@ -1,0 +1,88 @@
+namespace Web;
+
+extern module binary {
+    function first(text: string): int;
+    function last(text: string): int;
+    function part(text: string, start: int, length: int): string;
+}
+
+/// Sends each request to the controller of its path's first segment.
+module Router {
+    /// A handler that sends `GET /orders` to `index` of the controller of
+    /// `"orders"`, `GET /orders/12` to `show` with `"12"`, `POST /orders` to
+    /// `create`, `PUT /orders/12` to `update`, `DELETE /orders/12` to
+    /// `delete`, and longer paths to `other`. Another method on `/orders`
+    /// or `/orders/12` is a 405; a name with no controller, or `/`, a 404.
+    ///
+    ///     Router.routes({"orders": Orders(db: App.Db), "users": Users()})
+    export function routes(controllers: map<string, Controller>): Http.Handler {
+        return (req: Request): Http.Reply => route(controllers, req);
+    }
+
+    /// A handler that sends each request to the controller function whose
+    /// `@Http.get(...)`, `@Http.post(...)`, ... route it fits, the first one
+    /// in the order of `controllers` and of their functions. `{name}`s of
+    /// the path are given to the parameters of those names. A path that a
+    /// route has with another method is a 405, any other a 404.
+    ///
+    ///     Router.of([Orders(db: App.Db), Users()])
+    export function of(controllers: list<unknown>): Http.Handler {
+        const routes = [c in controllers, r in annotations<Route, (..., Request) => Http.Reply>(c) -> (segments(r.value.path), r)];
+        return (req: Request): Http.Reply => dispatch(routes, req, false);
+    }
+
+    function dispatch(routes: list<(list<string>, Annotated<Route, (map<string, string>, Request) => Option<Http.Reply>>)>, req: Request, other_method: bool): Http.Reply {
+        return match (routes) {
+            [] -> other_method ? not_allowed() : Http.not_found(),
+            [(pattern, r), ...rest] -> match (params(pattern, req.path, {})) {
+                Ok(found) -> r.value.method != req.method ? dispatch(rest, req, true) : match (r.call(found, req)) {
+                    Ok(reply) -> reply,
+                    _ -> dispatch(rest, req, other_method),
+                },
+                _ -> dispatch(rest, req, other_method),
+            },
+        };
+    }
+
+    // `/orders/{id}` is `["orders", "{id}"]`.
+    function segments(path: string): list<string> -> [s in String.split(path, "/") if s != "" -> s];
+
+    // The `{name}`s of `pattern` with the segments of `path` there, or
+    // `#none` when `path` does not fit it.
+    function params(pattern: list<string>, path: list<string>, found: map<string, string>): Option<map<string, string>> {
+        return match ((pattern, path)) {
+            ([], []) -> Ok(found),
+            ([p, ...ps], [s, ...ss]) -> {
+                if (String.length(p) > 2 && binary.first(p) == 123 && binary.last(p) == 125) {
+                    return params(ps, ss, {...found, [binary.part(p, 1, String.length(p) - 2)]: s});
+                }
+                return p == s ? params(ps, ss, found) : #none;
+            },
+            _ -> #none,
+        };
+    }
+
+    function route(controllers: map<string, Controller>, req: Request): Http.Reply {
+        const [name, ...rest] = req.path else {
+            return Http.not_found();
+        };
+        const Ok(c) = Map.get(controllers, name) else {
+            return Http.not_found();
+        };
+        return match ((req.method, rest)) {
+            ("GET", []) -> c.index(req),
+            ("POST", []) -> c.create(req),
+            (_, []) -> not_allowed(),
+            ("GET", [id]) -> c.show(id, req),
+            ("PUT", [id]) -> c.update(id, req),
+            ("DELETE", [id]) -> c.delete(id, req),
+            (_, [_]) -> not_allowed(),
+            _ -> c.other(rest, req),
+        };
+    }
+
+    /// The 405 of a method the controller does not answer.
+    export function not_allowed(): (#error, HttpError) {
+        return Http.error(405, "method not allowed");
+    }
+}

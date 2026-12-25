@@ -16,7 +16,7 @@ potion_web = { path = "../web" }
 ## A controller per name
 
 ```potion
-use PotionWeb;
+use Web;
 
 struct Orders(store: server<Store>): Controller {
     export function index(c: Orders, req: Request): Http.Reply {
@@ -69,6 +69,37 @@ does not write is a 405, and so is another method on `/orders` or
 controller, and `/`, are 404s. A controller is any struct that implements
 `Controller`; its fields carry what it needs (a server, a database).
 
+## Routes from annotations
+
+`Router.of(list)` routes by the annotations of the controllers' functions
+instead: `@Http.get(path)`, `@Http.post`, `@Http.put`, `@Http.patch` and
+`@Http.delete`. Each `{name}` of the path is a segment, given to the
+parameter of that name, a `string` or an `int`:
+
+```potion
+use Web;
+
+struct Items(store: server<Store>) {
+    @Http.get("/items/{id}")
+    export function show(c: Items, id: int, req: Request): Http.Reply -> Http.text("item ${id}");
+
+    @Http.delete("/items/{id}/parts/{part}")
+    export function remove_part(c: Items, id: int, part: string, req: Request): Http.Reply -> Http.text("${part} of ${id} removed");
+}
+
+module Api {
+    export function handler(store: server<Store>): Http.Handler -> Router.of([Items(store), Health()]);
+}
+```
+
+A request goes to the first route it fits, in the order of the list and of
+each controller's functions. A path of a route with another method is a
+405; a segment that is not a number for an `int`, and a path of no route,
+are 404s. The controllers need not implement `Controller`. A function with
+a route is exported; the compiler checks that it fits the route: its
+`{name}`s are its parameters, and it takes a `Request` last and gives an
+`Http.Reply`.
+
 ## Types
 
 - `Request(method, path, query, headers, body)`: the method in capitals,
@@ -82,6 +113,9 @@ controller, and `/`, are 404s. A controller is any struct that implements
 - `Http.Reply = Response | (#error, HttpError)`: what a handler gives. A
   `Result<T, HttpError>` fits it, so `?` on one returns its error.
 - `Http.Handler = (Request) => Http.Reply`: a router, or any function.
+- `Route(method, path)`: what `@Http.get(path)` and the others give;
+  `annotations<Route, (..., Request) => Http.Reply>(controller)` reads a
+  controller's routes, as `Router.of` does.
 
 ## Helpers
 

@@ -1,0 +1,34 @@
+interface Money for T {
+    function zero(): T;
+    function add(a: T, b: T): T;
+}
+
+interface Named for T {
+    function label(value: T): string;
+}
+
+struct Krona(amount: int): Money, Named {
+    export function zero(): Krona -> Krona(0);
+    export function add(a: Krona, b: Krona): Krona -> Krona(a.amount + b.amount);
+    export function label(k: Krona): string -> "${k.amount} kr";
+}
+
+struct Euro(cents: int): Money, Named {
+    export function zero(): Euro -> Euro(0);
+    export function add(a: Euro, b: Euro): Euro -> Euro(a.cents + b.cents);
+    export function label(e: Euro): string -> "€${e.cents / 100.0}";
+}
+
+module Main {
+    function receipt<T: Money & Named>(items: list<T>): string {
+        let sum = T.zero();
+        for (const item in items) {
+            sum = sum.add(item);
+        }
+        return "${List.length(items)} items, ${sum.label()}";
+    }
+
+    export function main(): (string, string) {
+        return (receipt([Krona(25), Krona(45)]), receipt([Euro(250), Euro(125)]));
+    }
+}

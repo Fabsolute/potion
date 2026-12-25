@@ -1,1 +1,1 @@
-=> (PotionWeb.Response(status: 200, body: "hello ada", headers: {"content-type": "text/plain; charset=utf-8", "x-made-with": "potion"}), PotionWeb.Response(status: 401, body: "{\"error\":\"who are you?\"}", headers: {"content-type": "application/json", "x-made-with": "potion"}))
+=> (Web.Response(status: 200, body: "hello ada", headers: {"content-type": "text/plain; charset=utf-8", "x-made-with": "potion"}), Web.Response(status: 401, body: "{\"error\":\"who are you?\"}", headers: {"content-type": "application/json", "x-made-with": "potion"}))

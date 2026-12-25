@@ -16,6 +16,30 @@ fn build_nif(out: &potion::CompileOutput, dir: &Path) {
     }
 }
 
+/// A program a test started, stopped when the test ends, also when it
+/// fails (a `potion start --watch` stops its VM once its pipe closes).
+struct Running(std::process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl std::ops::Deref for Running {
+    type Target = std::process::Child;
+    fn deref(&self) -> &std::process::Child {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Running {
+    fn deref_mut(&mut self) -> &mut std::process::Child {
+        &mut self.0
+    }
+}
+
 fn have_erlang() -> bool {
     Command::new("erl").args(["-noshell", "-eval", "halt()."]).output().is_ok()
 }
@@ -4647,11 +4671,11 @@ fn lib_numbers() {
     export function rounding(x: float): (int, int, int) { return (Float.round(x), Float.floor(x), Float.ceil(x)); }
     export pure function native_rounding(x: float): (int, int, int) { return (Float.round(x), Float.floor(x), Float.ceil(x)); }
     export function maths(x: float, y: float): list<float> {
-        return [Math.pi(), Math.sqrt(x), Math.pow(x, y), Math.exp(x), Math.log(x), Math.log2(x), Math.log10(x),
+        return [Math.PI, Math.sqrt(x), Math.pow(x, y), Math.exp(x), Math.log(x), Math.log2(x), Math.log10(x),
             Math.sin(x), Math.cos(x), Math.tan(x), Math.asin(y), Math.acos(y), Math.atan(x), Math.atan2(y, x)];
     }
     export pure function native_maths(x: float, y: float): list<float> {
-        return [Math.pi(), Math.sqrt(x), Math.pow(x, y), Math.exp(x), Math.log(x), Math.log2(x), Math.log10(x),
+        return [Math.PI, Math.sqrt(x), Math.pow(x, y), Math.exp(x), Math.log(x), Math.log2(x), Math.log10(x),
             Math.sin(x), Math.cos(x), Math.tan(x), Math.asin(y), Math.acos(y), Math.atan(x), Math.atan2(y, x)];
     }
     export function sums(): (int, float, float, int64, int) {
@@ -6645,6 +6669,748 @@ fn servers_carry_their_node() {
     );
     assert!(err.contains("server<Counter>"), "{err}");
     assert!(potion::compile_sources_with(vec![(PathBuf::from("M.potion"), "module M { export function f(x: server<Counter> | (int, atom)): int -> 1; }".into()), (PathBuf::from("Counter.potion"), counter.into())], &[], &potion::Options::default()).is_ok());
+    // `App.on(node)` reaches servers; not yet keyed ones, topics, extern servers.
+    let ext = "extern server Lib(): SqlDatabase {\n    function start(state: Lib, name: atom): Result<pid<void>, (#already_started, pid<void>)> {\n        raise \"not started here\";\n    }\n    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> -> Ok(SqlRows(columns: [], rows: [], count: 0));\n    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> work(connection);\n}\n";
+    let sup = "supervisor Big {\n    Counter() as C;\n    Counter(count: _) as Per;\n    Topic<string, int>() as News;\n    Lib() as Db;\n    Inner() as Pay;\n}\n\nsupervisor Inner {\n    Counter() as Ledger;\n}\n";
+    // A nested path.
+    let nested = "module M { export function f(n: node): server<Counter> -> Big.on(n).Pay.Ledger; export function g(n: node): int -> Big.on(n).Pay.Ledger.get(); }";
+    let built = potion::compile_sources_with(
+        vec![(PathBuf::from("M.potion"), nested.into()), (PathBuf::from("Counter.potion"), counter.into()), (PathBuf::from("Lib.potion"), ext.into()), (PathBuf::from("Big.potion"), sup.into())],
+        &[],
+        &potion::Options::default(),
+    );
+    let forms = built.unwrap_or_else(|e| panic!("{}", e.render())).iter().find(|o| o.module == "M").unwrap().forms.clone();
+    assert!(forms.contains("'Potion.Big.Pay.Ledger'"), "{forms}");
+    for (body, want) in [
+        ("App.on(n).Per", "is opened per key: give the key, as in `App.on(...).Per(42)`"),
+        ("App.on(n).News", "a topic is not reached through another node; to publish to the members of every node, list it as `Topic<...>(all_nodes: true)`"),
+        ("App.on(n).Db", "an extern server is the library's process, used on its own node only"),
+        ("App.on(1).C", "`App.on` takes a `node`"),
+        ("App.on(n).Nope", "has no server `App.Nope`"),
+        ("App.on(n).Per(\"x\")", "the key of `App.on(...).Per` is `int`"),
+        ("App.on(n).Per.find()", "`App.on(...).Per.find` takes 1 argument"),
+        ("App.on(n).C(1)", "is one server, not one per key"),
+        ("App.on(n)", "reaches the servers of that node: name one"),
+    ] {
+        let src = format!("module M {{ export function f(n: node): unknown -> {body}; }}").replace("App.", "Big.");
+        let err = compile_error(&[("M.potion", &src), ("Counter.potion", counter), ("Lib.potion", ext), ("Big.potion", sup)], &potion::Options::default());
+        assert!(err.contains(&want.replace("App.", "Big.")), "{body}: {err}");
+    }
+
+}
+
+#[test]
+fn nodes_reach_servers() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // Two nodes on loopback, with a cookie and an epmd of their own (a
+    // HOME of the test's, a port of its own), so nothing reaches past this
+    // machine and no ~/.erlang.cookie is written.
+    let d = out_dir("nodes_reach_servers");
+    std::fs::create_dir_all(d.join("src")).unwrap();
+    let home = d.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join(".erlang.cookie"), format!("potiontest{}", std::process::id())).unwrap();
+    Command::new("chmod").arg("400").arg(home.join(".erlang.cookie")).status().unwrap();
+    let port = (20000 + std::process::id() % 20000).to_string();
+    std::fs::write(d.join("potion.toml"), "[project]\nname = \"nodes\"\n\n[application]\nsupervisor = \"App\"\n").unwrap();
+    std::fs::write(
+        d.join("src/App.potion"),
+        r#"extern module erlang {
+    unchecked function halt(code: int): void;
+}
+
+server Counter(count: int = 0) {
+    export call get(state: Counter): int -> state.count;
+    export cast add(state: Counter, n: int): Counter -> {...state, count: state.count + n};
+    export cast stop(state: Counter): Counter {
+        erlang.halt(0);
+        return state;
+    }
+    receive(state: Counter, message: #tick): Counter -> {...state, count: state.count + 1};
+}
+
+supervisor App {
+    Counter() as C;
+    Counter(count: _) as Per;
+}
+
+module Use {
+    // Waits for the other node, which stops it.
+    export function serve() {
+        sleep(30_000);
+    }
+
+    export function remote(name: string): (int, bool, bool, bool) {
+        const Ok(n) = Node.connect(name) else {
+            raise "unreachable";
+        };
+        const c = App.on(n).C;
+        c.add(2);
+        send(c, #tick);
+        const t = send_after(c, #tick, 5_000);
+        const cancelled = cancel_timer(t);
+        send_after(c, #tick, 10);
+        sleep(200);
+        const count = c.get();
+        const connected = List.any(Node.list(), (m) => m == n);
+        const away = Node.connect("nobody@127.0.0.1") == Error(#unreachable);
+        return (count, cancelled, connected, away);
+    }
+
+    // Servers opened per key, on the other node: opened there, found,
+    // listed, started and stopped there; a handle names its node.
+    export function keyed(name: string): (int, bool, list<int>, bool, bool, bool, list<int>) {
+        const Ok(n) = Node.connect(name) else {
+            raise "unreachable";
+        };
+        const per = App.on(n).Per(5);
+        per.add(2);
+        per.add(1);
+        const count = per.get();
+        const found = App.on(n).Per.find(5) != #none && App.on(n).Per.find(9) == #none;
+        const started = match (App.on(n).Per.start(6)) {
+            Ok(six) -> six.get() == 6,
+            Error(_) -> false,
+        };
+        const again = App.on(n).Per.start(6) == Error(#already_started);
+        const keys = App.on(n).Per.keys();
+        App.on(n).Per.stop(6);
+        // This node's `App.Per(5)` is another server.
+        const here = App.Per(5).get() == 5;
+        return (count, found, keys, started, again, here, App.on(n).Per.keys());
+    }
+
+    // The other node stops: its server's monitor says `#noproc`, a cast
+    // is lost, a call raises.
+    export function lost(name: string): (string, string) receives Down<string> {
+        const Ok(n) = Node.connect(name) else {
+            raise "unreachable";
+        };
+        const c = App.on(n).C;
+        monitor(c, "counter");
+        c.stop();
+        const why = receive {
+            Down(key, #noproc) -> "${key}: noproc",
+            Down(key, _) -> "${key}: other",
+            after 5_000 -> "no Down",
+        };
+        c.add(1);
+        const gone = match (try c.get()) {
+            Ok(_) -> "answered",
+            Error(_) -> "raised",
+        };
+        return (why, gone);
+    }
+
+    // The node of servers opened per key stops: a kept handle's cast is
+    // lost, its call raises; opening, `find`, `keys`, `start` and `stop`
+    // raise.
+    export function keyed_lost(name: string): list<string> {
+        const Ok(n) = Node.connect(name) else {
+            raise "unreachable";
+        };
+        const per = App.on(n).Per(5);
+        App.on(n).C.stop();
+        sleep(500);
+        per.add(1);
+        return [
+            raised(() => per.get()),
+            raised(() => App.on(n).Per(7).get()),
+            raised(() => App.on(n).Per.find(5) == #none ? 0 : 1),
+            raised(() => List.length(App.on(n).Per.keys())),
+            raised(() => App.on(n).Per.start(8) == Error(#already_started) ? 0 : 1),
+            raised(() => {
+                App.on(n).Per.stop(5);
+                return 0;
+            }),
+        ];
+    }
+
+    function raised(work: () => int): string {
+        return match (try work()) {
+            Ok(_) -> "answered",
+            Error((_, why)) -> String.contains(why, "nodedown") ? "nodedown" : why,
+        };
+    }
+}
+"#,
+    )
+    .unwrap();
+    let potion = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_potion"));
+        c.args(args).current_dir(&d).env("HOME", &home).env("ERL_EPMD_PORT", &port).env("ERL_EPMD_ADDRESS", "127.0.0.1").stdin(std::process::Stdio::null());
+        c
+    };
+    let o = potion(&["build"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let b = format!("b{}@127.0.0.1", std::process::id());
+    let a = format!("a{}@127.0.0.1", std::process::id());
+    struct Stop(std::process::Child);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let server = Stop(potion(&["run", "--name", &b, "Use", "serve"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
+    // B is up once it is registered with the epmd.
+    let short = b.split('@').next().unwrap().to_string();
+    for _ in 0..100 {
+        let names = Command::new("epmd").arg("-names").env("ERL_EPMD_PORT", &port).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        if names.contains(&format!("name {short} ")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let o = potion(&["run", "--name", &a, "Use", "remote", &format!("<<\"{b}\">>")]).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).to_string();
+    let o3 = potion(&["run", "--name", &a, "Use", "keyed", &format!("<<\"{b}\">>")]).output().unwrap();
+    let keyed = String::from_utf8_lossy(&o3.stdout).to_string();
+    let o2 = potion(&["run", "--name", &a, "Use", "lost", &format!("<<\"{b}\">>")]).output().unwrap();
+    let lost = String::from_utf8_lossy(&o2.stdout).to_string();
+    drop(server);
+    // Again, for the keyed servers' node lost.
+    let server = Stop(potion(&["run", "--name", &b, "Use", "serve"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
+    for _ in 0..100 {
+        let names = Command::new("epmd").arg("-names").env("ERL_EPMD_PORT", &port).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        if names.contains(&format!("name {short} ")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    let o4 = potion(&["run", "--name", &a, "Use", "keyed_lost", &format!("<<\"{b}\">>")]).output().unwrap();
+    let keyed_lost = String::from_utf8_lossy(&o4.stdout).to_string();
+    drop(server);
+    let _ = Command::new("epmd").arg("-kill").env("ERL_EPMD_PORT", &port).output();
+    assert_eq!(out, "{4,true,true,true}\n", "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(lost, "{<<\"counter: noproc\">>,<<\"raised\">>}\n", "{}", String::from_utf8_lossy(&o2.stderr));
+    assert_eq!(keyed, "{8,true,[5,6],true,true,true,[5]}\n", "{}", String::from_utf8_lossy(&o3.stderr));
+    assert_eq!(keyed_lost.replace(char::is_whitespace, ""), format!("[{}]\n", ["<<\"nodedown\">>"; 6].join(",")).trim(), "{}", String::from_utf8_lossy(&o4.stderr));
+    // Without a name, `Node.connect` says how to get one; `--name` is checked.
+    let o = potion(&["run", "Use", "remote", "<<\"x@127.0.0.1\">>"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stderr).contains("`Node.connect` needs a node with a name"), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = potion(&["run", "--name", "nohost", "Use", "serve"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stderr).contains("a node's name is `name@host`"), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = potion(&["build", "--name", &a]).output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stderr).contains("`--name` is for `potion start` and `potion run`"), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[test]
+fn use_functions_and_renames() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `use Shapes.double;`, `use Shapes.first as head;`, lib functions; a
+    // variable of the name wins.
+    let shapes = r#"module Shapes {
+    export function double(x: int): int -> x * 2;
+    export function first<T>(xs: list<T>): Option<T> -> List.first(xs);
+    function hidden(): int -> 1;
+}
+"#;
+    let main = r#"use Shapes.double;
+use Shapes.first as head;
+use Int.to_string;
+use Json.decode;
+
+module Main {
+    type User = (string, int);
+    export function run(): (int, list<int>, int, Option<int>, string, Result<list<int>, string>) {
+        const a = double(3);
+        const b = List.map([1, 2], double);
+        const c = 4 |> double();
+        const d = head<int>([7, 8]);
+        const e = 5 |> to_string();
+        const f = decode<list<int>>("[1, 2]");
+        return (a, b, c, d, e, f);
+    }
+
+    export function shadow(double: (int) => int): int -> double(10);
+}
+"#;
+    let dir = out_dir("use_functions");
+    build_files(&[("Shapes.potion", shapes), ("Main.potion", main)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &[r#"{6,[2,4],8,{ok,7},<<"5">>,{ok,[1,2]}} =:= 'Potion.Main':run()"#, "11 =:= 'Potion.Main':shadow(fun(X) -> X + 1 end)"]);
+    // `use Shop.Web as W;`, `use Shop.Web.Http as H;`: in calls, types,
+    // patterns and constructions.
+    let web = r#"namespace Shop.Web;
+
+struct Request(path: string, method: string = "GET");
+
+module Http {
+    export type Reply = (int, string);
+    export function text(body: string): Reply -> (200, body);
+}
+"#;
+    let renamed = r#"use Shop.Web as W;
+use Shop.Web.Http as H;
+use Shop.Web.Http.text as reply;
+
+module Main {
+    export function run(): (W.Http.Reply, H.Reply, string, string, (int, string)) {
+        const r = W.Request(path: "/a");
+        const W.Request(path: p) = r;
+        const m = match (r) {
+            W.Request(method: m) -> m,
+        };
+        return (W.Http.text("x"), H.text("y"), p, m, reply("z"));
+    }
+}
+"#;
+    let dir = out_dir("use_renames");
+    build_files(&[("Web.potion", web), ("Main.potion", renamed)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &[r#"{{200,<<"x">>},{200,<<"y">>},<<"/a">>,<<"GET">>,{200,<<"z">>}} =:= 'Potion.Main':run()"#]);
+    for (src, want) in [
+        ("use decode;\nmodule M { }", "a function is used with its module, as in `use Json.decode;`"),
+        ("use Shapes.double;\nuse Shapes.first as double;\nmodule M { }", "`double` is already used (line 1): name one of them with `as`"),
+        ("use Shapes.double;\nmodule M { export function double(): int -> 1; }", "this file's `M` has a function `double` too: name the used one with `as`"),
+        ("use Shapes.double as send;\nmodule M { }", "`send` is a built-in function: name the used one with `as`"),
+        ("use Nope.double;\nmodule M { }", "unknown module `Nope`"),
+        ("use Shapes.triple;\nmodule M { }", "triple"),
+        ("use Shapes.hidden;\nmodule M { }", "`hidden` is not exported by module `Shapes`"),
+        ("use erlang.node;\nextern module erlang { function node(): atom; }\nmodule M { }", "not yet of extern modules"),
+        ("use Shapes as Int;\nmodule M { }", "`Int` is already the module `Int`: choose another name"),
+        ("use Shapes as shapes;\nmodule M { }", "the name of a namespace or module starts with an upper-case letter: `as Shapes`"),
+        ("use Shapes.double as Double;\nmodule M { }", "a function's name starts with a lower-case letter: `as double`"),
+        ("use Shapes as S;\nuse Json as S;\nmodule M { }", "`S` is already a name of `Shapes` (line 1)"),
+        ("use Json as Shop;\nmodule M { export function f(): (int, string) -> Shop.Web.Http.text(\"a\"); }", "`Shop` is already a namespace (of `Shop.Web.Http`): choose another name"),
+    ] {
+        let message = compile_error(&[("Shapes.potion", shapes), ("Web.potion", web), ("M.potion", src)], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
+    // A generic used function as a value, and in `spawn`, `defer`, `try`.
+    let more = r#"use Shapes.double;
+use Shapes.first as head;
+
+module More {
+    export function run(): (list<Option<int>>, Result<int, Failure>) {
+        spawn double(1);
+        defer double(2);
+        return (List.map([[1], [2]], head), try double(2));
+    }
+}
+"#;
+    let dir = out_dir("use_more");
+    build_files(&[("Shapes.potion", shapes), ("More.potion", more)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["{[{ok,1},{ok,2}],{ok,4}} =:= 'Potion.More':run()"]);
+    // Unused ones warn.
+    let outs = potion::compile_sources_with(
+        vec![(PathBuf::from("Shapes.potion"), shapes.into()), (PathBuf::from("M.potion"), "use Shapes.double;\nuse Shapes.first as head;\nuse Shapes as S;\nmodule M { export function f(): int -> 1; }".into())],
+        &[],
+        &potion::Options::default(),
+    )
+    .unwrap_or_else(|e| panic!("{}", e.render()));
+    let warnings: Vec<String> = outs.iter().flat_map(|o| o.warnings.iter().map(|w| w.message.clone())).collect();
+    for w in ["`use Shapes.double` is never used", "`use Shapes.first as head` is never used", "`use Shapes as S` is never used"] {
+        assert!(warnings.iter().any(|x| x == w), "{w}: {warnings:?}");
+    }
+}
+
+#[test]
+fn rest_function_types() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // Functions with other parameters before the `...` part, lambdas, a
+    // list of `(...) => unknown`, and Erlang calling them.
+    let source = r#"struct Route(name: string, handler: (..., string) => int);
+
+module Rest {
+    function one(s: string): int -> String.length(s);
+    function three(n: int, flag: bool, s: string): int -> n + String.length(s);
+    function nothing(): void { }
+
+    export function routes(): list<Route> {
+        return [
+            Route("one", one),
+            Route("three", three),
+            Route("lambda", (a: int, s: string) => a * String.length(s)),
+        ];
+    }
+
+    export function arity(r: Route): int {
+        const (_, n) = erlang.fun_info(r.handler, #arity);
+        return n;
+    }
+
+    export function any(): list<(...) => unknown> -> [one, three, nothing, (x: int) => x];
+
+    export function apply3(r: Route): int -> erlang.apply(r.handler, [2, true, "abc"]);
+}
+
+extern module erlang {
+    function apply(f: (...) => unknown, args: list<unknown>): int;
+    function fun_info(f: (...) => unknown, item: #arity): (#arity, int);
+}
+"#;
+    let dir = out_dir("rest_types");
+    build_files(&[("Rest.potion", source)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["[1,3,2] =:= [ 'Potion.Rest':arity(R) || R <- 'Potion.Rest':routes()]", "5 =:= 'Potion.Rest':apply3(lists:nth(2, 'Potion.Rest':routes()))", "4 =:= length('Potion.Rest':any())"]);
+    let route = "struct Route(name: string, handler: (..., string) => int);\n";
+    for (src, want) in [
+        ("module M { export function f(r: Route): int { const h = r.handler; return h(\"x\"); } }", "`h` is a `(..., string) => int`: a function type with `...` does not say what to pass, so it cannot be called from Potion"),
+        ("module M { export function f(g: (...) => int): int -> g(1); }", "cannot be called from Potion"),
+        ("module M { export function f(r: Route): (string) => int -> r.handler; }", "type mismatch: expected `(string) => int`, found `(..., string) => int`"),
+        ("module M { export function f(g: (...) => int): (int) => int -> g; }", "type mismatch: expected `(int) => int`, found `(...) => int`"),
+        ("module M { export function f(): Route -> Route(\"a\", (s) => 1); }", "a lambda given for `(..., string) => int` writes the types of its parameters"),
+        ("module M { export function f(): (..., ...) => int -> f; }", "a function type has at most one `...`"),
+        ("module M { export function f(x: (int, ...)): int -> 1; }", "`...` stands for parameters of a function type"),
+        ("module M { export pure function f(x: (...) => int): int -> 1; }", "a function type with `...` (`(...) => int`) cannot be used in a pure function"),
+        ("module M { export function f(): Route -> Route(\"a\", (n: int) => n); }", "type mismatch: expected `(..., string) => int`, found `(int) => int`"),
+        ("module M { function two(): string -> \"\"; export function f(): (...) => int -> two; }", "type mismatch: expected `(...) => int`, found `() => string`"),
+    ] {
+        let message = compile_error(&[("M.potion", &format!("{route}{src}"))], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
+}
+
+#[test]
+fn annotations_checked() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `@annotation<...>` functions, used with their module, by `use`, on
+    // functions and fields; `@deprecated` warns at each call.
+    let web = r#"struct Request(path: string);
+struct Route(method: string, path: string);
+
+module Web {
+    export type Reply = (int, string);
+
+    @annotation<(..., Request) => Reply>
+    export function get(path: string): Route -> Route("GET", path);
+
+    @annotation<Field>
+    export function column(name: string): string -> name;
+}
+"#;
+    let orders = r#"use Web.get;
+
+struct Order(
+    id: int,
+    @Web.column("created_at") created: string,
+);
+
+struct Orders(prefix: string) {
+    /// One order.
+    @get("/orders/{id}")
+    export function show(c: Orders, id: int, req: Request): Web.Reply -> (200, "${c.prefix}${id}");
+
+    const ALL = "/orders";
+    @Web.get(ALL)
+    @deprecated("use show")
+    export function index(c: Orders, req: Request): Web.Reply -> (200, "all");
+}
+
+module Main {
+    export function run(): (int, string) {
+        const o = Orders("o");
+        return o.index(Request("/orders"));
+    }
+}
+"#;
+    let dir = out_dir("annotations_checked");
+    build_files(&[("Web.potion", web), ("Orders.potion", orders)], &potion::Options::default(), &dir);
+    let outs = potion::compile_sources_with(vec![(PathBuf::from("Web.potion"), web.into()), (PathBuf::from("Orders.potion"), orders.into())], &[], &potion::Options::default())
+        .unwrap_or_else(|e| panic!("{}", e.render()));
+    let warnings: Vec<String> = outs.iter().flat_map(|o| o.warnings.iter().map(|w| w.message.clone())).collect();
+    assert_eq!(warnings, ["`Orders.index` is deprecated: use show"]);
+    assert_erlang(&dir, &[r#"{200,<<"all">>} =:= 'Potion.Main':run()"#]);
+    let o = "struct O(n: int) {\n";
+    for (src, want) in [
+        ("module M { function plain(): int -> 1;\n@plain export function f(): int -> 1; }".to_string(), "`plain` is not an annotation: an annotation is an exported function marked `@annotation<...>`"),
+        (format!("{o}@Web.get(\"/\" + \"x\") export function f(o: O, r: Request): Web.Reply -> (1, \"\"); }}"), "operator `+` cannot be applied to"),
+        (format!("{o}@Web.get(path()) export function f(o: O, r: Request): Web.Reply -> (1, \"\"); }}"), "an annotation's arguments are constants"),
+        (format!("{o}@Web.get(\"/x\") function f(o: O, r: Request): Web.Reply -> (1, \"\"); }}"), "a function with annotations is exported: `export function f`"),
+        (format!("{o}@Web.get(\"/x\") export function f(o: O, r: Request): int -> 1; }}"), "`@Web.get` goes on a function of type `(..., Request) => (int, string)`, but `f` without its struct is a `(Request) => int`"),
+        (format!("{o}@Web.get(\"/x\") export function f(o: O, id: int, r: Request): Web.Reply -> (1, \"\"); }}"), "parameter `id` of `f` is not in the text of `@Web.get`: write `{id}` in it"),
+        (format!("{o}@Web.get(\"/x/{{id}}/{{other}}\") export function f(o: O, id: int, r: Request): Web.Reply -> (1, \"\"); }}"), "`{other}` in the text of `@Web.get` is no parameter of `f`"),
+        (format!("{o}@Web.get(\"/x/{{id}}\") export function f(o: O, id: float, r: Request): Web.Reply -> (1, \"\"); }}"), "so it is a `string` or an `int`, not a `float`"),
+        (format!("{o}@Web.column(\"x\") export function f(o: O): int -> 1; }}"), "`@Web.column` goes on a struct's field, not on function `f`"),
+        ("struct M(@Web.get(\"/\") n: int);".to_string(), "`@Web.get` goes on a function (`(..., Request) => (int, string)`), not on field `n`"),
+        ("module M { @deprecated export function f(): int -> 1; }".to_string(), "`@deprecated` takes the text each call warns with"),
+        ("module M { @annotation<int> export function f(): int -> 1; }".to_string(), "`@annotation<int>`: an annotation goes on a struct's field (`Field`) or on a function (a function type)"),
+        ("module M { export function f(): void { annotation(); } }".to_string(), "unknown function `annotation`"),
+        ("module M { @annotation<Field> function f(n: string): string -> n; }".to_string(), "a function with annotations is exported"),
+        ("module M { @Web.get<int>(\"/\") export function f(r: Request): Web.Reply -> (1, \"\"); }".to_string(), "`@Web.get` takes no type arguments"),
+        ("module M { @Web.get(5) export function f(r: Request): Web.Reply -> (1, \"\"); }".to_string(), "type mismatch: expected `string`, found `int`"),
+        ("module M { @deprecated(\"x\") const a = 1; }".to_string(), "expected a function after its annotations"),
+    ] {
+        let message = compile_error(&[("Web.potion", web), ("M.potion", &src)], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
+    // A program's own `deprecated` is an ordinary function.
+    let dir = out_dir("annotations_own");
+    build_files(&[("M.potion", "module M { export function deprecated(x: int): int -> x; export function g(): int -> deprecated(1); }")], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["1 =:= 'Potion.M':g()"]);
+}
+
+#[test]
+fn annotation_tables() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `annotations<V, Where>(value)`: the annotations of a struct's
+    // functions and fields, called on the value; `{name}`s from a map.
+    let http = r#"struct Request(path: string);
+struct Route(method: string, path: string);
+
+module Http {
+    export type Reply = (int, string);
+
+    @annotation<(..., Request) => Reply>
+    export function get(path: string): Route -> Route("GET", path);
+
+    @annotation<Field>
+    export function column(name: string): string -> name;
+
+    export function routes(controller: unknown): list<(string, string, Option<Reply>)> {
+        const found = annotations<Route, (..., Request) => Reply>(controller);
+        return [r in found -> (r.name, r.value.path, r.call({"id": "12", "line": "a"}, Request("/x")))];
+    }
+
+    export function bad(controller: unknown): list<Option<Reply>> -> [r in annotations<Route, (..., Request) => Reply>(controller) -> r.call({"id": "x"}, Request("/x"))];
+
+    export function columns(value: unknown): list<(string, string)> -> [c in annotations<string, Field>(value) -> (c.value, c.call.name)];
+}
+"#;
+    let orders = r#"struct Orders(prefix: string, @Http.column("created_at") created: string = "now") {
+    @Http.get("/orders/{id}")
+    export function show(c: Orders, id: int, req: Request): Http.Reply -> (200, "${c.prefix}-${id}");
+
+    @Http.get("/orders/{id}/lines/{line}")
+    export function line(c: Orders, id: int, line: string, req: Request): Http.Reply -> (200, "${c.prefix}-${id}/${line}");
+
+    @Http.get("/orders")
+    export function all(c: Orders, req: Request): Http.Reply -> (200, "all");
+
+    export function plain(c: Orders): int -> 1;
+}
+
+module Main {
+    export function run(): (list<(string, string, Option<Http.Reply>)>, list<Option<Http.Reply>>, list<(string, string)>, list<(string, string, Option<Http.Reply>)>) {
+        const o = Orders("o");
+        return (Http.routes(o), Http.bad(o), Http.columns(o), Http.routes(5));
+    }
+}
+"#;
+    let dir = out_dir("annotation_tables");
+    build_files(&[("Http.potion", http), ("Orders.potion", orders)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[r#"{[{<<"show">>,<<"/orders/{id}">>,{ok,{200,<<"o-12">>}}},{<<"line">>,<<"/orders/{id}/lines/{line}">>,{ok,{200,<<"o-12/a">>}}},{<<"all">>,<<"/orders">>,{ok,{200,<<"all">>}}}],[none,none,{ok,{200,<<"all">>}}],[{<<"created_at">>,<<"created">>}],[]} =:= 'Potion.Main':run()"#],
+    );
+    // The caller in another namespace, with a renamed path and the type
+    // under another name; a struct in a namespace.
+    let web = "namespace Web;\n\nstruct Req(path: string);\nstruct Route(path: string);\n\nmodule Http {\n    export type Reply = (int, string);\n\n    @annotation<(..., Req) => Reply>\n    export function get(path: string): Route -> Route(path);\n}\n";
+    let shop = "namespace Shop;\n\nuse Web.Http as H;\n\nstruct Items(n: int) {\n    @H.get(\"/items/{id}\")\n    export function show(c: Items, id: string, r: Web.Req): (int, string) -> (c.n, id);\n}\n";
+    let app = "namespace App;\n\nuse Web as W;\n\nmodule Main {\n    type Answer = (int, string);\n\n    export function run(): list<Option<Answer>> -> [a in annotations<W.Route, (..., W.Req) => Answer>(Shop.Items(7)) -> a.call({\"id\": \"x\"}, W.Req(\"/\"))];\n}\n";
+    let dir = out_dir("annotation_tables_namespaces");
+    build_files(&[("Web.potion", web), ("Shop.potion", shop), ("App.potion", app)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &[r#"[{ok,{7,<<"x">>}}] =:= 'Potion.App.Main':run()"#]);
+    let head = "struct Req(path: string);\nstruct Route(path: string);\nmodule Http {\n    @annotation<(..., Req) => int>\n    export function get(path: string): Route -> Route(path);\n}\n";
+    for (src, want) in [
+        ("module M { export function f(x: unknown): list<unknown> -> annotations(x); }", "`annotations` takes two type arguments"),
+        ("module M { export function f(x: unknown): int -> List.length(annotations<Route>(x)); }", "`annotations` takes two type arguments"),
+        ("module M { export function f<T>(x: T): int -> List.length(annotations<T, Field>(x)); }", "the type arguments of `annotations` are concrete types"),
+        ("module M { export function f(x: unknown): int -> List.length(annotations<Route, int>(x)); }", "`annotations<Route, int>`: an annotation goes on a struct's field"),
+        ("struct S(n: int) {\n    @Http.get(\"/\")\n    export inline function f(s: S, r: Req): int -> 1;\n}", "`@Http.get` goes on a plain function, not on an `inline` function: `f`"),
+        ("struct S(n: int) {\n    @Http.get(\"/\")\n    export function f<T>(s: S, r: Req): int -> 1;\n}", "not on a generic function: `f`"),
+        ("server S(n: int) {\n    @Http.get(\"/\")\n    call f(s: S, r: Req): int -> 1;\n}", "not on a server's `call`, `cast` or `receive`: `f`"),
+    ] {
+        let message = compile_error(&[("Http.potion", head), ("M.potion", src)], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
+}
+
+#[test]
+fn json_names() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `@Json.name("key")` on a field: its JSON key, read and written on the
+    // BEAM and in pure functions, and named in errors.
+    let user = r#"use Json.name as key;
+
+struct User(@key("user_name") name: string, age: int, address: Address) {
+    export pure function parse(text: string): Result<User, string> -> Json.decode<User>(text);
+    export pure function write(u: User): string -> Json.encode(u);
+    export function parse_beam(text: string): Result<User, string> -> Json.decode<User>(text);
+    export function write_beam(u: User): string -> Json.encode(u);
+}
+
+struct Address(@Json.name("zip_code") zip: string, city: string = "Lund");
+"#;
+    let dir = out_dir("json_names");
+    // (`User` first: its pure functions are the NIF's)
+    build_source("User.potion", user, &dir);
+    assert_erlang(
+        &dir,
+        &[
+            r#"begin T = <<"{\"user_name\":\"ada\",\"age\":36,\"address\":{\"zip_code\":\"222\"}}">>, {ok, U} = 'Potion.User':parse(T), {ok, U} = 'Potion.User':parse_beam(T), W = <<"{\"user_name\":\"ada\",\"age\":36,\"address\":{\"zip_code\":\"222\",\"city\":\"Lund\"}}">>, W =:= 'Potion.User':write(U) andalso W =:= 'Potion.User':write_beam(U) end"#,
+            r#"begin B = <<"{\"user_name\":\"ada\",\"age\":36,\"address\":{\"zip_code\":2}}">>, E = {error, <<"address.zip_code: expected string, found int">>}, E =:= 'Potion.User':parse(B) andalso E =:= 'Potion.User':parse_beam(B) end"#,
+            r#"{error, <<"user_name: expected string, found nothing (the field is missing)">>} =:= 'Potion.User':parse_beam(<<"{\"name\":\"ada\",\"age\":1,\"address\":{\"zip_code\":\"1\"}}">>)"#,
+        ],
+    );
+    for (src, want) in [
+        ("struct M(@Json.name(\"b\") a: int, b: int);", "fields `a` and `b` both have JSON key `b`: give one another `@Json.name(...)`"),
+        ("struct M(@Json.name(\"k\") a: int, @Json.name(\"k\") b: int);", "fields `a` and `b` both have JSON key `k`"),
+        ("module M { @Json.name(\"k\") export function f(): int -> 1; }", "`@Json.name` goes on a struct's field, not on function `f`"),
+    ] {
+        let message = compile_error(&[("M.potion", src)], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
+}
+
+#[test]
+fn topics_on_all_nodes() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // Two nodes on loopback, as in `nodes_reach_servers`: B runs a member
+    // that repeats what it hears on `App.Chat`, a topic on all nodes, under
+    // the key "echo"; A publishes and listens.
+    let d = out_dir("topics_on_all_nodes");
+    std::fs::create_dir_all(d.join("src")).unwrap();
+    let home = d.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join(".erlang.cookie"), format!("potiontopic{}", std::process::id())).unwrap();
+    Command::new("chmod").arg("400").arg(home.join(".erlang.cookie")).status().unwrap();
+    let port = (21000 + std::process::id() % 20000).to_string();
+    std::fs::write(d.join("potion.toml"), "[project]\nname = \"topics\"\n\n[application]\nsupervisor = \"App\"\n").unwrap();
+    std::fs::write(
+        d.join("src/App.potion"),
+        r#"extern module erlang {
+    unchecked function halt(code: int): void;
+}
+
+supervisor App(strategy: #rest_for_one) {
+    Topic<string, string>(all_nodes: true) as Chat;
+    Topic<string, string>() as Local;
+}
+
+module Use {
+    // B: a member of "room" on both topics, which repeats what it hears
+    // under "echo" on `App.Chat`.
+    export function serve() {
+        const repeater = spawn repeat();
+        App.Chat.join("room", repeater);
+        App.Local.join("room", repeater);
+        sleep(30_000);
+    }
+
+    function repeat() receives string {
+        const heard = receive {
+            "stop" -> {
+                erlang.halt(0);
+                return;
+            }
+            text -> text,
+        };
+        App.Chat.publish("echo", "B heard ${heard}");
+        repeat();
+    }
+
+    function next(): string receives string {
+        return receive {
+            text -> text,
+            after 2_000 -> "nothing",
+        };
+    }
+
+    export function talk(name: string): (int, int, int, list<string>, int, int, bool) receives string {
+        const Ok(n) = Node.connect(name) else {
+            raise "unreachable";
+        };
+        // B's member of "room" was there before this node connected: it is
+        // found at once. This process is a member of "echo" only.
+        const me = self();
+        App.Chat.join("echo", me);
+        const everywhere = List.length(App.Chat.members("room"));
+        const local_here = List.length(App.Local.members("room"));
+        const Ok(theirs) = List.find(App.Chat.members("room"), (p) => p != me) else {
+            raise "no member on B";
+        };
+        // On B only: no echo comes for this one.
+        App.Local.publish("room", "local");
+        // A sender's messages arrive in order.
+        for (const i in 1..20) {
+            App.Chat.publish("room", "m${i}");
+        }
+        let heard: list<string> = [];
+        for (const i in 1..20) {
+            heard = [next(), ...heard];
+        }
+        // A member of another node leaves and joins there.
+        App.Chat.leave("room", theirs);
+        sleep(200);
+        const after_leave = List.length(App.Chat.members("room"));
+        App.Chat.join("room", theirs);
+        const after_join = List.length(App.Chat.members("room"));
+        App.Chat.publish("room", "again");
+        const again = next() == "B heard again";
+        const echo_members = List.length(App.Chat.members("echo"));
+        App.Chat.publish("room", "stop");
+        return (everywhere, local_here, echo_members, List.reverse(heard), after_leave, after_join, again);
+    }
+
+    // B is gone: `members` gives this node's, `publish` reaches them.
+    export function alone(name: string): (int, bool) receives string {
+        const Ok(n) = Node.connect(name) else {
+            return (List.length(App.Chat.members("room")), true);
+        };
+        return (-1, false);
+    }
+}
+"#,
+    )
+    .unwrap();
+    let potion = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_potion"));
+        c.args(args).current_dir(&d).env("HOME", &home).env("ERL_EPMD_PORT", &port).env("ERL_EPMD_ADDRESS", "127.0.0.1").stdin(std::process::Stdio::null());
+        c
+    };
+    let o = potion(&["build"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let b = format!("tb{}@127.0.0.1", std::process::id());
+    let a = format!("ta{}@127.0.0.1", std::process::id());
+    struct Stop(std::process::Child);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let server = Stop(potion(&["run", "--name", &b, "Use", "serve"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
+    let short = b.split('@').next().unwrap().to_string();
+    for _ in 0..100 {
+        let names = Command::new("epmd").arg("-names").env("ERL_EPMD_PORT", &port).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default();
+        if names.contains(&format!("name {short} ")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    // B's member joins once its VM is up.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let o = potion(&["run", "--name", &a, "Use", "talk", &format!("<<\"{b}\">>")]).output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).replace(char::is_whitespace, "");
+    let mut server = server;
+    let _ = server.0.wait();
+    let o2 = potion(&["run", "--name", &a, "Use", "alone", &format!("<<\"{b}\">>")]).output().unwrap();
+    let alone = String::from_utf8_lossy(&o2.stdout).to_string();
+    let _ = Command::new("epmd").arg("-kill").env("ERL_EPMD_PORT", &port).output();
+    let heard: Vec<String> = (1..=20).map(|i| format!("<<\"Bheardm{i}\">>")).collect();
+    assert_eq!(out, format!("{{1,0,1,[{}],0,1,true}}", heard.join(",")), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(alone, "{0,true}\n", "{}", String::from_utf8_lossy(&o2.stderr));
 }
 
 #[test]
@@ -6932,9 +7698,9 @@ fn runtime_forms_match_source() {
         eprintln!("skipping: erl not found");
         return;
     }
-    // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
-    //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("erlang", potion::codegen::ERLANG_HELPER_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
+    // src/runtime/erlang.forms is made from erlang.erl; remake it after a change:
+    //   escript src/runtime/forms.escript src/runtime/erlang.erl > src/runtime/erlang.forms
+    for (erl, forms) in [("erlang", potion::codegen::ERLANG_HELPER_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");
@@ -7375,6 +8141,16 @@ fn topics() {
     assert!(warned("supervisor S(strategy: #one_for_all) { B(); Topic<string, int>(); }").is_empty());
     let message = compile_error(&[("S.potion", "supervisor S { manual Topic<string, int>(); }")], &potion::Options::default());
     assert!(message.contains("`manual` is for servers opened per key, not topics"), "{message}");
+    // `all_nodes` is the only value a topic takes.
+    for (src, want) in [
+        ("supervisor S { Topic<string, int>(nodes: true); }", "a topic takes only `all_nodes`"),
+        ("supervisor S { Topic<string, int>(all_nodes: 1); }", "`all_nodes` is `true` or `false`"),
+        ("supervisor S { Topic<string, int>(all_nodes: true, x: 1); }", "a topic takes only `all_nodes: true`"),
+    ] {
+        let message = compile_error(&[("S.potion", src)], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
+    assert!(potion::compile_sources_with(vec![(PathBuf::from("S.potion"), "supervisor S { Topic<string, int>(all_nodes: false); Topic<string, int>(all_nodes: true) as All; }".into())], &[], &potion::Options::default()).is_ok());
     // Checked as the editor does: the supervisor, the message type's module
     // and the user in separate files; a named copy; a `use`d namespace.
     let plain = out_dir("topics_plain");
@@ -9228,6 +10004,95 @@ fn env_and_dotenv_files() {
 }
 
 #[test]
+fn release_nodes() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // The nodes example as a release, started as a node on loopback, with a
+    // cookie and an epmd of the test's own.
+    let root = out_dir("release_nodes");
+    copy_dir(Path::new("examples/nodes"), &root);
+    let out = Command::new(env!("CARGO_BIN_EXE_potion")).arg("release").current_dir(&root).stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let pkg = root.join("unpacked");
+    std::fs::create_dir_all(&pkg).unwrap();
+    assert!(Command::new("tar").arg("-xzf").arg(root.join("_build/release/nodes-0.1.0.tar.gz")).arg("-C").arg(&pkg).status().unwrap().success());
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let port = (30000 + std::process::id() % 20000).to_string();
+    let shop = format!("shop{}@127.0.0.1", std::process::id());
+    let bin = |args: &[&str], home: &Path| {
+        let o = Command::new(pkg.join("bin/nodes")).args(args).env("HOME", home).env("ERL_EPMD_PORT", &port).stdin(std::process::Stdio::null()).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    // No cookie: Erlang would make up one, so it says so.
+    let (ok, err) = bin(&["start", "--name", &shop], &home);
+    assert!(!ok && err.contains("a node needs the cookie ~/.erlang.cookie"), "{err}");
+    std::fs::write(home.join(".erlang.cookie"), format!("potionrel{}", std::process::id())).unwrap();
+    Command::new("chmod").arg("400").arg(home.join(".erlang.cookie")).status().unwrap();
+    for (args, want) in [
+        (vec!["start", "--name", "shop@localhost"], "give the node's name and this machine's IPv4 address"),
+        (vec!["start", "--name", "shop@10.0.0.300"], "is not an IPv4 address"),
+        (vec!["start", "--port", "9100"], "--port goes with --name"),
+        (vec!["start", "--name", "shop@127.0.0.1", "--port", "x"], "give a port number"),
+    ] {
+        let (ok, err) = bin(&args, &home);
+        assert!(!ok && err.contains(want), "{args:?}: {err}");
+    }
+    struct Stop(std::process::Child, PathBuf, String);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+            let _ = Command::new(&self.1).arg("-kill").env("ERL_EPMD_PORT", &self.2).output();
+        }
+    }
+    let erts = std::fs::read_dir(&pkg).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("erts-")).unwrap().path();
+    let node = Stop(
+        Command::new(pkg.join("bin/nodes"))
+            .args(["start", "--name", &shop])
+            .env("HOME", &home)
+            .env("ERL_EPMD_PORT", &port)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+        erts.join("bin/epmd"),
+        port.clone(),
+    );
+    // var/node is written once the node is up.
+    for _ in 0..100 {
+        if pkg.join("var/node").exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    assert_eq!(std::fs::read_to_string(pkg.join("var/node")).unwrap(), format!("{shop}\n"));
+    let office = format!("office{}@127.0.0.1", std::process::id());
+    let o = Command::new(env!("CARGO_BIN_EXE_potion"))
+        .args(["run", "--name", &office, "Office", "report", &format!("<<\"{shop}\">>")])
+        .current_dir(&root)
+        .env("HOME", &home)
+        .env("ERL_EPMD_PORT", &port)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    drop(node);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), format!("<<\"{shop}: 2 orders, 42 in all (this node, {office}: 0)\">>\n"), "{}", String::from_utf8_lossy(&o.stderr));
+    // An epmd that runs on loopback only would hide a node of another
+    // address: it says so. (192.0.2.1 is a documentation address: nothing
+    // answers, and nothing listens there.)
+    let epmd = erts.join("bin/epmd");
+    assert!(Command::new(&epmd).arg("-daemon").env("ERL_EPMD_PORT", &port).env("ERL_EPMD_ADDRESS", "127.0.0.1").status().unwrap().success());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let (ok, err) = bin(&["start", "--name", "hidden@192.0.2.1"], &home);
+    let _ = Command::new(&epmd).arg("-kill").env("ERL_EPMD_PORT", &port).output();
+    assert!(!ok && err.contains("does not answer on 192.0.2.1"), "{err}");
+}
+
+#[test]
 fn release_package() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
@@ -9291,13 +10156,13 @@ fn release_package() {
     std::fs::remove_file(pkg.join(".env")).unwrap();
     let (ok, _, err) = bin(&["start"], &[]);
     assert!(!ok && err.contains("did not start"), "{err}");
-    let mut child = Command::new(pkg.join("bin/settings"))
+    let mut child = Running(Command::new(pkg.join("bin/settings"))
         .arg("start")
         .env("DB_PASSWORD", "p")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .unwrap();
+        .unwrap());
     std::thread::sleep(std::time::Duration::from_secs(2));
     assert!(child.try_wait().unwrap().is_none(), "start should keep running");
     child.kill().unwrap();
@@ -9603,14 +10468,14 @@ fn start_watch_loads_changes() {
     std::fs::write(&wrapper, format!("#!/bin/sh\nexec erl -sname {node} \"$@\"\n")).unwrap();
     Command::new("chmod").arg("+x").arg(&wrapper).status().unwrap();
     let log = d.join("watch.log");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_potion"))
+    let mut child = Running(Command::new(env!("CARGO_BIN_EXE_potion"))
         .args(["start", "--watch"])
         .current_dir(&d)
         .env("ERL", &wrapper)
         .stdout(std::fs::File::create(&log).unwrap())
         .stderr(std::fs::File::create(d.join("watch.err")).unwrap())
         .spawn()
-        .unwrap();
+        .unwrap());
     let read = || std::fs::read_to_string(&log).unwrap_or_default() + &std::fs::read_to_string(d.join("watch.err")).unwrap_or_default();
     let wait_for = |text: &str, count: usize| {
         for _ in 0..200 {
@@ -9662,6 +10527,17 @@ fn start_watch_loads_changes() {
     assert!(read().contains("restarted 2 server(s) from the initial state (field `label`: its type changed from `string` to `atom`"), "{}", read());
     assert_eq!(probe("rpc:call(N, 'Potion.Counter', get, ['Potion.App.Counter'])"), "0");
 
+    // A changed constant: the modules that copied it are loaded too.
+    std::fs::write(d.join("src/limits.potion"), "module Limits { export const MAX = 5; }\n").unwrap();
+    let app5 = app4.replace("module Ping {", "module Ping {\n    export function max(): int -> Limits.MAX;\n    export pure function twice(): int -> 2 * Limits.MAX;");
+    std::fs::write(d.join("src/app.potion"), &app5).unwrap();
+    wait_for("updated:", 4);
+    let probe_max = "{rpc:call(N, 'Potion.Ping', max, []), rpc:call(N, 'Potion.Ping', twice, [])}";
+    assert_eq!(probe(probe_max), "{5,10}");
+    std::fs::write(d.join("src/limits.potion"), "module Limits { export const MAX = 6; }\n").unwrap();
+    wait_for("updated:", 5);
+    assert_eq!(probe(probe_max), "{6,12}");
+
     // Stopping `potion` stops the system.
     child.kill().unwrap();
     let _ = child.wait();
@@ -9701,14 +10577,14 @@ fn extern_server_updates() {
     std::fs::write(&wrapper, format!("#!/bin/sh\nexec erl -sname {node} \"$@\"\n")).unwrap();
     Command::new("chmod").arg("+x").arg(&wrapper).status().unwrap();
     let log = d.join("watch.log");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_potion"))
+    let mut child = Running(Command::new(env!("CARGO_BIN_EXE_potion"))
         .args(["start", "--watch"])
         .current_dir(&d)
         .env("ERL", &wrapper)
         .stdout(std::fs::File::create(&log).unwrap())
         .stderr(std::fs::File::create(d.join("watch.err")).unwrap())
         .spawn()
-        .unwrap();
+        .unwrap());
     let read = || std::fs::read_to_string(&log).unwrap_or_default() + &std::fs::read_to_string(d.join("watch.err")).unwrap_or_default();
     let wait_for = |text: &str, count: usize| {
         for _ in 0..200 {
@@ -10689,7 +11565,7 @@ module M {
 }
 
 #[test]
-fn json_annotations_native_and_beam_agree() {
+fn json_checks_native_and_beam_agree() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
         return;
@@ -10697,15 +11573,21 @@ fn json_annotations_native_and_beam_agree() {
     // `Page<T>`: annotations next to a type parameter; `Kid`: a struct in a
     // struct, whose errors name both JSON keys; `Limits`: the ends of 64
     // bits, negative and float bounds.
-    let extra = r#"struct Pet(pet_name: string @json("petName") @max_length(3)) {}
-struct Kid(pet_name: string @json("petName") @max_length(3), next_pets: list<Pet> = [] @json("next") @max_length(1)) {}
+    let extra = r#"use Json.min as least;
+
+struct Pet(@Json.name("petName") @Json.max_length(3) pet_name: string) {}
+struct Kid(@Json.name("petName") @Json.max_length(3) pet_name: string, @Json.name("next") @Json.max_length(1) next_pets: list<Pet> = []) {}
 struct Limits(
-    low: int = 0 @min(-9223372036854775808) @max(-1),
-    big: int64 = 0 @max(9_223_372_036_854_775_806),
-    ratio: Option<float> @json("a \"ratio\"\n") @min(-1.5) @max(2),
-    ids: Option<list<int>> @min_length(1),
+    @Json.min(-9223372036854775808) @Json.max(Bounds.NONE) low: int = 0,
+    @Json.max(9_223_372_036_854_775_806) big: int64 = 0,
+    @Json.name("a \"ratio\"\n") @Json.min(-1.5) @Json.max(2) ratio: Option<float>,
+    @Json.min_length(1) ids: Option<list<int>>,
 ) {}
-struct Page<T>(all_items: list<T> @json("allItems") @min_length(1), page: int = 1 @min(1)) {}
+struct Bounds(all: bool) {
+    export const FIRST = 1;
+    export const NONE = -1;
+}
+struct Page<T>(@Json.name("allItems") @Json.min_length(1) all_items: list<T>, @least(Bounds.FIRST) page: int = 1) {}
 
 module A {
     export pure function kid(t: string): Result<Kid, string> -> Json.decode<Kid>(t);
@@ -10771,11 +11653,11 @@ module A {
         })
         .collect();
     checks.push("'Potion.A':encoded() =:= <<\"{\\\"allItems\\\":[1],\\\"page\\\":-5}\">>".into());
-    checks.push("length('Potion.JsonAnnotations':demo()) =:= 4".into());
+    checks.push("length('Potion.JsonChecks':demo()) =:= 4".into());
     for mode in ALL_MODES {
-        let dir = out_dir(&format!("json-annotations-{mode:?}"));
+        let dir = out_dir(&format!("json-checks-{mode:?}"));
         let options = potion::Options { beam_fallback: mode != Mode::Native, ..Default::default() };
-        let sources = vec![(PathBuf::from("JsonAnnotations.potion"), read_example("JsonAnnotations.potion")), (PathBuf::from("A.potion"), extra.clone())];
+        let sources = vec![(PathBuf::from("JsonChecks.potion"), read_example("JsonChecks.potion")), (PathBuf::from("A.potion"), extra.clone())];
         let outs = potion::compile_sources_with(sources, &[], &options).unwrap_or_else(|e| panic!("{}", e.render()));
         for out in &outs {
             let forms = potion::write_forms(out, &dir).unwrap();
@@ -10786,40 +11668,32 @@ module A {
                 build_nif(out, &dir);
             }
         }
-        let mut all = vec![mode.probe("JsonAnnotations"), mode.probe("A")];
+        let mut all = vec![mode.probe("JsonChecks"), mode.probe("A")];
         all.extend(checks.iter().cloned());
         assert_erlang(&dir, &all.iter().map(String::as_str).collect::<Vec<_>>());
     }
 }
 
 #[test]
-fn json_annotation_errors() {
+fn json_check_errors() {
     let errors = [
-        ("struct S(a: int @key(\"b\"));", "unknown annotation `@key`: a field takes `@json`, `@min`, `@max`, `@min_length`, `@max_length`"),
-        ("struct S(a: int @min(1) @min(2));", "`@min` is given twice"),
-        ("struct S(a: int @json(1));", "`@json` takes the field's key as a string"),
-        ("struct S(a: string @min(1));", "`@min` is for a number, and field `a` is a `string` (its length: `@min_length`)"),
-        ("struct S<T>(a: T @min(1));", "`@min` is for a number, and field `a` is a `T`"),
-        ("struct S(a: int @min(1.5));", "`@min` of an `int` takes a whole number"),
-        ("struct S(a: int @max(9223372036854775808));", "the bound of `@max` must fit in 64 bits"),
-        ("struct S(a: float @max(9007199254740993));", "this whole number is not exact as a `float`"),
-        ("struct S(a: int @max_length(1));", "`@max_length` is for a `string` or a list, and field `a` is an `int`"),
-        ("struct S(a: string @min_length(-1));", "`@min_length` takes a length"),
-        ("struct S(a: int @min(2) @max(1));", "no value fits: `@min` is above `@max`"),
-        ("struct S(a: Option<float> @min(0.5) @max(0));", "no value fits: `@min` is above `@max`"),
-        ("struct S(a: int, b: int @json(\"a\"));", "fields `a` and `b` have the same JSON key, `a`"),
-        ("struct S(a: int @json(\"b\"), b: int);", "fields `a` and `b` have the same JSON key, `b`"),
-        ("server S(a: int = 0 @min(1)) {}", "annotations say how a struct is read and written as JSON, and a server is not"),
-        ("extern elixir module Foo { struct Bar(a: int @min(1)); }", "an extern struct has no JSON form"),
+        ("struct S(@Json.min(1) @Json.min(2) a: int);", "`@Json.min` is given twice"),
+        ("struct S(@Json.min(1) a: string);", "`@Json.min` is for a number, and field `a` is a `string` (its length: `@Json.min_length`)"),
+        ("struct S<T>(@Json.min(1) a: T);", "`@Json.min` is for a number, and field `a` is a `T`"),
+        ("struct S(@Json.min(1.5) a: int);", "`@Json.min` of an `int` takes a whole number"),
+        ("struct S(@Json.max(9223372036854775808) a: int);", "the bound of `@Json.max` must fit in 64 bits"),
+        ("struct S(@Json.max(9007199254740993) a: float);", "this whole number is not exact as a `float`"),
+        ("struct S(@Json.max_length(1) a: int);", "`@Json.max_length` is for a `string` or a list, and field `a` is an `int`"),
+        ("struct S(@Json.min_length(-1) a: string);", "`@Json.min_length` takes a length"),
+        ("struct S(@Json.min(2) @Json.max(1) a: int);", "no value fits: `@Json.min` is above `@Json.max`"),
+        ("struct S(@Json.max(0) @Json.min(0.5) a: Option<float>);", "no value fits: `@Json.min` is above `@Json.max`"),
+        ("use Json.min as least;\nstruct S(@least(1) a: string);", "`@Json.min` is for a number"),
     ];
     for (decl, expected) in errors {
         let src = format!("{decl}\nmodule Q {{ export function z(): int {{ return 0; }} }}");
         let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
         assert!(message.contains(expected), "{decl}\n  wanted: {expected}\n  got: {message}");
     }
-    // Two fields may swap their names.
-    let fine = "struct S(a: int @json(\"b\"), b: int @json(\"a\"));";
-    potion::compile_sources_with(vec![(PathBuf::from("S.potion"), fine.to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
 }
 
 #[test]
@@ -12197,14 +13071,14 @@ fn release_update() {
     let bin = pkg.join("bin").join(&name);
     let update_with = |args: &[&str], env: &[(&str, &str)]| {
         let log = root.join("update.log");
-        let mut child = Command::new(&bin)
+        let mut child = Running(Command::new(&bin)
             .arg("update")
             .args(args)
             .envs(env.iter().copied())
             .stdout(std::fs::File::create(&log).unwrap())
             .stderr(std::process::Stdio::from(std::fs::OpenOptions::new().append(true).open(&log).unwrap()))
             .spawn()
-            .unwrap();
+            .unwrap());
         for _ in 0..1200 {
             if let Some(status) = child.try_wait().unwrap() {
                 return (status.success(), std::fs::read_to_string(&log).unwrap());
@@ -12425,7 +13299,7 @@ fn potion_doc() {
     // stray `///` is a warning; test files are left out; `-o`.
     std::fs::write(
         root.join("src/notes.potion"),
-        "namespace GeoTools;\n\n/// Notes, first part.\npartial module Notes {\n    /// Says what `n` is.\n    export function kind(n: int): atom;\n    function kind(0) -> #zero;\n    function kind(_) -> #other;\n\n    /// A note and its number.\n    export pattern Note(n: int) -> (#note, n);\n    pattern Hidden(n: int) -> (#hidden, n);\n}\n",
+        "namespace GeoTools;\n\n/// Notes, first part.\npartial module Notes {\n    /// Says what `n` is.\n    export function kind(n: int): atom;\n    function kind(0) -> #zero;\n    function kind(_) -> #other;\n\n    /// A note and its number.\n    export pattern Note(n: int) -> (#note, n);\n    pattern Hidden(n: int) -> (#hidden, n);\n\n    /// How long.\n    export const MAX = 0x10;\n    export const LINE = \"a; ${MAX}${SECRET}\";\n    const SECRET = \"!\";\n}\n",
     )
     .unwrap();
     std::fs::write(
@@ -12436,7 +13310,7 @@ fn potion_doc() {
     std::fs::write(root.join("src/notes.test.potion"), "namespace GeoTools;\n\npartial module Notes {\n    test \"kinds\" {\n        assert kind(0) == #zero;\n    }\n}\n").unwrap();
     let (code, stdout, stderr) = potion(&["doc", "-o", "pages"]);
     assert_eq!(code, Some(0), "{stdout}{stderr}");
-    assert!(stderr.contains("warning: `///` documents the module, struct, server, supervisor, interface, function, `type` or `pattern` right below it, and there is none here") && stderr.contains("notes.more.potion:7:9"), "{stderr}");
+    assert!(stderr.contains("warning: `///` documents the module, struct, server, supervisor, interface, function, `type`, `pattern` or constant right below it, and there is none here") && stderr.contains("notes.more.potion:7:9"), "{stderr}");
     let notes = std::fs::read_to_string(root.join("pages/GeoTools.Notes.html")).unwrap();
     assert!(notes.contains("<p>Notes, first part.</p>\n<p>Second part.</p>"), "{notes}");
     assert!(notes.contains("<span class=\"k\">function</span> kind(n: int): atom</code>"), "{notes}");
@@ -12445,6 +13319,9 @@ fn potion_doc() {
     // Exported patterns, with their shapes.
     assert!(notes.contains("<h2>Patterns</h2>") && notes.contains("id=\"pattern.Note\"") && notes.contains("A note and its number."), "{notes}");
     assert!(notes.contains("<span class=\"k\">pattern</span> <a href=\"GeoTools.Notes.html#pattern.Note\">Note</a>(n: int) -&gt; (#note, n)") && !notes.contains("Hidden"), "{notes}");
+    // Exported constants, with their values.
+    assert!(notes.contains("<h2>Constants</h2>") && notes.contains("<span class=\"k\">const</span> <a href=\"GeoTools.Notes.html#constant.MAX\">MAX</a> = 0x10</code>") && notes.contains("How long."), "{notes}");
+    assert!(notes.contains(" // &quot;a; 16!&quot;</code>") && !notes.contains("id=\"constant.SECRET\"") && !notes.contains("id=\"MAX\""), "{notes}");
     // The editor's check keeps the documentation.
     let path = root.join("src/area.potion");
     let m = potion::check_file(&path, &std::fs::read_to_string(&path).unwrap(), &[]).unwrap();
@@ -12453,6 +13330,62 @@ fn potion_doc() {
     let square = m.functions.iter().find(|f| f.name == "square").unwrap();
     assert_eq!(m.doc(square.span).as_deref(), Some("The area of a square with sides of `side`: `square(4)` is `16`."));
     assert!(m.doc(m.span).unwrap().starts_with("Areas of plane figures, from their sizes.\n\nEvery function"));
+}
+
+/// A package named `potion_x` has namespace `X`: an extern server named `X`
+/// beside `namespace X;` modules, reached from a project without `use`;
+/// namespaces that meet are errors.
+#[test]
+fn package_namespaces() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let base = out_dir("package-namespaces");
+    let _ = std::fs::remove_dir_all(&base);
+    let write = |path: &str, text: &str| {
+        let path = base.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let package = |name: &str| format!("[project]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[package]\ndescription = \"x\"\nlicenses = [\"Apache-2.0\"]\n");
+    write("potion_pool/potion.toml", &package("potion_pool"));
+    write(
+        "potion_pool/src/Pool.potion",
+        "extern module pg {\n    unchecked function start_link(scope: atom): Result<pid<void>, (#already_started, pid<void>)>;\n    unchecked function which_groups(scope: atom): list<string>;\n}\n\nextern server Pool(size: int = 1) {\n    function start(state: Pool, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(name);\n    export function groups(pool: atom): int -> List.length(pg.which_groups(pool));\n}\n",
+    );
+    write("potion_pool/src/Pool/Query.potion", "namespace Pool;\n\nmodule Query {\n    export function text(): string -> \"select 1\";\n}\n");
+    write("app/potion.toml", "[project]\nname = \"app\"\n\n[dependencies]\npotion_pool = { path = \"../potion_pool\" }\n");
+    write(
+        "app/src/App.potion",
+        "supervisor App {\n    Pool(size: 2) as Db;\n}\n\nmodule Main {\n    export function run(): (string, int) {\n        App.start();\n        return (Pool.Query.text(), App.Db.groups());\n    }\n}\n",
+    );
+    let potion = |dir: &str, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(base.join(dir)).stdin(std::process::Stdio::null()).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let (code, stdout, stderr) = potion("app", &["run", "Main", "run"]);
+    assert_eq!((code, stdout.trim()), (Some(0), r#"{<<"select 1">>,0}"#), "{stderr}");
+    // The project's own declarations stay out of the package's namespace.
+    write("app/src/Mine.potion", "namespace Pool;\n\nmodule Mine {\n    export function f(): int -> 1;\n}\n");
+    let (code, _, stderr) = potion("app", &["check"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("`Pool.Mine` is in namespace `Pool`, which is package `potion_pool`'s: give it another namespace"), "{stderr}");
+    std::fs::remove_file(base.join("app/src/Mine.potion")).unwrap();
+    // Two packages in one namespace.
+    write("pool/potion.toml", &package("pool"));
+    write("pool/src/Pool/Other.potion", "namespace Pool;\n\nmodule Other {\n    export function f(): int -> 1;\n}\n");
+    write("app/potion.toml", "[project]\nname = \"app\"\n\n[dependencies]\npotion_pool = { path = \"../potion_pool\" }\npool = { path = \"../pool\" }\n");
+    let (code, _, stderr) = potion("app", &["check"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("packages `pool` and `potion_pool` both have namespace `Pool`: one of them must be renamed"), "{stderr}");
+    // The rule itself.
+    assert_eq!(potion::project::namespace_of("potion_postgres"), "Postgres");
+    assert_eq!(potion::project::namespace_of("potion_web"), "Web");
+    assert_eq!(potion::project::namespace_of("geo_tools"), "GeoTools");
+    assert_eq!(potion::project::namespace_of("potion_"), "Potion");
+    assert_eq!(potion::project::namespace_of("potion"), "Potion");
+    assert_eq!(potion::project::namespace_of("potion_lib"), "PotionLib");
 }
 
 /// Potion packages: a folder dependency compiled from its sources, the
@@ -12783,7 +13716,7 @@ fn potion_publish() {
 /// a `None` step sends Ctrl-C (SIGINT). Returns standard output and standard error.
 fn repl(dir: &Path, args: &[&str], steps: &[(Option<&str>, usize)]) -> (String, String) {
     use std::io::{BufRead, Write};
-    let mut child = Command::new(env!("CARGO_BIN_EXE_potion"))
+    let mut child = Running(Command::new(env!("CARGO_BIN_EXE_potion"))
         .arg("repl")
         .args(args)
         .current_dir(dir)
@@ -12792,7 +13725,7 @@ fn repl(dir: &Path, args: &[&str], steps: &[(Option<&str>, usize)]) -> (String, 
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .unwrap();
+        .unwrap());
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
     let mut stderr = child.stderr.take().unwrap();
@@ -13165,7 +14098,7 @@ fn config_block_watch() {
     let root = out_dir("config_watch");
     copy_dir(Path::new("examples/config"), &root);
     let _ = std::fs::remove_dir_all(root.join("_build"));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_potion"))
+    let mut child = Running(Command::new(env!("CARGO_BIN_EXE_potion"))
         .args(["start", "--watch"])
         .current_dir(&root)
         .env_remove("DB_URL")
@@ -13173,7 +14106,7 @@ fn config_block_watch() {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .unwrap();
+        .unwrap());
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     for stream in [Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(child.stderr.take().unwrap())] {
         let tx = tx.clone();
@@ -13662,4 +14595,364 @@ fn runtime_modules_compile_alone() {
         .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "boom badarg");
+}
+
+/// Every shape of loop, and of an `if` or `match` with code after it.
+#[test]
+fn loops_and_branches() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let cases = std::fs::read_to_string("tests/loop_cases.potion").unwrap();
+    // 300 variables read by a loop: more than a function has parameters.
+    let vars: Vec<String> = (0..300).map(|i| format!("a{i}")).collect();
+    let consts: String = vars.iter().enumerate().map(|(i, v)| format!("const {v} = n + {i};\n")).collect();
+    let (some, others) = vars.split_at(150);
+    let many = format!(
+        "module Many {{\nexport function sum(n: int): int {{\n{consts}let t = 0;\nfor (const i in 1..2) {{ t += {}; t += {}; }}\nreturn t;\n}}\n}}\n",
+        some.join(" + "),
+        others.join(" + ")
+    );
+    let dir = out_dir("loops_and_branches");
+    // (A debug build needs more stack for so many statements in a row.)
+    let to = dir.clone();
+    let build = move || build_bodies(&[("C.potion", &cases), ("Many.potion", &many)], &potion::Options::default(), &to);
+    let outs = std::thread::Builder::new().stack_size(64 << 20).spawn(build).unwrap().join().unwrap();
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.C':seq([1,11,12]) =:= 23",
+            "'Potion.C':guardy([1,2,3,4,6],2) =:= 10",
+            "'Potion.C':filt([[1],[1,2]]) =:= 1",
+            "'Potion.C':pat([{ok,1},none,{ok,3}]) =:= 4",
+            "'Potion.C':strs([#{<<\"tea\">> => 1},#{},#{<<\"tea\">> => 4}]) =:= 5",
+            "'Potion.C':rest([#{<<\"tea\">> => 1},#{},#{<<\"a\">> => 1,<<\"tea\">> => 4}]) =:= 4",
+            "'Potion.C':pin([{1,2},{2,3},{1,5}],1) =:= 7",
+            "'Potion.C':map(#{<<\"a\">> => 1,<<\"b\">> => 2}) =:= 3",
+            "'Potion.C':range(2,5) =:= [5,4,3,2]",
+            "'Potion.C':range(5,2) =:= []",
+            "'Potion.C':skip(1,4) =:= 4",
+            "'Potion.C':rlit(7) =:= 1",
+            "'Potion.C':rlit(2) =:= 0",
+            "'Potion.C':rfilter(6) =:= 18",
+            "'Potion.C':two([1,2,3],[1,2]) =:= [{3,2},{3,1},{2,1},{1,2}]",
+            "'Potion.C':two2(9) =:= 14",
+            "'Potion.C':two3(3) =:= 74",
+            "'Potion.C':called([1,2,3]) =:= [{2,4},{2,2},{1,3},{1,2},{1,1}]",
+            "'Potion.C':stream(100) =:= 127",
+            "'Potion.C':streams([1,2,3,4]) =:= 58",
+            "'Potion.C':sfilter(10) =:= 18",
+            "'Potion.C':find([1,2,3],3) =:= 2",
+            "'Potion.C':find([1,2,3],4) =:= -1",
+            "'Potion.C':labels(2) =:= 8",
+            "'Potion.C':labels(3) =:= 11",
+            "'Potion.C':labels(5) =:= 11",
+            "'Potion.C':chain(0) =:= 9006",
+            "'Potion.C':chain(1) =:= 9006",
+            "'Potion.C':chain(2) =:= 10007",
+            "'Potion.C':chain(3) =:= 100",
+            "'Potion.C':chain(4) =:= 11002",
+            "'Potion.C':chain(5) =:= 9002",
+            "'Potion.C':chain(6) =:= 9003",
+            "'Potion.C':chain(7) =:= 2",
+            "'Potion.C':chain(8) =:= 2",
+            "'Potion.C':tail(1000001,0) =:= 1000003",
+            "'Potion.C':m(1) =:= 7",
+            "'Potion.C':m(2) =:= 7",
+            "'Potion.C':m(3) =:= 33",
+            "'Potion.C':m(5) =:= 6",
+            "'Potion.C':m(6) =:= 6",
+            "'Potion.C':lm(1) =:= 11",
+            "'Potion.C':lm(2) =:= 22",
+            "'Potion.C':lm(3) =:= 0",
+            "'Potion.C':lm(4) =:= 5",
+            "'Potion.C':lm(5) =:= 6",
+            "'Potion.C':inloop(0) =:= 0",
+            "'Potion.C':inloop(3) =:= 3034",
+            "'Potion.C':inloop(6) =:= 5149",
+            "'Potion.C':inloop(12) =:= 6252",
+            "'Potion.C':deferred([1,2,3]) =:= 6",
+            "'Potion.C':deferred([1,9,3]) =:= 10",
+            "'Potion.C':lam([1,2,3],10) =:= [15,13,10]",
+            "'Potion.C':tries([<<\"1\">>,<<\"2\">>]) =:= {ok,3}",
+            "'Potion.C':tries([<<\"9\">>,<<\"x\">>]) =:= none",
+            "'Potion.C':rebound(5) =:= [2,5,1,5]",
+            "'Potion.C':raised([1,2]) =:= 15",
+            "'Potion.C':spawned(5) =:= [14,9,5,2,0]",
+            "'Potion.C':bytes([<<1,2,3>>,<<4>>,<<5,6,7>>],2) =:= 6",
+            "(catch 'Potion.C':m(4)) =/= 0",
+            "'Potion.Many':sum(1) =:= 90300",
+            // The loop has a name in a crash's stack trace.
+            "try 'Potion.C':raised([1, 0]) catch error:badarith:S -> element(2, lists:nth(2, S)) =:= 'raised$loop1' end",
+        ],
+    );
+}
+
+/// The code after an `if` is compiled once: in a row, they once doubled it
+/// each (22 made 940 MB).
+#[test]
+fn branches_do_not_multiply_code() {
+    // (With the stack the program gives itself.)
+    std::thread::Builder::new().stack_size(256 << 20).spawn(branches_in_a_row).unwrap().join().unwrap();
+}
+
+fn branches_in_a_row() {
+    let size = |n: usize, one: &dyn Fn(usize) -> String| {
+        let ifs: String = (0..n).map(one).collect();
+        let src = format!("module M {{\nexport function f(x: int): int {{\nlet t = 0;\nlet u = 0;\n{ifs}return t + u;\n}}\n}}\n");
+        let outs = potion::compile_sources_with(vec![(PathBuf::from("M.potion"), src)], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+        outs.iter().map(|o| o.forms.len()).sum::<usize>()
+    };
+    let shapes: [(&str, &dyn Fn(usize) -> String); 6] = [
+        ("if", &|i| format!("if (x > {i}) {{ t += 1; }}\n")),
+        ("if, two variables", &|i| format!("if (x > {i}) {{ t += 1; u += t; }} else {{ u += 1; }}\n")),
+        ("if, some paths return", &|i| format!("if (x > {i}) {{ if (t > 90) {{ return {i}; }} t += 1; }}\n")),
+        ("match", &|i| format!("match (x) {{ {i} -> {{ t += 1; }}, 100 | 101 -> {{ u += 1; }}, _ -> {{ t += 2; }} }}\n")),
+        ("match, some arms return", &|i| format!("match (x) {{ {i} -> {{ t += 1; }}, 100 -> {{ return t; }}, _ -> {{ t += 2; }} }}\n")),
+        ("let from a match", &|i| format!("const v{i} = match (x) {{ {i} -> 1, 100 -> {{ return t; }}, _ -> 2 }};\nt += v{i};\n")),
+    ];
+    for (name, one) in shapes {
+        let (few, many) = (size(10, one), size(40, one));
+        assert!(many < few * 6, "{name}: {few} bytes for 10, {many} for 40");
+    }
+}
+
+/// `const READ = 0b100;` in a module, struct or server.
+#[test]
+fn module_constants() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let limits = r#"
+namespace Sys;
+module Limits {
+    export const MAX = 9;
+    export const HALF = MAX / 2;
+    export const SECOND = 1000;
+    export const ORIGIN = Spot(1, y: Knob.STEP);
+    export const FOUND = Ok(MAX);
+    const HIDDEN = 5;
+    export inline function hidden(x: int): int -> x + HIDDEN;
+    export pure function ported(x: int): int -> x + HIDDEN;
+}
+struct Spot(x: int, y: int = Limits.MAX) {
+    export const ONE = 1;
+    export function sum(p: Spot): int -> p.x + p.y;
+}
+server Knob(at: int = START) {
+    const START = 7;
+    export const STEP = 2;
+    export call turn(k: Knob): (int, Knob) -> (k.at + STEP, {...k, at: k.at + STEP});
+}
+"#;
+    let main = r#"
+use Sys;
+use Sys.Limits as L;
+module Con {
+    export const ALL = READ | WRITE;
+    export const READ = 0b100;
+    export const WRITE = 0b010;
+    export const MENU = {tea: 3, coffee: 5 * 2 - 1};
+    export const LABEL = "v${ALL}-${TENTH}-${#ok}-${true}";
+    const TENTH: float = 1 / 10.0;
+    const BIG = 1 << 200;
+    const WORD = r"^\d+$";
+    const NONE = #none;
+    const NAMES = ["read", ...["w"], ...(READ > WRITE ? ["x"] : [])];
+
+    export function name(mode: int): string -> match (mode) {
+        READ -> "read",
+        WRITE | 1 -> "write",
+        5..Limits.MAX -> "range",
+        n if n == BIG -> "big",
+        _ -> "other",
+    };
+    export pure function native(mode: int64): string -> match (mode) {
+        READ -> "read",
+        5..Limits.MAX -> "range",
+        n if n < WRITE -> "small",
+        _ -> LABEL,
+    };
+    export pure function native_menu(): list<string> -> NAMES;
+    export pure function native_sum(): int -> L.ORIGIN.x + L.ORIGIN.y + Limits.ported(1);
+    export pure function native_float(x: float): float -> x * TENTH + Math.PI;
+    export function full(o: Option<int>): string -> match (o) { NONE -> "none", Limits.FOUND -> "found", Ok(n) -> "${n}" };
+    export function wait(ms: int = 5 * L.SECOND, at: Spot = L.ORIGIN): int -> ms + at.y;
+    export function late(): atom receives int { return receive { _ -> #got, after L.HALF -> #late }; }
+    export function spots(): (int, int, int, int) -> (L.ORIGIN.sum(), Spot(0).y, Sys.Spot.ONE, L.hidden(1));
+    export function local(x: int): bool { const LOCAL = 3; return match (x) { ==LOCAL -> true, _ -> false }; }
+    export function rest(): (list<string>, bool, int) -> (NAMES, Regex.matches("12", WORD), BIG);
+    export function turn(): (int, int) { const k = Knob.start(); return (k.turn(), k.turn()); }
+}
+"#;
+    let checks = [
+        "[ 'Potion.Con':name(N) || N <- [4, 2, 1, 5, 9, 10, 1 bsl 200]] =:= [<<\"read\">>, <<\"write\">>, <<\"write\">>, <<\"range\">>, <<\"range\">>, <<\"other\">>, <<\"big\">>]",
+        "[ 'Potion.Con':native(N) || N <- [4, 9, 1, 10]] =:= [<<\"read\">>, <<\"range\">>, <<\"small\">>, <<\"v6-0.1-ok-true\">>]",
+        "'Potion.Con':native_menu() =:= [<<\"read\">>, <<\"w\">>, <<\"x\">>]",
+        "'Potion.Con':native_sum() =:= 9",
+        "'Potion.Con':native_float(10.0) =:= 1.0 + math:pi()",
+        "['Potion.Con':full(O) || O <- [none, {ok, 9}, {ok, 8}]] =:= [<<\"none\">>, <<\"found\">>, <<\"8\">>]",
+        "{'Potion.Con':wait(), 'Potion.Con':wait(1)} =:= {5002, 3}",
+        "'Potion.Con':late() =:= late",
+        "'Potion.Con':spots() =:= {3, 9, 1, 6}",
+        "{'Potion.Con':local(3), 'Potion.Con':local(4)} =:= {true, false}",
+        "'Potion.Con':rest() =:= {[<<\"read\">>, <<\"w\">>, <<\"x\">>], true, 1 bsl 200}",
+        "'Potion.Con':turn() =:= {9, 11}",
+        // For Erlang, functions; those that are not exported are not there.
+        "{'Potion.Con':'READ'(), 'Potion.Con':'ALL'(), 'Potion.Con':'MENU'(), 'Potion.Con':'LABEL'()} =:= {4, 6, #{tea => 3, coffee => 9}, <<\"v6-0.1-ok-true\">>}",
+        "'Potion.Sys.Limits':'ORIGIN'() =:= 'Potion.Sys.Spot':'$potion_new'(1, 2)",
+        "{'Potion.Sys.Spot':'ONE'(), 'Potion.Sys.Knob':'STEP'(), 'Potion.Sys.Limits':'FOUND'()} =:= {1, 2, {ok, 9}}",
+        "{erlang:function_exported('Potion.Con', 'TENTH', 0), erlang:function_exported('Potion.Con', 'READ', 0)} =:= {false, true}",
+    ];
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("consts-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        build_bodies(&[("Limits.potion", limits), ("Con.potion", main)], &options, &dir);
+        let mut all = vec![mode.probe("Con")];
+        all.extend(checks.iter().map(|c| c.to_string()));
+        assert_erlang(&dir, &all.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+
+    // The example.
+    let dir = out_dir("consts-example");
+    build_bodies(&[("Constants.potion", &read_example("Constants.potion"))], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &["'Potion.Constants':demo() =:= {[<<\"read\">>, <<\"write or run\">>, <<\"all\">>, <<\"other\">>], [{error, <<\"no name\">>}, {ok, 8}, {error, <<\"longer than 10\">>}], #{1 => <<\"run\">>, 2 => <<\"write\">>, 4 => <<\"read\">>}, true, 150000.0, gone, <<\"0, 0\">>}"],
+    );
+}
+
+/// A constant's value is what the program would compute.
+#[test]
+fn constants_compute_as_the_program() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // (type of a and b, their values, the result's type, expressions)
+    let ints = ["a + b", "a - b", "a * b", "a / b", "a % b", "a & b", "a | b", "a ^ b", "~a", "-a", "a << 3", "a >> 2", "b >> 70"];
+    let floats = ["a + b", "a - b", "a * b", "a / b", "-a"];
+    let mut table: Vec<(&str, String, String, &str, String)> = Vec::new();
+    for (a, b) in [("7", "2"), ("-7", "2"), ("7", "-2"), ("-9", "-4"), ("123456789012345678901234567890", "-98765432109876543210"), ("-9223372036854775808", "3")] {
+        ints.iter().for_each(|e| table.push(("int", a.into(), b.into(), "int", e.to_string())));
+        ["a < b", "a >= b", "a == b", "a != b && !(a > b)", "a == 7 || b == 0"].iter().for_each(|e| table.push(("int", a.into(), b.into(), "bool", e.to_string())));
+        table.push(("int", a.into(), b.into(), "float", "(float) a / b".into()));
+        table.push(("int", a.into(), b.into(), "string", "\"${a}:${b}\"".into()));
+    }
+    for (a, b) in [("7", "2"), ("-7", "2"), ("4611686018427387904", "-1")] {
+        ints.iter().filter(|e| **e != "a << 3" || a.len() < 3).for_each(|e| table.push(("int64", a.into(), b.into(), "int64", e.to_string())));
+    }
+    for (a, b) in [
+        ("0.1", "0.2"),
+        ("1.0e22", "3.0"),
+        ("5.0e-324", "2.0"),
+        ("1.7976931348623157e308", "3.0"),
+        ("123456789.125", "-0.001"),
+        ("9007199254740992.0", "1.0"),
+        ("9007199254740991.0", "10.0"),
+        ("0.0001", "1.0e-5"),
+        ("-0.0", "1.0e15"),
+        ("4.35", "100.0"),
+        ("1.0e23", "9.5367431640625e-7"),
+    ] {
+        floats.iter().filter(|e| !(a.starts_with("1.79") && **e == "a * b")).for_each(|e| table.push(("float", a.into(), b.into(), "float", e.to_string())));
+        table.push(("float", a.into(), b.into(), "string", "\"${a} ${b} ${a / b}\"".into()));
+        table.push(("float", a.into(), b.into(), "bool", "a < b".into()));
+        table.push(("float", a.into(), b.into(), "int", "(int) a".into()));
+    }
+    let mut src = String::from("module Fold {\n");
+    let mut names = Vec::new();
+    for (i, (ty, a, b, ret, e)) in table.iter().enumerate() {
+        let whole_word = |e: &str, name: &str, to: &str| -> String {
+            let cs: Vec<char> = e.chars().collect();
+            let word = |i: Option<usize>| i.and_then(|i| cs.get(i)).is_some_and(|c| c.is_alphanumeric());
+            cs.iter().enumerate().map(|(k, c)| if c.to_string() == name && !word(k.checked_sub(1)) && !word(Some(k + 1)) { to.to_string() } else { c.to_string() }).collect()
+        };
+        let folded = whole_word(&whole_word(e, "a", &format!("A{i}")), "b", &format!("B{i}"));
+        src.push_str(&format!("    export const A{i}: {ty} = {a};\n    export const B{i}: {ty} = {b};\n    export const C{i}: {ret} = {folded};\n    export const D{i} = {folded};\n"));
+        src.push_str(&format!("    export function f{i}(a: {ty}, b: {ty}): {ret} -> {e};\n"));
+        names.push(format!("{{'C{i}', 'D{i}', f{i}, 'A{i}', 'B{i}'}}"));
+    }
+    src.push('}');
+    let dir = out_dir("consts-fold");
+    build_bodies(&[("Fold.potion", &src)], &potion::Options::default(), &dir);
+    let check = format!(
+        "[] =:= [{{F, R, M:C(), M:D()}} || M <- ['Potion.Fold'], {{C, D, F, A, B}} <- [{}], R <- [M:F(M:A(), M:B())], R =/= M:C() orelse R =/= M:D()]",
+        names.join(", ")
+    );
+    assert_erlang(&dir, &[&check]);
+}
+
+/// The errors and warnings of constants.
+#[test]
+fn constant_errors() {
+    let cases: &[(&str, &str)] = &[
+        ("module M { const Read = 1; }", "a constant's name is in capitals, digits and `_`: `READ`"),
+        ("module M { const READ = 1; const READ = 2; }", "constant `READ` is also at line 1"),
+        ("module M { export const A = B; export const B = C; export const C = A; }", "a constant needs its own value: `A` -> `B` -> `C` -> `A`"),
+        ("module M { export const KEY = Env.get(\"KEY\"); }", "a constant's value is computed when compiling, so it cannot call `Env.get`: write a function that gives the value"),
+        ("module M { export const KEY = foo(); function foo(): int -> 1; }", "a constant's value is computed when compiling, so it cannot call `foo`: write a function that gives the value"),
+        ("module M { export const F = (x: int) => x; }", "a constant cannot hold a function: write a function"),
+        ("module M { export const D = 1 / 0; }", "this divides by zero"),
+        ("module M { export const D: int64 = 9223372036854775807; export const E = D + 1; }", "the result, 9223372036854775808, does not fit in an `int64`"),
+        ("module M { export const D: int64 = 9223372036854775808; }", "the value of constant `D` does not fit in an `int64`"),
+        ("module M { export const D: string = 5; }", "the value of constant `D` is an `int`, not a `string`"),
+        ("module M { export const D: list<float> = [1, \"a\"]; }", "the value of constant `D` is a `string`, not a `float`"),
+        ("module M { export const D = \"a\" + 1; }", "operator `+` cannot be applied to a `string` and an `int`"),
+        ("module M { export const D = XX; }", "no constant `XX` here (it has: `D`)"),
+        ("module M { export const T = Math.pi(); }", "cannot call `Math.pi`"),
+        ("module M { export function f(): float -> Math.pi(); }", "it is a constant, `Math.PI`"),
+        ("struct A(b: B | #none = B()); struct B(a: A = A()); module M { export function f(): A -> A(); }", "without an end"),
+        ("module M { export const D = Files.READ; }", "unknown module `Files` in `Files.READ`"),
+        ("module M { export const RED = 1; export function f(x: int): int -> match (x) { RAED -> 1, _ -> 2 }; }", "no constant `RAED` here (it has: `RED`): a name in capitals in a pattern is a constant, and a variable starts with a small letter"),
+        ("module M { export function f(x: int): int { const MAX = 5; return match (x) { MAX -> 1, _ -> 2 }; } }", "`MAX`, in capitals, is a constant of the module in a pattern, and here it is a variable of the function: write `==MAX` to compare with it"),
+        ("module M { const MAX = 5; export function f(x: int): int { const MAX = 5; return x + MAX; } }", "`MAX` is a constant of this module (line 1): give the variable another name"),
+        ("module M { const MAX = 5; export function f(MAX: int): int -> MAX; }", "`MAX` is a constant of this module (line 1): give the variable another name"),
+        ("module M { const P = {a: 1}; export function f(x: map<atom, int>): int -> match (x) { P -> 1, _ -> 2 }; }", "`P` is or holds a map, which cannot be a pattern: compare it in a guard (`x if x == P`)"),
+        ("module M { const P = Q(1); export function f(x: Q): int -> match (x) { P -> 1, _ -> 2 }; } struct Q(a: int);", "`P` is or holds a struct, which cannot be a pattern: compare it with `if (x == P) { ... }`"),
+        ("module M { const P = Q(1); export function f(x: Q): int -> match (x) { y if y == P -> 1, _ -> 2 }; } struct Q(a: int);", "a guard cannot use a new struct: guards may only compare, compute and read map keys; compute the value before the `match`, or test it inside the arm"),
+        ("module M { const P = 1; export function f(x: int): int { P = 2; return P(); } }", "`P` is a constant of this module: it has one value"),
+        ("module M { const P = 1; export function f(x: int): int { return P(); } }", "`P` is a constant, not a function: write it without `(...)`"),
+        ("module M { export function f(x: #a | #b): int -> match (x) { A -> 1 }; const A = #a; }", "this `match` does not cover `#b`: add an arm for it, or `_ -> ...`"),
+        ("module M { export function f(x: int): int -> match (x) { M.Z -> 1, _ -> 2 }; const A = #a; }", "module `M` has no constant `Z` (it has: `A`)"),
+        ("module M { export function f(x: int): int -> match (x) { A..B -> 1, _ -> 2 }; const A = 1; const B = \"x\"; }", "the ends of a range are numbers, and this constant is a `string`"),
+        ("const X = 1;", "a constant goes in the body of a `module`, `struct` or `server`: `module Limits { export const MAX = 100; }`, used as `Limits.MAX`"),
+        ("module M { const S = struct_x; export function f(): int -> 1; }", "`struct_x` is not a constant: a constant's value is made of literals and other constants"),
+        ("module M { struct P(x: int); export const O = P(1); }", "struct `P` is private to module `M`, so exported constant `O` cannot use it (declare the struct outside the module to share it)"),
+        ("module M { export const O = Z(1); }", "unknown function `Z`"),
+        ("struct A(a: A = O) { export const O = A(); }", "struct `A` can never be built: every value would need another `A` inside; let a field also be something else (`next: A | #none = #none`) or hold a list (`list<A>`)"),
+        ("module M { const O = 1; export function O(): int -> 1; }", "`O` is both a constant and a function of this module: give one of them another name"),
+        ("module M { export function f(x: int = g()): int -> x; function g(): int -> 1; }", "a parameter's default is a constant (a number, string, atom, `true`/`false`, a list, tuple, map or struct of those, or a value computed from those and constants such as `Files.READ`)"),
+        ("module M { export function f(x: int = 1 / 0): int -> x; }", "this divides by zero"),
+        ("module M { const R = r\"(\"; export function f(s: string): bool -> Regex.matches(s, R); }", "this regex is not valid: missing closing parenthesis"),
+        ("module M { export const X = Q.A; } struct Q(a: int) { const A = 1; }", "constant `A` of `Q` is not exported (mark it `export const`)"),
+        ("module M { export const X = Q.A; } struct Q(a: int) { export const A = 1 / 0; }", "constant `Q.A`, line 1: this divides by zero"),
+        ("module M { export const X = Q.A; } struct Q(a: int) { export const A = M.X; }", "a constant needs its own value: `M.X` -> `Q.A` -> `M.X`"),
+        ("module M { export function f(xs: list<int>): int { const [A, b] = xs; return b; } }", "no constant `A` here: a name in capitals in a pattern is a constant, and a variable starts with a small letter"),
+        ("module M { export function f(xs: list<int>): int -> List.sum([N in xs -> N]); }", "no constant `N` here: a name in capitals in a pattern is a constant, and a variable starts with a small letter"),
+        ("module M { const O = {x: 1}; const P = O.x; export function f(): int -> P; }", "a constant's value cannot read a part of a value: give the part a constant of its own"),
+        ("struct A(a: A | #none = O) { const O = A(); export function f(): A -> A(); }", "the default of field `a` of `A` builds another one, whose default builds another, without an end"),
+    ];
+    for (src, want) in cases {
+        let err = compile_error(&[("M.potion", src)], &potion::Options::default());
+        assert!(err.contains(want), "{src}: {err}");
+    }
+    let warnings = |src: &str| -> Vec<String> {
+        let outs = potion::compile_sources_with(vec![(PathBuf::from("M.potion"), src.to_string())], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{src}: {}", e.render()));
+        outs.iter().flat_map(|o| o.warnings.iter().map(|w| w.message.clone())).collect()
+    };
+    assert_eq!(warnings("module M { const N = 3; const L = N; }"), ["constant `N` is never used (it is not exported)", "constant `L` is never used (it is not exported)"]);
+    for fine in [
+        "module M { const N = 3; export const L = N; }",
+        "module M { export function f(x: #a | #b): int -> match (x) { A -> 1, B -> 2 }; const A = #a; const B = #b; }",
+        "module M { struct P(x: int); const O = P(1); export function f(): int -> O.x; }",
+        "module M { export function f(x: float = 2 * M.TWO): float -> x; const TWO = 2; }",
+        "module M { const N = 3; export pure function f(x: int64): int64 -> match (x) { N -> 1, _ -> x + N }; }",
+        "module M { export const E = []; }",
+    ] {
+        assert_eq!(warnings(fine), Vec::<String>::new(), "{fine}");
+    }
 }

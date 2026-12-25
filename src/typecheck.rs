@@ -45,6 +45,16 @@ pub struct Sig {
     pub iface: Option<IfaceSig>,
     /// `<T: number>`, `<T: Money>`: what each call's type arguments must be.
     pub bounds: Vec<Bound>,
+    /// `@annotation<Where>`: the function is an annotation, written with
+    /// `@` on what `Where` says.
+    pub annotation: Option<Type>,
+    /// `@deprecated("...")`: each call warns with this text.
+    pub deprecated: Option<String>,
+    /// On a struct's [`STRUCT`] entry: the fields `@Json.name("...")`
+    /// gives another JSON key, with that key.
+    pub json_keys: Vec<(String, String)>,
+    /// On the same entry: what `@Json.min(18)` and the like check.
+    pub json_rules: Vec<JsonRule>,
 }
 
 /// What callers need of an interface ([`INTERFACE`] entry), or of the
@@ -162,6 +172,244 @@ pub type Interfaces = HashMap<String, Interface>;
 
 /// Signatures of every function of a parsed (not necessarily checked) module,
 /// and for a struct its fields (under [`STRUCT`]).
+/// Function `name`'s `@annotation<...>` or `@deprecated(...)` (Core's:
+/// `which` without a module).
+/// The hidden `annotations@/0` of a struct with annotations: for each,
+/// `(tag, value, name, #name, kind)`, the kind `#field` or `(#function,
+/// before, [(hole, #int | #string)], after, rest)`: how many parameters
+/// come before the `...`, its `{name}`s, how many after, and whether there
+/// is one. `annotations<V, Where>(value)` reads it.
+fn annotation_table(module: &Module, entries: Vec<Expr>) -> Function {
+    let span = module.span;
+    Function {
+        bounds: Vec::new(),
+        visibility: Visibility::Export,
+        pure: false,
+        portable: false,
+        native: false,
+        inline: false,
+        name: "annotations@".into(),
+        type_params: Vec::new(),
+        params: Vec::new(),
+        ret: Type::List(Box::new(Type::unknown())),
+        receives: None,
+        handler: None,
+        clauses: Clauses::None,
+        body: vec![Stmt::Return { value: Some(Expr::new(ExprKind::List(entries), span)), span }],
+        span,
+    }
+}
+
+/// What `call` of an `Annotated` is for an annotation that goes on `place`:
+/// `Field`; a function type with `...` with a `map<string, string>` in its
+/// place and an `Option` of its result; another function type as it is.
+fn annotated_call(place: &Type) -> Option<Type> {
+    match place {
+        Type::Struct(n, _) if n == "Field" => Some(place.clone()),
+        Type::Fn(ps, r) => match ps.iter().position(|p| *p == Type::Rest) {
+            Some(at) => {
+                let mut ps = ps.clone();
+                ps[at] = Type::Map(Box::new(Type::String), Box::new(Type::String));
+                Some(Type::Fn(ps, Box::new(Type::union(vec![Type::Tuple(vec![Type::AtomLit("ok".into()), (**r).clone()]), Type::AtomLit("none".into())]).ok()?)))
+            }
+            None => Some(place.clone()),
+        },
+        _ => None,
+    }
+}
+
+/// How an entry of a struct's annotation table is found: the annotation
+/// function's result type and what it goes on, in full.
+fn annotation_tag(value: &Type, place: &Type) -> String {
+    format!("{value} @ {place}")
+}
+
+/// Two fields of a struct with one JSON key are an error.
+fn check_json_keys(module: &Module) -> Result<()> {
+    let Some(fields) = &module.fields else { return Ok(()) };
+    let keys = json_keys(module);
+    let key = |f: &str| keys.iter().find(|(n, _)| n == f).map_or(f.to_string(), |(_, k)| k.clone());
+    for (i, f) in fields.iter().enumerate() {
+        let k = key(&f.name);
+        if let Some(g) = fields[..i].iter().find(|g| key(&g.name) == k) {
+            return Err(CompileError::new(format!("fields `{}` and `{}` both have JSON key `{k}`: give one another `@Json.name(...)`", g.name, f.name), f.span));
+        }
+    }
+    Ok(())
+}
+
+/// The function of `Json` that annotation `name` calls: `Json.min`, or `min`
+/// after `use Json.min;`.
+fn json_annotation<'a>(module: &'a Module, name: &'a str) -> Option<&'a str> {
+    name.strip_prefix("Json.").or_else(|| {
+        module.uses.iter().find_map(|u| match &u.function {
+            Some((f, alias)) if u.path == "Json" && alias == name => Some(f.as_str()),
+            _ => None,
+        })
+    })
+}
+
+/// `@Json.min(18)` on a struct's field: what `Json.decode` checks.
+#[derive(Debug, Clone)]
+pub struct JsonRule {
+    pub field: String,
+    pub check: JsonCheck,
+    /// A number, a constant.
+    pub bound: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonCheck {
+    Min,
+    Max,
+    MinLength,
+    MaxLength,
+}
+
+impl JsonCheck {
+    fn of(name: &str) -> Option<JsonCheck> {
+        [JsonCheck::Min, JsonCheck::Max, JsonCheck::MinLength, JsonCheck::MaxLength].into_iter().find(|c| c.name() == name)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            JsonCheck::Min => "min",
+            JsonCheck::Max => "max",
+            JsonCheck::MinLength => "min_length",
+            JsonCheck::MaxLength => "max_length",
+        }
+    }
+
+    fn length(self) -> bool {
+        matches!(self, JsonCheck::MinLength | JsonCheck::MaxLength)
+    }
+
+    /// What an error says was expected.
+    fn expected(self, bound: &Expr) -> String {
+        let of = if self.length() { "length" } else { "number" };
+        let side = if matches!(self, JsonCheck::Min | JsonCheck::MinLength) { "least" } else { "most" };
+        format!("a {of} of at {side} {}", bound_text(bound))
+    }
+}
+
+/// The checks of a struct's fields, in written order.
+fn json_rules(module: &Module) -> Vec<JsonRule> {
+    module
+        .annotations
+        .iter()
+        .filter_map(|a| {
+            let AnnotationTarget::Field(field) = &a.target else { return None };
+            let check = JsonCheck::of(json_annotation(module, &a.name)?)?;
+            let bound = match &a.args.first()?.kind {
+                ExprKind::NamedArg(_, v) => (**v).clone(),
+                _ => a.args[0].clone(),
+            };
+            Some(JsonRule { field: field.clone(), check, bound, span: a.span })
+        })
+        .collect()
+}
+
+/// Checks the bounds of `@Json.min(18)` and the like: on types that have
+/// what they check, each once, and with values that fit.
+fn check_json_rules(module: &Module) -> Result<()> {
+    let rules = json_rules(module);
+    for (i, r) in rules.iter().enumerate() {
+        let err = |m: String, span: Span| Err(CompileError::new(m, span));
+        let name = r.check.name();
+        let Some(f) = module.fields.iter().flatten().find(|f| f.name == r.field) else { continue };
+        let ty = crate::sql::option_of(&f.ty).unwrap_or(&f.ty);
+        let on = format!("field `{}` is {} `{}`", f.name, a_or_an(&f.ty.to_string()), f.ty);
+        let text = bound_text(&r.bound);
+        if rules[..i].iter().any(|q| q.field == r.field && q.check == r.check) {
+            return err(format!("`@Json.{name}` is given twice"), r.span);
+        }
+        if r.check.length() {
+            if !matches!(ty, Type::String | Type::List(_)) {
+                return err(format!("`@Json.{name}` is for a `string` or a list, and {on}"), r.span);
+            }
+            if !text.parse::<i64>().is_ok_and(|n| n >= 0) {
+                return err(format!("`@Json.{name}` takes a length, as in `@Json.{name}(3)`"), r.bound.span);
+            }
+        } else {
+            if !matches!(ty, Type::Int | Type::Int64 | Type::Float) {
+                let hint = if matches!(ty, Type::String | Type::List(_)) { format!(" (its length: `@Json.{name}_length`)") } else { String::new() };
+                return err(format!("`@Json.{name}` is for a number, and {on}{hint}"), r.span);
+            }
+            let whole = text.parse::<i128>().ok();
+            if *ty != Type::Float && whole.is_none() {
+                return err(format!("`@Json.{name}` of {} `{ty}` takes a whole number, as in `@Json.{name}(18)`", a_or_an(&ty.to_string())), r.bound.span);
+            }
+            if whole.is_some_and(|n| i64::try_from(n).is_err()) {
+                return err(format!("the bound of `@Json.{name}` must fit in 64 bits"), r.bound.span);
+            }
+            if *ty == Type::Float && whole.is_some_and(|n| n.unsigned_abs() > 1 << 53) {
+                return err(format!("this whole number is not exact as a `float`: write the bound of `@Json.{name}` as one"), r.bound.span);
+            }
+        }
+        for q in &rules[..i] {
+            let (low, high) = match (q.check, r.check) {
+                (JsonCheck::Min, JsonCheck::Max) | (JsonCheck::MinLength, JsonCheck::MaxLength) => (q, r),
+                (JsonCheck::Max, JsonCheck::Min) | (JsonCheck::MaxLength, JsonCheck::MinLength) => (r, q),
+                _ => continue,
+            };
+            if q.field == r.field && bound_order(&low.bound, &high.bound).is_gt() {
+                return err(format!("no value fits: `@Json.{}` is above `@Json.{}`", low.check.name(), high.check.name()), r.span);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The order of two bounds, both whole numbers or both floats.
+fn bound_order(a: &Expr, b: &Expr) -> std::cmp::Ordering {
+    let (a, b) = (bound_text(a), bound_text(b));
+    match (a.parse::<i64>(), b.parse::<i64>()) {
+        (Ok(a), Ok(b)) => a.cmp(&b),
+        _ => a.parse::<f64>().unwrap_or(0.0).total_cmp(&b.parse::<f64>().unwrap_or(0.0)),
+    }
+}
+
+/// `@min(1)` of a `float`: the bound `1.0`.
+fn float_bound(e: &Expr) -> Expr {
+    let kind = match &e.kind {
+        ExprKind::Int(n) => ExprKind::Float(format!("{}.0", n.replace('_', ""))),
+        ExprKind::Unary(op, inner) => ExprKind::Unary(*op, Box::new(float_bound(inner))),
+        k => k.clone(),
+    };
+    Expr::new(kind, e.span)
+}
+
+/// The bound of an annotation as written, without `_`.
+fn bound_text(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Unary(UnOp::Neg, inner) => format!("-{}", bound_text(inner)),
+        ExprKind::Int(n) | ExprKind::Float(n) => n.replace('_', ""),
+        _ => String::new(),
+    }
+}
+
+/// The fields of a struct that `@Json.name("key")` (or `@name("key")`
+/// after `use Json.name;`) gives another JSON key, with that key.
+fn json_keys(module: &Module) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for a in &module.annotations {
+        let AnnotationTarget::Field(field) = &a.target else { continue };
+        if json_annotation(module, &a.name) != Some("name") {
+            continue;
+        }
+        let arg = a.args.first().map(|x| if let ExprKind::NamedArg(_, v) = &x.kind { &**v } else { x });
+        if let Some(ExprKind::Str(key)) = arg.map(|x| &x.kind) {
+            out.push((field.clone(), key.clone()));
+        }
+    }
+    out
+}
+
+fn marked<'a>(module: &'a Module, name: &str, which: &str) -> Option<&'a Annotation> {
+    module.annotations.iter().find(|a| a.name == which && a.target == AnnotationTarget::Function(name.to_string()))
+}
+
 pub fn interface(module: &Module) -> Interface {
     // An interface's functions: those with a default body and the others.
     let own: Vec<&Function> = if module.interface.is_some() { module.functions.iter().chain(&module.natives).collect() } else { module.functions.iter().collect() };
@@ -195,6 +443,13 @@ pub fn interface(module: &Module) -> Interface {
                 },
                 iface: None,
                 bounds: f.bounds.clone(),
+                annotation: marked(module, &f.name, "annotation").and_then(|a| a.type_args.first().cloned()),
+                deprecated: marked(module, &f.name, "deprecated").map(|a| match a.args.first().map(|x| &x.kind) {
+                    Some(ExprKind::Str(text)) => text.clone(),
+                    _ => String::new(),
+                }),
+                json_keys: Vec::new(),
+                json_rules: Vec::new(),
             };
             (f.name.clone(), sig)
         })
@@ -218,6 +473,10 @@ pub fn interface(module: &Module) -> Interface {
             overloads: Vec::new(),
             iface: (!module.implements.is_empty()).then(|| IfaceSig { implements: module.implements.clone(), ..Default::default() }),
             bounds: Vec::new(),
+            annotation: None,
+            deprecated: None,
+            json_keys: json_keys(module),
+            json_rules: json_rules(module),
         };
         if module.server {
             out.insert(SERVER.to_string(), sig.clone());
@@ -262,6 +521,10 @@ pub fn interface(module: &Module) -> Interface {
                 server: decl.server,
             }),
             bounds: Vec::new(),
+            annotation: None,
+            deprecated: None,
+                json_keys: Vec::new(),
+                json_rules: Vec::new(),
         };
         out.insert(INTERFACE.to_string(), sig);
     }
@@ -276,16 +539,15 @@ pub fn interface(module: &Module) -> Interface {
                     name: if c.named { c.name.clone() } else { String::new() },
                     ty: Type::Struct(s.clone(), Vec::new()),
                     default: None,
-                    annotations: Vec::new(),
                     span: c.span,
                 }),
-                None if c.topic.is_some() => Some(StructField { name: c.name.clone(), ty: c.topic.clone().unwrap(), default: None, annotations: Vec::new(), span: c.span }),
+                None if c.topic.is_some() => Some(StructField { name: c.name.clone(), ty: c.topic.clone().unwrap(), default: None, span: c.span }),
                 None => {
                     let f = module.functions.iter().find(|f| f.name == format!("child@{}", c.name))?;
                     let server = Type::Server(Box::new(f.ret.clone()));
                     // `Cart(user_id: _)`: a server per key, `fn(key types) -> server<Cart>`.
                     let ty = if c.keys.is_empty() { server } else { Type::Fn(f.params[1..].iter().map(|p| p.ty.clone()).collect(), Box::new(server)) };
-                    Some(StructField { name: c.name.clone(), ty, default: None, annotations: Vec::new(), span: c.span })
+                    Some(StructField { name: c.name.clone(), ty, default: None, span: c.span })
                 }
             })
             .collect();
@@ -306,6 +568,10 @@ pub fn interface(module: &Module) -> Interface {
             overloads: Vec::new(),
             iface: None,
             bounds: Vec::new(),
+            annotation: None,
+            deprecated: None,
+                json_keys: Vec::new(),
+                json_rules: Vec::new(),
         };
         out.insert("start".to_string(), base.clone());
         out.insert(SUPERVISOR.to_string(), Sig { fields: Some(children), ..base });
@@ -353,6 +619,10 @@ pub fn extern_struct_sig(s: &ExternStruct) -> Sig {
         overloads: Vec::new(),
         iface: None,
         bounds: Vec::new(),
+        annotation: None,
+        deprecated: None,
+                json_keys: Vec::new(),
+                json_rules: Vec::new(),
     }
 }
 
@@ -425,6 +695,10 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
                 overloads: Vec::new(),
                 iface: None,
                 bounds: Vec::new(),
+                annotation: None,
+                deprecated: None,
+                json_keys: Vec::new(),
+                json_rules: Vec::new(),
             };
             (f.name.clone(), sig)
         })
@@ -677,6 +951,56 @@ thread_local! {
     static RECEIVES: std::cell::RefCell<HashMap<String, Type>> = std::cell::RefCell::new(HashMap::new());
     /// The extern servers the module being checked can see.
     static EXTERN_SERVERS: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+    /// The functions of other modules the module being checked uses (`use
+    /// Json.decode;`): (file, name in the file, module, function), and
+    /// whether each was used.
+    static FN_USES: std::cell::RefCell<Vec<(u32, String, String, String, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The calls of `@deprecated` functions in the module being checked.
+    static DEPRECATED_CALLS: std::cell::RefCell<Vec<Warning>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The function `name`, written in file `file`, stands for through a `use`
+/// line: (module, function). Marks the line used.
+fn used_function(file: u32, name: &str) -> Option<(String, String)> {
+    FN_USES.with(|u| {
+        let mut u = u.borrow_mut();
+        let found = u.iter_mut().find(|(f, alias, ..)| *f == file && alias == name)?;
+        found.4 = true;
+        Some((found.2.clone(), found.3.clone()))
+    })
+}
+
+/// The error of calling a value of a function type with `...`.
+fn rest_call(name: &str, t: &Type, span: Span) -> CompileError {
+    CompileError::new(format!("`{name}` is a `{t}`: a function type with `...` does not say what to pass, so it cannot be called from Potion (it can be stored, passed on, and given to Erlang or Elixir)"), span)
+}
+
+/// Whether `name` in file `file` is a used function (`use Json.decode;`).
+fn is_used_function(file: u32, name: &str) -> bool {
+    FN_USES.with(|u| u.borrow().iter().any(|(f, alias, ..)| *f == file && alias == name))
+}
+
+/// Checks the `use` lines of functions: each names an exported function of
+/// a Potion module.
+fn check_function_uses(module: &Module, others: &Interfaces) -> Result<()> {
+    for u in &module.uses {
+        let Some((function, _)) = &u.function else { continue };
+        // (`resolve` found the module: one that is no Potion module is an
+        // extern module.)
+        if u.path == module.name {
+            return Err(CompileError::new(format!("`use {}.{function};`: `{}` is this file's own module: call `{function}` as it is", u.path, u.path), u.span));
+        }
+        let Some(iface) = others.get(u.path.as_str()) else {
+            return Err(CompileError::new(format!("`use {}.{function};`: `use` takes functions of Potion modules, not yet of extern modules: call it as `{}.{function}(...)`", u.path, u.path), u.span));
+        };
+        let Some(sig) = iface.get(function.as_str()).filter(|s| s.handler.is_none() && !function.contains('@')) else {
+            return Err(no_function(&u.path, function, iface, u.span));
+        };
+        if !sig.exported {
+            return Err(CompileError::new(format!("`use {}.{function};`: `{function}` is not exported by module `{}` (mark it `export`)", u.path, u.path), u.span));
+        }
+    }
+    Ok(())
 }
 
 /// Whether `name` is an extern server (see [`EXTERN_SERVERS`]).
@@ -1178,10 +1502,20 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
         .map(|(n, _)| n.to_string())
         .chain(module.extern_server.then(|| module.name.clone()))
         .collect();
+    check_function_uses(module, others)?;
+    let fn_uses: Vec<(u32, String, String, String, bool)> =
+        module.uses.iter().filter_map(|u| u.function.as_ref().map(|(f, alias)| (u.span.file, alias.clone(), u.path.clone(), f.clone(), false))).collect();
+    let outer_uses = FN_USES.with(|u| u.replace(fn_uses));
     let outer = RECEIVES.with(|r| r.replace(receives));
     let outer_externs = EXTERN_SERVERS.with(|e| e.replace(externs));
     let known = known_extern_structs(module, others);
     let result = crate::codegen::with_extern_structs(known.clone(), || check_module(module, others));
+    let fn_uses = FN_USES.with(|u| u.replace(outer_uses));
+    for u in module.uses.iter_mut() {
+        if let Some((_, alias)) = &u.function {
+            u.used |= fn_uses.iter().any(|(f, a, _, _, used)| *used && *f == u.span.file && a == alias);
+        }
+    }
     module.checked_structs = checked_structs(module, others);
     RECEIVES.with(|r| r.replace(outer));
     EXTERN_SERVERS.with(|e| e.replace(outer_externs));
@@ -1220,6 +1554,7 @@ fn checked_structs(module: &Module, others: &Interfaces) -> Vec<CheckedStruct> {
 }
 
 fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
+    DEPRECATED_CALLS.with(|d| d.borrow_mut().clear());
     let mut seen = std::collections::HashSet::new();
     for f in &module.functions {
         if f.name == "module_info" {
@@ -1324,7 +1659,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                     if name == &module.name {
                         return Err(CompileError::new(format!("supervisor `{name}` cannot contain itself"), c.span));
                     }
-                    let entry = StructField { name: if c.named { c.name.clone() } else { String::new() }, ty: Type::Struct(name.clone(), Vec::new()), default: None, annotations: Vec::new(), span: c.span };
+                    let entry = StructField { name: if c.named { c.name.clone() } else { String::new() }, ty: Type::Struct(name.clone(), Vec::new()), default: None, span: c.span };
                     let paths = entry_paths(&entry, &lookup, &mut vec![module.name.clone()]).map_err(|m| CompileError::new(m, c.span))?;
                     let short = name.rsplit('.').next().unwrap_or(name);
                     let written = if c.named { format!("{short}() as {}", c.name) } else { format!("{short}()") };
@@ -1394,12 +1729,11 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
     // Field and parameter defaults: constants of their types.
     let mut defaults: Vec<(&mut Expr, Type, String)> = Vec::new();
     if let Some(fields) = &mut module.fields {
-        annotations(fields)?;
         for field in fields.iter_mut() {
             let Some(d) = &mut field.default else { continue };
             if !constant(d) {
                 return Err(CompileError::new(
-                    "a field's default is a constant (a number, string, atom, `true`/`false`, or a list, tuple or map of those)",
+                    format!("a field's default is a constant ({CONSTANT_KINDS})"),
                     d.span,
                 ));
             }
@@ -1412,7 +1746,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             let Some(d) = &mut p.default else { continue };
             if !constant(d) {
                 return Err(CompileError::new(
-                    "a parameter's default is a constant (a number, string, atom, `true`/`false`, or a list, tuple or map of those)",
+                    format!("a parameter's default is a constant ({CONSTANT_KINDS})"),
                     d.span,
                 ));
             }
@@ -1455,7 +1789,16 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             };
             let t = ctx.expr(d, &Scopes::new())?;
             coerce(&ty, d, &t)?;
+            // (`N(1)` may be a function whose name is in capitals.)
+            if !constant(d) || matches!(d.kind, ExprKind::Call(..)) {
+                return Err(CompileError::new(format!("a default is a constant ({CONSTANT_KINDS})"), d.span));
+            }
         }
+    }
+    check_consts(module, &sigs, others)?;
+    let table = check_annotations(module, &sigs, others)?;
+    if !table.is_empty() {
+        module.functions.push(annotation_table(module, table));
     }
 
     let module = &mut *module;
@@ -1596,6 +1939,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         }
         BOUNDS.with(|b| b.borrow_mut().clear());
     }
+    lints.extend(DEPRECATED_CALLS.with(|d| std::mem::take(&mut *d.borrow_mut())));
     module.lints = lints;
     Ok(())
 }
@@ -1667,114 +2011,313 @@ fn named_in(t: &Type, out: &mut Vec<String>) {
     }
 }
 
-/// Checks the annotations of a struct's fields: arguments of the right kind,
-/// on types that have what they check, and one field for each JSON key.
-fn annotations(fields: &[StructField]) -> Result<()> {
-    for f in fields {
-        let ty = crate::sql::option_of(&f.ty).unwrap_or(&f.ty);
-        for a in &f.annotations {
-            let name = a.kind.name();
-            let err = |m: String, span: Span| Err(CompileError::new(m, span));
-            match a.kind {
-                AnnotationKind::Json => {
-                    if !matches!(a.arg.kind, ExprKind::Str(_)) {
-                        return err("`@json` takes the field's key as a string: `@json(\"firstName\")`".into(), a.arg.span);
-                    }
-                }
-                AnnotationKind::Min | AnnotationKind::Max => {
-                    if !matches!(ty, Type::Int | Type::Int64 | Type::Float) {
-                        let hint = if matches!(ty, Type::String | Type::List(_)) { format!(" (its length: `@{name}_length`)") } else { String::new() };
-                        return err(format!("`@{name}` is for a number, and field `{}` is {} `{}`{hint}", f.name, a_or_an(&f.ty.to_string()), f.ty), a.span);
-                    }
-                    let float = *ty == Type::Float;
-                    let what = if float { "a number" } else { "a whole number" };
-                    let (negative, digits) = match &a.arg.kind {
-                        ExprKind::Unary(UnOp::Neg, inner) => (true, inner.as_ref()),
-                        _ => (false, &a.arg),
-                    };
-                    match &digits.kind {
-                        ExprKind::Int(n) => {
-                            let bound = n.replace('_', "").parse::<i128>().ok().map(|n| if negative { -n } else { n });
-                            let Some(bound) = bound.filter(|n| i64::try_from(*n).is_ok()) else {
-                                return err(format!("the bound of `@{name}` must fit in 64 bits"), digits.span);
-                            };
-                            if float {
-                                if bound.unsigned_abs() > 1 << 53 {
-                                    return err(format!("this whole number is not exact as a `float`: write the bound of `@{name}` as one"), digits.span);
-                                }
-                            }
-                        }
-                        ExprKind::Float(_) if float => {}
-                        _ => return err(format!("`@{name}` of {} `{ty}` takes {what}, as in `@{name}(18)`", a_or_an(&ty.to_string())), digits.span),
-                    }
-                }
-                AnnotationKind::MinLength | AnnotationKind::MaxLength => {
-                    if !matches!(ty, Type::String | Type::List(_)) {
-                        return err(format!("`@{name}` is for a `string` or a list, and field `{}` is {} `{}`", f.name, a_or_an(&f.ty.to_string()), f.ty), a.span);
-                    }
-                    if !matches!(&a.arg.kind, ExprKind::Int(n) if n.replace('_', "").parse::<i64>().is_ok()) {
-                        return err(format!("`@{name}` takes a length, as in `@{name}(3)`"), a.arg.span);
-                    }
-                }
-            }
-        }
-        for (low, high) in [(AnnotationKind::Min, AnnotationKind::Max), (AnnotationKind::MinLength, AnnotationKind::MaxLength)] {
-            let bound = |k| f.annotations.iter().find(|a| a.kind == k);
-            if let (Some(l), Some(h)) = (bound(low), bound(high)) {
-                if bound_order(&l.arg, &h.arg).is_gt() {
-                    return Err(CompileError::new(format!("no value fits: `@{}` is above `@{}`", low.name(), high.name()), h.span));
-                }
-            }
-        }
-    }
-    for (i, f) in fields.iter().enumerate() {
-        if let Some(g) = fields[..i].iter().find(|g| g.json_key() == f.json_key()) {
-            let span = f.annotations.iter().chain(&g.annotations).find(|a| a.kind == AnnotationKind::Json).map_or(f.span, |a| a.span);
-            return Err(CompileError::new(format!("fields `{}` and `{}` have the same JSON key, `{}`", g.name, f.name, f.json_key()), span));
-        }
-    }
-    Ok(())
-}
-
-/// The order of two bounds, both whole numbers or both floats.
-fn bound_order(a: &Expr, b: &Expr) -> std::cmp::Ordering {
-    let (a, b) = (bound_text(a), bound_text(b));
-    match (a.parse::<i64>(), b.parse::<i64>()) {
-        (Ok(a), Ok(b)) => a.cmp(&b),
-        _ => a.parse::<f64>().unwrap_or(0.0).total_cmp(&b.parse::<f64>().unwrap_or(0.0)),
-    }
-}
-
-/// `@min(1)` of a `float`: the bound `1.0`.
-fn float_bound(e: &Expr) -> Expr {
-    let kind = match &e.kind {
-        ExprKind::Int(n) => ExprKind::Float(format!("{}.0", n.replace('_', ""))),
-        ExprKind::Unary(op, inner) => ExprKind::Unary(*op, Box::new(float_bound(inner))),
-        k => k.clone(),
-    };
-    Expr::new(kind, e.span)
-}
-
-/// The bound of an annotation as written, without `_`.
-fn bound_text(e: &Expr) -> String {
-    match &e.kind {
-        ExprKind::Unary(UnOp::Neg, inner) => format!("-{}", bound_text(inner)),
-        ExprKind::Int(n) | ExprKind::Float(n) => n.replace('_', ""),
-        _ => String::new(),
-    }
-}
-
-/// A constant: a literal, or a list, tuple or map of constants.
-fn constant(e: &Expr) -> bool {
+/// A constant: a literal, or a list, tuple, map or struct of constants.
+pub(crate) fn constant(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Atom(_) | ExprKind::Bool(_) | ExprKind::Regex(..) => true,
         ExprKind::Unary(UnOp::Neg, inner) => matches!(inner.kind, ExprKind::Int(_) | ExprKind::Float(_)),
         ExprKind::List(items) | ExprKind::Tuple(items) => items.iter().all(constant),
         ExprKind::Map(entries) => entries.iter().all(|(k, v)| constant(k) && constant(v)),
         // An argument of a pattern (see `crate::patterns`).
-        ExprKind::Typed(inner, _) => constant(inner),
+        ExprKind::Typed(inner, _) | ExprKind::NamedArg(_, inner) | ExprKind::ToFloat(inner) => constant(inner),
+        // A struct, before and after the type checker.
+        ExprKind::Call(name, args) => name.rsplit('.').next().is_some_and(crate::resolve::upper) && args.iter().all(constant),
+        ExprKind::StructLit(_, fields) => fields.iter().all(|(_, v)| constant(v)),
         _ => false,
     }
+}
+
+/// What a default or an annotation's argument is, for errors.
+const CONSTANT_KINDS: &str = "a number, string, atom, `true`/`false`, a list, tuple, map or struct of those, or a value computed from those and constants such as `Files.READ`";
+
+/// The function an annotation calls, by module and name, with its
+/// signature (Core's `annotation` and `deprecated` by module `Core`).
+fn annotation_function(a: &Annotation, module: &Module, sigs: &Interface, others: &Interfaces) -> Result<(String, String, Sig)> {
+    let (m, f) = match a.name.rsplit_once('.') {
+        Some((m, f)) => (m.to_string(), f.to_string()),
+        None => match used_function(a.span.file, &a.name) {
+            Some(found) => found,
+            None if crate::builtin::annotation_function(&a.name).is_some() => ("Core".to_string(), a.name.clone()),
+            None => (module.name.clone(), a.name.clone()),
+        },
+    };
+    if m == "Core" {
+        if let Some(native) = crate::builtin::annotation_function(&f) {
+            let sig = Sig {
+                type_params: native.type_params.clone(),
+                params: native.params.iter().map(|p| p.ty.clone()).collect(),
+                ret: native.ret.clone(),
+                pure: false,
+                exported: true,
+                external: None,
+                lib: true,
+                receives: None,
+                inline: false,
+                fields: None,
+                handler: None,
+                names: native.params.iter().map(|p| p.name.clone()).collect(),
+                defaults: Vec::new(),
+                overloads: Vec::new(),
+                iface: None,
+                bounds: Vec::new(),
+                annotation: Some(Type::Fn(vec![Type::Rest], Box::new(Type::unknown()))),
+                deprecated: None,
+                json_keys: Vec::new(),
+                json_rules: Vec::new(),
+            };
+            return Ok((m, f, sig));
+        }
+    }
+    let iface = if m == module.name { Some(sigs) } else { others.get(m.as_str()) };
+    let Some(iface) = iface else {
+        return Err(CompileError::new(format!("`@{}`: unknown module `{m}`", a.name), a.span));
+    };
+    let sig = iface.get(f.as_str()).filter(|s| s.handler.is_none()).ok_or_else(|| {
+        if m == module.name {
+            CompileError::new(format!("`@{f}`: no function `{f}` here (a function of another module is used with `use`, as in `use Json.name;`, or written with its module: `@Json.name(...)`)"), a.span)
+        } else {
+            no_function(&m, &f, iface, a.span)
+        }
+    })?;
+    if m != module.name && !sig.exported {
+        return Err(CompileError::new(format!("`@{}`: `{f}` is not exported by module `{m}` (mark it `export`)", a.name), a.span));
+    }
+    Ok((m, f, sig.clone()))
+}
+
+/// The `{name}`s in `text`.
+fn holes(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find('{') {
+        rest = &rest[i + 1..];
+        let Some(j) = rest.find('}') else { break };
+        let name = &rest[..j];
+        if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') && !out.iter().any(|n| n == name) {
+            out.push(name.to_string());
+        }
+        rest = &rest[j + 1..];
+    }
+    out
+}
+
+/// Checks the module's annotations: each calls a function marked
+/// `@annotation<Where>`, with constants, on what `Where` says.
+/// Gives the entries of the struct's annotation table (see
+/// [`annotation_table`]).
+fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> Result<Vec<Expr>> {
+    check_json_keys(module)?;
+    let mut table = Vec::new();
+    // The functions and fields of a plain struct are in its table.
+    let tabled = module.fields.is_some() && !module.server && !module.extern_server;
+    for a in &module.annotations {
+        let (m, f, sig) = annotation_function(a, module, sigs, others)?;
+        let shown = &a.name;
+        let Some(place) = sig.annotation.clone() else {
+            return Err(CompileError::new(
+                format!("`{f}` is not an annotation: an annotation is an exported function marked `@annotation<...>`, as in `@annotation<Field> export function name(text: string): string -> text;`"),
+                a.span,
+            ));
+        };
+        let core = m == "Core";
+        if core && f == "annotation" {
+            if a.type_args.len() != 1 || !a.args.is_empty() {
+                return Err(CompileError::new("`@annotation` takes what it goes on, and nothing else: `@annotation<Field>`, or a function type such as `@annotation<(..., Request) => Reply>`", a.span));
+            }
+            let ok = matches!(&a.type_args[0], Type::Fn(..)) || matches!(&a.type_args[0], Type::Struct(n, _) if n == "Field");
+            if !ok {
+                return Err(CompileError::new(format!("`@annotation<{}>`: an annotation goes on a struct's field (`Field`) or on a function (a function type)", a.type_args[0]), a.span));
+            }
+        } else if !a.type_args.is_empty() {
+            return Err(CompileError::new(format!("`@{shown}` takes no type arguments"), a.span));
+        }
+        if let Some(bad) = a.args.iter().map(|x| if let ExprKind::NamedArg(_, v) = &x.kind { v } else { x }).find(|x| !constant(x)) {
+            return Err(CompileError::new(
+                format!("an annotation's arguments are constants ({CONSTANT_KINDS})"),
+                bad.span,
+            ));
+        }
+        // The call, checked as any call.
+        if core {
+            if f == "deprecated" && !matches!(a.args.as_slice(), [x] if matches!(x.kind, ExprKind::Str(_))) {
+                return Err(CompileError::new("`@deprecated` takes the text each call warns with: `@deprecated(\"use f2\")`", a.span));
+            }
+        } else {
+            let ctx = FnCtx {
+                sigs,
+                others,
+                module: &module.name,
+                ret: Type::Void,
+                name: &f,
+                pure: false,
+                portable: false,
+                try_ok: std::cell::Cell::new(true),
+                receives: None,
+                server_self: None,
+                spawning: std::cell::Cell::new(false),
+                in_lambda: false,
+                spawned: false,
+                test_code: false,
+                in_defer: std::cell::Cell::new(false),
+                in_for: std::cell::Cell::new(0),
+                loops: Default::default(),
+                infer: None,
+                pipe: Default::default(),
+                want: Default::default(),
+                clauses: None,
+                explicit: Default::default(),
+            };
+            let mut call = Expr::new(if m == module.name { ExprKind::Call(f.clone(), a.args.clone()) } else { ExprKind::RemoteCall(m.clone(), f.clone(), a.args.clone()) }, a.span);
+            ctx.expr(&mut call, &Scopes::new())?;
+        }
+        let entry = |target: &str, kind: Expr| {
+            let at = |k| Expr::new(k, a.span);
+            let call = at(if m == module.name { ExprKind::Call(f.clone(), a.args.clone()) } else { ExprKind::RemoteCall(m.clone(), f.clone(), a.args.clone()) });
+            at(ExprKind::Tuple(vec![at(ExprKind::Str(annotation_tag(&sig.ret, &place))), call, at(ExprKind::Str(target.to_string())), at(ExprKind::Atom(target.to_string())), kind]))
+        };
+        // What it goes on.
+        let field = matches!(place, Type::Struct(ref n, _) if n == "Field");
+        match &a.target {
+            AnnotationTarget::Field(name) => {
+                if !field {
+                    return Err(CompileError::new(format!("`@{shown}` goes on a function (`{place}`), not on field `{name}`"), a.span));
+                }
+                if tabled && !core {
+                    table.push(entry(name, Expr::new(ExprKind::Atom("field".into()), a.span)));
+                }
+            }
+            AnnotationTarget::Function(name) => {
+                if field {
+                    return Err(CompileError::new(format!("`@{shown}` goes on a struct's field, not on function `{name}`"), a.span));
+                }
+                let Some(func) = module.functions.iter().chain(&module.natives).find(|g| g.name == *name) else { continue };
+                if !core && (func.handler.is_some() || func.inline || !func.type_params.is_empty() || func.native) {
+                    let what = if func.handler.is_some() {
+                        "a server's `call`, `cast` or `receive`"
+                    } else if func.inline {
+                        "an `inline` function"
+                    } else if func.native {
+                        "a native function"
+                    } else {
+                        "a generic function"
+                    };
+                    return Err(CompileError::new(format!("`@{shown}` goes on a plain function, not on {what}: `{name}`"), a.span));
+                }
+                if func.visibility != Visibility::Export && !(core && f == "deprecated") {
+                    return Err(CompileError::new(format!("a function with annotations is exported: `export function {name}`"), a.span));
+                }
+                // A struct's function: without the struct, its first parameter.
+                let own = module.fields.is_some() && matches!(func.params.first().map(|p| &p.ty), Some(Type::Struct(n, _)) if *n == module.name);
+                let params = &func.params[usize::from(own)..func.params.len() - func.hidden_count()];
+                let ty = Type::Fn(params.iter().map(|p| p.ty.clone()).collect(), Box::new(func.ret.clone()));
+                if place != ty && !list_widens(&place, &ty) {
+                    let what = if own { format!("`{name}` without its struct is a `{ty}`") } else { format!("`{name}` is a `{ty}`") };
+                    return Err(CompileError::new(format!("`@{shown}` goes on a function of type `{place}`, but {what}"), a.span));
+                }
+                // `(..., Request) => Reply`: the parameters under `...` are
+                // the `{name}`s of the annotation's text.
+                // (Core's `annotation` and `deprecated` go on any function.)
+                let Type::Fn(ps, _) = &place else { continue };
+                let rest_at = ps.iter().position(|p| *p == Type::Rest);
+                if tabled && own && !core {
+                    let at = |k| Expr::new(k, a.span);
+                    let (before, holes, after) = match rest_at {
+                        Some(i) => {
+                            let after = ps.len() - i - 1;
+                            let under = &params[i..params.len() - after];
+                            let holes = under.iter().map(|p| at(ExprKind::Tuple(vec![at(ExprKind::Str(p.shown().to_string())), at(ExprKind::Atom(if p.ty == Type::Int { "int" } else { "string" }.into()))]))).collect();
+                            (i, holes, after)
+                        }
+                        None => (params.len(), Vec::new(), 0),
+                    };
+                    let kind = at(ExprKind::Tuple(vec![
+                        at(ExprKind::Atom("function".into())),
+                        at(ExprKind::Int(before.to_string())),
+                        at(ExprKind::List(holes)),
+                        at(ExprKind::Int(after.to_string())),
+                        at(ExprKind::Bool(rest_at.is_some())),
+                    ]));
+                    table.push(entry(name, kind));
+                }
+                let Some(at) = rest_at.filter(|_| !core) else { continue };
+                let under = &params[at..params.len() - (ps.len() - at - 1)];
+                let texts: Vec<&str> = a
+                    .args
+                    .iter()
+                    .map(|x| if let ExprKind::NamedArg(_, v) = &x.kind { &**v } else { x })
+                    .filter_map(|x| if let ExprKind::Str(t) = &x.kind { Some(t.as_str()) } else { None })
+                    .collect();
+                let named: Vec<String> = texts.iter().flat_map(|t| holes(t)).collect();
+                for p in under {
+                    let pname = p.shown();
+                    if !named.iter().any(|n| n == pname) {
+                        return Err(CompileError::new(
+                            format!("parameter `{pname}` of `{name}` is not in the text of `@{shown}`: write `{{{pname}}}` in it"),
+                            a.span,
+                        ));
+                    }
+                    if !matches!(p.ty, Type::String | Type::Int) {
+                        return Err(CompileError::new(
+                            format!("parameter `{pname}` of `{name}` comes from the text of `@{shown}`, so it is a `string` or an `int`, not a `{}`", p.ty),
+                            p.span,
+                        ));
+                    }
+                }
+                if let Some(n) = named.iter().find(|n| !under.iter().any(|p| p.shown() == n.as_str())) {
+                    return Err(CompileError::new(format!("`{{{n}}}` in the text of `@{shown}` is no parameter of `{name}`"), a.span));
+                }
+            }
+        }
+    }
+    check_json_rules(module)?;
+    Ok(table)
+}
+
+/// Checks the module's constants, used or not, and gives each its type.
+fn check_consts(module: &mut Module, sigs: &Interface, others: &Interfaces) -> Result<()> {
+    let mut consts = std::mem::take(&mut module.consts);
+    for c in consts.iter_mut() {
+        let ctx = FnCtx {
+            sigs,
+            others,
+            module: &module.name,
+            ret: Type::Void,
+            name: &c.name,
+            pure: false,
+            portable: false,
+            try_ok: std::cell::Cell::new(true),
+            receives: None,
+            server_self: None,
+            spawning: std::cell::Cell::new(false),
+            in_lambda: false,
+            spawned: false,
+            test_code: false,
+            in_defer: std::cell::Cell::new(false),
+            in_for: std::cell::Cell::new(0),
+            loops: Default::default(),
+            infer: None,
+            pipe: Default::default(),
+            want: Default::default(),
+            clauses: None,
+            explicit: Default::default(),
+        };
+        let t = ctx.expr(&mut c.value, &Scopes::new())?;
+        if c.export {
+            let mut names = Vec::new();
+            struct_names(&t, &mut names);
+            if let Some(n) = names.iter().find(|n| module.private_structs.iter().any(|s| format!("{}.{s}", module.name) == **n)) {
+                let short = n.rsplit('.').next().unwrap_or(n);
+                return Err(CompileError::new(
+                    format!("struct `{short}` is private to module `{}`, so exported constant `{}` cannot use it (declare the struct outside the module to share it)", module.name, c.name),
+                    c.span,
+                ));
+            }
+        }
+        record(&c.name, c.span, &t);
+        c.ty = Some(t);
+    }
+    module.consts = consts;
+    Ok(())
 }
 
 /// Whether two constants (parameter defaults) are written the same.
@@ -1902,7 +2445,7 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
     let mut out: Vec<Warning> = module.lints.clone();
     for &span in &module.docs.stray {
         out.push(Warning::new(
-            "`///` documents the module, struct, server, supervisor, interface, function, `type` or `pattern` right below it, and there is none here: write `//` for a comment",
+            "`///` documents the module, struct, server, supervisor, interface, function, `type`, `pattern` or constant right below it, and there is none here: write `//` for a comment",
             span,
         ));
     }
@@ -1920,6 +2463,9 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
                 f.span,
             )
         }));
+    for c in module.consts.iter().filter(|c| !c.used && !module.tests.used.contains(&c.name)) {
+        out.push(Warning::new(format!("constant `{}` is never used (it is not exported)", c.name), c.span));
+    }
     fn unused_structs(stmts: &[Stmt], out: &mut Vec<Warning>) {
         for s in stmts {
             if let Stmt::Expr { expr, span } = s {
@@ -2002,7 +2548,19 @@ pub fn declaration_warnings(module: &Module) -> Vec<Warning> {
 
 fn file_level_warnings(module: &Module, siblings: &[&Module], out: &mut Vec<Warning>) {
     for u in &module.uses {
-        if !u.known {
+        if let (Some(alias), false) = (&u.rename, u.used) {
+            if u.known {
+                out.push(Warning::new(format!("`use {} as {alias}` is never used", u.path), u.span));
+            } else {
+                out.push(Warning::new(format!("`use {} as {alias}`: no module in the project is `{}` or in it", u.path, u.path), u.span));
+            }
+        } else if u.rename.is_some() {
+        } else if let Some((function, alias)) = &u.function {
+            if !u.used {
+                let line = if function == alias { format!("{}.{function}", u.path) } else { format!("{}.{function} as {alias}", u.path) };
+                out.push(Warning::new(format!("`use {line}` is never used"), u.span));
+            }
+        } else if !u.known {
             out.push(Warning::new(format!("`use {}`: no module in the project is in namespace `{}`", u.path, u.path), u.span));
         } else if !u.used {
             out.push(Warning::new(format!("`use {}` is never used", u.path), u.span));
@@ -3024,6 +3582,16 @@ impl FnCtx<'_> {
         if matches!(e.kind, ExprKind::Cond(..)) {
             return self.cond_expr(e, None, scopes);
         }
+        // `decode(text)`, `decode` as a value: a function of another
+        // module, by a `use` line, unless a variable or this module's
+        // function has the name.
+        self.used_functions(e, scopes);
+        // `App.on(node).Counter`.
+        if matches!(e.kind, ExprKind::Field(..)) {
+            if let Some((sup, path)) = self.on_node_path(e, scopes) {
+                return self.on_node(e, &sup, &path, scopes);
+            }
+        }
         let ty = match &mut e.kind {
             ExprKind::Match(..) | ExprKind::Cond(..) => unreachable!(),
             // An argument of a pattern used as a value (see `crate::patterns`):
@@ -3144,6 +3712,10 @@ impl FnCtx<'_> {
             }
             ExprKind::StructLit(..) => return Ok(e.ty.clone().expect("made typed by the type checker")),
             ExprKind::MethodCall(..) => return self.method_call(e, scopes),
+            // `App.on(node)` alone.
+            ExprKind::RemoteCall(m, f, _) if f == "on" && scopes.lookup(m).is_none() && self.is_supervisor(m) => {
+                return Err(CompileError::new(format!("`{m}.on(node)` reaches the servers of that node: name one, as in `{m}.on(node).Cache`"), span));
+            }
             // `App.Cart(42)`: a server supervisor `App` opens per key.
             ExprKind::RemoteCall(m, f, _) if resolve_upper(f) && scopes.lookup(m).is_none() && self.is_supervisor(m) => {
                 let ExprKind::RemoteCall(m, f, args) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
@@ -3325,6 +3897,31 @@ impl FnCtx<'_> {
                     coerce(&Type::Int, &mut args[0], &t)?;
                     e.kind = ExprKind::ExternCall(ExternCall { module: "timer".into(), function: "sleep".into(), args: std::mem::take(args), check: false, rust: None });
                     Type::Void
+                } else if name == "annotations" {
+                    let given = {
+                        let mut cell = self.explicit.borrow_mut();
+                        if cell.as_ref().is_some_and(|(at, _)| *at == span) { cell.take().map(|(_, ts)| ts) } else { None }
+                    };
+                    let Some([v, place]) = given.map(<[Type; 2]>::try_from).and_then(|r| r.ok()) else {
+                        return Err(CompileError::new(
+                            "`annotations` takes two type arguments, what the annotation gives and what it goes on: `annotations<Route, (..., Request) => Reply>(value)`",
+                            span,
+                        ));
+                    };
+                    if args.len() != 1 {
+                        return Err(CompileError::new("`annotations` takes the value whose struct has the annotations: `annotations<Route, (..., Request) => Reply>(orders)`", span));
+                    }
+                    if { let mut vs = Vec::new(); v.vars(&mut vs); place.vars(&mut vs); !vs.is_empty() } {
+                        return Err(CompileError::new("the type arguments of `annotations` are concrete types, not type parameters", span));
+                    }
+                    let call = annotated_call(&place).ok_or_else(|| {
+                        CompileError::new(format!("`annotations<{v}, {place}>`: an annotation goes on a struct's field (`Field`) or on a function (a function type)"), span)
+                    })?;
+                    self.expr(&mut args[0], scopes)?;
+                    let tag = Expr::new(ExprKind::Str(annotation_tag(&v, &place)), span);
+                    let value = args.pop().expect("one argument");
+                    e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::ANNOTATIONS_MODULE.into(), function: "of".into(), args: vec![value, tag], check: false, rust: None });
+                    Type::List(Box::new(Type::Struct("Annotated".into(), vec![v, call])))
                 } else if name == "cancel_timer" {
                     if args.len() != 1 {
                         return Err(CompileError::new("`cancel_timer` takes the `ref<#timer>` that `send_after` gave", span));
@@ -3777,10 +4374,11 @@ impl FnCtx<'_> {
                 }
                 self.check_private(&m, span)?;
                 let iface = self.others.get(m.as_str()).ok_or_else(|| {
-                    CompileError::new(
-                        format!("unknown variable or module `{m}` (no `{m}.potion` found; to call a function of module `{m}`, write `{m}.{f}()`)"),
-                        span,
-                    )
+                    let message = match crate::parser::const_name(&f) {
+                        true => format!("unknown module `{m}` in `{m}.{f}` (no `{m}.potion` found)"),
+                        false => format!("unknown variable or module `{m}` (no `{m}.potion` found; to call a function of module `{m}`, write `{m}.{f}()`)"),
+                    };
+                    CompileError::new(message, span)
                 })?;
                 let sig = iface.get(f.as_str()).cloned().ok_or_else(|| no_function(&m, &f, iface, span))?;
                 if !sig.exported {
@@ -3795,6 +4393,9 @@ impl FnCtx<'_> {
                 let Type::Fn(ps, ret) = &t else {
                     return Err(CompileError::new(format!("`{name}` is a `{t}`, not a function"), span));
                 };
+                if ps.contains(&Type::Rest) {
+                    return Err(rest_call(name, &t, span));
+                }
                 if ps.len() != args.len() {
                     return Err(CompileError::new(
                         format!("`{name}` takes {} argument(s) but {} were given", ps.len(), args.len()),
@@ -4119,6 +4720,29 @@ impl FnCtx<'_> {
     }
 
     /// An extern server (see [`EXTERN_SERVER`]).
+    /// Rewrites a call or a value of a used function (`use Json.decode;`)
+    /// in `e` (also as the callee of `decode<User>(...)` and the right side
+    /// of `|>`) to the module's function.
+    fn used_functions(&self, e: &mut Expr, scopes: &Scopes) {
+        let free = |name: &str| scopes.lookup(name).is_none() && !self.sigs.contains_key(name);
+        let file = e.span.file;
+        match &mut e.kind {
+            ExprKind::Call(name, args) if free(name) => {
+                if let Some((m, f)) = used_function(file, name) {
+                    e.kind = ExprKind::RemoteCall(m, f, std::mem::take(args));
+                }
+            }
+            ExprKind::Var(name) if free(name) => {
+                if let Some((m, f)) = used_function(file, name) {
+                    e.kind = ExprKind::FnRef(m, f);
+                }
+            }
+            ExprKind::TypeArgs(inner, _) => self.used_functions(inner, scopes),
+            ExprKind::Pipe(_, rhs) if !matches!(rhs.kind, ExprKind::Var(_)) => self.used_functions(rhs, scopes),
+            _ => {}
+        }
+    }
+
     fn is_extern(&self, name: &str) -> bool {
         let iface = if name == self.module { Some(self.sigs) } else { self.others.get(name) };
         iface.is_some_and(|i| i.contains_key(EXTERN_SERVER))
@@ -4198,6 +4822,10 @@ impl FnCtx<'_> {
                 overloads: Vec::new(),
                 iface: None,
                 bounds: Vec::new(),
+                annotation: None,
+                deprecated: None,
+                json_keys: Vec::new(),
+                json_rules: Vec::new(),
             };
             if args.len() != 1 {
                 return Err(CompileError::new(
@@ -4495,6 +5123,12 @@ impl FnCtx<'_> {
                 span,
             ));
         }
+        let (mut path, mut done) = (Vec::new(), HashSet::new());
+        for (f, _) in fields.iter().zip(&slots).filter(|(_, s)| s.is_none()) {
+            if let Some(f) = self.endless_default(&name, f, &mut path, &mut done) {
+                return Err(CompileError::new(format!("the default of field {f} builds another one, whose default builds another, without an end: give the field a value here, or another default"), span));
+            }
+        }
         let mut values: Vec<Expr> = slots
             .into_iter()
             .zip(&fields)
@@ -4510,6 +5144,39 @@ impl FnCtx<'_> {
         e.kind = ExprKind::StructLit(name, fields.iter().map(|f| f.name.clone()).zip(values).collect());
         e.ty = Some(ty.clone());
         Ok(ty)
+    }
+
+    /// The field, as `` `next` of `Node` ``, whose default builds a struct
+    /// that takes the same default again (`struct Node(next: Node | #none =
+    /// Node())`), from field `f` of `name` on. `path` is the defaults being
+    /// looked at, `done` those that end.
+    fn endless_default(&self, name: &str, f: &StructField, path: &mut Vec<(String, String)>, done: &mut HashSet<(String, String)>) -> Option<String> {
+        let key = (name.to_string(), f.name.clone());
+        if path.contains(&key) {
+            return Some(format!("`{}` of `{}`", f.name, name.rsplit('.').next().unwrap_or(name)));
+        }
+        if f.default.is_none() || done.contains(&key) {
+            return None;
+        }
+        path.push(key.clone());
+        let mut todo: Vec<&Expr> = f.default.iter().collect();
+        while let Some(e) = todo.pop() {
+            todo.extend(e.children());
+            let ExprKind::Call(s, args) = &e.kind else { continue };
+            let Some(fields) = self.struct_sig(s).and_then(|s| s.fields.as_ref()) else { continue };
+            let given = |i: usize, n: &str| args.iter().enumerate().any(|(k, a)| match &a.kind {
+                ExprKind::NamedArg(x, _) => x == n,
+                _ => k == i,
+            });
+            for (_, g) in fields.iter().enumerate().filter(|(i, g)| !given(*i, &g.name)) {
+                if let Some(found) = self.endless_default(s, g, path, done) {
+                    return Some(found);
+                }
+            }
+        }
+        path.pop();
+        done.insert(key);
+        None
     }
 
     /// Function `f` of interface `i`, as called on a value of the interface:
@@ -4665,6 +5332,68 @@ impl FnCtx<'_> {
     }
 
     /// Whether `name` is a supervisor (this module or another).
+    /// `App.on(node).Counter`, `App.on(node).Payments.Ledger`: the
+    /// supervisor and the path, when `e` is such a field.
+    fn on_node_path(&self, e: &Expr, scopes: &Scopes) -> Option<(String, String)> {
+        let mut path = Vec::new();
+        let mut at = e;
+        while let ExprKind::Field(target, field) = &at.kind {
+            path.push(field.clone());
+            at = target;
+        }
+        match &at.kind {
+            ExprKind::RemoteCall(sup, f, _) if f == "on" && scopes.lookup(sup).is_none() && self.is_supervisor(sup) => {
+                path.reverse();
+                Some((sup.clone(), path.join(".")))
+            }
+            _ => None,
+        }
+    }
+
+    /// `App.on(node).Counter`: the server `App.Counter` of another node, a
+    /// `server<Counter>` as `App.Counter` is (`{Name, Node}`).
+    fn on_node(&self, e: &mut Expr, sup: &str, path: &str, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        let node = self.on_node_arg(e, sup, path, scopes)?;
+        let ty = self.supervisor_path(sup, path, span)?;
+        let whole = format!("{sup}.on(...).{path}");
+        match &ty {
+            Type::Fn(keys, _) => {
+                let example: Vec<&str> = keys.iter().map(|k| example_of(k)).collect();
+                return Err(CompileError::new(format!("`{whole}` is opened per key: give the key, as in `{whole}({})`, or use its `find`, `keys`, `start` and `stop`", example.join(", ")), span));
+            }
+            Type::Native(n, _) if n == "Topic" => return Err(CompileError::new(format!("`{whole}`: a topic is not reached through another node; to publish to the members of every node, list it as `Topic<...>(all_nodes: true)` and use `{sup}.{path}`"), span)),
+            _ if extern_server_of(&ty).is_some() => {
+                return Err(CompileError::new(format!("`{whole}`: an extern server is the library's process, used on its own node only"), span));
+            }
+            _ => {}
+        }
+        e.kind = server_handle(child_name(sup, path), &ty, Some(node), span);
+        e.ty = Some(ty.clone());
+        Ok(ty)
+    }
+
+    /// The node of `App.on(node)...` (`e` or what it is a path of), checked.
+    fn on_node_arg(&self, e: &mut Expr, sup: &str, path: &str, scopes: &Scopes) -> Result<Expr> {
+        let span = e.span;
+        fn take(e: &mut Expr) -> Option<Vec<Expr>> {
+            match &mut e.kind {
+                ExprKind::Field(target, _) => take(target),
+                ExprKind::RemoteCall(_, _, args) => Some(std::mem::take(args)),
+                _ => None,
+            }
+        }
+        let mut args = take(e).unwrap_or_default();
+        if args.len() != 1 {
+            return Err(CompileError::new(format!("`{sup}.on` takes the node, as in `{sup}.on(node).{path}`"), span));
+        }
+        let mut node = args.pop().unwrap();
+        let nt = self.expr(&mut node, scopes)?;
+        let want = Type::Native("node".into(), Vec::new());
+        coerce(&want, &mut node, &nt).map_err(|err| CompileError::new(format!("`{sup}.on` takes a `node` (`Node.connect(...)`, `Node.list()`): {}", err.message), err.span))?;
+        Ok(node)
+    }
+
     fn is_supervisor(&self, name: &str) -> bool {
         if name == self.module {
             self.sigs.contains_key(SUPERVISOR)
@@ -4680,7 +5409,7 @@ impl FnCtx<'_> {
             let i = if n == self.module { Some(self.sigs) } else { self.others.get(n) };
             i.and_then(|i| i.get(SUPERVISOR)).and_then(|s| s.fields.clone())
         };
-        let root = StructField { name: String::new(), ty: Type::Struct(name.to_string(), Vec::new()), default: None, annotations: Vec::new(), span };
+        let root = StructField { name: String::new(), ty: Type::Struct(name.to_string(), Vec::new()), default: None, span };
         let paths = entry_paths(&root, &lookup, &mut Vec::new()).map_err(|m| CompileError::new(m, span))?;
         match paths.iter().find(|(p, _)| p == path) {
             Some((_, Type::Void)) => Err(CompileError::new(
@@ -4701,9 +5430,12 @@ impl FnCtx<'_> {
     /// `App.Cart(42)` (`KEYED`), `App.Cart.find(42)`, `.keys()`, `.start(42)`,
     /// `.stop(42)`: a server supervisor `App` opens per key, through the
     /// run-time module (`codegen::KEYED_MODULE`).
-    fn keyed_call(&self, e: &mut Expr, sup: &str, path: &str, keys: &[Type], server: &Type, f: &str, mut args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
+    /// `App.on(node).Cart(42)` and the others give `node` (the functions
+    /// `"get_on@"`, ...).
+    #[allow(clippy::too_many_arguments)]
+    fn keyed_call(&self, e: &mut Expr, sup: &str, path: &str, keys: &[Type], server: &Type, f: &str, mut args: Vec<Expr>, node: Option<Expr>, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
-        let whole = format!("{sup}.{path}");
+        let whole = if node.is_some() { format!("{sup}.on(...).{path}") } else { format!("{sup}.{path}") };
         if self.pure {
             return Err(CompileError::new(format!("a server (`{whole}`) can never be used in a pure function: it has side effects"), span));
         }
@@ -4747,8 +5479,12 @@ impl FnCtx<'_> {
             _ => ("keys@", Type::list(key_ty)),
         };
         let pool = typed(ExprKind::Atom(child_name(sup, path)), Type::Atom);
-        let args: Vec<Expr> = std::iter::once(pool).chain(key).collect();
-        e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::KEYED_MODULE.into(), function: function.into(), args, check: false, rust: None });
+        let function = match &node {
+            Some(_) => format!("{}_on@", function.trim_end_matches('@')),
+            None => function.to_string(),
+        };
+        let args: Vec<Expr> = std::iter::once(pool).chain(key).chain(node).collect();
+        e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::KEYED_MODULE.into(), function, args, check: false, rust: None });
         e.ty = Some(ret.clone());
         Ok(ret)
     }
@@ -4837,11 +5573,30 @@ impl FnCtx<'_> {
                 if scopes.lookup(sup).is_none() && self.is_supervisor(sup) {
                     let ty = self.supervisor_path(sup, path, recv.span)?;
                     if let Type::Fn(keys, server) = &ty {
-                        return self.keyed_call(e, &sup.clone(), &path.clone(), keys, server, &f, args, scopes);
+                        return self.keyed_call(e, &sup.clone(), &path.clone(), keys, server, &f, args, None, scopes);
                     }
                     if f == KEYED {
                         return Err(CompileError::new(format!("`{sup}.{path}` is one server, not one per key: call it as `{sup}.{path}.f(...)`"), span));
                     }
+                }
+            }
+        }
+        // `App.on(node).Cart(42)`, `App.on(node).Cart.find(42)`: a key's
+        // server of another node.
+        if let Some((sup, path)) = self.on_node_path(&recv, scopes) {
+            if resolve_upper(&f) {
+                let full = if path.is_empty() { f.clone() } else { format!("{path}.{f}") };
+                let ty = self.supervisor_path(&sup, &full, span)?;
+                let Type::Fn(keys, server) = &ty else {
+                    return Err(CompileError::new(format!("`{sup}.on(...).{full}` is one server, not one per key: call it as `{sup}.on(node).{full}.f(...)`"), span));
+                };
+                let node = self.on_node_arg(&mut recv, &sup, &full, scopes)?;
+                return self.keyed_call(e, &sup, &full, keys, server, KEYED, args, Some(node), scopes);
+            }
+            if !path.is_empty() {
+                if let Type::Fn(keys, server) = &self.supervisor_path(&sup, &path, span)? {
+                    let node = self.on_node_arg(&mut recv, &sup, &path, scopes)?;
+                    return self.keyed_call(e, &sup, &path, keys, server, &f, args, Some(node), scopes);
                 }
             }
         }
@@ -4895,6 +5650,39 @@ impl FnCtx<'_> {
                     format!("`{s}` is an extern struct, with no functions of its own: call a function of `{elixir}` declared in an extern block, as in `Module.{f}(value)`"),
                     span,
                 ));
+            }
+        }
+        // `route.call(params, req)`: a field that holds a function, where
+        // the struct has no function of that name.
+        if let Type::Struct(s, _) = &rt {
+            if self.method_sig(s, &f, span).is_err() && self.struct_sig(s).and_then(|sig| sig.fields.as_ref()).is_some_and(|fs| fs.iter().any(|x| x.name == f)) {
+                // (the checked value stands in as a variable)
+                let tmp = fresh("recv");
+                let mut inner = scopes.clone();
+                inner.push(HashMap::from([(tmp.clone(), rt.clone())]));
+                let mut field = Expr::new(ExprKind::Field(Box::new(Expr::new(ExprKind::Var(tmp), recv.span)), f.clone()), span);
+                let t = self.expr(&mut field, &inner)?;
+                if let ExprKind::Field(r, _) = &mut field.kind {
+                    **r = recv;
+                }
+                let Type::Fn(ps, ret) = &t else {
+                    return Err(CompileError::new(format!("field `{f}` is a `{t}`, not a function"), span));
+                };
+                if ps.contains(&Type::Rest) {
+                    return Err(rest_call(&f, &t, span));
+                }
+                if ps.len() != args.len() {
+                    return Err(CompileError::new(format!("`{f}` takes {} argument(s) but {} were given", ps.len(), args.len()), span));
+                }
+                let mut args = args;
+                for (arg, pt) in args.iter_mut().zip(ps) {
+                    let at = self.expr_expecting(arg, Some(pt), scopes)?;
+                    coerce(pt, arg, &at)?;
+                }
+                let ret = (**ret).clone();
+                e.kind = ExprKind::Apply(Box::new(field), args);
+                e.ty = Some(ret.clone());
+                return Ok(ret);
             }
         }
         let (s, sig) = match &rt {
@@ -6307,6 +7095,15 @@ impl FnCtx<'_> {
     }
 
     fn call(&self, name: &str, sig: &Sig, args: &mut Vec<Expr>, scopes: &Scopes, span: Span) -> Result<Type> {
+        if let Some(text) = &sig.deprecated {
+            let message = if text.is_empty() { format!("`{name}` is deprecated") } else { format!("`{name}` is deprecated: {text}") };
+            DEPRECATED_CALLS.with(|d| {
+                let mut d = d.borrow_mut();
+                if !d.iter().any(|w| w.span == span) {
+                    d.push(Warning::new(message, span));
+                }
+            });
+        }
         // Checked again: the arguments the last check added come again.
         while args.last().is_some_and(|a| matches!(&a.ty, Some(Type::Native(n, _)) if n == HIDDEN)) {
             args.pop();
@@ -6757,7 +7554,7 @@ impl FnCtx<'_> {
     fn takes_expected(&self, e: &Expr, scopes: &Scopes) -> bool {
         match &e.kind {
             ExprKind::Lambda(_) | ExprKind::FnRef(..) => true,
-            ExprKind::Var(name) => scopes.lookup(name).is_none() && self.sigs.contains_key(name.as_str()),
+            ExprKind::Var(name) => scopes.lookup(name).is_none() && (self.sigs.contains_key(name.as_str()) || is_used_function(e.span.file, name)),
             // `ada.with_title`: maybe a struct's function as a value.
             ExprKind::Field(target, _) => matches!(self.expr(&mut (**target).clone(), scopes), Ok(Type::Struct(..))),
             _ => false,
@@ -6876,7 +7673,11 @@ impl FnCtx<'_> {
             return Err(CompileError::new("cannot use lambdas or function values in a pure function yet", span));
         }
         let ExprKind::Lambda(lam) = &mut e.kind else { unreachable!() };
+        // A lambda given for `(..., Request) => Reply` writes its
+        // parameters' types.
+        let rest = expected.filter(|t| matches!(t, Type::Fn(ps, _) if ps.contains(&Type::Rest)));
         let (exp_params, exp_ret) = match expected {
+            Some(Type::Fn(ps, r)) if ps.contains(&Type::Rest) => (None, Some((**r).clone()).filter(|r| !r.is_unknown())),
             Some(Type::Fn(ps, r)) if ps.len() == lam.params.len() => (Some(ps.clone()), Some((**r).clone())),
             _ => (None, None),
         };
@@ -6889,6 +7690,12 @@ impl FnCtx<'_> {
                     Some(t) if !has_unknown_var(&t) => {
                         *ty = Some(t.clone());
                         t
+                    }
+                    _ if rest.is_some() => {
+                        return Err(CompileError::new(
+                            format!("a lambda given for `{}` writes the types of its parameters: `({name}: int) => ...`", rest.unwrap()),
+                            *pspan,
+                        ))
                     }
                     _ => {
                         return Err(CompileError::new(
@@ -7114,21 +7921,18 @@ impl FnCtx<'_> {
                         }
                         None => atom("required"),
                     };
-                    // `@min(18)`: the rule, its bound (of a `float` a float)
-                    // and what an error says was expected.
+                    let key = sig.json_keys.iter().find(|(n, _)| *n == f.name).map_or(f.name.as_str(), |(_, k)| k.as_str());
+                    // `@Json.min(18)`: the check, its bound (of a `float` a
+                    // float) and what an error says was expected.
                     let float = *crate::sql::option_of(&ft).unwrap_or(&ft) == Type::Float;
-                    let rules: Vec<Expr> = f
-                        .annotations
+                    let rules: Vec<Expr> = sig
+                        .json_rules
                         .iter()
-                        .filter(|a| a.kind != AnnotationKind::Json)
-                        .map(|a| {
-                            let of = if matches!(a.kind, AnnotationKind::Min | AnnotationKind::Max) { "number" } else { "length" };
-                            let side = if matches!(a.kind, AnnotationKind::Min | AnnotationKind::MinLength) { "least" } else { "most" };
-                            tuple(vec![atom(a.kind.name()), if float { float_bound(&a.arg) } else { a.arg.clone() }, text(&format!("a {of} of at {side} {}", bound_text(&a.arg)))])
-                        })
+                        .filter(|r| r.field == f.name)
+                        .map(|r| tuple(vec![atom(r.check.name()), if float { float_bound(&r.bound) } else { r.bound.clone() }, text(&r.check.expected(&r.bound))]))
                         .collect();
                     let inner = if rules.is_empty() { inner } else { tuple(vec![atom("check"), inner, list(rules)]) };
-                    fields.push(tuple(vec![text(f.json_key()), atom(&f.name), inner, default]));
+                    fields.push(tuple(vec![text(key), atom(&f.name), inner, default]));
                 }
                 stack.pop();
                 let body = tuple(vec![atom("struct"), atom(&crate::codegen::struct_atom(name)), list(fields)]);
@@ -8542,6 +9346,7 @@ fn guard_safe(e: &Expr) -> Result<()> {
         ExprKind::Try(_) => return bad("`?`"),
         ExprKind::TryCatch(_) | ExprKind::Raise(_) => return bad("`try` or `raise`"),
         ExprKind::Template(_) => return bad("`${...}` in a string"),
+        ExprKind::StructLit(..) => return bad("a new struct"),
         ExprKind::Cast(Type::Int64, _) => return bad("a cast to `int64`"),
         // A number is checked against its segment's size, which a guard cannot do.
         ExprKind::Bytes(segs) if segs.iter().any(|s| matches!(s.kind, SegKind::Int { .. }) && lit_int(&s.value).is_none()) => {
@@ -8964,6 +9769,9 @@ fn no_function(m: &str, f: &str, iface: &Interface, span: Span) -> CompileError 
             span,
         );
     }
+    if m == "Math" && f == "pi" {
+        return CompileError::new("module `Math` has no function `pi`: it is a constant, `Math.PI`", span);
+    }
     CompileError::new(format!("module `{m}` has no function `{f}`"), span)
 }
 
@@ -9121,6 +9929,7 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
         Type::Pid(_) | Type::Server(_) => never(t),
         Type::Native(n, _) if n == "Sql" => Err(CompileError::new(format!("cannot use `Sql` in a pure function (in `{name}`)"), span)),
         u if u.is_unknown() => Err(CompileError::new(format!("cannot use `unknown` in a pure function: native code holds values of known types (in `{name}`)"), span)),
+        Type::Native(n, _) if n == "node" => not_yet(t),
         Type::Native(n, _) if n != "regex" && n != "stream" => never(t),
         Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Void | Type::Atom | Type::AtomLit(_) | Type::Var(_) => Ok(()),
         Type::Tuple(ts) | Type::Union(ts) => ts.iter().try_for_each(|m| pure_type(name, m, span, fields)),
@@ -9154,7 +9963,10 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
             Ok(())
         }
         Type::String | Type::Bytes => Ok(()),
-        Type::Map(..) | Type::Fn(..) | Type::Interface(..) | Type::Native(..) | Type::Named(..) | Type::Pattern(..) => not_yet(t),
+        Type::Fn(ps, _) if ps.contains(&Type::Rest) => {
+            Err(CompileError::new(format!("a function type with `...` (`{t}`) cannot be used in a pure function: it is not called from Potion (in `{name}`)"), span))
+        }
+        Type::Map(..) | Type::Fn(..) | Type::Interface(..) | Type::Native(..) | Type::Named(..) | Type::Pattern(..) | Type::Rest => not_yet(t),
     }
 }
 
@@ -9378,8 +10190,25 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
         // Message, parameter and result types must be the same (up to
         // recursive types of the same shape).
         (Type::Pid(a), Type::Pid(b)) | (Type::Server(a), Type::Server(b)) => fits(a, b) && fits(b, a),
+        // `(..., Request) => Reply`: a function whose parameters before and
+        // after the `...` take those types and whose result fits (any
+        // result, `void` too, where `unknown` is expected). One with a
+        // `...` fits only another with one.
+        (Type::Fn(ps, r), Type::Fn(qs, s)) if ps.contains(&Type::Rest) => {
+            let at = ps.iter().position(|p| *p == Type::Rest).unwrap_or(0);
+            let (before, after) = (&ps[..at], &ps[at + 1..]);
+            // (A `...` of the other function stays inside this one's.)
+            let shape = match qs.iter().position(|q| *q == Type::Rest) {
+                Some(k) => k >= before.len() && qs.len() - k - 1 >= after.len(),
+                None => qs.len() >= before.len() + after.len(),
+            };
+            shape
+                && before.iter().zip(qs).all(|(p, q)| fits(q, p))
+                && after.iter().rev().zip(qs.iter().rev()).all(|(p, q)| fits(q, p))
+                && (r.is_unknown() || fits(r, s))
+        }
         (Type::Fn(ps, r), Type::Fn(qs, s)) => {
-            ps.len() == qs.len() && ps.iter().zip(qs).all(|(p, q)| fits(q, p) && fits(p, q)) && fits(r, s) && fits(s, r)
+            !qs.contains(&Type::Rest) && ps.len() == qs.len() && ps.iter().zip(qs).all(|(p, q)| fits(q, p) && fits(p, q)) && fits(r, s) && fits(s, r)
         }
         // An empty list (or one from a generic call that fixes no element type).
         (Type::List(_), Type::List(b)) if **b == Type::Void => true,

@@ -80,7 +80,7 @@ module Impure {
 | Expressions | arithmetic, bit operations (`&`, `\|`, `^`, `~`, `<<`, `>>`), comparisons, `==` on any of these types, `&&`, `!`, `c ? a : b` (also with `raise` on a side), casts, `match` and `if (const ...)` with any pattern on these types (list patterns too), `?`, building structs, fields, `[a, b]`, `[x, ...rest]`, `[...a, ...b]`, `[x in xs -> ...]`, `"${...}"` (of numbers, strings, `bool` and atom literal types), string patterns (`"GET " + path`), building `bytes[...]` (whole bytes), calls of pure functions and of `extern rust` functions (lists are `Vec`s there, strings `String`s), default parameters, named arguments | lambdas, `{x in xs -> [k]: v}`, `"${a}"` of an `atom`, `bytes[...]` patterns, generic pure functions | server calls, topics, timers (`cancel_timer`), extern functions of BEAM modules, `sql"..."` |
 | Lib `Int` | `abs`, `min`, `max`, `parse`, `to_string` | | |
 | Lib `Float` | `abs`, `min`, `max`, `parse`, `to_string`, `round`, `floor`, `ceil` | | |
-| Lib `Math` | all: `pi`, `sqrt`, `pow`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2` | | |
+| Lib `Math` | all functions: `sqrt`, `pow`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`; the constant PI too | | |
 | Lib `Option` | `unwrap_or` | `map` | |
 | Lib `Result` | `unwrap_or` | `map`, `map_error` | |
 | Lib `List` | `length`, `first`, `last`, `nth`, `reverse`, `contains`, `take`, `drop`, `zip`, `sort`, `unique`, `min`, `max` | `map`, `filter`, `reduce`, `each`, `any`, `all`, `find`, `sort_by`, `flat_map`, `sum` | |
@@ -116,8 +116,11 @@ module Impure {
   is found in `"é"` written as `e` and a combining accent.
 - `Json.decode<T>(text)` and `Json.encode(value)` read and write JSON in
   Rust, with the same values, errors (`[2].age: expected int, found
-  string`, ``invalid JSON: unexpected `]` ``) and number texts as on the BEAM.
-  What they leave to the BEAM copy, which computes again: a number past 64
+  string`, ``invalid JSON: unexpected `]` ``) and number texts as on the BEAM,
+  the keys `@Json.name("...")` gives fields, and the checks of
+  `@Json.min(...)` and the like.
+  What they leave to the BEAM copy, which computes again: the length of a
+  string that is not ASCII (`@Json.min_length`), a number past 64
   bits read as `int`, an integer past 2^53 read as `float`, a number of
   more than 1000 digits, text nested more than 100000 deep (more than 256
   moves to a dirty scheduler), and a string to write that is not UTF-8 (the

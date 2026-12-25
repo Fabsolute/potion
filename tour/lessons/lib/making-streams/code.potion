@@ -1,0 +1,23 @@
+module Main {
+    // As if from a web API: three pages of two items.
+    function fetch(page: int): list<string> {
+        IO.println("fetching page ${page}");
+        return page > 3 ? [] : ["item ${page * 2 - 1}", "item ${page * 2}"];
+    }
+
+    function items(): stream<string> {
+        return Stream.unfold(1, (page): Option<(list<string>, int)> => match (fetch(page)) {
+            [] -> #none,
+            found -> Ok((found, page + 1)),
+        }) |> Stream.flat_map((found) => found);
+    }
+
+    export function main(): (list<string>, list<list<int>>) {
+        const first = items() |> Stream.take(3) |> Stream.to_list();
+        const chunks = Stream.range(1, 7) |> Stream.chunk(3) |> Stream.to_list();
+        for (const (n, letter) in Stream.zip(Stream.range(1, 1_000_000), Stream.from(["a", "b"]))) {
+            IO.println("${n}${letter}");
+        }
+        return (first, chunks);
+    }
+}

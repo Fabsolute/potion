@@ -1,4 +1,4 @@
-# Guards and more patterns
+# Guards, and == and as in patterns
 
 `if` after a pattern adds a condition, called a guard.
 

@@ -37,7 +37,11 @@ pub fn candidates_in(module: &Module, reference: &str, file: Option<u32>) -> Vec
     if let Some(ns) = &module.namespace {
         push(format!("{ns}.{reference}"));
     }
-    for u in module.uses.iter().filter(|u| file.is_none_or(|f| u.span.file == f)) {
+    // `use Shop.Web as W;`: `W.Http` is `Shop.Web.Http` (and nothing else).
+    if let Some((full, _)) = module.renamed(reference, file) {
+        return vec![full];
+    }
+    for u in module.uses.iter().filter(|u| u.function.is_none() && u.rename.is_none() && file.is_none_or(|f| u.span.file == f)) {
         push(format!("{}.{reference}", u.path));
     }
     push(reference.to_string());
@@ -64,6 +68,16 @@ pub fn resolve(
     // Extern struct names are global, as extern module names are.
     let extern_structs: Vec<String> = me.visible_extern_structs().map(|s| s.name.clone()).collect();
     let is_extern = |m: &str| is_extern(m) || extern_structs.iter().any(|s| s == m);
+    // `use Shop.Web as W;`: `W` must not be a name already in reach.
+    for u in &me.uses {
+        let Some(alias) = &u.rename else { continue };
+        let mut plain = me.clone();
+        plain.uses.retain(|v| v.rename.is_none());
+        let taken = candidates_in(&plain, alias, Some(u.span.file)).into_iter().find(|c| known(c)).map(|c| format!("module `{c}`")).or_else(|| is_extern(alias).then(|| format!("extern module `{alias}`")));
+        if let Some(what) = taken {
+            return Err(CompileError::new(format!("`use {} as {alias};`: `{alias}` is already the {what}: choose another name", u.path, ), u.span));
+        }
+    }
     let mut used = vec![false; module.uses.len()];
     let mut err = None;
     // Returns whether `m` names a module (or struct) or an extern module.
@@ -102,9 +116,12 @@ pub fn resolve(
         }
         if let Some(c) = found.into_iter().next() {
             for (i, u) in me.uses.iter().enumerate() {
-                if c == format!("{}.{m}", u.path) && u.span.file == span.file {
+                if u.function.is_none() && u.rename.is_none() && c == format!("{}.{m}", u.path) && u.span.file == span.file {
                     used[i] = true;
                 }
+            }
+            if let Some((_, i)) = me.renamed(m, Some(span.file)) {
+                used[i] = true;
             }
             *m = c;
             return true;
@@ -122,15 +139,89 @@ pub fn resolve(
             expr(d, &locals, &mut fix);
         }
     }
+    // Constants, parameters' defaults and annotations' arguments may name
+    // other modules' constants: `Files.READ`.
+    for c in module.consts.iter_mut() {
+        expr(&mut c.value, &locals, &mut fix);
+    }
+    for f in module.functions.iter_mut().chain(module.natives.iter_mut()) {
+        for p in f.params.iter_mut() {
+            if let Some(d) = &mut p.default {
+                expr(d, &locals, &mut fix);
+            }
+        }
+    }
+    for a in module.annotations.iter_mut() {
+        for x in a.args.iter_mut() {
+            expr(x, &locals, &mut fix);
+        }
+    }
     // A supervisor's children: `Cache();`, `Shop.Payments();`.
     for c in module.supervisor.iter_mut().flat_map(|s| s.children.iter_mut()).filter(|c| c.topic.is_none()) {
         fix(&mut c.ty, c.span);
     }
+    // `@Http.get(...)`: the annotation's module by its full name.
+    for a in module.annotations.iter_mut() {
+        if let Some((m, f)) = a.name.rsplit_once('.') {
+            let (mut m, f) = (m.to_string(), f.to_string());
+            if fix(&mut m, a.span) {
+                a.name = format!("{m}.{f}");
+            }
+        }
+    }
+    // `use Json.decode;`: the module by its full name (marking a namespace
+    // `use` that finds it). The function is checked with the module's.
+    let mut const_use: Option<CompileError> = None;
+    // `use Files.READ;`: a constant is written with its module.
+    for u in me.uses.iter().filter(|u| u.function.is_none() && u.rename.is_none()) {
+        let Some((m, last)) = u.path.rsplit_once('.') else { continue };
+        let mut m = m.to_string();
+        if crate::parser::const_name(last) && fix(&mut m, u.span) {
+            let short = m.rsplit('.').next().unwrap_or(&m).to_string();
+            const_use = Some(CompileError::new(format!("`use {};`: `{last}` is a constant of `{short}`, written with its module: `{short}.{last}`", u.path), u.span));
+            break;
+        }
+    }
+    if let Some(e) = const_use {
+        return Err(e);
+    }
+    let mut fn_uses: Vec<(usize, String)> = Vec::new();
+    for (i, u) in me.uses.iter().enumerate() {
+        let Some((function, alias)) = &u.function else { continue };
+        if locals.contains(alias) {
+            let what = if alias == function { format!("`use {}.{function};`", u.path) } else { format!("`use {}.{function} as {alias};`", u.path) };
+            return Err(CompileError::new(format!("{what}: this file's `{}` has a function `{alias}` too: name the used one with `as`", me.name.rsplit('.').next().unwrap_or(&me.name)), u.span));
+        }
+        if crate::builtin::native_function(alias).is_some() {
+            return Err(CompileError::new(format!("`{alias}` is a built-in function: name the used one with `as`"), u.span));
+        }
+        let mut path = u.path.clone();
+        if !fix(&mut path, u.span) {
+            if err.is_none() {
+                err = Some(CompileError::new(format!("`use {}.{function};`: unknown module `{}`", u.path, u.path), u.span));
+            }
+            break;
+        }
+        fn_uses.push((i, path));
+    }
     if let Some(e) = err {
         return Err(e);
     }
+    for (i, path) in fn_uses {
+        module.uses[i].path = path;
+    }
     for (u, used) in module.uses.iter_mut().zip(used) {
+        if u.function.is_some() {
+            continue;
+        }
         u.used = used;
+        if u.rename.is_some() {
+            if let Some(all) = all_modules {
+                let prefix = format!("{}.", u.path);
+                u.known = all.iter().any(|m| *m == u.path || m.starts_with(&prefix)) || is_module(&u.path);
+            }
+            continue;
+        }
         if let Some(all) = all_modules {
             let prefix = format!("{}.", u.path);
             u.known = all.iter().any(|m| m.starts_with(&prefix));
@@ -259,6 +350,11 @@ fn pat(p: &mut Pattern, span: Span, fix: &mut dyn FnMut(&mut String, Span) -> bo
             }
         }
     }
+    // `Files.MIN..Files.MAX`.
+    if let Pattern::Range(lo, hi, _) = p {
+        expr(lo, &[], fix);
+        expr(hi, &[], fix);
+    }
     for c in p.children_mut() {
         pat(c, span, fix);
     }
@@ -273,8 +369,14 @@ thread_local! {
 /// Notes that `short`, written in `from`, was found as `found`: through a
 /// `use` line of `from` when `found` is that namespace's `short`.
 pub(crate) fn note_use(from: &Module, found: &str, short: &str) {
-    for u in from.uses.iter().filter(|u| found == format!("{}.{short}", u.path)) {
+    for u in from.uses.iter().filter(|u| u.function.is_none() && u.rename.is_none() && found == format!("{}.{short}", u.path)) {
         TYPE_USES.with(|t| t.borrow_mut().push((from.name.clone(), u.path.clone(), u.span.file)));
+    }
+    if let Some((full, i)) = from.renamed(short, None) {
+        if full == found {
+            let u = &from.uses[i];
+            TYPE_USES.with(|t| t.borrow_mut().push((from.name.clone(), u.path.clone(), u.span.file)));
+        }
     }
 }
 
@@ -351,7 +453,8 @@ fn qualified_types_in(module: &mut Module, modules: &dyn Fn(&str) -> Option<Modu
             }
         }
     }
-    Ok(())
+    // Constants by their values.
+    crate::consts::expand(module, modules)
 }
 
 /// A supervisor's children that are supervisors (`Payments();`): marks them

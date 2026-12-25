@@ -1,0 +1,1 @@
+=> (["Number 9: curtains open, it is Friday", "Number 9: tea is ready"], ["Number 9: tea is ready"])

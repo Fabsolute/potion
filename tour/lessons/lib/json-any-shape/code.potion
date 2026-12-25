@@ -1,0 +1,24 @@
+module Main {
+    function depth(value: Json): int -> match (value) {
+        items: list<Json> -> 1 + deepest(items),
+        fields: map<string, Json> -> 1 + deepest(Map.values(fields)),
+        _ -> 0,
+    };
+
+    function deepest(values: list<Json>): int -> List.map(values, depth) |> List.max() |> Option.unwrap_or(0);
+
+    function name(value: Json): string -> match (value) {
+        {"name": n: string} -> n,
+        _ -> "no name",
+    };
+
+    export function main(): Result<list<(string, int)>, string> {
+        const texts = ["{\"name\": \"Ada\", \"tags\": [[1], 2]}", "[1, null]", "true"];
+        let found: list<(string, int)> = [];
+        for (const text in texts) {
+            const value = Json.decode<Json>(text)?;
+            found = [(name(value), depth(value)), ...found];
+        }
+        return Ok(List.reverse(found));
+    }
+}

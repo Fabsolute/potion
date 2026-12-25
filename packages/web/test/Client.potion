@@ -1,6 +1,6 @@
 // An HTTP client for the tests (OTP's httpc), and the controllers they
 // send requests to.
-use PotionWeb;
+use Web;
 
 extern module httpc {
     unchecked function request(method: atom, request: unknown, http_options: list<unknown>, options: list<unknown>): unknown;
@@ -42,11 +42,33 @@ struct Things(): Controller {
 
 struct Thing(name: string, size: int = 1);
 
+/// Items, routed by the annotations of their functions (`Router.of`).
+struct Items(prefix: string) {
+    @Http.get("/items")
+    export function all(c: Items, req: Request): Http.Reply -> Http.text("items");
+
+    @Http.get("/items/{id}")
+    export function show(c: Items, id: int, req: Request): Http.Reply -> Http.text("${c.prefix} ${id}");
+
+    @Http.post("/items")
+    export function create(c: Items, req: Request): Http.Reply {
+        const thing = Http.body<Thing>(req)?;
+        return Http.json(thing, status: 201);
+    }
+
+    @Http.delete("/items/{id}/parts/{part}")
+    export function remove_part(c: Items, id: int, part: string, req: Request): Http.Reply -> Http.text("${part} of ${id} removed");
+}
+
 supervisor TestApp {
     WebServer(port: 0, handler: Client.handler()) as Web;
 }
 
 module Client {
+    export function routed(): Http.Handler {
+        return Router.of([Items("item")]) |> Http.logged();
+    }
+
     export function handler(): Http.Handler {
         return Router.routes({"things": Things()}) |> Http.logged() |> Http.cors("https://shop.example");
     }

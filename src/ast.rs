@@ -45,6 +45,10 @@ pub enum Type {
     Server(Box<Type>),
     /// `(int, string) => bool`: a function value (a lambda or a named function).
     Fn(Vec<Type>, Box<Type>),
+    /// `...` among the parameters of a function type (`(..., Request) =>
+    /// Reply`): any number of parameters of any type, also none. Only
+    /// there, at most once; such a function cannot be called from Potion.
+    Rest,
     /// A pattern written as a type, `Ok(User)`, with the types that stand
     /// for its parameters: replaced by the pattern's shape once the pattern
     /// is known (see [`crate::patterns`]).
@@ -183,6 +187,8 @@ fn tag(t: &Type) -> u8 {
         Type::Native(n, _) if n == "task" => 9,
         // A stream is a fun at run time.
         Type::Fn(..) => 10,
+        // (Only among a function type's parameters.)
+        Type::Rest => 11,
         Type::Native(n, _) if n == "stream" => 10,
         // A topic is reached by its registered name.
         Type::Native(n, _) if n == "Topic" => 2,
@@ -262,7 +268,7 @@ impl Type {
             (Type::Interface(i, _), Type::Native(n, _)) | (Type::Native(n, _), Type::Interface(i, _)) if i == ITERABLE && n == "stream" => false,
             // A server may be a pid.
             (Type::Server(_), Type::Pid(_)) | (Type::Pid(_), Type::Server(_)) => false,
-            // A server opened per key is `{via, Module, {Pool, Key}}`, a
+            // A server opened per key is `{via, Module, {Pool, Key, Node}}`, a
             // supervisor's child `{Name, Node}`, two atoms.
             (Type::Server(_), Type::Tuple(ts)) | (Type::Tuple(ts), Type::Server(_)) => match ts.len() {
                 3 => false,
@@ -480,6 +486,7 @@ impl std::fmt::Display for Type {
                 let ps: Vec<String> = ps.iter().map(|t| t.to_string()).collect();
                 return write!(f, "({}) => {r}", ps.join(", "));
             }
+            Type::Rest => "...",
             Type::Map(k, _) if **k == Type::Void => return f.write_str("map<?, ?>"),
             Type::Map(k, v) => return write!(f, "map<{k}, {v}>"),
             Type::AtomLit(a) => return write!(f, "#{}", atom_text(a)),
@@ -584,6 +591,44 @@ pub struct PatternDecl {
     pub span: Span,
 }
 
+/// What an annotation is written on.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AnnotationTarget {
+    /// A function of the declaration, by name.
+    Function(String),
+    /// A struct's field, by name.
+    Field(String),
+}
+
+/// `export const READ = 0b100;`, `const TIMEOUT: float = 5;` in the body of
+/// a module, struct or server. After [`crate::consts`] `value` is the
+/// computed value (a literal); after the type checker `ty` is its type.
+#[derive(Debug, Clone)]
+pub struct ConstDecl {
+    pub name: String,
+    /// The type written, if any.
+    pub ty: Option<Type>,
+    pub value: Expr,
+    pub export: bool,
+    /// Used by code, or by a constant that is (set by [`crate::consts`]).
+    pub used: bool,
+    pub span: Span,
+}
+
+/// `@Http.get("/orders/{id}")` above a function, `@Json.name("created_at")`
+/// before a struct's field, `@annotation<Field>` above a function that is
+/// an annotation.
+#[derive(Debug, Clone)]
+pub struct Annotation {
+    pub target: AnnotationTarget,
+    /// The function as written (`Http.get`, `get`), its module by its full
+    /// name after `resolve`.
+    pub name: String,
+    pub type_args: Vec<Type>,
+    pub args: Vec<Expr>,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone)]
 pub struct Module {
     /// The full name: `System.Math` for `namespace System; module Math`.
@@ -677,6 +722,11 @@ pub struct Module {
     pub tests: Tests,
     /// The `///` documentation of the declaration and its items.
     pub docs: Docs,
+    /// The annotations of its functions and fields, in written order.
+    pub annotations: Vec<Annotation>,
+    /// `export const READ = 0b100;`: its constants, computed when compiling
+    /// and copied to where they are used (see [`crate::consts`]).
+    pub consts: Vec<ConstDecl>,
     /// Declared in the lib (lib/*.potion). Where a short name could mean it
     /// or a module of the program (`Math` with `use System;` and a
     /// `System.Math`), the program's wins.
@@ -801,6 +851,9 @@ pub struct Child {
     /// `Topic<string, ChatMsg>()`: a topic, of type `Topic<K, M>` (resolved
     /// in `resolve::qualified_types`; `ty` is then `Topic`).
     pub topic: Option<Type>,
+    /// `Topic<string, ChatMsg>(all_nodes: true)`: a topic whose `publish`
+    /// reaches the members on every connected node.
+    pub all_nodes: bool,
     /// For a supervisor child, its full name (set by
     /// `resolve::qualified_types`, which also drops its `child@` function);
     /// `None` for a server, whose type is the return type of `child@<name>`.
@@ -844,57 +897,7 @@ pub struct StructField {
     pub ty: Type,
     /// A constant expression, used when a construction leaves the field out.
     pub default: Option<Expr>,
-    /// `@json("firstName") @min(18)`: how `Json` reads and writes the field.
-    pub annotations: Vec<Annotation>,
     pub span: Span,
-}
-
-impl StructField {
-    /// The key of the field in a JSON object: `@json("key")`, or its name.
-    pub fn json_key(&self) -> &str {
-        self.annotations
-            .iter()
-            .find_map(|a| match &a.arg.kind {
-                ExprKind::Str(key) if a.kind == AnnotationKind::Json => Some(key.as_str()),
-                _ => None,
-            })
-            .unwrap_or(&self.name)
-    }
-}
-
-/// `@min(18)` after a struct's field.
-#[derive(Debug, Clone)]
-pub struct Annotation {
-    pub kind: AnnotationKind,
-    /// A string for `@json`, a number for the others.
-    pub arg: Expr,
-    pub span: Span,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AnnotationKind {
-    /// `@json("key")`: the field's key in a JSON object.
-    Json,
-    /// `@min(n)`, `@max(n)`: the bounds of a number.
-    Min,
-    Max,
-    /// `@min_length(n)`, `@max_length(n)`: of a string or a list.
-    MinLength,
-    MaxLength,
-}
-
-impl AnnotationKind {
-    pub const ALL: [AnnotationKind; 5] = [AnnotationKind::Json, AnnotationKind::Min, AnnotationKind::Max, AnnotationKind::MinLength, AnnotationKind::MaxLength];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            AnnotationKind::Json => "json",
-            AnnotationKind::Min => "min",
-            AnnotationKind::Max => "max",
-            AnnotationKind::MinLength => "min_length",
-            AnnotationKind::MaxLength => "max_length",
-        }
-    }
 }
 
 impl Module {
@@ -923,6 +926,20 @@ impl Module {
 
     /// `struct`, `server`, `extern server`, `supervisor` or `module`, for
     /// messages.
+    /// What `reference` means through `use` lines that rename a namespace
+    /// or module (`use Shop.Web as W;`: `W.Http` is `Shop.Web.Http`),
+    /// with the line, or `None`.
+    pub fn renamed(&self, reference: &str, file: Option<u32>) -> Option<(String, usize)> {
+        self.uses.iter().enumerate().filter(|(_, u)| file.is_none_or(|f| u.span.file == f)).find_map(|(i, u)| {
+            let alias = u.rename.as_deref()?;
+            if reference == alias {
+                Some((u.path.clone(), i))
+            } else {
+                reference.strip_prefix(alias).and_then(|rest| rest.strip_prefix('.')).map(|rest| (format!("{}.{rest}", u.path), i))
+            }
+        })
+    }
+
     pub fn kind(&self) -> &'static str {
         if self.server {
             "server"
@@ -967,7 +984,15 @@ impl Module {
 /// (see `resolve`), for the unused / unknown `use` warnings.
 #[derive(Debug, Clone)]
 pub struct Use {
+    /// The namespace (`use Shop;`), or for a function the module's path
+    /// (`use Json.decode;` has `Json`; its full name after `resolve`).
     pub path: String,
+    /// `use Json.decode;`, `use Json.name as json;`: a function, as
+    /// (function, the name it is called by in the file).
+    pub function: Option<(String, String)>,
+    /// `use Shop.Web as W;`, `use Shop.Web.Http as H;`: names that start
+    /// with `W` (`W.Http.text`) or are `H` start with `path` instead.
+    pub rename: Option<String>,
     pub span: Span,
     pub used: bool,
     /// Some module is known to live in this namespace (always true when the
