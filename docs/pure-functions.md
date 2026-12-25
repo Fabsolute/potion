@@ -251,10 +251,11 @@ module Rules {
 - Values that hold functions cannot be compared in a pure function (`==`,
   `==id` patterns, `List.contains`, `unique`, `sort`, `min`, `max`).
 - An `extern rust` function cannot take or give a function.
-- Bringing a list into Rust costs time for each element, so a short
-  lambda over a list is often faster on the BEAM: for 1000 numbers,
-  `x * by + 1` with `List.map` and `List.reduce` took 12 µs there and
-  142 µs in Rust, and a lambda of 50 steps 1400 µs and 502 µs.
+- Bringing a list into Rust and going over it costs time for each element,
+  so a lambda over a list is often faster on the BEAM. For 1000 numbers
+  (`List.map`, then `List.reduce`; Linux x86, OTP 29), `x * by + 1` took
+  12 µs on the BEAM and 119 µs in Rust, and a loop of 50 rounds of
+  `y = (y * by + i) % 1000003` for each number 407 µs and 506 µs.
 
 Example: [examples/PureLambdas.potion](../examples/PureLambdas.potion).
 
