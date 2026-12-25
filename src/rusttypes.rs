@@ -14,7 +14,10 @@
 //!   definition (the Erlang wrapper converts, see [`holds_struct`]);
 //! - a list is a `List<T>` of shared cells (the crate's header), so a copy
 //!   and the rest of a list cost nothing;
-//! - a recursive type is `R<n>(Arc<..>)` around its definition.
+//! - a recursive type is `R<n>(Arc<..>)` around its definition;
+//! - a function type is `F<dyn Fn(&mut Cx, u32, A) -> R<B>>`: a shared
+//!   closure, called with the depth of the call. It never crosses to the
+//!   BEAM (see [`holds_fn`]).
 //!
 //! Each has `Same` (`=:=`, with its hash) and `View` (the BEAM's term order,
 //! for sorting).
@@ -129,6 +132,7 @@ fn norm(t: &Type) -> Type {
         Type::Struct(n, ts) => Type::Struct(n.clone(), ts.iter().map(norm).collect()),
         Type::Rec(n, ts) => Type::Rec(n.clone(), ts.iter().map(norm).collect()),
         Type::List(e) => Type::list(norm(e)),
+        Type::Fn(ps, r) => Type::Fn(ps.iter().map(norm).collect(), Box::new(norm(r))),
         t => t.clone(),
     }
 }
@@ -180,6 +184,12 @@ fn has_rec(t: &Type, seen: &mut Vec<String>) -> bool {
     }
 }
 
+/// Does the type hold values that count how deep they nest: of a recursive
+/// type, or functions?
+pub fn holds_depth(t: &Type) -> bool {
+    has_rec(t, &mut Vec::new()) || holds_fn(t)
+}
+
 /// A recursive type's definition (one level).
 pub fn unfold(t: &Type) -> Type {
     t.unfold()
@@ -214,6 +224,37 @@ pub fn holds_struct(t: &Type) -> bool {
     go(t, &mut Vec::new())
 }
 
+/// Does a value of type `t` hold a function (in a struct's field, a list,
+/// ...)? Then it stays in Rust: a pure function with such a type in its
+/// signature has no NIF, and runs as BEAM code when the BEAM calls it.
+pub fn holds_fn(t: &Type) -> bool {
+    fn go(t: &Type, seen: &mut Vec<Type>) -> bool {
+        match t {
+            Type::Fn(..) => true,
+            Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(|m| go(m, seen)),
+            Type::List(e) => go(e, seen),
+            Type::Struct(..) | Type::Rec(..) => {
+                if seen.contains(t) {
+                    return false;
+                }
+                seen.push(t.clone());
+                match t {
+                    Type::Rec(..) => go(&t.unfold(), seen),
+                    _ => fields(t).iter().any(|(_, f)| go(f, seen)),
+                }
+            }
+            _ => false,
+        }
+    }
+    go(t, &mut Vec::new())
+}
+
+/// `dyn Fn(&mut Cx, u32, A, B) -> R<C> + Send + Sync`.
+pub fn dyn_fn(params: &[Type], ret: &Type) -> String {
+    let ps: String = params.iter().map(|p| format!(", {}", rust_type(p))).collect();
+    format!("dyn Fn(&mut Cx, u32{ps}) -> R<{}> + Send + Sync", rust_type(ret))
+}
+
 /// The Rust type of values of type `t`.
 pub fn rust_type(t: &Type) -> String {
     match t {
@@ -225,6 +266,7 @@ pub fn rust_type(t: &Type) -> String {
         Type::String => return "Str".into(),
         Type::Bytes => return "Byt".into(),
         Type::List(e) => return format!("List<{}>", rust_type(e)),
+        Type::Fn(ps, r) => return format!("F<{}>", dyn_fn(ps, r)),
         _ => {}
     }
     let key = format!("{:?}", norm(t));
@@ -439,6 +481,7 @@ pub fn fits(from: &Type, to: &Type) -> bool {
         (Type::AtomLit(_), Type::Atom) => true,
         (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| fits(x, y)),
         (Type::List(a), Type::List(b)) => **a == Type::Void || **b == Type::Void || fits(a, b),
+        (Type::Fn(ps, r), Type::Fn(qs, s)) => ps.len() == qs.len() && qs.iter().zip(ps).all(|(q, p)| fits(q, p)) && (fits(r, s) || **s == Type::Void),
         (Type::Rec(..), _) => fits(&unfold(from), to),
         (_, Type::Rec(..)) => fits(from, &unfold(to)),
         (Type::Union(fs), _) => fs.iter().any(|f| fits(f, to)),
@@ -465,6 +508,19 @@ pub fn conv(code: &str, from: &Type, to: &Type) -> String {
         (Type::List(a), Type::List(b)) => {
             let x = format!("x{}", fresh());
             format!("({code}).try_map(|{x}: &{}| Ok({}))?", rust_type(a), conv(&format!("{x}.clone()"), a, b))
+        }
+        // A function that takes and gives the other types, around it.
+        (Type::Fn(ps, r), Type::Fn(qs, q)) => {
+            let f = format!("f{}", fresh());
+            let params: String = qs.iter().enumerate().map(|(i, t)| format!(", {f}_{i}: {}", rust_type(t))).collect();
+            let args: String = qs.iter().zip(ps).enumerate().map(|(i, (from, to))| format!(", {}", conv(&format!("{f}_{i}"), from, to))).collect();
+            let call = format!("({f}.0)(cx, depth{args})?");
+            let value = if **q == Type::Void && **r != Type::Void { format!("{{ let _ = {call}; }}") } else { conv(&call, r, q) };
+            format!(
+                "{{ let {f} = {code}; F::<{}>(std::sync::Arc::new(move |cx: &mut Cx, depth: u32{params}| -> R<{}> {{ Ok({value}) }}), closed(&[{f}.1])?) }}",
+                dyn_fn(qs, q),
+                rust_type(q)
+            )
         }
         (Type::AtomLit(_), Type::Atom) => format!("{{ let _ = {code}; {} }}", atom(match from {
             Type::AtomLit(a) => a,

@@ -2053,6 +2053,131 @@ pub struct Expr {
     pub ty: Option<Type>,
 }
 
+impl Lambda {
+    /// The variables around the lambda that its body reads, in the order of
+    /// their first use.
+    pub fn free(&self) -> Vec<String> {
+        #[derive(Default)]
+        struct Free {
+            bound: Vec<String>,
+            out: Vec<String>,
+        }
+        impl Free {
+            fn read(&mut self, name: &str) {
+                if !self.bound.iter().chain(&self.out).any(|b| b == name) {
+                    self.out.push(name.to_string());
+                }
+            }
+            fn bind(&mut self, p: &Pattern) {
+                p.keys().into_iter().for_each(|k| self.expr(k));
+                self.bound.extend(p.names().into_iter().map(|(n, _)| n.to_string()));
+            }
+            /// What `f` binds is forgotten after it.
+            fn scope(&mut self, f: impl FnOnce(&mut Self)) {
+                let n = self.bound.len();
+                f(self);
+                self.bound.truncate(n);
+            }
+            fn lambda(&mut self, l: &Lambda) {
+                self.scope(|s| {
+                    s.bound.extend(l.params.iter().map(|(n, _, _)| n.clone()));
+                    s.stmts(&l.body);
+                });
+            }
+            fn block(&mut self, body: &[Stmt]) {
+                self.scope(|s| s.stmts(body));
+            }
+            fn stmts(&mut self, body: &[Stmt]) {
+                for st in body {
+                    match st {
+                        Stmt::Let { name, value, .. } => {
+                            self.expr(value);
+                            self.bound.push(name.clone());
+                        }
+                        Stmt::LetPattern { pattern, value, else_body, .. } => {
+                            self.expr(value);
+                            else_body.iter().for_each(|b| self.block(b));
+                            self.bind(pattern);
+                        }
+                        Stmt::IfLet { pattern, value, then_body, else_body, .. } => {
+                            self.expr(value);
+                            self.scope(|s| {
+                                s.bind(pattern);
+                                s.stmts(then_body);
+                            });
+                            else_body.iter().for_each(|b| self.block(b));
+                        }
+                        Stmt::While { pattern, cond, body, init, step, .. } => self.scope(|s| {
+                            s.stmts(init);
+                            s.expr(cond);
+                            s.block(step);
+                            pattern.iter().for_each(|p| s.bind(p));
+                            s.stmts(body);
+                        }),
+                        Stmt::If { cond, then_body, else_body, .. } => {
+                            self.expr(cond);
+                            self.block(then_body);
+                            else_body.iter().for_each(|b| self.block(b));
+                        }
+                        Stmt::Assign { name, value, .. } => {
+                            self.expr(value);
+                            self.read(name);
+                        }
+                        st => {
+                            st.exprs().into_iter().for_each(|e| self.expr(e));
+                            if let Stmt::Defer { body, .. } = st {
+                                self.block(body);
+                            }
+                        }
+                    }
+                }
+            }
+            fn expr(&mut self, e: &Expr) {
+                match &e.kind {
+                    ExprKind::Var(n) | ExprKind::AsConst(n) => self.read(n),
+                    ExprKind::Lambda(l) => self.lambda(l),
+                    ExprKind::Match(value, arms) => {
+                        self.expr(value);
+                        for a in arms {
+                            self.scope(|s| {
+                                s.bind(&a.pattern);
+                                a.guard.iter().for_each(|g| s.expr(g));
+                                match &a.body {
+                                    ArmBody::Expr(e) => s.expr(e),
+                                    ArmBody::Block(b) => s.stmts(b),
+                                }
+                            });
+                        }
+                    }
+                    ExprKind::For(f) => self.scope(|s| {
+                        for src in &f.sources {
+                            s.expr(&src.from);
+                            src.to.iter().for_each(|t| s.expr(t));
+                            s.bind(&src.pattern);
+                        }
+                        f.filter.iter().for_each(|c| s.expr(c));
+                        match &f.body {
+                            ForBody::Each(b) => s.stmts(b),
+                            ForBody::List(v) => s.expr(v),
+                            ForBody::Map(k, v) => {
+                                s.expr(k);
+                                s.expr(v);
+                            }
+                        }
+                    }),
+                    _ => {
+                        e.children().into_iter().for_each(|c| self.expr(c));
+                        e.blocks().into_iter().for_each(|b| self.block(b));
+                    }
+                }
+            }
+        }
+        let mut free = Free::default();
+        free.lambda(self);
+        free.out
+    }
+}
+
 impl Expr {
     pub fn new(kind: ExprKind, span: Span) -> Self {
         Expr { kind, span, ty: None }

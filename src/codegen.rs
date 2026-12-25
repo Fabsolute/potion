@@ -201,7 +201,7 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
     // non-pure functions, but it must still compile.
     let checkers = Checkers::default();
     let pure_direct: HashSet<String> =
-        module.functions.iter().filter(|f| f.pure && !entries.contains(&f.name)).map(|f| f.name.clone()).collect();
+        module.functions.iter().filter(|f| f.pure && !entries.contains(&f.name) && !plan.direct.contains(&f.name)).map(|f| f.name.clone()).collect();
     // A `partial` declaration: each function's lines are in its own file.
     let mut file = 0;
     let file_attr = |k: u32, line: usize| {
@@ -214,8 +214,13 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
             forms.push(file_attr(file, f.span.line));
         }
         // A spec for every Potion function that exists under its own name on the BEAM.
-        if !f.pure || entries.contains(&f.name) {
+        if !f.pure || entries.contains(&f.name) || plan.direct.contains(&f.name) {
             forms.push(spec(f, &f.name));
+        }
+        if plan.direct.contains(&f.name) {
+            // It takes or gives functions, so the BEAM runs its copy.
+            let (l, args) = wrapper_args(f);
+            forms.push(function(l, &f.name, args.len(), &[clause(l, &args, &[local(l, &beam_name(&f.name), &args)])]));
         }
         if f.pure {
             // The BEAM copy: its calls go to other BEAM copies, or through the
@@ -224,7 +229,8 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
                 pure: true,
                 checkers: checkers.clone(),
                 via_nif: plan.via_nif.get(&f.name).cloned().unwrap_or_default(),
-                rust_nif: (!beam_fallback).then(|| nif_module.clone()),
+                rust_nif: (!beam_fallback || plan.higher.contains(&f.name) && !plan.rust_nifs.is_empty()).then(|| nif_module.clone()),
+                rust_or_body: beam_fallback,
                 ..Default::default()
             };
             let resumes = plan.resumes(&f.name);
@@ -271,7 +277,7 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
         }
         // `greet/1` and `greet/2` for `greet(name, greeting = ..., another = ...)`:
         // each fills in the defaults it leaves out.
-        if !f.pure || entries.contains(&f.name) {
+        if !f.pure || entries.contains(&f.name) || plan.direct.contains(&f.name) {
             let l = f.span.line.max(1);
             let hidden = f.hidden_count();
             let given = f.params.len() - hidden;
@@ -2912,6 +2918,8 @@ struct FnGen {
     /// In a BEAM copy without `beam_fallback`: the module whose NIFs run the
     /// Rust functions it calls.
     rust_nif: Option<String>,
+    /// ... while that module is loaded, and their Potion bodies otherwise.
+    rust_or_body: bool,
     /// Compiling a guard: map reads use `map_get/2` and `int64` arithmetic is
     /// not checked (a guard cannot contain a `case`).
     in_guard: bool,
@@ -4899,15 +4907,26 @@ impl FnGen {
             }
             // The BEAM copy of a pure function (`beam_fallback`): the Rust
             // function's Potion body.
-            ExprKind::ExternCall(c) if c.rust.is_some() && self.rust_nif.is_some() => {
-                let args: Vec<String> = c.args.iter().map(|a| self.expr(a, env)).collect();
-                remote(l, self.rust_nif.as_ref().unwrap(), &crate::rustgen::rust_nif_name(&c.module, &c.function), &args)
-            }
             ExprKind::ExternCall(c) if c.rust.is_some() => {
+                let nif = self.rust_nif.clone();
+                let name = crate::rustgen::rust_nif_name(&c.module, &c.function);
+                if let (Some(nif), false) = (&nif, self.rust_or_body) {
+                    let args: Vec<String> = c.args.iter().map(|a| self.expr(a, env)).collect();
+                    return remote(l, nif, &name, &args);
+                }
                 let body = c.rust.as_ref().and_then(|d| d.body.clone()).expect("Rust functions run natively, or have a Potion body on the BEAM");
-                let mut call = Expr::new(ExprKind::Call(body, c.args.clone()), e.span);
-                call.ty = e.ty.clone();
-                self.expr(&call, env)
+                let args: Vec<String> = c.args.iter().map(|a| self.expr(a, env)).collect();
+                let Some(nif) = nif else { return local(l, &beam_name(&body), &args) };
+                let vars: Vec<String> = args.iter().map(|_| var(l, &self.fresh_tmp())).collect();
+                let mut block: Vec<String> = vars.iter().zip(&args).map(|(v, a)| format!("{{match,{l},{v},{a}}}")).collect();
+                let when = |b: bool, call: String| format!("{{clause,{l},[{{atom,{l},{b}}}],[],[{call}]}}");
+                block.push(format!(
+                    "{{'case',{l},{},[{},{}]}}",
+                    remote(l, &nif, NATIVE_PROBE, &[]),
+                    when(true, remote(l, &nif, &name, &vars)),
+                    when(false, local(l, &beam_name(&body), &vars))
+                ));
+                format!("{{block,{l},[{}]}}", block.join(","))
             }
             ExprKind::ExternCall(c) => {
                 let args: Vec<String> = c.args.iter().map(|a| self.expr(a, env)).collect();

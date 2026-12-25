@@ -2,7 +2,9 @@
 
 Potion is young. Things that do not exist yet:
 
-- Generic functions (also with constraints) cannot be pure. Built-in types cannot
+- Generic functions (also with constraints) cannot be pure. A pure function
+  that takes or returns a function runs in Rust only when pure code calls
+  it ([why](pure-functions.md#lambdas-and-function-values)). Built-in types cannot
   implement interfaces (lists, maps and streams implement only the lib's
   `Iterable`). A parameter pattern in a function's
   own head must fit every value of its type; to choose between cases,
@@ -19,8 +21,8 @@ Potion is young. Things that do not exist yet:
 - `if` is a statement, not an expression: `let x = if (...) { } else { };`
   does not exist (use `c ? a : b`, or `match`).
 - Pure functions have numbers, booleans, atoms, strings, bytes, tuples,
-  unions, structs, lists, recursive types, loops, `match` and JSON, but not yet
-  maps, lambdas, streams, `try`, `defer` or `bytes[...]` patterns (see
+  unions, structs, lists, recursive types, lambdas, loops, `match` and JSON, but not yet
+  maps, streams, `try`, `defer` or `bytes[...]` patterns (see
   [what works in pure functions](pure-functions.md#what-works-in-pure-functions)).
 - Values never change: `user.age = 37;` puts a changed copy into `user`,
   and other variables holding the old value keep it. A list cannot be

@@ -2151,7 +2151,9 @@ module Lambdas {
 - `==` and `!=` on functions are compile errors. Two function types cannot
   form a union (they cannot be told apart at run time), but a function type
   and other types can.
-- Not in pure functions or guards. `receive` and `self()` cannot be used
+- In a pure function a lambda may only call pure code (see
+  [lambdas in pure functions](pure-functions.md#lambdas-and-function-values)).
+  Not in guards. `receive` and `self()` cannot be used
   inside a lambda (take `let me = self();` before it). Function types have
   no `receives`; to run code in a new process, use
   [`spawn { ... }`](#spawn-blocks).

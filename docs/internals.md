@@ -165,7 +165,7 @@ into one crate per module under `_build/native/<Module>/`:
   deeper. `View` gives a value in the BEAM's term order (for `List.sort`),
   `Same` is `=:=` with a matching hash (`List.unique`). The Erlang calls a
   `portable` lib function may make (`NATIVE_BUILTINS` in the type checker:
-  `erlang:length`, `lists:reverse/member/sort/uniq`, and the binary,
+  `erlang:length`, `lists:reverse/member/sort/uniq/map/filter/...`, and the binary,
   `string:to_integer/to_float` and `unicode` calls of `String`, `Bytes`,
   `Int` and `Float`) are written as Rust. A `string` is `Str` and `bytes`
   is `Byt`: both a part of a shared byte buffer, never a Rust `String`
@@ -177,6 +177,13 @@ into one crate per module under `_build/native/<Module>/`:
   `jr_<type>`/`jw_<type>` function for each struct and recursive type, and
   inline code for the rest; what it cannot do the same way is an
   `Fb::Overflow`, and such functions always have a BEAM copy.
+- A function value is the header's `F<dyn Fn(&mut Cx, u32, A) -> R<B>>`: an
+  `Arc` of a closure and how deep functions hold functions (past
+  `REC_DEPTH` an `Fb::Overflow`, since dropping one drops what it holds).
+  The `u32` is the depth of the call. A lambda clones the variables it
+  reads (`Lambda::free`). In the call graph, naming a function or making a
+  lambda counts as calling it. A pure function whose signature holds a
+  function type (`Plan.higher`) has no NIF: `f` calls `'f$beam'`.
 - Only functions reachable from the BEAM are exported as NIFs. Pure calls to
   other modules are compiled into the same crate.
 - Self tail calls become loops. Functions that are part of a call cycle keep

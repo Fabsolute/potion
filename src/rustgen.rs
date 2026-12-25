@@ -220,6 +220,12 @@ pub struct Plan {
     pub limited: HashSet<String>,
     /// With `beam_fallback`, they reach a Rust function (see [`rust_functions`]).
     pub strict: HashSet<String>,
+    /// Local pure functions with a function type in their signature: no NIF,
+    /// as a function of the BEAM cannot be called from Rust and the other
+    /// way round. The BEAM runs their copies; Rust calls the Rust ones.
+    pub higher: HashSet<String>,
+    /// Those of `higher` the BEAM calls under their own names.
+    pub direct: HashSet<String>,
     /// They use `int`, or call a function that does: Rust computes in `i64`
     /// and, when a number leaves it, the BEAM copy takes over.
     pub wide: HashSet<String>,
@@ -234,7 +240,8 @@ pub struct Plan {
     /// (they may run long and are not part of its own recursion).
     pub via_nif: HashMap<String, HashSet<String>>,
     /// Without `beam_fallback`, a BEAM copy calls Rust functions through NIFs
-    /// of their own: `(Rust path, function, arity)`.
+    /// of their own: `(Rust path, function, arity)`. With it, those of
+    /// `higher` do, while the NIF is loaded.
     pub rust_nifs: Vec<(String, String, usize)>,
 }
 
@@ -286,7 +293,8 @@ impl LoopRound {
 }
 
 /// The loops of a function's body that a BEAM copy can go on from (none if a
-/// `let` there takes a value apart).
+/// `let` there takes a value apart; not one whose round holds a function,
+/// which cannot leave Rust).
 fn top_loops(f: &Function) -> Vec<LoopRound> {
     let mut scope: Vec<(String, Type)> = f.params.iter().map(|p| (p.name.clone(), p.ty.clone())).collect();
     let mut out = Vec::new();
@@ -301,12 +309,16 @@ fn top_loops(f: &Function) -> Vec<LoopRound> {
             Stmt::While { init, .. } => {
                 let mut vars = scope.clone();
                 vars.extend(init.iter().filter_map(let_of));
-                out.push(LoopRound { k: out.len() + 1, at, vars, range: None, list: None });
+                if !vars.iter().any(|(_, t)| holds_fn(t)) {
+                    out.push(LoopRound { k: out.len() + 1, at, vars, range: None, list: None });
+                }
             }
             Stmt::Expr { expr: Expr { kind: ExprKind::For(fr), .. }, .. } if matches!(fr.body, ForBody::Each(_)) => {
                 let t = fr.sources[0].from.ty.clone();
                 let (range, list) = if fr.sources[0].to.is_some() { (t, None) } else { (None, t) };
-                out.push(LoopRound { k: out.len() + 1, at, vars: scope.clone(), range, list });
+                if !scope.iter().any(|(_, t)| holds_fn(t)) && !list.as_ref().is_some_and(holds_fn) {
+                    out.push(LoopRound { k: out.len() + 1, at, vars: scope.clone(), range, list });
+                }
             }
             _ => {}
         }
@@ -314,12 +326,13 @@ fn top_loops(f: &Function) -> Vec<LoopRound> {
     out
 }
 
-/// Does the type hold an `int` or a recursive type (also inside a tuple,
-/// union, struct or list)? Native code has a limit for both (64 bits, a
-/// depth), past which the BEAM copy computes.
+/// Does the type hold an `int`, a recursive type or a function (also inside
+/// a tuple, union, struct or list)? Native code has a limit for each (64
+/// bits, a depth, functions that hold functions), past which the BEAM copy
+/// computes.
 fn has_int(t: &Type) -> bool {
     match t {
-        Type::Int | Type::Rec(..) => true,
+        Type::Int | Type::Rec(..) | Type::Fn(..) => true,
         Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(has_int),
         Type::Struct(..) => crate::rusttypes::fields(t).iter().any(|(_, t)| has_int(t)),
         Type::List(e) => has_int(e),
@@ -392,7 +405,8 @@ pub fn plan(module: &Module, program: &[&Module], beam_fallback: bool, no_nif: b
         }
         false
     };
-    plan.entries = native_entries(module);
+    plan.higher = module.functions.iter().filter(|f| f.pure && (holds_fn(&f.ret) || f.params.iter().any(|p| holds_fn(&p.ty)))).map(|f| f.name.clone()).collect();
+    (plan.direct, plan.entries) = native_entries(module).into_iter().partition(|f| plan.higher.contains(f));
     for f in module.functions.iter().filter(|f| plan.beam.contains(&f.name)) {
         let me = key(module, f);
         let mut via = HashSet::new();
@@ -404,7 +418,11 @@ pub fn plan(module: &Module, program: &[&Module], beam_fallback: bool, no_nif: b
                 // call could fall back again), and so do small functions.
                 let own = callee == &me || (reaches(&me, callee) && reaches(callee, &me));
                 let small = plan.beam.contains(&callee.1) && !plan.limited.contains(&callee.1);
-                if !own && !small {
+                // (The BEAM always runs the copy of a function with function
+                // types, and Rust functions run in Rust while the NIF is
+                // loaded.)
+                let rust = plan.strict.contains(&callee.1) && plan.higher.contains(&f.name);
+                if (!own && !small || rust) && !plan.higher.contains(&callee.1) {
                     via.insert(callee.1.clone());
                 }
             }
@@ -412,8 +430,9 @@ pub fn plan(module: &Module, program: &[&Module], beam_fallback: bool, no_nif: b
         plan.entries.extend(via.iter().cloned());
         plan.via_nif.insert(f.name.clone(), via);
     }
-    if !beam_fallback && !no_nif {
-        let copies: Vec<(&Module, &Function)> = module.functions.iter().filter(|f| plan.beam.contains(&f.name)).map(|f| (module, f)).collect();
+    if !no_nif {
+        let copied = |f: &str| plan.beam.contains(f) && (!beam_fallback || plan.higher.contains(f));
+        let copies: Vec<(&Module, &Function)> = module.functions.iter().filter(|f| copied(&f.name)).map(|f| (module, f)).collect();
         for (c, _) in extern_calls(&copies) {
             plan.rust_nifs.push((c.module.clone(), c.function.clone(), c.args.len()));
         }
@@ -741,6 +760,37 @@ fn cmp_v(a: &V, b: &V) -> std::cmp::Ordering {{
     }}
 }}
 
+/// A function value: a closure, and how deep the functions and values of
+/// recursive types it holds nest (as deep as dropping it recurses).
+struct F<T: ?Sized>(std::sync::Arc<T>, u32);
+impl<T: ?Sized> Clone for F<T> {{
+    fn clone(&self) -> Self {{ F(self.0.clone(), self.1) }}
+}}
+/// The depth of a closure that holds values of these depths.
+fn closed(depths: &[u32]) -> R<u32> {{
+    let d = depths.iter().max().map_or(0, |d| d + 1);
+    if d > REC_DEPTH {{ Err(Fb::Overflow) }} else {{ Ok(d) }}
+}}
+impl<T: ?Sized> Depth for F<T> {{
+    fn rdepth(&self) -> u32 {{ self.1 }}
+}}
+// (The type checker lets no function be compared, sorted or sent.)
+impl<T: ?Sized> Same for F<T> {{
+    fn same(&self, o: &Self) -> bool {{ std::sync::Arc::ptr_eq(&self.0, &o.0) }}
+}}
+impl<T: ?Sized> View for F<T> {{
+    fn view(&self) -> V {{ unreachable!() }}
+}}
+impl<T: ?Sized> Shape for F<T> {{
+    fn shape(_: Term) -> bool {{ false }}
+}}
+impl<T: ?Sized> Encoder for F<T> {{
+    fn encode<'a>(&self, _: Env<'a>) -> Term<'a> {{ unreachable!() }}
+}}
+impl<'a, T: ?Sized + 'static> rustler::Decoder<'a> for F<T> {{
+    fn decode(_: Term<'a>) -> NifResult<Self> {{ Err(rustler::Error::BadArg) }}
+}}
+
 /// A list: shared cells, so a copy and the rest of a list cost nothing.
 struct List<T>(Option<std::sync::Arc<(T, List<T>)>>);
 impl<T> Clone for List<T> {{
@@ -816,13 +866,17 @@ impl<T: Clone + Same> List<T> {{
         List::from_vec(out)
     }}
 }}
-impl<T: Clone + View> List<T> {{
-    /// lists:sort/1: term order, equal elements keep their order.
-    fn sorted(&self) -> List<T> {{
-        let mut v: Vec<(V, T)> = self.iter().map(|x| (x.view(), x.clone())).collect();
+impl<T: Clone> List<T> {{
+    /// lists:keysort/2: by the term order of a part of each element.
+    fn sorted_by(&self, key: impl Fn(&T) -> V) -> List<T> {{
+        let mut v: Vec<(V, T)> = self.iter().map(|x| (key(x), x.clone())).collect();
         v.sort_by(|a, b| cmp_v(&a.0, &b.0));
         List::from_vec(v.into_iter().map(|p| p.1).collect())
     }}
+}}
+impl<T: Clone + View> List<T> {{
+    /// lists:sort/1: term order, equal elements keep their order.
+    fn sorted(&self) -> List<T> {{ self.sorted_by(|x| x.view()) }}
     /// lists:max/1 (`max`) or lists:min/1 of a list that is not empty: in
     /// term order, the first of equal elements.
     fn extreme(&self, max: bool) -> T {{
@@ -1511,7 +1565,7 @@ fn potion_native() -> bool {{
     Some(Native { code: out, shims })
 }
 
-use crate::rusttypes::{conv, rust_type};
+use crate::rusttypes::{conv, dyn_fn, holds_fn, rust_type};
 
 fn fn_name(module: &str, name: &str) -> String {
     let m: String = module.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
@@ -1945,6 +1999,10 @@ fn unify(want: &Type, got: &Type, out: &mut Vec<(String, Type)>) {
         (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() => a.iter().zip(b).for_each(|(x, y)| unify(x, y, out)),
         (Type::Struct(n, a), Type::Struct(m, b)) if n == m => a.iter().zip(b).for_each(|(x, y)| unify(x, y, out)),
         (Type::List(a), Type::List(b)) => unify(a, b, out),
+        (Type::Fn(ps, r), Type::Fn(qs, s)) if ps.len() == qs.len() => {
+            ps.iter().zip(qs).for_each(|(x, y)| unify(x, y, out));
+            unify(r, s, out);
+        }
         (Type::Rec(n, a), Type::Rec(m, b)) if n == m => a.iter().zip(b).for_each(|(x, y)| unify(x, y, out)),
         (Type::Union(ws), _) => {
             // Each member of the value against the member of its shape.
@@ -2052,6 +2110,8 @@ fn has_loop(f: &Function) -> bool {
             // (Work that grows with the data: it takes fuel.)
             ExprKind::ListConcat(..) | ExprKind::Template(_) | ExprKind::Bytes(_) => true,
             ExprKind::ExternCall(c) => c.rust.is_none(),
+            // (What a function value does is not known here.)
+            ExprKind::Apply(f, _) => !matches!(f.kind, ExprKind::Lambda(_)),
             _ => false,
         };
         list_work || matches!(e.kind, ExprKind::For(_)) || e.children().into_iter().any(expr) || e.blocks().into_iter().any(stmts)
@@ -2584,7 +2644,7 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
         ExprKind::Bool(b) => b.to_string(),
         // (From the type the variable was given here, should the type
         // checker have narrowed it otherwise.)
-        ExprKind::Var(name) => {
+        ExprKind::Var(name) | ExprKind::AsConst(name) => {
             let code = if crate::rusttypes::is_copy(&ty()) { var(name) } else { format!("{}.clone()", var(name)) };
             match cx.var_type(name) {
                 Some(t) => conv(&code, &t, &ty()),
@@ -2771,6 +2831,48 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             s.push_str("    })(cx)? }");
             s
         }
+        // `f(x)` of a function value: the function, then the arguments.
+        ExprKind::Apply(f, args) => {
+            let ft = f.ty.clone().expect("typed");
+            let Type::Fn(ps, r) = &ft else { unreachable!("a function") };
+            let x = format!("x{}", crate::rusttypes::fresh());
+            let (pre, names) = call_args(cx, args, ps);
+            let call = format!("({x}.0)(cx, depth + 1{names})?");
+            format!("{{ let {x} = {}; {pre}cx.tick(depth)?; {} }} }}", expr(cx, f), conv(&call, r, &ty()))
+        }
+        // A closure over copies of the variables it reads.
+        ExprKind::Lambda(l) => {
+            let Type::Fn(ps, ret) = ty() else { unreachable!("a function") };
+            let mut s = String::from("{ ");
+            let mut inner = Ctx::new(cx.module, cx.func, false, (*ret).clone());
+            // (Loops and blocks are numbered on: the closure is inside theirs.)
+            inner.next = cx.next.clone();
+            let mut depths = Vec::new();
+            for name in l.free() {
+                let t = cx.var_type(&name).expect("a variable of the function");
+                writeln!(s, "let {v} = {v}.clone();", v = var(&name)).unwrap();
+                if crate::rusttypes::holds_depth(&t) {
+                    depths.push(format!("{}.rdepth()", var(&name)));
+                }
+                inner.bind(&name, &t);
+            }
+            let params: String = l.params.iter().zip(&ps).map(|((n, _, _), t)| format!(", mut {}: {}", var(n), rust_type(t))).collect();
+            writeln!(s, "let d = closed(&[{}])?;", depths.join(", ")).unwrap();
+            writeln!(s, "F::<{}>(std::sync::Arc::new(move |cx: &mut Cx, depth: u32{params}| -> R<{}> {{", dyn_fn(&ps, &ret), rust_type(&ret)).unwrap();
+            for ((n, _, _), t) in l.params.iter().zip(&ps) {
+                inner.bind(n, t);
+            }
+            block(&mut s, &inner, &l.body, 2);
+            if exits(&l.body) {
+                // Nothing after its `return` or `raise`.
+            } else if *ret == Type::Void {
+                writeln!(s, "        Ok(())").unwrap();
+            } else {
+                writeln!(s, "        unreachable!()").unwrap();
+            }
+            s.push_str("    }), d) }");
+            s
+        }
         ExprKind::Unary(UnOp::Not, a) | ExprKind::Unary(UnOp::BitNot, a) => format!("(!{})", expr(cx, a)),
         // `(h * 31 + c) & 0xFFFF_FFFF`: only the low 64 bits of the `int`
         // on the left matter, so its arithmetic wraps instead of leaving
@@ -2921,6 +3023,42 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                     let x = conv(&a[0], c.args[0].ty.as_ref().expect("typed"), et);
                     format!("{{ let x = {x}; let xs = {}; cx.charge(xs.len())?; xs.member(&x) }}", a[1])
                 }
+                // Each element is a round of a loop.
+                ("lists", f @ ("map" | "filter" | "any" | "all" | "foldl" | "flatmap" | "foreach")) => {
+                    let ft = c.args[0].ty.clone().expect("typed");
+                    let Type::Fn(ps, r) = &ft else { unreachable!("a function") };
+                    let Some(Type::List(et)) = &c.args.last().expect("a list").ty else { unreachable!("a list") };
+                    let rt = e.ty.clone().expect("typed");
+                    let elem = conv("x.clone()", et, &ps[0]);
+                    let each = |body: &str| format!("for x in xs.iter() {{ cx.tick(depth)?; {body} }}");
+                    let call = format!("(f.0)(cx, depth + 1, {elem})?");
+                    let head = format!("{{ let f = {}; let xs = {}; ", a[0], a[a.len() - 1]);
+                    match (f, &rt) {
+                        ("map", Type::List(to)) => format!("{head}let mut v = Vec::new(); {} List::from_vec(v) }}", each(&format!("v.push({});", conv(&call, r, to)))),
+                        ("flatmap", _) => format!("{head}let mut v = Vec::new(); {} List::from_vec(v) }}", each(&format!("v.extend({}.to_vec());", conv(&call, r, &rt)))),
+                        ("filter", Type::List(to)) => {
+                            format!("{head}let mut v = Vec::new(); {} List::from_vec(v) }}", each(&format!("if {call} {{ v.push({}); }}", conv("x.clone()", et, to))))
+                        }
+                        ("foreach", _) => format!("{head}{} }}", each(&format!("let _ = {call};"))),
+                        ("any", _) => format!("{head}let mut r = false; {} r }}", each(&format!("if {call} {{ r = true; break; }}"))),
+                        ("all", _) => format!("{head}let mut r = true; {} r }}", each(&format!("if !{call} {{ r = false; break; }}"))),
+                        _ => {
+                            let start = conv(&a[1], c.args[1].ty.as_ref().expect("typed"), &rt);
+                            let call = format!("(f.0)(cx, depth + 1, {elem}, {})?", conv("acc", &rt, &ps[1]));
+                            format!(
+                                "{{ let f = {}; let mut acc = {start}; let xs = {}; {} acc }}",
+                                a[0],
+                                a[2],
+                                each(&format!("acc = {};", conv(&call, r, &rt)))
+                            )
+                        }
+                    }
+                }
+                ("lists", "keysort") => {
+                    let ExprKind::Int(n) = &c.args[0].kind else { unreachable!("lib code gives the place") };
+                    let n = n.parse::<usize>().expect("a place") - 1;
+                    format!("{{ let xs = {}; cx.charge(xs.len() * 8)?; xs.sorted_by(|x| x.{n}.view()) }}", a[1])
+                }
                 ("lists", "sort") => format!("{{ let xs = {}; cx.charge(xs.len() * 8)?; xs.sorted() }}", a[0]),
                 ("lists", "uniq") => format!("{{ let xs = {}; cx.charge(xs.len() * 2)?; xs.uniq() }}", a[0]),
                 // Text and bytes (`string` and `bytes` are both binaries).
@@ -3060,7 +3198,7 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             }
             s
         }
-        ExprKind::ExternCall(_) | ExprKind::Regex(..) | ExprKind::Sql(_) | ExprKind::Map(_) | ExprKind::Index(..) | ExprKind::MapMerge(..) | ExprKind::Receive(_) | ExprKind::Spawn(..) | ExprKind::SpawnBlock(..) | ExprKind::Lambda(_) | ExprKind::FnRef(..) | ExprKind::Apply(..) | ExprKind::Pipe(..) | ExprKind::Placeholder | ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::ServerCall(..) | ExprKind::AsConst(_) | ExprKind::TryCatch(_) => {
+        ExprKind::ExternCall(_) | ExprKind::Regex(..) | ExprKind::Sql(_) | ExprKind::Map(_) | ExprKind::Index(..) | ExprKind::MapMerge(..) | ExprKind::Receive(_) | ExprKind::Spawn(..) | ExprKind::SpawnBlock(..) | ExprKind::FnRef(..) | ExprKind::Pipe(..) | ExprKind::Placeholder | ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::ServerCall(..) | ExprKind::TryCatch(_) => {
             unreachable!("the type checker keeps these out of pure functions: {:?}", e.kind)
         }
     }

@@ -4347,6 +4347,9 @@ impl FnCtx<'_> {
                     return Err(CompileError::new(format!("`%` is for integers, and `{lt}` may be a `float`"), span));
                 }
                 let t = binary_type(op, &lt, &rt, span)?;
+                if matches!(op, BinOp::Eq | BinOp::Ne) {
+                    self.native_equality(&lt, span)?;
+                }
                 if let (Some(v), Some(f)) = (number_var(&lt), num_op(op)) {
                     let (a, b) = (std::mem::replace(&mut **l, Expr::new(ExprKind::Bool(false), span)), std::mem::replace(&mut **r, Expr::new(ExprKind::Bool(false), span)));
                     e.kind = ExprKind::ExternCall(num_call(f, &v, vec![a, b], span));
@@ -6179,6 +6182,7 @@ impl FnCtx<'_> {
             }
             Pattern::Equal(e) => {
                 let vt = self.expr(e, scopes)?;
+                self.native_equality(&vt, e.span)?;
                 let fits = t.members().iter().any(|m| comparable(m, &vt));
                 if !fits && t.members().len() == 1 && IN_MEMBER.get() == 0 {
                     return Err(CompileError::new(format!("`{}` is a `{vt}`: it can never equal a value of type `{t}`", var_name(e)), e.span));
@@ -7016,15 +7020,8 @@ impl FnCtx<'_> {
         }
         if !sig.type_params.is_empty() {
             let ret = self.generic_call(name, sig, args, scopes, span, explicit)?;
-            // Native code sorts in the BEAM's term order, which for atoms is
-            // their text: an atom's text is not at hand there.
-            if self.pure && matches!(name, "List.sort" | "List.min" | "List.max") {
-                if let Some(Type::List(e)) = args.first().and_then(|a| a.ty.as_ref()) {
-                    if holds_atom(e, &|n| self.struct_sig(n).and_then(|s| s.fields.clone()), &mut Vec::new()) {
-                        let what = if name == "List.sort" { "sort" } else { "compare the elements of" };
-                        return Err(CompileError::new(format!("cannot {what} a `list<{e}>` in a pure function yet: its elements hold `atom` values"), span));
-                    }
-                }
+            if self.pure {
+                self.native_order(name, args, span)?;
             }
             return Ok(ret);
         }
@@ -7048,6 +7045,47 @@ impl FnCtx<'_> {
             coerce(pt, arg, &at)?;
         }
         Ok(sig.ret.clone())
+    }
+
+    /// `==` in a pure function: native code has no equality of functions that
+    /// is the BEAM's.
+    fn native_equality(&self, t: &Type, span: Span) -> Result<()> {
+        let fields = |n: &str| self.struct_sig(n).and_then(|s| s.fields.clone());
+        if self.pure && holds(t, &|t| matches!(t, Type::Fn(..)), &fields, &mut Vec::new()) {
+            return Err(CompileError::new(format!("cannot compare `{t}` values in a pure function: they hold functions"), span));
+        }
+        Ok(())
+    }
+
+    /// What native code cannot sort and compare, for a call of lib function
+    /// `name`: it sorts in the BEAM's term order, which for atoms is their
+    /// text (not at hand there), and a function has no order or equality
+    /// that is the BEAM's.
+    fn native_order(&self, name: &str, args: &[Expr], span: Span) -> Result<()> {
+        let what = match name {
+            "List.sort" | "List.sort_by" => "sort",
+            "List.min" | "List.max" => "compare the elements of",
+            "List.contains" | "List.unique" => "look for equal elements in",
+            _ => return Ok(()),
+        };
+        let fields = |n: &str| self.struct_sig(n).and_then(|s| s.fields.clone());
+        let list = args.first().and_then(|a| a.ty.as_ref());
+        // What is compared: the elements, or their keys.
+        let (by, shown) = match (list, args.get(1).and_then(|a| a.ty.as_ref())) {
+            (_, Some(Type::Fn(_, key))) if name == "List.sort_by" => (&**key, format!("a list by `{key}` keys")),
+            (Some(Type::List(e)), _) => (&**e, format!("a `list<{e}>`")),
+            _ => return Ok(()),
+        };
+        let held = if holds(by, &|t| matches!(t, Type::Fn(..)), &fields, &mut Vec::new()) {
+            "functions"
+        } else if !matches!(name, "List.contains" | "List.unique") && holds(by, &|t| *t == Type::Atom, &fields, &mut Vec::new()) {
+            "`atom` values"
+        } else {
+            return Ok(());
+        };
+        let whose = if name == "List.sort_by" { "they hold" } else { "its elements hold" };
+        let yet = if held == "functions" { "" } else { " yet" };
+        Err(CompileError::new(format!("cannot {what} {shown} in a pure function{yet}: {whose} {held}"), span))
     }
 
     /// `x |> f(a)`: becomes `f(x, a)` (`f(a, x)` for `f(a, _)`) when the
@@ -7511,9 +7549,6 @@ impl FnCtx<'_> {
     /// known (then parameter and return types may be left out).
     fn lambda(&self, e: &mut Expr, expected: Option<&Type>, scopes: &Scopes) -> Result<Type> {
         let span = e.span;
-        if self.pure {
-            return Err(CompileError::new("cannot use lambdas or function values in a pure function yet", span));
-        }
         let ExprKind::Lambda(lam) = &mut e.kind else { unreachable!() };
         // A lambda given for `(..., Request) => Reply` writes its
         // parameters' types.
@@ -7563,8 +7598,9 @@ impl FnCtx<'_> {
             module: self.module,
             ret,
             name: self.name,
-            pure: false,
-            portable: false,
+            // (A lambda written in a pure function may run in Rust.)
+            pure: self.pure,
+            portable: self.portable,
             try_ok: std::cell::Cell::new(true),
             receives: None,
             server_self: None,
@@ -9660,19 +9696,21 @@ fn has_unknown(t: &Type) -> bool {
     }
 }
 
-/// Values of type `t` can hold an `atom` (not an atom literal type).
-fn holds_atom(t: &Type, fields: &dyn Fn(&str) -> Option<Vec<StructField>>, seen: &mut Vec<Type>) -> bool {
+/// Values of type `t` can hold one of a type that `is` says yes to.
+fn holds(t: &Type, is: &dyn Fn(&Type) -> bool, fields: &dyn Fn(&str) -> Option<Vec<StructField>>, seen: &mut Vec<Type>) -> bool {
+    if is(t) {
+        return true;
+    }
     match t {
-        Type::Atom => true,
-        Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(|t| holds_atom(t, fields, seen)),
+        Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(|t| holds(t, is, fields, seen)),
         Type::Struct(n, ts) => {
-            ts.iter().any(|t| holds_atom(t, fields, seen)) || fields(n).unwrap_or_default().iter().any(|f| holds_atom(&f.ty, fields, seen))
+            ts.iter().any(|t| holds(t, is, fields, seen)) || fields(n).unwrap_or_default().iter().any(|f| holds(&f.ty, is, fields, seen))
         }
-        Type::List(e) => holds_atom(e, fields, seen),
+        Type::List(e) => holds(e, is, fields, seen),
         Type::Rec(..) if seen.contains(t) => false,
         Type::Rec(..) => {
             seen.push(t.clone());
-            holds_atom(&t.unfold(), fields, seen)
+            holds(&t.unfold(), is, fields, seen)
         }
         _ => false,
     }
@@ -9687,6 +9725,14 @@ pub const NATIVE_BUILTINS: &[&str] = &[
     "lists.sort",
     "lists.uniq",
     "lists.join",
+    "lists.map",
+    "lists.filter",
+    "lists.foreach",
+    "lists.foldl",
+    "lists.any",
+    "lists.all",
+    "lists.flatmap",
+    "lists.keysort",
     "erlang.byte_size",
     "erlang.binary_part",
     "erlang.iolist_to_binary",
@@ -9798,7 +9844,8 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
         Type::Fn(ps, _) if ps.contains(&Type::Rest) => {
             Err(CompileError::new(format!("a function type with `...` (`{t}`) cannot be used in a pure function: it is not called from Potion (in `{name}`)"), span))
         }
-        Type::Map(..) | Type::Fn(..) | Type::Interface(..) | Type::Native(..) | Type::Named(..) | Type::Pattern(..) | Type::Rest => not_yet(t),
+        Type::Fn(ps, r) => ps.iter().chain(std::iter::once(&**r)).try_for_each(|m| pure_type(name, m, span, fields)),
+        Type::Map(..) | Type::Interface(..) | Type::Native(..) | Type::Named(..) | Type::Pattern(..) | Type::Rest => not_yet(t),
     }
 }
 

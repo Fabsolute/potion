@@ -5400,7 +5400,7 @@ module Fns {
         ("module Bad { function f(): bool { let g = (x: int) => x; return g == g; } }", "functions cannot be compared"),
         ("module Bad { function f() receives int { let g = () => receive { n -> n }; } }", "`receive` cannot be used inside a lambda"),
         ("module Bad { function f() receives int { let g = () => self(); } }", "`self()` cannot be used inside a lambda"),
-        ("module Bad { pure function f(): int64 { let g = (x: int64) => x; return 1; } }", "cannot use lambdas"),
+        ("module Bad { pure function f(): int64 { let g = (x: int64) => self(); return 1; } }", "in a pure function"),
         ("module Bad { function id<T>(x: T): T { return x; } function f(): int { let g = id; return 1; } }", "cannot tell what type parameter `T` of `id`"),
         ("module Bad { function f(): int { let g = (s: string) => Int.parse(s)?; return 1; } }", "needs the lambda's return type"),
         ("module Bad { function f(x: int): int { return x(1); } }", "`x` is a `int`, not a function"),
@@ -5546,7 +5546,7 @@ module Order {
         ("module Bad { export function f(xs: list<int>): int { return xs |> List.map((y) => _) |> List.length(); } }", "`_` stands for"),
         ("module Bad { export function f(x: int): int { return x |> 1 + 2; } }", "must be a function call or a lambda"),
         ("module Bad { export function f(x: int): int { return x |> (a, b) => a + b; } }", "its one parameter, but this one has 2"),
-        ("module Bad { export pure function f(x: int64): int64 { return x |> (v) => v; } }", "cannot use lambdas"),
+        ("module Bad { export pure function f(x: int64): int64 { return x |> (v) => g(v); } function g(x: int64): int64 -> x; }", "cannot call `g` in a pure function"),
         ("module Bad { export function f(x: int): int { return x |> (v) => _; } }", "`_` stands for"),
         ("module Bad { export function f(x: int): string { return x |> (v: string) => v; } }", "expected `string`, found `int`"),
     ] {
@@ -14822,5 +14822,291 @@ fn constant_errors() {
         "module M { export const E = []; }",
     ] {
         assert_eq!(warnings(fine), Vec::<String>::new(), "{fine}");
+    }
+}
+
+/// Lambdas and function values in pure functions: each gives what the same
+/// functions without `pure` give.
+#[test]
+fn lambdas_in_pure_functions() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let shared = r#"
+struct Op(name: string, run: (int) => int);
+struct Box<T>(value: T, show: (T) => string);
+struct Scale(by: int) { export PURE function times(s: Scale, x: int): int -> x * s.by; }
+module NAME {
+    type Tree = #leaf | (Tree, int, Tree);
+    type Step = #done | (#more, (int) => Step);
+    export pure function map_add(xs: list<int>, by: int): list<int> -> List.map(xs, (x) => x * by + 1);
+    export pure function sum_even(xs: list<int>): int -> xs |> List.filter((x) => x % 2 == 0) |> List.reduce(0, (a, x) => a + x);
+    export pure function apply(xs: list<int>, f: (int) => int): list<int> {
+        let out: list<int> = [];
+        for (const x in xs) { out = [f(x), ...out]; }
+        return List.reverse(out);
+    }
+    export pure function adder(n: int): (int) => int -> (x) => x + n;
+    export pure function named(xs: list<int>): list<string> -> List.map(List.map(apply(xs, adder(10)), twice), Int.to_string);
+    pure function twice(x: int): int -> x * 2;
+    export pure function deep(n: int): int {
+        let f: (int) => int = (x) => x;
+        for (const i in 1..n) { const g = f; f = (x) => g(x) + i; }
+        return f(0);
+    }
+    export pure function ops(x: int): list<(string, int)> {
+        const all = [Op("add", (n) => n + 1), Op("big", (n) => n * 9_000_000_000), Op("adder", adder(5))];
+        return [o in all -> (o.name, o.run(x))];
+    }
+    export pure function texts(xs: list<string>): (list<string>, bool, bool, Option<string>, list<string>) ->
+        (List.sort_by(xs, (s) => Bytes.size(String.to_bytes(s))), List.any(xs, (s) => s == "b"), List.all(xs, (s) => s != ""), List.find(xs, (s) => s != "ccc"), List.flat_map(xs, (s) => [s, s]));
+    export pure function options(o: Option<int>, r: Result<int, string>): (Option<float>, Result<int, string>, Result<int, int>) ->
+        (Option.map(o, (n) => n / 2.0), Result.map(r, (n) => n + 1), Result.map_error(r, (_) => 7));
+    export pure function piped(x: float): float -> x |> ((y) => y * 2.0);
+    export pure function count(n: int, f: (int) => bool): int { if (n == 0) { return 0; } return count(n - 1, f) + (f(n) ? 1 : 0); }
+    export pure function counted(n: int): int -> count(n, (x) => x % 3 == 0);
+    export pure function captured(xs: list<string>, p: string): list<string> {
+        let k = 0;
+        k += 2;
+        const f = (s: string): string => { let t = "${p}${s}"; for (const i in 1..(k as const)) { t = "${t}${i}"; } return t; };
+        k += 1;
+        return List.map([...xs, "${k}"], f);
+    }
+    // `return` and `?` leave only the lambda; labels and blocks inside it.
+    export pure function inner(xs: list<int>): list<Result<int, string>> {
+        const check = (n: int): Result<int, string> => n > 2 ? Error("${n}") : Ok(n);
+        return List.map(xs, (n: int): Result<int, string> => {
+            const m = check(n)?;
+            outer: for (const i in 1..5) {
+                for (const j in 1..5) {
+                    if (i * j == 6 + m) { return Ok(i * 10 + j); }
+                    if (j > i) { continue outer; }
+                    if (i > 4) { break outer; }
+                }
+            }
+            return Ok(match (m) { 0 -> 100, k if k > 1 -> k * 7, _ -> 1 });
+        });
+    }
+    export pure function raises(xs: list<int>): list<int> -> List.map(xs, (x) => { if (x == 3) { raise "three"; } return 10 / x; });
+    // A lambda in a lambda, names that hide others, and what a pattern binds.
+    export pure function nested(xs: list<(int, string)>): list<string> -> List.flat_map(xs, ((pair) => {
+        const (x, s) = pair;
+        const more = (s: string) => List.map([x, x + 1], (x) => "${s}${x}");
+        return more("${s}-");
+    }));
+    // A lambda whose places give narrower types than its own, and one whose
+    // type is written another way (`Tree` and its definition).
+    export pure function wide(xs: list<int>): list<atom | int> {
+        const g: (int) => atom | int = (n) => n % 2 == 0 ? #even : n;
+        return List.map(xs, g);
+    }
+    export pure function trees(xs: list<int>): list<Tree> {
+        const leaf = (n: int): (Tree, int, Tree) | #leaf => (#leaf, n, #leaf);
+        const make: (int) => Tree = leaf;
+        return List.map(xs, make);
+    }
+    // In a union, a recursive type and a generic struct.
+    export pure function maybe(x: int, on: bool): int {
+        const f: Option<(int) => int> = on ? Ok(adder(x)) : #none;
+        return match (f) { Ok(g) -> g(g(1)), #none -> 0 };
+    }
+    pure function countdown(n: int): Step -> n == 0 ? #done : (#more, (k: int): Step => countdown(n - k));
+    export pure function steps(n: int, by: int): int {
+        let s = countdown(n);
+        let i = 0;
+        while (const (#more, next) = s) { s = next(by); i += 1; }
+        return i;
+    }
+    export pure function boxed(x: int): string { const b = Box(x, (n) => "<${n}>"); const show = b.show; return show(b.value); }
+    pure function fold(t: Tree, start: int, f: (int, int) => int): int -> match (t) { #leaf -> start, (l, n, r) -> fold(r, f(fold(l, start, f), n), f) };
+    export pure function folded(t: Tree): (int, int) -> (fold(t, 0, (a, n) => a + n), fold(t, 1, (a, n) => a * n));
+    // int64 arithmetic in a lambda overflows as anywhere.
+    export pure function narrow(xs: list<int64>): list<int64> -> List.map(xs, (x) => x * x);
+    export pure function floats(xs: list<float>): (float, list<float>) -> (List.reduce(xs, 0.0, (a, x) => a + x), List.map(xs, Math.sqrt));
+    // A loop that calls itself, with the function going along.
+    export pure function until(x: int, f: (int) => int, stop: (int) => bool): int { if (stop(x)) { return x; } return until(f(x), f, stop); }
+    export pure function doubled(limit: int): int -> until(1, (x) => x * 2, (x) => x >= limit);
+    // `each` is there for what stops it.
+    export pure function checked(xs: list<int>): int {
+        List.each(xs, (x) => { if (x < 0) { raise "negative ${x}"; } });
+        return List.length(xs);
+    }
+    // A struct's function as a value, and a named one in a list.
+    export pure function scaled(xs: list<int>, by: int): list<int> {
+        const s = Scale(by);
+        const all = [s.times, twice, Int.abs];
+        return List.flat_map(all, (f) => List.map(xs, f));
+    }
+    export pure function later(n: int): int {
+        const fs = [k in 1..n -> (x: int) => x * k];
+        let total = 0;
+        for (const f in fs) { total += f(2); }
+        return total;
+    }
+}
+"#;
+    let other = r#"
+module Other {
+    export pure function far(xs: list<int>): list<int> { const one = Pure.adder(1); return Pure.apply(xs, (x) => x - one(0)); }
+    export pure function big(xs: list<int>): list<int> -> Pure.apply(xs, (x) => x * 4_611_686_018_427_387_904);
+}
+"#;
+    let calls = [
+        ("map_add", "[[1, 2, 3], 5]"),
+        ("map_add", "[[1, 1 bsl 62], 5]"),
+        ("sum_even", "[lists:seq(1, 100000)]"),
+        ("sum_even", "[[1 bsl 63, 2, 3]]"),
+        ("apply", "[[1, 2], fun(X) -> X - 1 end]"),
+        ("named", "[[1, 2, 1 bsl 70]]"),
+        ("deep", "[10]"),
+        ("deep", "[399]"),
+        ("deep", "[400]"),
+        ("deep", "[401]"),
+        ("deep", "[50000]"),
+        ("ops", "[1]"),
+        ("ops", "[1 bsl 40]"),
+        ("texts", "[[<<\"ccc\">>, <<\"b\">>, <<\"a\">>]]"),
+        ("texts", "[[]]"),
+        ("options", "[{ok, 3}, {error, <<\"x\">>}]"),
+        ("options", "[none, {ok, 2}]"),
+        ("piped", "[1.5]"),
+        ("count", "[9, fun(X) -> X > 4 end]"),
+        ("counted", "[5000]"),
+        ("captured", "[[<<\"q\">>], <<\"p\">>]"),
+        ("inner", "[[0, 1, 2, 3]]"),
+        ("raises", "[[1, 2]]"),
+        ("raises", "[[1, 2, 3, 0]]"),
+        ("raises", "[[0, 3]]"),
+        ("nested", "[[{1, <<\"a\">>}, {5, <<\"b\">>}]]"),
+        ("wide", "[[1, 2]]"),
+        ("trees", "[[1, 2]]"),
+        ("maybe", "[5, true]"),
+        ("maybe", "[5, false]"),
+        ("steps", "[10, 2]"),
+        ("steps", "[100000, 1]"),
+        ("boxed", "[7]"),
+        ("folded", "[{{leaf, 2, leaf}, 3, {leaf, 4, leaf}}]"),
+        ("folded", "[{leaf, 1 bsl 64, leaf}]"),
+        ("narrow", "[[3, -4]]"),
+        ("narrow", "[[1 bsl 40]]"),
+        ("floats", "[[1.0, 4.0]]"),
+        ("floats", "[[-1.0]]"),
+        ("floats", "[[1.7e308, 1.7e308]]"),
+        ("until", "[1, fun(X) -> X * 3 end, fun(X) -> X > 100 end]"),
+        ("doubled", "[1000]"),
+        ("doubled", "[1 bsl 90]"),
+        ("checked", "[[1, 2]]"),
+        ("checked", "[[1, -2]]"),
+        ("scaled", "[[1, -2], 10]"),
+        ("scaled", "[[1 bsl 62], 4]"),
+        ("later", "[100]"),
+    ];
+    let calls: Vec<String> = calls.iter().map(|(f, a)| format!("{{'{f}', {a}}}")).collect();
+    let same = format!(
+        "begin [] = [{{F, A, X, Y}} || {{F, A}} <- [{}], R <- [fun(M) -> try apply(M, F, A) catch C:E -> {{C, E}} end end], X <- [R('Potion.Pure')], Y <- [R('Potion.Plain')], X =/= Y], true end",
+        calls.join(", ")
+    );
+    let (head, body) = shared.split_once("module NAME").unwrap();
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("pure-lambdas-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        let pure = format!("{}module Pure{body}", head.replace("PURE", "pure"));
+        let plain = format!("{}module Plain{}", head.replace("PURE", ""), body.replace("pure function", "function"));
+        build_bodies(&[("Pure.potion", &pure), ("Other.potion", other)], &options, &dir);
+        build_bodies(&[("Plain.potion", &plain)], &options, &dir);
+        assert_erlang(
+            &dir,
+            &[
+                &mode.probe("Pure"),
+                &same,
+                "'Potion.Other':far([1, 2]) =:= [0, 1]",
+                "'Potion.Other':big([1, 2]) =:= [1 bsl 62, 1 bsl 63]",
+                "('Potion.Pure':adder(3))(4) =:= 7",
+                // No NIF for a function that takes or gives one.
+                "[] =:= [F || {F, _} <- 'Potion.Pure':module_info(functions), F =:= 'apply$nif' orelse F =:= 'adder$nif']",
+            ],
+        );
+    }
+}
+
+/// What a lambda or a function value cannot do in a pure function.
+#[test]
+fn lambdas_in_pure_functions_errors() {
+    let mut wrong = Vec::new();
+    for (src, want) in [
+        ("export pure function f(xs: list<int>): list<int> -> List.map(xs, (x) => g(x)); function g(x: int): int -> x;", "cannot call `g` in a pure function"),
+        ("export pure function f(xs: list<int>): list<int> -> List.map(xs, g); function g(x: int): int -> x;", "cannot call `g` in a pure function"),
+        ("export pure function f(xs: list<list<int>>): list<int> -> List.map(xs, List.sum);", "in a pure function"),
+        ("export pure function f(xs: list<string>): list<string> -> List.map(xs, (s) => String.upper(s));", "cannot use `String.upper` in a pure function yet"),
+        ("export pure function f(xs: list<string>): list<string> -> List.map(xs, String.upper);", "in a pure function"),
+        ("export pure function f(xs: list<int>): int { List.each(xs, (x) => IO.println(\"${x}\")); return 1; }", "in a pure function"),
+        ("export pure function f(g: (map<int, int>) => int): int -> 1;", "cannot use `map<int, int>` in a pure function yet"),
+        ("export pure function f<T>(x: T, g: (T) => int): int -> g(x);", "pure"),
+        ("struct Op(run: (int) => int) {} module M { export pure function f(a: Op, b: Op): bool -> a == b; }", "cannot compare `Op` values in a pure function: they hold functions"),
+        ("struct Op(run: (int) => int) {} module M { export pure function f(a: Op, b: Op): int -> match (a) { ==b -> 1, _ -> 2 }; }", "functions"),
+        ("struct Op(run: (int) => int) {} module M { export pure function f(a: list<Op>): list<Op> -> List.unique(a); }", "cannot look for equal elements in a `list<Op>` in a pure function: its elements hold functions"),
+        ("struct Op(run: (int) => int) {} module M { export pure function f(a: list<Op>): list<Op> -> List.sort(a); }", "cannot sort a `list<Op>` in a pure function: its elements hold functions"),
+        ("export pure function f(a: list<atom>): list<atom> -> List.sort_by(a, (x) => x);", "cannot sort a list by `atom` keys in a pure function yet: they hold `atom` values"),
+        ("export pure function f(g: (int) => int): int -> E.f(g); } extern rust module x as E { pure function f(g: (int) => int): int64;", "(int) => int"),
+        ("export pure function f(xs: list<int>): list<int> { let n = 1; n += 1; return List.map(xs, (x) => x + n); }", "n as const"),
+    ] {
+        let src = if src.contains("module M") { src.to_string() } else { format!("module M {{ {src} }}") };
+        let message = compile_error(&[("M.potion", &src)], &potion::Options::default());
+        if !message.contains(want) {
+            wrong.push(format!("{src}: {message}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The example, and `extern rust` functions as values (their Potion bodies
+/// where there is no Rust).
+#[test]
+fn pure_lambdas_example_and_rust_functions() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let roots = r#"
+extern rust module f64 as F64 {
+    pure function sqrt(x: float): float { return x / 2.0; }
+}
+module Roots {
+    export pure function roots(xs: list<float>): list<float> -> List.map(xs, F64.sqrt);
+    export pure function with(f: (float) => float, x: float): float -> f(F64.sqrt(x));
+    export pure function twice(x: float): float -> with((y) => F64.sqrt(y), x);
+}
+"#;
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("pure-lambdas-example-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        build_bodies(&[("PureLambdas.potion", &read_example("PureLambdas.potion")), ("Roots.potion", roots)], &options, &dir);
+        let rooted = match mode {
+            Mode::BeamOnly => [
+                "'Potion.Roots':roots([16.0]) =:= [8.0]",
+                "'Potion.Roots':with(fun(X) -> X + 1.0 end, 16.0) =:= 9.0",
+                "'Potion.Roots':twice(16.0) =:= 4.0",
+            ],
+            _ => [
+                "'Potion.Roots':roots([16.0]) =:= [4.0]",
+                "'Potion.Roots':with(fun(X) -> X + 1.0 end, 16.0) =:= 5.0",
+                "'Potion.Roots':twice(16.0) =:= 2.0",
+            ],
+        };
+        let mut all = vec![
+            mode.probe("PureLambdas"),
+            "'Potion.PureLambdas':discounted([100, 50], 10) =:= [90, 45]".into(),
+            "'Potion.PureLambdas':total_over([1, 5, 9], 4) =:= 14".into(),
+            "'Potion.PureLambdas':count_even([1, 2, 4]) =:= 2".into(),
+            "'Potion.PureLambdas':count_if([1, 2, 4], fun(X) -> self() ! X, X > 3 end) =:= 1".into(),
+            "'Potion.PureLambdas':shares([1, 2]) =:= [<<\"4\">>, <<\"7\">>]".into(),
+            "'Potion.PureLambdas':broken(101) =:= [<<\"even\">>, <<\"small\">>]".into(),
+            "'Potion.PureLambdas':powers([<<\"2\">>, <<\"x\">>, <<\"9\">>]) =:= [{ok, 1 bsl 32}, none, {ok, 3433683820292512484657849089281}]".into(),
+            "'Potion.PureLambdas':noisy([1, 2]) =:= 1".into(),
+        ];
+        all.extend(rooted.iter().map(|c| c.to_string()));
+        let all: Vec<&str> = all.iter().map(|s| s.as_str()).collect();
+        assert_erlang(&dir, &all);
     }
 }
