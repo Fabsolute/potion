@@ -1,7 +1,9 @@
 # A small shop on Postgres.
-#   createdb shop && psql shop -f migrations/001_shop.sql
+#   createdb shop
 #   cd packages/postgres/example
-#   DATABASE_URL=postgres://user:password@localhost:5432/shop potion run Shop demo
+#   export DATABASE_URL=postgres://user:password@localhost:5432/shop
+#   potion migrate        # makes the tables: migrations/
+#   potion run Shop demo
 
 [project]
 name = "postgres_example"

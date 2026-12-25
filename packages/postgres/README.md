@@ -36,6 +36,10 @@ dialect = "postgres"
 schema = "migrations"
 ```
 
+`potion migrate` (or `bin/<name> migrate` in a release) then applies the
+files of `migrations/` to the database. A file must finish within
+`timeout`, and so must a run that waits for another one.
+
 It needs Erlang/OTP 29 or newer, as Potion does, and Elixir's Mix to fetch
 Postgrex. It is tested with Postgres 16.
 
