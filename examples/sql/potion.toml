@@ -5,6 +5,7 @@
 # Run: cd examples/sql && potion run Queries show
 # and: potion run Profiles show (columns whose types take structs)
 # and: potion run Accounts demo (all, one, run and transaction)
+# and: potion migrate (migrations/ applied through Accounts' stand-in)
 
 [project]
 name = "sql_queries"

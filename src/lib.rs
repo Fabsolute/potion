@@ -1045,7 +1045,12 @@ fn compile_units(
     let program: Vec<&ast::Module> = units.iter().map(|u| &u.module).collect();
     // Servers a supervisor opens per key need the run-time module.
     let keyed = units.iter().any(|u| u.module.supervisor.as_ref().is_some_and(|s| s.children.iter().any(|c| !c.keys.is_empty())));
-    let outputs: Vec<CompileOutput> = units
+    // `potion migrate`: the schema's files and the database entry.
+    let migrations = match (&options.sql, project) {
+        (Some(setup), Some(project)) => Some(migrations_output(setup, project, units.iter().filter(|u| !u.lib && u.package == 0).map(|u| &u.module), &program)?),
+        _ => None,
+    };
+    let mut outputs: Vec<CompileOutput> = units
         .iter()
         .zip(warnings)
         .zip(body_notes)
@@ -1153,6 +1158,7 @@ fn compile_units(
             std::iter::once(main).chain(native_output).collect()
         })
         .collect();
+    outputs.extend(migrations);
     // The run-time modules, and the lib modules only they call: kept if a
     // kept module (or a run-time module of Erlang) names them.
     let mut kept: Vec<bool> = outputs.iter().map(|o| !on_demand.contains(&o.module) || options.runtime.contains(&o.module)).collect();
@@ -1174,6 +1180,66 @@ fn compile_units(
     let outputs: Vec<CompileOutput> = outputs.into_iter().zip(kept).filter(|(_, k)| *k).map(|(o, _)| o).collect();
     let runtimes = runtime_outputs(outputs.iter(), keyed, options);
     Ok(outputs.into_iter().chain(runtimes).collect())
+}
+
+/// The module `potion migrate` runs ([`codegen::migrations_forms`]): the
+/// schema files of `setup`, split into statements, and the database entry
+/// of the program's supervisors (`own`): the one there is, or the one
+/// `migrate.database` names. A name that is no entry is an error here; no
+/// entry, or several without a name, is one when `potion migrate` runs.
+fn migrations_output<'a>(setup: &sql::Setup, project: &project::Project, own: impl Iterator<Item = &'a ast::Module>, program: &[&ast::Module]) -> Result<CompileOutput, FileError> {
+    let toml = project.root.join(project::FILE);
+    let toml_error = |message: String| FileError { path: toml.clone(), source: String::new(), error: CompileError::new(message, Default::default()) };
+    let mut entries: Vec<codegen::MigrationEntry> = Vec::new();
+    for m in own {
+        for c in m.supervisor.iter().flat_map(|s| &s.children) {
+            let database = c.extern_server
+                && c.keys.is_empty()
+                && program.iter().any(|s| s.name == c.ty && s.implements.iter().any(|(t, _)| matches!(t, ast::Type::Interface(n, _) if n == ast::SQL_DATABASE)));
+            if database {
+                entries.push(codegen::MigrationEntry { supervisor: m.name.clone(), child: c.name.clone(), server: c.ty.clone() });
+            }
+        }
+    }
+    let label = |e: &codegen::MigrationEntry| format!("{}.{}", e.supervisor, e.child);
+    let listed = |es: &[codegen::MigrationEntry]| es.iter().map(|e| format!("`{}`", label(e))).collect::<Vec<_>>().join(", ");
+    let entry = match &setup.database {
+        Some(name) => match entries.iter().find(|e| label(e) == *name) {
+            Some(e) => Ok(e.clone()),
+            None if entries.is_empty() => return Err(toml_error(format!("[sql] `migrate.database = \"{name}\"`: no supervisor has a database entry (an extern server that implements `SqlDatabase`)"))),
+            None => return Err(toml_error(format!("[sql] `migrate.database = \"{name}\"`: there is no database entry `{name}` (there is {})", listed(&entries)))),
+        },
+        None => match entries.as_slice() {
+            [e] => Ok(e.clone()),
+            [] => Err("no supervisor has a database entry to apply the schema to: an extern server that implements `SqlDatabase`, such as `Postgres(url: Env.require(\"DATABASE_URL\")) as Db;` in `supervisor App`".to_string()),
+            more => Err(format!("the supervisors have several database entries ({}): name the one to apply the schema to with `migrate.database = \"{}\"` under [sql] in {}", listed(more), label(&more[0]), project::FILE)),
+        },
+    };
+    let mut files = Vec::new();
+    for (path, text) in &setup.files {
+        let statements = sql::split_statements(text).map_err(|error| FileError { path: path.clone(), source: text.clone(), error })?;
+        files.push(codegen::MigrationFile { name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), text: text.clone(), statements });
+    }
+    Ok(CompileOutput {
+        module: codegen::MIGRATIONS_MODULE.trim_start_matches("Potion.").to_string(),
+        forms: codegen::migrations_forms(&entry, &files),
+        bridge: String::new(),
+        rust: None,
+        rust_shims: Vec::new(),
+        rust_setup: RustSetup::default(),
+        path: toml.clone(),
+        source: String::new(),
+        warnings: Vec::new(),
+        extern_only: false,
+        kind: "runtime",
+        parts: Vec::new(),
+        nif: None,
+        bodies: Vec::new(),
+        tests: Vec::new(),
+        lib: false,
+        package: None,
+        ast: None,
+    })
 }
 
 /// The lib's run-time modules `names` (`"monitor@"` for `Potion.monitor@`)
@@ -2465,6 +2531,10 @@ fn bodies_module(file: &ast::Module, shared: &externs::Shared) -> Result<Option<
     inject_extern_bodies(&mut m, shared)?;
     Ok(Some(m))
 }
+
+/// The Erlang code that runs `Potion.migrations@` and stops the VM with
+/// its outcome (`potion migrate`, `bin/<name> migrate`).
+pub const MIGRATE_CALL: &str = "case catch 'Potion.migrations@':main() of {ok, _} -> halt(0); {error, MigrateWhy} when is_binary(MigrateWhy) -> io:format(standard_error, \"error: ~ts~n\", [MigrateWhy]), halt(1); {'EXIT', {undef, [{'Potion.migrations@', _, _, _} | _]}} -> io:format(standard_error, \"error: this build has no [sql] schema to apply~n\", []), halt(1); MigrateWhy -> io:format(standard_error, \"error: ~tp~n\", [MigrateWhy]), halt(1) end.";
 
 /// The Erlang code that starts the Hex packages' applications before the
 /// tests (`potion test`), each a `case` that stops the VM with a message

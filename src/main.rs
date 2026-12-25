@@ -35,6 +35,9 @@ USAGE:
                               and after a yes upload it and its documentation to
                               Hex with Mix (which asks for the Hex login);
                               --dry-run: build the Hex tarball, send nothing
+    potion migrate            apply the [sql] schema's files that the database has
+                              not had yet, through the supervisor's database
+                              entry (only that entry is started)
     potion deps  [update]     fetch and compile the project's Hex dependencies
                               (update: also lets the next build move Rust crates)
                               (`update`: move to the newest allowed versions)
@@ -155,6 +158,8 @@ fn main() -> ExitCode {
     };
     match run(cmd, &opts) {
         Ok(()) => ExitCode::SUCCESS,
+        // Said already (`potion migrate`'s VM gave the reason).
+        Err(e) if e.is_empty() => ExitCode::FAILURE,
         Err(e) => {
             eprint!("{e}");
             if !e.ends_with('\n') {
@@ -269,7 +274,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         println!("dependencies ready: {} (versions in {})", names.join(", "), potion::deps::LOCK_FILE);
         return Ok(());
     }
-    if !matches!(cmd, "build" | "run" | "check" | "start" | "release" | "test" | "doc" | "repl") {
+    if !matches!(cmd, "build" | "run" | "check" | "start" | "release" | "test" | "doc" | "repl" | "migrate") {
         return Err(format!("error: unknown command `{cmd}`\n\n{USAGE}"));
     }
     if cmd != "test" && opts.lines.iter().any(Option::is_some) {
@@ -296,6 +301,9 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     };
     if opts.watch && cmd != "start" {
         return Err("error: `--watch` is an option of `potion start`".into());
+    }
+    if cmd == "migrate" && (project.as_ref().is_none_or(|p| p.sql.is_none()) || !opts.files.is_empty()) {
+        return Err(format!("error: `migrate` applies the schema of a {} with [sql] to its database", potion::project::FILE));
     }
     if cmd == "release" && (project.is_none() || !opts.files.is_empty()) {
         return Err(format!("error: `release` packages a project: run it in a folder with a {}", potion::project::FILE));
@@ -332,7 +340,7 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
     // Hex packages: fetched (if needed) and compiled first: Potion packages
     // among them are compiled from their sources with the program.
     let dep_paths = match (&project, cmd) {
-        (Some(p), "build" | "run" | "start" | "release" | "test" | "repl") => potion::deps::ensure(p, potion::deps::Fetch::Locked).map_err(|e| format!("error: {e}"))?,
+        (Some(p), "build" | "run" | "start" | "release" | "test" | "repl" | "migrate") => potion::deps::ensure(p, potion::deps::Fetch::Locked).map_err(|e| format!("error: {e}"))?,
         _ => Vec::new(),
     };
     let mut outputs = match &project {
@@ -585,6 +593,27 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
         let result = potion::repl::run(potion::repl::Setup { erl, out_dir: out_dir.clone(), own: own.clone(), dep_paths: dep_paths.clone(), env_vars, boot, start, options, session });
         let _ = std::fs::remove_dir_all(&own);
         return result;
+    }
+    if cmd == "migrate" {
+        // The config block and the Hex packages' applications, as for
+        // tests; then only the database entry, which applies the schema.
+        let call = format!("{config}{}{}", potion::start_apps(&apps), potion::MIGRATE_CALL);
+        let status = Command::new(&erl)
+            .args(["-noshell", "+pc", "unicode", "-kernel", "standard_io_encoding", "unicode", "-pa"])
+            .arg(out_dir)
+            .args(dep_paths.iter().flat_map(|p| [std::ffi::OsStr::new("-pa"), p.as_os_str()]))
+            .args(&boot)
+            .args(["-eval", &call])
+            .envs(env_vars.iter().map(|(k, v)| (k, v)))
+            .stdin(std::process::Stdio::null())
+            .status()
+            .map_err(|e| format!("error: could not run `{erl}`: {e}"))?;
+        // Exit status 1: the VM said why.
+        return match status.code() {
+            Some(0) => Ok(()),
+            Some(1) => Err(String::new()),
+            _ => Err("error: the Erlang VM exited with an error; the schema may be partly applied (each file is applied whole or not at all)".into()),
+        };
     }
     if let Some(selected) = selected {
         return run_tests(&erl, out_dir, &dep_paths, &env_vars, &boot, &config, &apps, &selected);

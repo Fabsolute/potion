@@ -253,6 +253,7 @@ fn bin_script(p: &Project, erts: &str, otp: &str) -> String {
 # {name}, packaged by `potion release` ({version}).
 #   bin/{name} start                       start the application (foreground)
 #   bin/{name} run Module function [args]  call a function, print its result
+#   bin/{name} migrate                     apply the [sql] schema's new files
 #   bin/{name} update <package> [--check] [--allow-restart]
 #                                          put another version into the running
 #                                          system, keeping the servers' states
@@ -331,6 +332,7 @@ start_app() {{
 usage() {{
     echo "usage: bin/$NAME start" >&2
     echo "       bin/$NAME run Module function [erlang-term-args...]" >&2
+    echo "       bin/$NAME migrate" >&2
     echo "       bin/$NAME update <package.tar.gz> [--check] [--allow-restart]" >&2
     exit 1
 }}
@@ -360,6 +362,12 @@ case "${{1:-}}" in
         exec "$BINDIR/erlexec" -boot "$BOOT" ${{CONFIG:+-config "$CONFIG"}} -noshell +pc unicode -kernel standard_io_encoding unicode \
             -eval "$START io:format(\"~tp~n\", ['Potion.$MODULE':'$FUNCTION'($ARGS)]), halt()."
         ;;
+    migrate)
+        # The application's dependencies, not the application: only its
+        # database entry starts.
+        exec "$BINDIR/erlexec" -boot "$BOOT" ${{CONFIG:+-config "$CONFIG"}} -noshell +pc unicode -kernel standard_io_encoding unicode \
+            -eval "application:load('$NAME'), {{ok, MigrateApps}} = application:get_key('$NAME', applications), [case application:ensure_all_started(MigrateApp) of {{ok, _}} -> ok; {{error, MigrateStart}} -> io:format(standard_error, \"error: application ~s did not start: ~tp~n\", [MigrateApp, MigrateStart]), halt(1) end || MigrateApp <- MigrateApps], {migrate}"
+        ;;
     update)
         shift
         if [ ! -f "$VAR/.erlang.cookie" ]; then
@@ -382,6 +390,7 @@ esac
         name = p.name,
         version = p.version,
         application = if p.application.is_some() { "yes" } else { "no" },
+        migrate = crate::MIGRATE_CALL.replace('"', "\\\""),
     )
 }
 

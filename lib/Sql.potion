@@ -10,6 +10,8 @@ extern module erlang {
     unchecked function apply as call_transaction(server: atom, name: atom, args: list<unknown>): Result<unknown, unknown>;
     unchecked function apply as call_from_sql(struct_module: atom, name: atom, args: list<unknown>): Result<unknown, string>;
     unchecked function apply as new_struct(struct_module: atom, name: atom, fields: list<unknown>): unknown;
+    unchecked function apply as call_start(supervisor: atom, name: atom, args: list<unknown>): unknown;
+    function md5(data: string): string;
     unchecked function get(key: unknown): unknown;
     unchecked function put(key: unknown, value: unknown): unknown;
     unchecked function erase(key: unknown): unknown;
@@ -324,4 +326,131 @@ module "Potion.db@" {
             _ -> "what its field wants",
         };
     }
+}
+
+extern module binary {
+    function encode_hex(data: string, case_: #lowercase): string;
+}
+extern module "Potion.monitor@" as Monitor {
+    function text(why: unknown): string;
+}
+
+// `potion migrate` (`bin/<name> migrate`): applies the schema's files that
+// the database has not had yet, each in a transaction of its own, in name
+// order, through the database entry's `SqlDatabase` functions. A table
+// `potion_migrations` keeps each applied file's name and the MD5 of its
+// text (to see a change, which a BIF finds without OTP's crypto). The build's module `Potion.migrations@` calls `run` with the
+// entry, `{Supervisor, Child, Prefix, Server, Name, Label}` (or why there
+// is none), and the files, `[{FileName, Text, [{Line, Statement}]}]`.
+module "Potion.dbmigrate@" {
+    export function run(database: Result<(atom, atom, string, atom, atom, string), string>, files: list<(string, string, list<(int, string)>)>): Result<int, string> {
+        const (supervisor, child, prefix, db, name, label) = database?;
+        return match (try apply(supervisor, child, prefix, db, name, label, files)) {
+            Ok(result) -> result,
+            Error((_, text)) -> Error("the database `${label}` failed: ${text}"),
+        };
+    }
+
+    function apply(supervisor: atom, child: atom, prefix: string, db: atom, name: atom, label: string, files: list<(string, string, list<(int, string)>)>): Result<int, string> {
+        // Only the entry starts, under the name it has in the program.
+        const started = erlang.call_start(supervisor, #"start_child@", [child, prefix]);
+        const (#ok, _) = started else {
+            return Error("the database `${label}` did not start: ${Monitor.text(started)}");
+        };
+        // Two runs at once may both make the table: the second tries again.
+        if (const Error(_) = query(db, name, table(), [])) {
+            done(query(db, name, table(), []), "making the table potion_migrations")?;
+        }
+        const rows = must(query(db, name, "select name, checksum from potion_migrations", []), "reading potion_migrations")?;
+        const applied: map<string, string> = {row in rows.rows -> [text(row, 0)]: text(row, 1)};
+        // A file applied before and changed since: nothing is applied.
+        const changed = [f in files if Map.has_key(applied, name_of(f)) && Map.get(applied, name_of(f)) != Ok(checksum(f)) -> name_of(f)];
+        if (changed != []) {
+            return Error("${String.join(changed, ", ")} ${List.length(changed) == 1 ? "was" : "were"} applied to `${label}` and changed since. A migration stays as it was applied: undo the change, and put it in a new file");
+        }
+        let count = 0;
+        for (const file in files) {
+            if (Map.has_key(applied, name_of(file))) {
+                continue;
+            }
+            const done = call_transaction(db, name, file)?;
+            if (done) {
+                IO.println("applied ${name_of(file)}");
+                count += 1;
+            }
+        }
+        for (const gone in Map.keys(applied)) {
+            if (!List.any(files, (f) => name_of(f) == gone)) {
+                IO.println("note: ${gone} was applied to `${label}` and is no longer in the schema");
+            }
+        }
+        IO.println(count == 0 ? "`${label}` is up to date" : "`${label}` is up to date (${count} ${count == 1 ? "file" : "files"} applied)");
+        return Ok(count);
+    }
+
+    // One file in a transaction: the table locked (another run waits, then
+    // finds the file applied), each statement, then the file's row. Gives
+    // whether this run applied it.
+    function call_transaction(db: atom, name: atom, file: (string, string, list<(int, string)>)): Result<bool, string> {
+        const (file_name, _, statements) = file;
+        const result = erlang.call_transaction(db, #transaction, [name, (conn: unknown): Result<unknown, unknown> => {
+            done(query(db, conn, "lock table potion_migrations in exclusive mode", []), "locking potion_migrations")?;
+            const found = must(query(db, conn, "select checksum from potion_migrations where name = $1", [file_name]), "reading potion_migrations")?;
+            if (const [row, ..._] = found.rows) {
+                return text(row, 0) == checksum(file) ? Ok(false) : Error("${file_name} was applied by another run at the same time, with other text");
+            }
+            for (const statement in statements) {
+                const (line, sql) = statement;
+                const ran = query(db, conn, sql, []);
+                if (const Error((_, why)) = ran) {
+                    return Error("${file_name}, line ${line}: ${why}. Nothing of ${file_name} was applied");
+                }
+            }
+            done(query(db, conn, "insert into potion_migrations (name, checksum) values ($1, $2)", [file_name, checksum(file)]), "writing potion_migrations")?;
+            return Ok(true);
+        }]);
+        return match (result) {
+            Ok(done) -> Ok(done == true),
+            Error((why: string)) -> Error(why),
+            Error(other) -> Error("${file_name}: ${Monitor.text(other)}"),
+        };
+    }
+
+    function query(db: atom, connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> {
+        return erlang.call_query(db, #query, [connection, text, params]);
+    }
+
+    function must(result: Result<SqlRows, SqlError>, doing: string): Result<SqlRows, string> {
+        return match (result) {
+            Ok(rows) -> Ok(rows),
+            Error((_, why)) -> Error("${doing}: ${why}"),
+        };
+    }
+
+    // A statement whose rows are not read: how many it changed.
+    function done(result: Result<SqlRows, SqlError>, doing: string): Result<int, string> {
+        const rows = must(result, doing)?;
+        return Ok(rows.count);
+    }
+
+    function name_of(file: (string, string, list<(int, string)>)): string {
+        const (n, _, _) = file;
+        return n;
+    }
+
+    function checksum(file: (string, string, list<(int, string)>)): string {
+        const (_, text, _) = file;
+        return binary.encode_hex(erlang.md5(text), #lowercase);
+    }
+
+    function text(row: list<unknown>, n: int): string {
+        return match (List.nth(row, n)) {
+            Ok((value: string)) -> value,
+            _ -> raise "potion_migrations holds a row that is not text",
+        };
+    }
+
+    // The table of applied files.
+    function table(): string ->
+        "create table if not exists potion_migrations (name text primary key, checksum text not null, applied_at timestamptz not null default now())";
 }

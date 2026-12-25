@@ -32,6 +32,7 @@
 //! [sql]                    # needed by `sql"..."` queries (docs/sql.md)
 //! dialect = "postgres"
 //! schema = "migrations"    # a folder of .sql files (in name order), or one .sql file
+//! migrate.database = "App.Db"   # optional: the entry `potion migrate` uses, of several
 //!
 //! [release]                # optional: `potion release`
 //! include_erlang = true    # put Erlang (erts) in the package
@@ -108,6 +109,17 @@ pub struct SqlSection {
     /// A folder of `.sql` files, applied in name order, or one `.sql` file,
     /// relative to the project's folder.
     pub schema: String,
+    /// `migrate.database = "App.Db"`: the database entry `potion migrate`
+    /// applies the schema to, when the supervisors have several.
+    #[serde(default)]
+    pub migrate: Option<MigrateSection>,
+}
+
+/// `[sql] migrate` of potion.toml.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MigrateSection {
+    pub database: Option<String>,
 }
 
 
@@ -302,7 +314,7 @@ impl Project {
             let text = std::fs::read_to_string(&p).map_err(|e| format!("[sql] {}: {e}", p.display()))?;
             files.push((p, text));
         }
-        Ok(Some(crate::sql::Setup { dialect: s.dialect.clone(), files }))
+        Ok(Some(crate::sql::Setup { dialect: s.dialect.clone(), files, database: s.migrate.as_ref().and_then(|m| m.database.clone()) }))
     }
 
     /// The Hex packages of the project and of its folder packages.

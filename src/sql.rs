@@ -52,6 +52,32 @@ pub struct Setup {
     /// The schema files (path, text), in the order they are applied: a
     /// folder's `.sql` files by name, or the one file.
     pub files: Vec<(PathBuf, String)>,
+    /// `migrate.database`: the database entry `potion migrate` uses
+    /// (`"App.Db"`), when the supervisors have several.
+    pub database: Option<String>,
+}
+
+/// The statements of a schema file, each with the line it starts at, as
+/// `potion migrate` sends them one by one: split at the `;`s outside
+/// strings, quoted names, `$$` bodies and comments, without the `;`s, and
+/// with the comments before each left out.
+pub fn split_statements(text: &str) -> std::result::Result<Vec<(usize, String)>, CompileError> {
+    let lines: Vec<Vec<char>> = text.split('\n').map(|l| l.chars().collect()).collect();
+    // A token's place (line and column from 1) as a char index in `text`.
+    let starts: Vec<usize> = lines.iter().scan(0, |at, l| {
+        let here = *at;
+        *at += l.len() + 1;
+        Some(here)
+    }).collect();
+    let index = |line: u64, col: u64| starts.get(line as usize - 1).map_or(0, |s| s + col as usize - 1);
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    for (tokens, at) in catalog::statements(text)? {
+        let last = tokens.iter().rev().find(|t| !matches!(t.token, sqlparser::tokenizer::Token::Whitespace(_))).expect("a statement has a token");
+        let (from, to) = (index(at.line, at.column), index(last.span.end.line, last.span.end.column));
+        out.push((at.line as usize, chars[from..to.min(chars.len())].iter().collect::<String>()));
+    }
+    Ok(out)
 }
 
 /// A `[sql]` section with its schema read.

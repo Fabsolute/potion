@@ -4,6 +4,7 @@
 // here `Canned` stands in for it: it prints each statement it is sent and
 // answers from canned rows, so the example runs without a database.
 // Run: cd examples/sql && potion run Accounts demo
+// Apply the schema (migrations/) through it: potion migrate
 
 extern module pg {
     unchecked function start_link(scope: atom): Result<pid<void>, (#already_started, pid<void>)>;
@@ -20,6 +21,11 @@ extern server Canned(): SqlDatabase {
     // or wrote out. A constraint that fails is an `Error`.
     export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> {
         IO.println("  sent: ${String.join(String.split(text, "\n"), " ")}");
+        // `potion migrate`'s table of applied files: always empty here, so
+        // each run sends every file again.
+        if (String.contains(text, "potion_migrations")) {
+            return Ok(SqlRows(columns: ["name", "checksum"], rows: [], count: 0));
+        }
         if (String.contains(text, "insert into orders")) {
             return Error((#foreign_key, "orders_user_id_fkey"));
         }

@@ -1809,6 +1809,66 @@ pub const JSON_MODULE: &str = "Potion.json@";
 /// write (src/runtime/erlang.erl).
 pub const ERLANG_HELPER_MODULE: &str = "Potion.erlang@";
 pub const ERLANG_HELPER_FORMS: &str = include_str!("runtime/erlang.forms");
+/// `potion migrate` (`bin/<name> migrate`): a module made for each build of
+/// a project with `[sql]`, holding the schema's files and the database entry
+/// they go to; `main/0` hands them to `module "Potion.dbmigrate@"` in
+/// lib/Sql.potion and gives `{ok, Applied}` or `{error, Text}`.
+pub const MIGRATIONS_MODULE: &str = "Potion.migrations@";
+pub const DB_MIGRATE_MODULE: &str = "Potion.dbmigrate@";
+
+/// The database entry `potion migrate` starts: `App.Db` is supervisor
+/// `App`'s child `Db`, an extern server that implements `SqlDatabase`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MigrationEntry {
+    /// The supervisor (Potion name).
+    pub supervisor: String,
+    /// The entry's name in it (`Db`).
+    pub child: String,
+    /// The extern server (Potion name).
+    pub server: String,
+}
+
+/// A schema file: its name, its text, and its statements with the line
+/// each starts at.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MigrationFile {
+    pub name: String,
+    pub text: String,
+    pub statements: Vec<(usize, String)>,
+}
+
+/// The forms of [`MIGRATIONS_MODULE`]: `main() -> 'Potion.dbmigrate@':run(Database, Files)`,
+/// with Database `{ok, {Supervisor, Child, Prefix, Server, Name, Label}}`
+/// or `{error, Text}`, and Files `[{FileName, Text, [{Line, Statement}]}]`.
+pub fn migrations_forms(entry: &Result<MigrationEntry, String>, files: &[MigrationFile]) -> String {
+    let l = 1;
+    let a = |s: &str| format!("{{atom,{l},{}}}", atom(s));
+    let tuple = |items: &[String]| format!("{{tuple,{l},[{}]}}", items.join(","));
+    let database = match entry {
+        Ok(e) => {
+            let sup = beam_module(&e.supervisor);
+            tuple(&[
+                a("ok"),
+                tuple(&[a(&sup), a(&e.child), binary_lit(l, &sup), a(&beam_module(&e.server)), a(&format!("{sup}.{}", e.child)), binary_lit(l, &format!("{}.{}", e.supervisor, e.child))]),
+            ])
+        }
+        Err(text) => tuple(&[a("error"), binary_lit(l, text)]),
+    };
+    let files: Vec<String> = files
+        .iter()
+        .map(|f| {
+            let statements: Vec<String> = f.statements.iter().map(|(line, text)| tuple(&[format!("{{integer,{l},{line}}}"), binary_lit(l, text)])).collect();
+            tuple(&[binary_lit(l, &f.name), binary_lit(l, &f.text), list_of(l, &statements)])
+        })
+        .collect();
+    let forms = [
+        format!("{{attribute,{l},module,{}}}", atom(MIGRATIONS_MODULE)),
+        format!("{{attribute,{l},export,[{{main,0}}]}}"),
+        function(l, "main", 0, &[clause(l, &[], &[remote(l, DB_MIGRATE_MODULE, "run", &[database, list_of(l, &files)])])]),
+        format!("{{eof,{}}}", l + 1),
+    ];
+    forms.iter().map(|f| format!("{f}.\n")).collect()
+}
 
 
 /// Whether messages of type `ty` may be a `monitor`'s `Down<K>`, which a

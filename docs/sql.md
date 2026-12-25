@@ -30,8 +30,9 @@ schema = "migrations"
   names (`001_users.sql`, `002_orders.sql`, ...), or one `.sql` file such
   as `schema.sql`, relative to potion.toml. The queries are checked
   against the tables these files make, without a database (see [Checking
-  queries](#checking-queries)). The same files will be the migrations,
-  with no down files.
+  queries](#checking-queries)). The same files are the migrations,
+  with no down files: [`potion migrate`](#applying-the-schema-potion-migrate)
+  applies those the database has not had yet.
 - `dialect` is `"postgres"`.
 - The files are read when the program is built, statement by statement and
   in order: `create table` (with `if not exists`, `primary key`, `not null`,
@@ -830,3 +831,60 @@ struct SqlRows(columns: list<string>, rows: list<list<unknown>>, count: int);
   its check). Its other exported functions are called as an extern
   server's are, with the name: in a transaction too, they do not get the
   transaction's connection.
+
+## Applying the schema: `potion migrate`
+
+```toml
+[project]
+name = "shop"
+
+[sql]
+dialect = "postgres"
+schema = "migrations"
+migrate.database = "App.Db"   # only with several database entries
+```
+
+```bash
+potion migrate                 # in the project
+bin/shop migrate               # in a release (`potion release`)
+```
+
+- The schema's files are the migrations, applied in name order. Each runs
+  once: a file already applied is left alone, and a new one (`003_tags.sql`)
+  is applied at the next run. There are no down files.
+- They go to the database entry of the program's supervisors, an extern
+  server that implements `SqlDatabase` (`Postgres(url: ...) as Db;` in
+  `supervisor App`), so the connection settings are written once. Only
+  that entry starts, with the `config { }` block, the `.env` files and the
+  Hex packages' applications before it; the rest of the application does
+  not. With several entries, `migrate.database` names the one (`"App.Db"`,
+  the supervisor and the entry's name); a name that is no entry is an
+  error when the program is built. One schema per project.
+- A table `potion_migrations` (made if it is not there) keeps each applied
+  file's name, the MD5 of its text and when it was applied.
+- **Each file is one transaction**: its statements, then its row in
+  `potion_migrations`. A statement that fails rolls the file back, stops
+  the run with the file, the line and why, and leaves the files before it
+  applied. Statements that Postgres does not run in a transaction, such as
+  `create index concurrently`, cannot be in a migration yet.
+- **A file is sent a statement at a time**, split at its `;`s; strings,
+  quoted names, `$$` bodies and comments stay whole, and comments between
+  statements are not sent.
+- **A file applied and changed since** stops the run before anything is
+  applied: a migration stays as it ran, so the change goes in a new file
+  (or is undone). A file applied before and no longer in the folder is
+  noted and left alone.
+- **Two runs at once** (two machines deploying) do not apply a file twice:
+  each file's transaction first locks `potion_migrations`, so the second
+  run waits, then finds the file applied and goes on.
+- **One `schema.sql`** is a migration too: applied once, then it cannot
+  change. A project that wants to grow its schema moves to a folder, with
+  `schema.sql` as its first file under the same name.
+- A migration runs within the time the package allows a transaction (for
+  packages/postgres, the entry's `timeout`, 15 seconds unless given): a
+  long one needs a larger `timeout` on the entry.
+- It works through the entry's `query` and `transaction` only, so any
+  database package does.
+
+The [SQL example](../examples/sql) applies its migrations through its
+stand-in, which prints each statement: `cd examples/sql && potion migrate`.

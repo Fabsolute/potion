@@ -114,7 +114,7 @@ fn documentation_samples_compile() {
             })
             .collect();
         let options = potion::Options {
-            sql: (!schema.is_empty()).then(|| potion::sql::Setup { dialect: "postgres".into(), files: schema }),
+            sql: (!schema.is_empty()).then(|| potion::sql::Setup { dialect: "postgres".into(), files: schema, database: None }),
             ..Default::default()
         };
         for (k, b) in blocks(&markdown).into_iter().enumerate() {

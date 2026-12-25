@@ -36,6 +36,7 @@ include_erlang = true    # put Erlang in the package (the default)
 [sql]                    # needed by `sql"..."` queries (see sql.md)
 dialect = "postgres"
 schema = "migrations"    # a folder of .sql files, in name order, or one .sql file
+migrate.database = "App.Db"   # optional: the entry `potion migrate` uses, of several
 ```
 
 Unknown keys are errors. `no_nif = true` turns `beam_fallback` on unless it is

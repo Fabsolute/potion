@@ -3499,7 +3499,7 @@ fn sql_declarations() {
     }
     let schema = "create extension if not exists postgis;\ncreate table places (id int primary key, name text not null, spot geometry(Point, 4326) not null, ip inet);\n";
     let options = potion::Options {
-        sql: Some(potion::sql::Setup { dialect: "postgres".into(), files: vec![(PathBuf::from("schema.sql"), schema.to_string())] }),
+        sql: Some(potion::sql::Setup { dialect: "postgres".into(), files: vec![(PathBuf::from("schema.sql"), schema.to_string())], database: None }),
         keep_ast: true,
         ..Default::default()
     };
@@ -3573,7 +3573,7 @@ fn sql_queries() {
     std::fs::create_dir_all(&dir).unwrap();
     let schema = "create type tier as enum ('free', 'pro');\ncreate table users (id bigint primary key, name text, tier tier not null);\ncreate table t (\"order\" int);\n";
     let options = potion::Options {
-        sql: Some(potion::sql::Setup { dialect: "postgres".into(), files: vec![(PathBuf::from("schema.sql"), schema.to_string())] }),
+        sql: Some(potion::sql::Setup { dialect: "postgres".into(), files: vec![(PathBuf::from("schema.sql"), schema.to_string())], database: None }),
         ..Default::default()
     };
     let src = r#"module Q {
@@ -3834,7 +3834,7 @@ fn sql_value_structs() {
     std::fs::create_dir_all(&dir).unwrap();
     let schema = "create type tier as enum ('free', 'pro');\ncreate table users (id bigint primary key, name text not null, email text, tier tier not null, tags text[] not null default '{}');\n";
     let options = potion::Options {
-        sql: Some(potion::sql::Setup { dialect: "postgres".into(), files: vec![(PathBuf::from("schema.sql"), schema.to_string())] }),
+        sql: Some(potion::sql::Setup { dialect: "postgres".into(), files: vec![(PathBuf::from("schema.sql"), schema.to_string())], database: None }),
         ..Default::default()
     };
     let structs = r#"struct Email(text: string): SqlValue<string> {
@@ -3918,6 +3918,198 @@ struct Tags(items: list<string>): SqlValue<list<string>> {
         let message = compile_error(&[("U.potion", src)], &potion::Options::default());
         assert!(message.contains(want), "{src}: {message}");
     }
+}
+
+/// `potion migrate`: the schema's new files, each in a transaction, through
+/// the supervisor's database entry (a stand-in kept in files); a changed
+/// file and a failing statement apply nothing; the entry is the one there
+/// is, or the one `migrate.database` names.
+#[test]
+fn sql_migrate() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let fake = r##"extern module pg {
+    unchecked function start_link(scope: atom): Result<pid<void>, (#already_started, pid<void>)>;
+}
+extern module erlang {
+    unchecked function put(key: unknown, value: unknown): unknown;
+    unchecked function get(key: unknown): unknown;
+}
+
+/// A database kept in two files of the folder `FAKE_DB`: `applied` (the
+/// rows of potion_migrations) and `log` (what it was asked).
+extern server Fake(): SqlDatabase {
+    function start(state: Fake, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(name);
+
+    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> {
+        Store.log(text);
+        if (String.contains(text, "boom")) {
+            return Error((#check, "boom_check"));
+        }
+        if (String.contains(text, "select name, checksum from potion_migrations")) {
+            return Ok(SqlRows(columns: ["name", "checksum"], rows: [(n, c) in Store.rows() -> [n, c]], count: 0));
+        }
+        if (String.contains(text, "select checksum from potion_migrations where name = $1")) {
+            return Ok(SqlRows(columns: ["checksum"], rows: [(n, c) in Store.rows() if [n] == params -> [c]], count: 0));
+        }
+        if (String.contains(text, "insert into potion_migrations")) {
+            erlang.put(#pending, [params, ...Store.pending()]);
+        }
+        return Ok(SqlRows(columns: [], rows: [], count: 0));
+    }
+
+    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
+        Store.log("begin");
+        erlang.put(#pending, []);
+        const result = work((#tx, connection));
+        match (result) {
+            Ok(_) -> {
+                Store.commit();
+                Store.log("commit");
+            },
+            Error(_) -> Store.log("rollback"),
+        };
+        return result;
+    }
+}
+
+module Store {
+    function dir(): string -> Env.require("FAKE_DB");
+
+    export function log(text: string) {
+        File.append("${dir()}/log", "${text}\n---\n");
+    }
+
+    export function pending(): list<unknown> {
+        return match (erlang.get(#pending)) {
+            (xs: list<unknown>) -> xs,
+            _ -> [],
+        };
+    }
+
+    export function commit() {
+        for (const p in List.reverse(pending())) {
+            const [(name: string), (sum: string)] = p else {
+                raise "not a row";
+            };
+            File.append("${dir()}/applied", "${name} ${sum}\n");
+        }
+    }
+
+    export function rows(): list<(string, string)> {
+        const Ok(text) = File.read("${dir()}/applied") else {
+            return [];
+        };
+        return [line in String.split(text, "\n") if line != "" -> pair(line)];
+    }
+
+    function pair(line: string): (string, string) {
+        const [name, sum] = String.split(line, " ") else {
+            raise "bad line";
+        };
+        return (name, sum);
+    }
+}
+
+supervisor App {
+    Fake() as Db;
+}
+"##;
+    let users = r##"-- The users.
+create table users (
+    id bigint primary key,
+    name text not null default 'a; b'
+);
+
+create function touch() returns trigger as $$
+begin
+    new.name := 'x;y';
+    return new;
+end;
+$$ language plpgsql;
+"##;
+    let orders = "create table orders (id bigint primary key, user_id bigint not null references users (id));\n";
+    let base = out_dir("sql-migrate");
+    let dir = base.join("app");
+    let db = base.join("db");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::create_dir_all(dir.join("migrations")).unwrap();
+    std::fs::create_dir_all(&db).unwrap();
+    let toml = "[project]\nname = \"mig\"\n\n[application]\nsupervisor = \"App\"\n\n[sql]\ndialect = \"postgres\"\nschema = \"migrations\"\n";
+    std::fs::write(dir.join("potion.toml"), toml).unwrap();
+    std::fs::write(dir.join("src/Fake.potion"), fake).unwrap();
+    std::fs::write(dir.join("migrations/001_users.sql"), users).unwrap();
+    std::fs::write(dir.join("migrations/002_orders.sql"), orders).unwrap();
+    let migrate = || {
+        let o = Command::new(env!("CARGO_BIN_EXE_potion")).arg("migrate").current_dir(&dir).env("FAKE_DB", &db).stdin(std::process::Stdio::null()).output().unwrap();
+        let _ = std::fs::remove_file(dir.join("erl_crash.dump"));
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let log = || std::fs::read_to_string(db.join("log")).unwrap_or_default();
+    let applied = || std::fs::read_to_string(db.join("applied")).unwrap_or_default();
+
+    // Both files, in order, each in its transaction; a statement at a time,
+    // strings and `$$` bodies whole, comments and `;`s left out.
+    let (code, stdout, stderr) = migrate();
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert_eq!(stdout, "applied 001_users.sql\napplied 002_orders.sql\n`App.Db` is up to date (2 files applied)\n");
+    let asked: Vec<String> = log().split("\n---\n").map(String::from).collect();
+    assert_eq!(asked[0], "create table if not exists potion_migrations (name text primary key, checksum text not null, applied_at timestamptz not null default now())");
+    assert_eq!(asked[1..6], ["select name, checksum from potion_migrations", "begin", "lock table potion_migrations in exclusive mode", "select checksum from potion_migrations where name = $1", "create table users (\n    id bigint primary key,\n    name text not null default 'a; b'\n)"]);
+    assert!(asked[6].starts_with("create function touch() returns trigger as $$\nbegin\n    new.name := 'x;y';") && asked[6].ends_with("$$ language plpgsql"), "{}", asked[6]);
+    assert_eq!(asked[7..10], ["insert into potion_migrations (name, checksum) values ($1, $2)", "commit", "begin"]);
+    let rows = applied();
+    assert!(rows.starts_with("001_users.sql ") && rows.contains("\n002_orders.sql ") && rows.lines().count() == 2, "{rows}");
+    // Nothing new.
+    let (code, stdout, _) = migrate();
+    assert_eq!((code, stdout.as_str()), (Some(0), "`App.Db` is up to date\n"));
+
+    // A file changed after it was applied: nothing is applied.
+    std::fs::write(dir.join("migrations/002_orders.sql"), format!("{orders}-- more\n")).unwrap();
+    std::fs::write(dir.join("migrations/003_more.sql"), "create table more (id int);\n").unwrap();
+    let (code, _, stderr) = migrate();
+    assert_eq!(code, Some(1));
+    assert_eq!(stderr, "error: 002_orders.sql was applied to `App.Db` and changed since. A migration stays as it was applied: undo the change, and put it in a new file\n");
+    assert_eq!(applied(), rows);
+    std::fs::write(dir.join("migrations/002_orders.sql"), orders).unwrap();
+
+    // A statement that fails: its file is rolled back, the files before it stay.
+    std::fs::write(dir.join("migrations/004_boom.sql"), "create table boom (id int);\n").unwrap();
+    let (code, stdout, stderr) = migrate();
+    assert_eq!(code, Some(1));
+    assert_eq!(stdout, "applied 003_more.sql\n");
+    assert_eq!(stderr, "error: 004_boom.sql, line 1: boom_check. Nothing of 004_boom.sql was applied\n");
+    assert!(log().ends_with("create table boom (id int)\n---\nrollback\n---\n"), "{}", log());
+    assert_eq!(applied().lines().count(), 3);
+    std::fs::remove_file(dir.join("migrations/004_boom.sql")).unwrap();
+
+    // Two database entries: `migrate.database` names one.
+    std::fs::write(dir.join("src/Fake.potion"), fake.replace("    Fake() as Db;\n", "    Fake() as Db;\n    Fake() as Reports;\n")).unwrap();
+    let (code, _, stderr) = migrate();
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("the supervisors have several database entries (`App.Db`, `App.Reports`): name the one to apply the schema to with `migrate.database = \"App.Db\"` under [sql] in potion.toml"), "{stderr}");
+    std::fs::write(dir.join("potion.toml"), format!("{toml}migrate.database = \"App.Reports\"\n")).unwrap();
+    let (code, stdout, stderr) = migrate();
+    assert_eq!((code, stdout.as_str()), (Some(0), "`App.Reports` is up to date\n"), "{stderr}");
+    std::fs::write(dir.join("potion.toml"), format!("{toml}migrate.database = \"App.Nope\"\n")).unwrap();
+    let (code, _, stderr) = migrate();
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("[sql] `migrate.database = \"App.Nope\"`: there is no database entry `App.Nope` (there is `App.Db`, `App.Reports`)"), "{stderr}");
+
+    // No database entry.
+    std::fs::write(dir.join("potion.toml"), toml).unwrap();
+    std::fs::write(dir.join("src/Fake.potion"), format!("{}server Idle(n: int = 0) {{\n    export call get(s: Idle): int -> s.n;\n}}\n", fake.replace("    Fake() as Db;\n", "    Idle();\n"))).unwrap();
+    let (code, _, stderr) = migrate();
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("no supervisor has a database entry to apply the schema to"), "{stderr}");
+
+    // Only for a project with [sql].
+    std::fs::write(dir.join("potion.toml"), "[project]\nname = \"mig\"\n").unwrap();
+    let (code, _, stderr) = migrate();
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("`migrate` applies the schema of a potion.toml with [sql] to its database"), "{stderr}");
 }
 
 #[test]
@@ -4259,7 +4451,7 @@ fn sql_struct_types() {
     std::fs::create_dir_all(&dir).unwrap();
     let schema = "create extension if not exists postgis;\ncreate domain email as text;\ncreate table places (id int primary key, at geometry(Point, 4326) not null, area geometry(Polygon), shape geometry, owner email);\n";
     let options = potion::Options {
-        sql: Some(potion::sql::Setup { dialect: "postgres".into(), files: vec![(PathBuf::from("schema.sql"), schema.to_string())] }),
+        sql: Some(potion::sql::Setup { dialect: "postgres".into(), files: vec![(PathBuf::from("schema.sql"), schema.to_string())], database: None }),
         ..Default::default()
     };
     // The structs of a type are named as their file means them: `Point`
