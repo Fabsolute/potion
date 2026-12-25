@@ -85,7 +85,6 @@
 (string_content) @string
 (escape_sequence) @string.escape
 (regex) @string.regex
-(interpolation "${" @punctuation.special "}" @punctuation.special)
 (atom) @string.special.symbol
 
 (integer) @number
@@ -105,6 +104,8 @@
 
 ["(" ")" "{" "}" "[" "]"] @punctuation.bracket
 (generic_type ["<" ">"] @punctuation.bracket)
+; (after the brackets, so the closing `}` matches the `${`)
+(interpolation "${" @punctuation.special "}" @punctuation.special)
 ["," ";" ":" "."] @punctuation.delimiter
 
 
