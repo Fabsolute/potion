@@ -1982,6 +1982,12 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
     for u in module.uses.iter().filter(|u| u.function.is_some()) {
         add(&u.path, u.span, &mut out);
     }
+    // `@Http.get(...)`: the annotation's module.
+    for a in &module.annotations {
+        if let Some((m, _)) = a.name.rsplit_once('.') {
+            add(m, a.span, &mut out);
+        }
+    }
     out.retain(|(name, _)| !module.externs.iter().any(|e| &e.name == name));
     out
 }

@@ -1,0 +1,6 @@
+/// What a field's annotation goes on, in `@annotation<Field>`; in an
+/// `Annotated<V, Field>` read from a struct's table, the field.
+///
+///     @annotation<Field>
+///     export function name(text: string): string -> text;
+struct Field(name: string);

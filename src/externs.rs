@@ -362,6 +362,8 @@ impl Shared {
                             overloads: Vec::new(),
                             iface: None,
                             bounds: Vec::new(),
+                            annotation: None,
+                            deprecated: None,
                         };
                         (f.name.clone(), sig)
                     })

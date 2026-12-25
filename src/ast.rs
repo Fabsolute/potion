@@ -591,6 +591,29 @@ pub struct PatternDecl {
     pub span: Span,
 }
 
+/// What an annotation is written on.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AnnotationTarget {
+    /// A function of the declaration, by name.
+    Function(String),
+    /// A struct's field, by name.
+    Field(String),
+}
+
+/// `@Http.get("/orders/{id}")` above a function, `@Json.name("created_at")`
+/// before a struct's field, `@annotation<Field>` above a function that is
+/// an annotation.
+#[derive(Debug, Clone)]
+pub struct Annotation {
+    pub target: AnnotationTarget,
+    /// The function as written (`Http.get`, `get`), its module by its full
+    /// name after `resolve`.
+    pub name: String,
+    pub type_args: Vec<Type>,
+    pub args: Vec<Expr>,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone)]
 pub struct Module {
     /// The full name: `System.Math` for `namespace System; module Math`.
@@ -684,6 +707,8 @@ pub struct Module {
     pub tests: Tests,
     /// The `///` documentation of the declaration and its items.
     pub docs: Docs,
+    /// The annotations of its functions and fields, in written order.
+    pub annotations: Vec<Annotation>,
     /// Declared in the lib (lib/*.potion). Where a short name could mean it
     /// or a module of the program (`Math` with `use System;` and a
     /// `System.Math`), the program's wins.

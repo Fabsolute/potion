@@ -2,7 +2,7 @@
 //! `///` documentation (Markdown), with a search box. The project's
 //! README.md is the front page.
 
-use crate::ast::{Clauses, Handler, Module, Visibility};
+use crate::ast::{AnnotationTarget, Clauses, ExprKind, Handler, Module, Visibility};
 use crate::error::Span;
 use crate::CompileOutput;
 use std::path::Path;
@@ -108,7 +108,16 @@ fn page(o: &CompileOutput, m: &Module) -> Page {
         } else {
             signature(text(f.span), f.span, true)
         };
-        items.push((f.span, Item { name: f.name.clone(), kind, anchor: f.name.clone(), signature, doc: m.doc(f.span) }));
+        // `@deprecated("use f2")`: said first.
+        let deprecated = m.annotations.iter().find(|a| a.name == "deprecated" && a.target == AnnotationTarget::Function(f.name.clone())).map(|a| match a.args.first().map(|x| &x.kind) {
+            Some(ExprKind::Str(t)) => format!("**Deprecated:** {t}"),
+            _ => "**Deprecated.**".to_string(),
+        });
+        let doc = match (deprecated, m.doc(f.span)) {
+            (Some(d), Some(doc)) => Some(format!("{d}\n\n{doc}")),
+            (d, doc) => d.or(doc),
+        };
+        items.push((f.span, Item { name: f.name.clone(), kind, anchor: f.name.clone(), signature, doc }));
     }
     items.sort_by_key(|(s, _)| (s.file, s.line, s.col));
     Page {

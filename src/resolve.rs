@@ -143,6 +143,15 @@ pub fn resolve(
     for c in module.supervisor.iter_mut().flat_map(|s| s.children.iter_mut()).filter(|c| c.topic.is_none()) {
         fix(&mut c.ty, c.span);
     }
+    // `@Http.get(...)`: the annotation's module by its full name.
+    for a in module.annotations.iter_mut() {
+        if let Some((m, f)) = a.name.rsplit_once('.') {
+            let (mut m, f) = (m.to_string(), f.to_string());
+            if fix(&mut m, a.span) {
+                a.name = format!("{m}.{f}");
+            }
+        }
+    }
     // `use Json.decode;`: the module by its full name (marking a namespace
     // `use` that finds it). The function is checked with the module's.
     let mut fn_uses: Vec<(usize, String)> = Vec::new();

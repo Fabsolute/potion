@@ -45,6 +45,11 @@ pub struct Sig {
     pub iface: Option<IfaceSig>,
     /// `<T: number>`, `<T: Money>`: what each call's type arguments must be.
     pub bounds: Vec<Bound>,
+    /// `@annotation<Where>`: the function is an annotation, written with
+    /// `@` on what `Where` says.
+    pub annotation: Option<Type>,
+    /// `@deprecated("...")`: each call warns with this text.
+    pub deprecated: Option<String>,
 }
 
 /// What callers need of an interface ([`INTERFACE`] entry), or of the
@@ -162,6 +167,12 @@ pub type Interfaces = HashMap<String, Interface>;
 
 /// Signatures of every function of a parsed (not necessarily checked) module,
 /// and for a struct its fields (under [`STRUCT`]).
+/// Function `name`'s `@annotation<...>` or `@deprecated(...)` (Core's:
+/// `which` without a module).
+fn marked<'a>(module: &'a Module, name: &str, which: &str) -> Option<&'a Annotation> {
+    module.annotations.iter().find(|a| a.name == which && a.target == AnnotationTarget::Function(name.to_string()))
+}
+
 pub fn interface(module: &Module) -> Interface {
     // An interface's functions: those with a default body and the others.
     let own: Vec<&Function> = if module.interface.is_some() { module.functions.iter().chain(&module.natives).collect() } else { module.functions.iter().collect() };
@@ -195,6 +206,11 @@ pub fn interface(module: &Module) -> Interface {
                 },
                 iface: None,
                 bounds: f.bounds.clone(),
+                annotation: marked(module, &f.name, "annotation").and_then(|a| a.type_args.first().cloned()),
+                deprecated: marked(module, &f.name, "deprecated").map(|a| match a.args.first().map(|x| &x.kind) {
+                    Some(ExprKind::Str(text)) => text.clone(),
+                    _ => String::new(),
+                }),
             };
             (f.name.clone(), sig)
         })
@@ -218,6 +234,8 @@ pub fn interface(module: &Module) -> Interface {
             overloads: Vec::new(),
             iface: (!module.implements.is_empty()).then(|| IfaceSig { implements: module.implements.clone(), ..Default::default() }),
             bounds: Vec::new(),
+            annotation: None,
+            deprecated: None,
         };
         if module.server {
             out.insert(SERVER.to_string(), sig.clone());
@@ -262,6 +280,8 @@ pub fn interface(module: &Module) -> Interface {
                 server: decl.server,
             }),
             bounds: Vec::new(),
+            annotation: None,
+            deprecated: None,
         };
         out.insert(INTERFACE.to_string(), sig);
     }
@@ -305,6 +325,8 @@ pub fn interface(module: &Module) -> Interface {
             overloads: Vec::new(),
             iface: None,
             bounds: Vec::new(),
+            annotation: None,
+            deprecated: None,
         };
         out.insert("start".to_string(), base.clone());
         out.insert(SUPERVISOR.to_string(), Sig { fields: Some(children), ..base });
@@ -352,6 +374,8 @@ pub fn extern_struct_sig(s: &ExternStruct) -> Sig {
         overloads: Vec::new(),
         iface: None,
         bounds: Vec::new(),
+        annotation: None,
+        deprecated: None,
     }
 }
 
@@ -424,6 +448,8 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
                 overloads: Vec::new(),
                 iface: None,
                 bounds: Vec::new(),
+                annotation: None,
+                deprecated: None,
             };
             (f.name.clone(), sig)
         })
@@ -680,6 +706,8 @@ thread_local! {
     /// Json.decode;`): (file, name in the file, module, function), and
     /// whether each was used.
     static FN_USES: std::cell::RefCell<Vec<(u32, String, String, String, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The calls of `@deprecated` functions in the module being checked.
+    static DEPRECATED_CALLS: std::cell::RefCell<Vec<Warning>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The function `name`, written in file `file`, stands for through a `use`
@@ -1277,6 +1305,7 @@ fn checked_structs(module: &Module, others: &Interfaces) -> Vec<CheckedStruct> {
 }
 
 fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
+    DEPRECATED_CALLS.with(|d| d.borrow_mut().clear());
     let mut seen = std::collections::HashSet::new();
     for f in &module.functions {
         if f.name == "module_info" {
@@ -1513,6 +1542,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             coerce(&ty, d, &t)?;
         }
     }
+    check_annotations(module, &sigs, others)?;
 
     let module = &mut *module;
     let tests = module.tests.clone();
@@ -1652,6 +1682,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         }
         BOUNDS.with(|b| b.borrow_mut().clear());
     }
+    lints.extend(DEPRECATED_CALLS.with(|d| std::mem::take(&mut *d.borrow_mut())));
     module.lints = lints;
     Ok(())
 }
@@ -1734,6 +1765,199 @@ fn constant(e: &Expr) -> bool {
         ExprKind::Typed(inner, _) => constant(inner),
         _ => false,
     }
+}
+
+/// The function an annotation calls, by module and name, with its
+/// signature (Core's `annotation` and `deprecated` by module `Core`).
+fn annotation_function(a: &Annotation, module: &Module, sigs: &Interface, others: &Interfaces) -> Result<(String, String, Sig)> {
+    let (m, f) = match a.name.rsplit_once('.') {
+        Some((m, f)) => (m.to_string(), f.to_string()),
+        None => match used_function(a.span.file, &a.name) {
+            Some(found) => found,
+            None if crate::builtin::annotation_function(&a.name).is_some() => ("Core".to_string(), a.name.clone()),
+            None => (module.name.clone(), a.name.clone()),
+        },
+    };
+    if m == "Core" {
+        if let Some(native) = crate::builtin::annotation_function(&f) {
+            let sig = Sig {
+                type_params: native.type_params.clone(),
+                params: native.params.iter().map(|p| p.ty.clone()).collect(),
+                ret: native.ret.clone(),
+                pure: false,
+                exported: true,
+                external: None,
+                lib: true,
+                receives: None,
+                inline: false,
+                fields: None,
+                handler: None,
+                names: native.params.iter().map(|p| p.name.clone()).collect(),
+                defaults: Vec::new(),
+                overloads: Vec::new(),
+                iface: None,
+                bounds: Vec::new(),
+                annotation: Some(Type::Fn(vec![Type::Rest], Box::new(Type::unknown()))),
+                deprecated: None,
+            };
+            return Ok((m, f, sig));
+        }
+    }
+    let iface = if m == module.name { Some(sigs) } else { others.get(m.as_str()) };
+    let Some(iface) = iface else {
+        return Err(CompileError::new(format!("`@{}`: unknown module `{m}`", a.name), a.span));
+    };
+    let sig = iface.get(f.as_str()).filter(|s| s.handler.is_none()).ok_or_else(|| {
+        if m == module.name {
+            CompileError::new(format!("`@{f}`: no function `{f}` here (a function of another module is used with `use`, as in `use Json.name;`, or written with its module: `@Json.name(...)`)"), a.span)
+        } else {
+            no_function(&m, &f, iface, a.span)
+        }
+    })?;
+    if m != module.name && !sig.exported {
+        return Err(CompileError::new(format!("`@{}`: `{f}` is not exported by module `{m}` (mark it `export`)", a.name), a.span));
+    }
+    Ok((m, f, sig.clone()))
+}
+
+/// The `{name}`s in `text`.
+fn holes(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find('{') {
+        rest = &rest[i + 1..];
+        let Some(j) = rest.find('}') else { break };
+        let name = &rest[..j];
+        if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') && !out.iter().any(|n| n == name) {
+            out.push(name.to_string());
+        }
+        rest = &rest[j + 1..];
+    }
+    out
+}
+
+/// Checks the module's annotations: each calls a function marked
+/// `@annotation<Where>`, with constants, on what `Where` says.
+fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> Result<()> {
+    for a in &module.annotations {
+        let (m, f, sig) = annotation_function(a, module, sigs, others)?;
+        let shown = &a.name;
+        let Some(place) = sig.annotation.clone() else {
+            return Err(CompileError::new(
+                format!("`{f}` is not an annotation: an annotation is an exported function marked `@annotation<...>`, as in `@annotation<Field> export function name(text: string): string -> text;`"),
+                a.span,
+            ));
+        };
+        let core = m == "Core";
+        if core && f == "annotation" {
+            if a.type_args.len() != 1 || !a.args.is_empty() {
+                return Err(CompileError::new("`@annotation` takes what it goes on, and nothing else: `@annotation<Field>`, or a function type such as `@annotation<(..., Request) => Reply>`", a.span));
+            }
+            let ok = matches!(&a.type_args[0], Type::Fn(..)) || matches!(&a.type_args[0], Type::Struct(n, _) if n == "Field");
+            if !ok {
+                return Err(CompileError::new(format!("`@annotation<{}>`: an annotation goes on a struct's field (`Field`) or on a function (a function type)", a.type_args[0]), a.span));
+            }
+        } else if !a.type_args.is_empty() {
+            return Err(CompileError::new(format!("`@{shown}` takes no type arguments"), a.span));
+        }
+        if let Some(bad) = a.args.iter().map(|x| if let ExprKind::NamedArg(_, v) = &x.kind { v } else { x }).find(|x| !constant(x)) {
+            return Err(CompileError::new(
+                format!("an annotation's arguments are constants (numbers, strings, atoms, `true`/`false`, or lists, tuples and maps of those)"),
+                bad.span,
+            ));
+        }
+        // The call, checked as any call.
+        if core {
+            if f == "deprecated" && !matches!(a.args.as_slice(), [x] if matches!(x.kind, ExprKind::Str(_))) {
+                return Err(CompileError::new("`@deprecated` takes the text each call warns with: `@deprecated(\"use f2\")`", a.span));
+            }
+        } else {
+            let ctx = FnCtx {
+                sigs,
+                others,
+                module: &module.name,
+                ret: Type::Void,
+                name: &f,
+                pure: false,
+                portable: false,
+                try_ok: std::cell::Cell::new(true),
+                receives: None,
+                server_self: None,
+                spawning: std::cell::Cell::new(false),
+                in_lambda: false,
+                spawned: false,
+                test_code: false,
+                in_defer: std::cell::Cell::new(false),
+                in_for: std::cell::Cell::new(0),
+                loops: Default::default(),
+                infer: None,
+                pipe: Default::default(),
+                want: Default::default(),
+                clauses: None,
+                explicit: Default::default(),
+            };
+            let mut call = Expr::new(if m == module.name { ExprKind::Call(f.clone(), a.args.clone()) } else { ExprKind::RemoteCall(m.clone(), f.clone(), a.args.clone()) }, a.span);
+            ctx.expr(&mut call, &Scopes::new())?;
+        }
+        // What it goes on.
+        let field = matches!(place, Type::Struct(ref n, _) if n == "Field");
+        match &a.target {
+            AnnotationTarget::Field(name) => {
+                if !field {
+                    return Err(CompileError::new(format!("`@{shown}` goes on a function (`{place}`), not on field `{name}`"), a.span));
+                }
+            }
+            AnnotationTarget::Function(name) => {
+                if field {
+                    return Err(CompileError::new(format!("`@{shown}` goes on a struct's field, not on function `{name}`"), a.span));
+                }
+                let Some(func) = module.functions.iter().chain(&module.natives).find(|g| g.name == *name) else { continue };
+                if func.visibility != Visibility::Export && !(core && f == "deprecated") {
+                    return Err(CompileError::new(format!("a function with annotations is exported: `export function {name}`"), a.span));
+                }
+                // A struct's function: without the struct, its first parameter.
+                let own = module.fields.is_some() && matches!(func.params.first().map(|p| &p.ty), Some(Type::Struct(n, _)) if *n == module.name);
+                let params = &func.params[usize::from(own)..func.params.len() - func.hidden_count()];
+                let ty = Type::Fn(params.iter().map(|p| p.ty.clone()).collect(), Box::new(func.ret.clone()));
+                if place != ty && !list_widens(&place, &ty) {
+                    let what = if own { format!("`{name}` without its struct is a `{ty}`") } else { format!("`{name}` is a `{ty}`") };
+                    return Err(CompileError::new(format!("`@{shown}` goes on a function of type `{place}`, but {what}"), a.span));
+                }
+                // `(..., Request) => Reply`: the parameters under `...` are
+                // the `{name}`s of the annotation's text.
+                // (Core's `annotation` and `deprecated` go on any function.)
+                let Type::Fn(ps, _) = &place else { continue };
+                let Some(at) = ps.iter().position(|p| *p == Type::Rest).filter(|_| !core) else { continue };
+                let under = &params[at..params.len() - (ps.len() - at - 1)];
+                let texts: Vec<&str> = a
+                    .args
+                    .iter()
+                    .map(|x| if let ExprKind::NamedArg(_, v) = &x.kind { &**v } else { x })
+                    .filter_map(|x| if let ExprKind::Str(t) = &x.kind { Some(t.as_str()) } else { None })
+                    .collect();
+                let named: Vec<String> = texts.iter().flat_map(|t| holes(t)).collect();
+                for p in under {
+                    let pname = p.shown();
+                    if !named.iter().any(|n| n == pname) {
+                        return Err(CompileError::new(
+                            format!("parameter `{pname}` of `{name}` is not in the text of `@{shown}`: write `{{{pname}}}` in it"),
+                            a.span,
+                        ));
+                    }
+                    if !matches!(p.ty, Type::String | Type::Int) {
+                        return Err(CompileError::new(
+                            format!("parameter `{pname}` of `{name}` comes from the text of `@{shown}`, so it is a `string` or an `int`, not a `{}`", p.ty),
+                            p.span,
+                        ));
+                    }
+                }
+                if let Some(n) = named.iter().find(|n| !under.iter().any(|p| p.shown() == n.as_str())) {
+                    return Err(CompileError::new(format!("`{{{n}}}` in the text of `@{shown}` is no parameter of `{name}`"), a.span));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether two constants (parameter defaults) are written the same.
@@ -4209,6 +4433,8 @@ impl FnCtx<'_> {
                 overloads: Vec::new(),
                 iface: None,
                 bounds: Vec::new(),
+                annotation: None,
+                deprecated: None,
             };
             if args.len() != 1 {
                 return Err(CompileError::new(
@@ -6406,6 +6632,15 @@ impl FnCtx<'_> {
     }
 
     fn call(&self, name: &str, sig: &Sig, args: &mut Vec<Expr>, scopes: &Scopes, span: Span) -> Result<Type> {
+        if let Some(text) = &sig.deprecated {
+            let message = if text.is_empty() { format!("`{name}` is deprecated") } else { format!("`{name}` is deprecated: {text}") };
+            DEPRECATED_CALLS.with(|d| {
+                let mut d = d.borrow_mut();
+                if !d.iter().any(|w| w.span == span) {
+                    d.push(Warning::new(message, span));
+                }
+            });
+        }
         // Checked again: the arguments the last check added come again.
         while args.last().is_some_and(|a| matches!(&a.ty, Some(Type::Native(n, _)) if n == HIDDEN)) {
             args.pop();

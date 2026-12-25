@@ -350,6 +350,7 @@ pub fn parse_group_in(files: &[(PathBuf, String)], prelude: &[TypeDecl], in_test
             }
             main.private_structs.extend(part.private_structs);
             main.uses.extend(part.uses);
+            main.annotations.extend(part.annotations);
             for e in part.externs {
                 if let Some(prev) = main.externs.iter().find(|x| x.name == e.name) {
                     if prev.beam_name() != e.beam_name() {

@@ -1,0 +1,39 @@
+// Annotations: functions marked `@annotation<Where>`, written with `@` on a
+// struct's functions and fields; `@deprecated` from Core.
+// Run: potion run examples/Annotations.potion demo
+
+struct Request(path: string);
+struct Route(method: string, path: string);
+
+module Shop {
+    export type Reply = (int, string);
+
+    /// A route of a struct's function: its parameters before the request
+    /// come from `{name}`s in the path.
+    @annotation<(..., Request) => Reply>
+    export function get(path: string): Route -> Route("GET", path);
+
+    /// The name a field has in a table.
+    @annotation<Field>
+    export function column(name: string): string -> name;
+
+    export function demo(): list<Reply> {
+        const orders = Orders("order");
+        return [orders.show(12, Request("/orders/12")), orders.line(12, "a", Request("/orders/12/lines/a"))];
+    }
+}
+
+struct Order(id: int, @Shop.column("created_at") created: string);
+
+struct Orders(prefix: string) {
+    @Shop.get("/orders/{id}")
+    export function show(c: Orders, id: int, req: Request): Shop.Reply -> (200, "${c.prefix}-${id}");
+
+    @Shop.get("/orders/{id}/lines/{line}")
+    export function line(c: Orders, id: int, line: string, req: Request): Shop.Reply -> (200, "${c.prefix}-${id}/${line}");
+
+    // Each call of it warns: "`Orders.all` is deprecated: ask for one order".
+    @Shop.get("/orders")
+    @deprecated("ask for one order")
+    export function all(c: Orders, req: Request): Shop.Reply -> (200, "all");
+}

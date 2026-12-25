@@ -50,6 +50,28 @@ module Core {
     /// `{server_not_running, Name}` if there is none).
     export native type server<T>: pid<T.receive>;
 
+    /// Marks a function as an annotation, to be written with `@` on other
+    /// declarations. `Where` is what it goes on: `Field` for a struct's
+    /// field, or a function type for a function (a struct's function
+    /// without its first parameter, the struct). The annotation's value is
+    /// the call's result; it never changes the function it is on.
+    ///
+    ///     @annotation<(..., Request) => Reply>
+    ///     export function get(path: string): Route -> Route("GET", path);
+    ///
+    /// Without arguments the parentheses are left out. It works only after
+    /// `@` (on any function), so a program may have a function of its own
+    /// named `annotation`.
+    export native function annotation<Where>(): void;
+
+    /// Marks a function as one not to use anymore: each call of it warns
+    /// with `message`, and `potion doc` shows it. It works only after `@`,
+    /// on any function.
+    ///
+    ///     @deprecated("use total_with_tax")
+    ///     export function total(xs: list<int>): int -> List.sum(xs);
+    export native function deprecated(message: string): void;
+
     /// Sends `message` to the process `to`. The message must fit the type
     /// the process takes (checked at compile time).
     export native function send<T>(to: pid<T>, message: T): void;

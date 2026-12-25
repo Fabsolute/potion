@@ -107,6 +107,9 @@ pub const NATIVE_TYPES: [(&str, usize); 20] = [
 /// name): what `native function` may declare.
 pub const NATIVE_FUNCTIONS: [&str; 9] = ["send", "self", "send_after", "cancel_timer", "sleep", "monitor", "demonitor", "link", "unlink"];
 
+/// Core's native functions that work only after `@`.
+pub const ANNOTATION_FUNCTIONS: [&str; 2] = ["annotation", "deprecated"];
+
 /// The sigils the compiler implements itself, with the type of their
 /// literals: what `native sigil` may declare.
 pub const NATIVE_SIGILS: [(&str, &str); 2] = [("r", "regex"), ("sql", "Sql")];
@@ -476,6 +479,7 @@ pub fn extern_file(span: Span, externs: Vec<ExternModule>, sql_externs: Vec<crat
         implements: Vec::new(),
         tests: Default::default(),
         docs: Default::default(),
+        annotations: Vec::new(),
         lib: false,
     }
 }
@@ -577,14 +581,17 @@ fn attach_docs(tokens: &[Token], decls: &mut [Module]) -> Vec<Span> {
             let span = if d.span.line == line {
                 Some(d.span)
             } else {
+                // (A function's annotations come between its `///` lines and it.)
+                let annotated = |f: &Function| d.annotations.iter().find(|a| a.target == AnnotationTarget::Function(f.name.clone())).map(|a| a.span);
                 d.functions
                     .iter()
                     .chain(&d.natives)
-                    .map(|f| f.span)
-                    .chain(d.types.iter().map(|t| t.span))
-                    .chain(d.patterns.iter().map(|p| p.span))
-                    .chain(d.sigils.iter().map(|s| s.span))
-                    .find(|s| s.line == line)
+                    .map(|f| (f.span, annotated(f).unwrap_or(f.span).line))
+                    .chain(d.types.iter().map(|t| (t.span, t.span.line)))
+                    .chain(d.patterns.iter().map(|p| (p.span, p.span.line)))
+                    .chain(d.sigils.iter().map(|s| (s.span, s.span.line)))
+                    .find(|(_, l)| *l == line)
+                    .map(|(s, _)| s)
             };
             span.map(|s| (d, s))
         });
@@ -1005,6 +1012,11 @@ pub fn each_type(module: &mut Module, f: &mut dyn FnMut(&mut Type, Span, &[Strin
     for s in module.sigils.iter_mut() {
         f(&mut s.ty, s.span, &[])?;
     }
+    for a in module.annotations.iter_mut() {
+        for t in a.type_args.iter_mut() {
+            f(t, a.span, &[])?;
+        }
+    }
     let tparams = module.type_params.clone();
     for (t, span) in module.implements.iter_mut() {
         f(t, *span, &tparams)?;
@@ -1387,6 +1399,23 @@ impl Parser {
         ok.then_some(end)
     }
 
+    /// `@Http.get("/orders/{id}")`, `@annotation<Field>`, `@deprecated("...")`
+    /// lines (their target is set by the caller).
+    fn annotations(&mut self) -> Result<Vec<Annotation>> {
+        let mut out = Vec::new();
+        while *self.peek() == Tok::At {
+            let span = self.advance().span;
+            if !matches!(self.peek(), Tok::Ident(_)) {
+                return Err(self.unexpected("the name of an annotation after `@`, as in `@deprecated(\"use f2\")`"));
+            }
+            let (name, _) = self.path()?;
+            let type_args = if *self.peek() == Tok::Lt { self.type_args()? } else { Vec::new() };
+            let args = if self.eat(&Tok::LParen) { self.args()? } else { Vec::new() };
+            out.push(Annotation { target: AnnotationTarget::Function(String::new()), name, type_args, args, span });
+        }
+        Ok(out)
+    }
+
     /// `<T, U>` of a call.
     fn type_args(&mut self) -> Result<Vec<Type>> {
         self.expect(Tok::Lt)?;
@@ -1603,11 +1632,18 @@ impl Parser {
         }
         self.expect(Tok::LParen)?;
         let mut fields: Vec<StructField> = Vec::new();
+        let mut field_annotations: Vec<Annotation> = Vec::new();
         while *self.peek() != Tok::RParen {
+            // `@Json.name("created_at") created: DateTime`.
+            let mut anns = self.annotations()?;
             if !(matches!(self.peek(), Tok::Ident(_)) && self.tok_at(1) == Some(&Tok::Colon)) {
                 return Err(self.unexpected("a field (`name: type`)"));
             }
             let (fname, fspan) = self.ident()?;
+            for a in anns.iter_mut() {
+                a.target = AnnotationTarget::Field(fname.clone());
+            }
+            field_annotations.extend(anns);
             self.advance();
             if fields.iter().any(|f| f.name == fname) {
                 return Err(CompileError::new(format!("field `{fname}` is declared twice"), fspan));
@@ -1656,6 +1692,7 @@ impl Parser {
         m.type_defaults = type_defaults;
         m.parens = true;
         m.implements = implements;
+        m.annotations.splice(0..0, field_annotations);
         Ok(m)
     }
 
@@ -1747,6 +1784,7 @@ impl Parser {
             implements: Vec::new(),
             tests: Default::default(),
             docs: Default::default(),
+            annotations: Vec::new(),
             lib: false,
         })
     }
@@ -2014,7 +2052,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations: Vec::new(),
-            patterns: Vec::new(), sigils: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(), lib: false,
+            patterns: Vec::new(), sigils: Vec::new(), notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Default::default(), docs: Default::default(), annotations: Vec::new(), lib: false,
         })
     }
 
@@ -2028,7 +2066,32 @@ impl Parser {
         let mut patterns: Vec<PatternDecl> = Vec::new();
         let mut sigils: Vec<SigilDecl> = Vec::new();
         let mut tests: Vec<TestBlock> = Vec::new();
+        let mut annotations: Vec<Annotation> = Vec::new();
         while !matches!(self.peek(), Tok::RBrace | Tok::Eof) {
+            // `@get("/orders")` above a function.
+            if *self.peek() == Tok::At {
+                let mut anns = self.annotations()?;
+                let k = usize::from(*self.peek() == Tok::Export);
+                let function = matches!(self.tok_at(k), Some(Tok::Function | Tok::Pure))
+                    || ["native", "inline", "portable", "call", "cast"].iter().any(|w| self.word_at(k, w))
+                    || (self.word_at(k, "receive") && self.tok_at(k + 1) == Some(&Tok::LParen));
+                if !function {
+                    return Err(self.unexpected("a function after its annotations (an annotation goes on a function, or on a struct's field)"));
+                }
+                let mut f = self.function()?;
+                for a in anns.iter_mut() {
+                    a.target = AnnotationTarget::Function(f.name.clone());
+                }
+                annotations.extend(anns);
+                if f.native {
+                    natives.push(f);
+                    continue;
+                }
+                f.pure |= pure;
+                functions.push(f);
+                functions.append(&mut self.extra);
+                continue;
+            }
             // `test "name" { ... }`: `test` is a word only before a string.
             if self.word("test") && matches!(self.tok_at(1), Some(Tok::Str(_) | Tok::Template(_))) {
                 let tspan = self.advance().span;
@@ -2247,7 +2310,7 @@ impl Parser {
             parens: false,
             parts: Vec::new(),
             migrations,
-            patterns, sigils, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(), lib: false,
+            patterns, sigils, notes: Vec::new(), lints: Vec::new(), interface: None, implements: Vec::new(), tests: Tests { blocks: tests, ..Default::default() }, docs: Default::default(), annotations, lib: false,
         })
     }
 
@@ -2866,7 +2929,7 @@ impl Parser {
         let mut clauses = Clauses::None;
         let mut body = if native {
             self.expect(Tok::Semi).map_err(|_| self.unexpected("`;`: a `native function` has no body"))?;
-            if !NATIVE_FUNCTIONS.contains(&name.as_str()) {
+            if !NATIVE_FUNCTIONS.contains(&name.as_str()) && !ANNOTATION_FUNCTIONS.contains(&name.as_str()) {
                 return Err(CompileError::new(format!("the compiler has no built-in function `{name}`"), span));
             }
             Vec::new()

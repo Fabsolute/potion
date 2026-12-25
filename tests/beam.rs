@@ -7046,6 +7046,86 @@ extern module erlang {
 }
 
 #[test]
+fn annotations_checked() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `@annotation<...>` functions, used with their module, by `use`, on
+    // functions and fields; `@deprecated` warns at each call.
+    let web = r#"struct Request(path: string);
+struct Route(method: string, path: string);
+
+module Web {
+    export type Reply = (int, string);
+
+    @annotation<(..., Request) => Reply>
+    export function get(path: string): Route -> Route("GET", path);
+
+    @annotation<Field>
+    export function column(name: string): string -> name;
+}
+"#;
+    let orders = r#"use Web.get;
+
+struct Order(
+    id: int,
+    @Web.column("created_at") created: string,
+);
+
+struct Orders(prefix: string) {
+    /// One order.
+    @get("/orders/{id}")
+    export function show(c: Orders, id: int, req: Request): Web.Reply -> (200, "${c.prefix}${id}");
+
+    @Web.get("/orders")
+    @deprecated("use show")
+    export function index(c: Orders, req: Request): Web.Reply -> (200, "all");
+}
+
+module Main {
+    export function run(): (int, string) {
+        const o = Orders("o");
+        return o.index(Request("/orders"));
+    }
+}
+"#;
+    let dir = out_dir("annotations_checked");
+    build_files(&[("Web.potion", web), ("Orders.potion", orders)], &potion::Options::default(), &dir);
+    let outs = potion::compile_sources_with(vec![(PathBuf::from("Web.potion"), web.into()), (PathBuf::from("Orders.potion"), orders.into())], &[], &potion::Options::default())
+        .unwrap_or_else(|e| panic!("{}", e.render()));
+    let warnings: Vec<String> = outs.iter().flat_map(|o| o.warnings.iter().map(|w| w.message.clone())).collect();
+    assert_eq!(warnings, ["`Orders.index` is deprecated: use show"]);
+    assert_erlang(&dir, &[r#"{200,<<"all">>} =:= 'Potion.Main':run()"#]);
+    let o = "struct O(n: int) {\n";
+    for (src, want) in [
+        ("module M { function plain(): int -> 1;\n@plain export function f(): int -> 1; }".to_string(), "`plain` is not an annotation: an annotation is an exported function marked `@annotation<...>`"),
+        (format!("{o}@Web.get(\"/\" + \"x\") export function f(o: O, r: Request): Web.Reply -> (1, \"\"); }}"), "an annotation's arguments are constants"),
+        (format!("{o}@Web.get(\"/x\") function f(o: O, r: Request): Web.Reply -> (1, \"\"); }}"), "a function with annotations is exported: `export function f`"),
+        (format!("{o}@Web.get(\"/x\") export function f(o: O, r: Request): int -> 1; }}"), "`@Web.get` goes on a function of type `(..., Request) => (int, string)`, but `f` without its struct is a `(Request) => int`"),
+        (format!("{o}@Web.get(\"/x\") export function f(o: O, id: int, r: Request): Web.Reply -> (1, \"\"); }}"), "parameter `id` of `f` is not in the text of `@Web.get`: write `{id}` in it"),
+        (format!("{o}@Web.get(\"/x/{{id}}/{{other}}\") export function f(o: O, id: int, r: Request): Web.Reply -> (1, \"\"); }}"), "`{other}` in the text of `@Web.get` is no parameter of `f`"),
+        (format!("{o}@Web.get(\"/x/{{id}}\") export function f(o: O, id: float, r: Request): Web.Reply -> (1, \"\"); }}"), "so it is a `string` or an `int`, not a `float`"),
+        (format!("{o}@Web.column(\"x\") export function f(o: O): int -> 1; }}"), "`@Web.column` goes on a struct's field, not on function `f`"),
+        ("struct M(@Web.get(\"/\") n: int);".to_string(), "`@Web.get` goes on a function (`(..., Request) => (int, string)`), not on field `n`"),
+        ("module M { @deprecated export function f(): int -> 1; }".to_string(), "`@deprecated` takes the text each call warns with"),
+        ("module M { @annotation<int> export function f(): int -> 1; }".to_string(), "`@annotation<int>`: an annotation goes on a struct's field (`Field`) or on a function (a function type)"),
+        ("module M { export function f(): void { annotation(); } }".to_string(), "unknown function `annotation`"),
+        ("module M { @annotation<Field> function f(n: string): string -> n; }".to_string(), "a function with annotations is exported"),
+        ("module M { @Web.get<int>(\"/\") export function f(r: Request): Web.Reply -> (1, \"\"); }".to_string(), "`@Web.get` takes no type arguments"),
+        ("module M { @Web.get(5) export function f(r: Request): Web.Reply -> (1, \"\"); }".to_string(), "type mismatch: expected `string`, found `int`"),
+        ("module M { @deprecated(\"x\") const a = 1; }".to_string(), "expected a function after its annotations"),
+    ] {
+        let message = compile_error(&[("Web.potion", web), ("M.potion", &src)], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
+    // A program's own `deprecated` is an ordinary function.
+    let dir = out_dir("annotations_own");
+    build_files(&[("M.potion", "module M { export function deprecated(x: int): int -> x; export function g(): int -> deprecated(1); }")], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["1 =:= 'Potion.M':g()"]);
+}
+
+#[test]
 fn topics_on_all_nodes() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

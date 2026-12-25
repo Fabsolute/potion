@@ -130,6 +130,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Monitors.potion](examples/Monitors.potion) | `monitor` and `demonitor`: `Down<K>` messages taken with `Core`'s `Down(key, reason)` pattern, `ExitReason` with `Crash(why)` |
 | [examples/Lambdas.potion](examples/Lambdas.potion) | lambdas, function types, closures, `List.map` / `filter` / `reduce` |
 | [examples/RestTypes.potion](examples/RestTypes.potion) | function types with `...`: `(..., string) => string` holds functions with different parameters, called by Erlang (`erlang.apply`) |
+| [examples/Annotations.potion](examples/Annotations.potion) | annotations: `@annotation<(..., Request) => Reply>` and `@annotation<Field>` functions, written as `@Shop.get("/orders/{id}")` on a struct's functions and `@Shop.column("created_at")` on a field; `@deprecated("...")` |
 | [examples/Pipes.potion](examples/Pipes.potion) | the pipe `\|>` and its `_` placeholder |
 | [examples/Conditional.potion](examples/Conditional.potion) | the conditional `c ? a : b`: chains, `raise` on a side, `?` in the condition, in lambdas, `${...}` and pure functions |
 | [examples/Inline.potion](examples/Inline.potion) | `inline` functions |

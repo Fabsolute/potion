@@ -2131,6 +2131,63 @@ extern module erlang {
 - Not in pure functions. On the BEAM it is checked with `is_function(F)`,
   without a number of parameters.
 
+## Annotations
+
+```potion
+struct Request(path: string);
+struct Route(method: string, path: string);
+
+module Http {
+    export type Reply = (int, string);
+
+    /// A route: `@Http.get("/orders/{id}")` on a struct's function.
+    @annotation<(..., Request) => Reply>
+    export function get(path: string): Route -> Route("GET", path);
+
+    /// A column's name: `@Http.column("created_at")` on a field.
+    @annotation<Field>
+    export function column(name: string): string -> name;
+}
+
+struct Order(id: int, @Http.column("created_at") created: string);
+
+struct Orders(prefix: string) {
+    @Http.get("/orders/{id}")
+    export function show(c: Orders, id: int, req: Request): Http.Reply -> (200, "${c.prefix}${id}");
+
+    @Http.get("/orders")
+    @deprecated("ask for one order: show")
+    export function index(c: Orders, req: Request): Http.Reply -> (200, "all");
+}
+```
+
+- An annotation is an ordinary exported function marked
+  `@annotation<Where>`, and `@` writes it on a declaration:
+  `@Http.get("/orders/{id}")`. Its value is the call's result (a `Route`
+  here). It never changes the function or field it is on.
+- `Where` says what it goes on: `Field` for a struct's field, or a function
+  type for a function. On a struct's function the type leaves out the
+  struct, its first parameter: `show` above is a
+  `(int, Request) => Http.Reply`, which fits
+  `(..., Request) => Reply`. On a module's function it is the function's
+  whole type. See [function types with `...`](#function-types-with-).
+- The parameters under a `...` of `Where` (`id` above) come from the
+  annotation's text: each is a `{name}` in a string argument, and is a
+  `string` or an `int`. A parameter missing from the text, or a `{name}`
+  that is no parameter, is an error. Without a `...`, `{}` in texts mean
+  nothing.
+- Its arguments are constants (numbers, strings, atoms, `true`/`false`, and
+  lists, tuples and maps of those). Without arguments the parentheses are
+  left out: `@annotation<Field>`.
+- A function with annotations is exported. One function or field may have
+  several. An annotation is written with its module (`@Http.get`), or by
+  its name after `use Http.get;` (`@get("/orders")`); `@` with a function
+  that is not marked `@annotation<...>` is an error.
+- Core has two: `@annotation<Where>` itself, and `@deprecated("text")`,
+  which makes each call of the function warn with the text and is shown by
+  `potion doc`. They work only after `@`: a program may name its own
+  functions `annotation` or `deprecated`.
+
 ## Statements
 
 ```potion
