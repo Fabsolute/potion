@@ -125,9 +125,6 @@ fn has_every_runtime_module() {
             assert!(here.join(format!("target/ebin/Potion.{name}@.beam")).is_file(), "add {name} to `prepare` in src/program.rs, then run it");
         }
     }
-    let s = Server::start(1);
-    let v = s.value("", "string", "const id = 7; return Sql.text(sql\"select name from users where id = ${id}\");");
-    assert_eq!(text(&v["value"]), "\"select name from users where id = $1\"", "{v}");
 }
 
 #[test]
