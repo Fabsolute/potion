@@ -1503,7 +1503,8 @@ module Checks {
 fn checked_struct_results() {
     let structs = "struct Box<T>(value: T, label: string);\n\
                    struct Inbox<T>(to: pid<T>);\n\
-                   struct Node<T>(value: T, next: Option<Node<T>>);\n";
+                   struct Node<T>(value: T, next: Option<Node<T>>);\n\
+                   struct Nest<T>(value: T, inner: Option<Nest<list<T>>>);\n";
     // What a check cannot see into must be `unchecked`, also in a field.
     let cases: &[(&str, &str)] = &[
         (
@@ -1512,6 +1513,17 @@ fn checked_struct_results() {
         ),
         ("extern module erlang { function some<T>(x: T): Option<Inbox<T>>; } module U {}", "`some` gives an `Inbox<T>`, which holds a `pid<T>`"),
         ("extern module erlang { function boxed(): Box<pid<int>>; } module U {}", "`boxed` gives a `pid<int>`"),
+        // A recursive type is looked into too.
+        (
+            "extern module erlang { function chain(): Wires.Chain; } module Wires { export type Chain = #end | (pid<int>, Chain); }",
+            "`chain` gives a `Wires.Chain`, which holds a `pid<int>`",
+        ),
+        // A struct inside itself with other type arguments is checked for
+        // its tag only (more would need checkers without end).
+        (
+            "extern module erlang { function nest(): Nest<int>; } module U {}",
+            "`nest` gives a `Nest<int>`, which holds a `Nest<list<int>>`: at run time only \"is a `Nest`\" can be checked for that one, as it sits inside a `Nest` with other type arguments",
+        ),
     ];
     for (src, expected) in cases {
         let message = compile_error(&[("Structs.potion", structs), ("U.potion", src)], &potion::Options::default());
@@ -1530,8 +1542,13 @@ extern module maps {
 
 extern module erlang {
     unchecked function get(): Inbox<int>;
+    unchecked function nest(): Nest<int>;
     // Sends a `Box<string>` to a process that takes `Box<int>`s.
     function send(to: pid<Box<int>>, message: Box<string>): Box<string>;
+}
+
+extern module erlang as Raw {
+    unchecked function send(to: pid<Nest<int>>, message: Nest<string>): Nest<string>;
 }
 
 module Checked {
@@ -1556,6 +1573,25 @@ module Checked {
             after 1000 -> -1,
         };
     }
+
+    function nester(me: pid<int>) receives Nest<int> {
+        receive {
+            n -> send(me, n.value + 10),
+        }
+    }
+
+    // A `Nest<int>` holds a `Nest<list<int>>`: checked for the first one's
+    // fields, the second one's tag.
+    export function nested(): int receives int {
+        const me = self();
+        const p = spawn nester(me);
+        Raw.send(p, Nest("x", #none));
+        send(p, Nest(1, Ok(Nest([2], #none))));
+        return receive {
+            n -> n,
+            after 1000 -> -1,
+        };
+    }
 }
 "#;
     let dir = out_dir("checked_structs");
@@ -1567,6 +1603,7 @@ module Checked {
             "'Potion.Checked':right() =:= 5",
             "try 'Potion.Checked':deep() of _ -> false catch error:{bad_return_type, {maps, merge, 2}, <<\"Node<int>\">>, _} -> true end",
             "'Potion.Checked':dropped() =:= 2",
+            "'Potion.Checked':nested() =:= 11",
         ],
     );
 }

@@ -62,9 +62,12 @@ module Interop {
   `unchecked`: `pid<T>` and `server<T>` (only "a process" can be checked,
   not the messages it takes), `ref<T>` (only "a reference", not what made
   it) and `Topic<K, M>`, anywhere in the type (a union, tuple, list, map, a
-  field a generic struct's type arguments choose: with `struct Inbox<T>(to:
-  pid<T>)`, an `Inbox<int>` holds a `pid<int>`). Otherwise the declaration
-  does not compile.
+  recursive type, a field a generic struct's type arguments choose: with
+  `struct Inbox<T>(to: pid<T>)`, an `Inbox<int>` holds a `pid<int>`). So
+  must a generic struct that holds itself with other type arguments: with
+  `struct Nest<T>(value: T, inner: Option<Nest<list<T>>>)`, a `Nest<int>`
+  is checked, but the `Nest<list<int>>` inside it only for being a `Nest`.
+  Otherwise the declaration does not compile.
 - A `void` extern function's result is dropped; the call returns `ok`.
 - Pure functions cannot call extern functions.
 

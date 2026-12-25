@@ -281,11 +281,14 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
     // Run-time checks of list, tuple and map results of extern calls (generated
     // last: a checker can register the checkers of its element types).
     let mut k = 0;
-    while k < checkers.borrow().len() {
-        let ty = checkers.borrow()[k].clone();
+    while k < checkers.borrow().types.len() {
+        let ty = checkers.borrow().types[k].clone();
+        let within = checkers.borrow().within[k].clone();
+        checkers.borrow_mut().making = within;
         forms.extend(checker(l, k, &ty, &checkers));
         k += 1;
     }
+    checkers.borrow_mut().making.clear();
 
     let last = module.functions.iter().map(|f| f.span.line).max().unwrap_or(l) + 1;
     forms.push(format!("{{eof,{last}}}"));
@@ -545,19 +548,43 @@ fn struct_test(l: usize, name: &str, v: &str) -> String {
     op2(l, "andalso", is_map, op2(l, "andalso", has, eq))
 }
 
-/// The `list<T>` types whose checker functions `'$potion_is_<n>'/1` the module needs.
-type Checkers = std::rc::Rc<std::cell::RefCell<Vec<Type>>>;
+/// The types whose checker functions `'$potion_is_<n>'/1` the module needs.
+type Checkers = std::rc::Rc<std::cell::RefCell<CheckerList>>;
+
+#[derive(Default)]
+struct CheckerList {
+    /// The types, by checker number.
+    types: Vec<Type>,
+    /// For each checker, the generic structs whose checkers led to it, its
+    /// own type last when it is one.
+    within: Vec<Vec<Type>>,
+    /// The `within` of the checker being made.
+    making: Vec<Type>,
+}
 
 /// The index of the checker for `ty` (a list type), registering it if new.
 fn checker_index(checkers: &Checkers, ty: &Type) -> usize {
     let mut list = checkers.borrow_mut();
-    match list.iter().position(|t| t == ty) {
+    match list.types.iter().position(|t| t == ty) {
         Some(i) => i,
         None => {
-            list.push(ty.clone());
-            list.len() - 1
+            let mut within = list.making.clone();
+            if matches!(ty, Type::Struct(_, args) if !args.is_empty()) {
+                within.push(ty.clone());
+            }
+            list.types.push(ty.clone());
+            list.within.push(within);
+            list.types.len() - 1
         }
     }
+}
+
+/// Whether a checker for generic struct type `Struct(name, args)` is being
+/// made inside the checker of the same struct with other type arguments
+/// (`Nest<list<T>>` in `struct Nest<T>(value: T, inner: Option<Nest<list<T>>>)`):
+/// checking its fields too would need new checkers without end.
+fn inside_itself(checkers: &Checkers, name: &str, args: &[Type]) -> bool {
+    checkers.borrow().making.iter().any(|t| matches!(t, Type::Struct(n, a) if n == name && a.as_slice() != args))
 }
 
 fn checker_name(k: usize) -> String {
@@ -603,7 +630,11 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         // An extern struct: its tag and the fields it lists, each of its type;
         // a generic struct: its tag and the fields its type arguments choose.
         Type::Struct(n, _) if extern_struct(n).is_some() => local(l, &checker_name(checker_index(checkers, ty)), &[var_v.clone()]),
-        Type::Struct(n, args) if !args.is_empty() && checked_struct(n).is_some() => local(l, &checker_name(checker_index(checkers, ty)), &[var_v.clone()]),
+        // Inside itself with other type arguments: its tag only (the type
+        // checker asks for `unchecked` on an extern function that gives one).
+        Type::Struct(n, args) if !args.is_empty() && checked_struct(n).is_some() && !inside_itself(checkers, n, args) => {
+            local(l, &checker_name(checker_index(checkers, ty)), &[var_v.clone()])
+        }
         Type::Struct(n, _) => struct_test(l, n, &var_v),
         // A list, a map (a struct too) or a stream.
         Type::Interface(i, _) if i == ITERABLE => op2(l, "orelse", op2(l, "orelse", bif("is_list"), bif("is_map")), remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, 0)])),
