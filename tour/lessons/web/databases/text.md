@@ -3,8 +3,6 @@
 A database is an entry of your supervisor. With the package `potion_postgres`:
 
 ```potion
-use PotionPostgres;
-
 supervisor App {
     Postgres(url: Env.require("DATABASE_URL")) as Db;
 }

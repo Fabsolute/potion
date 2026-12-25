@@ -1,6 +1,6 @@
 # Packages
 
-A package is a project that others can use. Its name in `potion.toml` is `geo_tools`, so everything in it is in `namespace GeoTools`, and names of two packages never clash.
+A package is a project that others can use. Its name in `potion.toml` is `geo_tools`, so everything in it is in `namespace GeoTools`, and names of two packages never clash. A leading `potion_` is left out: `potion_web` is in `namespace Web`.
 
 ```toml
 [project]
