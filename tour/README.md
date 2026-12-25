@@ -59,7 +59,7 @@ version. (Such a line typed into a file starts a new tab at the next run.)
 The program begins in `main.potion`. The tour runs `main` of the first version,
 loads the next one into the running system as `potion start --watch` does, and
 runs its `main`. A version keeps the files it does not write again. A `.sql`
-file is the schema that queries are checked against, and `use PotionWeb;` brings
+file is the schema that queries are checked against, and `use Web;` brings
 in [the web package](../packages/web). `src/parts.rs` has the rules.
 
 Run `prepare` and `check` after a change to the language, the built-in library

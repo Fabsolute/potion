@@ -16,7 +16,7 @@ potion_web = { path = "../web" }
 ## A controller per name
 
 ```potion
-use PotionWeb;
+use Web;
 
 struct Orders(store: server<Store>): Controller {
     export function index(c: Orders, req: Request): Http.Reply {

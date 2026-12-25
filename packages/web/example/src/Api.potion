@@ -1,4 +1,4 @@
-use PotionWeb;
+use Web;
 
 /// `/health`: only `GET /health`.
 struct Health(): Controller {

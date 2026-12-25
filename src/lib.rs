@@ -455,6 +455,14 @@ fn compile_units(
             return Err(u.err(error));
         }
     }
+    // The program's declarations stay out of its packages' namespaces.
+    for u in units.iter().filter(|u| u.package == 0 && !u.lib && !u.module.is_extern_only()) {
+        let name = &u.module.name;
+        if let Some(p) = packages.iter().find(|p| *name == p.namespace() || name.starts_with(&format!("{}.", p.namespace()))) {
+            let message = format!("`{name}` is in namespace `{}`, which is package `{}`'s: give it another namespace", p.namespace(), p.name);
+            return Err(u.err(CompileError::new(message, u.module.span)));
+        }
+    }
     // Shared extern declarations of each package (0: the program), with the
     // given files' own (possibly unsaved) text in place of what is on disk.
     // A package's exported externs are for itself only.
@@ -1726,7 +1734,7 @@ fn check_declaration(
         let mut m = load(name)?;
         // An interface's default bodies are checked in the struct being
         // checked: their calls by full name, as written in the interface's
-        // namespace and `use` lines (`Router` is `PotionWeb.Router`).
+        // namespace and `use` lines (`Router` is `Web.Router`).
         if m.interface.is_some() {
             let externs: Vec<String> = m.externs.iter().map(|e| e.name.clone()).collect();
             let _ = resolve::resolve(

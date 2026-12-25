@@ -258,7 +258,7 @@ fn parse_tokens(tokens: Vec<Token>, lib: bool) -> Result<Module> {
             last.clone()
         };
         p.expect(Tok::Semi)?;
-        // `use PotionWeb as Web;`: a namespace or module by another name.
+        // `use Shop.Web as W;`: a namespace or module by another name.
         if let Some(r) = rename {
             if let Some(prev) = uses.iter().find(|u: &&Use| u.rename.as_deref() == Some(r.as_str())) {
                 return Err(CompileError::new(format!("`{r}` is already a name of `{}` (line {})", prev.path, prev.span.line), span));

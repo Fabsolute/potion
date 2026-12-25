@@ -37,7 +37,7 @@ pub fn candidates_in(module: &Module, reference: &str, file: Option<u32>) -> Vec
     if let Some(ns) = &module.namespace {
         push(format!("{ns}.{reference}"));
     }
-    // `use PotionWeb as Web;`: `Web.Http` is `PotionWeb.Http` (and nothing else).
+    // `use Shop.Web as W;`: `W.Http` is `Shop.Web.Http` (and nothing else).
     if let Some((full, _)) = module.renamed(reference, file) {
         return vec![full];
     }
@@ -68,7 +68,7 @@ pub fn resolve(
     // Extern struct names are global, as extern module names are.
     let extern_structs: Vec<String> = me.visible_extern_structs().map(|s| s.name.clone()).collect();
     let is_extern = |m: &str| is_extern(m) || extern_structs.iter().any(|s| s == m);
-    // `use PotionWeb as Web;`: `Web` must not be a name already in reach.
+    // `use Shop.Web as W;`: `W` must not be a name already in reach.
     for u in &me.uses {
         let Some(alias) = &u.rename else { continue };
         let mut plain = me.clone();

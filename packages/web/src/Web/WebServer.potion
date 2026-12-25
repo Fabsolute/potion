@@ -1,4 +1,4 @@
-namespace PotionWeb;
+namespace Web;
 
 extern elixir module Bandit {
     unchecked function start_link(options: [plug: (Conn, unknown) => Conn, port: int, display_plug: atom, startup_log: #info | bool]): Result<pid<void>, unknown>;
@@ -32,7 +32,7 @@ extern server WebServer(port: int = 4000, handler: Http.Handler) {
         return Bandit.start_link([
             plug: (conn: Conn, options: unknown): Conn => call(handler, conn),
             port: state.port,
-            display_plug: #"Elixir.PotionWeb",
+            display_plug: #"Elixir.Web",
             startup_log: #info,
         ]);
     }

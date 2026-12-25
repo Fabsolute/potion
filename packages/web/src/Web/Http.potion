@@ -1,4 +1,4 @@
-namespace PotionWeb;
+namespace Web;
 
 extern module logger {
     unchecked function info(format: string, args: list<unknown>): unknown;

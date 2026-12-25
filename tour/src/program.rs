@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-/// The package that a program with `use PotionWeb;` gets.
+/// The package that a program with `use Web;` gets.
 const WEB: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/web.rs"));
 
 /// The compiler's answer.
@@ -114,7 +114,7 @@ pub fn run(slot: u32, ebin: &Path, job: Job) -> Result<(), String> {
         let forms = work.join(n.to_string());
         std::fs::create_dir(&forms).map_err(|e| e.to_string())?;
         // (The web package runs along, but is not shown.)
-        let shown = |o: &&potion::CompileOutput| own(o) && (job == Job::Run || !o.module.starts_with("PotionWeb."));
+        let shown = |o: &&potion::CompileOutput| own(o) && (job == Job::Run || !o.module.starts_with("Web."));
         let files = write_forms(outputs.iter().filter(shown), &forms)?;
         if job == Job::Show {
             let rust: Vec<String> = outputs.iter().filter(own).filter_map(|o| Some(own_rust(&o.module, o.rust.as_ref()?))).collect();
@@ -172,7 +172,7 @@ pub fn run(slot: u32, ebin: &Path, job: Job) -> Result<(), String> {
 fn compile(version: &Version, home: &Path, job: Job) -> Result<Vec<potion::CompileOutput>, potion::FileError> {
     let is = |f: &Path, ending: &str| f.to_string_lossy().ends_with(ending);
     let mut sources: Vec<(PathBuf, String)> = version.files.iter().filter(|(f, _)| is(f, ".potion")).cloned().collect();
-    if sources.iter().any(|(_, text)| text.lines().any(|l| l.trim().strip_prefix("use PotionWeb").is_some_and(|l| l.starts_with([';', '.', ' '])))) {
+    if sources.iter().any(|(_, text)| text.lines().any(|l| l.trim().strip_prefix("use Web").is_some_and(|l| l.starts_with([';', '.', ' '])))) {
         sources.extend(WEB.iter().map(|(f, text)| (PathBuf::from(f), text.to_string())));
     }
     let mut schema: Vec<(PathBuf, String)> = version.files.iter().filter(|(f, _)| is(f, ".sql")).cloned().collect();

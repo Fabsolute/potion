@@ -1,4 +1,4 @@
-namespace PotionWeb;
+namespace Web;
 
 /// Sends each request to the controller of its path's first segment.
 module Router {

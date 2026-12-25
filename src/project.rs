@@ -240,9 +240,11 @@ pub const POTION_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 impl Project {
     /// The namespace of a package's declarations: its name in CamelCase
-    /// (`geo_tools` is `GeoTools`).
+    /// (`geo_tools` is `GeoTools`), without a leading `potion_`
+    /// (`potion_postgres` is `Postgres`: on the BEAM its modules are
+    /// `'Potion.Postgres...'` already).
     pub fn namespace(&self) -> String {
-        camel(&self.name)
+        namespace_of(&self.name)
     }
 
     /// The Potion packages this project depends on, and theirs: folders
@@ -281,6 +283,15 @@ impl Project {
             out.push(p);
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
+        // Two packages (or this package and one it uses) in one namespace
+        // would declare the same modules.
+        let mine = self.package.is_some().then_some(self);
+        let all: Vec<&Project> = mine.into_iter().chain(&out).collect();
+        for (i, a) in all.iter().enumerate() {
+            if let Some(b) = all[i + 1..].iter().find(|b| b.namespace() == a.namespace()) {
+                return Err(format!("packages `{}` and `{}` both have namespace `{}`: one of them must be renamed", a.name, b.name, a.namespace()));
+            }
+        }
         Ok(out)
     }
 
@@ -594,6 +605,15 @@ mod tests {
 }
 
 /// `geo_tools` → `GeoTools`.
+/// The namespace of package `name` (see [`Project::namespace`]); the lib's
+/// own package keeps its name.
+pub fn namespace_of(name: &str) -> String {
+    match name.strip_prefix("potion_") {
+        Some(rest) if !rest.trim_matches('_').is_empty() && name != crate::deps::POTION_LIB => camel(rest),
+        _ => camel(name),
+    }
+}
+
 pub fn camel(name: &str) -> String {
     name.split('_')
         .filter(|w| !w.is_empty())

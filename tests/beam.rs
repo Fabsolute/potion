@@ -12961,6 +12961,62 @@ fn potion_doc() {
     assert!(m.doc(m.span).unwrap().starts_with("Areas of plane figures, from their sizes.\n\nEvery function"));
 }
 
+/// A package named `potion_x` has namespace `X`: an extern server named `X`
+/// beside `namespace X;` modules, reached from a project without `use`;
+/// namespaces that meet are errors.
+#[test]
+fn package_namespaces() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let base = out_dir("package-namespaces");
+    let _ = std::fs::remove_dir_all(&base);
+    let write = |path: &str, text: &str| {
+        let path = base.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let package = |name: &str| format!("[project]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[package]\ndescription = \"x\"\nlicenses = [\"Apache-2.0\"]\n");
+    write("potion_pool/potion.toml", &package("potion_pool"));
+    write(
+        "potion_pool/src/Pool.potion",
+        "extern module pg {\n    unchecked function start_link(scope: atom): Result<pid<void>, (#already_started, pid<void>)>;\n    unchecked function which_groups(scope: atom): list<string>;\n}\n\nextern server Pool(size: int = 1) {\n    function start(state: Pool, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(name);\n    export function groups(pool: atom): int -> List.length(pg.which_groups(pool));\n}\n",
+    );
+    write("potion_pool/src/Pool/Query.potion", "namespace Pool;\n\nmodule Query {\n    export function text(): string -> \"select 1\";\n}\n");
+    write("app/potion.toml", "[project]\nname = \"app\"\n\n[dependencies]\npotion_pool = { path = \"../potion_pool\" }\n");
+    write(
+        "app/src/App.potion",
+        "supervisor App {\n    Pool(size: 2) as Db;\n}\n\nmodule Main {\n    export function run(): (string, int) {\n        App.start();\n        return (Pool.Query.text(), App.Db.groups());\n    }\n}\n",
+    );
+    let potion = |dir: &str, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(base.join(dir)).stdin(std::process::Stdio::null()).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let (code, stdout, stderr) = potion("app", &["run", "Main", "run"]);
+    assert_eq!((code, stdout.trim()), (Some(0), r#"{<<"select 1">>,0}"#), "{stderr}");
+    // The project's own declarations stay out of the package's namespace.
+    write("app/src/Mine.potion", "namespace Pool;\n\nmodule Mine {\n    export function f(): int -> 1;\n}\n");
+    let (code, _, stderr) = potion("app", &["check"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("`Pool.Mine` is in namespace `Pool`, which is package `potion_pool`'s: give it another namespace"), "{stderr}");
+    std::fs::remove_file(base.join("app/src/Mine.potion")).unwrap();
+    // Two packages in one namespace.
+    write("pool/potion.toml", &package("pool"));
+    write("pool/src/Pool/Other.potion", "namespace Pool;\n\nmodule Other {\n    export function f(): int -> 1;\n}\n");
+    write("app/potion.toml", "[project]\nname = \"app\"\n\n[dependencies]\npotion_pool = { path = \"../potion_pool\" }\npool = { path = \"../pool\" }\n");
+    let (code, _, stderr) = potion("app", &["check"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("packages `pool` and `potion_pool` both have namespace `Pool`: one of them must be renamed"), "{stderr}");
+    // The rule itself.
+    assert_eq!(potion::project::namespace_of("potion_postgres"), "Postgres");
+    assert_eq!(potion::project::namespace_of("potion_web"), "Web");
+    assert_eq!(potion::project::namespace_of("geo_tools"), "GeoTools");
+    assert_eq!(potion::project::namespace_of("potion_"), "Potion");
+    assert_eq!(potion::project::namespace_of("potion"), "Potion");
+    assert_eq!(potion::project::namespace_of("potion_lib"), "PotionLib");
+}
+
 /// Potion packages: a folder dependency compiled from its sources, the
 /// namespace rule, `potion package` (and `--lib`) for Erlang users, the
 /// Potion a package needs, fetched Hex packages.

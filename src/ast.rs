@@ -884,7 +884,7 @@ impl Module {
     /// `struct`, `server`, `extern server`, `supervisor` or `module`, for
     /// messages.
     /// What `reference` means through `use` lines that rename a namespace
-    /// or module (`use PotionWeb as Web;`: `Web.Http` is `PotionWeb.Http`),
+    /// or module (`use Shop.Web as W;`: `W.Http` is `Shop.Web.Http`),
     /// with the line, or `None`.
     pub fn renamed(&self, reference: &str, file: Option<u32>) -> Option<(String, usize)> {
         self.uses.iter().enumerate().filter(|(_, u)| file.is_none_or(|f| u.span.file == f)).find_map(|(i, u)| {
@@ -947,8 +947,8 @@ pub struct Use {
     /// `use Json.decode;`, `use Json.name as json;`: a function, as
     /// (function, the name it is called by in the file).
     pub function: Option<(String, String)>,
-    /// `use PotionWeb as Web;`, `use PotionWeb.Http as H;`: names that start
-    /// with `Web` (`Web.Http.text`) or are `H` start with `path` instead.
+    /// `use Shop.Web as W;`, `use Shop.Web.Http as H;`: names that start
+    /// with `W` (`W.Http.text`) or are `H` start with `path` instead.
     pub rename: Option<String>,
     pub span: Span,
     pub used: bool,

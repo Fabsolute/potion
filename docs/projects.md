@@ -412,8 +412,18 @@ links = { Source = "https://example.com/geo_tools" }
 - Every module, struct, server, extern server, supervisor and interface of
   package `geo_tools` is in `namespace GeoTools;` (the name in CamelCase) or below
   it (`namespace GeoTools.Shapes;`); one module may instead be named
-  `GeoTools` itself. `check`, `build` and the editor give an error for any
-  other name (the `test/` folder is not checked).
+  `GeoTools` itself (a module, struct, server or extern server: an extern
+  server `Postgres` in package `potion_postgres` is written
+  `Postgres(url: ...)` in a supervisor, with no `use`). `check`, `build` and
+  the editor give an error for any other name (the `test/` folder is not
+  checked).
+- A leading `potion_` is left out of the namespace: package
+  `potion_postgres` is `namespace Postgres;`, `potion_web` is
+  `namespace Web;` (on the BEAM its modules are `'Potion.Web.Http'`
+  already). Its Hex name keeps the `potion_`.
+- Two packages with the same namespace cannot be used together, and a
+  project's own declarations cannot be in a namespace of a package it uses:
+  both are errors.
 
 A Potion project depends on a package in a folder, or on Hex:
 

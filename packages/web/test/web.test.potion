@@ -1,4 +1,4 @@
-use PotionWeb;
+use Web;
 
 extern module binary {
     function copy(text: string, times: int): string;

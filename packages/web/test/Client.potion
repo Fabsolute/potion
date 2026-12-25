@@ -1,6 +1,6 @@
 // An HTTP client for the tests (OTP's httpc), and the controllers they
 // send requests to.
-use PotionWeb;
+use Web;
 
 extern module httpc {
     unchecked function request(method: atom, request: unknown, http_options: list<unknown>, options: list<unknown>): unknown;

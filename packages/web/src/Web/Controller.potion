@@ -1,4 +1,4 @@
-namespace PotionWeb;
+namespace Web;
 
 /// The requests for one name of a router's (`"orders"`): a struct that
 /// implements it writes the functions it answers, and the others give a
