@@ -4,6 +4,10 @@
   "module" @context
   name: (identifier) @name) @item
 
+(module_declaration
+  "module" @context
+  name: (string) @name) @item
+
 (config_block
   (config) @name) @item
 
