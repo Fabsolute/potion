@@ -186,6 +186,7 @@ pub fn code_paths(project: &Project) -> Result<Vec<PathBuf>, String> {
 }
 
 /// Elixir's standard library `ebin` directories, if Elixir is installed.
+/// (`eex` too: Plug needs it.)
 pub fn elixir_paths() -> Vec<PathBuf> {
     let elixir = std::env::var("ELIXIR").unwrap_or_else(|_| "elixir".to_string());
     let Ok(out) = Command::new(elixir).args(["-e", "IO.puts(:code.lib_dir(:elixir))"]).output() else {
@@ -193,7 +194,7 @@ pub fn elixir_paths() -> Vec<PathBuf> {
     };
     let lib = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
     let Some(root) = lib.parent() else { return Vec::new() };
-    ["elixir", "logger"].iter().map(|a| root.join(a).join("ebin")).filter(|p| p.is_dir()).collect()
+    ["elixir", "logger", "eex"].iter().map(|a| root.join(a).join("ebin")).filter(|p| p.is_dir()).collect()
 }
 
 #[cfg(test)]
@@ -209,5 +210,17 @@ mod tests {
         assert!(exs.contains("lockfile: \"/x/_build/deps/mix.lock\""), "{exs}");
         p.dependencies.insert("Bad-Name".into(), "1.0.0".into());
         assert!(mix_exs(&p).unwrap_err().contains("not a Hex package name"));
+    }
+
+    #[test]
+    fn elixir_paths_have_eex() {
+        // Plug's application lists `eex`: without it on the path, a project
+        // on Bandit or Plug does not start.
+        let paths = elixir_paths();
+        if paths.is_empty() {
+            return; // no Elixir here
+        }
+        let names: Vec<String> = paths.iter().map(|p| p.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["elixir", "logger", "eex"]);
     }
 }
