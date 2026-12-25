@@ -195,7 +195,8 @@ into one crate per module under `_build/native/<Module>/`:
 - `potion.toml` is read with `serde` and `toml`; unknown keys are errors.
 - Hex packages: the compiler writes a hidden Mix project to
   `_build/deps/mix.exs` whose lock file is `_build/deps/mix.lock`, written
-  from the Hex section of `potion.lock` and read back after Mix runs, and
+  from the Hex section of `potion.lock` (Mix evaluates its lock file, so
+  from the values read there, never the text) and read back after Mix runs, and
   runs `mix deps.get` and `mix deps.compile` with `MIX_ENV=prod`. A stamp file
   skips this when nothing changed.
 - Rust crates: the Rust section of `potion.lock` is each NIF crate's

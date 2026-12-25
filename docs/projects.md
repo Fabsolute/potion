@@ -369,7 +369,9 @@ so Elixir must be installed.
   Commit it. The same file pins the [Rust crates](#rust-dependencies) in a
   section of its own, so changing one kind of dependency never moves the
   other. A `potion.lock` in Mix's own format (from before Rust crates) still
-  works and is rewritten on the next change.
+  works and is rewritten on the next change. Only what Mix records of a
+  resolved package (name, version, checksums, build tools, dependencies)
+  is taken from the file; anything else in it is an error.
 - `potion build` and `potion run` fetch missing packages first.
   `potion deps` fetches and compiles them; `potion deps update` moves to the
   newest versions the requirements allow.

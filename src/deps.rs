@@ -156,7 +156,7 @@ pub fn ensure(project: &Project, fetch: Fetch) -> Result<Vec<PathBuf>, String> {
         Fetch::UpdateAll => run_mix(project, &["deps.update", "--all"])?,
     }
     run_mix(project, &["deps.compile"])?;
-    lock.set_mix_lock(&std::fs::read_to_string(&mix_lock).unwrap_or_default());
+    lock.set_mix_lock(&std::fs::read_to_string(&mix_lock).unwrap_or_default()).map_err(|e| format!("{}: {e}", mix_lock.display()))?;
     lock.write(&project.root)?;
     let stamp = format!("{exs}\n{}", lock.mix_lock());
     std::fs::write(&stamp_path, stamp).map_err(|e| e.to_string())?;

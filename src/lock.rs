@@ -22,6 +22,11 @@
 //! ...
 //! ```
 //!
+//! Mix evaluates its lock file as Elixir code, and `potion.lock` comes with
+//! the project, whoever wrote it. So an entry is never copied: it is read
+//! as what Mix records of a resolved package (see [`HexEntry`]), and
+//! `mix.lock` is written from the values read. Anything else is an error.
+//!
 //! A `potion.lock` from before Rust crates (Mix's own format, `%{ ... }`) is
 //! read as the Hex section and rewritten in this format on the next change.
 
@@ -54,7 +59,7 @@ impl Lock {
 
     pub fn parse(text: &str) -> Result<Lock, String> {
         if text.trim_start().starts_with("%{") {
-            return Ok(Lock { hex: hex_entries(text), rust: toml::Table::new() });
+            return Ok(Lock { hex: hex_entries(text)?, rust: toml::Table::new() });
         }
         let mut table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
         let mut section = |name: &str| match table.remove(name) {
@@ -62,7 +67,11 @@ impl Lock {
             None => Ok(toml::Table::new()),
             Some(_) => Err(format!("`{name}` must be a table")),
         };
-        Ok(Lock { hex: section("hex")?, rust: section("rust")? })
+        let mut hex = section("hex")?;
+        for (name, entry) in hex.iter_mut() {
+            *entry = toml::Value::String(hex_entry(name, entry.as_str().unwrap_or_default())?);
+        }
+        Ok(Lock { hex, rust: section("rust")? })
     }
 
     pub fn render(&self) -> String {
@@ -107,8 +116,9 @@ impl Lock {
     }
 
     /// Replaces the Hex section with the entries of a `mix.lock`.
-    pub fn set_mix_lock(&mut self, mix_lock: &str) {
-        self.hex = hex_entries(mix_lock);
+    pub fn set_mix_lock(&mut self, mix_lock: &str) -> Result<(), String> {
+        self.hex = hex_entries(mix_lock)?;
+        Ok(())
     }
 
     /// The Rust section as a `Cargo.lock`, `None` if it is empty.
@@ -134,23 +144,181 @@ impl Lock {
 }
 
 /// The entries of a `mix.lock`: one `"name": {...},` per line.
-fn hex_entries(mix_lock: &str) -> toml::Table {
+fn hex_entries(mix_lock: &str) -> Result<toml::Table, String> {
     let mut out = toml::Table::new();
     for line in mix_lock.lines() {
         let line = line.trim();
         let Some(rest) = line.strip_prefix('"') else { continue };
         let Some((name, entry)) = rest.split_once("\": ") else { continue };
         let entry = entry.strip_suffix(',').unwrap_or(entry);
-        out.insert(name.to_string(), toml::Value::String(entry.to_string()));
+        out.insert(name.to_string(), toml::Value::String(hex_entry(name, entry)?));
     }
-    out
+    Ok(out)
+}
+
+/// The entry of the package `name`, read and written again.
+fn hex_entry(name: &str, text: &str) -> Result<String, String> {
+    let entry = if is_name(name) { HexEntry::read(text) } else { None };
+    entry.map(|e| e.render()).ok_or_else(|| {
+        format!(
+            "the entry {name:?} of the Hex packages is not one that Mix makes for a resolved package. Take it out and run `potion deps`, which resolves the package again"
+        )
+    })
+}
+
+/// What Mix records of a resolved Hex package: `{:hex, :jason, "1.4.5",
+/// "<checksum>", [:mix], [<dependencies>], "hexpm", "<checksum>"}`.
+struct HexEntry {
+    package: String,
+    version: String,
+    /// Of the package's contents.
+    inner: String,
+    /// The build tools it can be built with.
+    managers: Vec<String>,
+    dependencies: Vec<HexDependency>,
+    repo: String,
+    /// Of the whole tarball.
+    outer: String,
+}
+
+/// `{:decimal, "~> 1.0", [hex: :decimal, repo: "hexpm", optional: true]}`
+struct HexDependency {
+    app: String,
+    requirement: String,
+    package: String,
+    repo: String,
+    optional: bool,
+}
+
+/// A package's or an application's name, also as an Elixir atom.
+fn is_name(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_lowercase()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_version(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_digit()) && s.chars().all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
+}
+
+fn is_requirement(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || " .-+<>=~!&|".contains(c))
+}
+
+fn is_checksum(s: &str) -> bool {
+    s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// `hexpm`, `hexpm:my_organization`
+fn is_repo(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_-:.".contains(c))
+}
+
+impl HexEntry {
+    /// `None` if `text` is anything else.
+    fn read(text: &str) -> Option<HexEntry> {
+        let mut r = Reader(text.trim());
+        r.take("{:hex,")?;
+        let package = r.atom()?;
+        r.take(",")?;
+        let version = r.string(is_version)?;
+        r.take(",")?;
+        let inner = r.string(is_checksum)?;
+        r.take(",")?;
+        let managers = r.list(Reader::atom)?;
+        r.take(",")?;
+        let dependencies = r.list(|r| {
+            r.take("{")?;
+            let app = r.atom()?;
+            r.take(",")?;
+            let requirement = r.string(is_requirement)?;
+            r.take(",")?;
+            r.take("[")?;
+            r.take("hex:")?;
+            let package = r.atom()?;
+            r.take(",")?;
+            r.take("repo:")?;
+            let repo = r.string(is_repo)?;
+            r.take(",")?;
+            r.take("optional:")?;
+            let optional = r.take("true").is_some();
+            if !optional {
+                r.take("false")?;
+            }
+            r.take("]")?;
+            r.take("}")?;
+            Some(HexDependency { app, requirement, package, repo, optional })
+        })?;
+        r.take(",")?;
+        let repo = r.string(is_repo)?;
+        r.take(",")?;
+        let outer = r.string(is_checksum)?;
+        r.take("}")?;
+        r.0.is_empty().then_some(HexEntry { package, version, inner, managers, dependencies, repo, outer })
+    }
+
+    /// As Mix writes it.
+    fn render(&self) -> String {
+        let managers: Vec<String> = self.managers.iter().map(|m| format!(":{m}")).collect();
+        let dependencies: Vec<String> = self
+            .dependencies
+            .iter()
+            .map(|d| format!("{{:{}, \"{}\", [hex: :{}, repo: \"{}\", optional: {}]}}", d.app, d.requirement, d.package, d.repo, d.optional))
+            .collect();
+        format!(
+            "{{:hex, :{}, \"{}\", \"{}\", [{}], [{}], \"{}\", \"{}\"}}",
+            self.package,
+            self.version,
+            self.inner,
+            managers.join(", "),
+            dependencies.join(", "),
+            self.repo,
+            self.outer
+        )
+    }
+}
+
+/// The rest of an entry's text.
+struct Reader<'a>(&'a str);
+
+impl Reader<'_> {
+    /// `what`, and the space after it.
+    fn take(&mut self, what: &str) -> Option<()> {
+        self.0 = self.0.strip_prefix(what)?.trim_start();
+        Some(())
+    }
+
+    fn atom(&mut self) -> Option<String> {
+        let rest = self.0.strip_prefix(':')?;
+        let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(rest.len());
+        let (name, rest) = rest.split_at(end);
+        self.0 = rest.trim_start();
+        is_name(name).then(|| name.to_string())
+    }
+
+    fn string(&mut self, ok: fn(&str) -> bool) -> Option<String> {
+        let (text, rest) = self.0.strip_prefix('"')?.split_once('"')?;
+        self.0 = rest.trim_start();
+        ok(text).then(|| text.to_string())
+    }
+
+    fn list<T>(&mut self, item: impl Fn(&mut Self) -> Option<T>) -> Option<Vec<T>> {
+        self.take("[")?;
+        let mut out = Vec::new();
+        while self.take("]").is_none() {
+            if !out.is_empty() {
+                self.take(",")?;
+            }
+            out.push(item(self)?);
+        }
+        Some(out)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const MIX: &str = "%{\n  \"jason\": {:hex, :jason, \"1.4.5\", \"abc\", [:mix], [{:decimal, \"~> 1.0\", [hex: :decimal, repo: \"hexpm\", optional: true]}], \"hexpm\", \"def\"},\n  \"jsx\": {:hex, :jsx, \"3.1.0\", \"x\", [:rebar3], [], \"hexpm\", \"y\"},\n}\n";
+    // (Checksums as long as real ones.)
+    const MIX: &str = "%{\n  \"jason\": {:hex, :jason, \"1.4.5\", \"a123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\", [:mix], [{:decimal, \"~> 1.0\", [hex: :decimal, repo: \"hexpm\", optional: true]}], \"hexpm\", \"d123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\n  \"jsx\": {:hex, :jsx, \"3.1.0\", \"e123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\", [:rebar3], [], \"hexpm\", \"f123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\n}\n";
 
     const CARGO: &str = "# This file is automatically @generated by Cargo.\nversion = 4\n\n[[package]]\nname = \"libm\"\nversion = \"0.2.15\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"f9fbbcab51052fe104eb5e5d351cf728d30a5be1fe14d9be8a3b097481fb97de\"\n\n[[package]]\nname = \"potion_nif_main\"\nversion = \"0.1.0\"\ndependencies = [\n \"libm\",\n]\n";
 
@@ -178,8 +346,53 @@ mod tests {
         assert_eq!(back.rust, again.rust);
         // Changing one section keeps the other.
         let mut hex_only = again.clone();
-        hex_only.set_mix_lock("%{\n  \"jsx\": {:hex, :jsx, \"3.1.0\", \"x\", [:rebar3], [], \"hexpm\", \"y\"},\n}\n");
+        hex_only.set_mix_lock("%{\n  \"jsx\": {:hex, :jsx, \"3.1.0\", \"e123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\", [:rebar3], [], \"hexpm\", \"f123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\n}\n").unwrap();
         assert_eq!(hex_only.rust, again.rust);
         assert_eq!(hex_only.hex.len(), 1);
+    }
+
+    #[test]
+    fn only_resolved_packages_reach_mix() {
+        let sum = "0123456789abcdef".repeat(4);
+        let good = format!("{{:hex, :jason, \"1.4.5\", \"{sum}\", [:mix], [], \"hexpm\", \"{sum}\"}}");
+        let lock = |name: &str, entry: &str| {
+            let mut hex = toml::Table::new();
+            hex.insert(name.to_string(), toml::Value::String(entry.to_string()));
+            Lock { hex, rust: toml::Table::new() }.render()
+        };
+        assert_eq!(Lock::parse(&lock("jason", &good)).unwrap().mix_lock(), format!("%{{\n  \"jason\": {good},\n}}\n"));
+        // Spaces are Potion's own, whatever the file has.
+        assert_eq!(Lock::parse(&lock("jason", &good.replace(", ", ",  "))).unwrap().mix_lock(), format!("%{{\n  \"jason\": {good},\n}}\n"));
+        let code = "System.cmd(\"touch\", [\"/tmp/x\"])";
+        for (name, entry) in [
+            ("jason", code.to_string()),
+            ("jason", format!("{good}, \"x\": {code}")),
+            ("jason", good.replace("[:mix]", &format!("[{code}]"))),
+            ("jason", good.replace("[:mix]", ":mix")),
+            ("jason", good.replace("1.4.5", "1.4.5#{System.halt()}")),
+            ("jason", good.replace("[], ", &format!("[{{:decimal, \"~> 1.0#{{{}}}\", [hex: :decimal, repo: \"hexpm\", optional: true]}}], ", "System.halt()"))),
+            ("jason", good.replace("\"hexpm\"", "\"hexpm\\\"")),
+            ("jason", good.replacen(&sum, "abc", 1)),
+            ("jason", good.replace(":jason", ":\"jason\"")),
+            ("jason", format!("{{:git, \"https://example.com/x\", \"{sum}\", []}}")),
+            ("jason", String::new()),
+            ("x\": System.halt(), \"y", good.clone()),
+        ] {
+            let e = Lock::parse(&lock(name, &entry)).unwrap_err();
+            assert!(e.contains("is not one that Mix makes for a resolved package"), "{entry}: {e}");
+        }
+        // The old format, and what Mix wrote, are read the same way.
+        assert!(Lock::parse(&format!("%{{\n  \"jason\": {code},\n}}\n")).is_err());
+        assert!(Lock::default().set_mix_lock(&format!("%{{\n  \"jason\": {code},\n}}\n")).is_err());
+    }
+
+    #[test]
+    fn the_repositorys_locks_come_out_as_mix_wrote_them() {
+        for file in ["packages/web/potion.lock", "packages/postgres/potion.lock"] {
+            let text = std::fs::read_to_string(file).unwrap();
+            let lock = Lock::parse(&text).unwrap();
+            assert!(!lock.hex.is_empty());
+            assert_eq!(lock.render(), text, "{file}");
+        }
     }
 }
