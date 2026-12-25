@@ -3660,8 +3660,29 @@ and tier = ${tier} and tier = any(${tiers}) and ${maybe}::tier[] is not null";
         "${p7}",
         "the parts merged into this query can make more than 64 statements",
     );
-    // A merge the check cannot follow, or an `unchecked` part: not checked.
-    assert!(checked("module C {\n    export function f(q: Sql): Sql { return sql\"select nmae from users ${q}\"; }\n}\n").is_ok());
+    // A merge the check cannot follow is an error, at the merged value.
+    let lost = "Potion cannot tell which statement this query makes, so it cannot check it against the schema: the part merged here is";
+    error_at("module C {\n    export function f(q: Sql): Sql { return sql\"select nmae from users ${q}\"; }\n}\n", "q}", &format!("{lost} the parameter `q`, whose queries are in the callers"));
+    error_at(
+        "module C {\n    function p(): Sql -> unchecked sql\"limit 1\";\n    export function f(): Sql { return sql\"select id from users ${p()}\"; }\n}\n",
+        "p()}",
+        &format!("{lost} what a call gives"),
+    );
+    error_at(
+        "module C {\n    export function f(flag: bool): Sql {\n        let p = unchecked sql\"\";\n        if (flag) {\n            p = unchecked sql\"limit 1\";\n        }\n        return sql\"select id from users ${p}\";\n    }\n}\n",
+        "p}",
+        &format!("{lost} `p`, which is not a `const` of queries used only in `${{...}}`s"),
+    );
+    // Inside a part, and chosen with `?:`.
+    error_at("module C {\n    export function f(q: Sql, flag: bool): Sql { return sql\"select id from users ${flag ? q : sql\"\"}\"; }\n}\n", "q :", &format!("{lost} the parameter `q`"));
+    error_at(
+        "module C {\n    export function f(q: Sql): Sql {\n        const w = sql\"where ${q}\";\n        return sql\"select id from users ${w}\";\n    }\n}\n",
+        "q}",
+        &format!("{lost} the parameter `q`"),
+    );
+    // With `unchecked`, on the query or on one of its parts: not checked.
+    assert!(checked("module C {\n    export function f(q: Sql): Sql { return unchecked sql\"select nmae from users ${q}\"; }\n}\n").is_ok());
+    assert!(checked("module C {\n    export function f(q: Sql): Sql {\n        const w = unchecked sql\"where ${q}\";\n        return sql\"select nmae from users ${w}\";\n    }\n}\n").is_ok());
     assert!(checked("module C {\n    export function f(): Sql {\n        const p = unchecked sql\"tablesample system (1)\";\n        return sql\"select id from users ${p}\";\n    }\n}\n").is_ok());
     // The columns of each whole query are kept, for what reads its rows.
     let kept = potion::Options { keep_ast: true, ..options.clone() };

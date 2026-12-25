@@ -6,9 +6,9 @@
 //! of literals), or as the value of a `const` used only in `${...}`s of
 //! the same function. Every other literal is a whole query. Each way its
 //! parts can be put together (at most [`MAX_VARIANTS`]) is checked as one
-//! statement, and all of them give the same columns. A query with a merge
-//! the checker cannot follow (a `Sql` parameter, a call, a `let`), or with
-//! an `unchecked` part, is not checked.
+//! statement, and all of them give the same columns. A merge the checker
+//! cannot follow (a `Sql` parameter, a call, a `let`) is an error, unless
+//! the query or one of its parts is `unchecked`, which is not checked.
 
 use std::collections::HashMap;
 
@@ -27,6 +27,8 @@ pub const MAX_VARIANTS: usize = 64;
 enum Bind {
     /// A `const` whose value is queries: its index.
     Query(usize),
+    /// A parameter of the function.
+    Param,
     Other,
 }
 
@@ -73,7 +75,7 @@ struct Walk<'b> {
 pub fn check_function(params: &[&str], body: &mut [Stmt], known: &Known, types: &super::Types) -> Result<()> {
     let mut columns: HashMap<Span, Vec<Output>> = HashMap::new();
     {
-        let mut walk = Walk { frames: vec![params.iter().map(|p| (*p, Bind::Other)).collect()], consts: Vec::new(), names: HashMap::new(), roots: Vec::new() };
+        let mut walk = Walk { frames: vec![params.iter().map(|p| (*p, Bind::Param)).collect()], consts: Vec::new(), names: HashMap::new(), roots: Vec::new() };
         walk.stmts(body);
         let mut roots = std::mem::take(&mut walk.roots);
         for c in &walk.consts {
@@ -298,43 +300,52 @@ impl<'b> Walk<'b> {
         self.frames.pop();
     }
 
-    /// The literals a merged value can be; `false`: it cannot be followed.
-    fn alternatives(&self, e: &'b Expr, out: &mut Vec<&'b Expr>, depth: usize) -> bool {
+    /// The literals a merged value can be; `Err`: it cannot be followed,
+    /// what it is and where.
+    fn alternatives(&self, e: &'b Expr, out: &mut Vec<&'b Expr>, depth: usize) -> std::result::Result<(), (String, Span)> {
         if depth > 32 {
-            return false;
+            return Err(("merged too deep to follow".into(), e.span));
         }
         match &e.kind {
             ExprKind::Sql(_) => {
                 out.push(e);
-                true
+                Ok(())
             }
-            ExprKind::Cond(_, a, b) => self.alternatives(a, out, depth + 1) && self.alternatives(b, out, depth + 1),
+            ExprKind::Cond(_, a, b) => {
+                self.alternatives(a, out, depth + 1)?;
+                self.alternatives(b, out, depth + 1)
+            }
             ExprKind::Match(_, arms) => {
                 let mut any = false;
                 for arm in arms {
                     // A block arm leaves the function: it gives no value.
                     if let ArmBody::Expr(x) = &arm.body {
                         any = true;
-                        if !self.alternatives(x, out, depth + 1) {
-                            return false;
-                        }
+                        self.alternatives(x, out, depth + 1)?;
                     }
                 }
-                any
+                if any {
+                    Ok(())
+                } else {
+                    Err(("a `match` whose arms give no query".into(), e.span))
+                }
             }
-            ExprKind::Var(_) => match self.names.get(&(e as *const Expr)) {
+            ExprKind::Var(n) => match self.names.get(&(e as *const Expr)) {
                 Some(Bind::Query(id)) => self.alternatives(self.consts[*id].value, out, depth + 1),
-                _ => false,
+                Some(Bind::Param) => Err((format!("the parameter `{n}`, whose queries are in the callers"), e.span)),
+                _ => Err((format!("`{n}`, which is not a `const` of queries used only in `${{...}}`s"), e.span)),
             },
-            _ => false,
+            ExprKind::Call(..) | ExprKind::RemoteCall(..) | ExprKind::ExternCall(..) | ExprKind::MethodCall(..) | ExprKind::ServerCall(..) => Err(("what a call gives".into(), e.span)),
+            _ => Err(("not written in the query".into(), e.span)),
         }
     }
 
-    /// The statements a literal makes, each as its pieces; `None`: one of
-    /// its merges cannot be followed, or a part is `unchecked`.
-    fn variants(&self, e: &'b Expr, depth: usize) -> Result<Option<Vec<Vec<Bit<'b>>>>> {
+    /// The statements a literal makes, each as its pieces; `None`: a part
+    /// is `unchecked`. The first merge that cannot be followed goes in
+    /// `lost` (what it is, and where), and gives no pieces.
+    fn variants(&self, e: &'b Expr, depth: usize, lost: &mut Option<(String, Span)>) -> Result<Option<Vec<Vec<Bit<'b>>>>> {
         let ExprKind::Sql(lit) = &e.kind else { return Ok(None) };
-        if lit.unchecked || depth > 32 {
+        if lit.unchecked {
             return Ok(None);
         }
         let mut variants: Vec<Vec<Bit<'b>>> = vec![Vec::new()];
@@ -353,12 +364,13 @@ impl<'b> Walk<'b> {
                 }
                 SqlPiece::Value { value, at, merge: true, .. } => {
                     let mut alternatives = Vec::new();
-                    if !self.alternatives(value, &mut alternatives, 0) {
-                        return Ok(None);
+                    if let Err((what, span)) = self.alternatives(value, &mut alternatives, 0) {
+                        lost.get_or_insert((what, span));
+                        continue;
                     }
                     let mut options: Vec<Vec<Bit<'b>>> = Vec::new();
                     for a in alternatives {
-                        match self.variants(a, depth + 1)? {
+                        match self.variants(a, depth + 1, lost)? {
                             Some(vs) => options.extend(vs),
                             None => return Ok(None),
                         }
@@ -379,7 +391,16 @@ impl<'b> Walk<'b> {
     /// Checks a whole query, each way its parts can be put together: its
     /// columns (`None`: it is not checked).
     fn check(&self, root: &'b Expr, known: &Known, types: &super::Types) -> Result<Option<Vec<Output>>> {
-        let Some(variants) = self.variants(root, 0)? else { return Ok(None) };
+        let mut lost = None;
+        let Some(variants) = self.variants(root, 0, &mut lost)? else { return Ok(None) };
+        if let Some((what, place)) = lost {
+            return Err(CompileError::new(
+                format!(
+                    "Potion cannot tell which statement this query makes, so it cannot check it against the schema: the part merged here is {what}. Write the parts in the query (`${{c ? sql\"...\" : sql\"...\"}}`) or in a `const` used only in `${{...}}`s, or write the query as `unchecked sql\"...\"`, which is not checked"
+                ),
+                place,
+            ));
+        }
         let mut columns: Option<Vec<Output>> = None;
         for v in &variants {
             let statement = Statement::new(v);

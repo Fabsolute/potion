@@ -37,9 +37,7 @@ module Task {
     export inline function await_within<T>(t: task<T>, ms: int): Option<T> -> Run.await_within(t, ms);
 
     /// Stops the task (a finished one too); awaiting it then raises.
-    export inline function stop<T>(t: task<T>) {
-        Run.stop(t);
-    }
+    export inline function stop<T>(t: task<T>) -> Run.stop(t);
 
     /// `f` of each element, all in parallel; the results in order. The
     /// first element whose `f` fails (in list order) raises here, and the

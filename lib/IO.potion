@@ -6,12 +6,8 @@ extern module io {
 /// value into a string first: `IO.println("${count} cups")`.
 module IO {
     /// Prints `text` as it is.
-    export inline function print(text: string) {
-        io.put_chars(text);
-    }
+    export inline function print(text: string) -> io.put_chars(text);
 
     /// Prints `text` and ends the line.
-    export inline function println(text: string) {
-        io.put_chars("${text}\n");
-    }
+    export inline function println(text: string) -> io.put_chars("${text}\n");
 }

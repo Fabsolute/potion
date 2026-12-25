@@ -374,8 +374,33 @@ value of a `const` of the same function that is used only in `${...}`s: it
 is checked where it is merged. Every other literal is a whole query. So a
 part returned from a function, kept in a `let`, or used elsewhere is
 checked as a statement, which it is not: write it as `unchecked sql"..."`.
-A query with a merge the check cannot follow (a `Sql` parameter, a call)
-is not checked.
+
+A merge the check cannot follow, a `Sql` parameter, a call or a `let`, is
+an error: which statement the query makes cannot be told. Write its parts
+in the query or in a `const`, or write the query (or one of its parts) as
+`unchecked sql"..."`, which is then not checked:
+
+```potion
+// error: Potion cannot tell which statement this query makes, so it cannot check it against the schema: the part merged here is the parameter `order`
+module Lists {
+    export function people(order: Sql): Sql {
+        return sql"select id, name from users ${order}";
+    }
+}
+```
+
+```potion
+module Lists {
+    // A part made elsewhere: neither the part nor the query is checked.
+    export function by_name(): Sql -> unchecked sql"order by name";
+
+    export function people(order: Sql): Sql {
+        return unchecked sql"select id, name from users ${order}";
+    }
+
+    export function named(): Sql -> people(by_name());
+}
+```
 
 ### Functions and types the schema does not make
 
