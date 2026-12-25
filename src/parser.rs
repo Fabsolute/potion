@@ -3412,14 +3412,28 @@ impl Parser {
             // type `(int, string) => bool`; `((int) => int)` groups.
             let mut items = Vec::new();
             let mut comma = false;
+            let mut rest = None;
             while *self.peek() != Tok::RParen {
-                items.push(self.ty()?);
+                // `(..., Request) => Reply`: any further parameters.
+                if *self.peek() == Tok::Ellipsis {
+                    let at = self.advance().span;
+                    if rest.is_some() {
+                        return Err(CompileError::new("a function type has at most one `...`", at));
+                    }
+                    rest = Some(at);
+                    items.push(Type::Rest);
+                } else {
+                    items.push(self.ty()?);
+                }
                 comma = self.eat(&Tok::Comma);
                 if !comma {
                     break;
                 }
             }
             self.expect(Tok::RParen)?;
+            if let (Some(at), false) = (rest, *self.peek() == Tok::FatArrow) {
+                return Err(CompileError::new("`...` stands for parameters of a function type, as in `(..., Request) => Reply`", at));
+            }
             if self.eat(&Tok::FatArrow) {
                 if items.contains(&Type::Void) {
                     return Err(CompileError::new("a function cannot take a `void` parameter", span));

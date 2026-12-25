@@ -6987,6 +6987,65 @@ module More {
 }
 
 #[test]
+fn rest_function_types() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // Functions with other parameters before the `...` part, lambdas, a
+    // list of `(...) => unknown`, and Erlang calling them.
+    let source = r#"struct Route(name: string, handler: (..., string) => int);
+
+module Rest {
+    function one(s: string): int -> String.length(s);
+    function three(n: int, flag: bool, s: string): int -> n + String.length(s);
+    function nothing(): void { }
+
+    export function routes(): list<Route> {
+        return [
+            Route("one", one),
+            Route("three", three),
+            Route("lambda", (a: int, s: string) => a * String.length(s)),
+        ];
+    }
+
+    export function arity(r: Route): int {
+        const (_, n) = erlang.fun_info(r.handler, #arity);
+        return n;
+    }
+
+    export function any(): list<(...) => unknown> -> [one, three, nothing, (x: int) => x];
+
+    export function apply3(r: Route): int -> erlang.apply(r.handler, [2, true, "abc"]);
+}
+
+extern module erlang {
+    function apply(f: (...) => unknown, args: list<unknown>): int;
+    function fun_info(f: (...) => unknown, item: #arity): (#arity, int);
+}
+"#;
+    let dir = out_dir("rest_types");
+    build_files(&[("Rest.potion", source)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["[1,3,2] =:= [ 'Potion.Rest':arity(R) || R <- 'Potion.Rest':routes()]", "5 =:= 'Potion.Rest':apply3(lists:nth(2, 'Potion.Rest':routes()))", "4 =:= length('Potion.Rest':any())"]);
+    let route = "struct Route(name: string, handler: (..., string) => int);\n";
+    for (src, want) in [
+        ("module M { export function f(r: Route): int { const h = r.handler; return h(\"x\"); } }", "`h` is a `(..., string) => int`: a function type with `...` does not say what to pass, so it cannot be called from Potion"),
+        ("module M { export function f(g: (...) => int): int -> g(1); }", "cannot be called from Potion"),
+        ("module M { export function f(r: Route): (string) => int -> r.handler; }", "type mismatch: expected `(string) => int`, found `(..., string) => int`"),
+        ("module M { export function f(g: (...) => int): (int) => int -> g; }", "type mismatch: expected `(int) => int`, found `(...) => int`"),
+        ("module M { export function f(): Route -> Route(\"a\", (s) => 1); }", "a lambda given for `(..., string) => int` writes the types of its parameters"),
+        ("module M { export function f(): (..., ...) => int -> f; }", "a function type has at most one `...`"),
+        ("module M { export function f(x: (int, ...)): int -> 1; }", "`...` stands for parameters of a function type"),
+        ("module M { export pure function f(x: (...) => int): int -> 1; }", "a function type with `...` (`(...) => int`) cannot be used in a pure function"),
+        ("module M { export function f(): Route -> Route(\"a\", (n: int) => n); }", "type mismatch: expected `(..., string) => int`, found `(int) => int`"),
+        ("module M { function two(): string -> \"\"; export function f(): (...) => int -> two; }", "type mismatch: expected `(...) => int`, found `() => string`"),
+    ] {
+        let message = compile_error(&[("M.potion", &format!("{route}{src}"))], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
+}
+
+#[test]
 fn topics_on_all_nodes() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

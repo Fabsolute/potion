@@ -693,6 +693,11 @@ fn used_function(file: u32, name: &str) -> Option<(String, String)> {
     })
 }
 
+/// The error of calling a value of a function type with `...`.
+fn rest_call(name: &str, t: &Type, span: Span) -> CompileError {
+    CompileError::new(format!("`{name}` is a `{t}`: a function type with `...` does not say what to pass, so it cannot be called from Potion (it can be stored, passed on, and given to Erlang or Elixir)"), span)
+}
+
 /// Whether `name` in file `file` is a used function (`use Json.decode;`).
 fn is_used_function(file: u32, name: &str) -> bool {
     FN_USES.with(|u| u.borrow().iter().any(|(f, alias, ..)| *f == file && alias == name))
@@ -3775,6 +3780,9 @@ impl FnCtx<'_> {
                 let Type::Fn(ps, ret) = &t else {
                     return Err(CompileError::new(format!("`{name}` is a `{t}`, not a function"), span));
                 };
+                if ps.contains(&Type::Rest) {
+                    return Err(rest_call(name, &t, span));
+                }
                 if ps.len() != args.len() {
                     return Err(CompileError::new(
                         format!("`{name}` takes {} argument(s) but {} were given", ps.len(), args.len()),
@@ -6967,7 +6975,11 @@ impl FnCtx<'_> {
             return Err(CompileError::new("cannot use lambdas or function values in a pure function yet", span));
         }
         let ExprKind::Lambda(lam) = &mut e.kind else { unreachable!() };
+        // A lambda given for `(..., Request) => Reply` writes its
+        // parameters' types.
+        let rest = expected.filter(|t| matches!(t, Type::Fn(ps, _) if ps.contains(&Type::Rest)));
         let (exp_params, exp_ret) = match expected {
+            Some(Type::Fn(ps, r)) if ps.contains(&Type::Rest) => (None, Some((**r).clone()).filter(|r| !r.is_unknown())),
             Some(Type::Fn(ps, r)) if ps.len() == lam.params.len() => (Some(ps.clone()), Some((**r).clone())),
             _ => (None, None),
         };
@@ -6980,6 +6992,12 @@ impl FnCtx<'_> {
                     Some(t) if !has_unknown_var(&t) => {
                         *ty = Some(t.clone());
                         t
+                    }
+                    _ if rest.is_some() => {
+                        return Err(CompileError::new(
+                            format!("a lambda given for `{}` writes the types of its parameters: `({name}: int) => ...`", rest.unwrap()),
+                            *pspan,
+                        ))
                     }
                     _ => {
                         return Err(CompileError::new(
@@ -9232,7 +9250,10 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
             Ok(())
         }
         Type::String | Type::Bytes => Ok(()),
-        Type::Map(..) | Type::Fn(..) | Type::Interface(..) | Type::Native(..) | Type::Named(..) | Type::Pattern(..) => not_yet(t),
+        Type::Fn(ps, _) if ps.contains(&Type::Rest) => {
+            Err(CompileError::new(format!("a function type with `...` (`{t}`) cannot be used in a pure function: it is not called from Potion (in `{name}`)"), span))
+        }
+        Type::Map(..) | Type::Fn(..) | Type::Interface(..) | Type::Native(..) | Type::Named(..) | Type::Pattern(..) | Type::Rest => not_yet(t),
     }
 }
 
@@ -9456,8 +9477,25 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
         // Message, parameter and result types must be the same (up to
         // recursive types of the same shape).
         (Type::Pid(a), Type::Pid(b)) | (Type::Server(a), Type::Server(b)) => fits(a, b) && fits(b, a),
+        // `(..., Request) => Reply`: a function whose parameters before and
+        // after the `...` take those types and whose result fits (any
+        // result, `void` too, where `unknown` is expected). One with a
+        // `...` fits only another with one.
+        (Type::Fn(ps, r), Type::Fn(qs, s)) if ps.contains(&Type::Rest) => {
+            let at = ps.iter().position(|p| *p == Type::Rest).unwrap_or(0);
+            let (before, after) = (&ps[..at], &ps[at + 1..]);
+            // (A `...` of the other function stays inside this one's.)
+            let shape = match qs.iter().position(|q| *q == Type::Rest) {
+                Some(k) => k >= before.len() && qs.len() - k - 1 >= after.len(),
+                None => qs.len() >= before.len() + after.len(),
+            };
+            shape
+                && before.iter().zip(qs).all(|(p, q)| fits(q, p))
+                && after.iter().rev().zip(qs.iter().rev()).all(|(p, q)| fits(q, p))
+                && (r.is_unknown() || fits(r, s))
+        }
         (Type::Fn(ps, r), Type::Fn(qs, s)) => {
-            ps.len() == qs.len() && ps.iter().zip(qs).all(|(p, q)| fits(q, p) && fits(p, q)) && fits(r, s) && fits(s, r)
+            !qs.contains(&Type::Rest) && ps.len() == qs.len() && ps.iter().zip(qs).all(|(p, q)| fits(q, p) && fits(p, q)) && fits(r, s) && fits(s, r)
         }
         // An empty list (or one from a generic call that fixes no element type).
         (Type::List(_), Type::List(b)) if **b == Type::Void => true,

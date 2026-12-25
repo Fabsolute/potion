@@ -496,10 +496,13 @@ fn type_spec(l: usize, ty: &Type) -> String {
         Type::Var(n) => format!("{{var,{l},'{n}'}}"),
         Type::Pid(_) => format!("{{type,{l},pid,[]}}"),
         Type::Server(_) => format!("{{type,{l},union,[{{type,{l},pid,[]}},{{type,{l},atom,[]}},{{type,{l},tuple,[{{type,{l},atom,[]}},{{type,{l},atom,[]}}]}},{{type,{l},tuple,[{{atom,{l},via}},{{type,{l},atom,[]}},{{type,{l},term,[]}}]}}]}}"),
+        // `(..., Request) => Reply`: any number of parameters.
+        Type::Fn(ps, ret) if ps.contains(&Type::Rest) => format!("{{type,{l},'fun',[{{type,{l},any}},{}]}}", type_spec(l, ret)),
         Type::Fn(ps, ret) => {
             let ps: Vec<String> = ps.iter().map(|t| type_spec(l, t)).collect();
             format!("{{type,{l},'fun',[{{type,{l},product,[{}]}},{}]}}", ps.join(","), type_spec(l, ret))
         }
+        Type::Rest => format!("{{type,{l},term,[]}}"),
         Type::Struct(n, _) => struct_spec(l, n),
         // A recursive type would need a named `-type`: any term.
         Type::Rec(..) => format!("{{type,{l},term,[]}}"),
@@ -932,7 +935,9 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
         Type::Native(..) => bif("is_reference"),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), op2(l, "orelse", via_test(l, &var_v), named_test(l, &var_v))),
+        Type::Fn(ps, _) if ps.contains(&Type::Rest) => bif("is_function"),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, ps.len() as i128)]),
+        Type::Rest => format!("{{atom,{l},true}}"),
         // Types are erased: a type parameter's values are not checked.
         Type::Void | Type::Var(_) => format!("{{atom,{l},true}}"),
         Type::List(e) if matches!(**e, Type::Var(_)) => bif("is_list"),
@@ -1012,7 +1017,9 @@ fn guard_test_at(l: usize, ty: &Type, v: &str, depth: u32) -> String {
         Type::Native(n, _) if n == crate::ast::UNKNOWN => format!("{{atom,{l},true}}"),
         Type::Native(..) => bif("is_reference"),
         Type::Server(_) => op2(l, "orelse", op2(l, "orelse", bif("is_pid"), bif("is_atom")), op2(l, "orelse", via_test(l, v), named_test(l, v))),
+        Type::Fn(ps, _) if ps.contains(&Type::Rest) => bif("is_function"),
         Type::Fn(ps, _) => remote(l, "erlang", "is_function", &[v.to_string(), format!("{{integer,{l},{}}}", ps.len())]),
+        Type::Rest => format!("{{atom,{l},true}}"),
         Type::Void => op2(l, "=:=", v.to_string(), void(l)),
         Type::AtomLit(a) => op2(l, "=:=", v.to_string(), format!("{{atom,{l},{}}}", atom(a))),
         Type::Tuple(items) => {

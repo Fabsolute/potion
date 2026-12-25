@@ -45,6 +45,10 @@ pub enum Type {
     Server(Box<Type>),
     /// `(int, string) => bool`: a function value (a lambda or a named function).
     Fn(Vec<Type>, Box<Type>),
+    /// `...` among the parameters of a function type (`(..., Request) =>
+    /// Reply`): any number of parameters of any type, also none. Only
+    /// there, at most once; such a function cannot be called from Potion.
+    Rest,
     /// A pattern written as a type, `Ok(User)`, with the types that stand
     /// for its parameters: replaced by the pattern's shape once the pattern
     /// is known (see [`crate::patterns`]).
@@ -183,6 +187,8 @@ fn tag(t: &Type) -> u8 {
         Type::Native(n, _) if n == "task" => 9,
         // A stream is a fun at run time.
         Type::Fn(..) => 10,
+        // (Only among a function type's parameters.)
+        Type::Rest => 11,
         Type::Native(n, _) if n == "stream" => 10,
         // A topic is reached by its registered name.
         Type::Native(n, _) if n == "Topic" => 2,
@@ -480,6 +486,7 @@ impl std::fmt::Display for Type {
                 let ps: Vec<String> = ps.iter().map(|t| t.to_string()).collect();
                 return write!(f, "({}) => {r}", ps.join(", "));
             }
+            Type::Rest => "...",
             Type::Map(k, _) if **k == Type::Void => return f.write_str("map<?, ?>"),
             Type::Map(k, v) => return write!(f, "map<{k}, {v}>"),
             Type::AtomLit(a) => return write!(f, "#{}", atom_text(a)),

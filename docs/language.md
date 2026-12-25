@@ -2089,6 +2089,48 @@ module Lambdas {
   from Erlang or Elixir is only checked to be a function with the right
   number of parameters (`is_function(F, N)`); what it returns is not checked.
 
+### Function types with `...`
+
+```potion
+struct Route(path: string, handler: (..., string) => int);
+
+module Routes {
+    function size(text: string): int -> String.length(text);
+    function scaled(factor: int, text: string): int -> factor * String.length(text);
+
+    export function all(): list<Route> {
+        return [
+            Route("/size", size),
+            Route("/scaled", scaled),
+            Route("/twice", (n: int, flag: bool, text: string) => flag ? n * 2 : 0),
+        ];
+    }
+
+    // Erlang decides what to pass.
+    export function run(r: Route, args: list<unknown>): int -> erlang.apply(r.handler, args);
+}
+
+extern module erlang {
+    function apply(f: (...) => unknown, args: list<unknown>): int;
+}
+```
+
+- `...` among a function type's parameters stands for any number of
+  parameters of any type, also none: `(..., string) => int`,
+  `(Request, ...) => Reply`, `(...) => unknown`. A type has at most one.
+- A function whose other parameters take those types and whose result fits
+  converts to it: `(string) => int` and `(int, string) => int` are both
+  `(..., string) => int`. Where the result is `unknown`, any result fits,
+  `void` too. A type with `...` fits another one whose `...` covers it
+  (`(..., string) => int` is a `(...) => unknown`).
+- Such a value can be stored, passed on and given to Erlang or Elixir, but
+  not called from Potion, because the type does not say what to pass. It
+  does not convert back to a function type without `...`.
+- A lambda given for such a type writes the types of its parameters:
+  `(n: int, text: string) => ...`.
+- Not in pure functions. On the BEAM it is checked with `is_function(F)`,
+  without a number of parameters.
+
 ## Statements
 
 ```potion
