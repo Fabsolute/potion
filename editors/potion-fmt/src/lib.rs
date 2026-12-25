@@ -106,7 +106,24 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, FormatError> {
         // `#ok`, `#"two words"`; an old `:ok` is read too, and written `#ok`.
         let starts_atom = (c == '#' || (c == ':' && atom_context))
             && chars.get(i + 1).is_some_and(|n| n.is_alphabetic() || *n == '_' || *n == '"');
-        let kind = if c == 'r' && chars.get(i + 1) == Some(&'"') {
+        let kind = if chars[i..].starts_with(&['s', 'q', 'l', '"']) {
+            // `sql"..."`: a query, kept exactly as written, over several
+            // lines; only `\"` and `\$` are escapes.
+            i = match sql_end(&chars, i + 4) {
+                Some(end) => end,
+                None => return Err(FormatError { message: "unterminated sql literal".into(), line }),
+            };
+            // (its lines count for the tokens after it)
+            if let Some(nl) = chars[start..i].iter().rposition(|&c| c == '\n') {
+                let text: String = chars[start..i].iter().collect();
+                out.push(Token { kind: Kind::Str, text, newlines_before: newlines, line, col: start - line_start });
+                line += chars[start..i].iter().filter(|&&c| c == '\n').count();
+                line_start = start + nl + 1;
+                newlines = 0;
+                continue;
+            }
+            Kind::Str
+        } else if c == 'r' && chars.get(i + 1) == Some(&'"') {
             // `r"\d+"i`: a regex, raw (only `\"` does not end it), and its
             // flags right after the closing quote.
             i += 2;
@@ -285,6 +302,34 @@ fn check_balanced(tokens: &[Token]) -> Result<(), FormatError> {
 /// Where a string whose text starts at `i` (after its `"`) ends: after the
 /// closing `"`. `${...}` inside may hold code with strings of its own
 /// (`"${f("x")}"`). `None` when the line ends first.
+/// The end of a `sql"..."` from its text at `i`: like a string's, but
+/// over lines (a `${...}` too).
+fn sql_end(chars: &[char], mut i: usize) -> Option<usize> {
+    loop {
+        match chars.get(i)? {
+            '\\' => i += 2,
+            '"' => return Some(i + 1),
+            '$' if chars.get(i + 1) == Some(&'{') => {
+                i += 2;
+                let mut depth = 1;
+                while depth > 0 {
+                    match chars.get(i)? {
+                        '"' => {
+                            i = string_end(chars, i + 1)?;
+                            continue;
+                        }
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+}
+
 fn string_end(chars: &[char], mut i: usize) -> Option<usize> {
     loop {
         match chars.get(i)? {
@@ -1344,6 +1389,16 @@ module I {
         let want = "extern server Db(url: string, pool_size: int = 10) {\n    function start(state: Db, name: atom): Result<pid<void>, string> -> pg.start_link(name);\n    export function size(name: atom, extra: int): int {\n        return extra;\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
+    }
+
+    #[test]
+    fn sql_literals() {
+        // `sql"..."` is one token, kept exactly as written over its lines.
+        let src = "module M {\nexport function f(min:int):Sql{\nreturn   sql\"\n    select \\\"order\\\"\n      from t\n    where a >= ${min+1} and c = '\\${x}'\";\n}\nfunction g():Sql->sql\"\";\n}\n";
+        let want = "module M {\n    export function f(min: int): Sql {\n        return sql\"\n    select \\\"order\\\"\n      from t\n    where a >= ${min+1} and c = '\\${x}'\";\n    }\n    function g(): Sql -> sql\"\";\n}\n";
+        assert_eq!(format(src).unwrap(), want);
+        assert_eq!(format(want).unwrap(), want);
+        assert!(format("module M {\nfunction g(): Sql -> sql\"select\n").is_err());
     }
 
     #[test]
