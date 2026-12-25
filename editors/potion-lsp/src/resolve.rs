@@ -158,6 +158,15 @@ pub struct Resolved {
     pub other_interfaces: HashMap<String, Vec<String>>,
     /// `use System;` lines: (path, token index of its last segment).
     pub uses: Vec<(String, usize)>,
+    /// `use Json.decode;`, `use Json.name as json;`: (the name the file
+    /// calls, module, function).
+    pub use_fns: Vec<(String, String, String)>,
+    /// `use PotionWeb as Web;`: (alias, the name it stands for).
+    pub use_as: Vec<(String, String)>,
+    /// Tokens that name something by an alias of a `use ... as` line (the
+    /// alias, its calls, `Web` of `Web.Http`): renaming what they stand for
+    /// leaves them as they are.
+    pub aliased: std::collections::HashSet<usize>,
     /// Extern modules declared in this file (Potion-side name -> symbol).
     pub extern_modules: HashMap<String, usize>,
     /// Their functions: (module, function) -> symbol.
@@ -189,6 +198,15 @@ impl Resolved {
     /// The full names `reference` may mean here, most specific first (as
     /// the compiler's `resolve::candidates`).
     pub fn candidates(&self, reference: &str) -> Vec<String> {
+        // `W.Http` with `use Shop.Web as W;`: only what it stands for.
+        for (alias, target) in &self.use_as {
+            if reference == alias {
+                return vec![target.clone()];
+            }
+            if let Some(rest) = reference.strip_prefix(alias.as_str()).and_then(|r| r.strip_prefix('.')) {
+                return vec![format!("{target}.{rest}")];
+            }
+        }
         let mut out: Vec<String> = Vec::new();
         let all = self
             .namespace
@@ -1125,9 +1143,34 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             k = next + (txt(next) == ";") as usize;
         }
     }
+    let mut use_fns: Vec<(String, String, String)> = Vec::new();
+    let mut use_as: Vec<(String, String)> = Vec::new();
+    let mut aliased: std::collections::HashSet<usize> = std::collections::HashSet::new();
     while txt(k) == "use" {
-        let Some((p, last, next)) = path_at(k + 1) else { break };
-        uses.push((p, last));
+        let Some((p, last, mut next)) = path_at(k + 1) else { break };
+        // `as Name`
+        let alias = (txt(next) == "as" && tokens.get(next + 1).is_some_and(is_ident)).then(|| next + 1);
+        if let Some(a) = alias {
+            next = a + 1;
+            aliased.insert(a);
+        }
+        let lower = txt(last).starts_with(|c: char| c.is_lowercase() || c == '_');
+        if lower && last > k + 1 {
+            // `use Shop.Web.Http.text;`: a function of module `Shop.Web.Http`.
+            let module = p[..p.len() - txt(last).len() - 1].to_string();
+            let function = txt(last).to_string();
+            remote.insert(last - 2, (module.clone(), None));
+            remote.insert(last, (module.clone(), Some(function.clone())));
+            if let Some(a) = alias {
+                remote.insert(a, (module.clone(), Some(function.clone())));
+            }
+            use_fns.push((alias.map_or(function.clone(), |a| txt(a).to_string()), module, function));
+        } else if let Some(a) = alias {
+            remote.insert(a, (p.clone(), None));
+            use_as.push((txt(a).to_string(), p));
+        } else {
+            uses.push((p, last));
+        }
         k = next + (txt(next) == ";") as usize;
     }
 
@@ -2272,7 +2315,49 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             lib_calls.insert(k, ("Core".to_string(), name.to_string()));
         }
     }
-    Some(Resolved { other_interfaces: HashMap::new(), tokens, symbols, refs, remote, namespace, uses, extern_modules, extern_fns, module, functions, shorthand, types, remote_types, lib_types, lib_calls, structs })
+    // A used function's name (`text(...)`, `xs |> text()`, `text` as a
+    // value) and an alias's prefix (`W.Http`), where nothing nearer has it.
+    for j in 0..tokens.len() {
+        let t = &tokens[j];
+        if t.kind != Kind::Word || refs.contains_key(&j) || (j > 0 && matches!(txt(j - 1), "." | "function" | "call" | "cast")) {
+            continue;
+        }
+        if let Some((name, module, function)) = use_fns.iter().find(|(n, _, _)| *n == t.text) {
+            // (not a named argument `name: value`, nor a map key)
+            if txt(j + 1) == ":" && matches!(txt(j - 1), "(" | "," | "{") {
+                continue;
+            }
+            lib_calls.remove(&j);
+            remote.insert(j, (module.clone(), Some(function.clone())));
+            if name != function {
+                aliased.insert(j);
+            }
+        } else if txt(j + 1) == "." && use_as.iter().any(|(a, _)| *a == t.text) {
+            aliased.insert(j);
+        }
+    }
+    Some(Resolved {
+        other_interfaces: HashMap::new(),
+        tokens,
+        symbols,
+        refs,
+        remote,
+        namespace,
+        uses,
+        use_fns,
+        use_as,
+        aliased,
+        extern_modules,
+        extern_fns,
+        module,
+        functions,
+        shorthand,
+        types,
+        remote_types,
+        lib_types,
+        lib_calls,
+        structs,
+    })
 }
 
 /// `pattern Name(` or `pattern Name<` at item level (after `{`, `}`, `;` or
