@@ -1957,7 +1957,9 @@ module Statements {
   pattern (`let (a, b) = t;`) warns only when none of its names is
   assigned. Parameters are not warned about.
 - `x += e`, `x -= e`, `x *= e` and `x /= e` mean `x = x + e` (and so on),
-  with the same type rules; `x++` and `x--` mean `x += 1` and `x -= 1`.
+  with the same type rules, and so do `&=`, `|=`, `^=`, `<<=` and `>>=`
+  for the [bit operations](#bit-operations); `x++` and `x--` mean `x += 1`
+  and `x -= 1`.
   They are statements (or the step of a `for`, below) and give no value:
   `let a = i++;` is an error.
 - A field or key of a variable can be assigned too, with the same
@@ -2254,9 +2256,13 @@ From lowest to highest precedence:
 | `== !=` | any two values of the same type (lists, tuples and maps compare by value) |
 | `< <= > >=` | numbers |
 | `\|>` | pipe: `x \|> f(a)` is `f(x, a)` (see below) |
+| `\|` | bit or, on `int` and `int64` (see [bit operations](#bit-operations)) |
+| `^` | bit exclusive or |
+| `&` | bit and |
+| `<< >>` | shifts |
 | `+ -` | numbers |
 | `* / %` | `int / int` and `int64 / int64` are integer division (`div`); `float / float` is float division; `%` needs two integers of the same type |
-| unary `-`, `!`, casts | |
+| unary `-`, `!`, `~`, casts | `~` flips the bits of an integer |
 | `m[key]`, `m.key`, calls | postfix, tightest |
 
 `...` is not an operator: it only appears inside list and map literals and
@@ -2352,11 +2358,76 @@ module Pipes {
   lambdas it cannot be used in pure functions or guards.
 - `?` after a piped call applies to that call's result, and the chain can
   go on after it: `text |> Int.parse()? |> Int.abs()`.
-- `|>` is left-associative and binds looser than `+` and tighter than
-  comparisons: `xs |> List.length() > 3` compares the length.
+- `|>` is left-associative and binds looser than `+` (and the bit
+  operators) and tighter than comparisons: `xs |> List.length() > 3`
+  compares the length.
 - The left side is evaluated before the other arguments of the call, so
   in `a |> f(x |> g(y, _))` the order is `a`, `x`, `y`.
 - It can be used in pure functions and guards, as any call can.
+
+### Bit operations
+
+```potion
+module Colors {
+    export function pack(r: int, g: int, b: int): int {
+        return r << 16 | g << 8 | b;            // no parentheses needed
+    }
+
+    export function green(rgb: int): int {
+        return rgb >> 8 & 0xFF;
+    }
+
+    export function writable(mode: int): bool {
+        return mode & 0b010 != 0;               // (mode & 0b010) != 0
+    }
+
+    export function without_run(mode: int): int {
+        let m = mode;
+        m &= ~0b001;
+        return m;
+    }
+}
+```
+
+- `&` (and), `|` (or), `^` (exclusive or), `~` (not), `<<` and `>>`
+  (shifts) work on `int` and `int64`. In types and patterns `|` keeps its
+  meaning (`A | B`, alternatives); in an expression it is bit or.
+- They bind tighter than comparisons and `|>`, and looser than `+ -`;
+  among them, from the tightest: `<< >>`, `&`, `^`, `|`. So `m & 4 != 0` is
+  `(m & 4) != 0`, and `a << n + 1` is `a << (n + 1)`. They are
+  left-associative, and `~` binds like unary `-`.
+- `&`, `|` and `^` of two `int64`s give an `int64`; with an `int` on either
+  side they give an `int`, as arithmetic does, and a literal takes the
+  other side's type (`n & 0xFF` of an `int64` is an `int64`). A shift has
+  the type of its left side, whatever the count's. On `bool`s they are
+  errors that name `&&`, `||` and `!=` (and `!` for `~`); on a `float`, or a
+  `T` of `<T: number>`, they are errors too.
+- Negative numbers behave as if they had infinitely many bits in two's
+  complement: `~5` is `-6`, `-8 >> 1` is `-4`, `-5 & 0xFF` is `251`. `>>`
+  keeps the sign (there is no `>>>`); shifting right by more bits than the
+  number has gives `0` or `-1`.
+- `<<` on an `int` has no limit (`1 << 100` is a 101-bit number). On an
+  `int64` it raises `int_overflow` when the result does not fit, as `*`
+  does: nothing wraps around. For a fixed width, mask:
+  `(h << 5) & 0xFFFF_FFFF`.
+- A shift count is not negative: a negative literal (`x << -1`) is an
+  error, and a negative count at run time raises `{negative_shift, N}`
+  (the BEAM would shift the other way).
+- They work in guards. There a negative count makes the guard false, and
+  an `int64` `<<` is not checked for overflow, as other `int64` arithmetic
+  in guards isn't.
+- `x &= e`, `x |= e`, `x ^= e`, `x <<= e` and `x >>= e` work as `x += e`
+  does, on fields and keys too: `flags.mode |= 0b100;`.
+- They work in pure functions, where `int` arithmetic under a mask
+  (`(h * 31 + c) & 0xFFFF_FFFF`) stays native even when a step passes 64
+  bits (see [pure functions](pure-functions.md#int-in-pure-functions)).
+- `Int.to_string(n, base: 16)` and `Int.parse(s, base: 2)` write and read
+  an integer in a base from 2 to 36 (10 when not given):
+  `Int.to_string(255, base: 16)` is `"FF"` (digits past 9 are upper case
+  letters), `Int.parse("ff", base: 16)` is `Ok(255)` (either case, an
+  optional sign, no `0x`). Another base raises `badarg`.
+
+Example: [examples/Bits.potion](../examples/Bits.potion).
 
 ## Numbers and conversions
 
@@ -2364,7 +2435,9 @@ module Pipes {
   `2_305_843_009_213_693_951`. A `_` goes between two digits (`1_`, `1__0`
   and `1_.5` are errors); the value is the same without it.
 - `0x` starts a hex integer: `0xFF`, `0xCAFE_BABE` (either case, `_`
-  between digits as above). It is an ordinary `int`.
+  between digits as above), and `0b` a binary one: `0b1010_0001`. Both are
+  ordinary `int`s and work wherever a number does, patterns and
+  `bytes[...]` included. There are no octal literals.
 - Where a `float` is expected, an `int` or `int64` is converted
   automatically: arguments, `return`, `let x: float = 1;`, and mixed
   arithmetic or comparisons (`x / 2.0`, `n < 1.5`). The other way round is
@@ -3370,7 +3443,7 @@ module LibTour {
 | `String` | `length(s)`, `upper(s)`, `lower(s)`, `trim(s)`, `split(s, sep)`, `join(parts, sep)`, `contains(s, part)`, `to_bytes(s)` |
 | `Bytes` | `size(b)`, `slice(b, start, length)`, `concat(parts)`, `to_hex(b)`, `from_hex(s)`: `Option<bytes>`; `to_string(b)`: `Option<string>` |
 | `Atom` | `to_string(a)`, `to_atom(text)`, `to_existing_atom(text)`: `Option<atom>` |
-| `Int` | `to_string(n)`, `parse(s)`: `Option<int>`; `abs(n)`, `min(a, b)`, `max(a, b)` |
+| `Int` | `to_string(n, base: 10)`, `parse(s, base: 10)`: `Option<int>` (bases 2 to 36); `abs(n)`, `min(a, b)`, `max(a, b)` |
 | `Float` | `to_string(x)`, `parse(s)`: `Option<float>`; `abs(x)`, `min(a, b)`, `max(a, b)`; `round(x)`, `floor(x)`, `ceil(x)`: `int` |
 | `Math` | `pi()`, `sqrt(x)`, `pow(x, y)`, `exp(x)`, `log(x)`, `log2(x)`, `log10(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan(x)`, `atan2(y, x)`: `float` |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |

@@ -1,0 +1,101 @@
+// Bit operations: `&`, `|`, `^`, `~`, `<<` and `>>` on `int` and `int64`,
+// `0b1010` literals, `|=` and the other assignment forms, and numbers in
+// other bases with `Int.to_string(n, base: 16)` and `Int.parse(s, base: 2)`.
+// Run: potion run examples/Bits.potion demo
+module Bits {
+    // A color as one number, 0xRRGGBB: `<<` binds tighter than `|`, so
+    // this needs no parentheses.
+    export function pack(r: int, g: int, b: int): int {
+        return r << 16 | g << 8 | b;
+    }
+
+    export function unpack(rgb: int): (int, int, int) {
+        return (rgb >> 16 & 0xFF, rgb >> 8 & 0xFF, rgb & 0xFF);
+    }
+
+    // Each channel halved: the mask drops the bit each one passes on to
+    // the next.
+    export function darker(rgb: int): int {
+        return rgb >> 1 & 0x7F_7F7F;
+    }
+
+    // Flags, one bit each, as in a file's mode. `&` binds tighter than
+    // `!=`, so `mode & 0b100 != 0` tests the bit.
+    export function access(mode: int): list<atom> {
+        let out: list<atom> = [];
+        if (mode & 0b100 != 0) {
+            out = [...out, #read];
+        }
+        if (mode & 0b010 != 0) {
+            out = [...out, #write];
+        }
+        if (mode & 0b001 != 0) {
+            out = [...out, #run];
+        }
+        return out;
+    }
+
+    // Guards test bits too.
+    export function kind(mode: int): atom -> match (mode) {
+        m if m & 0b011 == 0b011 -> #editable_program,
+        m if m & 0b001 != 0 -> #program,
+        _ -> #data,
+    };
+
+    // Setting, clearing and flipping flags.
+    export function change(mode: int): int {
+        let m = mode;
+        m |= 0b010;    // write on
+        m &= ~0b001;   // run off
+        m ^= 0b100;    // read flipped
+        return m;
+    }
+
+    // FNV-1a, 32 bits. `& 0xFFFF_FFFF` keeps the low 32 bits of each
+    // step: the product passes 64 bits, and the native code still does
+    // all of it.
+    export pure function fnv1a(data: list<int>): int {
+        let h = 0x811C_9DC5;
+        for (const byte in data) {
+            h = (h ^ byte) * 0x0100_0193 & 0xFFFF_FFFF;
+        }
+        return h;
+    }
+
+    // The number of 1 bits of a number from 0 up.
+    export pure function ones(n: int): int {
+        let count = 0;
+        let rest = n;
+        while (rest > 0) {
+            count += rest & 1;
+            rest >>= 1;
+        }
+        return count;
+    }
+
+    // `int64` raises int_overflow when a bit would leave its 64; `int`
+    // has no limit.
+    export function shifted(n: int64, by: int): int64 {
+        return n << by;
+    }
+
+    export function demo(): list<string> {
+        const color = pack(0x12, 0x34, 0xAB);
+        const (r, g, b) = unpack(color);
+        const hello = [104, 101, 108, 108, 111];
+        const big = match (try shifted(1, 63)) {
+            Ok(n) -> "${n}",
+            Error((_, text)) -> text,
+        };
+        return [
+            "color ${Int.to_string(color, base: 16)}: ${r} ${g} ${b}, darker ${Int.to_string(darker(color), base: 16)}",
+            "mode 0b111: ${access(0b111) |> List.length()} flags, ${kind(0b111)}; 0b100: ${kind(0b100)}",
+            "change(0b101) is 0b${Int.to_string(change(0b101), base: 2)}",
+            "fnv1a(hello) is ${Int.to_string(fnv1a(hello), base: 16)}",
+            "ones(255) is ${ones(255)}, ones(0b1010) is ${ones(0b1010)}",
+            "~5 is ${~5}, -8 >> 1 is ${-8 >> 1}, -5 & 0xFF is ${-5 & 0xFF}",
+            "1 << 100 is ${1 << 100}; as an int64, 1 << 62 is ${shifted(1, 62)}, 1 << 63 raises ${big}",
+            "Int.parse(\"ff\", base: 16) is ${Int.parse("ff", base: 16) |> Option.unwrap_or(-1)}",
+        ];
+    }
+}

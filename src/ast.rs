@@ -1501,6 +1501,20 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+    /// `&`, `|`, `^`: bit and, or, xor of integers.
+    BitAnd,
+    BitOr,
+    BitXor,
+    /// `<<`, `>>`: shifts (`>>` keeps the sign).
+    Shl,
+    Shr,
+}
+
+impl BinOp {
+    /// `& | ^ << >>`.
+    pub fn bitwise(self) -> bool {
+        matches!(self, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr)
+    }
 }
 
 impl std::fmt::Display for BinOp {
@@ -1519,6 +1533,11 @@ impl std::fmt::Display for BinOp {
             BinOp::Ge => ">=",
             BinOp::And => "&&",
             BinOp::Or => "||",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
         };
         f.write_str(s)
     }
@@ -1528,6 +1547,8 @@ impl std::fmt::Display for BinOp {
 pub enum UnOp {
     Neg,
     Not,
+    /// `~`: the bits of an integer flipped (`~5` is -6).
+    BitNot,
 }
 
 /// A lambda: `(x: int, y) => x + y`.

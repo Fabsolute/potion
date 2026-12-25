@@ -1,24 +1,28 @@
 extern module erlang {
-    unchecked function integer_to_binary(n: int): string;
+    unchecked function integer_to_binary(n: int, base: int): string;
 }
-extern module string {
-    unchecked function to_integer(s: string): (int, string) | Error(atom);
+extern module "Potion.num@" as Digits {
+    unchecked function parse(s: string, base: int): Option<int>;
 }
 
 /// Integers.
 module Int {
-    /// Decimal digits, with `-` for negative numbers.
-    export portable inline function to_string(n: int): string {
-        return erlang.integer_to_binary(n);
+    /// The digits of `n` in `base`, from 2 to 36 (10 when not given), with
+    /// `-` for negative numbers. Past 9 the digits are the letters `A` to
+    /// `Z`: `Int.to_string(255, base: 16)` is `"FF"`, and
+    /// `Int.to_string(10, base: 2)` is `"1010"`. Another base raises
+    /// `badarg`.
+    export portable inline function to_string(n: int, base: int = 10): string {
+        return erlang.integer_to_binary(n, base);
     }
 
-    /// The integer `s` spells: an optional `+` or `-`, then digits, and
-    /// nothing else (no spaces). Otherwise `#none`.
-    export portable function parse(s: string): Option<int> {
-        return match (string.to_integer(s)) {
-            (n: int, "") -> Ok(n),
-            _ -> #none,
-        };
+    /// The integer `s` spells in `base`, from 2 to 36 (10 when not given):
+    /// an optional `+` or `-`, then digits (past 9, letters of either case),
+    /// and nothing else (no spaces, no `0x`). Otherwise `#none`.
+    /// `Int.parse("ff", base: 16)` is `Ok(255)`. Another base raises
+    /// `badarg`.
+    export portable function parse(s: string, base: int = 10): Option<int> {
+        return Digits.parse(s, base);
     }
 
     export portable inline function abs(n: int): int {

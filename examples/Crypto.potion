@@ -1,8 +1,8 @@
 // Number-theory crypto in pure Potion: modular arithmetic, Miller-Rabin
 // primality, RSA and Diffie-Hellman. Rust computes `int` in 64 bits and the
-// BEAM takes over where a number does not fit. Pure functions have no bit
-// operations or loops yet, so everything is written with `/ 2`, `% 2` and
-// recursion.
+// BEAM takes over where a number does not fit. Everything is written with
+// `/ 2`, `% 2` and recursion (examples/Bits.potion has bit operations and
+// loops in a pure function).
 //
 // Not for real use: toy key sizes and no constant-time guarantees.
 pure module Crypto {

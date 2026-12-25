@@ -3813,10 +3813,35 @@ impl FnGen {
                     match op {
                         UnOp::Neg => "-",
                         UnOp::Not => "not",
+                        UnOp::BitNot => "bnot",
                     },
                     a,
                 );
-                if e.ty == Some(Type::Int64) { self.int_check(l, v) } else { v }
+                // (`bnot` of an `int64` is one.)
+                if e.ty == Some(Type::Int64) && *op == UnOp::Neg { self.int_check(l, v) } else { v }
+            }
+            // `x << n`, `x >> n`: a count that is not a literal may be
+            // negative, where the BEAM would shift the other way.
+            ExprKind::Binary(op @ (BinOp::Shl | BinOp::Shr), a_expr, b_expr) => {
+                let f = if *op == BinOp::Shl { "bsl" } else { "bsr" };
+                let (a, b) = (self.expr(a_expr, env), self.expr(b_expr, env));
+                let v = if matches!(b_expr.kind, ExprKind::Int(_)) {
+                    op2(l, f, a, b)
+                } else if self.in_guard {
+                    // `X bsl (N >= 0 andalso N)`: `X bsl false` fails the guard.
+                    op2(l, f, a, op2(l, "andalso", op2(l, ">=", b.clone(), int_lit(l, 0)), b))
+                } else {
+                    // case {A, N} of {X, C} when C >= 0 -> X bsl C; {_, C} -> erlang:error({negative_shift, C}) end
+                    let (x, c) = (var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));
+                    let err = remote(l, "erlang", "error", &[format!("{{tuple,{l},[{{atom,{l},negative_shift}},{c}]}}")]);
+                    format!(
+                        "{{'case',{l},{{tuple,{l},[{a},{b}]}},[{{clause,{l},[{{tuple,{l},[{x},{c}]}}],[[{guard}]],[{shift}]}},\
+                         {{clause,{l},[{{tuple,{l},[{{var,{l},'_'}},{c}]}}],[],[{err}]}}]}}",
+                        guard = op2(l, ">=", c.clone(), int_lit(l, 0)),
+                        shift = op2(l, f, x.clone(), c.clone()),
+                    )
+                };
+                if *op == BinOp::Shl && e.ty == Some(Type::Int64) { self.int_check(l, v) } else { v }
             }
             ExprKind::Binary(op @ (BinOp::And | BinOp::Or), a, b) => {
                 let (a, b) = (self.expr(a, env), self.expr(b, env));
@@ -3833,7 +3858,10 @@ impl FnGen {
                     BinOp::Div if is_float => "/",
                     BinOp::Div => "div",
                     BinOp::Rem => "rem",
-                    BinOp::And | BinOp::Or => unreachable!(),
+                    BinOp::BitAnd => "band",
+                    BinOp::BitOr => "bor",
+                    BinOp::BitXor => "bxor",
+                    BinOp::And | BinOp::Or | BinOp::Shl | BinOp::Shr => unreachable!(),
                 };
                 let v = op2(l, f, a, b);
                 let can_overflow = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div);
@@ -3997,6 +4025,13 @@ fn unseen(e: &Expr) -> bool {
         ExprKind::Unary(UnOp::Neg, x) => matches!(e.ty, Some(Type::Int | Type::Int64)) && unseen(x),
         ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, a, b) => matches!(e.ty, Some(Type::Int | Type::Int64)) && unseen(a) && unseen(b),
         ExprKind::Binary(BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, a, b) => unseen(a) && unseen(b),
+        // Bit operations (a shift by a count that is not a literal can raise,
+        // and so can an `int64` `<<`).
+        ExprKind::Unary(UnOp::BitNot, x) => unseen(x),
+        ExprKind::Binary(BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor, a, b) => unseen(a) && unseen(b),
+        ExprKind::Binary(op @ (BinOp::Shl | BinOp::Shr), a, n) => {
+            matches!(n.kind, ExprKind::Int(_)) && (*op == BinOp::Shr || e.ty == Some(Type::Int)) && unseen(a)
+        }
         _ => false,
     }
 }

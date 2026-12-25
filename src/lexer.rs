@@ -65,8 +65,12 @@ pub enum Tok {
     Amp,
     OrOr,
     Bang,
-    /// `|`: only to point `{m | k: v}` at `{...m, k: v}`
+    /// `|`: bit or in expressions; a union in types, alternatives in patterns
     Pipe,
+    /// `^`: bit xor
+    Caret,
+    /// `~`: bit not
+    Tilde,
     /// `...` in `{...m, key: value}`
     Ellipsis,
     /// `..` in a range pattern `1..9`
@@ -152,6 +156,8 @@ impl Tok {
             Tok::OrOr => "||",
             Tok::Bang => "!",
             Tok::Pipe => "|",
+            Tok::Caret => "^",
+            Tok::Tilde => "~",
             Tok::Ellipsis => "...",
             Tok::DotDot => "..",
             Tok::Arrow => "->",
@@ -410,6 +416,32 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             }
             continue;
         }
+        // `0b1010_0001`: a binary number (the token holds its decimal digits).
+        if c == '0' && i + 2 < chars.len() && (chars[i + 1] == 'b' || chars[i + 1] == 'B') && chars[i + 2].is_ascii_digit() && !matches!(chars[i + 2], '0' | '1') {
+            return Err(CompileError::new("a binary number has the digits 0 and 1", span));
+        }
+        if c == '0' && i + 2 < chars.len() && (chars[i + 1] == 'b' || chars[i + 1] == 'B') && matches!(chars[i + 2], '0' | '1') {
+            i += 2;
+            col += 2;
+            let mut bits = String::new();
+            while i < chars.len() && matches!(chars[i], '0' | '1' | '_') {
+                if chars[i] == '_' {
+                    if !(matches!(chars[i - 1], '0' | '1') && matches!(chars.get(i + 1), Some('0' | '1'))) {
+                        return Err(CompileError::new("`_` in a number goes between two digits, as in `0b1010_0001`", span));
+                    }
+                } else {
+                    bits.push(chars[i]);
+                }
+                i += 1;
+                col += 1;
+            }
+            let n = u128::from_str_radix(&bits, 2).map_err(|_| CompileError::new("this binary number is too big", span))?;
+            out.push(Token { tok: Tok::Int(n.to_string()), span, doc: None });
+            if i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                return Err(CompileError::new("a binary number has the digits 0 and 1", span));
+            }
+            continue;
+        }
         if c.is_ascii_digit() {
             // Digits, with single `_`s between them for readability
             // (`60_000`); the token holds the digits only.
@@ -560,6 +592,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             ('>', _) => (Tok::Gt, 1),
             ('!', _) => (Tok::Bang, 1),
             ('|', _) => (Tok::Pipe, 1),
+            ('^', _) => (Tok::Caret, 1),
+            ('~', _) => (Tok::Tilde, 1),
             ('?', _) => (Tok::Question, 1),
             _ => return Err(CompileError::new(format!("unexpected character `{c}`"), span)),
         };
@@ -645,6 +679,20 @@ mod tests {
         assert!(lex("0xF_").unwrap_err().message.contains("between two digits"));
         let toks = lex("0x10 a").unwrap();
         assert_eq!(toks[1].span, Span::new(1, 6));
+    }
+
+    #[test]
+    fn lexes_binary_numbers() {
+        let toks: Vec<Tok> = lex("0b1010_0001 0B11 0b0 x>>1").unwrap().into_iter().map(|t| t.tok).collect();
+        assert_eq!(toks[..4], [Tok::Int("161".into()), Tok::Int("3".into()), Tok::Int("0".into()), Tok::Ident("x".into())]);
+        // `>>` stays two `>` (the parser joins them), as `list<list<int>>` needs.
+        assert_eq!(toks[4..], [Tok::Gt, Tok::Gt, Tok::Int("1".into()), Tok::Eof]);
+        assert!(lex("0b102").unwrap_err().message.contains("the digits 0 and 1"));
+        assert!(lex("0b2").unwrap_err().message.contains("the digits 0 and 1"));
+        assert!(lex("0b1_").unwrap_err().message.contains("between two digits"));
+        assert!(lex(&format!("0b1{}", "0".repeat(128))).unwrap_err().message.contains("too big"));
+        let toks: Vec<Tok> = lex("a ^ ~b").unwrap().into_iter().map(|t| t.tok).collect();
+        assert_eq!(toks, [Tok::Ident("a".into()), Tok::Caret, Tok::Tilde, Tok::Ident("b".into()), Tok::Eof]);
     }
 
     #[test]
