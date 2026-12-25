@@ -1,6 +1,9 @@
 %% The run-time part of `sql"..."` queries (see src/sql.rs). A `Sql` is
 %% `{'$potion_sql', Parts}`: Parts is a list of binaries (text) and
-%% `{param, Value}` tuples, in order, with merged queries spliced in.
+%% `{param, Value}` tuples, in order, with merged queries spliced in. A
+%% NULL parameter is the atom `none` (a driver turns it into its client's
+%% NULL, as it turns `Date`, `DateTime` and `Json` into what the client
+%% takes).
 %%
 %% The compiler embeds this module as abstract format (sql.forms, made from
 %% this file; tests/beam.rs checks the two agree).

@@ -2837,10 +2837,10 @@ and tier = ${tier} and tier = any(${tiers}) and ${maybe} is not null";
     assert_erlang(
         &dir,
         &[
-            // Values are parameters, apart from the text: NULL is `nil`, an
+            // Values are parameters, apart from the text: NULL is `none`, an
             // enum's atom its text, a list an array.
             r#"'Potion.sql@':text('Potion.Q':find(1, none, pro, [free, pro], none)) =:= <<"select id from users\nwhere id >= $1 and ($2 is null or name = $3)\nand tier = $4 and tier = any($5) and $6 is not null">>"#,
-            r#"'Potion.sql@':params('Potion.Q':find(1, none, pro, [free, pro], none)) =:= [1, nil, nil, <<"pro">>, [<<"free">>, <<"pro">>], nil]"#,
+            r#"'Potion.sql@':params('Potion.Q':find(1, none, pro, [free, pro], none)) =:= [1, none, none, <<"pro">>, [<<"free">>, <<"pro">>], none]"#,
             r#"'Potion.sql@':params('Potion.Q':find(1, {ok, <<"Ada">>}, free, [], {ok, [pro]})) =:= [1, <<"Ada">>, <<"Ada">>, <<"free">>, [], [<<"pro">>]]"#,
             // Merged parts bring their text and parameters, in order.
             r#"'Potion.Q':text('Potion.Q':ordered(true, {ok, 5})) =:= <<"select id from users where id >= $1 order by id desc limit $2">>"#,

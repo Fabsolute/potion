@@ -8,11 +8,12 @@
 //! numbers the parameters (`$1`, `$2`, ... for Postgres).
 //!
 //! A parameter's value is converted where the literal is, from its type:
-//! an `Option` is unwrapped (`#none` is SQL NULL, the atom `nil`, as in
-//! Postgrex), atom literals become their text (Postgres enums), and a list
-//! (an array) has its elements converted. `int`, `float`, `string`, `bytes`,
-//! `bool`, `Date`, `DateTime` and `Json` stay as they are: a driver converts
-//! the last three to what its database client takes.
+//! an `Option` is unwrapped (`#none` is SQL NULL, and stays the atom `none`:
+//! a driver turns it into its client's NULL, `nil` for Postgrex), atom
+//! literals become their text (Postgres enums), and a list (an array) has
+//! its elements converted. `int`, `float`, `string`, `bytes`, `bool`,
+//! `Date`, `DateTime` and `Json` stay as they are: a driver converts the
+//! last three to what its database client takes.
 //!
 //! The type checker tokenizes each literal's text as Postgres SQL: every
 //! `${...}` must stand where a parameter can (not in a quoted string, a
@@ -89,7 +90,8 @@ pub enum Conv {
     Same,
     /// An atom literal: its text.
     AtomText,
-    /// `Option<T>`: `#none` is NULL (`nil`), `Ok(v)` is `v`, converted.
+    /// `Option<T>`: `#none` is NULL (the atom `none`), `Ok(v)` is `v`,
+    /// converted.
     Option(Box<Conv>),
     /// A list, an array: each element converted.
     List(Box<Conv>),

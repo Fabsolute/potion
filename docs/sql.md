@@ -86,7 +86,7 @@ module Users {
 | `Date`, `DateTime`, `Json` | itself (the driver turns it into what its database client takes) |
 | atom literals, `#free \| #pro` | its text, for a Postgres enum: `'free'` |
 | `list<T>` of these | an array: `where id = any(${ids})` |
-| `Option<T>` of these | the value, or NULL for `#none` |
+| `Option<T>` of these | the value, or NULL for `#none` (the atom `none`, which the driver turns into its client's NULL) |
 | `Sql` | its text and parameters, merged in (see below) |
 
 Any other type is an error, as is `atom` (it could be any name: give atom
