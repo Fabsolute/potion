@@ -253,7 +253,8 @@ fn run(cmd: &str, opts: &Opts) -> Result<(), String> {
             lock.write(&project.root).map_err(|e| format!("error: {e}"))?;
             println!("Rust crates: newest versions at the next build");
         }
-        if project.dependencies.is_empty() {
+        // A path package's Hex packages count too.
+        if project.all_hex_dependencies().is_empty() {
             if project.rust_dependencies.is_empty() {
                 println!("no dependencies in {}", potion::project::FILE);
             }

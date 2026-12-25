@@ -12134,6 +12134,28 @@ fn potion_packages() {
     assert!(stdout.contains("\n  src/fastm.rs\n") && stdout.contains("\n  src/ops.potion\n"), "{stdout}");
 }
 
+/// `potion deps` fetches the Hex packages of a path package too.
+#[test]
+fn deps_of_a_path_package() {
+    let base = out_dir("deps-path-package");
+    std::fs::create_dir_all(base.join("lib/src")).unwrap();
+    std::fs::create_dir_all(base.join("app/src")).unwrap();
+    std::fs::write(base.join("lib/potion.toml"), "[project]\nname = \"lib\"\nversion = \"0.1.0\"\n[package]\ndescription = \"x\"\nlicenses = [\"MIT\"]\n[dependencies]\njason = \"~> 1.4\"\n").unwrap();
+    std::fs::write(base.join("lib/src/Lib.potion"), "namespace Lib;\n\nmodule Lib {\n    export function one(): int -> 1;\n}\n").unwrap();
+    std::fs::write(base.join("app/potion.toml"), "[project]\nname = \"app\"\n[dependencies]\nlib = { path = \"../lib\" }\n").unwrap();
+    std::fs::write(base.join("app/src/Main.potion"), "module Main {\n    export function go(): int -> Lib.one();\n}\n").unwrap();
+    let log = base.join("mix.log");
+    let fake = base.join("fake-mix");
+    std::fs::write(&fake, format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 0\n", log.display())).unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_potion")).arg("deps").current_dir(base.join("app")).env("MIX", &fake).stdin(std::process::Stdio::null()).output().unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(!stdout.contains("no dependencies"), "{stdout}");
+    assert!(std::fs::read_to_string(&log).unwrap_or_default().contains("\ndeps.get\n"), "{stdout}{}", String::from_utf8_lossy(&o.stderr));
+    assert!(std::fs::read_to_string(base.join("app/_build/deps/mix.exs")).unwrap().contains("{:jason, \"~> 1.4\"}"));
+}
+
 /// `potion publish`: the contents and a yes before Mix uploads; `--dry-run`
 /// builds the Hex tarball and sends nothing; `potion_lib` missing on Hex.
 /// Mix never reaches Hex here: a stand-in records what it was asked, and
