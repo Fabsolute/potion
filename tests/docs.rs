@@ -10,6 +10,9 @@
 //! - A line `// warning: text ...` means compiling must warn with a message
 //!   containing `text` (up to the `...`).
 //! - A ```toml block must be a valid `potion.toml`.
+//! - A ```sql block whose first line is `-- file: path.sql` is a schema file:
+//!   every ```potion block of its document is compiled with the document's
+//!   schema files as its `[sql]` (in the order they come).
 //!
 //! Only type checking and code generation run here; nothing calls erlc, cargo
 //! or mix.
@@ -70,10 +73,10 @@ fn expected_warnings(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn check(doc: &Path, line: usize, files: &[PathBuf], texts: &[&str], failures: &mut Vec<String>) {
+fn check(doc: &Path, line: usize, files: &[PathBuf], texts: &[&str], options: &potion::Options, failures: &mut Vec<String>) {
     let at = format!("{}:{line}", doc.file_name().unwrap().to_string_lossy());
     let error = texts.iter().find_map(|t| first_comment(t, "error:"));
-    match (potion::compile_files(files, &[]), error) {
+    match (potion::compile_files_with(files, &[], options), error) {
         (Ok(outs), None) => {
             let got: Vec<String> = outs.iter().flat_map(|o| o.warnings.iter().map(|w| w.message.clone())).collect();
             for want in texts.iter().flat_map(|t| expected_warnings(t)) {
@@ -101,6 +104,19 @@ fn documentation_samples_compile() {
         let stem = doc.file_stem().unwrap().to_string_lossy().to_string();
         let mut set: Vec<(usize, PathBuf, String)> = Vec::new();
         let set_dir = scratch(&format!("{stem}-files"));
+        // The document's schema files, for `sql"..."` samples.
+        let schema: Vec<(PathBuf, String)> = blocks(&markdown)
+            .into_iter()
+            .filter(|b| b.lang == "sql")
+            .filter_map(|b| {
+                let path = b.text.lines().next()?.trim().strip_prefix("-- file:")?.trim().to_string();
+                Some((set_dir.join(path), b.text))
+            })
+            .collect();
+        let options = potion::Options {
+            sql: (!schema.is_empty()).then(|| potion::sql::Setup { dialect: "postgres".into(), files: schema }),
+            ..Default::default()
+        };
         for (k, b) in blocks(&markdown).into_iter().enumerate() {
             match b.lang.as_str() {
                 "potion" => {
@@ -114,7 +130,7 @@ fn documentation_samples_compile() {
                         let dir = scratch(&format!("{stem}-{k}"));
                         let p = dir.join("Sample.potion");
                         std::fs::write(&p, &b.text).unwrap();
-                        check(&doc, b.line, &[p], &[&b.text], &mut failures);
+                        check(&doc, b.line, &[p], &[&b.text], &options, &mut failures);
                     }
                 }
                 "toml" => {
@@ -129,7 +145,7 @@ fn documentation_samples_compile() {
         if !set.is_empty() {
             let files: Vec<PathBuf> = set.iter().map(|(_, p, _)| p.clone()).collect();
             let texts: Vec<&str> = set.iter().map(|(_, _, t)| t.as_str()).collect();
-            check(&doc, set[0].0, &files, &texts, &mut failures);
+            check(&doc, set[0].0, &files, &texts, &options, &mut failures);
         }
     }
     assert!(count >= 15, "only {count} samples found");

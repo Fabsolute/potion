@@ -1803,7 +1803,7 @@ fn function(module: &str, f: &Function, recursive: bool, rounds: Option<&Rounds>
             writeln!(s, "        let mut {} = l_{}.clone();", var(&p.name), ident(&p.name)).unwrap();
         }
         block(&mut s, &ctx, &f.body, 2);
-        if f.ret == Type::Void {
+        if f.ret == Type::Void && !exits(&f.body) {
             writeln!(s, "        return Ok(());").unwrap();
         }
         writeln!(s, "    }}").unwrap();
@@ -1836,7 +1836,9 @@ fn function(module: &str, f: &Function, recursive: bool, rounds: Option<&Rounds>
             }
             _ => block(&mut s, &ctx, &f.body, 1),
         }
-        if f.ret == Type::Void {
+        if exits(&f.body) {
+            // Nothing after its `return` or `raise`.
+        } else if f.ret == Type::Void {
             writeln!(s, "    Ok(())").unwrap();
         } else {
             // Every path has returned already (checked by the type checker).
@@ -2322,12 +2324,14 @@ fn match_code(cx: &Ctx, scrutinee: &Expr, arms: &[MatchArm], value: Option<&Type
             writeln!(s, "{ii}if !({test}) {{ break '{label}; }}").unwrap();
         }
         match (&arm.body, value) {
-            (ArmBody::Expr(e @ Expr { kind: ExprKind::Raise(_), .. }), _) => writeln!(s, "{ii}{};", expr(cx, e)).unwrap(),
+            (ArmBody::Expr(Expr { kind: ExprKind::Raise(text), .. }), _) => writeln!(s, "{ii}{}", raise_stmt(cx, text)).unwrap(),
             (ArmBody::Expr(e), Some(t)) => writeln!(s, "{ii}break 'm{k} {};", conv(&expr(cx, e), e.ty.as_ref().expect("typed"), t)).unwrap(),
             (ArmBody::Expr(e), None) => writeln!(s, "{ii}let _ = {};\n{ii}break 'm{k};", expr(cx, e)).unwrap(),
             (ArmBody::Block(b), _) => {
                 block(&mut s, cx, b, lvl + 2);
-                if value.is_some() {
+                if exits(b) {
+                    // Nothing after its `return` or `raise`.
+                } else if value.is_some() {
                     // (A block arm of a `match` that gives a value has returned.)
                     writeln!(s, "{ii}unreachable!();").unwrap();
                 } else {
@@ -2454,7 +2458,9 @@ fn let_pattern(s: &mut String, cx: &Ctx, pattern: &Pattern, value: &Expr, else_b
     if let Some(b) = else_body {
         block(s, cx, b, lvl + 1);
     }
-    writeln!(s, "{i}    unreachable!()").unwrap();
+    if !else_body.is_some_and(|b| exits(b)) {
+        writeln!(s, "{i}    unreachable!()").unwrap();
+    }
     writeln!(s, "{i}}};").unwrap();
     for (n, t) in &names {
         cx.bind(n, t);
@@ -2534,6 +2540,7 @@ fn block(s: &mut String, cx: &Ctx, stmts: &[Stmt], lvl: usize) {
             Stmt::LetPattern { pattern, value, else_body, .. } => let_pattern(s, cx, pattern, value, else_body.as_deref(), lvl),
             Stmt::IfLet { .. } => unreachable!("the type checker makes `if (const ...)` a `match`"),
             Stmt::Assert { .. } => unreachable!("`assert` is never in a pure function"),
+            Stmt::Expr { expr: Expr { kind: ExprKind::Raise(text), .. }, .. } => writeln!(s, "{i}{}", raise_stmt(cx, text)).unwrap(),
             Stmt::Expr { expr: e, .. } => writeln!(s, "{i}let _ = {};", expr(cx, e)).unwrap(),
             Stmt::If { cond, then_body, else_body, .. } => {
                 writeln!(s, "{i}if {} {{", expr(cx, cond)).unwrap();
@@ -3056,7 +3063,7 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             }
             s
         }
-        ExprKind::ExternCall(_) | ExprKind::Regex(..) | ExprKind::Map(_) | ExprKind::Index(..) | ExprKind::MapMerge(..) | ExprKind::Receive(_) | ExprKind::Spawn(..) | ExprKind::SpawnBlock(..) | ExprKind::Lambda(_) | ExprKind::FnRef(..) | ExprKind::Apply(..) | ExprKind::Pipe(..) | ExprKind::Placeholder | ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::ServerCall(..) | ExprKind::AsConst(_) | ExprKind::TryCatch(_) => {
+        ExprKind::ExternCall(_) | ExprKind::Regex(..) | ExprKind::Sql(_) | ExprKind::Map(_) | ExprKind::Index(..) | ExprKind::MapMerge(..) | ExprKind::Receive(_) | ExprKind::Spawn(..) | ExprKind::SpawnBlock(..) | ExprKind::Lambda(_) | ExprKind::FnRef(..) | ExprKind::Apply(..) | ExprKind::Pipe(..) | ExprKind::Placeholder | ExprKind::NamedArg(..) | ExprKind::MethodCall(..) | ExprKind::ServerCall(..) | ExprKind::AsConst(_) | ExprKind::TryCatch(_) => {
             unreachable!("the type checker keeps these out of pure functions: {:?}", e.kind)
         }
     }
@@ -3121,6 +3128,17 @@ fn expr128(cx: &Ctx, e: &Expr) -> String {
         }
         _ => unreachable!(),
     }
+}
+
+/// `raise text;`: the error, returned.
+fn raise_stmt(cx: &Ctx, text: &Expr) -> String {
+    format!("return Err(Fb::Raise({}));", expr(cx, text))
+}
+
+/// Whether a body's last statement is a `return` or a `raise`, so that no
+/// code is needed after it.
+fn exits(body: &[Stmt]) -> bool {
+    matches!(body.last(), Some(Stmt::Return { .. } | Stmt::Expr { expr: Expr { kind: ExprKind::Raise(_), .. }, .. }))
 }
 
 #[cfg(test)]

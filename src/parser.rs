@@ -54,7 +54,7 @@
 
 use crate::ast::*;
 use crate::error::{CompileError, Result, Span};
-use crate::lexer::{TemplatePart, Tok, Token};
+use crate::lexer::{SqlPart, TemplatePart, Tok, Token};
 
 pub fn parse(tokens: Vec<Token>) -> Result<Module> {
     let mut module = parse_unresolved(tokens)?;
@@ -79,7 +79,7 @@ pub fn parse_lib(tokens: Vec<Token>, resolve: bool) -> Result<Module> {
 
 /// The types the compiler implements itself, with their type parameters:
 /// what `native type` may declare.
-pub const NATIVE_TYPES: [(&str, usize); 17] = [
+pub const NATIVE_TYPES: [(&str, usize); 18] = [
     ("int", 0),
     ("int64", 0),
     ("float", 0),
@@ -94,6 +94,7 @@ pub const NATIVE_TYPES: [(&str, usize); 17] = [
     ("server", 1),
     ("ref", 1),
     ("Topic", 2),
+    ("Sql", 0),
     ("regex", 0),
     ("stream", 1),
     ("task", 1),
@@ -105,7 +106,7 @@ pub const NATIVE_FUNCTIONS: [&str; 9] = ["send", "self", "send_after", "cancel_t
 
 /// The sigils the compiler implements itself, with the type of their
 /// literals: what `native sigil` may declare.
-pub const NATIVE_SIGILS: [(&str, &str); 1] = [("r", "regex")];
+pub const NATIVE_SIGILS: [(&str, &str); 2] = [("r", "regex"), ("sql", "Sql")];
 
 /// The error for a sigil declared outside lib/Core.potion.
 const ONLY_BUILT_IN_SIGILS: &str =
@@ -1130,6 +1131,7 @@ impl Parser {
                 | Tok::Float(_)
                 | Tok::Str(_)
                 | Tok::Template(_)
+                | Tok::Sql(_)
                 | Tok::True
                 | Tok::False
                 | Tok::Bang
@@ -3834,6 +3836,7 @@ impl Parser {
                 "a regex is not a pattern: test the text with `Regex.matches(text, r\"...\")` before the `match`, as in `if (Regex.matches(s, r\"^\\d+$\")) { ... }`",
                 self.span(),
             )),
+            Tok::Sql(_) => Err(CompileError::new("a `sql\"...\"` query is not a pattern", self.span())),
             _ => {
                 let (name, span) = self.ident().map_err(|_| self.unexpected("a pattern (a name, `_`, a literal, `(`, `[` or `{`)"))?;
                 let p = if name == "_" { Pattern::Skip } else { self.name_pattern(name, span)? };
@@ -4146,7 +4149,7 @@ impl Parser {
         // A value right after the `?` cannot follow `value?`: the
         // conditional was meant, and its error is the one to report.
         let meant = match self.peek() {
-            Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Atom(_) | Tok::True | Tok::False | Tok::Bang => true,
+            Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Sql(_) | Tok::Atom(_) | Tok::True | Tok::False | Tok::Bang => true,
             Tok::Ident(w) => w != "as",
             _ => false,
         };
@@ -4801,6 +4804,24 @@ impl Parser {
                 self.advance();
                 Ok(Expr::new(ExprKind::Regex(pattern, flags), span))
             }
+            Tok::Sql(parts) => {
+                self.advance();
+                let mut pieces = Vec::new();
+                for part in parts {
+                    match part {
+                        SqlPart::Text(t, at) => pieces.push(SqlPiece::Text(t, at)),
+                        SqlPart::Code(tokens, at) => {
+                            let mut inner = Parser::new(tokens, self.in_server);
+                            let value = inner.expr()?;
+                            if *inner.peek() != Tok::Eof {
+                                return Err(inner.unexpected("`}` to end the value in `${...}`"));
+                            }
+                            pieces.push(SqlPiece::Value { value, at, merge: false });
+                        }
+                    }
+                }
+                Ok(Expr::new(ExprKind::Sql(SqlLit { pieces, checked: false }), span))
+            }
             Tok::Template(parts) => {
                 self.advance();
                 let mut pieces = Vec::new();
@@ -5130,6 +5151,22 @@ mod tests {
     }
 
     #[test]
+    fn parses_sql_literals() {
+        let e = parse_expr("sql\"select ${n + 1} from t\n${order}\"");
+        assert_eq!(show(&e), "sql\"select ${(n + 1)} from t\n${order}\"");
+        let ExprKind::Sql(lit) = &e.kind else { panic!() };
+        assert!(!lit.checked);
+        assert!(matches!(&lit.pieces[..], [SqlPiece::Text(..), SqlPiece::Value { .. }, SqlPiece::Text(..), SqlPiece::Value { .. }]));
+        // Which values are merged queries is up to the type checker.
+        assert!(lit.pieces.iter().all(|p| !matches!(p, SqlPiece::Value { merge: true, .. })));
+        // It starts an expression, as after `return` or a pipe.
+        let m = parse(lex("module M { function f(): Sql { return sql\"select 1\" |> g; } }").unwrap()).unwrap();
+        assert!(matches!(&m.functions[0].body[0], Stmt::Return { value: Some(Expr { kind: ExprKind::Pipe(..), .. }), .. }));
+        let err = parse(lex("module M { function f(q: Sql): int { return match (q) { sql\"x\" -> 1, _ -> 2 }; } }").unwrap()).unwrap_err();
+        assert!(err.message.contains("a `sql\"...\"` query is not a pattern"), "{}", err.message);
+    }
+
+    #[test]
     fn parses_bytes() {
         assert_eq!(show(&parse_expr("bytes[u8(a), 0x89, ...b]")), "bytes[a, 137, b]");
         let m = parse(lex("module M { function f(d: bytes): int { return match (d) { bytes[u16le(n), bytes(x, n), ..._] -> n, _ -> 0 }; } }").unwrap()).unwrap();
@@ -5166,6 +5203,16 @@ mod tests {
             ExprKind::Atom(a) => format!("#{a}"),
             ExprKind::Str(s) => format!("{s:?}"),
             ExprKind::Regex(p, f) => format!("r\"{p}\"{f}"),
+            ExprKind::Sql(lit) => format!(
+                "sql\"{}\"",
+                lit.pieces
+                    .iter()
+                    .map(|p| match p {
+                        SqlPiece::Text(t, _) => t.clone(),
+                        SqlPiece::Value { value, .. } => format!("${{{}}}", show(value)),
+                    })
+                    .collect::<String>()
+            ),
             ExprKind::List(items) => format!("[{}]", items.iter().map(show).collect::<Vec<_>>().join(", ")),
             ExprKind::Tuple(items) if items.len() == 1 => format!("({},)", show(&items[0])),
             ExprKind::Tuple(items) => format!("({})", items.iter().map(show).collect::<Vec<_>>().join(", ")),
@@ -5501,7 +5548,8 @@ mod tests {
         assert!(err("module M { sigil sql: string; }").contains(only));
         assert!(err("module M { export sigil sql: string; }").contains(only));
         assert!(err("struct S(a: int) { sigil r: regex; }").contains(only));
-        assert!(lib("module Core { native sigil sql: string; }").unwrap_err().contains("no built-in sigil `sql`"));
+        assert!(lib("module Core { native sigil json: string; }").unwrap_err().contains("no built-in sigil `json`"));
+        assert!(lib("module Core { native sigil sql: string; }").unwrap_err().contains("built-in sigil `sql` are `Sql`s"));
         assert!(lib("module Core { native sigil r: string; }").unwrap_err().contains("built-in sigil `r` are `regex`s"));
         assert!(lib("module Core { native sigil r(flags: string): regex; }").unwrap_err().contains("a sigil takes no parameters"));
         assert!(lib("module Core { native sigil r: regex; native sigil r: regex; }").unwrap_err().contains("declared twice"));

@@ -15,6 +15,9 @@ pub enum Tok {
     /// A string with values in it, `"Hello ${name}"`: its text parts
     /// (escapes resolved) and the tokens of each `${...}` (ending in `Eof`).
     Template(Vec<TemplatePart>),
+    /// `sql"select name from users where id = ${id}"`: a SQL query or a part
+    /// of one (see [`crate::sql`]), its text and the tokens of each `${...}`.
+    Sql(Vec<SqlPart>),
     /// An atom: `#ok`, `#module`, `#"two words"` (its name).
     Atom(String),
     // keywords
@@ -93,6 +96,7 @@ impl Tok {
             Tok::Int(s) | Tok::Float(s) => format!("number `{s}`"),
             Tok::Str(_) | Tok::Template(_) => "string literal".to_string(),
             Tok::Regex(..) => "regex literal".to_string(),
+            Tok::Sql(_) => "sql literal".to_string(),
             Tok::Atom(a) => format!("atom `#{}`", crate::ast::atom_text(a)),
             Tok::Eof => "end of file".to_string(),
             other => format!("`{}`", other.symbol()),
@@ -164,7 +168,7 @@ impl Tok {
             Tok::FatArrow => "=>",
             Tok::PipeGt => "|>",
             Tok::Question => "?",
-            Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Regex(..) | Tok::Atom(_) | Tok::Eof => "?",
+            Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Regex(..) | Tok::Sql(_) | Tok::Atom(_) | Tok::Eof => "?",
         }
     }
 }
@@ -175,6 +179,16 @@ pub enum TemplatePart {
     Text(String),
     /// The tokens between `${` and `}`, with their own spans, then `Eof`.
     Code(Vec<Token>),
+}
+
+/// A part of a [`Tok::Sql`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum SqlPart {
+    /// Text, and where each of its characters is in the source (the SQL
+    /// checker's errors point into the text).
+    Text(String, Vec<Span>),
+    /// The tokens between `${` and `}`, then `Eof`, and where the `${` is.
+    Code(Vec<Token>, Span),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -234,6 +248,17 @@ pub fn lex_in(src: &str, file: u32) -> Result<Vec<Token>> {
                 for p in parts {
                     if let TemplatePart::Code(code) = p {
                         all(code, stamp);
+                    }
+                }
+            }
+            if let Tok::Sql(parts) = &mut t.tok {
+                for p in parts {
+                    match p {
+                        SqlPart::Text(_, at) => at.iter_mut().for_each(|s| *s = stamp(*s)),
+                        SqlPart::Code(code, at) => {
+                            all(code, stamp);
+                            *at = stamp(*at);
+                        }
                     }
                 }
             }
@@ -298,6 +323,66 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                     _ => docs.push((out.len(), span, vec![doc])),
                 }
             }
+            continue;
+        }
+        // `sql"select ... ${x}"`: a SQL query or a part of one. It may span
+        // lines. Nothing is an escape but `\"` (a `"`, for a quoted name
+        // such as `\"order\"`) and `\$` (a `$`, so that `\${` is text): a
+        // backslash and the character after it stay as they are, as in a
+        // regex. `${...}` is a value, as in a string.
+        if c == 's' && chars.get(i + 1) == Some(&'q') && chars.get(i + 2) == Some(&'l') && chars.get(i + 3) == Some(&'"') {
+            for _ in 0..4 {
+                bump!();
+            }
+            let mut parts: Vec<SqlPart> = Vec::new();
+            let mut text = String::new();
+            let mut at: Vec<Span> = Vec::new();
+            loop {
+                if i >= chars.len() {
+                    return Err(CompileError::new("unterminated sql literal: end it with `\"`", span));
+                }
+                if chars[i] == '$' && chars.get(i + 1) == Some(&'{') {
+                    let open = Span::new(line, col);
+                    let start = i + 2;
+                    let end = template_end(&chars, start).map_err(|m| CompileError::new(m, open))?;
+                    let code: String = chars[start..end].iter().collect();
+                    if code.trim().is_empty() {
+                        return Err(CompileError::new("`${}` needs an expression inside: `${name}`", open));
+                    }
+                    let mut tokens = lex(&code)?;
+                    for t in tokens.iter_mut() {
+                        // The code is on this line, from column `col + 2`.
+                        t.span = Span::new(line, t.span.col + col + 1);
+                    }
+                    parts.push(SqlPart::Text(std::mem::take(&mut text), std::mem::take(&mut at)));
+                    parts.push(SqlPart::Code(tokens, open));
+                    while i <= end {
+                        bump!();
+                    }
+                    continue;
+                }
+                let here = Span::new(line, col);
+                match bump!() {
+                    '"' => break,
+                    '\\' if matches!(chars.get(i), Some('"' | '$')) => {
+                        text.push(bump!());
+                        at.push(here);
+                    }
+                    '\\' if i < chars.len() => {
+                        text.push('\\');
+                        at.push(here);
+                        at.push(Span::new(line, col));
+                        text.push(bump!());
+                    }
+                    other => {
+                        text.push(other);
+                        at.push(here);
+                    }
+                }
+            }
+            parts.push(SqlPart::Text(text, at));
+            parts.retain(|p| !matches!(p, SqlPart::Text(t, _) if t.is_empty()));
+            out.push(Token { tok: Tok::Sql(parts), span, doc: None });
             continue;
         }
         // `r"\d+"i`: a regular expression. Nothing is an escape, except that
@@ -693,6 +778,39 @@ mod tests {
         assert!(lex(&format!("0b1{}", "0".repeat(128))).unwrap_err().message.contains("too big"));
         let toks: Vec<Tok> = lex("a ^ ~b").unwrap().into_iter().map(|t| t.tok).collect();
         assert_eq!(toks, [Tok::Ident("a".into()), Tok::Caret, Tok::Tilde, Tok::Ident("b".into()), Tok::Eof]);
+    }
+
+    #[test]
+    fn lexes_sql_literals() {
+        // It spans lines; `\"` is a `"` and `\$` a `$`, and any other backslash
+        // stays with the character after it.
+        let toks = lex("sql\"select a,\n  \\\"b\\\" ${x + 1} '\\_' \\${y}\" z").unwrap();
+        let Tok::Sql(parts) = &toks[0].tok else { panic!("{:?}", toks[0]) };
+        assert_eq!(parts.len(), 3);
+        let SqlPart::Text(text, at) = &parts[0] else { panic!("{parts:?}") };
+        assert_eq!(text, "select a,\n  \"b\" ");
+        // A place for each character, on the second line too.
+        assert_eq!(at.len(), text.chars().count());
+        assert_eq!(at[0], Span::new(1, 5));
+        assert_eq!(at[text.find('b').unwrap()], Span::new(2, 5));
+        let SqlPart::Code(code, open) = &parts[1] else { panic!("{parts:?}") };
+        assert_eq!(*open, Span::new(2, 9));
+        assert_eq!(code.iter().map(|t| t.tok.clone()).collect::<Vec<_>>(), [Tok::Ident("x".into()), Tok::Plus, Tok::Int("1".into()), Tok::Eof]);
+        assert_eq!(code[0].span, Span::new(2, 11));
+        assert!(matches!(&parts[2], SqlPart::Text(t, _) if t == " '\\_' ${y}"));
+        assert_eq!(toks[1].tok, Tok::Ident("z".into()));
+        assert_eq!(toks[1].span, Span::new(2, 30));
+        // No empty text around a `${...}`, and none at all in `sql""`.
+        let toks = lex("sql\"${a}\" sql\"\"").unwrap();
+        assert!(matches!(&toks[0].tok, Tok::Sql(parts) if parts.len() == 1));
+        assert_eq!(toks[1].tok, Tok::Sql(Vec::new()));
+        // Only `sql` right before the quote: `mysql "a"` and `sql "a"` are a
+        // name and a string.
+        let toks: Vec<Tok> = lex("mysql\"a\" sql \"a\"").unwrap().into_iter().map(|t| t.tok).collect();
+        assert_eq!(toks, [Tok::Ident("mysql".into()), Tok::Str("a".into()), Tok::Ident("sql".into()), Tok::Str("a".into()), Tok::Eof]);
+        assert!(lex("sql\"select\n1").unwrap_err().message.contains("unterminated sql literal"));
+        assert!(lex("sql\"${}\"").unwrap_err().message.contains("needs an expression"));
+        assert!(lex("sql\"${a\n}\"").unwrap_err().message.contains("not closed"));
     }
 
     #[test]

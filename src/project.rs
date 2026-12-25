@@ -29,6 +29,10 @@
 //! [env]                    # optional: `.env` files for `run` and `start`
 //! files = [".env", ".env.local"]
 //!
+//! [sql]                    # needed by `sql"..."` queries (docs/sql.md)
+//! dialect = "postgres"
+//! schema = "migrations"    # a folder of .sql files (in name order), or one .sql file
+//!
 //! [release]                # optional: `potion release`
 //! include_erlang = true    # put Erlang (erts) in the package
 //! ```
@@ -91,6 +95,19 @@ pub struct Project {
     pub has_env: bool,
     /// `[release] include_erlang`: the package holds Erlang itself.
     pub include_erlang: bool,
+    /// `[sql]`: the schema that `sql"..."` queries are checked against.
+    pub sql: Option<SqlSection>,
+}
+
+/// `[sql]` of potion.toml.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SqlSection {
+    /// Only `"postgres"` for now.
+    pub dialect: String,
+    /// A folder of `.sql` files, applied in name order, or one `.sql` file,
+    /// relative to the project's folder.
+    pub schema: String,
 }
 
 
@@ -125,6 +142,7 @@ struct File {
     application: Option<ApplicationSection>,
     env: Option<EnvSection>,
     release: Option<ReleaseSection>,
+    sql: Option<SqlSection>,
 }
 
 #[derive(Deserialize)]
@@ -252,6 +270,33 @@ impl Project {
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(out)
+    }
+
+    /// The schema of `[sql]`, its files read (`None` without the section):
+    /// a folder's `.sql` files in name order, or the one file.
+    pub fn sql_setup(&self) -> Result<Option<crate::sql::Setup>, String> {
+        let Some(s) = &self.sql else { return Ok(None) };
+        let path = self.root.join(&s.schema);
+        let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("[sql] {}: {e}", p.display()));
+        let mut files = Vec::new();
+        if path.is_dir() {
+            let mut names: Vec<PathBuf> = std::fs::read_dir(&path)
+                .map_err(|e| format!("[sql] {}: {e}", path.display()))?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "sql"))
+                .collect();
+            names.sort();
+            for p in names {
+                let text = read(&p)?;
+                files.push((p, text));
+            }
+        } else if path.is_file() && path.extension().is_some_and(|x| x == "sql") {
+            files.push((path.clone(), read(&path)?));
+        } else {
+            return Err(format!("[sql] `schema = \"{}\"`: there is no such folder or `.sql` file in {}", s.schema, self.root.display()));
+        }
+        Ok(Some(crate::sql::Setup { dialect: s.dialect.clone(), files }))
     }
 
     /// The Hex packages of the project and of its folder packages.
@@ -392,10 +437,19 @@ impl Project {
                 parsed.project.name
             ));
         }
+        if let Some(s) = &parsed.sql {
+            if s.dialect != crate::sql::POSTGRES {
+                return Err(format!("[sql] `dialect = \"{}\"`: only `\"postgres\"` for now", s.dialect));
+            }
+            if s.schema.trim().is_empty() {
+                return Err("[sql] `schema` names a folder of `.sql` files or one `.sql` file, as in `schema = \"migrations\"`".into());
+            }
+        }
         let has_env = parsed.env.is_some();
         let env_file_names = parsed.env.map(|e| e.files).unwrap_or_default();
         let env_files = env_file_names.iter().map(|f| root.join(f)).collect();
         Ok(Project {
+            sql: parsed.sql,
             env_files,
             env_file_names,
             has_env,

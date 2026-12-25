@@ -1814,7 +1814,8 @@ module Wrappers {
   inline`). `inline` is only a keyword before
   `function`.
 - Thin wrappers of the [lib](#the-lib) (`List.reverse`, `List.map`,
-  `String.upper`, `Int.to_string`, ...) are inline.
+  `String.upper`, `Int.to_string`, `IO.println`, `Task.await`, `t.add(d)`
+  of `DateTime`, ...) are inline.
 
 ```potion
 // error: inline function `count` calls itself
@@ -3459,6 +3460,7 @@ module LibTour {
 | `Task` | work in another process: `start(work)`, `await(t)`, `await_within(t, ms)`, `stop(t)`, `map(xs, f)`, `map_limit(xs, limit, f)` (see [tasks](#tasks)) |
 | `Stream` | lazy streams: `from(xs)`, `range(from, to)`, `iterate(start, next)`, `unfold(start, step)`; `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`; `to_list`, `reduce`, `each`, `first`, `find` (see [streams](#streams)) |
 | `Regex` | `matches(text, re)`: `bool`; `find(text, re)`: `Option<string>`; `find_all(text, re)`: `list<string>`; `replace(text, re, with)`, `split(text, re)`; `captures(text, re)`: `Option<list<string>>`; `parse(pattern, flags = "")`: `Option<regex>` (see [regular expressions](#regular-expressions)) |
+| `Sql` | `text(query)`: `string`, a `sql"..."` query's text for Postgres, its parameters numbered (see [SQL queries](sql.md)) |
 | `Keyword` | on a [keyword list](#keyword-lists), with an atom literal key: `get(options, #key)`: `Option<V>`; `get_all(options, #key)`: `list<V>`; `has(options, #key)`: `bool` |
 | `Option` | `unwrap_or(o, default)`, `map(o, f)` |
 | `Result` | `map(r, f)`, `map_error(r, f)`, `unwrap_or(r, default)` |
@@ -3809,6 +3811,13 @@ module Dates {
   runs on another. A regex from `parse` is compiled for the node that made
   it: send its text, not the regex, to another node.
 
+### SQL queries
+
+`sql"select name from users where id = ${id}"` is a query, a value of type
+`Sql`: `sql` is a sigil too. Its `${...}` are parameters, sent apart from
+the text, and it may span lines. A program that uses it needs a `[sql]`
+section in potion.toml, which names its schema; see [SQL queries](sql.md).
+
 `lib/Core.potion` also declares the types the compiler implements itself,
 as `export native type int;`, `export native type list<T>;` and so on, so
 that they have a place in the source (go to definition lands there).
@@ -3817,10 +3826,11 @@ there the same way, without a body: `export native function send<T>(to:
 pid<T>, message: T): void;` and `export native function self<T>(): pid<T>
 receives T;`. They are called by their bare names, and a module's own
 function of the same name replaces them in that module. The built-in
-sigil is declared there too, with the type of its literals: `export native
-sigil r: regex;`. It is only a place for the documentation that hover
-shows and for go to definition: how `r"..."` is written, checked and
-compiled stays the compiler's. There are only the built-in sigils: `sigil` is a word only
+sigils are declared there too, with the types of their literals: `export
+native sigil r: regex;` and `export native sigil sql: Sql;`. It is only a
+place for the documentation that hover shows and for go to definition: how
+`r"..."` and `sql"..."` are written, checked and compiled stays the
+compiler's. There are only the built-in sigils: `sigil` is a word only
 after `native`, so it stays usable as a name, and a declaration with it
 anywhere but in `Core` is an error.
 

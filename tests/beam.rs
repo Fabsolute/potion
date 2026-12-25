@@ -2786,6 +2786,152 @@ fn lib_io() {
 }
 
 #[test]
+fn sql_queries() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("sql");
+    std::fs::create_dir_all(&dir).unwrap();
+    let schema = "create type tier as enum ('free', 'pro');\ncreate table users (id bigint primary key, name text, tier tier not null);\n";
+    let options = potion::Options {
+        sql: Some(potion::sql::Setup { dialect: "postgres".into(), files: vec![(PathBuf::from("schema.sql"), schema.to_string())] }),
+        ..Default::default()
+    };
+    let src = r#"module Q {
+    export function find(min: int, name: Option<string>, tier: #free | #pro, tiers: list<#free | #pro>, maybe: Option<list<#free | #pro>>): Sql {
+        return sql"select id from users
+where id >= ${min} and (${name} is null or name = ${name})
+and tier = ${tier} and tier = any(${tiers}) and ${maybe} is not null";
+    }
+
+    export function ordered(newest: bool, min: Option<int>): Sql {
+        const filter = match (min) {
+            Ok(m) -> sql"where id >= ${m}",
+            #none -> sql"",
+        };
+        const order = newest ? sql"order by id desc" : sql"order by name";
+        return sql"select id from users ${filter} ${order} limit ${5 * 2}";
+    }
+
+    export function kinds(): (Date, Sql) {
+        const day = Date(2026, 12, 25);
+        const doc: Json = #null;
+        return (day, sql"select ${1.5}, ${bytes[1, 2]}, ${true}, ${day}, ${doc}, ${"it's"}");
+    }
+
+    export function text(q: Sql): string {
+        return Sql.text(q);
+    }
+
+    export function quoted(): string {
+        return Sql.text(sql"select \"order\", 'a\_%', '\${x}' from t");
+    }
+
+    export function same(): bool {
+        return sql"select ${1}" == sql"select ${1}";
+    }
+}
+"#;
+    build_files(&[("Q.potion", src)], &options, &dir);
+    assert_erlang(
+        &dir,
+        &[
+            // Values are parameters, apart from the text: NULL is `nil`, an
+            // enum's atom its text, a list an array.
+            r#"'Potion.sql@':text('Potion.Q':find(1, none, pro, [free, pro], none)) =:= <<"select id from users\nwhere id >= $1 and ($2 is null or name = $3)\nand tier = $4 and tier = any($5) and $6 is not null">>"#,
+            r#"'Potion.sql@':params('Potion.Q':find(1, none, pro, [free, pro], none)) =:= [1, nil, nil, <<"pro">>, [<<"free">>, <<"pro">>], nil]"#,
+            r#"'Potion.sql@':params('Potion.Q':find(1, {ok, <<"Ada">>}, free, [], {ok, [pro]})) =:= [1, <<"Ada">>, <<"Ada">>, <<"free">>, [], [<<"pro">>]]"#,
+            // Merged parts bring their text and parameters, in order.
+            r#"'Potion.Q':text('Potion.Q':ordered(true, {ok, 5})) =:= <<"select id from users where id >= $1 order by id desc limit $2">>"#,
+            r#"'Potion.sql@':params('Potion.Q':ordered(true, {ok, 5})) =:= [5, 10]"#,
+            r#"'Potion.Q':text('Potion.Q':ordered(false, none)) =:= <<"select id from users  order by name limit $1">>"#,
+            r#"'Potion.sql@':params('Potion.Q':ordered(false, none)) =:= [10]"#,
+            // Other kinds go as they are, for the driver.
+            r#"begin {Day, Kinds} = 'Potion.Q':kinds(), 'Potion.sql@':params(Kinds) =:= [1.5, <<1, 2>>, true, Day, null, <<"it's">>] andalso 'Potion.sql@':text(Kinds) =:= <<"select $1, $2, $3, $4, $5, $6">> end"#,
+            r#"'Potion.Q':quoted() =:= <<"select \"order\", 'a\\_%', '${x}' from t">>"#,
+            "'Potion.Q':same()",
+        ],
+    );
+
+    // Errors.
+    let message = compile_error(&[("M.potion", "module M { export function f(): Sql { return sql\"select 1\"; } }")], &potion::Options::default());
+    assert!(message.contains("`sql\"...\"` is checked against the tables of a schema: it needs a project whose potion.toml has a `[sql]` section"), "{message}");
+    for (body, want) in [
+        ("export function f(p: (int, int)): Sql { return sql\"select ${p}\"; }", "`(int, int)` cannot be a SQL parameter"),
+        ("export function f(m: map<string, int>): Sql { return sql\"select ${m}\"; }", "`map<string, int>` cannot be a SQL parameter"),
+        ("export function f(a: atom): Sql { return sql\"select ${a}\"; }", "an `atom` cannot be a SQL parameter"),
+        ("export function f(o: Option<Option<int>>): Sql { return sql\"select ${o}\"; }", "an `Option` of an `Option` has two ways to be NULL"),
+        ("export function f<T>(x: T): Sql { return sql\"select ${x}\"; }", "the type of a parameter must be known where the query is written"),
+        ("export function f(t: string): Sql { return sql\"select 1 where name like '%${t}%'\"; }", "this `${...}` is in a quoted string of the SQL"),
+        ("export function f(t: string): Sql { return sql\"select 1 -- ${t}\n\"; }", "is in a comment of the SQL"),
+        ("export function f(t: string): Sql { return sql\"select 1 /* ${t} */\"; }", "is in a comment of the SQL"),
+        ("export function f(t: string): Sql { return sql\"select \\\" ${t} \\\" from users\"; }", "is in a quoted name of the SQL"),
+        ("export function f(t: string): Sql { return sql\"select $$ ${t} $$\"; }", "is in a `$$` string of the SQL"),
+        ("export function f(): Sql { return sql\"select name from users where id = $1\"; }", "`$1` in the text is not one"),
+        ("export function f(x: int): Sql { return sql\"select name${x}\"; }", "put a space or an operator between `e` and `${...}`"),
+        ("export function f(x: int): Sql { return sql\"select ${x}name\"; }", "put a space or an operator between `${...}` and `n`"),
+        ("export function f(x: int): Sql { return sql\"select 1${x}\"; }", "put a space or an operator between `1` and `${...}`"),
+        ("export function f(x: int, y: int): Sql { return sql\"select ${x}${y}\"; }", "put a space or an operator between two `${...}`s"),
+        ("export function f(): Sql { return sql\"select 'abc\"; }", "this SQL is not valid: unterminated string literal"),
+        ("export pure function f(): int { const q = sql\"select 1\"; return 1; }", "cannot use `sql\"...\"` in a pure function"),
+        ("export pure function f(q: Sql): int { return 1; }", "cannot use `Sql` in a pure function"),
+    ] {
+        let message = compile_error(&[("B.potion", &format!("module B {{\n    {body}\n}}\n"))], &options);
+        assert!(message.contains(want), "{body}: {message}");
+    }
+
+    // The example project.
+    let example = dir.join("example");
+    copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sql"), &example);
+    let potion = |dir: &Path, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(dir).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let (code, stdout, stderr) = potion(&example, &["run", "Queries", "show"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.ends_with(concat!(
+        "select id, name from users where $1 is null or tier = $2\n",
+        "select id, total from orders where tags && $1\n",
+        "select id, total from orders where user_id = $1 and placed_on >= $2 order by placed_on desc\n",
+        "select id, total from orders where user_id = $1  order by total desc\n",
+        "select id, name from users where name like '%' || $1 || '%'\n",
+        "ok\n"
+    )), "{stdout}");
+    assert!(stdout.contains("            where age >= $1\n            order by name\n            limit 20 offset $2\n"), "{stdout}");
+
+    // A package checks its queries against its own schema, which it ships;
+    // a project that uses it needs no `[sql]` of its own.
+    let kit = dir.join("kit");
+    std::fs::create_dir_all(kit.join("src")).unwrap();
+    std::fs::write(
+        kit.join("potion.toml"),
+        "[project]\nname = \"kit\"\nversion = \"0.1.0\"\n\n[package]\ndescription = \"Queries\"\nlicenses = [\"MIT\"]\n\n[sql]\ndialect = \"postgres\"\nschema = \"schema.sql\"\n",
+    )
+    .unwrap();
+    std::fs::write(kit.join("schema.sql"), "create table users (id bigint primary key, name text not null);\n").unwrap();
+    std::fs::write(kit.join("src/users.potion"), "namespace Kit;\n\nmodule Users {\n    export function named(name: string): Sql -> sql\"select id from users where name = ${name}\";\n}\n").unwrap();
+    let (code, stdout, stderr) = potion(&kit, &["package"]);
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("\n  schema.sql\n") && kit.join("_build/package/kit-0.1.0/schema.sql").is_file(), "{stdout}");
+    let app = dir.join("app");
+    std::fs::create_dir_all(app.join("src")).unwrap();
+    std::fs::write(app.join("potion.toml"), "[project]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nkit = { path = \"../kit\" }\n").unwrap();
+    std::fs::write(app.join("src/main.potion"), "module Main {\n    export function run(): string -> Sql.text(Kit.Users.named(\"Ada\"));\n}\n").unwrap();
+    let (code, stdout, stderr) = potion(&app, &["run", "Main", "run"]);
+    assert_eq!((code, stdout.trim()), (Some(0), "<<\"select id from users where name = $1\">>"), "{stderr}");
+    std::fs::write(app.join("src/own.potion"), "module Own {\n    export function q(): Sql -> sql\"select 1\";\n}\n").unwrap();
+    let (code, _, stderr) = potion(&app, &["check"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("it needs a project whose potion.toml has a `[sql]` section") && stderr.contains("own.potion:2:"), "{stderr}");
+    // A schema that is not there.
+    std::fs::write(kit.join("potion.toml"), std::fs::read_to_string(kit.join("potion.toml")).unwrap().replace("schema.sql", "gone.sql")).unwrap();
+    let (code, _, stderr) = potion(&kit, &["check"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("[sql] `schema = \"gone.sql\"`: there is no such folder or `.sql` file"), "{stderr}");
+}
+
+#[test]
 fn lib_numbers() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
@@ -3828,6 +3974,230 @@ fn collections_example() {
 }
 
 #[test]
+fn nothing_after_raise() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `raise` ends the function: what follows an `if`, a `match` or a loop's
+    // round is not copied into a branch that raises.
+    let dir = out_dir("after-raise");
+    let src = r#"module After {
+    export function withdraw(balance: int, amount: int): int {
+        if (amount < 0) {
+            raise "negative";
+        }
+        return balance - amount;
+    }
+
+    export function in_else(n: int): int {
+        let m = n;
+        if (n > 0) {
+            m = n * 2;
+        } else {
+            raise "not positive";
+        }
+        return m;
+    }
+
+    export function both(n: int): int {
+        if (n > 0) {
+            raise "positive";
+        } else {
+            raise "not positive";
+        }
+    }
+
+    export function nested(n: int): int {
+        if (n > 0) {
+            if (n > 10) {
+                raise "big";
+            } else {
+                raise "small";
+            }
+        }
+        return n;
+    }
+
+    export function arms(n: int): int {
+        match (n) {
+            0 -> raise "zero",
+            1 -> {
+                raise "one";
+            },
+            _ -> {},
+        }
+        return n;
+    }
+
+    export function bound(n: int): int {
+        const k = match (n) {
+            0 -> raise "zero",
+            1 -> {
+                return 100;
+            },
+            _ -> n * 2,
+        };
+        return k + 1;
+    }
+
+    export function in_loop(xs: list<int>): int {
+        let total = 0;
+        for (const x in xs) {
+            if (x < 0) {
+                raise "negative";
+            }
+            total += x;
+        }
+        return total;
+    }
+
+    export function let_else(o: Option<int>): int {
+        let total = 1;
+        if (total > 0) {
+            const Ok(v) = o else {
+                raise "none";
+            };
+            total += v;
+        }
+        return total;
+    }
+
+    export function deferred(n: int): int {
+        defer IO.print("");
+        if (n < 0) {
+            raise "negative";
+        }
+        return n;
+    }
+
+    export function uses(x: int): int {
+        return checked(x) + 1;
+    }
+
+    inline function checked(x: int): int {
+        if (x < 0) {
+            raise "negative";
+        }
+        return x * 2;
+    }
+}
+"#;
+    let pure = r#"module PureAfter {
+    export pure function half(n: int64): int64 {
+        if (n < 0) {
+            raise "negative";
+        }
+        let m = n;
+        if (n % 2 == 1) {
+            raise "odd";
+        } else {
+            m = n + 2;
+        }
+        return m / 2;
+    }
+
+    export pure function pick(n: int64): int64 {
+        const k = match (n) {
+            0 -> raise "zero",
+            1 -> {
+                return 10;
+            },
+            _ -> n * 2,
+        };
+        return k;
+    }
+
+    export pure function always(n: int64): int64 {
+        raise "never";
+    }
+
+    export pure function first(xs: list<int64>): int64 {
+        const [x, ...rest] = xs else {
+            raise "empty";
+        };
+        return x;
+    }
+}
+"#;
+    let sources = vec![(PathBuf::from("After.potion"), src.to_string()), (PathBuf::from("PureAfter.potion"), pure.to_string())];
+    let outs = potion::compile_sources_with(sources, &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    for out in &outs {
+        let forms = potion::write_forms(out, &dir).unwrap();
+        potion::erlc(&forms, &dir).unwrap();
+        if out.module == "Potion.After" {
+            // `error(...)` ends its clause: nothing follows it.
+            let erl = std::fs::read_to_string(potion::write_erl(&forms, &dir).unwrap()).unwrap();
+            let raises: Vec<&str> = erl.lines().filter(|l| l.contains("error(<<")).collect();
+            assert!(raises.len() >= 12, "{erl}");
+            assert!(raises.iter().all(|l| !l.trim_end().ends_with(',')), "{erl}");
+            // A `defer` whose rest returns or raises on every path has no code
+            // for going on after its `try`.
+            assert!(!erl.contains("{done} ->"), "{erl}");
+        }
+    }
+    // The Rust of pure functions returns the error, and has nothing after a
+    // final `return` or `raise`.
+    let native = outs.iter().find_map(|o| o.rust.as_ref()).unwrap();
+    assert!(native.contains("return Err(Fb::Raise(") && !native.contains("let _ = { return Err("), "{native}");
+    for name in ["always", "first"] {
+        let f = &native[native.find(&format!("fn p_PureAfter__{name}")).unwrap()..];
+        assert!(!f[..f.find("\n}\n").unwrap()].contains("unreachable"), "{native}");
+    }
+    for out in outs.iter().filter(|o| o.rust.is_some()) {
+        build_nif(out, &dir);
+    }
+    let raises = |call: &str, text: &str| format!("try {call} of _ -> false catch error:<<\"{text}\">> -> true end");
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.After':withdraw(10, 3) =:= 7",
+            &raises("'Potion.After':withdraw(10, -1)", "negative"),
+            "'Potion.After':in_else(2) =:= 4",
+            &raises("'Potion.After':in_else(0)", "not positive"),
+            &raises("'Potion.After':both(1)", "positive"),
+            &raises("'Potion.After':both(0)", "not positive"),
+            &raises("'Potion.After':nested(20)", "big"),
+            &raises("'Potion.After':nested(5)", "small"),
+            "'Potion.After':nested(0) =:= 0",
+            &raises("'Potion.After':arms(0)", "zero"),
+            &raises("'Potion.After':arms(1)", "one"),
+            "'Potion.After':arms(5) =:= 5",
+            &raises("'Potion.After':bound(0)", "zero"),
+            "'Potion.After':bound(1) =:= 100",
+            "'Potion.After':bound(3) =:= 7",
+            "'Potion.After':in_loop([1, 2]) =:= 3",
+            &raises("'Potion.After':in_loop([1, -1])", "negative"),
+            "'Potion.After':let_else({ok, 2}) =:= 3",
+            &raises("'Potion.After':let_else(none)", "none"),
+            "'Potion.After':deferred(3) =:= 3",
+            &raises("'Potion.After':deferred(-1)", "negative"),
+            "'Potion.After':uses(2) =:= 5",
+            &raises("'Potion.After':uses(-2)", "negative"),
+            "'Potion.PureAfter':half(4) =:= 3",
+            &raises("'Potion.PureAfter':half(-2)", "negative"),
+            &raises("'Potion.PureAfter':half(3)", "odd"),
+            &raises("'Potion.PureAfter':pick(0)", "zero"),
+            "'Potion.PureAfter':pick(1) =:= 10",
+            "'Potion.PureAfter':pick(3) =:= 6",
+            &raises("'Potion.PureAfter':always(1)", "never"),
+            "'Potion.PureAfter':first([4, 5]) =:= 4",
+            &raises("'Potion.PureAfter':first([])", "empty"),
+        ],
+    );
+    // What the error says code after it follows.
+    for (body, want) in [
+        ("raise \"x\"; return 1;", "unreachable code after `raise`"),
+        ("return 1; return 2;", "unreachable code after `return`"),
+        ("if (n > 0) { raise \"a\"; } else { return 2; } return 3;", "unreachable code: the statement above never goes on to the next one"),
+        ("for (const x in [1]) { break; n += x; } return n;", "unreachable code after `break`"),
+    ] {
+        let message = compile_error(&[("U.potion", &format!("module U {{ export function f(n: int): int {{ {body} }} }}"))], &potion::Options::default());
+        assert!(message.contains(want), "{body}: {message}");
+    }
+}
+
+#[test]
 fn inline_functions() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
@@ -3882,6 +4252,65 @@ module Main {
 "#;
     build_files(&[("Util.potion", util), ("Main.potion", main)], &potion::Options::default(), &dir);
     assert_erlang(&dir, &["'Potion.Main':run() =:= {104, [2, 1], 100}"]);
+
+    // The lib's thin wrappers are inline: a call becomes the call it wraps,
+    // as a value too, and a struct's function as well (`t.add(d)`,
+    // `t.is_before` as a value, `DateTime.to_string_at(t, 180)`).
+    let uses = r#"
+module Uses {
+    export function dates(): (int, bool, bool, int, string, string, int, int) {
+        const t = DateTime(86400000);
+        const later = t.add(Duration(hours: 1));
+        const before = t.is_before;
+        const day = Date(2026, 12, 25);
+        return (later.diff_ms(t), later.is_after(t), before(later), Duration(minutes: 2).to_ms(), t.to_string(), DateTime.to_string_at(t, 180), day.day_of_week(), Date.day_of_week(day));
+    }
+
+    export function values(): (list<bool>, list<int>, list<string>) {
+        const t = DateTime(1000);
+        const ts = [DateTime(0), DateTime(2000)];
+        return (List.map(ts, t.is_after), List.map([Duration(ms: 5)], Duration.to_ms), List.map(ts, DateTime.to_string));
+    }
+
+    export function tasks(): (int, Option<int>, list<int>, list<int>, bool) {
+        const t = Task.start(() => 21 * 2);
+        const slow = Task.start(() => {
+            sleep(5000);
+            return 1;
+        });
+        const r = Task.await_within(slow, 10);
+        Task.stop(slow);
+        return (Task.await(t), r, Task.map([1, 2], (x) => x * 10), Task.map_limit([3], 1, (x) => x + 1), DateTime.now().unix_ms > 0);
+    }
+
+    export function misc(): (bool, Option<int>, Option<int>) {
+        List.each([], IO.println);
+        [""] |> List.each(IO.print);
+        return (File.exists("/no/such/file"), Int.parse("ff", base: 16), Int.parse("12"));
+    }
+}
+"#;
+    let outs = potion::compile_sources_with(vec![(PathBuf::from("Uses.potion"), uses.to_string())], &[], &potion::Options::default())
+        .unwrap_or_else(|e| panic!("{}", e.render()));
+    let own = outs.iter().find(|o| o.module.ends_with("Uses")).unwrap();
+    for m in ["IO", "List", "File", "Int", "Task", "DateTime", "Date", "Duration"] {
+        assert!(!own.forms.contains(&format!("'Potion.{m}'")), "a call of `{m}`: {}", own.forms);
+    }
+    // (What `Task.start` wraps.)
+    assert!(own.forms.contains("{remote,") && own.forms.contains("'Potion.task@'"), "{}", own.forms);
+    for out in &outs {
+        let forms = potion::write_forms(out, &dir).unwrap();
+        potion::erlc(&forms, &dir).unwrap();
+    }
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.Uses':dates() =:= {3600000, true, true, 120000, <<\"1970-01-02T00:00:00.000Z\">>, <<\"1970-01-02T03:00:00.000+03:00\">>, 5, 5}",
+            "'Potion.Uses':values() =:= {[true, false], [5], [<<\"1970-01-01T00:00:00.000Z\">>, <<\"1970-01-01T00:00:02.000Z\">>]}",
+            "'Potion.Uses':tasks() =:= {42, none, [10, 20], [4], true}",
+            "'Potion.Uses':misc() =:= {false, {ok, 255}, {ok, 12}}",
+        ],
+    );
 
     for (src, want) in [
         ("module T { export inline function f(n: int): int { return f(n); } }", "inline function `f` calls itself:"),
@@ -4715,7 +5144,7 @@ fn runtime_forms_match_source() {
     }
     // src/runtime/keyed.forms is made from keyed.erl; remake it after a change:
     //   escript src/runtime/forms.escript src/runtime/keyed.erl > src/runtime/keyed.forms
-    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("num", potion::codegen::NUM_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("extern", potion::codegen::EXTERN_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
+    for (erl, forms) in [("keyed", potion::codegen::KEYED_FORMS), ("monitor", potion::codegen::MONITOR_FORMS), ("json", potion::codegen::JSON_FORMS), ("iface", potion::codegen::IFACE_FORMS), ("num", potion::codegen::NUM_FORMS), ("sql", potion::codegen::SQL_FORMS), ("topic", potion::codegen::TOPIC_FORMS), ("extern", potion::codegen::EXTERN_FORMS), ("task", potion::codegen::TASK_FORMS), ("test", potion::codegen::TEST_FORMS), ("migrate", potion::migrate::FORMS), ("watch", potion::watch::FORMS), ("repl", potion::repl::FORMS)] {
         let out = Command::new("escript").args(["src/runtime/forms.escript", &format!("src/runtime/{erl}.erl")]).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout) == forms, "src/runtime/{erl}.forms is out of date: remake it from {erl}.erl");

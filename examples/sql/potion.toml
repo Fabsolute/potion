@@ -1,0 +1,13 @@
+# SQL queries: `sql"..."` literals whose values are parameters, checked
+# against the tables that migrations/ makes (the [sql] section).
+# Nothing runs the queries yet: `show` prints each one's text as Postgres
+# gets it.
+# Run: cd examples/sql && potion run Queries show
+
+[project]
+name = "sql_queries"
+version = "0.1.0"
+
+[sql]
+dialect = "postgres"
+schema = "migrations"    # applied in name order: 001_users.sql, 002_orders.sql

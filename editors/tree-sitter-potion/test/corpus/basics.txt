@@ -6171,3 +6171,63 @@ module M {
                   (call_expression
                     (identifier)
                     (argument_list)))))))))))
+
+================================================================================
+SQL literals
+================================================================================
+
+module M {
+    function f(min: int, sql: int): Sql {
+        return sql"
+            select \"order\", id
+            from users
+            where age >= ${min + sql} and name like 'a\_%' and note = '\${x}'";
+    }
+    function g(): Sql -> sql"";
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (block
+          (return_statement
+            (sql_literal
+              (sql_open)
+              (sql_content)
+              (escape_sequence)
+              (sql_content)
+              (escape_sequence)
+              (sql_content)
+              (interpolation
+                (binary_expression
+                  (identifier)
+                  (identifier)))
+              (sql_content)
+              (sql_content)
+              (sql_content)
+              (escape_sequence)
+              (sql_content)))))
+      (function_declaration
+        (identifier)
+        (parameter_list)
+        (type
+          (identifier))
+        (arrow_body
+          (sql_literal
+            (sql_open)))))))

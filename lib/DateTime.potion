@@ -17,7 +17,7 @@ extern module unicode {
 /// `180` for +03:00) and the offset of the machine's local time.
 struct DateTime(unix_ms: int) {
     /// Now, from the machine's clock.
-    export function now(): DateTime {
+    export inline function now(): DateTime {
         return DateTime(erlang.system_time(#millisecond));
     }
 
@@ -59,31 +59,31 @@ struct DateTime(unix_ms: int) {
     }
 
     /// `"2026-12-23T01:44:30.000Z"`.
-    export function to_string(t: DateTime): string {
+    export inline function to_string(t: DateTime): string {
         return unicode.characters_to_binary(calendar.system_time_to_rfc3339(t.unix_ms, [(#unit, #millisecond), (#offset, [90])]));
     }
 
     /// The same moment written at an offset in minutes:
     /// `to_string_at(180)` gives `"2026-12-23T04:44:30.000+03:00"`.
-    export function to_string_at(t: DateTime, offset_minutes: int): string {
+    export inline function to_string_at(t: DateTime, offset_minutes: int): string {
         return unicode.characters_to_binary(calendar.system_time_to_rfc3339(t.unix_ms, [(#unit, #millisecond), (#offset, offset_minutes * 60000)]));
     }
 
     /// `d` later (earlier when its parts are negative).
-    export function add(t: DateTime, d: Duration): DateTime {
+    export inline function add(t: DateTime, d: Duration): DateTime {
         return DateTime(t.unix_ms + d.to_ms());
     }
 
     /// The milliseconds from `other` to `t`: positive when `t` is later.
-    export function diff_ms(t: DateTime, other: DateTime): int {
+    export inline function diff_ms(t: DateTime, other: DateTime): int {
         return t.unix_ms - other.unix_ms;
     }
 
-    export function is_after(t: DateTime, other: DateTime): bool {
+    export inline function is_after(t: DateTime, other: DateTime): bool {
         return t.unix_ms > other.unix_ms;
     }
 
-    export function is_before(t: DateTime, other: DateTime): bool {
+    export inline function is_before(t: DateTime, other: DateTime): bool {
         return t.unix_ms < other.unix_ms;
     }
 

@@ -1,0 +1,6 @@
+{attribute,7,module,'Potion.sql@'}.
+{attribute,8,export,[{text,1},{params,1}]}.
+{function,11,text,1,[{clause,11,[{tuple,11,[{atom,11,'$potion_sql'},{var,11,'Parts'}]}],[],[{call,11,{atom,11,iolist_to_binary},[{call,11,{atom,11,text},[{var,11,'Parts'},{integer,11,1}]}]}]}]}.
+{function,13,text,2,[{clause,13,[{nil,13},{var,13,'_'}],[],[{nil,13}]},{clause,14,[{cons,14,{tuple,14,[{atom,14,param},{var,14,'_'}]},{var,14,'Rest'}},{var,14,'N'}],[],[{cons,14,{char,14,36},{cons,14,{call,14,{atom,14,integer_to_binary},[{var,14,'N'}]},{call,14,{atom,14,text},[{var,14,'Rest'},{op,14,'+',{var,14,'N'},{integer,14,1}}]}}}]},{clause,15,[{cons,15,{var,15,'Text'},{var,15,'Rest'}},{var,15,'N'}],[],[{cons,15,{var,15,'Text'},{call,15,{atom,15,text},[{var,15,'Rest'},{var,15,'N'}]}}]}]}.
+{function,18,params,1,[{clause,18,[{tuple,18,[{atom,18,'$potion_sql'},{var,18,'Parts'}]}],[],[{lc,18,{var,18,'Value'},[{generate,18,{tuple,18,[{atom,18,param},{var,18,'Value'}]},{var,18,'Parts'}}]}]}]}.
+{eof,19}.
