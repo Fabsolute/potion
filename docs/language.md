@@ -3450,6 +3450,7 @@ module LibTour {
 | `Math` | `pi()`, `sqrt(x)`, `pow(x, y)`, `exp(x)`, `log(x)`, `log2(x)`, `log10(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan(x)`, `atan2(y, x)`: `float` |
 | `Env` | `get(name)`: `Option<string>`; `require(name)`: `string` (see [environment variables](projects.md#environment-variables)) |
 | `File` | `read(path)`: `Result<string, FileError>`; `read_bytes(path)`: `Result<bytes, FileError>`; `write(path, text)`, `write_bytes(path, data)`, `append(path, text)`, `delete(path)`, `make_dir(path)`, `copy(from, to)`, `rename(from, to)`: `#ok \| (#error, FileError)`; `exists(path)`: `bool`; `list(path)`: `Result<list<string>, FileError>` (see [files](#files-and-paths)) |
+| `IO` | `print(text)`, `println(text)`: `void` |
 | `Path` | `join(a, b)`, `name(p)`, `extension(p)`, `parent(p)` |
 | `Date` | struct `Date(year, month, day)`; `Date.new(y, m, d)`, `Date.parse(text)`: `Option<Date>`; `Date.today()`; `d.to_string()`, `d.add_days(n)`, `d.diff_days(other)`, `d.day_of_week()`, `d.is_after(other)`, `d.is_before(other)` (see [dates and times](#dates-and-times)) |
 | `DateTime` | struct `DateTime(unix_ms)`; `DateTime.now()`; `DateTime.parse(text)`, `DateTime.from(date, hour, minute, second)`: `Option<DateTime>`; `t.to_string()`, `t.to_string_at(offset)`, `t.add(duration)`, `t.diff_ms(other)`, `t.is_after(other)`, `t.is_before(other)`, `t.date()`, `t.date_at(offset)`, `t.local_offset()` |
@@ -3504,6 +3505,9 @@ module LibTour {
 - `Float.round` rounds halves away from zero (`2.5` is `3`, `-2.5` is
   `-3`); `floor` and `ceil` round down and up (`floor(-2.5)` is `-3`). All
   three give an `int`, however large.
+- `IO.print` writes text to the standard output as it is, and `IO.println`
+  ends the line after it. Both take a `string`; another value goes into one
+  first: `IO.println("${count} cups")`. Pure functions cannot call them.
 - `Math` computes as Erlang's `math` does (angles in radians), and a result
   that is not a finite number raises `badarith`: `Math.sqrt(-1.0)`,
   `Math.log(0.0)`, `Math.exp(1000.0)`, `Math.asin(2.0)`. `atan2(y, x)` takes

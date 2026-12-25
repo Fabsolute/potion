@@ -2740,6 +2740,44 @@ module UsesLib {
 }
 
 #[test]
+fn lib_io() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("lib_io");
+    let src = r#"module Prints {
+    function log(text: string) -> IO.println(text);
+    export function all() {
+        defer log("off");
+        IO.print("çay ☕");
+        IO.println("");
+        ["a", "b"] |> List.each(IO.println);
+    }
+}
+"#;
+    // The program's own `IO`, Erlang's or Elixir's, comes before the lib's.
+    let own = "extern module io as IO { function put_chars(text: string): #ok; }\nmodule Own { export function f(): #ok { return IO.put_chars(\"own\\n\"); } }";
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, text) in [("Prints.potion", src), ("Own.potion", own), ("Printing.potion", &read_example("Printing.potion"))] {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    let run = |args: [&str; 3]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).env("LC_ALL", "C.UTF-8").current_dir(&dir).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    // (`potion run` prints the call's value too: `ok`.)
+    assert_eq!(run(["run", "Prints.potion", "all"]), "çay ☕\na\nb\noff\nok\n");
+    assert_eq!(run(["run", "Own.potion", "f"]), "own\nok\n");
+    assert_eq!(run(["run", "Printing.potion", "receipt"]), "Receipt\n- tea: 30 kr\n- coffee: 45 kr\nTotal: 75 kr\nok\n");
+    let elixir = "extern elixir module IO { function puts(text: string): #ok; }\nmodule E { export function f(): #ok { return IO.puts(\"x\"); } }";
+    build_files(&[("E.potion", elixir)], &potion::Options::default(), &dir);
+    let message = compile_error(&[("U.potion", "module U { export pure function f(): int64 { IO.println(\"x\"); return 1; } }")], &potion::Options::default());
+    assert!(message.contains("`IO.println` can never be used in a pure function: it has side effects"), "{message}");
+}
+
+#[test]
 fn lib_numbers() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
