@@ -2693,6 +2693,21 @@ fn declared_type(tokens: &[potion_fmt::Token], def: usize) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+/// Whether token `tok` is in a declaration's `<...>` type parameters.
+fn in_type_params(r: &resolve::Resolved, tok: usize) -> bool {
+    let mut d = 0i32;
+    for k in (0..tok).rev() {
+        match r.tokens[k].text.as_str() {
+            ">" => d += 1,
+            "<" if d == 0 => return k > 0 && r.tokens[k - 1].kind == potion_fmt::Kind::Word && k > 1 && matches!(r.tokens[k - 2].text.as_str(), "function" | "struct" | "type" | "interface" | "server" | "call" | "cast"),
+            "<" => d -= 1,
+            "(" | ")" | "{" | "}" | ";" | "=" => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn bound_completions(text: &str, tdp: &TextDocumentPositionParams) -> Vec<CompletionItem> {
     let Some(line) = text.lines().nth(tdp.position.line as usize) else { return Vec::new() };
     let col = utf16_to_char_col(line, tdp.position.character as usize);
@@ -2704,12 +2719,20 @@ fn bound_completions(text: &str, tdp: &TextDocumentPositionParams) -> Vec<Comple
     if !in_bound {
         return Vec::new();
     }
-    vec![CompletionItem {
-        label: "number".into(),
-        kind: Some(CompletionItemKind::KEYWORD),
-        detail: Some("int, int64 or float: + - * /, comparisons and casts".into()),
-        ..Default::default()
-    }]
+    vec![
+        CompletionItem {
+            label: "number".into(),
+            kind: Some(CompletionItemKind::KEYWORD),
+            detail: Some("int, int64 or float: + - * /, comparisons and casts".into()),
+            ..Default::default()
+        },
+        CompletionItem {
+            label: "json".into(),
+            kind: Some(CompletionItemKind::KEYWORD),
+            detail: Some("a type with a JSON form: Json.decode<T> and Json.encode work on it".into()),
+            ..Default::default()
+        },
+    ]
 }
 
 /// At the start of a line in a struct that implements interfaces of this
@@ -3138,6 +3161,10 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
     // `<T: number>`
     if r.tokens[tok].text == "number" && tok > 0 && matches!(r.tokens[tok - 1].text.as_str(), ":" | "&") && !r.refs.contains_key(&tok) {
         return Some(markdown("number\n\n`int`, `int64` or `float`: a `T` of it has `+`, `-`, `*`, `/`, comparisons and casts (`(T) n`).".into()));
+    }
+    // `<T: json>`
+    if r.tokens[tok].text == "json" && tok > 0 && matches!(r.tokens[tok - 1].text.as_str(), ":" | "&") && in_type_params(&r, tok) {
+        return Some(markdown("json\n\nA type with a JSON form: inside, `Json.decode<T>` and `Json.encode` work on a `T`, and each call passes how to read and write the type it gives.".into()));
     }
     // `self()`: the pid of the process it runs in (a spawn block's, or
     // the function's), then Core's doc.
@@ -3625,8 +3652,11 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
     // `<T>`: a type parameter
     if sym.kind == resolve::SymKind::Type && sym.def > 0 && matches!(r.tokens[sym.def - 1].text.as_str(), "<" | ",") {
         // `<T: Money & Named>`
-        let bound = r.symbols.iter().position(|s| std::ptr::eq(s, sym)).and_then(|id| r.bounds(id)).map(|(number, ifs)| {
+        let bound = r.symbols.iter().position(|s| std::ptr::eq(s, sym)).and_then(|id| Some((id, r.bounds(id)?))).map(|(id, (number, ifs))| {
             let mut all: Vec<String> = ifs;
+            if r.json_bound(id) {
+                all.insert(0, "json".into());
+            }
             if number {
                 all.insert(0, "number".into());
             }
@@ -5367,7 +5397,22 @@ mod tests {
         let labels: Vec<String> = dot_completions(&typing, None, &tdp(12, 10)).unwrap().into_iter().map(|i| i.label).collect();
         assert_eq!(labels, ["empty", "add", "name"]);
         let header = "module M {\n    function f<T: Mo\n}\n";
-        assert_eq!(bound_completions(header, &tdp(1, 20)).len(), 1);
+        let labels: Vec<String> = bound_completions(header, &tdp(1, 20)).into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["number", "json"]);
+    }
+
+    #[test]
+    fn json_constraint() {
+        // `<T: json>` is built in like `number`; `json` stays an ordinary name elsewhere
+        let src = "interface Money for T {\n    function cents(m: T): int;\n}\n\nmodule M {\n    function f<T: json & Money>(x: T): string -> Json.encode(x);\n    function json(json: int): int -> json;\n}\n";
+        assert!(hover_text_full(src, 5, 20).starts_with("```potion\njson\n```\n\nA type with a JSON form"), "{}", hover_text_full(src, 5, 20));
+        assert_eq!(hover_text(src, 5, 16).unwrap(), "type parameter T: json & Money");
+        assert_eq!(hover_text(src, 6, 20).unwrap(), "json: int");
+        assert_eq!(hover_text(src, 6, 39).unwrap(), "json: int");
+        assert!(hover_text(src, 6, 15).unwrap().starts_with("function json(json: int): int"));
+        let r = resolve::resolve(src).unwrap();
+        let t = r.symbols.iter().position(|s| s.name == "T" && s.kind == resolve::SymKind::Type && r.tokens[s.def - 1].text == "<").unwrap();
+        assert_eq!(r.bounds(t), Some((false, vec!["Money".to_string()])));
     }
 
     #[test]
