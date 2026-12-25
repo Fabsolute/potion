@@ -6909,6 +6909,23 @@ fn topics() {
              Wait = fun W(0) -> timeout; W(N) -> case whereis('Potion.Two.Eu.Board') of B when is_pid(B), B =/= OldBoard -> ok; _ -> timer:sleep(10), W(N - 1) end end, \
              exit(whereis('Potion.Two.Eu.Chat'), kill), ok = Wait(300), timer:sleep(50), \
              1 =:= length('Potion.topic@':members('Potion.Two.Eu.Chat', <<\"lund\">>)) end",
+            // A member that joined many keys leaves all of them when it
+            // ends, `leave` only the one key; nothing stays in either table.
+            "begin T = 'Potion.Two.Topic', J = fun(K, P) -> 'Potion.topic@':join(T, K, P) end, Ks = lists:seq(10, 59), \
+             A = spawn(fun() -> receive stop -> ok end end), B = spawn(fun() -> receive stop -> ok end end), \
+             [begin J(K, A), J(K, B) end || K <- Ks], ok = 'Potion.topic@':leave(T, 10, A), [B] = 'Potion.topic@':members(T, 10), \
+             [A, B] = lists:sort('Potion.topic@':members(T, 11)), exit(A, crash), timer:sleep(50), \
+             [[B] = 'Potion.topic@':members(T, K) || K <- Ks], 50 = ets:info('Potion.Two.Topic@pids', size), \
+             [ok = 'Potion.topic@':leave(T, K, B) || K <- Ks], timer:sleep(50), \
+             {links, L} = process_info(B, links), {[], 0, 0} =:= {L, ets:info(T, size), ets:info('Potion.Two.Topic@pids', size)} end",
+            // Joining and leaving from several processes at once: no row
+            // is left that the member's end would not take out.
+            "begin T2 = 'Potion.Two.Topic', M2 = [spawn(fun() -> receive stop -> ok end end) || _ <- [1, 2, 3]], Me2 = self(), \
+             Ws = [spawn_monitor(fun() -> [begin P = lists:nth(rand:uniform(3), M2), K = rand:uniform(3), \
+                   case rand:uniform(2) of 1 -> 'Potion.topic@':join(T2, K, P); 2 -> 'Potion.topic@':leave(T2, K, P) end end || _ <- lists:seq(1, 3000)] end) || _ <- lists:seq(1, 6)], \
+             [receive {'DOWN', R, _, _, normal} -> ok end || {_, R} <- Ws], \
+             [true = lists:member({K, P}, ets:tab2list(T2)) =< lists:member({P, K}, ets:tab2list('Potion.Two.Topic@pids')) || K <- [1, 2, 3], P <- M2], \
+             [exit(P, kill) || P <- M2], timer:sleep(50), true = is_pid(Me2), {0, 0} =:= {ets:info(T2, size), ets:info('Potion.Two.Topic@pids', size)} end",
             // A topic that is not running: no members, `publish` does nothing,
             // `join` raises.
             "begin [] = 'Potion.topic@':members('Potion.Nope', 1), ok = 'Potion.topic@':publish('Potion.Nope', 1, x), \

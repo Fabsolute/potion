@@ -3154,8 +3154,8 @@ module News {
   restarts it and the children after it once. The compiler warns about a
   topic under `#one_for_one` (also the default) next to other children,
   and under `#rest_for_one` after other children.
-- A member that ends, and `leave`, look through the whole table: fine for
-  thousands of members, not yet for millions.
+- A member that ends, and `leave`, look only at the keys that member
+  joined, however many members the other keys have.
 - A topic is reached by its path like any child (`App.Chat`, or
   `App.Topic` without `as`; `App.Eu.Chat` in a named copy), can be passed
   to a sibling (`Board(chat: Chat)`) or stored as a `Topic<K, M>` value. It
