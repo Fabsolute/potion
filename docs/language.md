@@ -2649,6 +2649,11 @@ module Geometry {
 - Struct values sort in the BEAM's order of records (`List.sort`): by the
   name of the struct's module, then field by field in the order of the
   definition; after tuples, before maps.
+- Native records came with OTP 29, so a node on an older Erlang cannot take
+  a struct value, nor read one written with `term_to_binary`. Values that
+  code made by an older Potion wrote (to a file, a database) hold its
+  structs as maps, which are no struct values for newer code: read them
+  as maps and build the structs again.
 - A struct declared inside a module, with the same syntax, is private to
   that module (and its other structs): BEAM module `'Potion.Shop.Item'`,
   written `Item` inside `Shop`. Other modules cannot use it, and an

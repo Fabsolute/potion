@@ -24,6 +24,8 @@ use crate::project::Project;
 const BUILDER: &str = include_str!("release/builder.escript");
 const POTION_ENV: &str = include_str!("release/potion_env.erl");
 const POTION_UPDATE: &str = include_str!("release/potion_update.erl");
+/// The version of the `potion_env` application of a release (see `build`).
+pub const POTION_ENV_VSN: &str = "2.0.0";
 
 /// A `--target`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -113,7 +115,12 @@ pub fn make(inputs: &Inputs) -> Result<PathBuf, String> {
     let elixir = inputs.dep_paths.iter().any(|d| d.join("elixir.app").is_file()) && p.elixir;
     std::fs::write(ebin.join(format!("{}.app", p.name)), app_file(p, &modules, inputs.dep_apps, elixir)).map_err(io(&ebin))?;
 
-    // potion_env, compiled here.
+    // potion_env, compiled here. Its version changes when the values of a
+    // system made by an older Potion cannot go on in code made by this one
+    // (2.0.0: struct values are native records, they were maps): `update`
+    // between the two then needs a full restart. Every updater says so,
+    // those of older releases too, as for any other application whose
+    // version changed (`same_platform` in potion_update.erl).
     let env_ebin = work.join("lib").join("potion_env").join("ebin");
     std::fs::create_dir_all(&env_ebin).map_err(io(&env_ebin))?;
     let env_src = work.join("potion_env.erl");
@@ -125,8 +132,10 @@ pub fn make(inputs: &Inputs) -> Result<PathBuf, String> {
     }
     std::fs::write(
         env_ebin.join("potion_env.app"),
-        "{application,potion_env,[{description,\"Sets the variables of the .env files of potion.toml\"},{vsn,\"1.0.0\"},\
-         {modules,[potion_env]},{registered,[]},{applications,[kernel,stdlib]},{mod,{potion_env,[]}}]}.\n",
+        format!(
+            "{{application,potion_env,[{{description,\"Sets the variables of the .env files of potion.toml\"}},{{vsn,\"{POTION_ENV_VSN}\"}},\
+             {{modules,[potion_env]}},{{registered,[]}},{{applications,[kernel,stdlib]}},{{mod,{{potion_env,[]}}}}]}}.\n"
+        ),
     )
     .map_err(io(&env_ebin))?;
 

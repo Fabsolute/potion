@@ -5,9 +5,10 @@
 %% loopback interface, with the cookie in `var/`).
 %%
 %% 1. The package is extracted next to the release (`var/update-<pid>`).
-%%    A different erts, other Erlang or Hex package versions, or a changed
-%%    stateful run-time module (`Potion.keyed@`, `Potion.topic@`) needs a
-%%    full restart: it is said, and nothing is touched.
+%%    A different erts, other Erlang or Hex package versions, a package
+%%    made by a Potion whose values differ (another potion_env), or a
+%%    changed stateful run-time module (`Potion.keyed@`, `Potion.topic@`)
+%%    needs a full restart: it is said, and nothing is touched.
 %% 2. The running system gives the states of the servers of the changed
 %%    modules, and the processes still on old code from the update before
 %%    (any of them stops the update).
@@ -160,6 +161,15 @@ read_rel(File) ->
 same_platform({release, _, {erts, E1}, Apps1}, {release, _, {erts, E2}, Apps2}, App) ->
     E1 =:= E2 orelse
         fail("the package needs erts ~s, the system runs ~s: a full restart is needed (nothing was changed)", [E2, E1]),
+    %% potion_env's version changes when the values of one version cannot
+    %% go on in the code of the other (2.0.0: struct values are native
+    %% records, they were maps). An updater from before 2.0.0 says only
+    %% that the package changed (as below).
+    Env = fun(Apps) -> case lists:keyfind(potion_env, 1, Apps) of false -> "none"; X -> element(2, X) end end,
+    Env(Apps1) =:= Env(Apps2) orelse
+        fail("the package was made by a Potion whose values differ from the running system's (its potion_env is ~s, "
+             "the system's ~s; 2.0.0: struct values are native records): a full restart is needed (nothing was changed)",
+             [Env(Apps2), Env(Apps1)]),
     Others = fun(Apps) -> lists:sort([{A, V} || {A, V} <- [{element(1, X), element(2, X)} || X <- Apps], A =/= App]) end,
     case {Others(Apps1), Others(Apps2)} of
         {Same, Same} -> ok;

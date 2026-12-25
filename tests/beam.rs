@@ -8161,7 +8161,8 @@ fn release_package() {
     std::fs::create_dir_all(&pkg).unwrap();
     assert!(Command::new("tar").arg("-xzf").arg(&tar).arg("-C").arg(&pkg).status().unwrap().success());
     // OTP's layout, Erlang included; no `.env` file; potion.toml cut down.
-    for p in ["bin/settings", "releases/0.1.0/start.boot", "lib/potion_env-1.0.0/ebin/potion_env.beam"] {
+    let env_beam = format!("lib/potion_env-{}/ebin/potion_env.beam", potion::release::POTION_ENV_VSN);
+    for p in ["bin/settings", "releases/0.1.0/start.boot", env_beam.as_str()] {
         assert!(pkg.join(p).exists(), "{p}");
     }
     // The native functions' module and library, named after their build.
@@ -11074,6 +11075,20 @@ fn release_update() {
     let (ok, out) = update(&[other_tar.to_str().unwrap(), "--allow-restart"]);
     assert!(!ok && out.contains("the Erlang or Hex packages changed (stdlib 99.") && out.contains("a full restart is needed (nothing was changed)"), "{out}");
     assert_eq!(tree(), before);
+    // A package made by a Potion whose values differ (potion_env 1.0.0:
+    // struct values were maps): a full restart, nothing touched.
+    let text = std::fs::read_to_string(&rel).unwrap().replace("{stdlib,\"99.", "{stdlib,\"");
+    let env = format!("{{potion_env,\"{}\"}}", potion::release::POTION_ENV_VSN);
+    assert!(text.contains(&env), "{text}");
+    std::fs::write(&rel, text.replace(&env, "{potion_env,\"1.0.0\"}")).unwrap();
+    assert!(Command::new("tar").arg("-czf").arg(&other_tar).arg("-C").arg(&other).arg("lib").arg("releases").status().unwrap().success());
+    let (ok, out) = update(&[other_tar.to_str().unwrap(), "--allow-restart"]);
+    assert!(
+        !ok && out.contains(&format!("the package was made by a Potion whose values differ from the running system's (its potion_env is 1.0.0, the system's {}", potion::release::POTION_ENV_VSN))
+            && out.contains("a full restart is needed (nothing was changed)"),
+        "{out}"
+    );
+    assert_eq!(tree(), before);
     // --check: the plan only.
     let (ok, out) = update(&[v2.to_str().unwrap(), "--check"]);
     assert!(ok, "{out}");
@@ -11310,6 +11325,8 @@ fn potion_packages() {
     assert!(app_src.contains("{applications, [kernel, stdlib, potion_lib]}") && app_src.contains("{licenses, [\"Apache-2.0\"]}"), "{app_src}");
     let rebar = std::fs::read_to_string(pkg.join("rebar.config")).unwrap();
     assert!(rebar.contains(&format!("{{deps, [{{potion_lib, \"~> {}\"}}]}}.", env!("CARGO_PKG_VERSION"))), "{rebar}");
+    // On an older Erlang, rebar3 says which OTP the code needs.
+    assert!(rebar.contains(&format!("{{minimum_otp_vsn, \"{}\"}}.", potion::MIN_OTP)), "{rebar}");
     let erl = std::fs::read_to_string(pkg.join("src/Potion.GeoTools.Area.erl")).unwrap();
     assert!(erl.contains("-file(\"src/area.potion\", 1).") && !erl.contains(&*base.to_string_lossy()), "{erl}");
     // `potion_lib`: the lib and the run time, Apache-2.0.
@@ -11325,6 +11342,8 @@ fn potion_packages() {
     assert!(lib_app.contains("{links, [{\"GitHub\", \"https://github.com/Fabsolute/potion\"}]}"), "{lib_app}");
     let readme = std::fs::read_to_string(potion_lib.join("README.md")).unwrap();
     assert!(readme.contains(&format!("It needs Erlang/OTP {} or newer", potion::MIN_OTP)) && readme.contains("https://github.com/Fabsolute/potion"), "{readme}");
+    let lib_rebar = std::fs::read_to_string(potion_lib.join("rebar.config")).unwrap();
+    assert!(lib_rebar.contains(&format!("{{minimum_otp_vsn, \"{}\"}}.", potion::MIN_OTP)), "{lib_rebar}");
     // Erlang code that runs without Potion: both packages built by erlc.
     let ebin = base.join("ebin");
     std::fs::create_dir_all(&ebin).unwrap();
