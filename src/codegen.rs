@@ -2584,6 +2584,16 @@ fn void(l: usize) -> String {
     format!("{{atom,{l},ok}}")
 }
 
+/// The `x` of an unchecked `erlang.element(1, (x,))`.
+pub fn retyped(c: &ExternCall) -> Option<&Expr> {
+    match c.args.as_slice() {
+        [Expr { kind: ExprKind::Int(n), .. }, Expr { kind: ExprKind::Tuple(items), .. }] if !c.check && c.module == "erlang" && c.function == "element" && n == "1" && items.len() == 1 => {
+            items.first()
+        }
+        _ => None,
+    }
+}
+
 /// Functions of Erlang that always return `ok`.
 fn gives_ok(module: &str, function: &str) -> bool {
     matches!(
@@ -5334,6 +5344,8 @@ impl FnGen {
                 ));
                 format!("{{block,{l},[{}]}}", block.join(","))
             }
+            // `element(1, (x,))`, how lib gives a value another type: `x`.
+            ExprKind::ExternCall(c) if retyped(c).is_some() => self.expr(retyped(c).expect("a value"), env),
             ExprKind::ExternCall(c) => {
                 let args: Vec<String> = c.args.iter().map(|a| self.expr(a, env)).collect();
                 let call = remote(l, &c.module, &c.function, &args);

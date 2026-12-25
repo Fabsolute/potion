@@ -6544,10 +6544,10 @@ mod tests {
         assert!(hover_text(src, 1, 24).unwrap().starts_with("export native type stream<T>"));
         assert_eq!(hover_text(src, 5, 19).as_deref(), Some("x: int"));
         assert_eq!(hover_text(src, 8, 16).as_deref(), Some("y: int"));
-        // `Stream` is not portable: nothing of it in a pure function
+        // all of `Stream` is portable: offered in a pure function too
         let stream = module_exports(&lib_file("Stream").unwrap()).unwrap();
         assert!(stream.iter().any(|i| i.label == "take"));
-        assert!(!stream.iter().any(|i| callable_from_pure(i.detail.as_deref())));
+        assert!(stream.iter().all(|i| callable_from_pure(i.detail.as_deref())));
     }
 
     #[test]
@@ -7833,7 +7833,13 @@ fn pure_fn_note(shown: String, path: Option<&Path>, decl: &str, r: &resolve::Res
     if !generic && !holds_fn_text(sig, path, decl, r, &mut Vec::new()) {
         return shown;
     }
-    let why = if generic { "It is generic" } else { "A function type is in its signature" };
+    let why = if generic {
+        "It is generic"
+    } else if sig.contains("stream<") && !sig.contains("=>") {
+        "A stream is in its signature"
+    } else {
+        "A function type is in its signature"
+    };
     let note = format!("{why}, so it has no native code of its own: called from ordinary code (and from Erlang or Elixir) it runs on the BEAM, called from a pure function it runs in Rust.");
     format!("{shown}\n\n{note}")
 }
@@ -7841,7 +7847,8 @@ fn pure_fn_note(shown: String, path: Option<&Path>, decl: &str, r: &resolve::Res
 /// Whether type text `ty` holds a function: `=>`, or a struct (of `decl`,
 /// else of the project or lib) with such a field.
 fn holds_fn_text(ty: &str, path: Option<&Path>, decl: &str, r: &resolve::Resolved, seen: &mut Vec<String>) -> bool {
-    if ty.contains("=>") {
+    // (A stream holds functions too.)
+    if ty.contains("=>") || ty.contains("stream<") {
         return true;
     }
     for w in ty.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')) {

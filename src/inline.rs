@@ -46,7 +46,7 @@ pub fn expand(mut modules: Vec<&mut Module>) -> Result<(), (usize, CompileError)
         }
     }
 
-    let mut ex = Expander { inline: &inline, done: HashMap::new(), stack: Vec::new(), receives: 0 };
+    let mut ex = Expander { inline: &inline, done: HashMap::new(), stack: Vec::new(), receives: 0, generic: 0 };
     for key in &keys {
         let i = inline[*key].0;
         ex.body(key).map_err(|e| (i, e))?;
@@ -120,6 +120,8 @@ struct Expander<'a> {
     stack: Vec<Key>,
     /// How many `receive`s with `after` were copied (see `respan`).
     receives: usize,
+    /// How many bodies of generic functions were copied.
+    generic: usize,
 }
 
 impl Expander<'_> {
@@ -180,7 +182,18 @@ impl Expander<'_> {
             qualify(&mut body, &key.0);
         }
         respan(&mut body, e.span, &mut self.receives);
-        let f = &self.inline[&key].1;
+        let mut f = self.inline[&key].1.clone();
+        // In Rust each copy of a generic body has types of its own: its `T`
+        // is not the `T` of the function around the call.
+        if f.portable && !f.type_params.is_empty() {
+            self.generic += 1;
+            let own = |v: &str| Some(Type::Var(if f.type_params.iter().any(|p| p == v) { format!("{v}@{}", self.generic) } else { v.to_string() }));
+            let rename = |t: &Type| t.subst(&own).unwrap_or_else(|_| t.clone());
+            crate::rustgen::subst_stmts(&mut body, &rename);
+            let (params, ret) = (f.params.iter().map(|p| rename(&p.ty)).collect::<Vec<_>>(), rename(&f.ret));
+            f.params.iter_mut().zip(params).for_each(|(p, t)| p.ty = t);
+            f.ret = ret;
+        }
         let args = match &mut e.kind {
             ExprKind::Call(_, args) | ExprKind::RemoteCall(_, _, args) => std::mem::take(args),
             _ => unreachable!(),

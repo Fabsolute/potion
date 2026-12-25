@@ -76,8 +76,8 @@ module Impure {
 
 | | Supported | Not yet | Never |
 |---|---|---|---|
-| Types | `int`, `int64`, `float`, `bool`, `atom`, atom literal types (`#ok`), `string`, `bytes`, tuples, unions, structs (with fields of these types), `Option`, `Result`, lists, recursive types, [function types](#lambdas-and-function-values) | maps, interfaces, streams (`stream<T>`), structs that hold themselves (`struct Node(next: Option<Node>)`), `Json`, `Regex`, `Date`, `DateTime`, `Duration` | `pid`, `server<S>`, `ref<T>`, `Topic<K, M>`, `task<T>`, `Sql`, extern types, function types with `...` |
-| Statements | `let`, `const`, assignment (`=`, `+=`, `++`, `p.x += 1.0`, ...), `if`, `return`, `while`, `for (let i = 0; ...; ...)`, `for (const n in 1..9)`, `for (const x in xs)`, `break`, `continue`, labels, `const (a, b) = t;`, `let ... else`, `raise` | `try`, `defer` | `receive`, `send`, `spawn`, `spawn_link`, `link`, `unlink`, `receives` |
+| Types | `int`, `int64`, `float`, `bool`, `atom`, atom literal types (`#ok`), `string`, `bytes`, tuples, unions, structs (with fields of these types), `Option`, `Result`, lists, recursive types, [function types](#lambdas-and-function-values), [streams](#streams) (`stream<T>`) | maps, interfaces (`Iterable<T>` too), structs that hold themselves (`struct Node(next: Option<Node>)`), `Json`, `Regex`, `Date`, `DateTime`, `Duration` | `pid`, `server<S>`, `ref<T>`, `Topic<K, M>`, `task<T>`, `Sql`, extern types, function types with `...` |
+| Statements | `let`, `const`, assignment (`=`, `+=`, `++`, `p.x += 1.0`, ...), `if`, `return`, `while`, `for (let i = 0; ...; ...)`, `for (const n in 1..9)`, `for (const x in xs)` over a list, a stream or a struct with a pure `iterate`, `break`, `continue`, labels, `const (a, b) = t;`, `let ... else`, `raise` | `try`, `defer` | `receive`, `send`, `spawn`, `spawn_link`, `link`, `unlink`, `receives` |
 | Expressions | arithmetic, bit operations (`&`, `\|`, `^`, `~`, `<<`, `>>`), comparisons, `==` on any of these types, `&&`, `!`, `c ? a : b` (also with `raise` on a side), casts, `match` and `if (const ...)` with any pattern on these types (list patterns too), `?`, building structs, fields, `[a, b]`, `[x, ...rest]`, `[...a, ...b]`, `[x in xs -> ...]`, `"${...}"` (of numbers, strings, `bool` and atom literal types), string patterns (`"GET " + path`), building `bytes[...]` (whole bytes), calls of pure functions and of `extern rust` functions (lists are `Vec`s there, strings `String`s), default parameters, named arguments, lambdas, functions as values, `\|>` with a lambda, generic functions | `{x in xs -> [k]: v}`, `"${a}"` of an `atom`, `bytes[...]` patterns, constraints on type parameters (`T: number`) | server calls, topics, timers (`cancel_timer`), extern functions of BEAM modules, `sql"..."` |
 | Lib `Int` | `abs`, `min`, `max`, `parse`, `to_string` | | |
 | Lib `Float` | `abs`, `min`, `max`, `parse`, `to_string`, `round`, `floor`, `ceil` | | |
@@ -87,8 +87,9 @@ module Impure {
 | Lib `List` | `length`, `first`, `last`, `nth`, `reverse`, `contains`, `take`, `drop`, `zip`, `sort`, `unique`, `min`, `max`, `map`, `filter`, `reduce`, `each`, `any`, `all`, `find`, `sort_by`, `flat_map` | `sum` | |
 | Lib `String` | `split`, `join`, `contains`, `to_bytes` | `length`, `upper`, `lower`, `trim` | |
 | Lib `Bytes` | `size`, `slice`, `concat`, `to_hex`, `from_hex`, `to_string` | | |
+| Lib `Stream` | `from`, `range`, `iterate`, `unfold`, `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`, `to_list`, `reduce`, `each`, `first`, `find` | | |
 | Lib `Json` | `decode`, `encode` | of maps, `Json`, `Date`, `DateTime` | |
-| Lib, other | | `Map`, `Atom`, `Keyword`, `Stream`, `Iterable`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `IO`, `Task`, `Sql`, `DateTime.now`, `Date.today` |
+| Lib, other | | `Map`, `Atom`, `Keyword`, `Iterable`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `IO`, `Task`, `Sql`, `DateTime.now`, `Date.today` |
 
 - Loops count their rounds like calls (see below), so a long loop moves to
   a dirty scheduler and does not block the normal ones. It has no time
@@ -302,6 +303,54 @@ module Search {
 
 Example: [examples/PureGenerics.potion](../examples/PureGenerics.potion).
 
+## Streams
+
+```potion
+struct Page(rows: list<int>, number: int): Iterable<int> {
+    export pure function iterate(p: Page): stream<int> -> Stream.from(p.rows);
+}
+
+module Series {
+    pure function powers(of: int): stream<int> -> Stream.iterate(1, (n) => n * of);
+
+    export pure function first_over(of: int, limit: int): int {
+        for (const n in powers(of)) {
+            if (n > limit) {
+                return n;
+            }
+        }
+        return 0;
+    }
+
+    export pure function squares(n: int): list<int> ->
+        Stream.range(1, n) |> Stream.map((x) => x * x) |> Stream.to_list();
+
+    export pure function doubled(page: Page): list<int> -> [row in page -> row * 2];
+}
+```
+
+- [`stream<T>`](language.md#streams) and all functions of `Stream` work as
+  everywhere: nothing runs until the stream is run, one element at a time,
+  in constant stack space.
+- `for` and `[x in s -> v]` go over a stream, and over a struct that
+  implements [`Iterable`](language.md#iterable) with an `iterate` that is a
+  `pure function`. A value of type `Iterable<T>` cannot be used yet: its
+  `iterate` is found when the program runs.
+- A stream holds functions, so what is said of [function
+  values](#lambdas-and-function-values) holds for it. It never crosses
+  between the BEAM and Rust: a pure function with a stream in its signature
+  (`powers`, and every `iterate`) runs in Rust when pure code calls it and
+  as BEAM code when anything else does, so a `for` over a `Page` in ordinary
+  code runs on the BEAM. `first_over`, `squares` and `doubled` run in Rust.
+- A loop over a stream does not go on from its round when a number leaves
+  64 bits; the function starts again in its BEAM copy.
+- An endless stream that is run to its end does not end in Rust either. It
+  runs on a dirty scheduler, until the process that called it dies.
+- Each element passes through every step on its own, which costs more in
+  Rust than on the BEAM: see [performance](#performance).
+
+Example: [examples/PureStreams.potion](../examples/PureStreams.potion).
+
 ## How it is built
 
 `potion build` writes a Rust crate to `_build/native/<Module>/`, builds it
@@ -328,7 +377,8 @@ The first build downloads rustler from crates.io.
   - division by zero, or a float result that is not finite: `badarith`;
   - an argument of the wrong type (`1.5` for an `int64`): `badarg`;
   - the NIF could not be loaded: `{potion_nif_not_loaded, Module}`.
-- A self tail call becomes a loop in Rust, so `sum_acc(1000000, 0)` uses no
+- A self tail call becomes a loop in Rust (also one in a branch of a
+  returned `match` or `c ? a : b`), so `sum_acc(1000000, 0)` uses no
   stack. `sum_to(1000000)` is not a tail call and raises
   `recursion_limit` (see the next point).
 - Calls are counted only in functions that are part of a call cycle
@@ -612,6 +662,19 @@ So `pure` pays off from about ten small steps for each element on, and most
 with floats. Just over 100,000 rounds the gain is smaller, since the call
 starts again on a dirty scheduler (200 rounds: 1.35 ms and 1.49 ms, floats
 0.70 ms and 1.74 ms).
+
+Streams cost more for each element. `Stream.range(1, 1000)` through
+`Stream.map`, `Stream.filter` and `Stream.reduce`:
+
+| Work in the `map` for each number | NIF | BEAM | Speed-up |
+|---|---|---|---|
+| nothing | 275 µs | 48 µs | ~0.2x |
+| 10 rounds of `y = (y * 31 + i) % 1000003` | 288 µs | 130 µs | ~0.5x |
+| 50 rounds | 460 µs | 452 µs | 1x |
+| 1000 rounds | 4.9 ms | 7.4 ms | ~1.5x |
+
+So a pure function over a stream pays off with more than 50 small steps for
+each element; with less, a list or a plain loop is faster.
 
 With small numbers the gap is small: `fib(20)` 200 times takes 6 ms as a NIF
 and 8 ms on the BEAM.

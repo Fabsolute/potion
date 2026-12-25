@@ -334,7 +334,7 @@ fn top_loops(f: &Function) -> Vec<LoopRound> {
 /// computes.
 fn has_int(t: &Type) -> bool {
     match t {
-        Type::Int | Type::Rec(..) | Type::Fn(..) => true,
+        Type::Int | Type::Rec(..) | Type::Fn(..) | Type::Native(..) => true,
         Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(has_int),
         Type::Struct(..) => crate::rusttypes::fields(t).iter().any(|(_, t)| has_int(t)),
         Type::List(e) => has_int(e),
@@ -382,7 +382,7 @@ pub fn plan(module: &Module, program: &[&Module], beam_fallback: bool, no_nif: b
     }
     let local = |k: &(String, String)| k.0 == module.name;
     plan.wide = wide.iter().filter(|k| local(k)).map(|k| k.1.clone()).collect();
-    plan.looped = module.functions.iter().filter(|f| f.pure && has_self_tail_call(&f.name, &f.body)).map(|f| f.name.clone()).collect();
+    plan.looped = module.functions.iter().filter(|f| f.pure && has_self_tail_call(f, &f.body)).map(|f| f.name.clone()).collect();
     for f in module.functions.iter().filter(|f| f.pure && plan.wide.contains(&f.name)) {
         if plan.looped.contains(&f.name) {
             plan.rounds.insert(f.name.clone(), Rounds::Tail);
@@ -1852,15 +1852,94 @@ fn nif_entries(module: &str, f: &Function, limited: bool, wide: bool, resumes: O
     s
 }
 
+/// Is `e` a call of the function `f` itself that can be a round of its loop?
+/// (An instance of a generic function may call another one: `turn(b, a)`.)
+fn calls_self(f: &Function, e: &Expr) -> bool {
+    let ExprKind::Call(name, args) = &e.kind else { return false };
+    let known = |(a, p): (&Expr, &Param)| a.ty.as_ref().is_some_and(|t| crate::rusttypes::within(t, &p.ty));
+    name == self_name(f) && (*name == f.name || args.iter().zip(&f.params).all(known))
+}
+
 /// Does the body contain `return <self>(...)`?
-fn has_self_tail_call(name: &str, stmts: &[Stmt]) -> bool {
+fn has_self_tail_call(f: &Function, stmts: &[Stmt]) -> bool {
+    fn value(f: &Function, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Call(..) => calls_self(f, e),
+            ExprKind::Match(_, arms) => arms.iter().any(|a| match &a.body {
+                ArmBody::Expr(e) => value(f, e),
+                ArmBody::Block(b) => has_self_tail_call(f, b),
+            }),
+            ExprKind::Cond(_, a, b) => value(f, a) || value(f, b),
+            _ => false,
+        }
+    }
     stmts.iter().any(|s| match s {
-        Stmt::Return { value: Some(Expr { kind: ExprKind::Call(f, _), .. }), .. } => f == name,
+        Stmt::Return { value: Some(e), .. } => value(f, e),
         Stmt::If { then_body, else_body, .. } => {
-            has_self_tail_call(name, then_body) || else_body.as_deref().is_some_and(|b| has_self_tail_call(name, b))
+            has_self_tail_call(f, then_body) || else_body.as_deref().is_some_and(|b| has_self_tail_call(f, b))
+        }
+        Stmt::Expr { expr: Expr { kind: ExprKind::Match(_, arms), .. }, .. } => {
+            arms.iter().any(|a| matches!(&a.body, ArmBody::Block(b) if has_self_tail_call(f, b)))
         }
         _ => false,
     })
+}
+
+/// `return match (x) { ... };` and `return c ? a : b;` that end in a call of
+/// the function `f` itself, as statements whose branches return: the call
+/// is then a round of the function's loop.
+fn tail_statements(f: &Function, stmts: &mut [Stmt]) {
+    fn returned(f: &Function, e: Expr) -> Vec<Stmt> {
+        let span = e.span;
+        let mut body = match e.kind {
+            ExprKind::Raise(_) => vec![Stmt::Expr { expr: e, span }],
+            _ => vec![Stmt::Return { value: Some(e), span }],
+        };
+        tail_statements(f, &mut body);
+        body
+    }
+    for s in stmts {
+        match s {
+            Stmt::Return { value: Some(e), span } if matches!(e.kind, ExprKind::Match(..) | ExprKind::Cond(..)) && has_self_tail_call(f, &[Stmt::Return { value: Some(e.clone()), span: *span }]) => {
+                let span = *span;
+                let mut e = e.clone();
+                *s = match e.kind {
+                    ExprKind::Cond(c, a, b) => Stmt::If { cond: *c, then_body: returned(f, *a), else_body: Some(returned(f, *b)), span },
+                    ExprKind::Match(value, arms) => {
+                        let arms = arms
+                            .into_iter()
+                            .map(|mut a| {
+                                a.body = ArmBody::Block(match a.body {
+                                    ArmBody::Expr(e) => returned(f, e),
+                                    ArmBody::Block(mut b) => {
+                                        tail_statements(f, &mut b);
+                                        b
+                                    }
+                                });
+                                a
+                            })
+                            .collect();
+                        e.kind = ExprKind::Match(value, arms);
+                        e.ty = Some(Type::Void);
+                        Stmt::Expr { expr: e, span }
+                    }
+                    _ => unreachable!(),
+                };
+            }
+            Stmt::If { then_body, else_body, .. } => {
+                tail_statements(f, then_body);
+                else_body.iter_mut().for_each(|b| tail_statements(f, b));
+            }
+            Stmt::Expr { expr: Expr { kind: ExprKind::Match(_, arms), .. }, .. } => {
+                for a in arms {
+                    if let ArmBody::Block(b) = &mut a.body {
+                        tail_statements(f, b);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A pure function as Rust. Only `recursive` functions (in a call cycle) count
@@ -1871,7 +1950,15 @@ fn has_self_tail_call(name: &str, stmts: &[Stmt]) -> bool {
 fn function(module: &str, f: &Function, recursive: bool, rounds: Option<&Rounds>) -> String {
     let round = rounds.is_some();
     let mut s = String::new();
-    let looped = has_self_tail_call(self_name(f), &f.body);
+    let looped = has_self_tail_call(f, &f.body);
+    let mut flat;
+    let f = if looped {
+        flat = f.clone();
+        tail_statements(f, &mut flat.body);
+        &flat
+    } else {
+        f
+    };
     // In a loop the parameters live in `l_*` loop variables, rebound to `v_*`
     // at the top of each iteration (so `let` shadowing in the body is harmless).
     let pname = |p: &Param| format!("mut {}", if looped { format!("l_{}", ident(&p.name)) } else { var(&p.name) });
@@ -2004,7 +2091,7 @@ fn subst_expr(e: &mut Expr, sub: &dyn Fn(&Type) -> Type) {
         subst_stmts(b, sub);
     }
 }
-fn subst_stmts(body: &mut [Stmt], sub: &dyn Fn(&Type) -> Type) {
+pub fn subst_stmts(body: &mut [Stmt], sub: &dyn Fn(&Type) -> Type) {
     for s in body.iter_mut() {
         match s {
             Stmt::Let { ty: Some(t), .. } => *t = sub(t),
@@ -2024,7 +2111,8 @@ fn subst_stmts(body: &mut [Stmt], sub: &dyn Fn(&Type) -> Type) {
 /// Instance `n` of the generic function `f`: its type parameters replaced
 /// (`subst`) everywhere in it, named `<name>__m<n>`.
 fn instance(f: &Function, subst: &[(String, Type)], n: usize) -> Function {
-    let map = |v: &str| subst.iter().find(|(k, _)| k == v).map(|(_, t)| t.clone());
+    // (Those of an inline body are its own: see the `Apply` of a lambda.)
+    let map = |v: &str| Some(subst.iter().find(|(k, _)| k == v).map_or_else(|| Type::Var(v.to_string()), |(_, t)| t.clone()));
     let sub = |t: &Type| t.subst(&map).unwrap_or_else(|_| t.clone());
     let mut g = f.clone();
     g.name = format!("{}__m{n}", f.name);
@@ -2059,6 +2147,7 @@ fn unify(want: &Type, got: &Type, out: &mut Vec<(String, Type)>) {
         (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() => a.iter().zip(b).for_each(|(x, y)| unify(x, y, out)),
         (Type::Struct(n, a), Type::Struct(m, b)) if n == m => a.iter().zip(b).for_each(|(x, y)| unify(x, y, out)),
         (Type::List(a), Type::List(b)) => unify(a, b, out),
+        (Type::Native(n, a), Type::Native(m, b)) if n == m => a.iter().zip(b).for_each(|(x, y)| unify(x, y, out)),
         (Type::Fn(ps, r), Type::Fn(qs, s)) if ps.len() == qs.len() => {
             ps.iter().zip(qs).for_each(|(x, y)| unify(x, y, out));
             unify(r, s, out);
@@ -2118,7 +2207,7 @@ pub fn check_generics(program: &[&Module]) -> Result<(), (String, crate::Compile
     type Out = Result<(), (String, crate::CompileError)>;
     fn size(t: &Type) -> usize {
         1 + match t {
-            Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Rec(_, ts) => ts.iter().map(size).sum(),
+            Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Rec(_, ts) | Type::Native(_, ts) => ts.iter().map(size).sum(),
             Type::List(e) => size(e),
             Type::Fn(ps, r) => ps.iter().map(size).sum::<usize>() + size(r),
             _ => 0,
@@ -2211,6 +2300,12 @@ pub fn check_generics(program: &[&Module]) -> Result<(), (String, crate::Compile
                             self.call = (module.to_string(), e.span);
                         }
                         self.function(home, &f, subst)?;
+                    }
+                }
+                // An inline function's body, with the types of this call.
+                ExprKind::Apply(fun, args) => {
+                    if let ExprKind::Lambda(l) = &fun.kind {
+                        self.stmts(&inline_body(l, args, &ty(e)), module)?;
                     }
                 }
                 _ => {}
@@ -2631,7 +2726,7 @@ enum ForInner<'a> {
     Push(&'a Expr, String, Type),
 }
 
-/// A `for` over ranges and lists: `for (const n in 1..9, x in xs if ...)`.
+/// A `for` over ranges, lists and streams: `for (const n in 1..9, x in xs if ...)`.
 fn for_code(s: &mut String, cx: &Ctx, f: &For, inner_body: ForInner, lvl: usize) {
     let i = "    ".repeat(lvl);
     let k = cx.fresh();
@@ -2657,8 +2752,25 @@ fn for_code(s: &mut String, cx: &Ctx, f: &For, inner_body: ForInner, lvl: usize)
                 (n, src.from.ty.clone().unwrap_or(Type::Int))
             }
             None => {
-                let Some(Type::List(et)) = src.from.ty.clone() else { unreachable!("a list") };
+                let from = src.from.ty.clone().expect("typed");
                 let (r, x) = (format!("r{k}_{j}"), format!("e{k}_{j}"));
+                // A stream: one element at a time.
+                if let Some(step) = crate::rusttypes::stream_step(&from) {
+                    let Type::Union(ms) = &step else { unreachable!("two members") };
+                    let at = ms.iter().position(|m| matches!(m, Type::Tuple(_))).expect("an element");
+                    writeln!(s, "{d}let mut {r}: {} = {};", rust_type(&from), expr(cx, &src.from)).unwrap();
+                    writeln!(s, "{d}loop {{").unwrap();
+                    writeln!(s, "{d}    cx.tick(depth)?;").unwrap();
+                    writeln!(s, "{d}    let {}(step) = ({r}.0)(cx, depth + 1)? else {{ break; }};", crate::rusttypes::variant(&step, at)).unwrap();
+                    writeln!(s, "{d}    let {x} = step.0;").unwrap();
+                    writeln!(s, "{d}    {r} = step.1;").unwrap();
+                    let et = crate::rusttypes::stream_element(&from).expect("a stream").clone();
+                    writeln!(s, "{d}    'q{k}_{j}: {{").unwrap();
+                    pat(cx, &src.pattern, &x, &et, &format!("q{k}_{j}"), &format!("{d}        "), s);
+                    depth += 2;
+                    continue;
+                }
+                let Type::List(et) = from else { unreachable!("a list") };
                 writeln!(s, "{d}let mut {r}: {} = {};", rust_type(&Type::List(et.clone())), expr(cx, &src.from)).unwrap();
                 writeln!(s, "{d}loop {{").unwrap();
                 writeln!(s, "{d}    cx.tick(depth)?;").unwrap();
@@ -2797,9 +2909,8 @@ fn block(s: &mut String, cx: &Ctx, stmts: &[Stmt], lvl: usize) {
             Stmt::Expr { expr: Expr { kind: ExprKind::Match(v, arms), .. }, .. } => {
                 writeln!(s, "{i}{};", match_code(cx, v, arms, None, lvl)).unwrap();
             }
-            Stmt::Return { value: Some(Expr { kind: ExprKind::Call(f, args), .. }), .. }
-                if cx.looped && *f == self_name(cx.func) =>
-            {
+            Stmt::Return { value: Some(e), .. } if cx.looped && calls_self(cx.func, e) => {
+                let ExprKind::Call(_, args) = &e.kind else { unreachable!("a call") };
                 // Self tail call: evaluate the arguments, rebind, next iteration.
                 let mut line = format!("{i}{{ ");
                 for (k, (a, p)) in args.iter().zip(&cx.func.params).enumerate() {
@@ -3018,26 +3129,15 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
         // only the body.
         ExprKind::Apply(fun, args) if matches!(fun.kind, ExprKind::Lambda(_)) => {
             let ExprKind::Lambda(l) = &fun.kind else { unreachable!() };
+            let ret = ty();
+            let body = inline_body(l, args, &ret);
+            if let Some(value) = in_place(l, &body, args) {
+                return conv(&expr(cx, &value), value.ty.as_ref().expect("typed"), &ret);
+            }
             let mut s = String::from("{ ");
             for (i, a) in args.iter().enumerate() {
                 write!(s, "let t{i} = {}; ", expr(cx, a)).unwrap();
             }
-            let ret = ty();
-            // A generic inline function's body: its type parameters in place.
-            let mut subst = Vec::new();
-            for ((_, pt, _), a) in l.params.iter().zip(args) {
-                if let (Some(pt), Some(at)) = (pt, &a.ty) {
-                    unify(pt, at, &mut subst);
-                }
-            }
-            if let Some(r) = &l.ret {
-                unify(r, &ret, &mut subst);
-            }
-            // (A type parameter no value tells, as in `List.reverse([])`: any
-            // type will do.)
-            let mut body = l.body.clone();
-            let map = |v: &str| Some(subst.iter().find(|(k, _)| k == v).map(|(_, t)| t.clone()).unwrap_or(Type::Int));
-            subst_stmts(&mut body, &|t: &Type| t.subst(&map).unwrap_or_else(|_| t.clone()));
             let inner = Ctx::new(cx.module, cx.func, false, ret.clone());
             writeln!(s, "(|cx: &mut Cx| -> R<{}> {{", rust_type(&ret)).unwrap();
             for (i, ((name, _, _), a)) in l.params.iter().zip(args).enumerate() {
@@ -3057,10 +3157,18 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
         ExprKind::Apply(f, args) => {
             let ft = f.ty.clone().expect("typed");
             let Type::Fn(ps, r) = &ft else { unreachable!("a function") };
-            let x = format!("x{}", crate::rusttypes::fresh());
             let (pre, names) = call_args(cx, args, ps);
+            // (A variable is not copied: the arguments cannot assign it.)
+            let (x, copy) = match &f.kind {
+                ExprKind::Var(n) => (var(n), String::new()),
+                _ => {
+                    let x = format!("x{}", crate::rusttypes::fresh());
+                    let copy = format!("let {x} = {}; ", expr(cx, f));
+                    (x, copy)
+                }
+            };
             let call = format!("({x}.0)(cx, depth + 1{names})?");
-            format!("{{ let {x} = {}; {pre}cx.tick(depth)?; {} }} }}", expr(cx, f), conv(&call, r, &ty()))
+            format!("{{ {copy}{pre}cx.tick(depth)?; {} }} }}", conv(&call, r, &ty()))
         }
         // A closure over copies of the variables it reads.
         ExprKind::Lambda(l) => {
@@ -3236,10 +3344,13 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             };
             code.unwrap_or_else(|m| panic!("the type checker keeps this JSON call out of pure functions: {m}"))
         }
+        // A stream as its function, or the other way round (lib/Stream.potion).
+        ExprKind::ExternCall(c) if crate::codegen::retyped(c).is_some() => expr(cx, crate::codegen::retyped(c).expect("a value")),
         ExprKind::ExternCall(c) if c.rust.is_none() => {
             let a: Vec<String> = c.args.iter().map(|a| expr(cx, a)).collect();
             let ret = || rust_type(e.ty.as_ref().expect("typed"));
             match (c.module.as_str(), c.function.as_str()) {
+                ("erlang", "error") => "return Err(Fb::BadArg)".to_string(),
                 ("erlang", "length") => format!("{{ let xs = {}; cx.charge(xs.len())?; xs.len() as i64 }}", a[0]),
                 ("lists", "reverse") => format!("{{ let xs = {}; cx.charge(xs.len())?; xs.reversed() }}", a[0]),
                 ("lists", "member") => {
@@ -3429,6 +3540,60 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
     }
 }
 
+
+/// The body of a lib inline function put in the place of a call with `args`
+/// and the result type `ret`: a generic one with its types in place of its
+/// type parameters.
+fn inline_body(l: &Lambda, args: &[Expr], ret: &Type) -> Vec<Stmt> {
+    let mut subst = Vec::new();
+    for ((_, pt, _), a) in l.params.iter().zip(args) {
+        if let (Some(pt), Some(at)) = (pt, &a.ty) {
+            unify(pt, at, &mut subst);
+        }
+    }
+    if let Some(r) = &l.ret {
+        unify(r, ret, &mut subst);
+    }
+    // (A type parameter no value tells, as in `List.reverse([])`: any type
+    // will do.)
+    let mut body = l.body.clone();
+    let mut own = Vec::new();
+    l.params.iter().filter_map(|(_, t, _)| t.as_ref()).chain(&l.ret).for_each(|t| t.vars(&mut own));
+    let map = |v: &str| {
+        let known = subst.iter().find(|(k, _)| k == v).map(|(_, t)| t.clone());
+        Some(known.unwrap_or_else(|| if own.iter().any(|o| o == v) { Type::Int } else { Type::Var(v.to_string()) }))
+    };
+    subst_stmts(&mut body, &|t: &Type| t.subst(&map).unwrap_or_else(|_| t.clone()));
+    body
+}
+
+/// The value of an inline body of one parameter that is only `return e;`,
+/// with the argument in place of the parameter, if `e` reads it once and
+/// binds no names: no closure and no copy of the argument.
+fn in_place(l: &Lambda, body: &[Stmt], args: &[Expr]) -> Option<Expr> {
+    fn reads(e: &Expr, name: &str) -> Option<usize> {
+        match &e.kind {
+            ExprKind::Var(n) => Some(usize::from(n == name)),
+            ExprKind::Lambda(l) if !l.free().iter().any(|n| n == name) => Some(0),
+            ExprKind::Int(_) | ExprKind::Tuple(_) | ExprKind::ExternCall(_) | ExprKind::Apply(..) => e.children().into_iter().map(|c| reads(c, name)).sum(),
+            _ => None,
+        }
+    }
+    fn put(e: &mut Expr, name: &str, arg: &Expr) {
+        if matches!(&e.kind, ExprKind::Var(n) if n == name) {
+            *e = arg.clone();
+        } else {
+            e.children_mut().into_iter().for_each(|c| put(c, name, arg));
+        }
+    }
+    let ([(name, _, _)], [arg], [Stmt::Return { value: Some(value), .. }]) = (l.params.as_slice(), args, body) else { return None };
+    if reads(value, name) != Some(1) {
+        return None;
+    }
+    let mut value = value.clone();
+    put(&mut value, name, arg);
+    Some(value)
+}
 
 /// Whether `e` shifts by a count that is not a literal (so may be negative).
 fn shifts(e: &Expr) -> bool {

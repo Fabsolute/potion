@@ -85,6 +85,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Bits.potion](examples/Bits.potion) | bit operations: `&`, `\|`, `^`, `~`, `<<`, `>>`, `0b1010` literals, `\|=` and `&= ~flag`, colors packed in one number, flags tested in guards, a masked 32-bit hash in a pure function, `int64` `<<` raising `int_overflow`, `Int.to_string(n, base: 16)` |
 | [examples/Pure.potion](examples/Pure.potion), [Crypto.potion](examples/Crypto.potion) | pure functions compiled to Rust |
 | [examples/PureGenerics.potion](examples/PureGenerics.potion) | Generic pure functions: `count_if<T>`, `compose<A, B, C>` and a sorted `Tree<T>`, with a Rust copy for each set of types |
+| [examples/PureStreams.potion](examples/PureStreams.potion) | Streams in pure functions: an endless `Stream.iterate`, `filter`, `take`, `chunk`, a `for` that stops at `return`, and a struct with a pure `iterate` |
 | [examples/PureInt.potion](examples/PureInt.potion) | `int` in pure functions: 64-bit in Rust, the BEAM copy where a number does not fit (resuming a self tail call), 128-bit `a * b % m` |
 | [examples/PureLambdas.potion](examples/PureLambdas.potion) | Lambdas and functions as values in pure functions: `List.map` and others in Rust, functions that take and return functions, functions in a struct |
 | [examples/PureLoops.potion](examples/PureLoops.potion) | Loops and `match` in pure functions: `while`, `for`, `break`/`continue` with labels, `portable` lib functions, going on from a loop's round past 64 bits |

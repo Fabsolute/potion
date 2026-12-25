@@ -23,7 +23,7 @@ Potion is young. Things that do not exist yet:
   does not exist (use `c ? a : b`, or `match`).
 - Pure functions have numbers, booleans, atoms, strings, bytes, tuples,
   unions, structs, lists, recursive types, lambdas, loops, `match` and JSON, but not yet
-  maps, streams, `try`, `defer` or `bytes[...]` patterns (see
+  maps, `Iterable` values, `try`, `defer` or `bytes[...]` patterns (see
   [what works in pure functions](pure-functions.md#what-works-in-pure-functions)).
 - Values never change: `user.age = 37;` puts a changed copy into `user`,
   and other variables holding the old value keep it. A list cannot be

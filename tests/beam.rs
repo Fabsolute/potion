@@ -8541,7 +8541,7 @@ fn streams() {
     let cases: &[(&str, &str)] = &[
         ("module U { export function f(a: stream<int>, b: stream<int>): bool { return a == b; } }", "streams cannot be compared with `==`"),
         ("module U { export function f(a: stream<int> | (() => int)): int { return 1; } }", "cannot be told apart at run time"),
-        ("module U { export pure function f(a: stream<int>): int64 { return 1; } }", "cannot use `stream<int>` in a pure function yet"),
+        ("module U { export pure function f(a: stream<map<string, int>>): int64 { return 1; } }", "cannot use `map<string, int>` in a pure function yet"),
         ("extern module m { function g(s: stream<int>): int; }\nmodule U { export function f(): int { return 1; } }", "cannot use a `stream` in an `extern` declaration yet"),
         ("extern module m { unchecked function g(s: U.S): int; }\nmodule U { export type S = stream<int>; export function f(): int { return 1; } }", "cannot use a `stream` in an `extern` declaration yet"),
         ("module U { export function f(): string { return Json.encode(Stream.range(1, 2)); } }", "has no JSON form"),
@@ -11940,7 +11940,7 @@ fn iterables() {
     }
     let pure = format!("{page}pure module U {{ export function f(p: Page): int {{ let n = 0; for (const x in p) {{ n += x; }} return n; }} }}");
     let got = compile_error(&[("U.potion", &pure)], &potion::Options::default());
-    assert!(got.contains("cannot go over a `Page` in a pure function yet"), "{got}");
+    assert!(got.contains("cannot call `Page.iterate` in a pure function: it is not pure"), "{got}");
     // Every struct that implements it is not all of it: a `_` takes the rest.
     let picks = format!("{page}module U {{ export function f(xs: Iterable<int>): int -> match (xs) {{ _: Page -> 1 }}; }}");
     let got = compile_error(&[("U.potion", &picks)], &potion::Options::default());
@@ -15428,6 +15428,16 @@ module NAME {
     export PURE function sorts(xs: list<string>): list<string> -> order(xs);
     export PURE function order<T>(xs: list<T>): list<T> -> List.unique(List.sort(xs));
     export PURE function defaults<T>(x: T, times: int = 2): list<T> -> [_ in 1..times -> x];
+    // A call of itself with other types is not a round of its loop.
+    PURE function laps<A, B>(a: A, b: B, sa: (A) => string, sb: (B) => string, n: int, out: string): string ->
+        n == 0 ? out : laps(b, a, sb, sa, n - 1, "${out}${sa(a)}");
+    PURE function turns<A, B>(a: A, b: B, sa: (A) => string, sb: (B) => string, n: int, out: string): string {
+        if (n == 0) { return out; }
+        if (n > 5) { return turns(a, b, sa, sb, n - 1, "${out}."); }
+        return turns(b, a, sb, sa, n - 1, "${out}${sa(a)}");
+    }
+    export PURE function lapped(x: int, f: float): (string, string) ->
+        (laps(x, f, Int.to_string, Float.to_string, 5, ""), turns(x, f, Int.to_string, Float.to_string, 8, ""));
 }
 "#;
     let other = r#"
@@ -15463,6 +15473,7 @@ module Other {
         ("sorts", "[[<<\"b\">>, <<\"a\">>, <<\"b\">>]]"),
         ("defaults", "[x]"),
         ("defaults", "[x, 3]"),
+        ("lapped", "[7, 1.5]"),
     ];
     let calls: Vec<String> = calls.iter().map(|(f, a)| format!("{{'{f}', {a}}}")).collect();
     let same = format!(
@@ -15511,6 +15522,166 @@ fn pure_generics_example() {
                 "('Potion.PureGenerics':compose(fun(X) -> [X] end, fun length/1))(a) =:= 1",
             ],
         );
+    }
+}
+
+/// `stream<T>`, `Stream` and `for` over them and over structs with a pure
+/// `iterate`: the same values as in ordinary functions.
+#[test]
+fn streams_in_pure_functions() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let body = r#"
+struct NAMEPage<A>(rows: list<A>, number: int): Iterable<A> {
+    export PURE function iterate<A>(p: NAMEPage<A>): stream<A> -> Stream.from(p.rows);
+}
+struct NAMEDown(from: int): Iterable<int> {
+    export PURE function iterate(d: NAMEDown): stream<int> ->
+        Stream.iterate(d.from, (n) => n - 1) |> Stream.take_while((n) => n > 0);
+}
+module NAME {
+    export PURE function evens(n: int): list<int> ->
+        Stream.range(1, n) |> Stream.filter((x) => x % 2 == 0) |> Stream.map((x) => x * x) |> Stream.to_list();
+    export PURE function every(xs: list<int>, n: int): list<list<int>> {
+        const s = Stream.from(xs);
+        return [
+            s |> Stream.take(n) |> Stream.to_list(),
+            s |> Stream.drop(n) |> Stream.to_list(),
+            s |> Stream.take_while((x) => x < n) |> Stream.to_list(),
+            s |> Stream.drop_while((x) => x < n) |> Stream.to_list(),
+            s |> Stream.flat_map((x) => [x, x + n]) |> Stream.to_list(),
+            Stream.unfold(n, (i) => i > 0 ? Ok((i, i - 2)) : #none) |> Stream.to_list(),
+        ];
+    }
+    export PURE function zips(xs: list<int>, ws: list<string>): (list<(int, string)>, Option<(int, string)>, Option<string>, int) {
+        const z = Stream.zip(Stream.from(xs), Stream.from(ws));
+        return (Stream.to_list(z), Stream.first(z), Stream.find(Stream.from(ws), (w) => w == "b"), Stream.reduce(z, 0, (sum, p) => { const (a, _) = p; return sum + a; }));
+    }
+    export PURE function chunks(xs: list<int>, n: int): list<list<int>> -> Stream.from(xs) |> Stream.chunk(n) |> Stream.to_list();
+    export PURE function loops(n: int): (int, list<int>, list<string>) {
+        let sum = 0;
+        outer: for (const x in Stream.iterate(1, (x) => x * 2), y in [x, x + 1]) {
+            if (y > n) { break outer; }
+            if (y % 3 == 0) { continue; }
+            sum += y;
+        }
+        return (sum, [a in Stream.range(1, 3), b in Stream.range(a, 3) if a != b -> a * b], [p in NAMEPage(["a", "b"], 1) -> p]);
+    }
+    export PURE function structs(n: int): (int, list<int>) {
+        let product = 1;
+        for (const x in NAMEDown(n)) { product *= x; }
+        const page = NAMEPage([n, n + 1], 2);
+        return (product, [x in page -> x + 1]);
+    }
+    export PURE function long(n: int): (int, int, Option<int>) {
+        let sum = 0;
+        for (const x in Stream.range(1, n) |> Stream.map((x) => x + 1)) { sum += x; }
+        return (sum, List.length(Stream.to_list(Stream.range(1, n))), Stream.range(1, n) |> Stream.drop(n - 1) |> Stream.find((x) => x > 0));
+    }
+    export PURE function widened(n: int): list<int | string> {
+        const s: stream<int | string> = n > 2 ? Stream.from([1, "a"]) : Stream.range(1, n);
+        return Stream.to_list(s);
+    }
+    export PURE function given(s: stream<int>): int -> Stream.reduce(s, 0, (a, b) => a + b);
+    export PURE function made(n: int): stream<int> -> Stream.range(1, n);
+    export PURE function through(n: int): int -> given(made(n) |> Stream.take(3));
+    export PURE function held(n: int): Option<int> {
+        const all = [Stream.range(1, n), Stream.from([7])];
+        return match (List.last(all)) { Ok(s) -> Stream.first(s), #none -> #none };
+    }
+    export PURE function later(xs: list<int>, n: int): list<int> {
+        let out: list<int> = [];
+        let ys = xs;
+        for (const x in Stream.range(1, n), y in ys) {
+            out = [x * 10 + y, ...out];
+            ys = [y];
+        }
+        return out;
+    }
+    export PURE function none(n: int): list<int> { for (const x in Stream.iterate(n, (x) => x + 1)) { if (x > 5) { return [x]; } } return []; }
+    export PURE function last_of(xs: list<int>, or: int): int -> match (xs) {
+        [] -> or,
+        [x] -> x + 1,
+        [_, ...rest] -> last_of(rest, or),
+    };
+    export PURE function mixed(n: int): (list<int>, list<(int, int)>) {
+        const p: list<(int, int)> = [a in 1..n, b in Stream.range(a, n) -> (a, b)];
+        return ([x in Stream.from([1, 2, 3]) if x != 2 -> x], p);
+    }
+}
+"#;
+    let calls = [
+        ("evens", "[20]"),
+        ("evens", "[0]"),
+        ("every", "[[1, 2, 3, 4, 5], 3]"),
+        ("every", "[[], 3]"),
+        ("every", "[[5, 1], 0]"),
+        ("every", "[[1 bsl 70], 1]"),
+        ("zips", "[[1, 2, 3], [<<\"a\">>, <<\"b\">>]]"),
+        ("zips", "[[], []]"),
+        ("chunks", "[[1, 2, 3, 4, 5], 2]"),
+        ("chunks", "[[1, 2], 2]"),
+        ("chunks", "[[1], 0]"),
+        ("chunks", "[[], 1]"),
+        ("loops", "[100]"),
+        ("loops", "[1 bsl 80]"),
+        ("structs", "[6]"),
+        ("structs", "[30]"),
+        ("long", "[10]"),
+        ("long", "[200000]"),
+        ("widened", "[2]"),
+        ("widened", "[3]"),
+        ("through", "[9]"),
+        ("held", "[1]"),
+        ("later", "[[1, 2, 3], 3]"),
+        ("none", "[1]"),
+        ("none", "[1 bsl 66]"),
+        ("mixed", "[3]"),
+        ("last_of", "[lists:seq(1, 200000), 0]"),
+        ("last_of", "[[1, 2, 1 bsl 70], 0]"),
+    ];
+    let calls: Vec<String> = calls.iter().map(|(f, a)| format!("{{{f}, {a}}}")).collect();
+    let same = format!(
+        "begin [] = [{{F, A, X, Y}} || {{F, A}} <- [{}], R <- [fun(M) -> try apply(M, F, A) catch C:E -> {{C, E}} end end], X <- [R('Potion.Pure')], Y <- [R('Potion.Plain')], X =/= Y], true end",
+        calls.join(", ")
+    );
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("pure-streams-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        build_bodies(&[("Pure.potion", &body.replace("NAME", "Pure").replace("PURE", "pure"))], &options, &dir);
+        build_bodies(&[("Plain.potion", &body.replace("NAME", "Plain").replace("PURE ", ""))], &options, &dir);
+        build_bodies(&[("PureStreams.potion", &read_example("PureStreams.potion"))], &options, &dir);
+        assert_erlang(
+            &dir,
+            &[
+                &mode.probe("Pure"),
+                &same,
+                // With a stream in the signature: BEAM code for the BEAM.
+                "'Potion.Pure':given(fun() -> {5, fun() -> done end} end) =:= 5",
+                "begin {1, Rest} = ('Potion.Pure':made(2))(), {2, _} = Rest(), true end",
+                "'Potion.PureStreams':first_primes(5) =:= [2, 3, 5, 7, 11]",
+                "'Potion.PureStreams':longest_below(20) =:= {18, 21}",
+                "'Potion.PureStreams':batches([3, 4, 5, 6, 7], 2) =:= [7, 11, 7]",
+                "'Potion.PureStreams':total(('Potion.Stream':range(1, 4))) =:= 10",
+            ],
+        );
+    }
+}
+
+/// What streams cannot do in pure functions.
+#[test]
+fn streams_in_pure_functions_errors() {
+    let up = "struct Up(n: int): Iterable<int> { export function iterate(u: Up): stream<int> -> Stream.range(1, u.n); }\n";
+    for (src, want) in [
+        (format!("{up}module M {{ export pure function f(n: int): int {{ let s = 0; for (const x in Up(n)) {{ s += x; }} return s; }} }}"), "cannot call `Up.iterate` in a pure function: it is not pure"),
+        ("module M { export pure function f(xs: Iterable<int>): int { return 1; } }".into(), "cannot use `Iterable<int>` in a pure function yet"),
+        ("module M { export pure function f(n: int): bool { const a = [Stream.range(1, n)]; return a == a; } }".into(), "cannot compare `list<stream<int>>` values in a pure function: they hold functions"),
+        ("module M { export pure function f(n: int): int { return List.length(List.unique([Stream.range(1, n)])); } }".into(), "cannot look for equal elements in a `list<stream<int>>` in a pure function"),
+    ] {
+        let error = potion::compile_to_forms(&src).err().unwrap_or_else(|| panic!("compiled: {src}")).to_string();
+        assert!(error.contains(want), "{src}\n{error}");
     }
 }
 

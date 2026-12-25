@@ -17,7 +17,9 @@
 //! - a recursive type is `R<n>(Arc<..>)` around its definition;
 //! - a function type is `F<dyn Fn(&mut Cx, u32, A) -> R<B>>`: a shared
 //!   closure, called with the depth of the call. It never crosses to the
-//!   BEAM (see [`holds_fn`]).
+//!   BEAM (see [`holds_fn`]);
+//! - a `stream<T>` is such a closure without parameters, which gives its next
+//!   element and the stream of the rest (see [`stream_step`]).
 //!
 //! Each has `Same` (`=:=`, with its hash) and `View` (the BEAM's term order,
 //! for sorting).
@@ -133,7 +135,23 @@ fn norm(t: &Type) -> Type {
         Type::Rec(n, ts) => Type::Rec(n.clone(), ts.iter().map(norm).collect()),
         Type::List(e) => Type::list(norm(e)),
         Type::Fn(ps, r) => Type::Fn(ps.iter().map(norm).collect(), Box::new(norm(r))),
+        Type::Native(n, ts) => Type::Native(n.clone(), ts.iter().map(norm).collect()),
         t => t.clone(),
+    }
+}
+
+/// What a `stream<T>` gives when asked for its next element, `Step<T>` of
+/// lib/Stream.potion: `#done | (T, stream<T>)`. `None` for other types.
+pub fn stream_step(t: &Type) -> Option<Type> {
+    let e = stream_element(t)?;
+    Some(Type::union(vec![Type::AtomLit("done".into()), Type::Tuple(vec![e.clone(), t.clone()])]).expect("an atom and a tuple"))
+}
+
+/// The `T` of a `stream<T>`.
+pub fn stream_element(t: &Type) -> Option<&Type> {
+    match t {
+        Type::Native(n, ts) if n == "stream" => ts.first(),
+        _ => None,
     }
 }
 
@@ -228,7 +246,7 @@ pub fn holds_struct(t: &Type) -> bool {
 /// ...)? Then it stays in Rust: a pure function with such a type in its
 /// signature has no NIF, and runs as BEAM code when the BEAM calls it.
 pub fn holds_fn(t: &Type) -> bool {
-    holds(t, &|t| matches!(t, Type::Fn(..)))
+    holds(t, &|t| matches!(t, Type::Fn(..)) || stream_element(t).is_some())
 }
 
 /// Does a value of type `t` hold one of a type that `is` says yes to?
@@ -240,6 +258,7 @@ pub fn holds(t: &Type, is: &dyn Fn(&Type) -> bool) -> bool {
         match t {
             Type::Tuple(ts) | Type::Union(ts) => ts.iter().any(|m| go(m, is, seen)),
             Type::List(e) => go(e, is, seen),
+            Type::Native(_, ts) => ts.iter().any(|m| go(m, is, seen)),
             Type::Struct(..) | Type::Rec(..) => {
                 if seen.contains(t) {
                     return false;
@@ -274,6 +293,7 @@ pub fn rust_type(t: &Type) -> String {
         Type::Bytes => return "Byt".into(),
         Type::List(e) => return format!("List<{}>", rust_type(e)),
         Type::Fn(ps, r) => return format!("F<{}>", dyn_fn(ps, r)),
+        Type::Native(..) => return format!("F<{}>", dyn_fn(&[], &stream_step(t).expect("the type checker keeps other native types out"))),
         _ => {}
     }
     let key = format!("{:?}", norm(t));
@@ -491,6 +511,7 @@ pub fn within(from: &Type, to: &Type) -> bool {
         (Type::AtomLit(_), Type::Atom) => true,
         (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| within(x, y)),
         (Type::List(a), Type::List(b)) => within(a, b),
+        (Type::Native(a, xs), Type::Native(b, ys)) => a == b && xs.iter().zip(ys).all(|(x, y)| within(x, y)),
         (Type::Struct(a, xs), Type::Struct(b, ys)) => a == b && xs.iter().zip(ys).all(|(x, y)| within(x, y)),
         (Type::Rec(..), Type::Rec(..)) => false,
         (_, Type::Rec(..)) => within(from, &unfold(to)),
@@ -509,6 +530,7 @@ pub fn fits(from: &Type, to: &Type) -> bool {
         (Type::AtomLit(_), Type::Atom) => true,
         (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| fits(x, y)),
         (Type::List(a), Type::List(b)) => **a == Type::Void || **b == Type::Void || fits(a, b),
+        (Type::Native(a, xs), Type::Native(b, ys)) => a == b && xs.iter().zip(ys).all(|(x, y)| fits(x, y)),
         (Type::Fn(ps, r), Type::Fn(qs, s)) => ps.len() == qs.len() && qs.iter().zip(ps).all(|(q, p)| fits(q, p)) && (fits(r, s) || **s == Type::Void),
         // (`Page<int>` as a `Page<int | string>`.)
         (Type::Struct(a, _), Type::Struct(b, _)) => a == b && fields(from).iter().zip(fields(to)).all(|((_, x), (_, y))| fits(x, &y)),
@@ -539,6 +561,7 @@ pub fn conv(code: &str, from: &Type, to: &Type) -> String {
             let x = format!("x{}", fresh());
             format!("({code}).try_map(|{x}: &{}| Ok({}))?", rust_type(a), conv(&format!("{x}.clone()"), a, b))
         }
+        (Type::Native(..), Type::Native(..)) => format!("{}({code})?", stream_conv(from, to)),
         // A function that takes and gives the other types, around it.
         (Type::Fn(ps, r), Type::Fn(qs, q)) => {
             let f = format!("f{}", fresh());
@@ -585,6 +608,39 @@ pub fn conv(code: &str, from: &Type, to: &Type) -> String {
         }
         _ => panic!("`{from}` does not fit `{to}`"),
     }
+}
+
+/// The Rust function that makes a stream of type `to` of one of type `from`:
+/// each element is converted when it is asked for.
+fn stream_conv(from: &Type, to: &Type) -> String {
+    let key = format!("{:?} -> {:?}", norm(from), norm(to));
+    let known = REG.with(|r| {
+        let mut r = r.borrow_mut();
+        let name = format!("stream_conv{}", r.names.len());
+        let known = r.names.get(&key).cloned();
+        if known.is_none() {
+            r.names.insert(key.clone(), name.clone());
+        }
+        known.ok_or(name)
+    });
+    let name = match known {
+        Ok(name) => return name,
+        Err(name) => name,
+    };
+    let (a, b) = (stream_step(from).expect("a stream"), stream_step(to).expect("a stream"));
+    // (The tuple's second element is a stream again: this function.)
+    let step = conv("step", &a, &b);
+    let (x, y) = (rust_type(from), rust_type(to));
+    let def = format!(
+        "fn {name}(s: {x}) -> R<{y}> {{\n    let d = closed(&[s.1])?;\n    Ok(F(std::sync::Arc::new(move |cx: &mut Cx, depth: u32| -> R<{}> {{\n        let step = (s.0)(cx, depth + 1)?;\n        Ok({step})\n    }}), d))\n}}\n",
+        rust_type(&b)
+    );
+    REG.with(|r| {
+        let mut r = r.borrow_mut();
+        r.defs.push('\n');
+        r.defs.push_str(&def);
+    });
+    name
 }
 
 /// A type both `a` and `b` fit (for `==`).

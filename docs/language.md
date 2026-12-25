@@ -1498,8 +1498,9 @@ module Reports {
   `==` (it may be a stream), be in an `extern` declaration, or form a union
   with a list, a map, a stream, a function type, a struct or another
   interface. It has no JSON form (it may be a stream: read or write a
-  list), and like other interfaces it is not usable in pure functions,
-  and neither is a `for` over a struct there.
+  list), and like other interfaces it is not usable in pure functions.
+  There a `for` goes over a struct whose `iterate` is a [pure
+  function](pure-functions.md#streams).
 - On the BEAM an `Iterable` value is the list, map, stream or struct
   itself. A `for` over a struct calls its module's `iterate`
   (`'Potion.Page':iterate(P)`); over an `Iterable` value or a `T`, the
@@ -4175,8 +4176,8 @@ module Numbers {
   and `{x in s -> [k]: v}` run the whole stream and give a list or a map.
 - Like a function value, a stream cannot be compared with `==`, nor be in
   a union with a function type (`stream<T> | #none` is fine); a pattern
-  can only give it a name. It is not usable in pure functions or in
-  `extern` declarations yet. A stream thrown away as a statement
+  can only give it a name. [Pure functions](pure-functions.md#streams)
+  can use streams; `extern` declarations cannot yet. A stream thrown away as a statement
   (`Stream.map(s, f);`) gets a warning: nothing runs. In a server's state
   it counts as a function value for live updates.
 - A stream is an [`Iterable<T>`](#iterable), like a list and any struct

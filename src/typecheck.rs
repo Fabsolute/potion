@@ -6577,14 +6577,24 @@ impl FnCtx<'_> {
                             ));
                         };
                         if self.pure {
-                            return Err(CompileError::new(format!("cannot go over a `{t}` in a pure function yet: its `iterate` gives a stream"), src.from.span));
-                        }
+                            // Rust has to know the function: the struct's own `iterate`.
+                            let at = src.from.span;
+                            let Type::Struct(s, _) = &t else {
+                                return Err(CompileError::new(format!("cannot go over a `{t}` in a pure function yet: its `iterate` is found when the program runs"), at));
+                            };
+                            let value = std::mem::replace(&mut src.from, Expr::new(ExprKind::Bool(false), at));
+                            let call = if *s == self.module { ExprKind::Call("iterate".into(), vec![value]) } else { ExprKind::RemoteCall(s.clone(), "iterate".into(), vec![value]) };
+                            src.from = Expr::new(call, at);
+                            self.expr(&mut src.from, inner)?;
+                            item
+                        } else {
                         // The stream its `iterate` gives, once.
                         let at = src.from.span;
                         let value = std::mem::replace(&mut src.from, Expr::new(ExprKind::Bool(false), at));
                         src.from = Expr::new(ExprKind::ExternCall(ExternCall { module, function: "iterate".into(), args: vec![value], check: false, rust: None }), at);
                         src.from.ty = Some(Type::Native("stream".into(), vec![item.clone()]));
                         item
+                        }
                     }
                 },
             };
@@ -7057,7 +7067,7 @@ impl FnCtx<'_> {
     /// is the BEAM's.
     fn native_equality(&self, t: &Type, span: Span) -> Result<()> {
         let fields = |n: &str| self.struct_sig(n).and_then(|s| s.fields.clone());
-        if self.pure && holds(t, &|t| matches!(t, Type::Fn(..)), &fields, &mut Vec::new()) {
+        if self.pure && holds(t, &holds_code, &fields, &mut Vec::new()) {
             return Err(CompileError::new(format!("cannot compare `{t}` values in a pure function: they hold functions"), span));
         }
         Ok(())
@@ -7082,7 +7092,7 @@ impl FnCtx<'_> {
             (Some(Type::List(e)), _) => (&**e, format!("a `list<{e}>`")),
             _ => return Ok(()),
         };
-        let held = if holds(by, &|t| matches!(t, Type::Fn(..)), &fields, &mut Vec::new()) {
+        let held = if holds(by, &holds_code, &fields, &mut Vec::new()) {
             "functions"
         } else if !matches!(name, "List.contains" | "List.unique") && holds(by, &|t| *t == Type::Atom, &fields, &mut Vec::new()) {
             "`atom` values"
@@ -9720,6 +9730,10 @@ fn holds(t: &Type, is: &dyn Fn(&Type) -> bool, fields: &dyn Fn(&str) -> Option<V
 /// a copy of each with the same results.
 pub const NATIVE_BUILTINS: &[&str] = &[
     "erlang.length",
+    "erlang.error",
+    // A stream as its function, and back (lib/Stream.potion).
+    "Wrap.element",
+    "Unwrap.element",
     "lists.reverse",
     "lists.member",
     "lists.sort",
@@ -9768,6 +9782,11 @@ pub const NATIVE_BUILTINS: &[&str] = &[
     "unicode.characters_to_binary",
 ];
 
+/// A function, or a stream, which holds how to make its elements.
+fn holds_code(t: &Type) -> bool {
+    matches!(t, Type::Fn(..)) || matches!(t, Type::Native(n, _) if n == "stream")
+}
+
 /// Does `t` hold the recursive type `name` (`seen`: the ones looked into)?
 fn mentions_rec(t: &Type, name: &str, seen: &mut Vec<Type>) -> bool {
     match t {
@@ -9808,7 +9827,8 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
         Type::Native(n, _) if n == "Sql" => Err(CompileError::new(format!("cannot use `Sql` in a pure function (in `{name}`)"), span)),
         u if u.is_unknown() => Err(CompileError::new(format!("cannot use `unknown` in a pure function: native code holds values of known types (in `{name}`)"), span)),
         Type::Native(n, _) if n == "node" => not_yet(t),
-        Type::Native(n, _) if n != "regex" && n != "stream" => never(t),
+        Type::Native(n, ts) if n == "stream" => ts.iter().try_for_each(|e| pure_type(name, e, span, fields)),
+        Type::Native(n, _) if n != "regex" => never(t),
         Type::Int | Type::Int64 | Type::Float | Type::Bool | Type::Void | Type::Atom | Type::AtomLit(_) | Type::Var(_) => Ok(()),
         Type::Tuple(ts) | Type::Union(ts) => ts.iter().try_for_each(|m| pure_type(name, m, span, fields)),
         Type::List(e) => pure_type(name, e, span, fields),
