@@ -15,6 +15,7 @@
 
 (elixir) @keyword
 (rust) @keyword
+(sql) @keyword
 (unchecked) @keyword
 (defer) @keyword
 
@@ -69,6 +70,10 @@
 (extern_function name: (elixir_name) @function)
 (extern_function alias: (identifier) @function)
 (extern_function "as" @keyword)
+; `extern sql { type inet as string; }`
+(sql_type_declaration "type" @keyword)
+(sql_type_declaration name: (identifier) @type)
+(sql_type_declaration "as" @keyword)
 (function_declaration name: (identifier) @function)
 (call_expression function: (identifier) @function)
 (remote_function module: (identifier) @type)

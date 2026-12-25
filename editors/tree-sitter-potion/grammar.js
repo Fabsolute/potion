@@ -112,6 +112,7 @@ module.exports = grammar({
         $.supervisor_declaration,
         $.extern_module,
         $.extern_server,
+        $.extern_sql,
         $.config_block,
       )),
     ),
@@ -147,6 +148,25 @@ module.exports = grammar({
       // `extern module math as Math`: only the alias is usable in code.
       optional(seq('as', field('alias', $.identifier))),
       field('body', $.extern_body),
+    ),
+
+    // `extern sql { type inet as string; function similarity(a: string, b:
+    // string): float; }`: SQL functions and types the schema does not make,
+    // for the queries of every file. Their types may be SQL's (`uuid`).
+    extern_sql: $ => seq(
+      'extern',
+      alias('sql', $.sql),
+      '{',
+      repeat(choice($.extern_function, $.sql_type_declaration)),
+      '}',
+    ),
+
+    // `type geometry;` (read as bytes), `type inet as string;`
+    sql_type_declaration: $ => seq(
+      'type',
+      field('name', $.identifier),
+      optional(seq('as', field('as', $.type))),
+      ';',
     ),
 
     dotted_name: $ => seq($.identifier, repeat1(seq('.', $.identifier))),
@@ -1218,6 +1238,8 @@ module.exports = grammar({
     // several lines; only `\"` and `\$` are escapes, any other backslash
     // stays with the character after it.
     sql_literal: $ => seq(
+      // `unchecked sql"..."`: not checked against the schema
+      optional(field('unchecked', $.unchecked)),
       alias(token(prec(2, 'sql"')), $.sql_open),
       repeat(choice($.sql_content, alias($._sql_escape, $.escape_sequence), $.interpolation)),
       token.immediate('"'),
