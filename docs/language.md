@@ -2308,22 +2308,22 @@ module Loops {
   nor `?` in a `for` head. In pure functions, `for` works over ranges of
   numbers and in its three-part form; over lists and as a comprehension
   not yet.
-- A `for` statement's elements are taken before its body runs (but for a
-  stream's, see [streams](#streams), and a range's, below); the `if`
-  filter is tested for each element when its turn comes, so it sees the
-  values the body assigned. Each round runs in constant stack space.
-- A range as the first source of a `for` statement makes no list: both
-  ends are evaluated once, before the first round, and each number comes
-  when its turn does, so `for (const n in 1..10_000_000)` takes no memory
-  and a `return` after a few rounds ends it. Later sources are then
-  evaluated for each number in turn, unless that could be seen (they call
-  a function, or compute something that can fail, such as `a / b`): then
-  all the elements come first, as with a list. Later sources see the
-  values from before the loop either way. A comprehension builds its list
-  of numbers.
-- Comprehensions compile to Erlang list and map comprehensions; a `for`
-  statement to a recursive fun that carries the variables its body
-  assigns.
+- A `for` statement's sources are evaluated before its body runs (but for
+  a stream after another source, see [streams](#streams)); the `if` filter
+  is tested for each element when its turn comes, so it sees the values
+  the body assigned. Each round runs in constant stack space.
+- A `for` statement goes over the list itself, without a copy, and a range
+  makes no list: `for (const n in 1..10_000_000)` takes no memory, and a
+  `return` after a few rounds ends it. With several sources, the later
+  ones are loops inside the first. If evaluating a later source could be
+  seen (it calls a function, or computes something that can fail, such as
+  `a / b`), all the elements are put in a list first. Later sources see
+  the values from before the loop either way. A comprehension over a range
+  builds its list of numbers.
+- Comprehensions compile to Erlang list and map comprehensions; a `for` or
+  `while` statement to a function of its own that calls itself for each
+  round, with the variables its body assigns or reads as parameters. In a
+  crash's stack trace the first loop of `total` is `'total$loop1'`.
 
 #### `for (let i = 0; i < n; i++)`
 

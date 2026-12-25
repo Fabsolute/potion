@@ -93,15 +93,28 @@ Details:
   `int_overflow`. Integer `/` is `div`.
 - Calls to checked extern functions are wrapped in a run-time type check of
   the result.
-- `if` without `else` copies the code that follows into both branches,
-  because Erlang `case` is an expression.
-- A `for` statement is a named fun over its elements (`for_stmt`). A
-  range as its first source, or a stream, gives them lazily: a fun
-  `Gen` gives one number's (or stream element's) elements followed by a
-  fun for the next ones, an improper list the loop's fun calls on. With a
-  stream among several sources, `split_for` nests one `for` in another,
-  so each source from the stream on is evaluated in its turn; `break`
-  leaves the outermost part (`Loop.group`).
+- An `if` or `match` statement gives the variables its branches assign,
+  and the code after it is compiled once (`FnGen::branches`):
+
+  ```erlang
+  {A2, B2} = case C of true -> {A + 1, B}; false -> {A, B} end, <the rest>
+  ```
+
+  When only one branch goes on (the others `return`, `raise`, `break` or
+  `continue`), the rest is in that branch. When several go on and another
+  leaves, the rest is a fun `After` that each of them calls.
+- A `for` or `while` statement is a function of the module,
+  `'<function>$loop<n>'`, that calls itself for each round (`for_stmt`,
+  `while_stmt`, `loop_call`). Its parameters are the list left (or the
+  number, or the stream's element with the rest), the variables the body
+  assigns and the outer variables it reads. It gives the assigned
+  variables, as an `if` does; if the body can leave more than the loop,
+  `{done, A...}`, `{exit, Tag, A...}` or `{ret, Value}`. What a loop gives
+  and reads is known only after its body, so its code holds marks until
+  then (`DONE`, `AGAIN`, `MORE`).
+- Several sources of a `for` are loops inside each other (`split_for`);
+  `break` leaves the outermost part (`Loop.group`). Sources that must all
+  be evaluated first make one list of tuples (`together`).
 - A `stream<T>` is a fun of no arguments giving `done` or `{Element,
   Next}` (lib/Stream.potion, written in Potion; it turns its own fun type
   into the native `stream` type with an `erlang:element` cast).

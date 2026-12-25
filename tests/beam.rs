@@ -13845,3 +13845,125 @@ fn runtime_modules_compile_alone() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "boom badarg");
 }
+
+/// Every shape of loop, and of an `if` or `match` with code after it.
+#[test]
+fn loops_and_branches() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let cases = std::fs::read_to_string("tests/loop_cases.potion").unwrap();
+    // 300 variables read by a loop: more than a function has parameters.
+    let vars: Vec<String> = (0..300).map(|i| format!("a{i}")).collect();
+    let consts: String = vars.iter().enumerate().map(|(i, v)| format!("const {v} = n + {i};\n")).collect();
+    let (some, others) = vars.split_at(150);
+    let many = format!(
+        "module Many {{\nexport function sum(n: int): int {{\n{consts}let t = 0;\nfor (const i in 1..2) {{ t += {}; t += {}; }}\nreturn t;\n}}\n}}\n",
+        some.join(" + "),
+        others.join(" + ")
+    );
+    let dir = out_dir("loops_and_branches");
+    // (A debug build needs more stack for so many statements in a row.)
+    let to = dir.clone();
+    let build = move || build_bodies(&[("C.potion", &cases), ("Many.potion", &many)], &potion::Options::default(), &to);
+    let outs = std::thread::Builder::new().stack_size(64 << 20).spawn(build).unwrap().join().unwrap();
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.C':seq([1,11,12]) =:= 23",
+            "'Potion.C':guardy([1,2,3,4,6],2) =:= 10",
+            "'Potion.C':filt([[1],[1,2]]) =:= 1",
+            "'Potion.C':pat([{ok,1},none,{ok,3}]) =:= 4",
+            "'Potion.C':strs([#{<<\"tea\">> => 1},#{},#{<<\"tea\">> => 4}]) =:= 5",
+            "'Potion.C':rest([#{<<\"tea\">> => 1},#{},#{<<\"a\">> => 1,<<\"tea\">> => 4}]) =:= 4",
+            "'Potion.C':pin([{1,2},{2,3},{1,5}],1) =:= 7",
+            "'Potion.C':map(#{<<\"a\">> => 1,<<\"b\">> => 2}) =:= 3",
+            "'Potion.C':range(2,5) =:= [5,4,3,2]",
+            "'Potion.C':range(5,2) =:= []",
+            "'Potion.C':skip(1,4) =:= 4",
+            "'Potion.C':rlit(7) =:= 1",
+            "'Potion.C':rlit(2) =:= 0",
+            "'Potion.C':rfilter(6) =:= 18",
+            "'Potion.C':two([1,2,3],[1,2]) =:= [{3,2},{3,1},{2,1},{1,2}]",
+            "'Potion.C':two2(9) =:= 14",
+            "'Potion.C':two3(3) =:= 74",
+            "'Potion.C':called([1,2,3]) =:= [{2,4},{2,2},{1,3},{1,2},{1,1}]",
+            "'Potion.C':stream(100) =:= 127",
+            "'Potion.C':streams([1,2,3,4]) =:= 58",
+            "'Potion.C':sfilter(10) =:= 18",
+            "'Potion.C':find([1,2,3],3) =:= 2",
+            "'Potion.C':find([1,2,3],4) =:= -1",
+            "'Potion.C':labels(2) =:= 8",
+            "'Potion.C':labels(3) =:= 11",
+            "'Potion.C':labels(5) =:= 11",
+            "'Potion.C':chain(0) =:= 9006",
+            "'Potion.C':chain(1) =:= 9006",
+            "'Potion.C':chain(2) =:= 10007",
+            "'Potion.C':chain(3) =:= 100",
+            "'Potion.C':chain(4) =:= 11002",
+            "'Potion.C':chain(5) =:= 9002",
+            "'Potion.C':chain(6) =:= 9003",
+            "'Potion.C':chain(7) =:= 2",
+            "'Potion.C':chain(8) =:= 2",
+            "'Potion.C':tail(1000001,0) =:= 1000003",
+            "'Potion.C':m(1) =:= 7",
+            "'Potion.C':m(2) =:= 7",
+            "'Potion.C':m(3) =:= 33",
+            "'Potion.C':m(5) =:= 6",
+            "'Potion.C':m(6) =:= 6",
+            "'Potion.C':lm(1) =:= 11",
+            "'Potion.C':lm(2) =:= 22",
+            "'Potion.C':lm(3) =:= 0",
+            "'Potion.C':lm(4) =:= 5",
+            "'Potion.C':lm(5) =:= 6",
+            "'Potion.C':inloop(0) =:= 0",
+            "'Potion.C':inloop(3) =:= 3034",
+            "'Potion.C':inloop(6) =:= 5149",
+            "'Potion.C':inloop(12) =:= 6252",
+            "'Potion.C':deferred([1,2,3]) =:= 6",
+            "'Potion.C':deferred([1,9,3]) =:= 10",
+            "'Potion.C':lam([1,2,3],10) =:= [15,13,10]",
+            "'Potion.C':tries([<<\"1\">>,<<\"2\">>]) =:= {ok,3}",
+            "'Potion.C':tries([<<\"9\">>,<<\"x\">>]) =:= none",
+            "'Potion.C':rebound(5) =:= [2,5,1,5]",
+            "'Potion.C':raised([1,2]) =:= 15",
+            "'Potion.C':spawned(5) =:= [14,9,5,2,0]",
+            "'Potion.C':bytes([<<1,2,3>>,<<4>>,<<5,6,7>>],2) =:= 6",
+            "(catch 'Potion.C':m(4)) =/= 0",
+            "'Potion.Many':sum(1) =:= 90300",
+            // The loop has a name in a crash's stack trace.
+            "try 'Potion.C':raised([1, 0]) catch error:badarith:S -> element(2, lists:nth(2, S)) =:= 'raised$loop1' end",
+        ],
+    );
+}
+
+/// The code after an `if` is compiled once: in a row, they once doubled it
+/// each (22 made 940 MB).
+#[test]
+fn branches_do_not_multiply_code() {
+    // (With the stack the program gives itself.)
+    std::thread::Builder::new().stack_size(256 << 20).spawn(branches_in_a_row).unwrap().join().unwrap();
+}
+
+fn branches_in_a_row() {
+    let size = |n: usize, one: &dyn Fn(usize) -> String| {
+        let ifs: String = (0..n).map(one).collect();
+        let src = format!("module M {{\nexport function f(x: int): int {{\nlet t = 0;\nlet u = 0;\n{ifs}return t + u;\n}}\n}}\n");
+        let outs = potion::compile_sources_with(vec![(PathBuf::from("M.potion"), src)], &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+        outs.iter().map(|o| o.forms.len()).sum::<usize>()
+    };
+    let shapes: [(&str, &dyn Fn(usize) -> String); 6] = [
+        ("if", &|i| format!("if (x > {i}) {{ t += 1; }}\n")),
+        ("if, two variables", &|i| format!("if (x > {i}) {{ t += 1; u += t; }} else {{ u += 1; }}\n")),
+        ("if, some paths return", &|i| format!("if (x > {i}) {{ if (t > 90) {{ return {i}; }} t += 1; }}\n")),
+        ("match", &|i| format!("match (x) {{ {i} -> {{ t += 1; }}, 100 | 101 -> {{ u += 1; }}, _ -> {{ t += 2; }} }}\n")),
+        ("match, some arms return", &|i| format!("match (x) {{ {i} -> {{ t += 1; }}, 100 -> {{ return t; }}, _ -> {{ t += 2; }} }}\n")),
+        ("let from a match", &|i| format!("const v{i} = match (x) {{ {i} -> 1, 100 -> {{ return t; }}, _ -> 2 }};\nt += v{i};\n")),
+    ];
+    for (name, one) in shapes {
+        let (few, many) = (size(10, one), size(40, one));
+        assert!(many < few * 6, "{name}: {few} bytes for 10, {many} for 40");
+    }
+}

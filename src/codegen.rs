@@ -2924,10 +2924,9 @@ struct FnGen {
     named_loops: u32,
     /// The variables created so far, numbered in their order.
     created: HashMap<String, usize>,
-    /// The next `for` statement is a part of one split at a stream (see
-    /// `split_for`): the id of its outermost part (none for that one), and
-    /// how many parts are inside it.
-    split: Option<(Option<u32>, usize)>,
+    /// The next `for` statement is a part of one with several sources (see
+    /// `split_for`).
+    split: Option<Split>,
     /// The element variables of the outer parts of split `for`s around the
     /// code: an inner part does not carry them (each round of an outer
     /// part gives them fresh).
@@ -2961,9 +2960,9 @@ struct Loop {
     id: u32,
     label: Option<String>,
     /// The loop's place among the function's loops, from 1, and for a `for`
-    /// the variable of the elements left.
+    /// the code of its next round's elements.
     number: u32,
-    tail: Option<String>,
+    next: Option<String>,
     /// The carried variables, by the name of their declaration (see `bind`).
     carried: Vec<String>,
     /// `for (let i = 0; ...; i++)`: the step's variable and value, and the
@@ -2988,6 +2987,20 @@ struct Clause {
     before: Vec<String>,
     /// Matches to run at the start of the clause body (`...rest` of a map).
     after: Vec<String>,
+}
+
+/// One of the loops, one inside the other, of a `for` with several sources.
+#[derive(Clone, Default)]
+struct Split {
+    /// The id of the outermost (not known yet in that one itself).
+    group: Option<u32>,
+    /// How many are inside this one.
+    inside: usize,
+    /// Whether its source is evaluated as if before the first round (with
+    /// the variables `start`), and how many inside it are such.
+    now_early: bool,
+    early: usize,
+    start: Env,
 }
 
 /// Something taken out of a statement before it runs: a `value?`, or a value
@@ -3221,7 +3234,7 @@ impl FnGen {
                 let carried = carried_vars(rest, &env);
                 self.loop_count += 1;
                 let id = self.loop_count;
-                let region = Loop { id, label: None, number: 0, tail: None, carried: carried.clone(), step: None, group: None, region: true };
+                let region = Loop { id, label: None, number: 0, next: None, carried: carried.clone(), step: None, group: None, region: true };
                 self.regions.insert(id);
                 self.loops.push(region);
                 let code = self.seq(rest, env.clone(), &[], line);
@@ -3407,7 +3420,7 @@ impl FnGen {
             self.loop_count += 1;
             let id = self.loop_count;
             self.regions.insert(id);
-            self.loops.push(Loop { id, label: None, number: 0, tail: None, carried: carried.clone(), step: None, group: None, region: true });
+            self.loops.push(Loop { id, label: None, number: 0, next: None, carried: carried.clone(), step: None, group: None, region: true });
             let code = code(self, &[]);
             self.loops.pop();
             let keep = vec![true; carried.len()];
@@ -3425,6 +3438,25 @@ impl FnGen {
     /// (`#{K => V || ...}`), or, as a statement, a list comprehension whose
     /// result is dropped. Elements that do not match a pattern are skipped.
     fn for_code(&mut self, l: usize, f: &For, env: &Env) -> String {
+        let (mut quals, env) = self.generators(l, f, env);
+        if let Some(g) = &f.filter {
+            // In a block, so that it is no guard: an error in it is raised.
+            quals.push(format!("{{block,{l},[{}]}}", self.expr(g, &env)));
+        }
+        let quals = quals.join(",");
+        match &f.body {
+            ForBody::List(e) => format!("{{lc,{l},{},[{quals}]}}", self.expr(e, &env)),
+            ForBody::Map(k, v) => format!("{{mc,{l},{{map_field_assoc,{l},{},{}}},[{quals}]}}", self.expr(k, &env), self.expr(v, &env)),
+            ForBody::Each(body) => {
+                let mut code = self.seq(body, env, &[], l);
+                code.push(format!("{{atom,{l},ok}}"));
+                format!("{{block,{l},[{{lc,{l},{{block,{l},[{}]}},[{quals}]}},{{atom,{l},ok}}]}}", code.join(","))
+            }
+        }
+    }
+
+    /// The generators of a `for`'s sources, and `env` with their names.
+    fn generators(&mut self, l: usize, f: &For, env: &Env) -> (Vec<String>, Env) {
         let mut env = env.clone();
         let mut quals: Vec<String> = Vec::new();
         let filter = |code: &str| format!("{{block,{l},[{code},{{atom,{l},true}}]}}");
@@ -3455,20 +3487,7 @@ impl FnGen {
             quals.extend(c.after.iter().map(|b| filter(b)));
             env = bound;
         }
-        if let Some(g) = &f.filter {
-            // In a block, so that it is no guard: an error in it is raised.
-            quals.push(format!("{{block,{l},[{}]}}", self.expr(g, &env)));
-        }
-        let quals = quals.join(",");
-        match &f.body {
-            ForBody::List(e) => format!("{{lc,{l},{},[{quals}]}}", self.expr(e, &env)),
-            ForBody::Map(k, v) => format!("{{mc,{l},{{map_field_assoc,{l},{},{}}},[{quals}]}}", self.expr(k, &env), self.expr(v, &env)),
-            ForBody::Each(body) => {
-                let mut code = self.seq(body, env, &[], l);
-                code.push(format!("{{atom,{l},ok}}"));
-                format!("{{block,{l},[{{lc,{l},{{block,{l},[{}]}},[{quals}]}},{{atom,{l},ok}}]}}", code.join(","))
-            }
-        }
+        (quals, env)
     }
 
     /// `fun(P1, ...) -> <body> end`; the body may use the names around it.
@@ -3568,7 +3587,7 @@ impl FnGen {
             code.push(format!("{{match,{l},{},{val}}}", var(l, &v)));
             assign(&mut env, name, &v);
         }
-        let mut args: Vec<String> = lp.tail.iter().map(|t| var(l, t)).collect();
+        let mut args: Vec<String> = lp.next.iter().cloned().collect();
         args.extend(lp.carried.iter().map(|o| var(l, &env[&format!("@{o}")])));
         let call = format!("{AGAIN}{l}{SEP}{}{END}", args.join(","));
         if code.is_empty() {
@@ -3578,16 +3597,30 @@ impl FnGen {
         format!("{{block,{l},[{}]}}", code.join(","))
     }
 
-    /// A `for` statement:
+    /// A `for` statement, over a list:
     ///
     /// ```erlang
-    /// A2 = 'f$loop1'([{X...} || <generators>], A, B...), <the statements after the loop>
+    /// A2 = 'f$loop1'(Xs, A, B...), <the statements after the loop>
     ///
-    /// 'f$loop1'([], A, B...) -> A;
-    /// 'f$loop1'([{X...} | T], A, B...) -> <body: 'f$loop1'(T, A3, B...) at its end>.
+    /// 'f$loop1'([X | Rest], A, B...) -> <body: 'f$loop1'(Rest, A3, B...) at its end>;
+    /// 'f$loop1'([_ | Rest], A, B...) -> 'f$loop1'(Rest, A, B...);
+    /// 'f$loop1'([], A, B...) -> A.
     /// ```
     ///
     /// `A` are the outer variables the body assigns, `B` those it only reads.
+    /// The second clause is for the elements that do not match the pattern or
+    /// the filter, if there can be any; a filter that is no guard (it calls
+    /// something, or can raise) is a `case` in the body. The heads for a
+    /// range `lo..hi`, called with `Lo`, and for a stream, called with `S()`:
+    ///
+    /// ```erlang
+    /// 'f$loop1'(I, A, Hi) when I > Hi -> A;
+    /// 'f$loop1'(I, A, Hi) -> <body: 'f$loop1'(I + 1, A3, Hi)>.
+    ///
+    /// 'f$loop1'({X, Rest}, A) -> <body: 'f$loop1'(Rest(), A3)>;
+    /// 'f$loop1'(done, A) -> A.
+    /// ```
+    ///
     /// When the body has a `return`, or a `break` of an outer loop:
     ///
     /// ```erlang
@@ -3598,161 +3631,194 @@ impl FnGen {
     /// end
     /// ```
     ///
-    /// The elements (`{X...}`: the patterns' names) are taken first; the
-    /// filter is tested for each in the body, after earlier elements ran.
+    /// Several sources are loops inside each other (`split_for`), or, where
+    /// all must be evaluated first, a loop over a list of `{X, Y}`.
     fn for_stmt<'a>(&mut self, l: usize, f: &'a For, rest: &'a [Stmt], env: Env, conts: &[Cont<'a>]) -> Vec<String> {
         let ForBody::Each(body) = &f.body else { unreachable!() };
         let part = self.split.take();
-        if part.is_none() && f.sources.len() > 1 && f.sources.iter().any(|s| is_stream(&s.from)) {
+        if part.is_none() && f.sources.len() > 1 && !(together(f) && f.sources.iter().all(|s| !is_stream(&s.from))) {
             return self.split_for(l, f, rest, env, conts);
         }
         let mut carried = carried_vars(body, &env);
-        if part.is_some_and(|(g, _)| g.is_some()) {
+        if part.as_ref().is_some_and(|p| p.group.is_some()) {
             carried.retain(|o| !self.split_owned.contains(o));
         }
-        // A stream as the (only) source: `Gen(F)` asks `F` for an element.
-        let stream = f.sources.len() == 1 && is_stream(&f.sources[0].from);
-        // A first source `lo..hi` whose later sources cannot be seen being
-        // computed late is lazy: `Gen(I)` gives the elements of `I`, then a
-        // fun for those of `I + 1` (an improper list the loop calls on).
-        let lazy = stream || (f.sources[0].to.is_some() && f.sources[1..].iter().all(|s| unseen(&s.from) && s.to.as_ref().is_none_or(unseen)));
-        let mut start: Vec<String> = Vec::new();
-        let (gen_fun, ivar, hivar) = (self.fresh_tmp(), var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));
-        // The elements: a list comprehension over the generators.
-        let mut quals: Vec<String> = Vec::new();
-        let mut names: Vec<String> = Vec::new();
-        let mut genv = env.clone();
-        let filter = |code: &str| format!("{{block,{l},[{code},{{atom,{l},true}}]}}");
-        for (k, src) in f.sources.iter().enumerate() {
-            let from = match &src.to {
-                None if stream => {
-                    let fc = self.expr(&src.from, &genv);
-                    start.push(fc);
-                    list_of(l, std::slice::from_ref(&ivar))
+        // The variables the source and the pattern see.
+        let source_env = match &part {
+            Some(p) if p.now_early => merge(&env, &p.start),
+            _ => env.clone(),
+        };
+        let mut out: Vec<String> = Vec::new();
+        let several = f.sources.len() > 1;
+        let source = &f.sources[0];
+        let stream = !several && is_stream(&source.from);
+        let cons = |head: &str, tail: &str| format!("{{cons,{l},{head},{tail}}}");
+        let any = format!("{{var,{l},'_'}}");
+
+        // What the first round is called with, and the end of a range.
+        let mut high = None;
+        let first = if several {
+            self.all_elements(l, f, &source_env)
+        } else if let Some(to) = &source.to {
+            // Both ends once, before the first round.
+            let mut end = |g: &mut Self, e: &Expr| {
+                let code = g.expr(e, &source_env);
+                if matches!(e.kind, ExprKind::Int(_) | ExprKind::Var(_)) {
+                    return code;
                 }
-                // Both ends once, before the first round.
-                Some(to) if lazy && k == 0 => {
-                    let lo = var(l, &self.fresh_tmp());
-                    let (lc, hc) = (self.expr(&src.from, &genv), self.expr(to, &genv));
-                    start.push(format!("{{match,{l},{lo},{lc}}}"));
-                    start.push(format!("{{match,{l},{hivar},{hc}}}"));
-                    start.push(lo);
-                    list_of(l, std::slice::from_ref(&ivar))
-                }
-                Some(to) => {
-                    let (lo, hi) = (var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));
-                    let (lc, hc) = (self.expr(&src.from, &genv), self.expr(to, &genv));
-                    quals.push(format!("{{generate,{l},{lo},{}}}", list_of(l, &[lc])));
-                    quals.push(format!("{{generate,{l},{hi},{}}}", list_of(l, &[hc])));
-                    let below = op2(l, "-", lo.clone(), format!("{{integer,{l},1}}"));
-                    remote(l, "lists", "seq", &[lo, remote(l, "erlang", "max", &[hi, below])])
-                }
-                None => self.expr(&src.from, &genv),
+                let v = var(l, &g.fresh_tmp());
+                out.push(format!("{{match,{l},{v},{code}}}"));
+                v
             };
-            let mut c = Clause::default();
-            let mut bound = genv.clone();
-            let p = self.mpattern(l, &src.pattern, &genv, &mut bound, &mut c);
-            quals.extend(c.before.iter().map(|b| filter(b)));
-            quals.push(format!("{{generate,{l},{p},{from}}}"));
-            quals.extend(c.guards);
-            quals.extend(c.after.iter().map(|b| filter(b)));
-            genv = bound;
-            for (n, _) in src.pattern.names() {
-                names.retain(|m| m != n);
-                names.push(n.to_string());
-            }
-        }
-        let element = |e: &Env| format!("{{tuple,{l},[{}]}}", names.iter().map(|n| var(l, &e[n])).collect::<Vec<_>>().join(","));
-        let mut elements = format!("{{lc,{l},{},[{}]}}", element(&genv), quals.join(","));
-        if stream {
-            // fun Gen(F) -> case F() of done -> []; {X, N} -> [<elements of X>] ++ fun() -> Gen(N) end end end
-            let (x, n) = (var(l, &self.fresh_tmp()), var(l, &self.fresh_tmp()));
-            let later = format!("{{'fun',{l},{{clauses,[{{clause,{l},[],[],[{{call,{l},{},[{n}]}}]}}]}}}}", var(l, &gen_fun));
-            let body = format!(
-                "{{'case',{l},{{call,{l},{hivar},[]}},[{{clause,{l},[{{atom,{l},done}}],[],[{{nil,{l}}}]}},{{clause,{l},[{{tuple,{l},[{x},{n}]}}],[],[{{match,{l},{ivar},{x}}},{}]}}]}}",
-                op2(l, "++", elements, later)
-            );
-            let gen = format!("{{named_fun,{l},{},[{{clause,{l},[{hivar}],[],[{body}]}}]}}", atom(&gen_fun));
-            let s0 = start.pop().unwrap();
-            elements = format!("{{call,{l},{gen},[{s0}]}}");
-        } else if lazy {
-            // fun Gen(I) when I > Hi -> []; Gen(I) -> [<elements of I>] ++ fun() -> Gen(I + 1) end end
-            let next = op2(l, "+", ivar.clone(), format!("{{integer,{l},1}}"));
-            let later = format!("{{'fun',{l},{{clauses,[{{clause,{l},[],[],[{{call,{l},{},[{next}]}}]}}]}}}}", var(l, &gen_fun));
-            let guard = format!("[[{}]]", op2(l, ">", ivar.clone(), hivar.clone()));
-            let gen = format!(
-                "{{named_fun,{l},{},[{{clause,{l},[{ivar}],{guard},[{{nil,{l}}}]}},{{clause,{l},[{ivar}],[],[{}]}}]}}",
-                atom(&gen_fun),
-                op2(l, "++", elements, later)
-            );
-            let lo = start.pop().unwrap();
-            start.push(format!("{{call,{l},{gen},[{lo}]}}"));
-            elements = format!("{{block,{l},[{}]}}", start.join(","));
-        }
-        // The function's clauses.
+            let lo = end(self, &source.from);
+            high = Some(end(self, to));
+            lo
+        } else {
+            let from = self.expr(&source.from, &source_env);
+            if stream { format!("{{call,{l},{from},[]}}") } else { from }
+        };
+
+        // The function's clauses. All have the same names for the variables.
         let created = self.created.len();
-        let mut lp = self.new_loop(f.label.clone(), true, carried.clone());
-        lp.group = part.and_then(|(g, _)| g);
-        let inner_part = part.and_then(|(g, n)| (n > 0).then(|| (Some(g.unwrap_or(lp.id)), n - 1)));
-        let tail = lp.tail.clone().unwrap();
-        let tuple = |items: Vec<String>| format!("{{tuple,{l},[{}]}}", items.join(","));
-        let (end_params, _) = self.fresh_carried(l, &carried, &env);
-        let mut params0 = vec![format!("{{nil,{l}}}")];
-        params0.extend(end_params.iter().cloned());
-        let clause0 = format!("{{clause,{l},[{}{MORE}],[],[{}]}}", params0.join(","), done_mark(l, &end_params));
-        let (carried_params, mut benv) = self.fresh_carried(l, &carried, &env);
-        let mut owned = Vec::new();
-        let elem_vars: Vec<String> = names
-            .iter()
-            .map(|n| {
-                let v = self.fresh_var(n);
-                owned.push(v.clone());
-                // Assignable with `for (let ...)`, for the round.
-                bind(&mut benv, n, &v);
-                var(l, &v)
-            })
-            .collect();
-        let mut params1 = vec![format!("{{cons,{l},{},{}}}", tuple(elem_vars), var(l, &tail))];
-        params1.extend(carried_params);
+        let (carried_params, round_env) = self.fresh_carried(l, &carried, &env);
+        let mut body_env = round_env.clone();
+        let mut c = Clause::default();
+        let mut names: Vec<&str> = Vec::new();
+        for (n, _) in f.sources.iter().flat_map(|s| s.pattern.names()) {
+            names.retain(|m| *m != n);
+            names.push(n);
+        }
+        let mut pattern = if several {
+            let vars: Vec<String> = names
+                .iter()
+                .map(|n| {
+                    let v = self.fresh_var(n);
+                    bind(&mut body_env, n, &v);
+                    var(l, &v)
+                })
+                .collect();
+            format!("{{tuple,{l},[{}]}}", vars.join(","))
+        } else {
+            self.mpattern(l, &source.pattern, &source_env, &mut body_env, &mut c)
+        };
+        let mut all_match = several || matches!(source.pattern, Pattern::Name(..) | Pattern::Skip);
+        // A pattern with a value computed for it (a map's key, a segment's
+        // size) cannot be in the function's head.
+        let outer = |g: &Self, code: &str| variables(code).iter().any(|v| g.created.get(v).is_some_and(|k| *k < created));
+        let in_body = !c.before.is_empty() || outer(self, &pattern);
+        let element = if in_body || (source.to.is_some() && !several && !matches!(source.pattern, Pattern::Name(..))) {
+            let v = var(l, &self.fresh_tmp());
+            if !in_body {
+                pattern = if matches!(source.pattern, Pattern::Skip) { v.clone() } else { format!("{{match,{l},{pattern},{v}}}") };
+            }
+            v
+        } else {
+            pattern.clone()
+        };
+        let tail = if high.is_some() { String::new() } else { var(l, &self.fresh("Rest")) };
+        let next = if high.is_some() {
+            op2(l, "+", element.clone(), format!("{{integer,{l},1}}"))
+        } else if stream {
+            format!("{{call,{l},{tail},[]}}")
+        } else {
+            tail.clone()
+        };
+        let head = |element: &str| match (&high, stream) {
+            (Some(_), _) => element.to_string(),
+            (_, true) => format!("{{tuple,{l},[{element},{tail}]}}"),
+            _ => cons(element, &tail),
+        };
+        let mut lp = self.new_loop(f.label.clone(), Some(next), carried.clone());
+        let inside = part.as_ref().filter(|p| p.inside > 0).map(|p| Split {
+            group: Some(p.group.unwrap_or(lp.id)),
+            inside: p.inside - 1,
+            now_early: p.early > 0,
+            early: p.early.saturating_sub(1),
+            start: p.start.clone(),
+        });
+        lp.group = part.as_ref().and_then(|p| p.group);
         let me = lp.clone();
         self.loops.push(lp);
-        self.split = inner_part;
         let before = self.split_owned.len();
-        if inner_part.is_some() {
-            self.split_owned.extend(owned);
+        if inside.is_some() {
+            self.split_owned.extend(names.iter().map(|n| body_env[*n].clone()));
         }
-        let mut code = self.seq(body, benv.clone(), &[], l);
+        self.split = inside;
+        let mut code = self.seq(body, body_env.clone(), &[], l);
         self.split_owned.truncate(before);
         self.split = None;
-        if let Some(g) = &f.filter {
-            let test = format!("{{block,{l},[{}]}}", self.expr(g, &benv));
-            let lp = self.loops.last().cloned().unwrap();
-            let skip = self.next_element(&lp, &benv, l);
-            code = vec![if_bool(l, test, &code, &[skip])];
+        if let Some(filter) = &f.filter {
+            let guard = (unseen(filter) && c.after.is_empty()).then(|| {
+                let before = std::mem::replace(&mut self.in_guard, true);
+                let code = self.expr(filter, &body_env);
+                self.in_guard = before;
+                code
+            });
+            match guard {
+                Some(guard) if !guard.contains("{call,") && !guard.contains("{block,") && !guard.contains("{'") => {
+                    c.guards.push(guard);
+                    all_match = false;
+                }
+                _ => {
+                    let test = format!("{{block,{l},[{}]}}", self.expr(filter, &body_env));
+                    let skip = self.next_element(&me, &body_env, l);
+                    code = vec![if_bool(l, test, &code, &[skip])];
+                }
+            }
         }
         self.loops.pop();
-        let clause1 = format!("{{clause,{l},[{}{MORE}],[],[{}]}}", params1.join(","), code.join(","));
-        let mut clauses = vec![clause0, clause1];
-        if lazy {
-            // Loop(F, A...) when is_function(F) -> Loop(F(), A...): the next
-            // number's elements.
-            let (params, _) = self.fresh_carried(l, &carried, &env);
-            let f = var(l, &self.fresh_tmp());
-            let mut args = vec![format!("{{call,{l},{f},[]}}")];
-            args.extend(params.iter().cloned());
-            let mut all = vec![f.clone()];
-            all.extend(params);
-            clauses.push(format!(
-                "{{clause,{l},[{}{MORE}],[[{{call,{l},{{atom,{l},is_function}},[{f}]}}]],[{AGAIN}{l}{SEP}{}{END}]}}",
-                all.join(","),
-                args.join(",")
-            ));
+        code.splice(0..0, c.after);
+
+        let params = |first: String| {
+            let all: Vec<String> = std::iter::once(first).chain(carried_params.iter().cloned()).collect();
+            format!("{}{MORE}", all.join(","))
+        };
+        let skip = self.next_element(&me, &round_env, l);
+        let mut clauses = Vec::new();
+        let ended = |first: &str, guard: &str| format!("{{clause,{l},[{}],{guard},[{}]}}", params(first.to_string()), done_mark(l, &carried_params));
+        if let Some(high) = &high {
+            let i = var(l, &self.fresh_tmp());
+            clauses.push(ended(&i, &guards(&[op2(l, ">", i.clone(), high.clone())])));
         }
-        let mut args = vec![elements];
+        if in_body {
+            // case <element> of <pattern> when <guards> -> <body>; _ -> <next round> end
+            let mut inner = c.before;
+            inner.push(format!(
+                "{{'case',{l},{element},[{{clause,{l},[{pattern}],{},[{}]}},{}]}}",
+                guards(&c.guards),
+                code.join(","),
+                clause(l, &[any.clone()], &[skip])
+            ));
+            clauses.push(format!("{{clause,{l},[{}],[],[{}]}}", params(head(&element)), inner.join(",")));
+        } else {
+            clauses.push(format!("{{clause,{l},[{}],{},[{}]}}", params(head(&pattern)), guards(&c.guards), code.join(",")));
+            if !all_match {
+                let ignored = if high.is_some() { &element } else { &any };
+                clauses.push(format!("{{clause,{l},[{}],[],[{skip}]}}", params(head(ignored))));
+            }
+        }
+        if high.is_none() {
+            clauses.push(ended(&if stream { format!("{{atom,{l},done}}") } else { format!("{{nil,{l}}}") }, "[]"));
+        }
+        let mut args = vec![first];
         args.extend(carried.iter().map(|o| var(l, &env[&format!("@{o}")])));
         let keep = vec![true; carried.len()];
         let call = self.loop_call(l, &me, &clauses.join(","), &args, &keep, created);
-        self.after_loop(l, me.id, call, &carried, &keep, rest, env, conts)
+        out.extend(self.after_loop(l, me.id, call, &carried, &keep, rest, env, conts));
+        out
+    }
+
+    /// The elements of a `for` with several sources, `[{X, Y...} || <generators>]`:
+    /// the names of all the patterns, in the order `for_stmt` takes them.
+    fn all_elements(&mut self, l: usize, f: &For, env: &Env) -> String {
+        let mut names: Vec<&str> = Vec::new();
+        for (n, _) in f.sources.iter().flat_map(|s| s.pattern.names()) {
+            names.retain(|m| *m != n);
+            names.push(n);
+        }
+        let (quals, env) = self.generators(l, f, env);
+        let vars: Vec<String> = names.iter().map(|n| var(l, &env[*n])).collect();
+        format!("{{lc,{l},{{tuple,{l},[{}]}},[{}]}}", vars.join(","), quals.join(","))
     }
 
     /// The marks of a compiled loop's (or region's) end replaced (see
@@ -3821,16 +3887,21 @@ impl FnGen {
         format!("{{call,{l},{fun},[{code},{{nil,{l}}}]}}")
     }
 
-    /// A `for` statement with a stream among several sources: one `for`
-    /// inside another, so that each source from the stream on is evaluated
-    /// when its turn comes and sees what the body assigned (the sources
-    /// before it stay together). `break` leaves the outermost part, and
+    /// A `for` statement with several sources: one `for` inside another. The
+    /// sources before the first stream are evaluated before the first round,
+    /// or as if (their values cannot tell): when they can tell, they stay
+    /// together. Each from the stream on is evaluated when its turn comes, and
+    /// sees what the body assigned. `break` leaves the outermost part, and
     /// `continue` (and the label) belongs to the innermost.
     fn split_for<'a>(&mut self, l: usize, f: &'a For, rest: &'a [Stmt], env: Env, conts: &[Cont<'a>]) -> Vec<String> {
-        let k = f.sources.iter().position(|s| is_stream(&s.from)).expect("a stream");
+        let k = f.sources.iter().position(|s| is_stream(&s.from)).unwrap_or(f.sources.len());
         let mut groups: Vec<Vec<ForSource>> = Vec::new();
-        if k > 0 {
+        let mut early = 0;
+        if together(f) {
             groups.push(f.sources[..k].to_vec());
+        } else {
+            groups.extend(f.sources[..k].iter().map(|s| vec![s.clone()]));
+            early = k.saturating_sub(1);
         }
         groups.extend(f.sources[k..].iter().map(|s| vec![s.clone()]));
         let parts = groups.len() - 1;
@@ -3842,7 +3913,7 @@ impl FnGen {
             e.ty = Some(Type::Void);
             inner = For { label: None, binding: f.binding.clone(), sources, filter: None, body: ForBody::Each(vec![Stmt::Expr { expr: e, span }]) };
         }
-        self.split = Some((None, parts));
+        self.split = Some(Split { group: None, inside: parts, now_early: false, early, start: env.clone() });
         // (It must live as long as `rest`; one small `For` for each such loop.)
         let outer: &'a For = Box::leak(Box::new(inner));
         self.for_stmt(l, outer, rest, env, conts)
@@ -3891,7 +3962,7 @@ impl FnGen {
         // (The counter of a `for (let i = 0; ...)` ends with the loop.)
         let keep: Vec<bool> = carried.iter().map(|o| init.is_empty() || Some(o) != counter.as_ref()).collect();
         let created = self.created.len();
-        let mut lp = self.new_loop(label.clone(), false, carried.clone());
+        let mut lp = self.new_loop(label.clone(), None, carried.clone());
         let (params, benv) = self.fresh_carried(l, &carried, &env);
         if let Some(Stmt::Assign { name, value, .. }) = step.first() {
             lp.step = Some((name.clone(), value.clone(), benv.clone()));
@@ -3935,12 +4006,11 @@ impl FnGen {
         format!("{{block,{l},[{}]}}", code.join(","))
     }
 
-    /// A new loop's id, fun and elements' variable.
-    fn new_loop(&mut self, label: Option<String>, elements: bool, carried: Vec<String>) -> Loop {
+    /// A new loop's id and number.
+    fn new_loop(&mut self, label: Option<String>, next: Option<String>, carried: Vec<String>) -> Loop {
         self.loop_count += 1;
         self.named_loops += 1;
-        let tail = elements.then(|| self.fresh("Rest"));
-        Loop { id: self.loop_count, label, number: self.named_loops, tail, carried, step: None, group: None, region: false }
+        Loop { id: self.loop_count, label, number: self.named_loops, next, carried, step: None, group: None, region: false }
     }
 
     /// Fresh variables for the carried variables, and `env` with them as
@@ -5082,7 +5152,18 @@ fn after_ref(time: crate::error::Span) -> String {
     format!("After@{}_{}", time.line, time.col)
 }
 
-/// Whether computing `e` later (in a lazy `for`) could not be seen: no
+fn unseen_source(s: &ForSource) -> bool {
+    unseen(&s.from) && s.to.as_ref().is_none_or(unseen)
+}
+
+/// Whether the sources of a `for` before its first stream must all be
+/// evaluated before its first round: a later one calls something.
+fn together(f: &For) -> bool {
+    let k = f.sources.iter().position(|s| is_stream(&s.from)).unwrap_or(f.sources.len());
+    k > 1 && !f.sources[1..k].iter().all(unseen_source)
+}
+
+/// Whether computing `e` later (in a `for`) could not be seen: no
 /// calls, nothing that can raise. Variables are read as they were before
 /// the loop either way.
 fn unseen(e: &Expr) -> bool {
@@ -5090,10 +5171,15 @@ fn unseen(e: &Expr) -> bool {
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Var(_) | ExprKind::Atom(_) | ExprKind::Str(_) => true,
         ExprKind::List(xs) | ExprKind::Tuple(xs) => xs.iter().all(unseen),
         ExprKind::Field(x, _) => matches!(x.ty, Some(Type::Struct(..))) && unseen(x),
-        // Integer arithmetic (a float result can overflow and raise).
-        ExprKind::Unary(UnOp::Neg, x) => matches!(e.ty, Some(Type::Int | Type::Int64)) && unseen(x),
-        ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, a, b) => matches!(e.ty, Some(Type::Int | Type::Int64)) && unseen(a) && unseen(b),
+        // `int` arithmetic (a float or `int64` result can overflow and raise).
+        ExprKind::Unary(UnOp::Neg, x) => e.ty == Some(Type::Int) && unseen(x),
+        ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, a, b) => e.ty == Some(Type::Int) && unseen(a) && unseen(b),
         ExprKind::Binary(BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, a, b) => unseen(a) && unseen(b),
+        ExprKind::Binary(BinOp::Div | BinOp::Rem, a, n) => {
+            matches!(e.ty, Some(Type::Int | Type::Int64)) && unseen(a) && matches!(crate::typecheck::literal_value(n), Some(n) if n > 0)
+        }
+        ExprKind::Unary(UnOp::Not, x) => unseen(x),
+        ExprKind::Binary(BinOp::And | BinOp::Or, a, b) => unseen(a) && unseen(b),
         // Bit operations (a shift by a count that is not a literal can raise,
         // and so can an `int64` `<<`).
         ExprKind::Unary(UnOp::BitNot, x) => unseen(x),
