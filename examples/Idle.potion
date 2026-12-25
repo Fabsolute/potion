@@ -24,7 +24,7 @@ server Cart(user_id: int, items: list<string> = []) {
         return state.items;
     }
 
-    // Fails on purpose: `terminate` gets `(#crash, ...)`.
+    // Fails on purpose: `terminate` gets `Crash(...)`.
     export cast crash(state: Cart): Cart {
         const zero = List.length(state.items) - List.length(state.items);
         return {...state, user_id: state.user_id / zero};

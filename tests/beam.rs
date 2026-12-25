@@ -1463,6 +1463,7 @@ fn extern_calls_to_erlang() {
             "'Potion.Interop':chars(<<\"ab\">>) =:= [97, 98]",
             // checked: a result of the wrong type raises bad_return_type
             "try 'Potion.Interop':broken_max() of _ -> false catch error:{bad_return_type, {lists, max, 1}, <<\"atom\">>, 3} -> true end",
+            "try 'Potion.Interop':broken_box() of _ -> false catch error:{bad_return_type, {maps, put, 3}, <<\"Box<int>\">>, #{value := <<\"seven\">>}} -> true end",
             "'Potion.Interop':words() =:= [[<<\"a\">>, <<\"b\">>], []]",
         ],
     );
@@ -1492,6 +1493,80 @@ module Checks {
         &[
             "try 'Potion.Checks':bad() of _ -> false catch error:{bad_return_type, {lists, seq, 2}, <<\"list<list<int>>\">>, [1, 2, 3]} -> true end",
             "'Potion.Checks':nested(2) =:= [[1, 2], [1, 2]]",
+        ],
+    );
+}
+
+/// A generic struct from outside (an extern function's result, a message)
+/// is checked for its tag and the fields its type arguments choose.
+#[test]
+fn checked_struct_results() {
+    let structs = "struct Box<T>(value: T, label: string);\n\
+                   struct Inbox<T>(to: pid<T>);\n\
+                   struct Node<T>(value: T, next: Option<Node<T>>);\n";
+    // What a check cannot see into must be `unchecked`, also in a field.
+    let cases: &[(&str, &str)] = &[
+        (
+            "extern module erlang { function get(): Inbox<int>; } module U {}",
+            "`get` gives an `Inbox<int>`, which holds a `pid<int>`: at run time only \"is a process\" can be checked, not the messages it takes. Declare it `unchecked function get(...)` to trust it",
+        ),
+        ("extern module erlang { function some<T>(x: T): Option<Inbox<T>>; } module U {}", "`some` gives an `Inbox<T>`, which holds a `pid<T>`"),
+        ("extern module erlang { function boxed(): Box<pid<int>>; } module U {}", "`boxed` gives a `pid<int>`"),
+    ];
+    for (src, expected) in cases {
+        let message = compile_error(&[("Structs.potion", structs), ("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"
+extern module maps {
+    function put(key: atom, value: string, m: Box<int>): Box<int>;
+    function update(key: atom, value: int, m: Node<int>): Node<int>;
+    function merge(a: Node<int>, b: map<atom, (#ok, Node<string>)>): Node<int>;
+}
+
+extern module erlang {
+    unchecked function get(): Inbox<int>;
+    // Sends a `Box<string>` to a process that takes `Box<int>`s.
+    function send(to: pid<Box<int>>, message: Box<string>): Box<string>;
+}
+
+module Checked {
+    export function wrong(): Box<int> { return maps.put(#value, "x", Box(1, "a")); }
+    export function right(): int { return maps.update(#value, 5, Node(1, Ok(Node(2, #none)))).value; }
+    export function deep(): Node<int> { return maps.merge(Node(1, #none), {next: Ok(Node("y", #none))}); }
+
+    function adder(me: pid<int>) receives Box<int> {
+        receive {
+            b -> send(me, b.value + 1),
+        }
+    }
+
+    // The `Box<string>` is dropped, the `Box<int>` taken.
+    export function dropped(): int receives int {
+        const me = self();
+        const p = spawn adder(me);
+        erlang.send(p, Box("x", "a"));
+        send(p, Box(1, "b"));
+        return receive {
+            n -> n,
+            after 1000 -> -1,
+        };
+    }
+}
+"#;
+    let dir = out_dir("checked_structs");
+    build_files(&[("Structs.potion", structs), ("Checked.potion", src)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "try 'Potion.Checked':wrong() of _ -> false catch error:{bad_return_type, {maps, put, 3}, <<\"Box<int>\">>, #{value := <<\"x\">>}} -> true end",
+            "'Potion.Checked':right() =:= 5",
+            "try 'Potion.Checked':deep() of _ -> false catch error:{bad_return_type, {maps, merge, 2}, <<\"Node<int>\">>, _} -> true end",
+            "'Potion.Checked':dropped() =:= 2",
         ],
     );
 }
@@ -2491,6 +2566,7 @@ fn generics() {
             &g("first_of_first([])", "none"),
             &g("first_of_first([[]])", "none"),
             &g("last([1, 2, 3])", "{ok, 3}"),
+            &g("started()", "1"),
         ],
     );
     // Generic functions of another module, and generic extern functions whose
@@ -2540,6 +2616,86 @@ module UseGenerics {
             "'Potion.UseGenerics':empty() =:= []",
         ],
     );
+}
+
+/// A type argument that stands where values go in (a function's parameter,
+/// a pid's message) must be the same: an `H<int>` holding an `(int) => int`
+/// is not an `H<int | string>`, whose function takes strings.
+#[test]
+fn variance() {
+    let structs = "struct Handler<T>(run: (T) => int);\n\
+                   struct Wrapped<T>(inner: Handler<T>, n: int);\n\
+                   struct Inbox<T>(to: pid<T>);\n\
+                   struct Links<T>(chain: Var.Chain<T>);\n\
+                   struct Page<T>(items: list<T>, first: Option<T>);\n";
+    let module = |body: &str| {
+        format!(
+            "module Var {{\n    export type Chain<T> = ((T) => int, Chain<T>) | #end;\n\n    \
+             function apply<T>(h: Handler<T>, x: T): int {{\n        const run = h.run;\n        return run(x);\n    }}\n\n    \
+             function apply_fn<T>(f: (T) => int, x: T): int {{\n        return f(x);\n    }}\n\n    \
+             function go(m: #go | #stop): int {{\n        return match (m) {{\n            #go -> 1,\n            #stop -> 2,\n        }};\n    }}\n\n    \
+             function worker() receives int {{\n        receive {{\n            n -> {{}}\n        }}\n    }}\n\n{body}}}\n"
+        )
+    };
+    let error_at = |body: &str, word: &str, want: &str| {
+        let src = module(body);
+        let sources = vec![(PathBuf::from("Structs.potion"), structs.to_string()), (PathBuf::from("Var.potion"), src.clone())];
+        match potion::compile_sources_with(sources, &[], &potion::Options::default()) {
+            Ok(_) => panic!("expected an error: {src}"),
+            Err(e) => {
+                assert!(e.error.message.contains(want), "{src}: {}", e.error.message);
+                let line = src.lines().position(|l| l.contains(word)).expect("the word is in the source");
+                let col = src.lines().nth(line).unwrap().find(word).unwrap() + 1;
+                assert_eq!((e.error.span.line, e.error.span.col), (line + 1, col), "{src}: {}", e.error.message);
+            }
+        }
+    };
+    let take = |t: &str| format!("    function take(h: {t}<int | string>): int {{ return 0; }}\n\n");
+    error_at(
+        &format!("{}    export function f(): int {{\n        const h: Handler<int> = Handler((n: int) => n + 1);\n        return take(h);\n    }}\n", take("Handler")),
+        "h);",
+        "type mismatch: expected `Handler<int | string>`, found `Handler<int>` (`Handler`'s `T` stands where values go in, as a function's parameter or a pid's message: its type argument must be the same, `int | string` here)",
+    );
+    // Through another struct, a pid, a recursive type.
+    error_at(
+        &format!("{}    export function f(): int {{\n        const w: Wrapped<int> = Wrapped(Handler((n: int) => n), 1);\n        return take(w);\n    }}\n", take("Wrapped")),
+        "w);",
+        "`Wrapped`'s `T` stands where values go in",
+    );
+    error_at(
+        &format!("{}    export function f(): int {{\n        const p: pid<int> = spawn worker();\n        const i: Inbox<int> = Inbox(p);\n        return take(i);\n    }}\n", take("Inbox")),
+        "i);",
+        "`Inbox`'s `T` stands where values go in",
+    );
+    error_at(
+        &format!("{}    export function f(): int {{\n        const l: Links<int> = Links(((n: int) => n, #end));\n        return take(l);\n    }}\n", take("Links")),
+        "l);",
+        "`Links`'s `T` stands where values go in",
+    );
+    error_at(
+        "    function chain(c: Chain<int | string>): int { return 0; }\n\n    export function f(): int {\n        const c: Chain<int> = ((n: int) => n, #end);\n        return chain(c);\n    }\n",
+        "c);",
+        "type mismatch: expected `Var.Chain<int | string>`, found `Var.Chain<int>`",
+    );
+    // The function's parameter type decides `T`: the string is the error.
+    error_at("    export function f(): int {\n        return apply(Handler((n: int) => n + 1), \"a\");\n    }\n", "\"a\"", "type mismatch: expected `int`, found `string`");
+    error_at("    export function f(): int {\n        return apply_fn((n: int) => n + 1, \"a\");\n    }\n", "\"a\"", "type mismatch: expected `int`, found `string`");
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // A type argument that only gives values widens; `T` is `#go | #stop`
+    // (not `atom`), from where it may not widen; `Inbox(p)` takes the pid's
+    // message type.
+    let src = module(
+        "    function count(p: Page<int | string>): int { return List.length(p.items); }\n\n    \
+         export function pages(): int { return count(Page([1, 2], Ok(1))); }\n\n    \
+         export function handlers(): (int, int) { return (apply(Handler(go), #go), apply_fn(go, #stop)); }\n\n    \
+         export function inbox(): bool {\n        const p: pid<int> = spawn worker();\n        const i: Inbox<int> = Inbox(p);\n        send(i.to, 1);\n        return true;\n    }\n",
+    );
+    let dir = out_dir("variance");
+    build_files(&[("Structs.potion", structs), ("Var.potion", &src)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &["'Potion.Var':pages() =:= 2", "'Potion.Var':handlers() =:= {1, 2}", "'Potion.Var':inbox() =:= true"]);
 }
 
 /// Compiles in-memory files (name, text) with options; writes every output.
@@ -5517,11 +5673,12 @@ fn monitors() {
         function next(): Option<(atom, ExitReason)> receives #tick | Down<atom> {\n\
             return receive { #tick -> next(), Down(k, r) -> Ok((k, r)), after 1000 -> #none };\n\
         }\n\
-        // `Down` is a pattern of Core: a value too, and the tuple it stands for.\n\
-        export function made(): (Down<string>, bool) {\n\
-            const d = Down(\"x\", (#crash, \"why\"));\n\
+        // `Down` and `Crash` are patterns of Core: values too, and the tuples they stand for.\n\
+        export function made(): (Down<string>, bool, string) {\n\
+            const d = Down(\"x\", Crash(\"why\"));\n\
             const Down(_, reason) = d;\n\
-            return (d, match ((#down, \"y\", #normal)) { Down(\"y\", #normal) -> reason != #normal, _ -> false });\n\
+            const Down(_, Crash(why)) = (#down, \"z\", (#crash, \"w\"));\n\
+            return (d, match ((#down, \"y\", #normal)) { Down(\"y\", #normal) -> reason != #normal, _ -> false }, why);\n\
         }\n\
         // A process already gone: `#noproc` at once.\n\
         export function gone(): Option<(atom, ExitReason)> receives #tick | Down<atom> {\n\
@@ -5553,7 +5710,7 @@ fn monitors() {
             "'Potion.Monitors':demo() =:= {[<<\"ada\">>, <<\"bob\">>], [<<\"bob\">>], {ok, {<<\"divide\">>, {crash, <<\"badarith\">>}}}}",
             "'Potion.Monitors':quiet() =:= none",
             "'Potion.Monitors':story() =:= {<<\"divide crashed: badarith\">>, <<\"one went fine\">>}",
-            "'Potion.Watch':made() =:= {{down, <<\"x\">>, {crash, <<\"why\">>}}, true}",
+            "'Potion.Watch':made() =:= {{down, <<\"x\">>, {crash, <<\"why\">>}}, true, <<\"w\">>}",
             "'Potion.Watch':gone() =:= {ok, {gone, noproc}}",
             "'Potion.Watch':dropped() =:= none",
             "'Potion.Watch':normal() =:= {ok, {s, normal}}",
@@ -5576,6 +5733,29 @@ fn monitors() {
         &dir,
     );
     assert_erlang(&dir, &["'Potion.Own':f() =:= <<\"mine\">>"]);
+    // A module's own `pattern Crash` comes before Core's, which is then
+    // `Core.Crash(...)`; a struct of the program named `Crash` hides it too,
+    // and the errors say so.
+    let dir = out_dir("monitors_crash");
+    build_files(
+        &[(
+            "Own.potion",
+            "module Own {\n    pattern Crash(code: int) -> (#crashed, code);\n\n    \
+             export function f(): (int, string) {\n        const Crash(n) = Crash(3);\n        const r: ExitReason = Core.Crash(\"x\");\n        \
+             return (n, match (r) { Core.Crash(why) -> why, _ -> \"\" });\n    }\n}\n",
+        )],
+        &potion::Options::default(),
+        &dir,
+    );
+    assert_erlang(&dir, &["'Potion.Own':f() =:= {3, <<\"x\">>}"]);
+    let hides = "(`Crash(...)` here is the struct `Crash`, which hides `Core`'s pattern `Crash`: write `Core.Crash(...)` for it)";
+    for src in [
+        "module U { export function f(d: Down<string>): string { return match (d) { Down(what, Crash(why)) -> why, _ -> \"\" }; } }",
+        "module U { export function f(): ExitReason { return Crash(\"y\"); } }",
+    ] {
+        let message = compile_error(&[("Crash.potion", "struct Crash(why: string);"), ("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(hides), "{src}: {message}");
+    }
     let cases: &[(&str, &str)] = &[
         ("module U { function w() {} export function f() { monitor(spawn w(), #k); } }", "`monitor` sends `Down<#k>` to this process when the other one ends, and `f` takes no messages: write `receives Down<#k>`"),
         ("module U { function w() {} export function f() receives #tick { monitor(spawn w(), #k); } }", "and it takes `#tick`: add `| Down<#k>` to the messages it takes"),
@@ -6537,7 +6717,7 @@ server Keeper(log: pid<string>, count: int = 0) {
 
     function terminate(state: Keeper, reason: ExitReason) {
         send(state.log, match (reason) {
-            (#crash, text) -> "crash: ${text}",
+            Crash(text) -> "crash: ${text}",
             _ -> "other",
         });
     }

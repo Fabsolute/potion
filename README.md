@@ -91,9 +91,9 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Streams.potion](examples/Streams.potion) | lazy streams: `Stream.iterate`, `unfold`, `range`, `zip`, `chunk`, `filter`, `take`, `reduce`, `first`; a `for` over a stream stops asking at `break` |
 | [examples/Inventory.potion](examples/Inventory.potion) | tuples and maps |
 | [examples/Results.potion](examples/Results.potion) | union types, `match`, `?` and `let ... else` |
-| [examples/Generics.potion](examples/Generics.potion) | generic functions and types, `Result` and `Option` |
+| [examples/Generics.potion](examples/Generics.potion) | generic functions and types, `Result` and `Option`; a generic struct holding a function (`Handler<T>`, whose `T` does not widen) |
 | [examples/Patterns.potion](examples/Patterns.potion) | `==id` and `as` patterns, alternatives (`#sat \| #sun`), `if (const ...)` |
-| [examples/NamedPatterns.potion](examples/NamedPatterns.potion) | named patterns: `pattern Circle(r: float) -> (#circle, r);` as a value (named arguments, `\|>`, a function value), in `match`, `let ... else`, `for` and clauses, and as a type; a recursive type through one; `Core`'s `Ok(x)` and `Error(e)` (and `Down(key, reason)`, in examples/Monitors.potion) |
+| [examples/NamedPatterns.potion](examples/NamedPatterns.potion) | named patterns: `pattern Circle(r: float) -> (#circle, r);` as a value (named arguments, `\|>`, a function value), in `match`, `let ... else`, `for` and clauses, and as a type; a recursive type through one; `Core`'s `Ok(x)` and `Error(e)` (and `Down(key, reason)` and `Crash(why)`, in examples/Monitors.potion) |
 | [examples/Processes.potion](examples/Processes.potion) | `spawn` (a function or a block), `send`, `receive` and `after` |
 | [examples/Assign.potion](examples/Assign.potion) | `let` and `const`, assignment through `if`/`for`, `break`/`continue`/`return`/`?` in loops, labels, `n as const` |
 | [examples/While.potion](examples/While.potion) | `while (...)`, `while (const ...)`, `while (true)` with `return`, a labelled `break` |
@@ -121,7 +121,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/For.potion](examples/For.potion) | comprehensions (`[x in xs -> v]`, `{x in xs -> k: v}`) and `for (const ...)`: lists, maps and ranges, filters, patterns, several sources; a range in a `for` statement makes no list |
 | [examples/Timers.potion](examples/Timers.potion) | `send_after` gives a `ref<#timer>`; `cancel_timer`, before and after it fires |
 | [examples/Topics.potion](examples/Topics.potion) | `Topic<K, M>`: `join`, `publish`, `leave`, `members` for many processes |
-| [examples/Monitors.potion](examples/Monitors.potion) | `monitor` and `demonitor`: `Down<K>` messages taken with `Core`'s `Down(key, reason)` pattern, `ExitReason` |
+| [examples/Monitors.potion](examples/Monitors.potion) | `monitor` and `demonitor`: `Down<K>` messages taken with `Core`'s `Down(key, reason)` pattern, `ExitReason` with `Crash(why)` |
 | [examples/Lambdas.potion](examples/Lambdas.potion) | lambdas, function types, closures, `List.map` / `filter` / `reduce` |
 | [examples/Pipes.potion](examples/Pipes.potion) | the pipe `\|>` and its `_` placeholder |
 | [examples/Conditional.potion](examples/Conditional.potion) | the conditional `c ? a : b`: chains, `raise` on a side, `?` in the condition, in lambdas, `${...}` and pure functions |
@@ -146,7 +146,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Atoms.potion](examples/Atoms.potion) | atoms written `#ok`, `#"two words"`, `#module`, in types (`int \| #none`), map keys and access (`{#tea: 3}`, `m[#tea]`); lib `Atom` helpers: `Atom.to_string`, `Atom.to_atom`, and `Atom.to_existing_atom` for text from outside |
 | [examples/Collections.potion](examples/Collections.potion) | lib helpers: `List.sort` / `flat_map` / `drop`, `Map.map` / `filter`, `Option` and `Result` |
 | [examples/numbers/Numbers.potion](examples/numbers/Numbers.potion) | numbers: `List.sum` / `min` / `max`, `Float.round` / `floor` / `ceil`, `Math` (`sqrt`, `pow`, `log10`, `atan2`, `pi`, ...) in a pure function too, and `sleep` keeping the messages that come meanwhile (in a folder of its own: next to examples/Math.potion, `Math` would mean that file's module) |
-| [examples/Interop.potion](examples/Interop.potion) | calling Erlang and Elixir with `extern` |
+| [examples/Interop.potion](examples/Interop.potion) | calling Erlang and Elixir with `extern`; checked results (a `Box<int>` by its tag and `value`) and `unchecked` |
 | [examples/lists.potion](examples/lists.potion) | a file of shared extern declarations |
 | [examples/shop](examples/shop) | a project: modules found by content, shared externs |
 | [examples/hex_json](examples/hex_json) | Hex packages (`jason`, `jsx`) |

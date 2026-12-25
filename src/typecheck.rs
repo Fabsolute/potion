@@ -469,20 +469,6 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
                 let a = if held == ITERABLE { "an" } else { "a" };
                 return Err(CompileError::new(format!("cannot use {a} `{held}` in an `extern` declaration yet (`{}`)", f.name), f.span));
             }
-            // A run-time check sees a reference, not its tag.
-            if !ext.rust && !f.unchecked {
-                if let Some(r) = untestable_in(&f.ret) {
-                    let why = match &r {
-                        Type::Native(n, _) if n == "ref" => "only \"is a reference\" can be checked, not what made it",
-                        Type::Native(..) => "only \"is an atom\" can be checked, not the topic's types",
-                        _ => "only \"is a process\" can be checked, not the messages it takes",
-                    };
-                    return Err(CompileError::new(
-                        format!("`{}` gives a `{r}`: at run time {why}. Declare it `unchecked function {}(...)` to trust it", f.name, f.name),
-                        f.span,
-                    ));
-                }
-            }
         }
         // In its own file every declared function is callable.
         let mut local = extern_interface(ext);
@@ -1139,6 +1125,7 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
     let outer_externs = EXTERN_SERVERS.with(|e| e.replace(externs));
     let known = known_extern_structs(module, others);
     let result = crate::codegen::with_extern_structs(known.clone(), || check_module(module, others));
+    module.checked_structs = checked_structs(module, others);
     RECEIVES.with(|r| r.replace(outer));
     EXTERN_SERVERS.with(|e| e.replace(outer_externs));
     // The extern structs other declarations' types bring: the code
@@ -1152,6 +1139,27 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
         }
     }
     result
+}
+
+/// The generic structs `module` can see, with the fields their type
+/// parameters choose, for the code generator's run-time checks (see
+/// [`CheckedStruct`]).
+fn checked_structs(module: &Module, others: &Interfaces) -> Vec<CheckedStruct> {
+    let own = interface(module);
+    let mut out: Vec<CheckedStruct> = others
+        .iter()
+        .filter_map(|(n, i)| i.get(STRUCT).map(|s| (n.as_str(), s)))
+        .chain(own.get(STRUCT).map(|s| (module.name.as_str(), s)))
+        .filter(|(_, sig)| !sig.type_params.is_empty())
+        .filter_map(|(name, sig)| {
+            let fields: Vec<(String, Type)> =
+                sig.fields.as_ref()?.iter().filter(|f| uses_params(&f.ty, &sig.type_params)).map(|f| (f.name.clone(), f.ty.clone())).collect();
+            (!fields.is_empty()).then(|| CheckedStruct { name: name.to_string(), type_params: sig.type_params.clone(), fields })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out.dedup_by(|a, b| a.name == b.name);
+    out
 }
 
 fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
@@ -1313,6 +1321,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             s.insert(name, (sig.type_params.clone(), sig.params.clone()));
         }
     });
+    WIDENING.with(|w| *w.borrow_mut() = STRUCTS.with(|s| widening(&s.borrow())));
     IMPLEMENTS.with(|s| {
         let mut s = s.borrow_mut();
         s.clear();
@@ -1324,6 +1333,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         }
     });
     buildable(module)?;
+    untestable_results(module)?;
     // Field and parameter defaults: constants of their types.
     let mut defaults: Vec<(&mut Expr, Type, String)> = Vec::new();
     if let Some(fields) = &mut module.fields {
@@ -1978,6 +1988,67 @@ thread_local! {
     /// The interfaces each struct the module being checked can see
     /// implements (`Container<A>`, with the struct's type parameters).
     static IMPLEMENTS: std::cell::RefCell<HashMap<String, (Vec<String>, Vec<Type>)>> = Default::default();
+    /// For each struct the module being checked can see, whether each of
+    /// its type arguments may widen (see [`widening`]).
+    static WIDENING: std::cell::RefCell<HashMap<String, Vec<bool>>> = Default::default();
+}
+
+/// Whether each type parameter of each struct of `structs` (and of each
+/// recursive type, keyed `type Name`) may widen: `Box<int>` is a
+/// `Box<int | string>` when `Box` holds its `T` only where values are read
+/// (a field, a list, a tuple, a map, a union, a stream or a task, or a
+/// struct's type argument that may widen itself). Where its values also go
+/// in, in a function type, a `pid`, a `server`, an interface or another
+/// type that takes exactly its type arguments, it may not: an
+/// `H<int>` holding an `(int) => int` is not an `H<int | string>`, whose
+/// function takes strings. Every parameter may widen until a use says
+/// otherwise, again until nothing changes (types hold each other).
+fn widening(structs: &HashMap<String, (Vec<String>, Vec<Type>)>) -> HashMap<String, Vec<bool>> {
+    let mut types: Vec<(String, Vec<String>, Vec<Type>)> = structs.iter().map(|(n, (ps, fs))| (n.clone(), ps.clone(), fs.clone())).collect();
+    for name in crate::ast::recursive_names() {
+        if let Some((params, body)) = crate::ast::recursive_definition(&name) {
+            types.push((format!("type {name}"), params, vec![body]));
+        }
+    }
+    let mut out: HashMap<String, Vec<bool>> = types.iter().map(|(n, ps, _)| (n.clone(), vec![true; ps.len()])).collect();
+    loop {
+        let mut changed = false;
+        for (name, params, fields) in &types {
+            for (i, p) in params.iter().enumerate() {
+                if out[name][i] && !fields.iter().all(|f| widens_through(f, p, true, &out)) {
+                    out.get_mut(name).expect("listed")[i] = false;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return out;
+        }
+    }
+}
+
+/// Whether every use of type parameter `p` in `t` lets it widen, `t` itself
+/// standing where a type may widen (`free`) or not (see [`widening`]).
+fn widens_through(t: &Type, p: &str, free: bool, known: &HashMap<String, Vec<bool>>) -> bool {
+    let may = |key: &str, i: usize| known.get(key).is_none_or(|w| w.get(i).copied().unwrap_or(true));
+    match t {
+        Type::Var(v) => v != p || free,
+        Type::List(e) => widens_through(e, p, free, known),
+        Type::Map(k, v) => widens_through(k, p, free, known) && widens_through(v, p, free, known),
+        Type::Tuple(ts) | Type::Union(ts) => ts.iter().all(|t| widens_through(t, p, free, known)),
+        Type::Native(n, ts) if n == "stream" || n == "task" => ts.iter().all(|t| widens_through(t, p, free, known)),
+        Type::Struct(s, args) => args.iter().enumerate().all(|(i, a)| widens_through(a, p, free && may(s, i), known)),
+        Type::Rec(r, args) => args.iter().enumerate().all(|(i, a)| widens_through(a, p, free && may(&format!("type {r}"), i), known)),
+        Type::Fn(ps, r) => ps.iter().chain(std::iter::once(&**r)).all(|t| widens_through(t, p, false, known)),
+        Type::Pid(t) | Type::Server(t) => widens_through(t, p, false, known),
+        Type::Interface(_, ts) | Type::Native(_, ts) | Type::Named(_, ts) | Type::Pattern(_, ts) => ts.iter().all(|t| widens_through(t, p, false, known)),
+        _ => true,
+    }
+}
+
+/// Whether type argument `i` of struct `s` may widen (see [`widening`]).
+fn arg_widens(s: &str, i: usize) -> bool {
+    WIDENING.with(|w| w.borrow().get(s).is_none_or(|v| v.get(i).copied().unwrap_or(true)))
 }
 
 thread_local! {
@@ -2450,7 +2521,7 @@ impl FnCtx<'_> {
                     ExprKind::Map(entries) => shorthand_hint(err, entries),
                     _ => err,
                 })?;
-                return Err(CompileError::new(format!("this pattern can never match a `{vt}`"), span));
+                return Err(never_matches(pattern, &vt, span));
             }
         };
         match else_body {
@@ -4442,7 +4513,7 @@ impl FnCtx<'_> {
             return Err(CompileError::new(format!("`{s}.{f}` takes messages (`receives {t}`), so it cannot be used as a value"), span));
         }
         // The type parameters from the value, then from the expected type.
-        let mut found: HashMap<String, Vec<Type>> = HashMap::new();
+        let mut found: Found = HashMap::new();
         collect_vars(&sig.params[0], &rt, &sig.type_params, &mut found);
         let want = self.want.borrow_mut().take();
         if let Some(Type::Fn(ps, r)) = &want {
@@ -4456,7 +4527,7 @@ impl FnCtx<'_> {
         }
         let mut bound = HashMap::new();
         for v in &sig.type_params {
-            let Some(t) = found.get(v).and_then(|ts| infer_var(ts)) else {
+            let Some(t) = found.get(v).and_then(infer_given) else {
                 return Err(CompileError::new(
                     format!("cannot tell what type parameter `{v}` of `{s}.{f}` is here: use it where a function type is expected, or wrap it in a lambda"),
                     span,
@@ -5100,11 +5171,11 @@ impl FnCtx<'_> {
                 let Some(zs) = implemented(name, &own, i) else {
                     return Err(CompileError::new(format!("`{}` does not implement `{short}`, so no `{m}` is one", name.rsplit('.').next().unwrap_or(name)), *s));
                 };
-                let mut found = HashMap::new();
+                let mut found: Found = HashMap::new();
                 for (z, a) in zs.iter().zip(iargs) {
                     collect_vars(z, a, &params, &mut found);
                 }
-                let args: Vec<Type> = params.iter().map(|p| found.get(p).and_then(|ts| infer_var(ts)).unwrap_or(Type::Void)).collect();
+                let args: Vec<Type> = params.iter().map(|p| found.get(p).and_then(infer_given).unwrap_or(Type::Void)).collect();
                 if args.contains(&Type::Void) {
                     return Err(CompileError::new(format!("cannot tell the type arguments of `{name}` from `{m}`: use a typed pattern"), *s));
                 }
@@ -5171,7 +5242,7 @@ impl FnCtx<'_> {
                     seen.push(name);
                 }
                 let Some(bound) = self.bind_pat(p, &vt, &inner)? else {
-                    return Err(CompileError::new(format!("this pattern can never match a `{vt}`"), p.span().unwrap_or(span)));
+                    return Err(never_matches(p, &vt, p.span().unwrap_or(span)));
                 };
                 for (name, t) in &bound {
                     if let Some((_, at)) = p.names().into_iter().find(|(n, _)| n == name) {
@@ -5364,9 +5435,7 @@ impl FnCtx<'_> {
                 }
                 seen.push(name);
             }
-            let bound = self
-                .bind_pat(&mut src.pattern, &et, inner)?
-                .ok_or_else(|| CompileError::new(format!("this pattern can never match a `{et}`"), src.span))?;
+            let bound = self.bind_pat(&mut src.pattern, &et, inner)?.ok_or_else(|| never_matches(&src.pattern, &et, src.span))?;
             for (name, s) in src.pattern.names() {
                 if let Some((_, t)) = bound.iter().find(|(n, _)| n == name) {
                     record(name, s, t);
@@ -5474,9 +5543,7 @@ impl FnCtx<'_> {
                 }
                 seen.push(name);
             }
-            let bound = self
-                .bind_pat(&mut arm.pattern, &vt, scopes)?
-                .ok_or_else(|| CompileError::new(format!("this pattern can never match a `{vt}`"), arm.span))?;
+            let bound = self.bind_pat(&mut arm.pattern, &vt, scopes)?.ok_or_else(|| never_matches(&arm.pattern, &vt, arm.span))?;
             for (name, s) in arm.pattern.names() {
                 if let Some((_, t)) = bound.iter().find(|(n, _)| n == name) {
                     record(name, s, t);
@@ -6153,7 +6220,7 @@ impl FnCtx<'_> {
             (sig.params.clone(), sig.ret.clone())
         } else {
             // The type parameters come from the expected function type.
-            let mut found: HashMap<String, Vec<Type>> = HashMap::new();
+            let mut found: Found = HashMap::new();
             if let Some(Type::Fn(ps, r)) = &want {
                 if ps.len() == take {
                     for (p, a) in sig.params.iter().zip(ps).chain(std::iter::once((&sig.ret, &**r))) {
@@ -6165,7 +6232,7 @@ impl FnCtx<'_> {
             }
             let mut bound = HashMap::new();
             for v in &sig.type_params {
-                match found.get(v).and_then(|ts| infer_var(ts)) {
+                match found.get(v).and_then(infer_given) {
                     Some(t) => {
                         bound.insert(v.clone(), t);
                     }
@@ -6560,7 +6627,7 @@ impl FnCtx<'_> {
             args.extend(hidden);
             return subst(&sig.ret);
         }
-        let mut found: HashMap<String, Vec<Type>> = HashMap::new();
+        let mut found: Found = HashMap::new();
         let mut arg_types = vec![Type::Void; args.len()];
         // Lambdas last: their parameter types come from the other arguments.
         let later: Vec<bool> = args.iter().map(|a| self.takes_expected(a, scopes)).collect();
@@ -6574,7 +6641,7 @@ impl FnCtx<'_> {
         for (i, (arg, pt)) in args.iter_mut().zip(&sig.params).enumerate() {
             if later[i] {
                 let known: HashMap<String, Type> =
-                    found.iter().filter_map(|(v, ts)| infer_var(ts).map(|t| (v.clone(), t))).collect();
+                    found.iter().filter_map(|(v, g)| infer_given(g).map(|t| (v.clone(), t))).collect();
                 let expected = pt
                     .subst(&|n| sig.type_params.iter().any(|p| p == n).then(|| known.get(n).cloned().unwrap_or_else(unknown_var)))
                     .map_err(|m| CompileError::new(m, span))?;
@@ -6585,7 +6652,7 @@ impl FnCtx<'_> {
         }
         // `<T: Container<A>, A>`: `A` from what `T` implements.
         for b in &sig.bounds {
-            let Some(Type::Struct(st, sargs)) = found.get(&b.param).and_then(|ts| infer_var(ts)) else { continue };
+            let Some(Type::Struct(st, sargs)) = found.get(&b.param).and_then(infer_given) else { continue };
             for t in &b.interfaces {
                 if let Type::Interface(i, iargs) = t {
                     if let Some(zs) = implemented(&st, &sargs, i) {
@@ -6596,9 +6663,9 @@ impl FnCtx<'_> {
         }
         let mut bound: HashMap<String, Type> = HashMap::new();
         for v in &sig.type_params {
-            if let Some(ts) = found.get(v) {
-                let t = infer_var(ts).ok_or_else(|| {
-                    let ts: Vec<String> = ts.iter().map(|t| format!("`{t}`")).collect();
+            if let Some(g) = found.get(v) {
+                let t = infer_given(g).ok_or_else(|| {
+                    let ts: Vec<String> = g.types.iter().map(|t| format!("`{t}`")).collect();
                     CompileError::new(
                         format!("`{name}`: type parameter `{v}` cannot be both {}", ts.join(" and ")),
                         span,
@@ -6807,29 +6874,49 @@ fn generic_signature(tparams: &[String], params: &[Param], ret: &Type, pure: boo
 
 /// Records, for each type parameter (of `vars`) in a parameter type `p`, the
 /// part of the argument type `a` it lines up with.
-fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut HashMap<String, Vec<Type>>) {
+fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut Found) {
+    collect_at(p, a, vars, out, false);
+}
+
+/// [`collect_vars`]; `exact`: `p` stands where a type may not widen (see
+/// [`Given`]).
+fn collect_at(p: &Type, a: &Type, vars: &[String], out: &mut Found, exact: bool) {
+    let collect_vars = |p: &Type, a: &Type, vars: &[String], out: &mut Found| collect_at(p, a, vars, out, exact);
+    // Where values go in, as well as out: the type must be the same.
+    let collect_exact = |p: &Type, a: &Type, vars: &[String], out: &mut Found| collect_at(p, a, vars, out, true);
     match (p, a) {
         (Type::Var(n), a) if vars.contains(n) => {
             // The unknown element type of `[]` says nothing.
             if *a != Type::Void {
-                out.entry(n.clone()).or_default().push(a.clone());
+                let given = out.entry(n.clone()).or_default();
+                given.types.push(a.clone());
+                // (Not a lambda's parameter that waits for this one.)
+                if exact && !has_unknown_var(a) {
+                    given.exact.push(a.clone());
+                }
             }
         }
         (Type::Rec(pn, ps), Type::Rec(an, az)) if pn == an => {
-            ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
+            let key = format!("type {pn}");
+            ps.iter().zip(az).enumerate().for_each(|(i, (p, a))| collect_at(p, a, vars, out, exact || !arg_widens(&key, i)));
         }
         // Two different recursive types: nothing (opening both may never end).
         (Type::Rec(..), Type::Rec(..)) => {}
         (Type::Rec(..), a) => collect_vars(&p.unfold(), a, vars, out),
         (p, Type::Rec(..)) if !matches!(p, Type::Var(_)) => collect_vars(p, &a.unfold(), vars, out),
         (Type::List(pe), Type::List(ae)) => collect_vars(pe, ae, vars, out),
+        // `Ch(p)` of `struct Ch<T>(p: pid<T>)`: the pid's message type.
+        (Type::Pid(pe), Type::Pid(ae)) | (Type::Server(pe), Type::Server(ae)) => collect_exact(pe, ae, vars, out),
         // A `task<void>` is a real one: its `T` is `void`.
         (Type::Native(pn, ps), Type::Native(an, az)) if pn == "task" && an == "task" && matches!(&ps[0], Type::Var(n) if vars.contains(n)) && az[0] == Type::Void => {
             let Type::Var(n) = &ps[0] else { unreachable!() };
-            out.entry(n.clone()).or_default().push(Type::Void);
+            out.entry(n.clone()).or_default().types.push(Type::Void);
         }
+        // A stream or a task only gives its values; `ref<T>` and others
+        // take exactly their type arguments.
         (Type::Native(pn, ps), Type::Native(an, az)) if pn == an && ps.len() == az.len() => {
-            ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
+            let given = pn == "stream" || pn == "task";
+            ps.iter().zip(az).for_each(|(p, a)| collect_at(p, a, vars, out, exact || !given));
         }
         (Type::Map(pk, pv), Type::Map(ak, av)) => {
             collect_vars(pk, ak, vars, out);
@@ -6838,22 +6925,25 @@ fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut HashMap<String, V
         (Type::Tuple(ps), Type::Tuple(az)) if ps.len() == az.len() => {
             ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
         }
-        (Type::Struct(pn, ps), Type::Struct(an, az)) | (Type::Interface(pn, ps), Type::Interface(an, az)) if pn == an && ps.len() == az.len() => {
-            ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
+        (Type::Struct(pn, ps), Type::Struct(an, az)) if pn == an && ps.len() == az.len() => {
+            ps.iter().zip(az).enumerate().for_each(|(i, (p, a))| collect_at(p, a, vars, out, exact || !arg_widens(pn, i)));
+        }
+        (Type::Interface(pn, ps), Type::Interface(an, az)) if pn == an && ps.len() == az.len() => {
+            ps.iter().zip(az).for_each(|(p, a)| collect_exact(p, a, vars, out));
         }
         // A struct given for an interface: the interface's arguments it implements.
         (Type::Interface(pn, ps), Type::Struct(an, az)) => {
             if let Some(zs) = implemented(an, az, pn) {
-                ps.iter().zip(&zs).for_each(|(p, a)| collect_vars(p, a, vars, out));
+                ps.iter().zip(&zs).for_each(|(p, a)| collect_exact(p, a, vars, out));
             }
         }
         // A list, a map or a stream given for an `Iterable`: its elements.
         (Type::Interface(pn, ps), a) if pn == ITERABLE && ps.len() == 1 && native_iterable(a).is_some() => {
-            collect_vars(&ps[0], &native_iterable(a).unwrap_or(Type::Void), vars, out);
+            collect_exact(&ps[0], &native_iterable(a).unwrap_or(Type::Void), vars, out);
         }
         (Type::Fn(ps, pr), Type::Fn(az, ar)) if ps.len() == az.len() => {
-            ps.iter().zip(az).for_each(|(p, a)| collect_vars(p, a, vars, out));
-            collect_vars(pr, ar, vars, out);
+            ps.iter().zip(az).for_each(|(p, a)| collect_exact(p, a, vars, out));
+            collect_exact(pr, ar, vars, out);
         }
         // `Option<T>` against `(#ok, int)`: each member of the argument lines
         // up with the parameter member it can belong to.
@@ -6883,6 +6973,30 @@ fn collect_vars(p: &Type, a: &Type, vars: &[String], out: &mut HashMap<String, V
     }
 }
 
+/// What the arguments of a call say of each of its type parameters.
+type Found = HashMap<String, Given>;
+
+/// The types a type parameter lines up with (`types`), and those of them
+/// that stand where a type may not widen (`exact`): a function's parameter
+/// or result, a pid's message, an interface's type argument, a struct's
+/// type argument that stands there (see [`widening`]).
+#[derive(Debug, Default, Clone)]
+struct Given {
+    types: Vec<Type>,
+    exact: Vec<Type>,
+}
+
+/// The type a type parameter stands for (see [`Given`]): one that may not
+/// widen decides (`apply(go, #go)` of `apply<T>(f: (T) => int, x: T)` and
+/// `go(m: #go | #stop)`: `T` is `#go | #stop`, not `atom`; an argument that
+/// does not fit it is the error), else as [`infer_var`].
+fn infer_given(g: &Given) -> Option<Type> {
+    match g.exact.first() {
+        Some(x) if g.exact.iter().all(|e| e == x) => Some(x.clone()),
+        _ => infer_var(&g.types),
+    }
+}
+
 /// The type a type parameter stands for, from the types it lines up with:
 /// the type itself if they agree, else as for a list literal of such values.
 fn infer_var(ts: &[Type]) -> Option<Type> {
@@ -6897,28 +7011,89 @@ fn infer_var(ts: &[Type]) -> Option<Type> {
     candidates.into_iter().find(|c| ts.iter().all(|t| fits(c, t)))
 }
 
-/// The first type in `t` whose type arguments a run-time check cannot see
-/// (`ref<T>`, `pid<T>`, `server<T>`, `Topic<K, M>`), wherever it sits: a
-/// union, tuple, list, map, a struct's type arguments. An extern function
-/// that gives one must be `unchecked`.
-fn untestable_in(t: &Type) -> Option<Type> {
-    untestable_seen(t, &mut Vec::new())
+/// An extern function's result is checked when the program runs (see
+/// [`untestable_where`]): an error for one whose type holds what the check
+/// cannot see, unless the function is `unchecked`. Run once the structs the
+/// module sees are known ([`STRUCTS`]): a struct's type arguments choose the
+/// types of some of its fields.
+fn untestable_results(module: &Module) -> Result<()> {
+    for ext in module.externs.iter().filter(|e| !e.rust) {
+        for f in ext.functions.iter().filter(|f| !f.unchecked) {
+            let Some((r, within)) = untestable_where(&f.ret, &mut Vec::new()) else { continue };
+            let why = match &r {
+                Type::Native(n, _) if n == "ref" => "only \"is a reference\" can be checked, not what made it",
+                Type::Native(..) => "only \"is an atom\" can be checked, not the topic's types",
+                _ => "only \"is a process\" can be checked, not the messages it takes",
+            };
+            // Found in a struct's fields, not written in the type itself.
+            let gives = match within {
+                Some(s) => format!("{} `{s}`, which holds a `{r}`", article(&s.to_string())),
+                None => format!("a `{r}`"),
+            };
+            return Err(CompileError::new(
+                format!("`{}` gives {gives}: at run time {why}. Declare it `unchecked function {}(...)` to trust it", f.name, f.name),
+                f.span,
+            ));
+        }
+    }
+    Ok(())
 }
 
-/// [`untestable_in`]; `seen`: the extern structs looked into already (their
-/// fields are checked too).
-fn untestable_seen(t: &Type, seen: &mut Vec<String>) -> Option<Type> {
+/// "a" or "an", for a name written in backquotes.
+fn article(name: &str) -> &'static str {
+    match name.chars().next() {
+        Some(c) if "AEIOUaeiou".contains(c) => "an",
+        _ => "a",
+    }
+}
+
+/// The types of the fields of struct `s` that use its type parameters,
+/// with `args` in their place (see [`CheckedStruct`]).
+fn chosen_fields(s: &str, args: &[Type]) -> Vec<Type> {
+    STRUCTS.with(|m| {
+        let m = m.borrow();
+        let Some((ps, ts)) = m.get(s) else { return Vec::new() };
+        ts.iter()
+            .filter(|t| uses_params(t, ps))
+            .map(|t| t.subst(&|n| ps.iter().position(|p| p == n).and_then(|i| args.get(i).cloned())).unwrap_or_else(|_| (*t).clone()))
+            .collect()
+    })
+}
+
+/// Whether type `t` uses one of type parameters `params`.
+fn uses_params(t: &Type, params: &[String]) -> bool {
+    let mut vars = Vec::new();
+    t.vars(&mut vars);
+    vars.iter().any(|v| params.contains(v))
+}
+
+/// The first type in `t` whose type arguments a run-time check cannot see
+/// (`ref<T>`, `pid<T>`, `server<T>`, `Topic<K, M>`), wherever it sits: a
+/// union, tuple, list, map, a struct's type arguments, the fields of an
+/// extern struct, the fields of a struct of the program that its type
+/// arguments choose (`Inbox<int>` of `struct Inbox<T>(to: pid<T>)` holds a
+/// `pid<int>`); with the struct whose field holds it, when it is not written
+/// in `t` itself. An extern function that gives one must be `unchecked`.
+/// `seen`: the structs looked into already.
+fn untestable_where(t: &Type, seen: &mut Vec<String>) -> Option<(Type, Option<Type>)> {
+    let within = |found: Option<(Type, Option<Type>)>| found.map(|(r, w)| (r, w.or_else(|| Some(t.clone()))));
     match t {
-        Type::Native(..) | Type::Pid(_) | Type::Server(_) => Some(t.clone()),
+        Type::Native(..) | Type::Pid(_) | Type::Server(_) => Some((t.clone(), None)),
         Type::Struct(n, _) if !seen.contains(n) && crate::codegen::extern_struct(n).is_some() => {
             seen.push(n.clone());
             let (_, fields) = crate::codegen::extern_struct(n).unwrap();
-            fields.iter().find_map(|f| untestable_seen(&f.ty, seen))
+            within(fields.iter().find_map(|f| untestable_where(&f.ty, seen)))
         }
-        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) => ts.iter().find_map(|t| untestable_seen(t, seen)),
-        Type::List(e) => untestable_seen(e, seen),
-        Type::Map(k, v) => untestable_seen(k, seen).or_else(|| untestable_seen(v, seen)),
-        Type::Fn(ps, r) => ps.iter().find_map(|t| untestable_seen(t, seen)).or_else(|| untestable_seen(r, seen)),
+        // A struct of the program: its type arguments, and the fields they
+        // choose.
+        Type::Struct(n, args) if !args.is_empty() && !seen.contains(n) => {
+            seen.push(n.clone());
+            args.iter().find_map(|t| untestable_where(t, seen)).or_else(|| within(chosen_fields(n, args).iter().find_map(|t| untestable_where(t, seen))))
+        }
+        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) => ts.iter().find_map(|t| untestable_where(t, seen)),
+        Type::List(e) => untestable_where(e, seen),
+        Type::Map(k, v) => untestable_where(k, seen).or_else(|| untestable_where(v, seen)),
+        Type::Fn(ps, r) => ps.iter().find_map(|t| untestable_where(t, seen)).or_else(|| untestable_where(r, seen)),
         _ => None,
     }
 }
@@ -8474,12 +8649,75 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
         (Type::Native(a, xs), Type::Native(b, ys)) if a == b && (a == "stream" || a == "task") => fits(&xs[0], &ys[0]),
         (Type::Tuple(a), Type::Tuple(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| fits(a, b)),
         (Type::Map(ak, av), Type::Map(bk, bv)) => fits(ak, bk) && fits(av, bv),
-        (Type::Struct(a, xs), Type::Struct(b, ys)) => a == b && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| fits(x, y)),
+        // A type argument used where values go in (a function's parameter)
+        // must be the same (see `widening`).
+        (Type::Struct(a, xs), Type::Struct(b, ys)) => {
+            a == b && xs.len() == ys.len() && xs.iter().zip(ys).enumerate().all(|(i, (x, y))| fits(x, y) && (arg_widens(a, i) || fits(y, x)))
+        }
         (Type::Interface(a, xs), Type::Interface(b, ys)) => a == b && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| fits(x, y) && fits(y, x)),
         // A struct is a value of each interface it implements.
         (Type::Interface(i, xs), Type::Struct(s, ys)) => {
             implemented(s, ys, i).is_some_and(|zs| zs.len() == xs.len() && xs.iter().zip(&zs).all(|(x, z)| fits(x, z) && fits(z, x)))
         }
+        _ => false,
+    }
+}
+
+/// "this pattern can never match a `t`", saying when a struct of the program
+/// in `p` hides a pattern of `Core` that would (`Crash(why)` with a
+/// `struct Crash(...)` of the program, on an `ExitReason`).
+fn never_matches(p: &Pattern, t: &Type, span: Span) -> CompileError {
+    let hint = hidden_core_pattern(p, t).map(|n| hides_core(&n)).unwrap_or_default();
+    CompileError::new(format!("this pattern can never match a `{t}`{hint}"), span)
+}
+
+/// The words for struct `name` of the program hiding `Core`'s pattern of
+/// that name.
+fn hides_core(name: &str) -> String {
+    format!(" (`{name}(...)` here is the struct `{name}`, which hides `Core`'s pattern `{name}`: write `Core.{name}(...)` for it)")
+}
+
+/// Whether struct `name` (its full name) has the name of a pattern of
+/// `Core` whose shape (`(#crash, ...)`) `t` has.
+fn hides_core_in(name: &str, t: &Type) -> bool {
+    let short = name.rsplit('.').next().unwrap_or(name);
+    let core = crate::builtin::core_unresolved().patterns.iter().find(|d| d.name == short);
+    let tag = core.and_then(|d| match &d.body.kind {
+        ExprKind::Tuple(items) => match items.first().map(|e| &e.kind) {
+            Some(ExprKind::Atom(a)) => Some(a.clone()),
+            _ => None,
+        },
+        _ => None,
+    });
+    tag.is_some_and(|tag| has_tag(t, &tag))
+}
+
+/// The name of a struct pattern in `p` that hides a pattern of `Core` on a
+/// `t` (see [`never_matches`]).
+fn hidden_core_pattern(p: &Pattern, t: &Type) -> Option<String> {
+    let found = |p: &Pattern| hidden_core_pattern(p, t);
+    match p {
+        Pattern::Struct(name, fields, _) => {
+            if hides_core_in(name, t) {
+                return Some(name.rsplit('.').next().unwrap_or(name).to_string());
+            }
+            fields.iter().find_map(|(_, p)| found(p))
+        }
+        Pattern::Tuple(items, _) | Pattern::Or(items, _) => items.iter().find_map(found),
+        Pattern::List(items, rest, _) => items.iter().chain(rest.as_deref()).find_map(found),
+        Pattern::Map(entries, rest, _) => entries.iter().map(|(_, p)| p).chain(rest.as_deref()).find_map(found),
+        Pattern::Typed(p, _, _) | Pattern::Prefix(_, p, _) | Pattern::As(p, _, _) => found(p),
+        _ => None,
+    }
+}
+
+/// Whether `t` has a tuple whose first element is the atom `tag`, anywhere.
+fn has_tag(t: &Type, tag: &str) -> bool {
+    match t {
+        Type::Tuple(ts) => matches!(ts.first(), Some(Type::AtomLit(a)) if a == tag) || ts.iter().any(|t| has_tag(t, tag)),
+        Type::Union(ts) | Type::Struct(_, ts) | Type::Native(_, ts) => ts.iter().any(|t| has_tag(t, tag)),
+        Type::List(e) | Type::Pid(e) => has_tag(e, tag),
+        Type::Map(k, v) => has_tag(k, tag) || has_tag(v, tag),
         _ => false,
     }
 }
@@ -8504,6 +8742,21 @@ fn expect_type(expected: &Type, found: &Type, span: Span) -> Result<()> {
             (Type::Struct(n, _), Type::Map(..)) => {
                 let short = n.rsplit('.').next().unwrap_or(n);
                 format!(" (a map is not a struct: build one with `{short}(...)`, or copy one with `{{...value, field: ...}}`)")
+            }
+            // `Crash("x")` with a `struct Crash(...)` of the program.
+            (_, Type::Struct(n, _)) if hides_core_in(n, expected) => hides_core(n.rsplit('.').next().unwrap_or(n)),
+            // A type argument that would widen, but may not.
+            (Type::Struct(a, xs), Type::Struct(b, ys)) if a == b && xs.len() == ys.len() => {
+                let short = a.rsplit('.').next().unwrap_or(a);
+                let param = |i: usize| STRUCTS.with(|m| m.borrow().get(a).and_then(|(ps, _)| ps.get(i).cloned())).unwrap_or_else(|| "T".into());
+                match (0..xs.len()).find(|&i| !arg_widens(a, i) && xs[i] != ys[i] && list_widens(&xs[i], &ys[i])) {
+                    Some(i) => format!(
+                        " (`{short}`'s `{}` stands where values go in, as a function's parameter or a pid's message: its type argument must be the same, `{}` here)",
+                        param(i),
+                        xs[i]
+                    ),
+                    None => String::new(),
+                }
             }
             _ => String::new(),
         };

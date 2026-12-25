@@ -58,7 +58,23 @@ use crate::ast::*;
 /// when the NIF is not loaded.
 #[allow(clippy::too_many_arguments)]
 pub fn generate(module: &Module, source: &str, beam_fallback: bool, plan: &crate::rustgen::Plan, version: Option<&str>, nif: Option<&str>) -> String {
-    with_extern_structs(extern_structs_of(module), || generate_forms(module, source, beam_fallback, plan, version, nif))
+    let checked = module.checked_structs.iter().map(|c| (c.name.clone(), c.clone())).collect();
+    let outer = CHECKED_STRUCTS.with(|c| c.replace(checked));
+    let forms = with_extern_structs(extern_structs_of(module), || generate_forms(module, source, beam_fallback, plan, version, nif));
+    CHECKED_STRUCTS.with(|c| c.replace(outer));
+    forms
+}
+
+thread_local! {
+    /// The generic structs of the declaration being compiled (see
+    /// [`crate::ast::CheckedStruct`]), by name.
+    static CHECKED_STRUCTS: std::cell::RefCell<HashMap<String, crate::ast::CheckedStruct>> = Default::default();
+}
+
+/// Generic struct `name` as a run-time check of a value from outside sees
+/// it, if it is one whose type arguments choose some of its fields.
+fn checked_struct(name: &str) -> Option<crate::ast::CheckedStruct> {
+    CHECKED_STRUCTS.with(|c| c.borrow().get(name).cloned())
 }
 
 thread_local! {
@@ -584,8 +600,10 @@ fn type_test(l: usize, ty: &Type, v: &str, checkers: &Checkers) -> String {
         }
         Type::AtomLit(a) => op2(l, "=:=", var_v.clone(), format!("{{atom,{l},{}}}", atom(a))),
         Type::Union(ms) => ms.iter().map(|m| type_test(l, m, v, checkers)).reduce(|a, b| op2(l, "orelse", a, b)).unwrap(),
-        // An extern struct: its tag and the fields it lists, each of its type.
+        // An extern struct: its tag and the fields it lists, each of its type;
+        // a generic struct: its tag and the fields its type arguments choose.
         Type::Struct(n, _) if extern_struct(n).is_some() => local(l, &checker_name(checker_index(checkers, ty)), &[var_v.clone()]),
+        Type::Struct(n, args) if !args.is_empty() && checked_struct(n).is_some() => local(l, &checker_name(checker_index(checkers, ty)), &[var_v.clone()]),
         Type::Struct(n, _) => struct_test(l, n, &var_v),
         // A list, a map (a struct too) or a stream.
         Type::Interface(i, _) if i == ITERABLE => op2(l, "orelse", op2(l, "orelse", bif("is_list"), bif("is_map")), remote(l, "erlang", "is_function", &[var_v.clone(), int_lit(l, 0)])),
@@ -727,16 +745,31 @@ fn checker(l: usize, k: usize, ty: &Type, checkers: &Checkers) -> Vec<String> {
                 v = var(l, "V"),
             )]
         }
-        Type::Struct(n, _) => {
+        Type::Struct(n, args) => {
             // '$potion_is_<k>'(#{'__struct__' := Tag, f1 := E1, ...}) -> <E1 ok> andalso ...;
             // '$potion_is_<k>'(_) -> false.
-            let (tag, fields) = extern_struct(n).expect("an extern struct");
+            let (tag, fields): (String, Vec<(String, Type)>) = match extern_struct(n) {
+                Some((tag, fields)) => (tag, fields.into_iter().map(|f| (f.name, f.ty)).collect()),
+                // A generic struct's fields with its type arguments in place.
+                None => {
+                    let c = checked_struct(n).expect("an extern struct or a generic struct");
+                    let fields = c
+                        .fields
+                        .iter()
+                        .map(|(f, t)| {
+                            let t = t.subst(&|v| c.type_params.iter().position(|p| p == v).and_then(|i| args.get(i).cloned())).unwrap_or_else(|_| t.clone());
+                            (f.clone(), t)
+                        })
+                        .collect();
+                    (struct_atom(n), fields)
+                }
+            };
             let names: Vec<String> = (1..=fields.len()).map(|i| format!("E{i}")).collect();
             let mut keys = vec![format!("{{map_field_exact,{l},{{atom,{l},'__struct__'}},{{atom,{l},{}}}}}", atom(&tag))];
-            for (f, n) in fields.iter().zip(&names) {
-                keys.push(format!("{{map_field_exact,{l},{{atom,{l},{}}},{}}}", atom(&f.name), var(l, n)));
+            for ((f, _), n) in fields.iter().zip(&names) {
+                keys.push(format!("{{map_field_exact,{l},{{atom,{l},{}}},{}}}", atom(f), var(l, n)));
             }
-            let tests: Vec<String> = fields.iter().zip(&names).map(|(f, n)| type_test(l, &f.ty, n, checkers)).collect();
+            let tests: Vec<String> = fields.iter().zip(&names).map(|((_, t), n)| type_test(l, t, n, checkers)).collect();
             let body = tests.into_iter().reduce(|a, b| op2(l, "andalso", a, b)).unwrap_or(format!("{{atom,{l},true}}"));
             vec![format!(
                 "{{function,{l},{name},1,[\
@@ -746,7 +779,7 @@ fn checker(l: usize, k: usize, ty: &Type, checkers: &Checkers) -> Vec<String> {
                 keys = keys.join(","),
             )]
         }
-        _ => unreachable!("only lists, tuples, maps, recursive types and extern structs have checker functions"),
+        _ => unreachable!("only lists, tuples, maps, recursive types, extern structs and generic structs have checker functions"),
     }
 }
 

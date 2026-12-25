@@ -425,6 +425,22 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                                 })
                         });
                     }
+                    // `Down`, a type and a pattern of one name: the type where a
+                    // type is written, else the pattern.
+                    {
+                        let line = text.lines().nth(tdp.position.line as usize).unwrap_or("");
+                        let before: String = line.chars().take(tdp.position.character as usize).collect();
+                        let before = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').trim_end();
+                        let type_place = before.ends_with([':', '<', '|']) || before.ends_with("receives");
+                        let both: Vec<String> = items
+                            .iter()
+                            .filter(|i| i.kind == Some(CompletionItemKind::CONSTRUCTOR))
+                            .filter(|p| items.iter().any(|t| t.label == p.label && t.kind == Some(CompletionItemKind::TYPE_PARAMETER)))
+                            .map(|p| p.label.clone())
+                            .collect();
+                        let drop = if type_place { CompletionItemKind::CONSTRUCTOR } else { CompletionItemKind::TYPE_PARAMETER };
+                        items.retain(|i| !(both.contains(&i.label) && i.kind == Some(drop)));
+                    }
                     if let Some(here) = &here {
                         items.extend(module_completions(text, here));
                     }
@@ -3910,7 +3926,9 @@ fn checked_module(path: Option<&Path>, text: &str) -> Result<potion::ast::Module
             let open: Vec<(PathBuf, String)> = OPEN.with(|o| {
                 o.borrow().iter().filter(|(p, _)| p != path && potion::partial::same_group(p, path)).cloned().collect()
             });
-            potion::check_file_open(path, text, &open, &[], &index)?
+            // `sql"..."` queries against the project's schema, as `potion build` checks them
+            let schema = project::sql_schema(path, text, &open)?;
+            potion::sql::with_schema(schema, || potion::check_file_open(path, text, &open, &[], &index))?
         }
         // An unsaved buffer: checked as a file of its own (structs too).
         None => potion::check_file(Path::new("untitled.potion"), text, &[])?,
@@ -4037,6 +4055,23 @@ fn span_range(text: &str, line: usize, col: usize) -> Range {
     if chars.get(start).is_some_and(is_word) {
         while chars.get(end).is_some_and(is_word) {
             end += 1;
+        }
+    } else if chars.get(start) == Some(&'$') && chars.get(start + 1) == Some(&'{') {
+        // a query's parameter: the whole `${...}` (on its line)
+        let mut depth = 0;
+        end = start + 1;
+        while let Some(c) = chars.get(end) {
+            end += 1;
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
         }
     } else if start < chars.len() {
         end = start + 1;
@@ -5632,12 +5667,20 @@ mod tests {
     }
 
     #[test]
+    fn down_type_and_pattern() {
+        // Core's `Down` is a type and a pattern: each where it is written
+        let src = "module M {\n    function f(m: Down<string>): string {\n        const Down(name, reason) = m;\n        return name;\n    }\n}\n";
+        assert!(hover_text(src, 1, 18).is_some_and(|h| h.starts_with("export type Down<K>")), "{:?}", hover_text(src, 1, 18));
+        assert!(hover_text(src, 2, 15).is_some_and(|h| h.starts_with("export pattern Down<string>")), "{:?}", hover_text(src, 2, 15));
+    }
+
+    #[test]
     fn sql_literals() {
         // examples/sql: a project with `[sql]`; `${...}` on later lines of a
         // `sql"..."` resolve at their own place.
         let dir = std::env::temp_dir().join(format!("potion-lsp-sql-{}", std::process::id()));
         let root = env!("CARGO_MANIFEST_DIR").to_string() + "/../../examples/sql/";
-        for f in ["potion.toml", "migrations/001_users.sql", "migrations/002_orders.sql", "src/Queries.potion"] {
+        for f in ["potion.toml", "migrations/001_users.sql", "migrations/002_orders.sql", "migrations/003_search.sql", "src/Queries.potion", "src/Sql.potion"] {
             std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
             std::fs::copy(format!("{root}{f}"), dir.join(f)).unwrap();
         }
@@ -5663,6 +5706,35 @@ mod tests {
         let d = diagnostics_for(Some(&path), &bad);
         let line = bad.lines().position(|l| l.contains("pagez")).unwrap() as u32;
         assert!(d.iter().any(|d| d.message.contains("pagez") && d.range.start.line == line), "{d:?}");
+        // checked against the schema of `[sql]`: a column, at its place
+        let at = |src: &str, needle: &str| {
+            let line = src.lines().position(|l| l.contains(needle)).unwrap();
+            (line as u32, src.lines().nth(line).unwrap().find(needle).unwrap() as u32)
+        };
+        let bad = text.replace("select id, name, email", "select id, nmae, email");
+        let d = diagnostics_for(Some(&path), &bad);
+        assert!(d.len() == 1 && d[0].message.contains("no column `nmae`"), "{d:?}");
+        assert_eq!((d[0].range.start.line, d[0].range.start.character), at(&bad, "nmae"));
+        assert_eq!(d[0].range.end.character - d[0].range.start.character, 4);
+        // a parameter that does not fit its place: the whole `${...}`
+        let bad = text.replace("where age >= ${min}", "where name = ${min + 1}");
+        let d = diagnostics_for(Some(&path), &bad);
+        assert!(d.len() == 1 && d[0].message.contains("wants `text`"), "{d:?}");
+        assert_eq!((d[0].range.start.line, d[0].range.start.character), at(&bad, "${min + 1}"));
+        assert_eq!(d[0].range.end.character - d[0].range.start.character, 10);
+        // `similarity` is declared in Sql.potion; another name is not
+        let bad = text.replace("similarity(", "similarty(");
+        assert!(diagnostics_for(Some(&path), &bad).iter().any(|d| d.message.contains("no SQL function `similarty`")));
+        // not checked: `unchecked sql"..."`
+        let bad = text.replace("sql\"select id, total from orders where tags", "unchecked sql\"select id, totl from orders where tags");
+        assert!(diagnostics_for(Some(&path), &bad).is_empty());
+        // this file's `extern sql` block, at its declaration
+        let decls = dir.join("src/Sql.potion");
+        let sql = std::fs::read_to_string(&decls).unwrap();
+        assert!(diagnostics_for(Some(&decls), &sql).is_empty());
+        let bad = sql.replace("    type inet as string;", "    type inet as string;\n    type uuid;");
+        let d = diagnostics_for(Some(&decls), &bad);
+        assert!(d.len() == 1 && d[0].message.contains("`uuid` is one of Postgres's own types") && d[0].range.start.line == at(&bad, "type uuid").0, "{d:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

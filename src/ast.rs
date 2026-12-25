@@ -584,6 +584,9 @@ pub struct Module {
     /// declaration can name; the type checker adds the others it meets in
     /// other declarations' types, for the code generator.
     pub extern_structs: Vec<ExternStruct>,
+    /// The generic structs of the program this declaration can see, for the
+    /// code generator (see [`CheckedStruct`]); set by the type checker.
+    pub checked_structs: Vec<CheckedStruct>,
     /// The file's other declarations (its `struct`s), on the declaration
     /// [`crate::parser::parse`] returns: the file's `module`, or its first
     /// struct. [`Module::split`] separates them.
@@ -779,6 +782,19 @@ pub enum Handler {
 }
 
 /// A field of a `struct`: `active: bool = true`.
+/// A generic struct of the program, as a run-time check of a value from
+/// outside sees it (an extern function's result, a message): `Box<int>` of
+/// `struct Box<T>(value: T)` is its tag and a `value` that is an `int`. Only
+/// the fields whose types use the type parameters are listed: the tag
+/// vouches for the others, as for a struct without type parameters.
+#[derive(Debug, Clone)]
+pub struct CheckedStruct {
+    pub name: String,
+    pub type_params: Vec<String>,
+    /// Each field's name and type, with the struct's type parameters.
+    pub fields: Vec<(String, Type)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct StructField {
     pub name: String,

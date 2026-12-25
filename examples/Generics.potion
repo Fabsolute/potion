@@ -6,6 +6,10 @@ extern module lists {
     function reverse<T>(xs: list<T>): list<T>;
 }
 
+// A generic struct holding a function of its `T`. A `Handler<int>` is not a
+// `Handler<int | string>`: its function would be given strings.
+struct Handler<T>(run: (T) => int);
+
 module Generics {
     // A generic type of this module.
     type Pair<T> = (T, T);
@@ -64,6 +68,24 @@ module Generics {
 
     export function last<T>(xs: list<T>): Option<T> {
         return first(lists.reverse(xs));
+    }
+
+    export function apply<T>(h: Handler<T>, x: T): int {
+        const run = h.run;
+        return run(x);
+    }
+
+    function signal(s: #go | #stop): int {
+        return match (s) {
+            #go -> 1,
+            #stop -> 0,
+        };
+    }
+
+    // The function's parameter type decides `T`, `#go | #stop`, which `#go`
+    // fits (`T` is not `atom`, which `signal` does not take).
+    export function started(): int {
+        return apply(Handler(signal), #go);
     }
 
     export function demo(): (string, int) {

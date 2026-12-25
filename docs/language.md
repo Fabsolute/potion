@@ -709,14 +709,18 @@ module Shapes {
   modules write `Shapes.Circle(2.0)`, as they [call](#calling-other-modules)
   functions. In values and patterns, a struct that the module sees by the
   same name comes before `Core`'s patterns; in a type, `Name(...)` is always
-  a pattern.
-- `Core` has three, which every module knows by name: `pattern Ok<T>(value:
+  a pattern. With a `struct Crash(...)` of the program, `Crash(why)` is that
+  struct and `Core.Crash(why)` the pattern; an error that comes of it says
+  so.
+- `Core` has four, which every module knows by name: `pattern Ok<T>(value:
   T) -> (#ok, value);`, `pattern Error<E>(reason: E) -> (#error,
-  reason);` and `pattern Down<K>(key: K, reason: ExitReason) -> (#down,
-  key, reason);`, what a [monitor](#monitors) sends. `Result<T, E>` is
-  `Ok(T) | Error(E)`, `Option<T>` is `Ok(T) | #none`, and `Down<K>` is
-  `Down(K, ExitReason)`. A module's own `pattern Ok` comes before `Core`'s,
-  which is then `Core.Ok(...)`.
+  reason);`, and for [monitors](#monitors) `pattern Down<K>(key: K,
+  reason: ExitReason) -> (#down, key, reason);` and `pattern
+  Crash(reason: string) -> (#crash, reason);`. `Result<T, E>` is `Ok(T) |
+  Error(E)`, `Option<T>` is `Ok(T) | #none`, `Down<K>` is `Down(K,
+  ExitReason)`, and `ExitReason` is `#normal | #shutdown | #noproc |
+  Crash(string)`. A module's own `pattern Ok` comes before `Core`'s, which
+  is then `Core.Ok(...)`.
 - A pattern and a `type` may have the same name, as `Down` has: `Down<K>`
   (with `<...>`) is the type, `Down(...)` the pattern.
 - `pattern` is a word only before a name: `const pattern = 1;` still works.
@@ -1016,6 +1020,37 @@ module Boxes {
   that can be told apart make a union. A type parameter that no argument
   determines is unknown: allowed only where an empty list's element type
   could be (`let xs: list<int> = lists.reverse([]);`), and otherwise an error.
+- A value of a generic type is a value of the same type with wider type
+  arguments when its type parameter only gives values: a `list<int>` is a
+  `list<int | string>`, an `Option<int>` an `Option<int | float>`, and with
+  `struct Page<T>(items: list<T>)`, a `Page<int>` a `Page<int | string>`.
+  Where a type parameter also stands where values go in, in a function
+  type, a `pid<T>`, an interface's type arguments, the type arguments must
+  be the same. With `struct Handler<T>(run: (T) => int)`, a
+  `Handler<int>` is not a `Handler<int | string>`: its function would be
+  given strings.
+
+  ```potion
+  // error: `Handler`'s `T` stands where values go in
+  struct Handler<T>(run: (T) => int);
+
+  module Handlers {
+      function both(h: Handler<int | string>): int {
+          const run = h.run;
+          return run("a") + run(1);
+      }
+
+      export function demo(): int {
+          const h: Handler<int> = Handler((n: int) => n + 1);
+          return both(h);
+      }
+  }
+  ```
+
+  A type parameter inferred from such a place takes that type: with
+  `apply<T>(f: (T) => int, x: T)` and `signal(s: #go | #stop): int`,
+  `apply(signal, #go)` makes `T` a `#go | #stop` (not an `atom`, which
+  `signal` does not take), and `apply(signal, "a")` is an error at `"a"`.
 - Inside a generic function a value of type `T` can be stored, passed,
   returned, put in lists, tuples and maps, and compared with `==` to
   another `T`. It cannot be used with `+`, `<` and the like, nor matched by a
@@ -1350,6 +1385,9 @@ module Ping {
 - A message that is not a `T` (sent by Erlang or Elixir code) is logged
   with `logger:warning` and dropped, so it cannot pile up; it does not
   restart the `after` time, which counts from the start of the `receive`.
+  Whether it is a `T` is checked as an extern function's result is
+  ([interop](interop.md#calling-erlang-and-elixir-from-potion)): a
+  `Box<int>` of `struct Box<T>(value: T)` needs a `value` that is an `int`.
 - The last call of a void function (`server(served + 1);` above, also at
   the end of an arm) is a real tail call, so a loop of this kind runs in
   constant stack however many messages it takes.
@@ -1410,7 +1448,7 @@ module Pair {
   ends the caller with `noproc`, as on the BEAM; `spawn_link` cannot
   miss that way.
 - A server with `terminate` traps exits, but behaves as without: a linked
-  process that crashes ends it (`terminate` gets `(#crash, text)`), one
+  process that crashes ends it (`terminate` gets `Crash(text)`), one
   that ends normally is ignored, and after `unlink` an exit already
   waiting does not end it.
 - Not in pure functions.
@@ -1546,10 +1584,11 @@ module Watch {
   compile. Erlang's `DOWN` message and its reference stay hidden.
 - `reason` is an `ExitReason`: `#normal` (the process's function
   returned), `#shutdown` (stopped, as by its supervisor), `#noproc` (it was
-  not running, or its node is gone), or `(#crash, why)`, the error as text
-  (`(#crash, "badarith")`, `(#crash, "killed")`). A `receive` can tell
-  them apart: `Down(what, #normal) -> ...`, `Down(what, (#crash, why)) ->
-  ...`, `Down(what, _) -> ...`.
+  not running, or its node is gone), or `Crash(why)`, the error as text
+  (`Crash("badarith")`, `Crash("killed")`), a pattern of lib/Core.potion
+  for `(#crash, why)`. A `receive` can tell them apart: `Down(what,
+  #normal) -> ...`, `Down(what, Crash(why)) -> ...`, `Down(what, _) ->
+  ...`.
 - If the process is already gone, the message comes at once with
   `#noproc`.
 - `monitor` gives a `ref<#monitor>`; after `demonitor(m)` no message of it
@@ -1922,6 +1961,9 @@ module Lambdas {
   values; wrap them in a lambda.
 - A variable holding a function is called like a function: `f(x)`. A
   variable hides a module function of the same name.
+- A function type is only the same function type: an `(int) => int` is not
+  an `(int | string) => int`, which may be given a string, nor is an
+  `() => int` an `() => int | string`.
 - `==` and `!=` on functions are compile errors. Two function types cannot
   form a union (they cannot be told apart at run time), but a function type
   and other types can.
@@ -2690,7 +2732,7 @@ module Shop {
   exported, no return value) runs when the server ends, with its last
   state: `#normal` when it closed for being idle (see `idle_timeout`
   below), `#shutdown` when it was stopped or its supervisor stopped, and
-  `(#crash, text)` after an error in its own code (with the last state it
+  `Crash(text)` after an error in its own code (with the last state it
   returned) or when a linked process crashed. It does not run when the
   process is killed (`exit(Pid, kill)`), so it is no place for anything
   that must not be lost. A server with `terminate` traps exits; this does
