@@ -122,6 +122,16 @@ fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
                 d.span,
             ));
         }
+        // (An extern block of that name would hide it, as it hides a lib module.)
+        if let Some(e) = module.externs.iter().find(|e| e.name == ITERABLE) {
+            return Err(CompileError::new(
+                format!("`Iterable` is the lib's interface that `for` goes over (lib/Iterable.potion): call `{}` by another name (`as ...`)", e.target),
+                e.span,
+            ));
+        }
+        if let Some(s) = module.externs.iter().filter_map(|e| e.structure.as_ref()).find(|s| s.name == ITERABLE) {
+            return Err(CompileError::new("`Iterable` is the lib's interface that `for` goes over (lib/Iterable.potion): give this struct another name", s.span));
+        }
     }
     module.lib = lib;
     for s in module.structs.iter_mut() {

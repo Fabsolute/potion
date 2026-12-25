@@ -8214,6 +8214,11 @@ fn iterables() {
         ("extern module lists { function sum(xs: Iterable<int>): int; }\nmodule U { export function g(): int -> lists.sum([1]); }", "cannot use an `Iterable` in an `extern` declaration yet (`sum`)"),
         ("module U { export function f(): stream<int> -> [1, 2].iterate(); }", "`.iterate(...)` calls a function of a struct, and `list<int>` is not one"),
         ("struct Box(items: Iterable<int>);\nmodule U { export function f(b: Box): string -> Json.encode(b); }", "`Json.encode` cannot read or write an `Iterable<int>`: it may be a stream"),
+        // An extern block of that name would hide the lib's.
+        ("extern module lists as Iterable { function reverse(xs: list<int>): list<int>; }\nmodule U { export function f(): list<int> -> Iterable.reverse([1]); }", "call `lists` by another name (`as ...`)"),
+        ("extern elixir module Foo.Bar { struct Iterable(a: int); }\nmodule U { export function f(): int -> 1; }", "(lib/Iterable.potion): give this struct another name"),
+        // A `match` picks structs, not lists, maps or streams.
+        ("module U { export function f(xs: Iterable<int>): int -> match (xs) { l: list<int> -> 1, _ -> 2 }; }", "`list<int>` cannot be checked against `Iterable<int>` at run time"),
     ];
     for (src, want) in cases {
         let got = compile_error(&[("U.potion", src)], &potion::Options::default());
@@ -8222,6 +8227,10 @@ fn iterables() {
     let pure = format!("{page}pure module U {{ export function f(p: Page): int {{ let n = 0; for (const x in p) {{ n += x; }} return n; }} }}");
     let got = compile_error(&[("U.potion", &pure)], &potion::Options::default());
     assert!(got.contains("cannot go over a `Page` in a pure function yet"), "{got}");
+    // Every struct that implements it is not all of it: a `_` takes the rest.
+    let picks = format!("{page}module U {{ export function f(xs: Iterable<int>): int -> match (xs) {{ _: Page -> 1 }}; }}");
+    let got = compile_error(&[("U.potion", &picks)], &potion::Options::default());
+    assert!(got.contains("this `match` does not cover `_: Iterable<int>`"), "{got}");
     // One in a namespace is an ordinary interface: `for` does not go over it.
     let own = "namespace App;\ninterface Iterable<X> for T { function iterate(c: T): list<X>; }\n\
                struct Bag(xs: list<int>): Iterable<int> { export function iterate(b: Bag): list<int> -> b.xs; }\n\
@@ -8317,6 +8326,13 @@ fn iterables() {
                 const its: list<Iterable<int>> = [[1, 2], Stream.range(1, 3), Naturals(7) |> Iterable.iterate() |> Stream.take(1), []];
                 return List.map(its, Iterable.iterate) |> List.map((s) => Stream.to_list(s));
             }
+            export function kind(xs: Iterable<int>): string {
+                return match (xs) {
+                    _: Naturals -> \"naturals\",
+                    _ -> \"other\",
+                };
+            }
+            export function kinds(): list<string> -> [kind([1]), kind(Naturals(1)), kind(Stream.from([1])), kind(Counted([]))];
             export function summed(): (int, int) {
                 erlang.put(#calls, 0);
                 return (Listed([1, 2]).total(), Counting(Counted([3, 4])).total());
@@ -8333,6 +8349,7 @@ fn iterables() {
             "'Potion.Edge':demo() =:= {[3, 4], [<<\"a\">>], [{<<\"k\">>, 1}], -1, 3, 2, 0, 8, {1, 2, [1, 4, 9]}, true}",
             "'Potion.Edge':streams() =:= [[1, 2], [1, 2, 3], [7], []]",
             "'Potion.Edge':summed() =:= {3, 7}",
+            "'Potion.Edge':kinds() =:= [<<\"other\">>, <<\"naturals\">>, <<\"other\">>, <<\"other\">>]",
         ],
     );
     // In a project, with the struct in another file; the editor check agrees.

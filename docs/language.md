@@ -1255,9 +1255,13 @@ module Reports {
 - On an `Iterable` value, `xs.iterate()`, `Iterable.iterate(xs)` and
   `Iterable.iterate` as a function value give its stream. A list itself has
   no `iterate` to call: `Stream.from(xs)` makes its stream.
-- `for` uses the lib's `Iterable`, never another one: a program declaration
-  named `Iterable` is an error, and one in a namespace (`App.Iterable`) is
-  an ordinary interface that `for` does not go over.
+- `for` uses the lib's `Iterable`, never another one: a module, struct,
+  interface or server named `Iterable` is an error, and so is an extern
+  block or extern struct of that name (it would hide the lib's). One in a
+  namespace (`App.Iterable`) is an ordinary interface that `for` does not
+  go over.
+- A `match` on an `Iterable` value may pick structs (`p: Page<int>`), and
+  needs a `_` arm: a list, a map or a stream has no typed pattern there.
 - A server cannot implement it, and an `Iterable` cannot be compared with
   `==` (it may be a stream), be in an `extern` declaration, or form a union
   with a list, a map, a stream, a function type, a struct or another
@@ -3624,6 +3628,9 @@ module Numbers {
   `extern` declarations yet. A stream thrown away as a statement
   (`Stream.map(s, f);`) gets a warning: nothing runs. In a server's state
   it counts as a function value for live updates.
+- A stream is an [`Iterable<T>`](#iterable), like a list and any struct
+  whose `iterate` gives a stream: a parameter `xs: Iterable<int>` takes
+  them all.
 
 ### Regular expressions
 
