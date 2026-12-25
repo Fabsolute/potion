@@ -1,0 +1,15 @@
+# A Postgres database for Potion's `sql"..."` queries, on Postgrex.
+# Unit tests (no database): cd packages/postgres && potion test
+# Tests against a database: see db_tests/potion.toml
+
+[project]
+name = "potion_postgres"
+version = "0.1.0"
+
+[package]
+description = "Postgres for Potion's checked SQL queries, on Postgrex."
+licenses = ["Apache-2.0"]
+links = { GitHub = "https://github.com/Fabsolute/potion" }
+
+[dependencies]
+postgrex = "~> 0.23.1"

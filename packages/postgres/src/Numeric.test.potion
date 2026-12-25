@@ -1,0 +1,17 @@
+namespace PotionPostgres;
+
+partial module Numeric {
+    test "there and back" {
+        for (const text in ["0", "1", "-1", "0.1", "12.50", "10000", "9999.9999", "0.00001", "-123456789.000100", "NaN", "Infinity", "-Infinity"]) {
+            assert decode(encode(text)) == text;
+        }
+        assert decode(encode(" +1.5e3 ")) == "1500";
+        assert decode(encode("1.5E-3")) == "0.0015";
+    }
+
+    test "what is not a number" {
+        for (const text in ["", ".", "1,5", "abc", "1e", "--1", "1 2", "1e200000"]) {
+            assert const Error(_) = try encode(text);
+        }
+    }
+}

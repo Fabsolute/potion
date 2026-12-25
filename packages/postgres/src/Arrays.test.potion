@@ -1,0 +1,15 @@
+namespace PotionPostgres;
+
+partial module Arrays {
+    test "there and back" {
+        const all: list<list<unknown>> = [[], ["a"], ["", "NULL", "a,b", "{x}", "q\"\\"], [#none, "a"], [["a", "b"], ["c", #none]]];
+        for (const items in all) {
+            assert decode(String.to_bytes(encode(items))) == items;
+        }
+    }
+
+    test "as Postgres writes them" {
+        assert decode(String.to_bytes("{a,NULL,\"NULL\",\"b c\"}")) == ["a", #none, "NULL", "b c"];
+        assert decode(String.to_bytes("[0:1]={a,b}")) == ["a", "b"];
+    }
+}

@@ -1,0 +1,162 @@
+namespace PotionPostgres;
+
+extern module uri_string {
+    unchecked function parse(text: string): unknown;
+    unchecked function percent_decode(text: string): unknown;
+    unchecked function dissect_query(text: string): unknown;
+}
+extern module maps {
+    unchecked function get(key: atom, entries: unknown, default: unknown): unknown;
+}
+extern module unicode {
+    unchecked function characters_to_list(text: string): unknown;
+}
+
+/// A database's URL, `postgres://user:password@host:5432/name?sslmode=verify-full`.
+module Url {
+    /// The options of `Postgrex.start_link` that `url` says, or what is
+    /// wrong with it. No message has the URL in it: it holds the password.
+    export function options(url: string): Result<list<(atom, unknown)>, string> {
+        const parsed = uri_string.parse(url);
+        const scheme = text_of(parsed, #scheme);
+        if (scheme != "postgres" && scheme != "postgresql") {
+            return Error("the database's URL is not one: it looks like postgres://user:password@host:5432/name, and a `/`, `@`, `:`, `#` or `?` in the password is written percent-encoded (`@` as `%40`)");
+        }
+        const (user, password) = match (String.split(text_of(parsed, #userinfo), ":")) {
+            [name] -> (name, ""),
+            [name, ...rest] -> (name, String.join(rest, ":")),
+            [] -> ("", ""),
+        };
+        const settings = settings_of(text_of(parsed, #query))?;
+        const host = setting(settings, "host", decoded(text_of(parsed, #host))?);
+        const path = match (text_of(parsed, #path)) {
+            "/" + name -> name,
+            other -> other,
+        };
+        const user_name = decoded(user)?;
+        const secret = decoded(password)?;
+        const database = decoded(path)?;
+        const ssl = ssl_options(settings)?;
+        const binding = binding_options(settings)?;
+        const wait = connect_timeout(settings)?;
+        const application = setting(settings, "application_name", "");
+        // What the URL leaves out is for Postgrex to fill in, from PGUSER,
+        // PGPASSWORD and PGDATABASE.
+        return Ok([
+            ...given(#username, user_name),
+            ...given(#password, secret),
+            ...given(#database, database),
+            ...at(host),
+            ...port(maps.get(#port, parsed, #none)),
+            ...(application == "" ? [] : [(#parameters, [(#application_name, application)])]),
+            ...ssl,
+            ...binding,
+            ...wait,
+        ]);
+    }
+
+    function given(name: atom, value: string): list<(atom, unknown)> -> value == "" ? [] : [(name, value)];
+
+    // A host that is a path is the folder of the server's Unix socket.
+    function at(host: string): list<(atom, unknown)> -> match (host) {
+        "" -> [],
+        "/" + _ -> [(#socket_dir, host)],
+        _ -> [(#hostname, host)],
+    };
+
+    function port(n: unknown): list<(atom, unknown)> -> match (n) {
+        p: int -> [(#port, p)],
+        _ -> [],
+    };
+
+    function text_of(parsed: unknown, key: atom): string -> match (parsed) {
+        entries: map<unknown, unknown> -> match (maps.get(key, entries, "")) {
+            text: string -> text,
+            _ -> "",
+        },
+        _ -> "",
+    };
+
+    function decoded(text: string): Result<string, string> -> match (uri_string.percent_decode(text)) {
+        plain: string -> Ok(plain),
+        _ -> Error("the database's URL has a `%` that starts no percent-encoded character: a `%` itself is written `%25`"),
+    };
+
+    // ----- after the `?` -----
+
+    function settings_of(query: string): Result<list<(string, string)>, string> {
+        const pairs = match (query == "" ? [] : uri_string.dissect_query(query)) {
+            found: list<unknown> -> found,
+            _ -> {
+                return Error("the database's URL has something after its `?` that is not `name=value&...`");
+            }
+        };
+        let settings: list<(string, string)> = [];
+        for (const pair in pairs) {
+            const (name: string, value: string) = pair else {
+                return Error("the database's URL has a setting without a value after its `?`");
+            };
+            if (!List.contains(["sslmode", "sslrootcert", "channel_binding", "application_name", "connect_timeout", "host"], name)) {
+                return Error("the database's URL has the setting `${name}`, which this package does not know: leave it out (it knows sslmode, sslrootcert, channel_binding, application_name, connect_timeout and host)");
+            }
+            settings = [(name, value), ...settings];
+        }
+        return Ok(settings);
+    }
+
+    function setting(settings: list<(string, string)>, name: string, default: string): string {
+        for (const (key, value) in settings) {
+            if (key == name) {
+                return value;
+            }
+        }
+        return default;
+    }
+
+    // As in Postgres's own clients: `require` encrypts without checking who
+    // the server is, `verify-ca` checks its certificate, and `verify-full`
+    // its name too.
+    function ssl_options(settings: list<(string, string)>): Result<list<(atom, unknown)>, string> {
+        const authorities: list<(atom, unknown)> = match (setting(settings, "sslrootcert", "system")) {
+            "system" -> [],
+            file -> [(#cacertfile, unicode.characters_to_list(file))],
+        };
+        return match (setting(settings, "sslmode", "disable")) {
+            "disable" -> Ok([]),
+            "require" -> Ok([(#ssl, [(#verify, #verify_none)])]),
+            "verify-ca" -> Ok([(#ssl, checked([(#server_name_indication, #disable), ...authorities]))]),
+            "verify-full" -> Ok([(#ssl, checked(authorities))]),
+            other -> Error("the database's URL says sslmode=${other}, which this package does not know: write disable, require, verify-ca or verify-full"),
+        };
+    }
+
+    function checked(options: list<(atom, unknown)>): unknown {
+        const all: list<(atom, unknown)> = [(#verify, #verify_peer), ...options];
+        for (const (name, _) in options) {
+            if (name == #cacertfile) {
+                return all;
+            }
+        }
+        return [(#cacerts, public_key.cacerts_get()), ...all];
+    }
+
+    function binding_options(settings: list<(string, string)>): Result<list<(atom, unknown)>, string> -> match (setting(settings, "channel_binding", "")) {
+        "" -> Ok([]),
+        "disable" -> Ok([(#channel_binding, #disable)]),
+        "prefer" -> Ok([(#channel_binding, #prefer)]),
+        "require" -> Ok([(#channel_binding, #require)]),
+        other -> Error("the database's URL says channel_binding=${other}: write disable, prefer or require"),
+    };
+
+    function connect_timeout(settings: list<(string, string)>): Result<list<(atom, unknown)>, string> -> match (setting(settings, "connect_timeout", "")) {
+        "" -> Ok([]),
+        text -> match (Int.parse(text)) {
+            Ok(seconds) if seconds > 0 -> Ok([(#connect_timeout, seconds * 1000)]),
+            _ -> Error("the database's URL says connect_timeout=${text}: write a number of seconds"),
+        },
+    };
+}
+
+extern module public_key {
+    unchecked function cacerts_get(): unknown;
+}

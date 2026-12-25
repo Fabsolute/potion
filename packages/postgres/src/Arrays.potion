@@ -1,0 +1,84 @@
+namespace PotionPostgres;
+
+// An array in Postgres's text form, `{a,"b c",NULL,{d}}`, for elements that
+// are sent and read as text (see Types.potion): each is a `string` in
+// Potion, and NULL is `#none`.
+module Arrays {
+    export function encode(items: list<unknown>): string {
+        return "{${String.join([item in items -> element(item)], ",")}}";
+    }
+
+    function element(item: unknown): string {
+        return match (item) {
+            #none -> "NULL",
+            text: string -> "\"${escape(text)}\"",
+            items: list<unknown> -> encode(items),
+            _ -> raise "an array of this Postgres type takes `string`s",
+        };
+    }
+
+    function escape(text: string): string {
+        return String.join(String.split(String.join(String.split(text, "\\"), "\\\\"), "\""), "\\\"");
+    }
+
+    export function decode(data: bytes): list<unknown> {
+        const (items, _) = read_items(after_bounds(data), []);
+        return items;
+    }
+
+    // `[0:1]={a,b}`: an array whose first index is not 1 says so.
+    function after_bounds(data: bytes): bytes {
+        return match (data) {
+            bytes["{", ...rest] -> rest,
+            bytes[u8(_), ...rest] -> after_bounds(rest),
+            _ -> raise "not a Postgres array",
+        };
+    }
+
+    function read_items(data: bytes, items: list<unknown>): (list<unknown>, bytes) {
+        return match (data) {
+            bytes["}", ...rest] -> (List.reverse(items), rest),
+            bytes[",", ...rest] -> read_items(rest, items),
+            bytes["{", ...rest] -> {
+                const (inner, after) = read_items(rest, []);
+                return read_items(after, [inner, ...items]);
+            },
+            bytes["\"", ...rest] -> {
+                const (text, after) = quoted(rest, []);
+                return read_items(after, [text, ...items]);
+            },
+            bytes[] -> raise "not a Postgres array",
+            _ -> {
+                const (text, after) = plain(data, []);
+                // (A quoted "NULL" is the text.)
+                return read_items(after, [text == "NULL" ? #none : text, ...items]);
+            },
+        };
+    }
+
+    function quoted(data: bytes, text: list<bytes>): (string, bytes) {
+        return match (data) {
+            bytes["\"", ...rest] -> (joined(text), rest),
+            bytes["\\", bytes(c, 1), ...rest] -> quoted(rest, [c, ...text]),
+            bytes[bytes(c, 1), ...rest] -> quoted(rest, [c, ...text]),
+            _ -> raise "not a Postgres array",
+        };
+    }
+
+    function plain(data: bytes, text: list<bytes>): (string, bytes) {
+        return match (data) {
+            bytes[",", ..._] | bytes["}", ..._] | bytes[] -> (joined(text), data),
+            bytes["\\", bytes(c, 1), ...rest] -> plain(rest, [c, ...text]),
+            bytes[bytes(c, 1), ...rest] -> plain(rest, [c, ...text]),
+            _ -> raise "not a Postgres array",
+        };
+    }
+
+    function joined(pieces: list<bytes>): string {
+        return erlang.iolist_to_binary(List.reverse(pieces));
+    }
+}
+
+extern module erlang {
+    unchecked function iolist_to_binary(pieces: list<bytes>): string;
+}

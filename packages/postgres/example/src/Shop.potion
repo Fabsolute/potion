@@ -1,0 +1,74 @@
+/// A row of `products`, each field from the column of its name.
+struct Product(id: int, name: string, price: string, stock: int, tags: list<string>);
+
+/// An order with its product's name; `note` can be NULL.
+struct Order(name: string, count: int, note: Option<string>, placed: DateTime);
+
+module Shop {
+    /// A new product, or an `Error` when there is one of that name.
+    export function add(name: string, price: string, stock: int, tags: list<string>): Result<int, SqlError> {
+        const id = App.Db.one<int>(sql"
+            insert into products (name, price, stock, tags)
+            values (${name}, ${price}, ${stock}, ${tags})
+            returning id")?;
+        return Ok(Option.unwrap_or(id, 0));
+    }
+
+    export function tagged(tag: string): Result<list<Product>, SqlError> {
+        return App.Db.all<Product>(sql"
+            select id, name, price, stock, tags from products
+            where ${tag} = any(tags) order by name");
+    }
+
+    /// Takes `count` out of the stock and writes the order: both or
+    /// neither. The `check` on `stock` refuses more than there is.
+    export function order(product: int, count: int, note: Option<string> = #none): Result<int, SqlError | #no_such_product> {
+        return App.Db.transaction((tx): Result<int, SqlError | #no_such_product> => {
+            const found = tx.run(sql"update products set stock = stock - ${count} where id = ${product}")?;
+            if (found == 0) {
+                return Error(#no_such_product);
+            }
+            return Ok(tx.run(sql"insert into orders (product_id, count, note) values (${product}, ${count}, ${note})")?);
+        });
+    }
+
+    export function orders(): Result<list<Order>, SqlError> {
+        return App.Db.all<Order>(sql"
+            select p.name, o.count, o.note, o.placed
+            from orders o join products p on p.id = o.product_id
+            order by o.id");
+    }
+
+    function said(result: Result<int, SqlError | #no_such_product>): string -> match (result) {
+        Ok(_) -> "ordered",
+        Error(#no_such_product) -> "there is no such product",
+        Error((#check, "products_stock")) -> "there are not that many",
+        Error((kind, why)) -> "refused: ${kind} ${why}",
+    };
+
+    export function demo() {
+        App.Db.run(sql"delete from orders");
+        App.Db.run(sql"delete from products");
+        const Ok(tea) = add("tea", "4.50", 10, ["drink", "hot"]) else {
+            raise "the tea was not added";
+        };
+        add("juice", "3", 2, ["drink"]);
+        IO.println(match (add("tea", "5", 1, [])) {
+            Error((#unique, _)) -> "there is tea already",
+            _ -> "two teas?",
+        });
+        IO.println(said(order(tea, 3, Ok("with milk"))));
+        IO.println(said(order(tea, 30)));
+        IO.println(said(order(-1, 1)));
+        if (const Ok(products) = tagged("drink")) {
+            for (const p in products) {
+                IO.println("${p.name}: ${p.price}, ${p.stock} left");
+            }
+        }
+        if (const Ok(all) = orders()) {
+            for (const o in all) {
+                IO.println("${o.count} ${o.name} (${Option.unwrap_or(o.note, "no note")}), ${o.placed.date().to_string()}");
+            }
+        }
+    }
+}

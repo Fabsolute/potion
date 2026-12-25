@@ -1,0 +1,34 @@
+namespace PotionPostgres;
+
+extern module unicode {
+    unchecked function characters_to_list(text: string): unknown;
+}
+
+partial module Url {
+    test "every part, percent-decoded" {
+        assert options("postgres://ada:p%40ss%3Aw:x@db.example.com:5433/my%20shop") == Ok([
+            (#username, "ada"), (#password, "p@ss:w:x"), (#database, "my shop"), (#hostname, "db.example.com"), (#port, 5433),
+        ]);
+        assert options("postgresql://localhost") == Ok([(#hostname, "localhost")]);
+        assert options("postgres:///shop?host=/var/run/postgresql") == Ok([(#database, "shop"), (#socket_dir, "/var/run/postgresql")]);
+    }
+
+    test "settings" {
+        assert options("postgres://h/d?sslmode=require&application_name=shop&connect_timeout=5&channel_binding=require") == Ok([
+            (#database, "d"), (#hostname, "h"), (#parameters, [(#application_name, "shop")]), (#ssl, [(#verify, #verify_none)]),
+            (#channel_binding, #require), (#connect_timeout, 5000),
+        ]);
+        assert options("postgres://h/d?sslmode=verify-full&sslrootcert=/ca.pem") == Ok([
+            (#database, "d"), (#hostname, "h"), (#ssl, [(#verify, #verify_peer), (#cacertfile, unicode.characters_to_list("/ca.pem"))]),
+        ]);
+    }
+
+    test "what is wrong, never with the password" {
+        for (const url in ["", "localhost", "mysql://a:secret@h/d", "postgres://a:sec#ret@h/d", "postgres://a:secret@h/d?sslmode=maybe", "postgres://a:secret@h/d?pgbouncer=true", "postgres://a:secret@h/d?connect_timeout=x", "postgres://a:secret@h/d?sslmode"]) {
+            const Error(why) = options(url) else {
+                raise "`${url}` was taken";
+            };
+            assert !String.contains(why, "secret");
+        }
+    }
+}

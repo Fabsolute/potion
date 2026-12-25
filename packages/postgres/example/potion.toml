@@ -1,0 +1,18 @@
+# A small shop on Postgres.
+#   createdb shop && psql shop -f migrations/001_shop.sql
+#   cd packages/postgres/example
+#   DATABASE_URL=postgres://user:password@localhost:5432/shop potion run Shop demo
+
+[project]
+name = "postgres_example"
+version = "0.1.0"
+
+[application]
+supervisor = "App"
+
+[dependencies]
+potion_postgres = { path = ".." }
+
+[sql]
+dialect = "postgres"
+schema = "migrations"

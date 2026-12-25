@@ -1,0 +1,37 @@
+struct Point(lon: float, lat: float): SqlValue<bytes> {
+    // PostGIS's binary form (EWKB), with the SRID of the column.
+    export function to_sql(p: Point): bytes -> bytes[u8(1), u32le(0x20000001), u32le(4326), f64le(p.lon), f64le(p.lat)];
+    export function from_sql(raw: bytes): Result<Point, string> -> match (raw) {
+        bytes[u8(1), u32le(0x20000001), u32le(4326), f64le(lon), f64le(lat)] -> Ok(Point(lon, lat)),
+        _ -> Error("not a point"),
+    };
+}
+
+struct Email(text: string): SqlValue<string> {
+    export function to_sql(e: Email): string -> String.lower(e.text);
+    export function from_sql(raw: string): Result<Email, string> ->
+        String.contains(raw, "@example.com") ? Ok(Email(raw)) : Error("not an address of ours: ${raw}");
+}
+
+extern sql {
+    type geometry;
+    type geometry(Point) as Point;
+    type email as Email;
+    type inet as string;
+    type ltree as string;
+}
+
+struct Samples(
+    small: Option<int>, big: Option<int>, real4: Option<float>, real8: Option<float>,
+    exact: Option<string>, price: Option<string>, words: Option<string>, short: Option<string>,
+    fixed: Option<string>, folded: Option<string>, key: Option<string>, data: Option<bytes>,
+    yes: Option<bool>, day: Option<Date>, at: Option<DateTime>, doc: Option<Json>, docb: Option<Json>,
+    level: Option<#free | #pro | #"on hold">, owner: Option<Email>
+);
+
+struct Lists(
+    smalls: Option<list<int>>, ints: Option<list<int>>, bigs: Option<list<int>>, reals: Option<list<float>>,
+    exacts: Option<list<string>>, texts: Option<list<string>>, keys: Option<list<string>>, datas: Option<list<bytes>>,
+    bools: Option<list<bool>>, days: Option<list<Date>>, ats: Option<list<DateTime>>, docs: Option<list<Json>>,
+    levels: Option<list<#free | #pro | #"on hold">>
+);

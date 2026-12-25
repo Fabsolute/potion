@@ -1,0 +1,54 @@
+namespace PotionPostgres;
+
+extern elixir module Postgrex {
+    unchecked function start_link(options: list<(atom, unknown)>): Result<pid<void>, unknown>;
+}
+extern module application {
+    unchecked function ensure_all_started(name: atom): Result<list<atom>, unknown>;
+}
+
+/// A Postgres database: a pool of connections, run by a supervisor.
+///
+///     supervisor App {
+///         Postgres(url: Env.require("DATABASE_URL"), pool_size: 10) as Db;
+///     }
+///
+///     const users = App.Db.all<User>(sql"select id, name from users")?;
+///
+/// `url` is `postgres://user:password@host:5432/name` (see the README for
+/// what may follow a `?`). `pool_size` is how many connections are open,
+/// so how many queries run at once. A query that takes longer than
+/// `timeout` milliseconds raises. `binary_types` names the types that
+/// `extern sql` declares as `bytes` (`type geometry;`), for all pools of the
+/// program; a type that is not named is read and sent as its text (`type
+/// inet as string;`).
+extern server Postgres(
+    url: string,
+    pool_size: int = 10,
+    timeout: int = 15_000,
+    binary_types: list<string> = ["geometry", "geography"]
+): SqlDatabase {
+    // The pool is the process. It starts at once and connects behind: a
+    // database that cannot be reached is logged and tried again.
+    function start(db: Postgres, name: atom): Result<pid<void>, unknown> {
+        const options = Url.options(db.url)?;
+        application.ensure_all_started(#postgrex)?;
+        Types.add_binary(db.binary_types);
+        Queries.set_timeout(name, db.timeout);
+        return Postgrex.start_link([
+            (#name, name),
+            (#pool_size, db.pool_size),
+            (#types, #"Potion.PotionPostgres.Types"),
+            ...options,
+        ]);
+    }
+
+    /// What `App.Db.all`, `one` and `run` call.
+    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> ->
+        Queries.query(connection, text, params);
+
+    /// What `App.Db.transaction` calls. A transaction in a transaction is a
+    /// savepoint: its `Error` undoes its own work only.
+    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> ->
+        Queries.transaction(connection, work);
+}

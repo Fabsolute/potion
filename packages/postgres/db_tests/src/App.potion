@@ -1,0 +1,5 @@
+use PotionPostgres;
+
+supervisor App {
+    Postgres(url: Env.require("DATABASE_URL"), pool_size: 3, timeout: 2_000) as Db;
+}

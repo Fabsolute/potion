@@ -65,6 +65,7 @@ cd ../application && potion repl             # the prompt, with the application 
 - [Pure functions and native code](docs/pure-functions.md)
 - [Erlang and Elixir interop](docs/interop.md): `extern`, calling Potion from Erlang and Elixir
 - [SQL queries](docs/sql.md): `sql"..."` with parameters, merging queries, the `[sql]` schema, each query checked against it, `extern sql` functions and types, running queries on a database (`App.Db.all<User>(sql"...")`, `one`, `run`, `transaction`, `SqlDatabase`)
+- [packages/postgres](packages/postgres): the Postgres package, a pool of connections for these queries
 - [Projects](docs/projects.md): `potion.toml`, Hex dependencies, `.erl` and `.ex` files
 - [Command line](docs/cli.md)
 - [How the compiler works](docs/internals.md)

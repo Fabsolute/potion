@@ -1,0 +1,15 @@
+# The package's tests against a real Postgres (with PostGIS):
+#   cd packages/postgres/db_tests && ./run.sh postgres://postgres:secret@localhost:5432/potion_test
+# The database's schema `public` is dropped and made again: give one that
+# holds nothing else.
+
+[project]
+name = "postgres_tests"
+version = "0.1.0"
+
+[dependencies]
+potion_postgres = { path = ".." }
+
+[sql]
+dialect = "postgres"
+schema = "schema"

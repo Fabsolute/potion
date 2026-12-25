@@ -1,0 +1,175 @@
+namespace PotionPostgres;
+
+extern elixir module Postgrex {
+    unchecked function query(connection: unknown, text: string, params: list<unknown>, options: list<(atom, int)>): Result<QueryResult, unknown>;
+}
+extern elixir module Postgrex.Result as PostgrexResult {
+    struct QueryResult(columns: list<string> | #nil, rows: list<list<unknown>> | #nil, num_rows: int | #nil);
+}
+extern elixir module Postgrex.Error as PostgrexError {
+    struct QueryError(postgres: map<atom, unknown> | #nil);
+}
+extern elixir module DBConnection {
+    unchecked function transaction(connection: unknown, work: (unknown) => unknown, options: list<(atom, int)>): Result<unknown, unknown>;
+    // Never returns: it leaves `transaction`'s `work`.
+    unchecked function rollback(connection: unknown, reason: unknown): unknown;
+}
+extern elixir module Exception {
+    unchecked function message(error: unknown): string;
+}
+extern module persistent_term {
+    unchecked function put(key: unknown, value: unknown): atom;
+    unchecked function get(key: unknown, default: unknown): unknown;
+}
+extern module erlang {
+    unchecked function apply as attempted(runtime: atom, name: atom, args: list<unknown>): Result<unknown, (atom, unknown, unknown)>;
+    unchecked function apply as raised(runtime: atom, name: atom, args: list<unknown>): unknown;
+}
+
+// Queries and transactions on Postgrex. A `connection` is the pool's name,
+// or in a transaction `(#in_transaction, Connection, Timeout)`.
+module Queries {
+    // Postgrex takes a time limit with each query, and a query has only the
+    // pool's name: the limit is kept under it.
+    export function set_timeout(name: atom, timeout: int) {
+        persistent_term.put((#potion_postgres_timeout, name), timeout);
+    }
+
+    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> {
+        const (conn, timeout) = reached(connection);
+        return match (Postgrex.query(conn, text, params, [(#timeout, timeout)])) {
+            Ok(result) -> Ok(rows_of(result)),
+            Error(error) -> failed(error),
+        };
+    }
+
+    // (Postgrex's `nil`s: a statement that gives no rows.)
+    function rows_of(result: QueryResult): SqlRows -> SqlRows(
+        columns: match (result.columns) {
+            #nil -> [],
+            names: list<string> -> names,
+        },
+        rows: match (result.rows) {
+            #nil -> [],
+            rows: list<list<unknown>> -> rows,
+        },
+        count: match (result.num_rows) {
+            #nil -> 0,
+            n: int -> n,
+        }
+    );
+
+    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> match (connection) {
+        (#in_transaction, _, _) -> in_savepoint(connection, work),
+        _ -> in_transaction(connection, work),
+    };
+
+    // Postgrex takes the pool's name, or the connection of a transaction,
+    // which goes to `work` with the pool's time limit.
+    function reached(connection: unknown): (unknown, int) {
+        return match (connection) {
+            (#in_transaction, conn, timeout: int) -> (conn, timeout),
+            name -> match (persistent_term.get((#potion_postgres_timeout, name), 15_000)) {
+                timeout: int -> (name, timeout),
+                _ -> (name, 15_000),
+            },
+        };
+    }
+
+    function in_transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
+        const (pool, timeout) = reached(connection);
+        // What `work` raises is taken out as a value: an error that comes
+        // out of `DBConnection.transaction` is then its own, from `begin`
+        // or from the commit.
+        const ended = attempt((): unknown => DBConnection.transaction(pool, (conn): unknown => {
+            const result = attempt((): unknown => work((#in_transaction, conn, timeout)));
+            return match (result) {
+                Ok((#ok, value)) -> value,
+                other -> DBConnection.rollback(conn, (#undone, other)),
+            };
+        }, [(#timeout, timeout)]));
+        return match (ended) {
+            Ok((#ok, value)) -> Ok(value),
+            Ok((#error, (#undone, (#ok, (#error, error))))) -> Error(error),
+            Ok((#error, (#undone, (#error, (class: atom, reason, stack))))) -> {
+                reraise((class, reason, stack));
+                raise "raised again";
+            },
+            Ok(_) -> raise "the transaction was rolled back, though its work gave `Ok`: a query in it had failed, and Postgres takes no other after that. Give that query's `Error` back, or run it in a transaction of its own inside this one",
+            Error((_, error, stack)) -> failed(error),
+        };
+    }
+
+    // Postgres keeps the savepoints of one name as a stack: each `release`
+    // and `rollback to` is for the innermost one.
+    function in_savepoint(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
+        control(connection, "savepoint potion");
+        const result = attempt((): unknown => work(connection));
+        return match (result) {
+            Ok((#ok, value)) -> {
+                control(connection, "release savepoint potion");
+                return Ok(value);
+            },
+            Ok((#error, error)) -> {
+                undo(connection);
+                return Error(error);
+            },
+            Error((class: atom, reason, stack)) -> {
+                // (What was raised says more than a connection that is gone.)
+                try undo(connection);
+                reraise((class, reason, stack));
+                raise "raised again";
+            },
+            _ -> raise "not a result",
+        };
+    }
+
+    function undo(connection: unknown) {
+        control(connection, "rollback to savepoint potion");
+        control(connection, "release savepoint potion");
+    }
+
+    // (No constraint can fail here: a failure raises.)
+    function control(connection: unknown, statement: string) {
+        query(connection, statement, []);
+    }
+
+    // `try` gives an error's text only, and what `work` raises must go on as
+    // it was: this is how the lib's own run time catches and raises again
+    // (`Potion.erlang@`, which is there in every program that has a
+    // database).
+    function attempt(work: () => unknown): Result<unknown, (atom, unknown, unknown)> ->
+        erlang.attempted(#"Potion.erlang@", #attempt, [work]);
+
+    // Never returns.
+    function reraise(failure: (atom, unknown, unknown)): unknown ->
+        erlang.raised(#"Potion.erlang@", #reraise, [failure]);
+
+    // A constraint's failure as a value; any other is raised, with
+    // Postgres's message.
+    function failed(error: unknown): Error(SqlError) {
+        return match (error) {
+            QueryError(postgres: (about: map<atom, unknown>)) -> match (kind(about[#pg_code])) {
+                #other -> raise "Postgres: ${Exception.message(error)}",
+                #not_null -> Error((#not_null, name(about, #column))),
+                k -> Error((k, name(about, #constraint))),
+            },
+            _ -> raise "Postgres: ${Exception.message(error)}",
+        };
+    }
+
+    function kind(code: unknown): #unique | #foreign_key | #not_null | #check | #exclusion | #other -> match (code) {
+        "23505" -> #unique,
+        // (23001 is `on delete restrict`, from Postgres 18.)
+        "23503" | "23001" -> #foreign_key,
+        "23502" -> #not_null,
+        "23514" -> #check,
+        "23P01" -> #exclusion,
+        _ -> #other,
+    };
+
+    function name(about: map<atom, unknown>, key: atom): string -> match (Map.get(about, key)) {
+        Ok((text: string)) -> text,
+        _ -> "",
+    };
+}

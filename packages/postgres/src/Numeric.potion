@@ -1,0 +1,127 @@
+namespace PotionPostgres;
+
+// Postgres's `numeric` in its binary form (`numeric_send`): how many groups
+// of 4 decimal digits, the first group's weight (in groups), the sign, how
+// many digits after the point are shown, and the groups. In Potion it is
+// the text of its digits: exact, as Postgres shows it.
+module Numeric {
+    export function decode(data: bytes): string {
+        return match (data) {
+            bytes[u16(_), i16(_), u16(0xC000), u16(_), ..._] -> "NaN",
+            bytes[u16(_), i16(_), u16(0xD000), u16(_), ..._] -> "Infinity",
+            bytes[u16(_), i16(_), u16(0xF000), u16(_), ..._] -> "-Infinity",
+            bytes[u16(n), i16(weight), u16(sign), u16(scale), ...groups] -> {
+                // The digits as one number, with `exponent` more zeros
+                // (or fewer digits) to reach `scale` digits after the point.
+                const exponent = (weight + 1 - n) * 4 + scale;
+                const all = whole(groups, 0);
+                const scaled = exponent >= 0 ? all * power(10, exponent) : all / power(10, -exponent);
+                return "${sign == 0x4000 ? "-" : ""}${point(Int.to_string(scaled), scale)}";
+            },
+            _ -> raise "not a Postgres numeric",
+        };
+    }
+
+    function whole(groups: bytes, n: int): int {
+        return match (groups) {
+            bytes[u16(group), ...rest] -> whole(rest, n * 10_000 + group),
+            _ -> n,
+        };
+    }
+
+    function power(base: int, exponent: int): int {
+        if (exponent == 0) {
+            return 1;
+        }
+        const half = power(base, exponent / 2);
+        return exponent % 2 == 0 ? half * half : half * half * base;
+    }
+
+    // `digits` with a point before the last `scale` of them.
+    function point(digits: string, scale: int): string {
+        if (scale == 0) {
+            return digits;
+        }
+        const padded = "${zeros(scale + 1 - String.length(digits))}${digits}";
+        const size = String.length(padded);
+        return "${part(padded, 0, size - scale)}.${part(padded, size - scale, scale)}";
+    }
+
+    // A number as Postgres reads it from text: `12.50`, `-3`, `1e6`.
+    export function encode(text: string): bytes {
+        const trimmed = String.trim(text);
+        const lower = String.lower(trimmed);
+        if (lower == "nan") {
+            return special(0xC000);
+        }
+        if (lower == "infinity" || lower == "inf") {
+            return special(0xD000);
+        }
+        if (lower == "-infinity" || lower == "-inf") {
+            return special(0xF000);
+        }
+        const [sign, before, after, exponent] = parts(trimmed) else {
+            raise "\"${text}\" is not a number, and a Postgres `numeric` is wanted";
+        };
+        const shift = Option.unwrap_or(Int.parse(exponent), 0);
+        // What a `numeric` can hold; also keeps `1e999999999` from being
+        // written out.
+        if (Int.abs(shift) > 131_072) {
+            raise "\"${text}\" does not fit in a Postgres `numeric`";
+        }
+        const written = String.length(after) - shift;
+        const scale = Int.max(written, 0);
+        const digits = Option.unwrap_or(Int.parse("0${before}${after}"), 0) * power(10, Int.max(-written, 0));
+        if (scale > 16_383) {
+            raise "\"${text}\" does not fit in a Postgres `numeric`";
+        }
+        // Groups of 4 go out from the point: fill the last one.
+        const fill = (4 - scale % 4) % 4;
+        const groups = split(digits * power(10, fill), []);
+        const weight = List.length(groups) - 1 - (scale + fill) / 4;
+        if (weight > 32_767) {
+            raise "\"${text}\" does not fit in a Postgres `numeric`";
+        }
+        const flag = sign == "-" && digits != 0 ? 0x4000 : 0;
+        return Bytes.concat([
+            bytes[u16(List.length(groups)), i16(groups == [] ? 0 : weight), u16(flag), u16(scale)],
+            ...[group in groups -> bytes[u16(group)]],
+        ]);
+    }
+
+    function special(sign: int): bytes {
+        return bytes[u16(0), i16(0), u16(sign), u16(0)];
+    }
+
+    // The sign, the digits before and after the point, and the exponent.
+    function parts(text: string): list<string> {
+        const found = match (Regex.captures(text, r"^([+-]?)([0-9]*)(?:\.([0-9]*))?(?:[eE]([+-]?[0-9]+))?$")) {
+            Ok(all) -> all,
+            #none -> [],
+        };
+        return match (found) {
+            [_, "", "", _] -> [],
+            [sign, before, after, exponent] -> [sign, before, after, exponent],
+            _ -> [],
+        };
+    }
+
+    function split(n: int, groups: list<int>): list<int> {
+        if (n == 0) {
+            return groups;
+        }
+        return split(n / 10_000, [n % 10_000, ...groups]);
+    }
+
+    function zeros(n: int): string {
+        return n <= 0 ? "" : "0${zeros(n - 1)}";
+    }
+
+    function part(text: string, start: int, length: int): string {
+        return erlang.binary_part(text, start, length);
+    }
+}
+
+extern module erlang {
+    unchecked function binary_part(text: string, start: int, length: int): string;
+}

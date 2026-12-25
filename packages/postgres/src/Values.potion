@@ -1,0 +1,176 @@
+namespace PotionPostgres;
+
+extern module json {
+    unchecked function encode(value: unknown): unknown;
+    unchecked function decode(text: bytes): unknown;
+}
+extern module erlang {
+    unchecked function is_binary(value: unknown): bool;
+}
+
+// Potion's values as Postgres sends and takes them, for each kind of type
+// (see Types.potion): never NULL, and without the length before them.
+//
+// Reading a value must not raise: Postgrex reads rows on the connection,
+// and closes it on an error. What Potion's type cannot hold (`infinity`, a
+// date before year 0) is given as a text that says so, which is then no
+// `Date` for the reader of the rows: a `(#read, ...)` error.
+module Values {
+    function wrong(wanted: string): bytes {
+        raise "a query's parameter is not what its place takes: ${wanted} is wanted";
+    }
+
+    function whole(n: int, bits: int): int {
+        const limit = bits == 16 ? 32_768 : bits == 32 ? 2_147_483_648 : 9_223_372_036_854_775_808;
+        if (n < -limit || n >= limit) {
+            raise "${n} does not fit in a Postgres ${bits == 16 ? "smallint" : bits == 32 ? "integer" : "bigint"}";
+        }
+        return n;
+    }
+
+    export function encode(kind: atom, v: unknown): unknown -> match (kind) {
+        #raw -> encode_raw(v),
+        #int8 -> encode_int8(v),
+        #int4 -> encode_int4(v),
+        #int2 -> encode_int2(v),
+        #bool -> encode_bool(v),
+        #float8 -> encode_float8(v),
+        #float4 -> encode_float4(v),
+        #numeric -> encode_numeric(v),
+        #uuid -> encode_uuid(v),
+        #date -> encode_date(v),
+        #timestamptz -> encode_timestamptz(v),
+        #json -> encode_json(v),
+        #jsonb -> [bytes[1], encode_json(v)],
+        #text_array -> encode_text_array(v),
+        _ -> raise "not a kind of value",
+    };
+
+    export function decode(kind: atom, data: bytes): unknown -> match (kind) {
+        // (A copy: the packet does not stay in memory with it.)
+        #raw -> binary.copy(data),
+        #int8 | #int4 | #int2 -> decode_int(data),
+        #bool -> data == bytes[1],
+        #float8 | #float4 -> decode_float(data),
+        #numeric -> Numeric.decode(data),
+        #uuid -> decode_uuid(data),
+        #date -> decode_date(data),
+        #timestamptz -> decode_timestamptz(data),
+        #json -> json.decode(data),
+        #jsonb -> decode_jsonb(data),
+        #text_array -> Arrays.decode(data),
+        _ -> raise "not a kind of value",
+    };
+
+    function encode_bool(v: unknown): bytes -> match (v) {
+        b: bool -> bytes[u8(b ? 1 : 0)],
+        _ -> wrong("a `bool`"),
+    };
+
+    function encode_int2(v: unknown): bytes -> match (v) {
+        n: int -> bytes[i16(whole(n, 16))],
+        _ -> wrong("an `int`"),
+    };
+    function encode_int4(v: unknown): bytes -> match (v) {
+        n: int -> bytes[i32(whole(n, 32))],
+        _ -> wrong("an `int`"),
+    };
+    function encode_int8(v: unknown): bytes -> match (v) {
+        n: int -> bytes[i64(whole(n, 64))],
+        _ -> wrong("an `int`"),
+    };
+    function decode_int(data: bytes): unknown -> match (data) {
+        bytes[i32(n)] -> n,
+        bytes[i64(n)] -> n,
+        bytes[i16(n)] -> n,
+        _ -> "not an int",
+    };
+
+    function encode_float4(v: unknown): bytes -> match (v) {
+        x: float -> bytes[f32(x)],
+        n: int -> bytes[f32(n)],
+        _ -> wrong("a `float`"),
+    };
+    function encode_float8(v: unknown): bytes -> match (v) {
+        x: float -> bytes[f64(x)],
+        n: int -> bytes[f64(n)],
+        _ -> wrong("a `float`"),
+    };
+    // (NaN and the infinities match no float.)
+    function decode_float(data: bytes): unknown -> match (data) {
+        bytes[f64(x)] -> x,
+        bytes[f32(x)] -> x,
+        _ -> "NaN or infinity",
+    };
+
+    function encode_numeric(v: unknown): bytes -> match (v) {
+        n: int -> Numeric.encode(Int.to_string(n)),
+        x: float -> Numeric.encode(Float.to_string(x)),
+        text: string -> Numeric.encode(text),
+        _ -> wrong("a number"),
+    };
+
+    // Text, bytes and enums; also the types whose binary form is given as it
+    // is (PostGIS's `geometry`), and those sent as their text.
+    function encode_raw(v: unknown): unknown {
+        if (!erlang.is_binary(v)) {
+            return wrong("a `string` or `bytes`");
+        }
+        return v;
+    }
+
+    function encode_uuid(v: unknown): bytes {
+        const text = match (v) {
+            s: string -> s,
+            _ -> "",
+        };
+        const plain = String.join(String.split(text, "-"), "");
+        return match (Bytes.from_hex(plain)) {
+            Ok(raw) if Bytes.size(raw) == 16 -> raw,
+            _ -> wrong("a uuid, as in \"9b2f0a9e-1c5e-4c8e-9a53-0d6b4f1c2d3e\","),
+        };
+    }
+    function decode_uuid(data: bytes): unknown -> match (data) {
+        bytes[bytes(a, 4), bytes(b, 2), bytes(c, 2), bytes(d, 2), bytes(e, 6)] ->
+            String.join([part in [a, b, c, d, e] -> Bytes.to_hex(part)], "-"),
+        _ -> "not a uuid",
+    };
+
+    // Days from 2000-01-01.
+    function encode_date(v: unknown): bytes -> match (v) {
+        d: Date -> bytes[i32(whole(d.diff_days(Date(2000, 1, 1)), 32))],
+        _ -> wrong("a `Date`"),
+    };
+    function decode_date(data: bytes): unknown -> match (data) {
+        bytes[i32(days)] if days >= -730_485 && days < 2_147_483_647 -> Date(2000, 1, 1).add_days(days),
+        _ -> "infinity, or before year 0",
+    };
+
+    // Microseconds from 2000-01-01T00:00:00Z. The part under a millisecond
+    // is cut off, as `DateTime.parse` does (also before 1970).
+    function encode_timestamptz(v: unknown): bytes -> match (v) {
+        t: DateTime -> bytes[i64(whole((t.unix_ms - 946_684_800_000) * 1000, 64))],
+        _ -> wrong("a `DateTime`"),
+    };
+    function decode_timestamptz(data: bytes): unknown -> match (data) {
+        bytes[i64(us)] if us > -9_223_372_036_854_775_808 && us < 9_223_372_036_854_775_807 ->
+            DateTime((us - ((us % 1000) + 1000) % 1000) / 1000 + 946_684_800_000),
+        _ -> "infinity",
+    };
+
+    function encode_json(v: unknown): unknown -> json.encode(v);
+    // jsonb's binary form is its version, 1, and the text.
+    function decode_jsonb(data: bytes): unknown -> match (data) {
+        bytes[u8(1), ...text] -> json.decode(text),
+        _ -> raise "not a jsonb of version 1",
+    };
+
+    function encode_text_array(v: unknown): unknown -> match (v) {
+        items: list<unknown> -> Arrays.encode(items),
+        _ -> wrong("a list"),
+    };
+}
+
+extern module binary {
+    unchecked function copy(data: bytes): bytes;
+}

@@ -1,0 +1,228 @@
+namespace PotionPostgres;
+
+extern elixir module Postgrex.TypeInfo as PostgresTypes {
+    struct TypeInfo(type: string, send: string, array_elem: int);
+}
+extern module erlang {
+    unchecked function iolist_size(data: unknown): int;
+}
+extern module persistent_term {
+    unchecked function put(key: atom, value: list<string>): atom;
+    unchecked function get(key: atom, default: list<string>): list<string>;
+}
+
+// The type module of a pool, `types:` of `Postgrex.start_link`: Postgrex
+// asks it how each Postgres type goes over the connection, and has it write
+// the parameters and read the rows.
+//
+// `Postgrex.Types.define` makes such a module from extensions, out of code
+// that takes seconds to compile when the program starts. This one is
+// written by hand instead: Potion's values with none of Elixir's (`Decimal`,
+// `~D[...]`) in between. Its four functions that Postgrex calls are not
+// documented by Postgrex, so potion.toml holds Postgrex to one minor
+// version, and db_tests/ goes through each of them.
+module Types {
+    // How a value is written and read: a name that `Values` knows, or for
+    // an array `(#array, [ElementOid], [Kind])`.
+    type Kind = atom | (atom, list<int>, list<Kind>);
+
+    // The types that are read as `bytes` are asked for by name when a
+    // connection first meets them, where only the module is known: so they
+    // are the program's, not one pool's.
+    export function add_binary(names: list<string>) {
+        const known = persistent_term.get(#potion_postgres_binary_types, []);
+        const all = List.sort(List.unique([...known, ...names]));
+        if (all != known) {
+            persistent_term.put(#potion_postgres_binary_types, all);
+        }
+    }
+
+    // ----- called by Postgrex -----
+
+    // The form (`#binary`, `#text`) and the kind of a type. `forms` is what
+    // may be answered: `#any`, or `#binary` for an array's elements. An
+    // array whose elements have only a text form is asked for again as
+    // `#text`.
+    export function find(info: TypeInfo, forms: atom): (atom, atom) | (atom, atom, list<int>) | #nil {
+        if (info.send == "array_send") {
+            return forms == #text ? (#text, #text_array) : (#super_binary, #array, [info.array_elem]);
+        }
+        const kind = binary_kind(info);
+        if (kind != #none) {
+            return forms == #text ? #nil : (#binary, kind);
+        }
+        return forms == #binary ? #nil : (#text, #raw);
+    }
+
+    // Any type that is not here has its text (`inet`, `interval`, pgvector's
+    // `vector`, what an extension makes).
+    function binary_kind(info: TypeInfo): atom -> match (info.send) {
+        "textsend" | "varcharsend" | "bpcharsend" | "citextsend" | "charsend" | "namesend" | "unknownsend" -> #raw,
+        "byteasend" | "enum_send" -> #raw,
+        "boolsend" -> #bool,
+        "int2send" -> #int2,
+        "int4send" -> #int4,
+        "int8send" -> #int8,
+        "float4send" -> #float4,
+        "float8send" -> #float8,
+        "numeric_send" -> #numeric,
+        "uuid_send" -> #uuid,
+        "date_send" -> #date,
+        "timestamptz_send" -> #timestamptz,
+        "json_send" -> #json,
+        "jsonb_send" -> #jsonb,
+        _ -> List.contains(persistent_term.get(#potion_postgres_binary_types, []), info.type) ? #raw : #none,
+    };
+
+    export function encode_params(params: list<unknown>, kinds: list<Kind>): list<unknown> | #error {
+        if (List.length(params) != List.length(kinds)) {
+            return #error;
+        }
+        return [(param, kind) in List.zip(params, kinds) -> sized(param, kind)];
+    }
+
+    // The rows in what has come so far, put before `rows` (the last row is
+    // the first of the list), and what is left: `#more` when a row, or what
+    // comes after the rows, is not all there, with how many bytes are
+    // missing (0: not known).
+    export function decode_rows(data: bytes, kinds: list<unknown>, rows: list<list<unknown>>): (#ok, list<list<unknown>>, bytes) | (#more, bytes, list<list<unknown>>, int) {
+        return match (data) {
+            // `D`, the size (its own 4 bytes in it), how many values.
+            bytes["D", i32(size), bytes(row, size - 4), ...rest] -> decode_rows(rest, kinds, [read_row(row, kinds), ...rows]),
+            bytes["D", i32(size), ..._] -> (#more, data, rows, size + 1 - Bytes.size(data)),
+            bytes["D", ..._] | bytes[] -> (#more, data, rows, 0),
+            _ -> (#ok, rows, data),
+        };
+    }
+
+    // A row of texts: Postgrex's own queries about types.
+    export function decode_simple(data: bytes): list<unknown> -> match (data) {
+        bytes[i32(size), bytes(text, size), ...rest] -> [Values.decode(#raw, text), ...decode_simple(rest)],
+        // (Postgrex wants Elixir's `nil` here.)
+        bytes[i32(-1), ...rest] -> [#nil, ...decode_simple(rest)],
+        _ -> [],
+    };
+
+    // ----- values -----
+
+    // A value with its length before it; NULL is the length -1.
+    function sized(value: unknown, kind: Kind): unknown {
+        if (value == #none) {
+            return bytes[i32(-1)];
+        }
+        const data = match (kind) {
+            (_, [oid], [element]) -> encode_array(value, oid, element),
+            k: atom -> Values.encode(k, value),
+            _ -> raise "not a kind of value",
+        };
+        return [bytes[i32(erlang.iolist_size(data))], data];
+    }
+
+    function read_row(row: bytes, kinds: list<unknown>): list<unknown> -> match (row) {
+        bytes[u16(_), ...values] -> read_values(values, kinds),
+        _ -> raise "not a row",
+    };
+
+    function read_values(data: bytes, kinds: list<unknown>): list<unknown> -> match (kinds) {
+        [] -> [],
+        [kind, ...others] -> match (data) {
+            bytes[i32(size), bytes(value, size), ...rest] -> [read(value, kind), ...read_values(rest, others)],
+            bytes[i32(-1), ...rest] -> [#none, ...read_values(rest, others)],
+            _ -> raise "not a row",
+        },
+    };
+
+    // A column's kind comes with the modifiers of its type at the end (the
+    // 2 of `numeric(10, 2)`), which nothing here needs.
+    function read(data: bytes, kind: unknown): unknown -> match (kind) {
+        (#array, _, [element], _) | (#array, _, [element]) -> decode_array(data, element),
+        (k: atom, _) -> Values.decode(k, data),
+        k: atom -> Values.decode(k, data),
+        _ -> raise "not a kind of value",
+    };
+
+    // ----- arrays -----
+
+    // An array: how many dimensions, whether it has NULLs (not looked at),
+    // the elements' type, the length and first index of each dimension, and
+    // the elements.
+    function encode_array(value: unknown, oid: int, element: Kind): unknown {
+        const items = match (value) {
+            found: list<unknown> -> found,
+            _ -> raise "a query's parameter is not what its place takes: a list is wanted",
+        };
+        const lengths = dimensions(items, nests(element));
+        return [
+            bytes[i32(List.length(lengths)), i32(0), u32(oid)],
+            [n in lengths -> bytes[i32(n), i32(1)]],
+            elements(items, lengths, element),
+        ];
+    }
+
+    // Whether a list among the elements is a dimension of the array: not of
+    // JSON, where it is a value, nor of a domain over an array.
+    function nests(element: Kind): bool -> match (element) {
+        #json | #jsonb -> false,
+        _: atom -> true,
+        _ -> false,
+    };
+
+    function dimensions(items: list<unknown>, nested: bool): list<int> -> match (items) {
+        [(first: list<unknown>), ..._] if nested -> [List.length(items), ...dimensions(first, true)],
+        _ -> [List.length(items)],
+    };
+
+    function elements(items: list<unknown>, lengths: list<int>, element: Kind): list<unknown> {
+        const [length, ...inner] = lengths else {
+            return [];
+        };
+        if (List.length(items) != length) {
+            raise "the lists in a list must be of one length to be a Postgres array";
+        }
+        if (inner == []) {
+            return [item in items -> sized(item, element)];
+        }
+        return [item in items -> match (item) {
+            row: list<unknown> -> elements(row, inner, element),
+            _ -> raise "the lists in a list must be of one length to be a Postgres array",
+        }];
+    }
+
+    function decode_array(data: bytes, element: unknown): list<unknown> -> match (data) {
+        bytes[i32(count), i32(_), u32(_), bytes(dims, count * 8), ...values] -> {
+            const (items, _) = read_elements(values, lengths_of(dims), element);
+            return items;
+        },
+        _ -> raise "not an array",
+    };
+
+    function lengths_of(dims: bytes): list<int> -> match (dims) {
+        bytes[i32(length), i32(_), ...rest] -> [length, ...lengths_of(rest)],
+        _ -> [],
+    };
+
+    function read_elements(data: bytes, lengths: list<int>, element: unknown): (list<unknown>, bytes) -> match (lengths) {
+        [] -> ([], data),
+        [length] -> read_items(data, length, element, []),
+        [length, ...inner] -> read_lists(data, length, inner, element, []),
+    };
+
+    function read_items(data: bytes, left: int, element: unknown, items: list<unknown>): (list<unknown>, bytes) {
+        if (left == 0) {
+            return (List.reverse(items), data);
+        }
+        return match (data) {
+            bytes[i32(size), bytes(value, size), ...rest] -> read_items(rest, left - 1, element, [read(value, element), ...items]),
+            bytes[i32(-1), ...rest] -> read_items(rest, left - 1, element, [#none, ...items]),
+            _ -> raise "not an array",
+        };
+    }
+
+    function read_lists(data: bytes, left: int, inner: list<int>, element: unknown, items: list<unknown>): (list<unknown>, bytes) {
+        if (left == 0) {
+            return (List.reverse(items), data);
+        }
+        const (item, rest) = read_elements(data, inner, element);
+        return read_lists(rest, left - 1, inner, element, [item, ...items]);
+    }
+}
