@@ -8178,7 +8178,7 @@ module M {
         ("function f(x: #open | string): string -> Json.encode(x);", "look alike in JSON (both strings)"),
         ("function f(x: (int) => int): string -> Json.encode(x);", "has no JSON form"),
         ("function f(x: regex): string -> Json.encode(x);", "has no JSON form"),
-        ("function f<T>(x: T): string -> Json.encode(x);", "not the type parameter `T`"),
+        ("function f<T>(x: T): string -> Json.encode(x);", "cannot read or write a `T`, which may be any type: write `<T: json>`"),
         ("function f(): bool -> Json.decode(\"1\") == (#ok, 1);", "give it by hand, as in `Json.decode<...>(...)`"),
         ("function f(): int -> List.length<int, int>([]);", "takes 1 type argument(s), `<T>`, and 2 were given"),
         ("function f(): int -> Int.abs<int>(1);", "is not generic"),
@@ -8193,6 +8193,182 @@ module M {
     let src = "struct Cat(name: string) {}\nstruct Dog(name: string) {}\nmodule Q { export function f(x: Cat | Dog): string -> Json.encode(x); }";
     let message = compile_error(&[("Q.potion", src)], &potion::Options::default());
     assert!(message.contains("look alike in JSON (both objects)"), "{message}");
+}
+
+#[test]
+fn json_constraint() {
+    // `<T: json>`: the call passes how to read and write its `T`, as the
+    // last argument.
+    let src = r#"
+interface Money for T {
+    function empty(): T;
+    function cents(m: T): int;
+}
+
+struct Euro(amount: int): Money {
+    export function empty(): Euro -> Euro(0);
+    export function cents(e: Euro): int -> e.amount;
+}
+
+struct Request(body: string);
+struct Response(status: int, body: string);
+struct HttpError(status: int, message: string);
+struct User(name: string, age: int = 0);
+struct Box<A>(label: string, value: Option<A>);
+struct Store(name: string) {
+    export function put<T: json>(s: Store, value: T): string -> "${s.name}:${Json.encode(value)}";
+}
+
+module M {
+    type Nested = #null | list<Nested>;
+
+    export function body<T: json>(req: Request): Result<T, HttpError> {
+        return match (Json.decode<T>(req.body)) {
+            (#ok, value) -> Ok(value),
+            (#error, why) -> Error(HttpError(400, why)),
+        };
+    }
+
+    export function json<T: json>(value: T, status: int = 200): Response -> Response(status, body: Json.encode(value));
+
+    export function write<T: json>(value: T): string -> Json.encode(value);
+
+    // Passed on, in a list and in a struct.
+    export function twice<T: json>(value: T): string -> "${write(value)} ${write([value])} ${json(Box("b", Ok(value))).body}";
+
+    export function maybe<T: json>(value: Option<T>): string -> Json.encode(value);
+
+    export function boxed<T: json>(text: string): Result<Box<T>, string> -> Json.decode<Box<T>>(text);
+
+    export function keyed<T: json>(text: string): Result<map<string, list<T>>, string> -> Json.decode<map<string, list<T>>>(text);
+
+    export function numbers<N: number>(xs: list<N>): string -> Json.encode(xs);
+
+    export function zero<T: Money & json>(sample: T): string -> "${Json.encode(T.empty())} ${sample.cents()}";
+
+    export inline function quick<T: json>(value: T): string -> Json.encode([value]);
+
+    // In a loop, a `match` arm, a lambda and a spawn block.
+    export function each<T: json>(xs: list<T>): list<string> {
+        let out: list<string> = [];
+        for (const x in xs) {
+            out = [Json.encode(x), ...out];
+        }
+        return [...out, ...List.map(xs, (x) => Json.encode([x]))];
+    }
+
+    export function pick<T: json>(v: Option<T>, text: string): string {
+        return match (v) {
+            #none -> match (Json.decode<T>(text)) {
+                (#ok, x) -> Json.encode(x),
+                (#error, e) -> e,
+            },
+            (#ok, x) -> Json.encode([x]),
+        };
+    }
+
+    export function later<T: json>(v: T): string receives string {
+        const me = self();
+        spawn {
+            send(me, Json.encode(v));
+        }
+        return receive { s -> s };
+    }
+
+    export function all(): list<bool> receives string {
+        const s = Store("db");
+        return [
+            body<User>(Request("{\"name\": \"Ada\", \"age\": 36}")) == Ok(User("Ada", 36)),
+            body<User>(Request("{\"name\": 3}")) == Error(HttpError(400, "name: expected string, found int")),
+            body<list<int>>(Request("[1, 2]")) == Ok([1, 2]),
+            json([1, 2]) == Response(200, "[1,2]"),
+            json(User("Bo"), 201) == Response(201, "{\"name\":\"Bo\",\"age\":0}"),
+            twice(7) == "7 [7] {\"label\":\"b\",\"value\":7}",
+            maybe(Ok("x")) == "\"x\"",
+            maybe<string>(#none) == "null",
+            boxed<int>("{\"label\": \"a\"}") == Ok(Box<int>("a", #none)),
+            boxed<int>("{\"label\": \"c\", \"value\": \"no\"}") == Error("value: expected int or null, found string"),
+            keyed<float>("{\"a\": [1, 2.5]}") == Ok({"a": [1.0, 2.5]}),
+            numbers([1.5, 2.0]) == "[1.5,2.0]",
+            numbers<int64>([3]) == "[3]",
+            zero(Euro(5)) == "{\"amount\":0} 5",
+            quick("q") == "[\"q\"]",
+            s.put({"a": true}) == "db:{\"a\":true}",
+            List.map([1, 2], write) == ["1", "2"],
+            each([1, 2]) == ["2", "1", "[1]", "[2]"],
+            pick<int>(#none, "5") == "5",
+            pick(Ok("a"), "") == "[\"a\"]",
+            later(#null) == "null",
+            write<Json>({"k": [1, 2.5, #null]}) == "{\"k\":[1,2.5,null]}",
+        ];
+    }
+
+    // `null` would mean two things: known when the call runs.
+    export function nullable_twice(): string -> maybe<Option<int>>(Ok(#none));
+
+    export function json_twice(): string -> maybe<Json>(Ok(#null));
+
+    export function nested_twice(): string -> maybe<Nested>(Ok(#null));
+}
+"#;
+    let dir = out_dir("json_constraint");
+    let outs = build_bodies(&[("M.potion", src)], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    if have_erlang() {
+        assert_erlang(
+            &dir,
+            &[
+                "lists:all(fun(X) -> X end, 'Potion.M':all())",
+                "length('Potion.M':all()) =:= 22",
+                // The description is the last argument, after the defaults.
+                "'Potion.M':write([1, 2], {list, int}) =:= <<\"[1,2]\">>",
+                "erlang:function_exported('Potion.M', json, 2) andalso erlang:function_exported('Potion.M', json, 3)",
+                "try 'Potion.M':nullable_twice() of _ -> false catch error:{json_null_twice, {option, int}} -> true end",
+                "try 'Potion.M':json_twice() of _ -> false catch error:{json_null_twice, _} -> true end",
+                "try 'Potion.M':nested_twice() of _ -> false catch error:{json_null_twice, _} -> true end",
+            ],
+        );
+    }
+    let errors = [
+        // At the call: types with no JSON form.
+        ("function w<T: json>(v: T): string -> Json.encode(v);\nfunction f(p: pid<int>): string -> w(p);", "`w` cannot read or write a `pid<int>`: it has no JSON form (`w` takes a `T: json`)"),
+        ("function w<T: json>(v: T): string -> Json.encode(v);\nfunction f(p: pid<int>): string -> w<pid<int>>(p);", "cannot read or write a `pid<int>`"),
+        ("function w<T: json>(v: T): string -> Json.encode(v);\nfunction f(xs: Iterable<int>): string -> w(xs);", "cannot read or write an `Iterable<int>`: it may be a stream"),
+        ("function w<T: json>(v: T): string -> Json.encode(v);\nfunction f(x: atom): string -> w(x);", "cannot read or write an `atom`"),
+        ("function w<T: json>(v: T): string -> Json.encode(v);\nfunction f(): string -> w([]);", "cannot tell what `T` is in this call of `w`: it is `list<?>`"),
+        ("function r<T: json>(t: string): Result<T, string> -> Json.decode<T>(t);\nfunction f(): bool -> r(\"1\") == Ok(1);", "cannot tell what `T` is in this call of `r`"),
+        // Passed on, a `T` needs the constraint too.
+        ("function w<T: json>(v: T): string -> Json.encode(v);\nfunction f<U>(v: U): string -> w(v);", "`w` cannot read or write a `U`, which may be any type: write `<U: json>`"),
+        ("function f<T>(v: list<T>): string -> Json.encode(v);", "cannot read or write a `T`, which may be any type: write `<T: json>`"),
+        // The constraint itself.
+        ("function f<T: number & json>(v: T): string -> Json.encode(v);", "`number` is `int`, `int64` or `float`, which have a JSON form already: write `<T: number>`"),
+        ("function f<T: json & json>(v: T): string -> Json.encode(v);", "`json` is listed twice in the constraints of `T`"),
+        ("function f<T: json>(v: T): int -> T.size(v);", "`T: json` says only that a `T` has a JSON form, so it has no functions"),
+        ("function f<T: json>(v: T): int -> v.size();", "`.size(...)` calls a function of a struct, and `T` is not one"),
+    ];
+    for (body, expected) in errors {
+        let src = format!("module Q {{ {body}\n export function z(): int {{ return 0; }} }}");
+        let message = compile_error(&[("Q.potion", &src)], &potion::Options::default());
+        assert!(message.contains(expected), "{body}\n  wanted: {expected}\n  got: {message}");
+    }
+    // An extern struct lists only some of its fields.
+    let src = "extern elixir module Foo.Bar { struct Baz(a: int); }\nmodule Q { function w<T: json>(v: T): string -> Json.encode(v);\n export function f(b: Baz): string -> w(b); }";
+    let message = compile_error(&[("Q.potion", src)], &potion::Options::default());
+    assert!(message.contains("an extern struct lists only some of its fields"), "{message}");
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // The example.
+    let dir = out_dir("json_bodies");
+    let outs = build_bodies(&[("JsonBodies.potion", &read_example("JsonBodies.potion"))], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.JsonBodies':demo() =:= [<<\"201 {\\\"name\\\":\\\"Ada\\\",\\\"email\\\":\\\"ada@example.com\\\",\\\"plan\\\":\\\"free\\\"}\">>, <<\"400 {\\\"status\\\":400,\\\"message\\\":\\\"/signup: email: expected string, found nothing (the field is missing)\\\"}\">>, <<\"200 {\\\"items\\\":[{\\\"name\\\":\\\"tea\\\",\\\"price\\\":2.5},{\\\"name\\\":\\\"cake\\\",\\\"price\\\":4.0}],\\\"next\\\":2}\">>, <<\"200 {\\\"items\\\":[\\\"a\\\",\\\"b\\\"],\\\"next\\\":null}\">>, <<\"200 3\">>, <<\"404 null\">>]",
+        ],
+    );
 }
 
 #[test]

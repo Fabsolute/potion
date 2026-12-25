@@ -1,7 +1,9 @@
 %% `Json.decode<T>(text)` and `Json.encode(value)` (lib/Json.potion).
 %%
 %% The compiler turns each call into a call of decode/2 or encode/2 with a
-%% description of the concrete type, a constant term:
+%% description of the concrete type, a constant term (or, in a function
+%% with `<T: json>`, one built from the description of `T` the call passed;
+%% option/1 and number/1 help there):
 %%
 %%   int | int64 | float | bool | string | null | json | date | datetime
 %%   {list, D} | {map, D} | {option, D}
@@ -15,7 +17,7 @@
 %% The compiler embeds this module as abstract format (json.forms, made
 %% from this file; tests/beam.rs checks the two agree).
 -module('Potion.json@').
--export([decode/2, encode/2]).
+-export([decode/2, encode/2, option/1, number/1]).
 
 -define(INT64_MIN, -9223372036854775808).
 -define(INT64_MAX, 9223372036854775807).
@@ -39,6 +41,21 @@ decode(Text, D) ->
         error:{invalid_byte, Byte} -> {error, iolist_to_binary(["invalid JSON: unexpected ", byte_text(Byte)])};
         error:{unexpected_sequence, Bytes} -> {error, iolist_to_binary(["invalid JSON: unexpected `", Bytes, "`"])}
     end.
+
+%% `Option<T>` of a `T: json`, whose description the call passed: `null`
+%% would mean two things if a `T` may be `null` itself (an `Option`, `Json`),
+%% which the compiler cannot tell there.
+option(D) ->
+    case lists:member(null, kinds(D)) of
+        true -> erlang:error({json_null_twice, D});
+        false -> {option, D}
+    end.
+
+%% A `T: number`, from what the call passed for it (see 'Potion.num@'):
+%% `0` for an `int`, `0.0` for a `float`, `int64`.
+number(T) when is_integer(T) -> int;
+number(T) when is_float(T) -> float;
+number(int64) -> int64.
 
 blank(<<C, Rest/binary>>) when C =:= $\s; C =:= $\t; C =:= $\n; C =:= $\r -> blank(Rest);
 blank(<<>>) -> true;

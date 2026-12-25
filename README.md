@@ -107,6 +107,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Constraints.potion](examples/Constraints.potion) | Constraints on type parameters: `<T: number>` arithmetic and casts, `<T: Money>` with `T.empty()` and `m.add(x)`, `<T: Money & Named>` |
 | [examples/ServerInterfaces.potion](examples/ServerInterfaces.potion) | Interfaces and servers: `interface Store for server { call ...; cast ...; }`, a server implementing an ordinary interface, `list<Describe>` of structs and servers |
 | [examples/JsonData.potion](examples/JsonData.potion) | JSON: `Json.decode<list<Customer>>(text)` with errors naming the place, `Json.encode(value)`, free-form `Json`; explicit type arguments `f<T>(...)` |
+| [examples/JsonBodies.potion](examples/JsonBodies.potion) | `<T: json>`: one `body<T>` reads a request's body as any type with a JSON form, `json<T>` writes one with a default status, `T` passed on, `Page<T>` and `Option<T>` of it |
 | [examples/Regexes.potion](examples/Regexes.potion) | regular expressions: `r"(\d+)"` literals checked at build time, flags (`r"^tea"i`), `Regex.find_all` / `captures` / `replace` / `split`, `Regex.parse` |
 | [examples/Files.potion](examples/Files.potion) | `File` and `Path`: reading, changing and writing a file back through a temporary file removed by `defer`, listing a folder, `FileError` values |
 | [examples/Defer.potion](examples/Defer.potion) | `defer`: cleanup when a block ends (`return`, `?`, `break`/`continue`, errors), every round of a loop, reverse order, `as const` |

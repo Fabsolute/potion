@@ -3022,17 +3022,29 @@ impl Parser {
                 if !self.allow_bounds {
                     return Err(CompileError::new("only a function's type parameters have constraints (`function f<T: number>(...)`)", span));
                 }
-                let mut bound = Bound { param: n, number: false, interfaces: Vec::new(), span };
+                let mut bound = Bound { param: n, number: false, json: false, interfaces: Vec::new(), span };
                 loop {
                     if self.word("number") {
                         self.advance();
                         bound.number = true;
+                    } else if self.word("json") {
+                        if bound.json {
+                            return Err(CompileError::new(format!("`json` is listed twice in the constraints of `{}`", bound.param), self.span()));
+                        }
+                        self.advance();
+                        bound.json = true;
                     } else {
                         bound.interfaces.push(self.ty_one()?);
                     }
                     if !self.eat(&Tok::Amp) {
                         break;
                     }
+                }
+                if bound.number && bound.json {
+                    return Err(CompileError::new(
+                        format!("`number` is `int`, `int64` or `float`, which have a JSON form already: write `<{}: number>`", bound.param),
+                        span,
+                    ));
                 }
                 if bound.number && !bound.interfaces.is_empty() {
                     return Err(CompileError::new("`number` is `int`, `int64` or `float`, which implement no interfaces: it stands alone", span));

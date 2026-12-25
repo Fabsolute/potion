@@ -1,0 +1,62 @@
+// `<T: json>`: a type parameter whose type has a JSON form. Inside,
+// `Json.decode<T>` and `Json.encode` work on a `T`; each call passes how to
+// read and write the type it gives, so one function serves them all.
+// Run: potion run examples/JsonBodies.potion demo
+
+struct Request(path: string, body: string);
+
+struct Response(status: int, body: string);
+
+struct HttpError(status: int, message: string);
+
+struct Signup(name: string, email: string, plan: #free | #pro = #free);
+
+struct Item(name: string, price: float);
+
+struct Page<A>(items: list<A>, next: Option<int>);
+
+module JsonBodies {
+    // The request's body as a `T`, or a 400 that says what is wrong.
+    export function body<T: json>(req: Request): Result<T, HttpError> {
+        return match (Json.decode<T>(req.body)) {
+            (#ok, value) -> Ok(value),
+            (#error, why) -> Error(HttpError(400, "${req.path}: ${why}")),
+        };
+    }
+
+    // A response with the value as JSON.
+    export function json<T: json>(value: T, status: int = 200): Response -> Response(status, body: Json.encode(value));
+
+    // `T` passed on: `json` needs it to be `json` too. `Page<T>` and
+    // `list<T>` have a JSON form when `T` has one.
+    export function page<T: json>(items: list<T>, size: int): Response {
+        const next: Option<int> = List.length(items) > size ? Ok(size) : #none;
+        return json(Page(List.take(items, size), next));
+    }
+
+    // `null` for `#none`. (A `T` that may be `null` itself, an
+    // `Option<int>`, would make `null` mean two things: that stops the
+    // process when the call runs.)
+    export function found<T: json>(value: Option<T>): Response -> json(value, value == #none ? 404 : 200);
+
+    export function signup(req: Request): Response {
+        return match (body<Signup>(req)) {
+            (#ok, s) -> json(s, 201),
+            (#error, e) -> json(e, e.status),
+        };
+    }
+
+    function shown(r: Response): string -> "${r.status} ${r.body}";
+
+    export function demo(): list<string> {
+        const responses = [
+            signup(Request("/signup", "{\"name\": \"Ada\", \"email\": \"ada@example.com\"}")),
+            signup(Request("/signup", "{\"name\": \"Bo\"}")),
+            page([Item("tea", 2.5), Item("cake", 4.0), Item("jam", 3.0)], 2),
+            page(["a", "b"], 5),
+            found(Ok(3)),
+            found<Item>(#none),
+        ];
+        return List.map(responses, shown);
+    }
+}

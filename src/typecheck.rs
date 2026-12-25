@@ -1484,6 +1484,10 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
                 if needs_hidden(&b, others) {
                     f.params.push(Param { name: hidden_param(&b.param), ty: Type::Var(b.param.clone()), span: b.span, default: None, label: None });
                 }
+                // How a `T: json` is read and written (any term on the BEAM).
+                if b.json {
+                    f.params.push(Param { name: json_param(&b.param), ty: Type::Var("_".into()), span: b.span, default: None, label: None });
+                }
             }
         }
         BOUNDS.with(|b| b.borrow_mut().clear());
@@ -1507,7 +1511,7 @@ fn check_bounds(f: &Function) -> Result<()> {
         for (k, t) in b.interfaces.iter().enumerate() {
             if !matches!(t, Type::Interface(..)) {
                 return Err(CompileError::new(
-                    format!("`{t}` is not an interface: a constraint is `number` or interfaces, as in `<{}: Shape & Named>`", b.param),
+                    format!("`{t}` is not an interface: a constraint is `number`, `json` or interfaces, as in `<{}: Shape & Named>`", b.param),
                     b.span,
                 ));
             }
@@ -4008,6 +4012,12 @@ impl FnCtx<'_> {
         if b.number {
             return Err(CompileError::new(format!("`{v}` is a number (`int`, `int64` or `float`): it has no functions `{v}.{f}`"), span));
         }
+        if b.interfaces.is_empty() {
+            return Err(CompileError::new(
+                format!("`{v}: json` says only that a `{v}` has a JSON form, so it has no functions: add an interface, as in `<{v}: json & Shape>`"),
+                span,
+            ));
+        }
         for t in &b.interfaces {
             let Type::Interface(i, args) = t else { continue };
             let Some(iface) = self.others.get(i.as_str()) else { continue };
@@ -6312,7 +6322,7 @@ impl FnCtx<'_> {
         let list = |items: Vec<Expr>| Expr::new(ExprKind::List(items), span);
         let none = |why: &str| -> Result<Expr> {
             let why = if why.is_empty() { String::new() } else { format!(" ({why})") };
-            Err(CompileError::new(format!("`{what}` cannot read or write a `{t}`: it has no JSON form{why}"), span))
+            Err(CompileError::new(format!("`{what}` cannot read or write {} `{t}`: it has no JSON form{why}", a_or_an(&t.to_string())), span))
         };
         Ok(match t {
             Type::Int => atom("int"),
@@ -6392,10 +6402,20 @@ impl FnCtx<'_> {
                 if members.len() == 2 && members.iter().any(is_ok) && members.contains(&Type::AtomLit("none".into())) {
                     let Some(Type::Tuple(ts)) = members.iter().find(|m| is_ok(m)) else { unreachable!() };
                     let inner = self.json_spec(&ts[1], stack, what, span)?;
+                    // Whether a `T: json` may be `null` is known when the
+                    // call runs: the JSON runtime checks it there.
+                    if json_open(&ts[1], &mut Vec::new()).is_some() {
+                        return Ok(spec_term(ExprKind::ExternCall(ExternCall { module: crate::codegen::JSON_MODULE.into(), function: "option".into(), args: vec![inner], check: false, rust: None }), span));
+                    }
                     if json_kinds(&ts[1]).contains(&"null") {
                         return none("`null` would mean two things: an `Option` of a type that is already `null`");
                     }
                     return Ok(tuple(vec![atom("option"), inner]));
+                }
+                // A member whose JSON kinds a `T: json` decides could look
+                // like the others.
+                if let Some(v) = members.iter().find_map(|m| json_open(m, &mut Vec::new())) {
+                    return none(&format!("what `{v}` is decides whether its members look alike in JSON: write an `Option<{v}>`, or a struct with a field of type `{v}`"));
                 }
                 let mut atoms = Vec::new();
                 let mut others = Vec::new();
@@ -6433,9 +6453,16 @@ impl FnCtx<'_> {
                     tuple(vec![atom("union"), list(specs)])
                 }
             }
+            // `T: json`: what the call passed.
+            Type::Var(v) if bound_of(v).is_some_and(|b| b.json) => spec_term(ExprKind::Var(json_param(v)), span),
+            // `T: number`: what it is, as the JSON runtime describes it.
+            Type::Var(v) if bound_of(v).is_some_and(|b| b.number) => {
+                let what_t = spec_term(ExprKind::Var(hidden_param(v)), span);
+                spec_term(ExprKind::ExternCall(ExternCall { module: crate::codegen::JSON_MODULE.into(), function: "number".into(), args: vec![what_t], check: false, rust: None }), span)
+            }
             Type::Var(v) => {
                 return Err(CompileError::new(
-                    format!("`{what}` needs a concrete type, not the type parameter `{v}`: the compiler writes the reader or the writer for the type at the call"),
+                    format!("`{what}` cannot read or write a `{v}`, which may be any type: write `<{v}: json>`, so that the call gives how to read and write it"),
                     span,
                 ))
             }
@@ -6547,7 +6574,7 @@ impl FnCtx<'_> {
             }
             let need = needs_hidden(b, self.others);
             let Some(t) = bound.get(&b.param).filter(|t| **t != Type::Void) else {
-                if need || b.number {
+                if need || b.number || b.json {
                     return Err(CompileError::new(
                         format!("cannot tell what `{}` is in this call of `{name}`: give it by hand, as in `{name}<...>(...)`", b.param),
                         span,
@@ -6556,107 +6583,129 @@ impl FnCtx<'_> {
                 continue;
             };
             let p = &b.param;
-            let value = if b.number {
-                match t {
-                    Type::Int => ExprKind::Int("0".into()),
-                    Type::Float => ExprKind::Float("0.0".into()),
-                    Type::Int64 => ExprKind::Atom("int64".into()),
-                    Type::Var(v) if bound_of(v).is_some_and(|c| c.number) => ExprKind::Var(hidden_param(v)),
-                    Type::Var(v) => {
-                        return Err(CompileError::new(format!("`{name}` needs `{p}` to be a number, and `{v}` may be any type: write `<{v}: number>`"), span));
-                    }
-                    _ => return Err(CompileError::new(format!("`{name}` needs `{p}` to be a number (`int`, `int64` or `float`), and here it is `{t}`"), span)),
+            // (`None`: nothing to pass for what `T` is.)
+            let value: Option<ExprKind> = 'value: {
+                if b.interfaces.is_empty() && !b.number {
+                    break 'value None;
                 }
-            } else {
-                let wants: Vec<Type> = b
-                    .interfaces
-                    .iter()
-                    .map(|i| i.subst(&|n| bound.get(n).cloned()).map_err(|m| CompileError::new(m, span)))
-                    .collect::<Result<_>>()?;
-                let shown = |w: &Type| w.to_string();
-                match t {
-                    Type::Struct(st, sargs) => {
-                        for w in &wants {
-                            let Type::Interface(i, iargs) = w else { continue };
-                            let ok = implemented(st, sargs, i).is_some_and(|zs| zs.iter().zip(iargs).all(|(z, a)| *a == Type::Void || z == a || widens(a, z, &mut Vec::new())));
-                            if !ok {
-                                let short = st.rsplit('.').next().unwrap_or(st);
-                                return Err(CompileError::new(format!("`{name}` needs `{p}` to implement `{}`, and `{short}` does not", shown(w)), span));
+                Some(if b.number {
+                    match t {
+                        Type::Int => ExprKind::Int("0".into()),
+                        Type::Float => ExprKind::Float("0.0".into()),
+                        Type::Int64 => ExprKind::Atom("int64".into()),
+                        Type::Var(v) if bound_of(v).is_some_and(|c| c.number) => ExprKind::Var(hidden_param(v)),
+                        Type::Var(v) => {
+                            return Err(CompileError::new(format!("`{name}` needs `{p}` to be a number, and `{v}` may be any type: write `<{v}: number>`"), span));
+                        }
+                        _ => return Err(CompileError::new(format!("`{name}` needs `{p}` to be a number (`int`, `int64` or `float`), and here it is `{t}`"), span)),
+                    }
+                } else {
+                    let wants: Vec<Type> = b
+                        .interfaces
+                        .iter()
+                        .map(|i| i.subst(&|n| bound.get(n).cloned()).map_err(|m| CompileError::new(m, span)))
+                        .collect::<Result<_>>()?;
+                    let shown = |w: &Type| w.to_string();
+                    match t {
+                        Type::Struct(st, sargs) => {
+                            for w in &wants {
+                                let Type::Interface(i, iargs) = w else { continue };
+                                let ok = implemented(st, sargs, i).is_some_and(|zs| zs.iter().zip(iargs).all(|(z, a)| *a == Type::Void || z == a || widens(a, z, &mut Vec::new())));
+                                if !ok {
+                                    let short = st.rsplit('.').next().unwrap_or(st);
+                                    return Err(CompileError::new(format!("`{name}` needs `{p}` to implement `{}`, and `{short}` does not", shown(w)), span));
+                                }
                             }
+                            ExprKind::Atom(crate::codegen::struct_atom(st))
                         }
-                        ExprKind::Atom(crate::codegen::struct_atom(st))
-                    }
-                    Type::Interface(i, _) => {
-                        let short = i.rsplit('.').next().unwrap_or(i);
-                        if wants.len() != 1 || wants[0] != *t {
-                            return Err(CompileError::new(
-                                format!("`{name}` needs `{p}` to implement {}, and a `{t}` value may be any struct that implements `{short}`", wants.iter().map(|w| format!("`{w}`")).collect::<Vec<_>>().join(" and ")),
-                                span,
-                            ));
-                        }
-                        if !on_values(i, self.others) {
-                            return Err(CompileError::new(
-                                format!(
-                                    "`{p}` of `{name}` cannot be `{t}` itself: not every function of `{short}` can be called on a `{short}` value (one has no `{short}` first, or a second one), so a struct is needed"
-                                ),
-                                span,
-                            ));
-                        }
-                        continue;
-                    }
-                    // A server that implements them: its functions all take
-                    // the `T` first, so nothing more is passed.
-                    Type::Server(st) if matches!(&**st, Type::Struct(..)) => {
-                        let Type::Struct(sn, sargs) = &**st else { unreachable!() };
-                        let short = sn.rsplit('.').next().unwrap_or(sn);
-                        for w in &wants {
-                            let Type::Interface(i, iargs) = w else { continue };
-                            if !implemented(sn, sargs, i).is_some_and(|zs| zs == *iargs) {
-                                return Err(CompileError::new(format!("`{name}` needs `{p}` to implement `{}`, and server `{short}` does not", shown(w)), span));
+                        Type::Interface(i, _) => {
+                            let short = i.rsplit('.').next().unwrap_or(i);
+                            if wants.len() != 1 || wants[0] != *t {
+                                return Err(CompileError::new(
+                                    format!("`{name}` needs `{p}` to implement {}, and a `{t}` value may be any struct that implements `{short}`", wants.iter().map(|w| format!("`{w}`")).collect::<Vec<_>>().join(" and ")),
+                                    span,
+                                ));
                             }
+                            if !on_values(i, self.others) {
+                                return Err(CompileError::new(
+                                    format!(
+                                        "`{p}` of `{name}` cannot be `{t}` itself: not every function of `{short}` can be called on a `{short}` value (one has no `{short}` first, or a second one), so a struct is needed"
+                                    ),
+                                    span,
+                                ));
+                            }
+                            break 'value None;
                         }
-                        if need {
-                            return Err(CompileError::new(format!("`{p}` of `{name}` cannot be a server: a function of its interfaces takes no `{p}` first"), span));
+                        // A server that implements them: its functions all take
+                        // the `T` first, so nothing more is passed.
+                        Type::Server(st) if matches!(&**st, Type::Struct(..)) => {
+                            let Type::Struct(sn, sargs) = &**st else { unreachable!() };
+                            let short = sn.rsplit('.').next().unwrap_or(sn);
+                            for w in &wants {
+                                let Type::Interface(i, iargs) = w else { continue };
+                                if !implemented(sn, sargs, i).is_some_and(|zs| zs == *iargs) {
+                                    return Err(CompileError::new(format!("`{name}` needs `{p}` to implement `{}`, and server `{short}` does not", shown(w)), span));
+                                }
+                            }
+                            if need {
+                                return Err(CompileError::new(format!("`{p}` of `{name}` cannot be a server: a function of its interfaces takes no `{p}` first"), span));
+                            }
+                            break 'value None;
                         }
-                        continue;
-                    }
-                    Type::Var(v) => {
-                        let have = bound_of(v).map(|c| c.interfaces).unwrap_or_default();
-                        if let Some(w) = wants.iter().find(|w| !have.contains(w)) {
-                            return Err(CompileError::new(format!("`{name}` needs `{p}` to implement `{w}`: write `<{v}: {w}>`"), span));
+                        Type::Var(v) => {
+                            let have = bound_of(v).map(|c| c.interfaces).unwrap_or_default();
+                            if let Some(w) = wants.iter().find(|w| !have.contains(w)) {
+                                return Err(CompileError::new(format!("`{name}` needs `{p}` to implement `{w}`: write `<{v}: {w}>`"), span));
+                            }
+                            ExprKind::Var(hidden_param(v))
                         }
-                        ExprKind::Var(hidden_param(v))
-                    }
-                    // A list, a map or a stream: an `Iterable` of its
-                    // elements, and nothing else.
-                    t if native_iterable(t).is_some() => {
-                        let z = native_iterable(t).unwrap_or(Type::Void);
-                        for w in &wants {
-                            match w {
-                                Type::Interface(i, iargs) if i == ITERABLE && iargs.len() == 1 => {
-                                    let a = &iargs[0];
-                                    if !(z == Type::Void || *a == Type::Void || *a == z || widens(a, &z, &mut Vec::new())) {
-                                        return Err(CompileError::new(format!("`{name}` needs `{p}` to implement `{}`, and a `{t}` is an `Iterable<{z}>`", shown(w)), span));
+                        // A list, a map or a stream: an `Iterable` of its
+                        // elements, and nothing else.
+                        t if native_iterable(t).is_some() => {
+                            let z = native_iterable(t).unwrap_or(Type::Void);
+                            for w in &wants {
+                                match w {
+                                    Type::Interface(i, iargs) if i == ITERABLE && iargs.len() == 1 => {
+                                        let a = &iargs[0];
+                                        if !(z == Type::Void || *a == Type::Void || *a == z || widens(a, &z, &mut Vec::new())) {
+                                            return Err(CompileError::new(format!("`{name}` needs `{p}` to implement `{}`, and a `{t}` is an `Iterable<{z}>`", shown(w)), span));
+                                        }
+                                    }
+                                    _ => {
+                                        return Err(CompileError::new(
+                                            format!("`{name}` needs `{p}` to implement `{}`, and `{t}` does not: a list, a map or a stream implements only `Iterable`", shown(w)),
+                                            span,
+                                        ));
                                     }
                                 }
-                                _ => {
-                                    return Err(CompileError::new(
-                                        format!("`{name}` needs `{p}` to implement `{}`, and `{t}` does not: a list, a map or a stream implements only `Iterable`", shown(w)),
-                                        span,
-                                    ));
-                                }
                             }
+                            break 'value None;
                         }
-                        continue;
+                        _ => {
+                            let w = wants.first().map(shown).unwrap_or_default();
+                            return Err(CompileError::new(format!("`{name}` needs `{p}` to implement `{w}`, and `{t}` is not a struct"), span));
+                        }
                     }
-                    _ => {
-                        let w = wants.first().map(shown).unwrap_or_default();
-                        return Err(CompileError::new(format!("`{name}` needs `{p}` to implement `{w}`, and `{t}` is not a struct"), span));
-                    }
-                }
+                })
             };
-            if need {
+            if let Some(value) = value.filter(|_| need) {
                 hidden.push(hidden_value(value, span));
+            }
+            // How `T` is read and written as JSON.
+            if b.json {
+                // `[]`: the elements' type is not known.
+                if has_unknown(t) {
+                    return Err(CompileError::new(
+                        format!("cannot tell what `{p}` is in this call of `{name}`: it is `{t}`, and the elements of an empty list have no type; give it by hand, as in `{name}<...>(...)`"),
+                        span,
+                    ));
+                }
+                let mut spec = self.json_spec(t, &mut Vec::new(), name, span).map_err(|e| {
+                    let short = name.rsplit('.').next().unwrap_or(name);
+                    CompileError::new(format!("{} (`{short}` takes a `{p}: json`)", e.message), e.span)
+                })?;
+                spec.ty = Some(Type::Native(HIDDEN.into(), Vec::new()));
+                hidden.push(spec);
             }
         }
         Ok(hidden)
@@ -7252,6 +7301,7 @@ fn json_kinds(t: &Type) -> Vec<&'static str> {
         Type::Struct(..) => vec!["object"],
         Type::Rec(n, _) if n == "Json.Json" => vec!["null", "bool", "integer", "float", "string", "array", "object"],
         Type::Rec(..) => json_kinds(&t.unfold()),
+        Type::Var(v) if bound_of(v).is_some_and(|b| b.number) => vec!["integer", "float"],
         Type::Union(ms) => {
             let mut out: Vec<&str> = Vec::new();
             for m in ms {
@@ -7264,6 +7314,43 @@ fn json_kinds(t: &Type) -> Vec<&'static str> {
             out
         }
         _ => Vec::new(),
+    }
+}
+
+/// `an` before a word that starts with a vowel (`an atom`), otherwise `a`.
+fn a_or_an(word: &str) -> &'static str {
+    // (Not `u`: `a User`, `a UUID`.)
+    if word.starts_with(['a', 'e', 'i', 'o', 'A', 'E', 'I', 'O']) {
+        "an"
+    } else {
+        "a"
+    }
+}
+
+/// A part of a JSON description made when the code runs (in a function
+/// with `<T: json>` or `<T: number>`): any term.
+fn spec_term(kind: ExprKind, span: Span) -> Expr {
+    Expr { ty: Some(Type::Var("_".into())), ..Expr::new(kind, span) }
+}
+
+/// The type parameter of `<T: json>` that decides which JSON kinds a value
+/// of type `t` has, if one does: `T` itself, `Option<T>`, or a recursive
+/// type or union that is one of them.
+fn json_open(t: &Type, seen: &mut Vec<Type>) -> Option<String> {
+    match t {
+        Type::Var(v) if bound_of(v).is_some_and(|b| b.number) => None,
+        Type::Var(v) => Some(v.clone()),
+        Type::Union(ms) => ms.iter().find_map(|m| match m {
+            Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()) => json_open(&ts[1], seen),
+            m => json_open(m, seen),
+        }),
+        Type::Rec(n, _) if n == "Json.Json" => None,
+        Type::Rec(..) if seen.contains(t) => None,
+        Type::Rec(..) => {
+            seen.push(t.clone());
+            json_open(&t.unfold(), seen)
+        }
+        _ => None,
     }
 }
 

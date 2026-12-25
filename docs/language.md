@@ -1177,9 +1177,9 @@ module Totals {
 }
 ```
 
-- A function's type parameter may have a constraint: `<T: number>`, or
-  interfaces, `<T: Money>`, `<T: Money & Named>`. Each call checks it: a
-  `T: Money` is a struct that implements `Money`.
+- A function's type parameter may have a constraint: `<T: number>`,
+  `<T: json>`, or interfaces, `<T: Money>`, `<T: Money & Named>`. Each call
+  checks it: a `T: Money` is a struct that implements `Money`.
 - `number` is `int`, `int64` or `float`. A `T: number` has `+`, `-`, `*`,
   `/`, unary `-`, comparisons and casts (`(T) n`, `(float) x`), each as for
   the type it is: `int64` checks for overflow, `/` divides integers as
@@ -1188,6 +1188,14 @@ module Totals {
   not.
 - A `T: Money` has the functions of `Money`: `m.add(x)` calls the value's
   struct, and `T.empty()` the struct `T` is, which needs no value.
+- `json` is a type with a JSON form, any type `Json.decode<T>` takes (see
+  [JSON](#json)): a `T: json` may be read and written, alone or in
+  `list<T>`, `map<string, T>`, `Option<T>` and structs. The call gives how
+  to read and write the type it is, so a type with no JSON form is an error
+  there (`Http.body<pid<int>>(req)`), as are `Iterable` values and extern
+  structs. It may be joined with interfaces (`<T: json & Named>`), not with
+  `number`, whose types have a JSON form already; it gives a `T` no
+  functions.
 - `T` may be the interface itself (`list<Money>` for `T: Money`) only if each
   function of the interface can be called on a `Money` value: here
   `empty` and `add` cannot, so a `list<Money>` does not fit `total`.
@@ -1204,6 +1212,11 @@ module Totals {
   body: `larger<T: Shape>(a: T, b: T)` stays `larger/2` when every function
   of `Shape` takes a `T` first. With parameter defaults, every arity takes
   them last (`sum/2` and `sum/3` for `sum<T: number>(xs, start = 0)`).
+- A `T: json` takes one more argument, after that one if there is one: how
+  to read and write a `T`, the description the JSON run time
+  (`'Potion.json@'`) takes, as in `'Potion.Http':json(Value, {list, int})`.
+  Its form belongs to the compiler and may change: from Erlang or Elixir,
+  call a Potion function that names the type instead.
 - Only functions have constraints (not structs, `type`s, or the functions
   of an interface), and there is no `default(T)`.
 - In a guard, a `T: number` may be compared (`x > 10`), but not computed
@@ -3540,8 +3553,22 @@ module Api {
   value)`, or `(#error, text)` naming the place: `[2].age: expected int,
   found string`. Broken JSON and text after the value are errors too.
   `Json.encode(value)` writes the value as JSON text. The compiler writes
-  the reader and the writer for the concrete type at each call; `T` cannot
-  be a type parameter of a generic function.
+  the reader and the writer for the type at each call. In a generic
+  function, `T` may be a type parameter with the constraint `json`, whose
+  call gives them:
+
+  ```potion
+  struct Request(body: string);
+  struct Response(status: int, body: string);
+
+  module Http {
+      export function body<T: json>(req: Request): Result<T, string> -> Json.decode<T>(req.body);
+
+      export function json<T: json>(value: T, status: int = 200): Response -> Response(status, body: Json.encode(value));
+
+      export function reply(): Response -> json([1, 2], 201);    // body "[1,2]"
+  }
+  ```
 - How types are written:
 
   | Potion | JSON |
@@ -3566,6 +3593,12 @@ module Api {
   use atom literals), `bytes`, tuples (use a struct), `Option<Option<T>>`,
   `Duration`, maps with keys that are not strings, functions, `pid`,
   `server`, `ref` and `regex`.
+- In a function with `<T: json>`, whether `null` would mean two things in an
+  `Option<T>` depends on the `T` of the call: an `Option<T>` whose `T` may be
+  `null` itself (`Option<int>`, `Json`) stops the process when it is read or
+  written, with the error `{json_null_twice, Description}`. A union with a
+  `T` among its members cannot be read or written: write an `Option<T>`, or
+  a struct with a field of type `T`.
 - JSON of no fixed shape is `Json.decode<Json>(text)`, with the lib's type
   `Json = #null | bool | int | float | string | list<Json> | map<string, Json>`:
   a number with a fraction or an exponent is a `float`, any other an `int`.

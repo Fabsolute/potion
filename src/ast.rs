@@ -1035,12 +1035,15 @@ pub struct Function {
     pub span: Span,
 }
 
-/// A constraint on a function's type parameter: `T: number`, or
-/// `T: Money & Node` (interfaces, resolved to [`Type::Interface`]).
+/// A constraint on a function's type parameter: `T: number`, `T: json`,
+/// or `T: Money & Node` (interfaces, resolved to [`Type::Interface`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bound {
     pub param: String,
     pub number: bool,
+    /// `T: json`: a type with a JSON form; the call passes how to read and
+    /// write it (see [`json_param`]).
+    pub json: bool,
     pub interfaces: Vec<Type>,
     pub span: Span,
 }
@@ -1049,6 +1052,13 @@ pub struct Bound {
 /// argument the compiler adds, last).
 pub fn hidden_param(t: &str) -> String {
     format!("type@{t}")
+}
+
+/// The name of the parameter that carries how a `t` of `<t: json>` is read
+/// and written: the description the JSON runtime takes (an argument the
+/// compiler adds, last, after [`hidden_param`]'s if there is one).
+pub fn json_param(t: &str) -> String {
+    format!("type@{t}@json")
 }
 
 impl Function {
