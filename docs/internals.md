@@ -157,8 +157,11 @@ into one crate per module under `_build/native/<Module>/`:
   floats by their bits. Union subtyping is an explicit `conv` in the code.
   A generic `portable` lib function gets one Rust copy (`..__m<n>`) for each
   set of types it is called with.
-- A list is the header's `List<T>`, a chain of `Arc` cells (a copy and the
-  rest of a list are free; `Drop` walks the chain without recursing). A
+- A list is the header's `List<T>`: a chain of `Arc` pieces and the place in
+  the first one. A piece holds one element (`[x, ...xs]`) or many (a list
+  made at once, such as an argument or what `List.map` gives), so a copy
+  and the rest of a list are free; `Drop` walks the chain without
+  recursing. A
   recursive type is `R<n>(Arc<..>, depth)`: building or reading one deeper
   than `REC_DEPTH` (400) is an `Fb::Overflow`, so the BEAM copy computes,
   and the code that encodes, compares and drops values never recurses

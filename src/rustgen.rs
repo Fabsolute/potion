@@ -791,42 +791,69 @@ impl<'a, T: ?Sized + 'static> rustler::Decoder<'a> for F<T> {{
     fn decode(_: Term<'a>) -> NifResult<Self> {{ Err(rustler::Error::BadArg) }}
 }}
 
-/// A list: shared cells, so a copy and the rest of a list cost nothing.
-struct List<T>(Option<std::sync::Arc<(T, List<T>)>>);
+/// A list: shared pieces, each with one or more elements and the list after
+/// them, and the place of the first element in the first piece (never past
+/// its end). So a copy and the rest of a list cost nothing, an element in
+/// front makes one small piece, and a list made at once is one allocation.
+struct List<T>(Option<std::sync::Arc<Piece<T>>>, usize);
+struct Piece<T> {{ items: Items<T>, rest: List<T> }}
+enum Items<T> {{ One(T), Many(Vec<T>) }}
+impl<T> Piece<T> {{
+    #[inline(always)]
+    fn items(&self) -> &[T] {{
+        match &self.items {{ Items::One(x) => std::slice::from_ref(x), Items::Many(v) => v }}
+    }}
+}}
 impl<T> Clone for List<T> {{
-    fn clone(&self) -> Self {{ List(self.0.clone()) }}
+    fn clone(&self) -> Self {{ List(self.0.clone(), self.1) }}
 }}
 impl<T> Drop for List<T> {{
-    // One cell after the other (a long list would overflow the stack).
+    // One piece after the other (a long list would overflow the stack).
     fn drop(&mut self) {{
         let mut cur = self.0.take();
-        while let Some(cell) = cur {{
-            match std::sync::Arc::try_unwrap(cell) {{
-                Ok((_, mut rest)) => cur = rest.0.take(),
-                Err(_) => break,
-            }}
+        while let Some(mut piece) = cur.and_then(std::sync::Arc::into_inner) {{
+            cur = piece.rest.0.take();
         }}
     }}
 }}
-struct ListIter<'a, T>(&'a List<T>);
+struct ListIter<'a, T>(std::slice::Iter<'a, T>, Option<&'a List<T>>);
 impl<'a, T> Iterator for ListIter<'a, T> {{
     type Item = &'a T;
+    #[inline]
     fn next(&mut self) -> Option<&'a T> {{
-        let cell = self.0.0.as_ref()?;
-        self.0 = &cell.1;
-        Some(&cell.0)
+        loop {{
+            if let Some(x) = self.0.next() {{ return Some(x); }}
+            let l = self.1?;
+            let Some(piece) = &l.0 else {{ self.1 = None; return None; }};
+            *self = ListIter(piece.items()[l.1..].iter(), Some(&piece.rest));
+        }}
     }}
 }}
 impl<T> List<T> {{
-    fn nil() -> Self {{ List(None) }}
-    fn cons(x: T, rest: List<T>) -> Self {{ List(Some(std::sync::Arc::new((x, rest)))) }}
+    fn nil() -> Self {{ List(None, 0) }}
     fn is_nil(&self) -> bool {{ self.0.is_none() }}
-    fn iter(&self) -> ListIter<'_, T> {{ ListIter(self) }}
-    fn len(&self) -> usize {{ self.iter().count() }}
-    fn from_vec(v: Vec<T>) -> Self {{
-        let mut l = List::nil();
-        for x in v.into_iter().rev() {{ l = List::cons(x, l); }}
-        l
+    fn iter(&self) -> ListIter<'_, T> {{ ListIter([].iter(), Some(self)) }}
+    fn len(&self) -> usize {{
+        let (mut n, mut l) = (0, self);
+        while let Some(piece) = &l.0 {{
+            n += piece.items().len() - l.1;
+            l = &piece.rest;
+        }}
+        n
+    }}
+    fn from_vec(v: Vec<T>) -> Self {{ List::nil().after(v) }}
+    /// `[...v, ...self]`.
+    fn after(self, mut v: Vec<T>) -> Self {{
+        let items = match v.len() {{
+            0 => return self,
+            1 => Items::One(v.remove(0)),
+            _ => Items::Many(v),
+        }};
+        List(Some(std::sync::Arc::new(Piece {{ items, rest: self }})), 0)
+    }}
+    /// `[x, ...self]`.
+    fn cons(self, x: T) -> Self {{
+        List(Some(std::sync::Arc::new(Piece {{ items: Items::One(x), rest: self }})), 0)
     }}
     fn map_to<U>(&self, f: impl FnMut(&T) -> U) -> List<U> {{ List::from_vec(self.iter().map(f).collect()) }}
 }}
@@ -834,17 +861,35 @@ impl<T: Clone> List<T> {{
     fn try_map<U>(&self, mut f: impl FnMut(&T) -> R<U>) -> R<List<U>> {{
         Ok(List::from_vec(self.iter().map(|x| f(x)).collect::<R<Vec<U>>>()?))
     }}
-    fn uncons(&self) -> Option<(T, List<T>)> {{ self.0.as_ref().map(|c| (c.0.clone(), c.1.clone())) }}
-    fn to_vec(&self) -> Vec<T> {{ self.iter().cloned().collect() }}
-    fn concat(&self, o: &List<T>) -> List<T> {{
-        let mut l = o.clone();
-        for x in self.to_vec().into_iter().rev() {{ l = List::cons(x, l); }}
-        l
+    /// The first element, and the list goes on to the next.
+    #[inline]
+    fn pop(&mut self) -> Option<T> {{
+        let piece = self.0.as_ref()?;
+        let items = piece.items();
+        let x = items[self.1].clone();
+        if self.1 + 1 < items.len() {{
+            self.1 += 1;
+        }} else {{
+            let rest = piece.rest.clone();
+            *self = rest;
+        }}
+        Some(x)
     }}
+    fn uncons(&self) -> Option<(T, List<T>)> {{
+        let mut rest = self.clone();
+        let x = rest.pop()?;
+        Some((x, rest))
+    }}
+    fn to_vec(&self) -> Vec<T> {{
+        let mut v = Vec::with_capacity(self.len());
+        v.extend(self.iter().cloned());
+        v
+    }}
+    fn concat(&self, o: &List<T>) -> List<T> {{ o.clone().after(self.to_vec()) }}
     fn reversed(&self) -> List<T> {{
-        let mut l = List::nil();
-        for x in self.iter() {{ l = List::cons(x.clone(), l); }}
-        l
+        let mut v = self.to_vec();
+        v.reverse();
+        List::from_vec(v)
     }}
 }}
 impl<T: Clone + Same> List<T> {{
@@ -2442,8 +2487,7 @@ fn for_code(s: &mut String, cx: &Ctx, f: &For, inner_body: ForInner, lvl: usize)
                 if let Some(rec) = record {
                     writeln!(s, "{d}    {}", rec.replace("{REST}", &format!("{r}.clone()"))).unwrap();
                 }
-                writeln!(s, "{d}    let Some(({x}, rest)) = {r}.uncons() else {{ break; }};").unwrap();
-                writeln!(s, "{d}    {r} = rest;").unwrap();
+                writeln!(s, "{d}    let Some({x}) = {r}.pop() else {{ break; }};").unwrap();
                 (x, *et)
             }
         };
@@ -2892,12 +2936,17 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                 && (wide_arith(l) || wide_arith(r))
                 && l.ty != Some(Type::Float) =>
         {
-            let (a, b) = (expr128(cx, l), expr128(cx, r));
-            match op {
-                BinOp::Div => format!("idiv128({a}, {b})?"),
-                BinOp::Rem => format!("irem128({a}, {b})?"),
-                _ => format!("({a} {op} {b})"),
-            }
+            // The operands once, then the arithmetic in 64 bits, and in 128
+            // where that is not enough (much slower to divide).
+            let mut operands = Vec::new();
+            let (a, b) = (operands128(cx, l, &mut operands), operands128(cx, r, &mut operands));
+            let lets: String = operands.iter().map(|(x, e)| format!("let {x}: i64 = {e}; ")).collect();
+            let (narrow, wide) = match op {
+                BinOp::Div => ("idiv(a, b)?".to_string(), format!("idiv128({}, {})?", a.1, b.1)),
+                BinOp::Rem => ("irem(a, b)?".to_string(), format!("irem128({}, {})?", a.1, b.1)),
+                _ => (format!("a {op} b"), format!("{} {op} {}", a.1, b.1)),
+            };
+            format!("{{ {lets}match (|| -> Option<(i64, i64)> {{ Some(({}, {})) }})() {{ Some((a, b)) => {narrow}, None => {wide} }} }}", a.0, b.0)
         }
         // `==` on atoms, tuples, unions and structs: both sides as one type.
         ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), l, r)
@@ -2973,14 +3022,12 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
             let t = ty();
             let Type::List(et) = &t else { unreachable!("a list") };
             let x = format!("x{}", crate::rusttypes::fresh());
-            let mut s = format!("{{ let mut {x}: Vec<{}> = Vec::new(); ", rust_type(et));
-            for h in heads {
-                write!(s, "{x}.push({}); ", conv(&expr(cx, h), h.ty.as_ref().expect("typed"), et)).unwrap();
+            let items: Vec<String> = heads.iter().map(|h| conv(&expr(cx, h), h.ty.as_ref().expect("typed"), et)).collect();
+            let tail = conv(&expr(cx, tail), tail.ty.as_ref().expect("typed"), &t);
+            match items.as_slice() {
+                [one] => format!("{{ let {x}: {} = {one}; {tail}.cons({x}) }}", rust_type(et)),
+                _ => format!("{{ let {x}: Vec<{}> = vec![{}]; {tail}.after({x}) }}", rust_type(et), items.join(", ")),
             }
-            let l = format!("l{}", crate::rusttypes::fresh());
-            write!(s, "let mut {l} = {}; ", conv(&expr(cx, tail), tail.ty.as_ref().expect("typed"), &t)).unwrap();
-            write!(s, "for h in {x}.into_iter().rev() {{ {l} = List::cons(h, {l}); }} {l} }}").unwrap();
-            s
         }
         // `[...a, ...b]`: a copy of `a` in front of `b`.
         ExprKind::ListConcat(a, b) => {
@@ -3246,20 +3293,34 @@ fn wide_arith(e: &Expr) -> bool {
     e.ty == Some(Type::Int) && matches!(&e.kind, ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, ..) | ExprKind::Unary(UnOp::Neg, _))
 }
 
-/// An `int` value as an i128, its arithmetic computed in i128.
-fn expr128(cx: &Ctx, e: &Expr) -> String {
+/// An `int` value computed in i64 (`?` leaves an `Option`) and in i128. What
+/// its arithmetic starts from goes to `operands`, with a name.
+fn operands128(cx: &Ctx, e: &Expr, operands: &mut Vec<(String, String)>) -> (String, String) {
     if !wide_arith(e) {
-        return format!("({} as i128)", expr(cx, e));
+        // (A literal stays where it is: rustc divides faster by those.)
+        let x = match &e.kind {
+            ExprKind::Int(n) if n.parse::<i64>().is_ok() => expr(cx, e),
+            _ => {
+                let x = format!("o{}", crate::rusttypes::fresh());
+                operands.push((x.clone(), expr(cx, e)));
+                x
+            }
+        };
+        return (x.clone(), format!("({x} as i128)"));
     }
     match &e.kind {
-        ExprKind::Unary(UnOp::Neg, a) => format!("({}.checked_neg().ok_or(Fb::Overflow)?)", expr128(cx, a)),
+        ExprKind::Unary(UnOp::Neg, a) => {
+            let (n, w) = operands128(cx, a, operands);
+            (format!("{n}.checked_neg()?"), format!("({w}.checked_neg().ok_or(Fb::Overflow)?)"))
+        }
         ExprKind::Binary(op, l, r) => {
             let f = match op {
                 BinOp::Add => "checked_add",
                 BinOp::Sub => "checked_sub",
                 _ => "checked_mul",
             };
-            format!("({}.{f}({}).ok_or(Fb::Overflow)?)", expr128(cx, l), expr128(cx, r))
+            let (a, b) = (operands128(cx, l, operands), operands128(cx, r, operands));
+            (format!("{}.{f}({})?", a.0, b.0), format!("({}.{f}({}).ok_or(Fb::Overflow)?)", a.1, b.1))
         }
         _ => unreachable!(),
     }
@@ -3360,7 +3421,7 @@ mod tests {
         // A bignum argument goes to the BEAM copy.
         assert!(rust.contains("Err(_) if a0.is_integer() => return Ok(fallback(env))"), "{rust}");
         // 128 bits where the product only feeds `%`.
-        assert!(rust.contains("irem128(((v_a as i128).checked_mul((v_b as i128)).ok_or(Fb::Overflow)?), (v_m as i128))?"), "{rust}");
+assert!(rust.contains("(o1.checked_mul(o2)?, o3)") && rust.contains("irem128(((o1 as i128).checked_mul((o2 as i128)).ok_or(Fb::Overflow)?), (o3 as i128))?"), "{rust}");
         // The BEAM copy of `twice` runs `small` as BEAM code and `slow` through its NIF.
         let twice = &out.forms[out.forms.find("{function,1,'twice$beam'").unwrap()..];
         let twice = &twice[..twice.find("\n").unwrap()];

@@ -126,8 +126,8 @@ module Impure {
   BEAM raises, as `json:encode` does). Long texts take fuel.
 - A generic lib function marked `portable` (`Option.unwrap_or`) is compiled
   once for each set of types it is called with.
-- A list is a chain of shared cells in the NIF, like on the BEAM: `[x,
-  ...rest]` and the rest of a list cost nothing, `[...a, ...b]` copies `a`.
+- A list in the NIF is shared, like on the BEAM: `[x, ...rest]` and the
+  rest of a list cost nothing, `[...a, ...b]` copies `a`.
   A `for` over a list that a BEAM copy goes on from (a number left 64 bits)
   gives it the rest of the list, from the round's element on.
 - `List.sort` sorts in the BEAM's term order (numbers by value, then atoms,
@@ -251,11 +251,8 @@ module Rules {
 - Values that hold functions cannot be compared in a pure function (`==`,
   `==id` patterns, `List.contains`, `unique`, `sort`, `min`, `max`).
 - An `extern rust` function cannot take or give a function.
-- Bringing a list into Rust and going over it costs time for each element,
-  so a lambda over a list is often faster on the BEAM. For 1000 numbers
-  (`List.map`, then `List.reduce`; Linux x86, OTP 29), `x * by + 1` took
-  12 µs on the BEAM and 119 µs in Rust, and a loop of 50 rounds of
-  `y = (y * by + i) % 1000003` for each number 407 µs and 506 µs.
+- When such a function pays off depends on the work for each element: see
+  [lambdas over a list](#performance).
 
 Example: [examples/PureLambdas.potion](../examples/PureLambdas.potion).
 
@@ -341,7 +338,8 @@ module Steps {
   through NIFs of their own.
 - `int` addition, subtraction and multiplication whose result only goes to
   `/`, `%` or a comparison is computed in 128 bits (`a * b % m` with numbers
-  below 2^63 stays native). Not for `int64`.
+  below 2^63 stays native). 64 bits are tried first, which is faster. Not for
+  `int64`.
 - Under a mask, `x & m` with `m` a literal from 0 to 2^63 - 1, only the low
   64 bits of `x` count, and those come out the same when Rust lets `+`,
   `-`, `*`, `<<`, unary `-` and the bit operators inside `x` wrap around.
@@ -549,6 +547,25 @@ Collatz steps of 1..3000 takes 302 µs with `int` and 278 µs with `int64`;
 with a number past 64 bits in the last round it takes 318 µs. Starting
 again in the BEAM copy instead would cost about the 450 µs the BEAM copy
 takes for the whole run (an estimate).
+
+Bringing a list of 1000 numbers into Rust takes about 11 µs, and giving one
+back about 24 µs, so the work for each element decides. For 1000 numbers,
+`List.map` with the lambda, then `List.reduce` to a sum (Linux x86, OTP 29):
+
+| Work for each number | NIF | BEAM | Speed-up |
+|---|---|---|---|
+| `x * by + 1` | 26 µs | 12 µs | ~0.5x |
+| 10 rounds of `y = (y * by + i) % 1000003` | 46 µs | 68 µs | ~1.5x |
+| 50 rounds | 210 µs | 387 µs | ~1.8x |
+| 1000 rounds | 4.7 ms | 7.3 ms | ~1.6x |
+| 10 rounds of `y = by * y * (1.0 - y)` (floats) | 42 µs | 86 µs | ~2x |
+| 50 rounds | 119 µs | 447 µs | ~3.8x |
+| 1000 rounds | 2.2 ms | 8.3 ms | ~3.8x |
+
+So `pure` pays off from about ten small steps for each element on, and most
+with floats. Just over 100,000 rounds the gain is smaller, since the call
+starts again on a dirty scheduler (200 rounds: 1.35 ms and 1.49 ms, floats
+0.70 ms and 1.74 ms).
 
 With small numbers the gap is small: `fib(20)` 200 times takes 6 ms as a NIF
 and 8 ms on the BEAM.

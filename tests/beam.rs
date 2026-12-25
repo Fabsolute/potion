@@ -15167,3 +15167,60 @@ module Clauses {
         assert!(message.contains(want), "{src}: {message}");
     }
 }
+
+/// Lists in native code are made of pieces (one or many elements each):
+/// taking them apart, building on a part and going over them agree with the
+/// BEAM, and so does arithmetic that needs 128 bits on the way or not.
+#[test]
+fn pieces_of_lists_and_wide_arithmetic() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let body = r#"{
+    export PURE function parts(xs: list<int>): list<list<int>> {
+        const out = match (xs) {
+            [a, b, ...rest] -> [rest, [a, ...rest], [0, 1, ...rest], [...rest, ...xs], [...xs, ...rest], List.reverse([b, ...rest]), List.drop(rest, 1), List.take([9, ...xs], 3)],
+            [a, ...rest] -> [rest, [a, ...rest], [...rest, ...rest]],
+            [] -> [[], [1, ...xs], [1, 2, ...xs]],
+        };
+        return out;
+    }
+    export PURE function walk(n: int): (int, int, list<int>, bool) {
+        let xs: list<int> = [];
+        for (const i in 1..n) { xs = i % 3 == 0 ? [i, -i, ...xs] : [i, ...xs]; }
+        let total = 0;
+        let rest = [...xs, ...xs];
+        while (const [x, ...more] = rest) { total += x; rest = more; }
+        for (const x in [7, ...xs]) { total += x; }
+        return (total, List.length([0, ...xs]), List.take(xs, 4), xs == [...xs, ...rest]);
+    }
+    export PURE function texts(xs: list<string>): list<list<string>> {
+        let out: list<list<string>> = [];
+        let rest = xs;
+        while (const [x, ...more] = rest) { out = [[x, ...more], ...out]; rest = more; }
+        return out;
+    }
+    export PURE function wide(a: int, b: int, m: int): (int, int, bool, bool, bool) ->
+        (a * b % m, (a * b - 1) / m, a * b > m, -a - b <= m * 2, (a + b) * 3 == m);
+}
+"#;
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("list-pieces-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        let pure = format!("module Pure {}", body.replace("PURE", "pure"));
+        let plain = format!("module Plain {}", body.replace("PURE ", ""));
+        build_bodies(&[("Pure.potion", &pure), ("Plain.potion", &plain)], &options, &dir);
+        assert_erlang(
+            &dir,
+            &[
+                &mode.probe("Pure"),
+                "begin [] = [{F, A, X, Y} || {F, A} <- [{parts, [lists:seq(1, N)]} || N <- lists:seq(0, 6)] ++ \
+                 [{walk, [N]} || N <- [0, 1, 2, 3, 10, 100000]] ++ \
+                 [{texts, [[<<\"a\">>, <<\"b\">>, <<\"c\">>]]}, {texts, [[]]}] ++ \
+                 [{wide, [A, B, M]} || A <- [0, 7, -7, 1 bsl 32, (1 bsl 63) - 1, -(1 bsl 63), 1 bsl 63], B <- [3, -1, 1 bsl 31, (1 bsl 63) - 1, -(1 bsl 63)], M <- [1, -1, 10, 0, (1 bsl 61) - 1]], \
+                 R <- [fun(M) -> try apply(M, F, A) catch C:E -> {C, E} end end], X <- [R('Potion.Pure')], Y <- [R('Potion.Plain')], X =/= Y], true end",
+            ],
+        );
+    }
+}
