@@ -1,1 +1,1 @@
-=> (28, #none, 0, {"cake": 45, "coffee": 35})
+=> ("hello", {#cake: 45, #coffee: 35}, 45, 35)

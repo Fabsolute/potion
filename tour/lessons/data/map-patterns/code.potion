@@ -1,0 +1,22 @@
+module Main {
+    function total({tea, coffee}: map<atom, int>): int {
+        return tea + coffee;
+    }
+
+    function describe(order: map<string, int>): string {
+        return match (order) {
+            {"tea": 1} -> "one tea",
+            {"tea": n, ...others} -> "${n} teas, ${Map.size(others)} more",
+            _ -> "no tea",
+        };
+    }
+
+    export function main(): (int, int, int, list<string>) {
+        const menu = {tea: 25, coffee: 35, cake: 45};
+        const {tea, coffee: c} = menu;
+        const {minimum: {cake}} = {minimum: {cake: 2}, maximum: {cake: 9}};
+
+        const orders = [{"tea": 1}, {"tea": 2, "cake": 1}, {"juice": 1}];
+        return (tea + c, cake, total(menu), List.map(orders, describe));
+    }
+}

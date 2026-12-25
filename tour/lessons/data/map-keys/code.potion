@@ -1,0 +1,16 @@
+module Main {
+    export function main(): (int, int, Option<int>, int, list<string>, string) {
+        const name = "cake";
+        const prices = {"tea": 25, "coffee": 35, [name]: 45};
+        const board = {[(0, 0)]: "X", [(1, 2)]: "O"};
+
+        return (
+            prices["tea"],
+            prices[name],
+            Map.get(prices, "juice"),
+            Map.get_or(prices, "juice", 0),
+            Map.keys(prices),
+            board[(1, 2)],
+        );
+    }
+}

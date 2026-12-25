@@ -92,7 +92,7 @@ fn text(v: &Value) -> &str {
 #[test]
 fn runs_programs() {
     let s = Server::start(2);
-    let v = s.value("extern module io { function put_chars(text: string): #ok; }", "int", "io.put_chars(\"çay ☕\"); return 6 * 7;");
+    let v = s.value("", "int", "IO.print(\"çay ☕\"); return 6 * 7;");
     assert_eq!((text(&v["output"]), text(&v["value"])), ("çay ☕", "42"));
 
     let v = s.run("module Main {\n    export function main(): int -> \"a\";\n}\n");

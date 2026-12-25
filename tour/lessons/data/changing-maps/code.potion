@@ -1,0 +1,19 @@
+module Main {
+    export function main(): list<map<atom, int>> {
+        const menu = {tea: 25, coffee: 35};
+        const specials = {cake: 45, coffee: 30};
+
+        let stock = {tea: 1};
+        stock.tea += 4;
+        stock.juice = 2;
+
+        return [
+            {...menu, tea: 28},
+            {...menu, ...specials},
+            stock,
+            Map.remove(menu, #tea),
+            Map.map(menu, (price) => price * 2),
+            Map.filter(menu, (_, price) => price > 30),
+        ];
+    }
+}

@@ -1,0 +1,1 @@
+=> [{#coffee: 35, #tea: 28}, {#cake: 45, #coffee: 30, #tea: 25}, {#juice: 2, #tea: 5}, {#coffee: 35}, {#coffee: 70, #tea: 50}, {#coffee: 35}]

@@ -1,7 +1,7 @@
 # Printing
 
-Most lessons only return a value. To print while the program runs, call Erlang's own `io` module: an `extern module` block says which of its functions you use, and with which types.
+Most lessons only return a value. `IO.println` prints a line of text while the program runs, and `IO.print` does the same without ending the line.
 
-Every Erlang and Elixir function can be reached this way. The last chapter has more about it.
+`IO` is one of the modules that come with Potion. Every program can use them without importing anything.
 
 This `main` has no return type, so it gives no value (`void`), and there is no `=>` line.
