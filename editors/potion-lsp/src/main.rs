@@ -616,6 +616,16 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
             if !valid {
                 return serde_json::Value::Null;
             }
+            // A `use ... as` name: only it, in this file (what it stands for
+            // keeps its name). Its case says what it names.
+            if let Some(edits) = alias_rename(docs, &tdp, &new_name) {
+                if edits.is_empty() {
+                    return serde_json::Value::Null;
+                }
+                #[allow(clippy::mutable_key_type)]
+                let changes = HashMap::from([(tdp.text_document.uri.clone(), edits)]);
+                return serde_json::to_value(WorkspaceEdit { changes: Some(changes), ..Default::default() }).unwrap();
+            }
             if let (Some(key), Some(here)) = (project_key(docs, &tdp), uri_to_path(&tdp.text_document.uri)) {
                 let is_extern = docs.get(&tdp.text_document.uri.to_string()).is_some_and(|text| {
                     resolve::resolve(text).is_some_and(|r| r.is_local_extern(&key))
@@ -633,6 +643,8 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     let Some(uri) = path_to_uri(&path) else { continue };
                     let edits = toks
                         .into_iter()
+                        // `use Json.decode as read;`: `read` stays.
+                        .filter(|t| !r.aliased.contains(t))
                         .map(|t| {
                             let range = token_range(&text, &r.tokens[t]);
                             if is_unaliased_extern_header(&r, t) {
@@ -2697,6 +2709,13 @@ fn namespace_completions(text: &str, tdp: &TextDocumentPositionParams, here: Opt
     };
     let mut seen = std::collections::HashSet::new();
     let mut items = Vec::new();
+    // `use Shop.Web.Http.`: the module's functions too (`use ... .text;`).
+    if before.trim_start().starts_with("use ") && !prefix.is_empty() {
+        let module = &prefix[..prefix.len() - 1];
+        if let Some(target) = here.and_then(|h| project::module_file(h, module)).or_else(|| lib_file(module)) {
+            items.extend(module_exports(&target).unwrap_or_default().into_iter().filter(|i| i.kind == Some(CompletionItemKind::FUNCTION)));
+        }
+    }
     for (name, _) in here.map(project::modules).unwrap_or_default() {
         let Some((ns, _)) = name.rsplit_once('.') else { continue };
         let Some(rest) = format!("{ns}.").strip_prefix(prefix).map(str::to_string) else { continue };
@@ -2708,6 +2727,16 @@ fn namespace_completions(text: &str, tdp: &TextDocumentPositionParams, here: Opt
                 detail: Some(format!("namespace {prefix}{seg}")),
                 ..Default::default()
             });
+        }
+    }
+    // `use Shop.Web.` also names a module (`use Shop.Web.Http as H;`,
+    // `use Shop.Web.Http.text;`).
+    if before.trim_start().starts_with("use ") {
+        for (name, _) in here.map(project::modules).unwrap_or_default() {
+            let Some(rest) = name.strip_prefix(prefix) else { continue };
+            if !rest.contains('.') && seen.insert(rest.to_string()) {
+                items.push(CompletionItem { label: rest.to_string(), kind: Some(CompletionItemKind::MODULE), detail: Some(name.clone()), ..Default::default() });
+            }
         }
     }
     Some(items)
@@ -2741,6 +2770,21 @@ fn module_completions(text: &str, here: &Path) -> Vec<CompletionItem> {
                 push(short, name.clone(), CompletionItemKind::MODULE);
             }
         }
+    }
+    // `use Shop.Web as W;`, `use Json.decode as read;`
+    for (alias, target) in &r.use_as {
+        let is_module = modules.iter().any(|(n, _)| n == target);
+        push(alias, format!("{target} (use ... as)"), if is_module { CompletionItemKind::MODULE } else { CompletionItemKind::FOLDER });
+    }
+    for (name, module, function) in &r.use_fns {
+        let detail = project::module_file(here, module)
+            .or_else(|| lib_file(module))
+            .and_then(|t| module_exports(&t))
+            .and_then(|items| items.into_iter().find(|i| i.label == *function && i.kind == Some(CompletionItemKind::FUNCTION)))
+            .and_then(|i| i.detail)
+            .unwrap_or_default();
+        let sep = if detail.starts_with('(') { "" } else { " " };
+        push(name, format!("{module}.{function}{sep}{detail}").trim_end().to_string(), CompletionItemKind::FUNCTION);
     }
     for (name, _) in modules.iter().filter(|(n, _)| Some(n) != own.as_ref()) {
         match name.split_once('.') {
@@ -3321,6 +3365,31 @@ fn project_key(docs: &Docs, tdp: &TextDocumentPositionParams) -> Option<ProjKey>
 
 /// Every file of the project mentioning `key`, with its text, resolution
 /// and the tokens that name it.
+/// Edits renaming the `use ... as` name at `tdp` (empty when `new_name`
+/// does not start as it must); `None` when there is none there.
+fn alias_rename(docs: &Docs, tdp: &TextDocumentPositionParams, new_name: &str) -> Option<Vec<TextEdit>> {
+    let text = docs.get(&tdp.text_document.uri.to_string())?;
+    let r = resolve::resolve(text)?;
+    let line = text.lines().nth(tdp.position.line as usize)?;
+    let at = r.token_at(tdp.position.line as usize, utf16_to_char_col(line, tdp.position.character as usize))?;
+    let name = &r.tokens[at].text;
+    let is_alias = r.use_as.iter().any(|(a, _)| a == name) || r.use_fns.iter().any(|(n, _, f)| n == name && n != f);
+    if !r.aliased.contains(&at) || !is_alias {
+        return None;
+    }
+    let upper = |s: &str| s.starts_with(|c: char| c.is_uppercase());
+    if upper(name) != upper(new_name) {
+        return Some(Vec::new());
+    }
+    Some(
+        r.aliased
+            .iter()
+            .filter(|&&t| r.tokens[t].text == *name)
+            .map(|&t| TextEdit { range: token_range(text, &r.tokens[t]), new_text: new_name.to_string() })
+            .collect(),
+    )
+}
+
 fn project_occurrences(
     docs: &Docs,
     here: &Path,
@@ -3383,6 +3452,17 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
         }
         Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range }
     };
+    // `Old` of `use Legacy as Old;` / `Old.Math`, where it names a namespace
+    // (a module's alias shows the module).
+    if r.aliased.contains(&tok) && !r.remote.get(&tok).is_some_and(|(_, f)| f.is_some()) {
+        let name = &r.tokens[tok].text;
+        if let Some((_, target)) = r.use_as.iter().find(|(a, _)| a == name) {
+            let is_module = path.is_some_and(|p| project::module_file(p, target).is_some()) || lib_file(target).is_some();
+            if !is_module {
+                return Some(markdown(format!("namespace {target}\n\n`use {target} as {name};`")));
+            }
+        }
+    }
     // `Topic<string, Msg>(all_nodes: true)`
     if r.tokens[tok].text == "all_nodes" && r.tokens.get(tok + 1).is_some_and(|t| t.text == ":") {
         let open = (0..tok).rev().find(|&k| r.tokens[k].text == "(");
@@ -5927,6 +6007,51 @@ mod tests {
         assert!(!labels(&bank).iter().any(|l| l == "Fixtures" || l == "CheckoutTest"));
         assert!(labels(&dir.join("test/checkout.test.potion")).iter().any(|l| l == "Fixtures"));
         assert!(!labels(&fixtures).iter().any(|l| l == "CheckoutTest" || l.contains('@')));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn use_of_functions_and_as() {
+        let dir = std::env::temp_dir().join(format!("potion-lsp-use-as-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Shop/Web")).unwrap();
+        std::fs::write(dir.join("potion.toml"), "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n").unwrap();
+        std::fs::write(dir.join("Shop/Web/Http.potion"), "namespace Shop.Web;\n\nmodule Http {\n    export function text(body: string): string -> body;\n}\n").unwrap();
+        let pages = dir.join("Pages.potion");
+        let text = "use Shop.Web as W;\nuse Shop.Web.Http as H;\nuse Shop.Web.Http.text;\nuse Shop.Web.Http.text as say;\n\nmodule Pages {\n    export function all(): list<string> -> [W.Http.text(\"a\"), H.text(\"b\"), text(\"c\"), say(\"d\")];\n}\n";
+        std::fs::write(&pages, text).unwrap();
+        let uri = path_to_uri(&pages).unwrap();
+        let docs = Docs::from([(uri.to_string(), text.to_string())]);
+        let at = |needle: &str, off: usize| {
+            let (l, line) = text.lines().enumerate().find(|(_, t)| t.contains(needle)).unwrap();
+            (l, line.find(needle).unwrap() + off)
+        };
+        // definition: the used function, its alias, a renamed prefix
+        for (needle, off) in [("text;", 1), ("say;", 1), ("text(\"c\")", 1), ("say(\"d\")", 1), ("H.text", 3), ("W.Http.text", 6)] {
+            let (l, c) = at(needle, off);
+            let (path, _, _, _) = remote_target(&docs, Some(&pages), text, l, c).unwrap_or_else(|| panic!("{needle}"));
+            assert!(path.ends_with("Shop/Web/Http.potion"), "{needle}");
+        }
+        // completion: used names and aliases; after `H.`; in a `use` line
+        let labels: Vec<String> = module_completions(text, &pages).into_iter().map(|i| i.label).collect();
+        assert!(["W", "H", "text", "say"].iter().all(|n| labels.iter().any(|l| l == n)), "{labels:?}");
+        let labels: Vec<String> = potion_module_completions(text, &pages, "W.Http").unwrap().into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["text"]);
+        let tdp = |line: &str| {
+            let t = format!("{line}\n");
+            let p = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(0, line.len() as u32) };
+            namespace_completions(&t, &p, Some(&pages)).unwrap().into_iter().map(|i| i.label).collect::<Vec<_>>()
+        };
+        assert_eq!(tdp("use Shop.Web.Http."), ["text"]);
+        assert_eq!(tdp("use Shop.Web."), ["Http"]);
+        // rename: an alias only in this file; the function keeps the alias
+        let (l, c) = at("say;", 1);
+        let p = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(l as u32, c as u32) };
+        assert_eq!(alias_rename(&docs, &p, "speak").unwrap().len(), 2);
+        assert!(alias_rename(&docs, &p, "Speak").unwrap().is_empty());
+        let r = resolve::resolve(text).unwrap();
+        let say_tokens: Vec<usize> = (0..r.tokens.len()).filter(|&t| r.tokens[t].text == "say").collect();
+        assert!(say_tokens.iter().all(|t| r.aliased.contains(t)));
+        assert!(!r.tokens.iter().enumerate().any(|(t, k)| k.text == "text" && r.aliased.contains(&t)));
         std::fs::remove_dir_all(&dir).ok();
     }
 
