@@ -10430,9 +10430,36 @@
     }
   },
   {
-    "type": "sql_content",
+    "type": "sql_call",
     "named": true,
-    "fields": {}
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "sql_word",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "sql_cast",
+    "named": true,
+    "fields": {
+      "type": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "sql_word",
+            "named": true
+          }
+        ]
+      }
+    }
   },
   {
     "type": "sql_literal",
@@ -10462,15 +10489,48 @@
           "named": true
         },
         {
-          "type": "sql_content",
+          "type": "sql_call",
+          "named": true
+        },
+        {
+          "type": "sql_cast",
+          "named": true
+        },
+        {
+          "type": "sql_comment",
+          "named": true
+        },
+        {
+          "type": "sql_number",
           "named": true
         },
         {
           "type": "sql_open",
           "named": true
+        },
+        {
+          "type": "sql_operator",
+          "named": true
+        },
+        {
+          "type": "sql_quoted_name",
+          "named": true
+        },
+        {
+          "type": "sql_string",
+          "named": true
+        },
+        {
+          "type": "sql_word",
+          "named": true
         }
       ]
     }
+  },
+  {
+    "type": "sql_operator",
+    "named": true,
+    "fields": {}
   },
   {
     "type": "sql_type_declaration",
@@ -13112,7 +13172,27 @@
     "named": true
   },
   {
+    "type": "sql_comment",
+    "named": true
+  },
+  {
+    "type": "sql_number",
+    "named": true
+  },
+  {
     "type": "sql_open",
+    "named": true
+  },
+  {
+    "type": "sql_quoted_name",
+    "named": true
+  },
+  {
+    "type": "sql_string",
+    "named": true
+  },
+  {
+    "type": "sql_word",
     "named": true
   },
   {

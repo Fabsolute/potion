@@ -1269,17 +1269,37 @@ module.exports = grammar({
       // `unchecked sql"..."`: not checked against the schema
       optional(field('unchecked', $.unchecked)),
       alias(token(prec(2, 'sql"')), $.sql_open),
-      repeat(choice($.sql_content, alias($._sql_escape, $.escape_sequence), $.interpolation)),
-      token.immediate('"'),
+      // The SQL read as tokens, not as one query: each is the same thing
+      // wherever a `${...}` stands (a part may start mid-expression).
+      repeat(choice(
+        $.sql_call,
+        $.sql_cast,
+        $.sql_word,
+        $.sql_quoted_name,
+        $.sql_number,
+        $.sql_string,
+        $.sql_comment,
+        $.sql_operator,
+        alias($._sql_escape, $.escape_sequence),
+        alias($.sql_interpolation, $.interpolation),
+      )),
+      '"',
     ),
 
-    sql_content: _ => choice(
-      token.immediate(prec(1, /[^"\\$]+/)),
-      token.immediate('$'),
-      token.immediate(/\\[^"$]/),
-    ),
+    // `count(`: a function (a name right before `(`; `values (` is none)
+    sql_call: $ => seq(field('name', $.sql_word), token.immediate(prec(1, '('))),
+    // `::tier`, `::text[]`: a type
+    sql_cast: $ => seq('::', field('type', $.sql_word)),
+    sql_word: _ => /[A-Za-z_][A-Za-z0-9_$]*/,
+    // `\"order\"`
+    sql_quoted_name: _ => /\\"[^"\\]*\\"/,
+    sql_number: _ => /[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?/,
+    sql_string: _ => /'([^'"\\]|''|\\[^"])*'/,
+    sql_comment: _ => token(prec(1, /--[^\n"]*/)),
+    sql_operator: _ => choice(/[-+*\/<>=!~|&%^#@?:;,.()\[\]{}]/, token(prec(-1, '$'))),
+    sql_interpolation: $ => seq('${', field('value', $._expression), '}'),
 
-    _sql_escape: _ => token.immediate(/\\["$]/),
+    _sql_escape: _ => token(/\\["$]/),
 
     // `"Hello ${name}"`
     interpolation: $ => seq(

@@ -6210,20 +6210,28 @@ module M {
           (return_statement
             (sql_literal
               (sql_open)
-              (sql_content)
-              (escape_sequence)
-              (sql_content)
-              (escape_sequence)
-              (sql_content)
+              (sql_word)
+              (sql_quoted_name)
+              (sql_operator)
+              (sql_word)
+              (sql_word)
+              (sql_word)
+              (sql_word)
+              (sql_word)
+              (sql_operator)
+              (sql_operator)
               (interpolation
                 (binary_expression
                   (identifier)
                   (identifier)))
-              (sql_content)
-              (sql_content)
-              (sql_content)
-              (escape_sequence)
-              (sql_content)))))
+              (sql_word)
+              (sql_word)
+              (sql_word)
+              (sql_string)
+              (sql_word)
+              (sql_word)
+              (sql_operator)
+              (sql_string)))))
       (function_declaration
         (identifier)
         (parameter_list)
@@ -6318,10 +6326,16 @@ module S {
             (sql_literal
               (unchecked)
               (sql_open)
-              (sql_content)
+              (sql_word)
+              (sql_word)
+              (sql_word)
+              (sql_word)
+              (sql_word)
+              (sql_word)
+              (sql_operator)
               (interpolation
                 (identifier))
-              (sql_content))))))))
+              (sql_operator))))))))
 
 ================================================================================
 Hidden module named by a string
@@ -6741,3 +6755,73 @@ extern module erlang {
         (parameter_list)
         (type
           (identifier))))))
+
+================================================================================
+SQL read token by token around values
+================================================================================
+
+module T {
+    function f(a: int, w: Sql): Sql -> sql"${a} + ${a} ${w} as total, \"order\"::text from t -- note
+        where x = 'it''s' and similarity(name, ${a}) > 0.3 and y in (1, 2)";
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier)))
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (arrow_body
+          (sql_literal
+            (sql_open)
+            (interpolation
+              (identifier))
+            (sql_operator)
+            (interpolation
+              (identifier))
+            (interpolation
+              (identifier))
+            (sql_word)
+            (sql_word)
+            (sql_operator)
+            (sql_quoted_name)
+            (sql_cast
+              (sql_word))
+            (sql_word)
+            (sql_word)
+            (sql_comment)
+            (sql_word)
+            (sql_word)
+            (sql_operator)
+            (sql_string)
+            (sql_word)
+            (sql_call
+              (sql_word))
+            (sql_word)
+            (sql_operator)
+            (interpolation
+              (identifier))
+            (sql_operator)
+            (sql_operator)
+            (sql_number)
+            (sql_word)
+            (sql_word)
+            (sql_word)
+            (sql_operator)
+            (sql_number)
+            (sql_operator)
+            (sql_number)
+            (sql_operator)))))))

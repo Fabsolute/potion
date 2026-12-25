@@ -8257,7 +8257,35 @@
             "members": [
               {
                 "type": "SYMBOL",
-                "name": "sql_content"
+                "name": "sql_call"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "sql_cast"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "sql_word"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "sql_quoted_name"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "sql_number"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "sql_string"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "sql_comment"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "sql_operator"
               },
               {
                 "type": "ALIAS",
@@ -8269,53 +8297,134 @@
                 "value": "escape_sequence"
               },
               {
-                "type": "SYMBOL",
-                "name": "interpolation"
+                "type": "ALIAS",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "sql_interpolation"
+                },
+                "named": true,
+                "value": "interpolation"
               }
             ]
           }
         },
         {
-          "type": "IMMEDIATE_TOKEN",
-          "content": {
-            "type": "STRING",
-            "value": "\""
-          }
+          "type": "STRING",
+          "value": "\""
         }
       ]
     },
-    "sql_content": {
-      "type": "CHOICE",
+    "sql_call": {
+      "type": "SEQ",
       "members": [
+        {
+          "type": "FIELD",
+          "name": "name",
+          "content": {
+            "type": "SYMBOL",
+            "name": "sql_word"
+          }
+        },
         {
           "type": "IMMEDIATE_TOKEN",
           "content": {
             "type": "PREC",
             "value": 1,
             "content": {
-              "type": "PATTERN",
-              "value": "[^\"\\\\$]+"
+              "type": "STRING",
+              "value": "("
             }
-          }
-        },
-        {
-          "type": "IMMEDIATE_TOKEN",
-          "content": {
-            "type": "STRING",
-            "value": "$"
-          }
-        },
-        {
-          "type": "IMMEDIATE_TOKEN",
-          "content": {
-            "type": "PATTERN",
-            "value": "\\\\[^\"$]"
           }
         }
       ]
     },
+    "sql_cast": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "::"
+        },
+        {
+          "type": "FIELD",
+          "name": "type",
+          "content": {
+            "type": "SYMBOL",
+            "name": "sql_word"
+          }
+        }
+      ]
+    },
+    "sql_word": {
+      "type": "PATTERN",
+      "value": "[A-Za-z_][A-Za-z0-9_$]*"
+    },
+    "sql_quoted_name": {
+      "type": "PATTERN",
+      "value": "\\\\\"[^\"\\\\]*\\\\\""
+    },
+    "sql_number": {
+      "type": "PATTERN",
+      "value": "[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?"
+    },
+    "sql_string": {
+      "type": "PATTERN",
+      "value": "'([^'\"\\\\]|''|\\\\[^\"])*'"
+    },
+    "sql_comment": {
+      "type": "TOKEN",
+      "content": {
+        "type": "PREC",
+        "value": 1,
+        "content": {
+          "type": "PATTERN",
+          "value": "--[^\\n\"]*"
+        }
+      }
+    },
+    "sql_operator": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "PATTERN",
+          "value": "[-+*\\/<>=!~|&%^#@?:;,.()\\[\\]{}]"
+        },
+        {
+          "type": "TOKEN",
+          "content": {
+            "type": "PREC",
+            "value": -1,
+            "content": {
+              "type": "STRING",
+              "value": "$"
+            }
+          }
+        }
+      ]
+    },
+    "sql_interpolation": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "${"
+        },
+        {
+          "type": "FIELD",
+          "name": "value",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_expression"
+          }
+        },
+        {
+          "type": "STRING",
+          "value": "}"
+        }
+      ]
+    },
     "_sql_escape": {
-      "type": "IMMEDIATE_TOKEN",
+      "type": "TOKEN",
       "content": {
         "type": "PATTERN",
         "value": "\\\\[\"$]"
