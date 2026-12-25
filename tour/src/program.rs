@@ -18,6 +18,16 @@ pub const FILE: &str = "main.potion";
 pub struct Compiled {
     pub error: Option<Finding>,
     pub warnings: Vec<Finding>,
+    /// Asked for the compiled code: the Rust of its pure functions.
+    pub rust: Option<String>,
+}
+
+/// What to do with a program.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Job {
+    Run,
+    /// Show what the compiler makes of it. Nothing of it runs.
+    Show,
 }
 
 /// An error or a warning, and where it is.
@@ -54,8 +64,8 @@ fn answer(compiled: &Compiled) {
     println!("\u{1f}{}", serde_json::to_string(compiled).unwrap());
 }
 
-/// `potion-tour sandbox <slot> <ebin>`, the program on standard input.
-pub fn run(slot: u32, ebin: &Path) -> Result<(), String> {
+/// `potion-tour sandbox <slot> <ebin> [show]`, the program on standard input.
+pub fn run(slot: u32, ebin: &Path, job: Job) -> Result<(), String> {
     let erlang = erlang();
     let erlexec = erlexec(&erlang)?;
     let home = sandbox::enter(slot, &erlang, ebin)?;
@@ -69,16 +79,27 @@ pub fn run(slot: u32, ebin: &Path) -> Result<(), String> {
     // The compiler asks it about regex literals.
     std::env::set_var("ERL", &erlexec);
 
-    let options = potion::Options { no_nif: true, beam_fallback: true, keep_ast: true, ..Default::default() };
+    let options = match job {
+        Job::Run => potion::Options { no_nif: true, beam_fallback: true, keep_ast: true, ..Default::default() },
+        // As `potion build` compiles: pure functions in Rust.
+        Job::Show => potion::Options::default(),
+    };
     let outputs = match potion::compile_sources_with(vec![(PathBuf::from(FILE), source)], &[], &options) {
         Ok(outputs) => outputs,
         Err(e) => {
-            answer(&Compiled { error: Some(Finding::new(&e.error.message, e.error.span)), warnings: Vec::new() });
+            answer(&Compiled { error: Some(Finding::new(&e.error.message, e.error.span)), ..Default::default() });
             return Ok(());
         }
     };
     let own = |o: &&potion::CompileOutput| !o.lib && !o.extern_only && o.kind != "runtime";
     let mut compiled = Compiled::default();
+    if job == Job::Show {
+        let rust: Vec<String> = outputs.iter().filter(own).filter_map(|o| Some(own_rust(&o.module, o.rust.as_ref()?))).collect();
+        compiled.rust = Some(rust.join("\n")).filter(|r| !r.is_empty());
+        let work = work_folder(&home)?;
+        let files = write_forms(outputs.iter().filter(own), &work)?;
+        return become_erlang(&erlexec, ebin, &work, format!("{{show, [{}]}}.\n", files.join(", ")), &compiled);
+    }
     for w in outputs.iter().filter(own).flat_map(|o| &o.warnings) {
         compiled.warnings.push(Finding::new(&w.message, w.span));
     }
@@ -93,15 +114,9 @@ pub fn run(slot: u32, ebin: &Path) -> Result<(), String> {
         return Ok(());
     };
 
-    let io = |e: std::io::Error| e.to_string();
-    let work = home.join(".tour");
-    std::fs::create_dir(&work).map_err(io)?;
-    let mut files = Vec::new();
+    let work = work_folder(&home)?;
     // The lib and the run-time modules are in `ebin`, already compiled.
-    for o in outputs.iter().filter(own) {
-        let file = potion::write_forms(o, &work).map_err(io)?;
-        files.push(potion::repl::erl_string(&file.display().to_string()));
-    }
+    let files = write_forms(outputs.iter().filter(own), &work)?;
     let structs: Vec<String> = outputs
         .iter()
         .filter_map(|o| {
@@ -111,14 +126,51 @@ pub fn run(slot: u32, ebin: &Path) -> Result<(), String> {
             Some(format!("{name} => {{{}, [{}]}}", potion::repl::erl_string(&o.module), fields.join(", ")))
         })
         .collect();
+    let plan = format!("{{[{}], {}, {void}, #{{{}}}}}.\n", files.join(", "), potion::codegen::atom(&module), structs.join(", "));
+    become_erlang(&erlexec, ebin, &work, plan, &compiled)
+}
+
+fn work_folder(home: &Path) -> Result<PathBuf, String> {
+    let work = home.join(".tour");
+    std::fs::create_dir(&work).map_err(|e| e.to_string())?;
+    Ok(work)
+}
+
+/// The modules as files, and their names as Erlang strings.
+fn write_forms<'a>(outputs: impl Iterator<Item = &'a potion::CompileOutput>, work: &Path) -> Result<Vec<String>, String> {
+    outputs
+        .map(|o| {
+            let file = potion::write_forms(o, work).map_err(|e| e.to_string())?;
+            Ok(potion::repl::erl_string(&file.display().to_string()))
+        })
+        .collect()
+}
+
+/// The part of a module's Rust that comes from the program. Before it are
+/// hundreds of lines that are the same in every module.
+fn own_rust(module: &str, rust: &str) -> String {
+    const LAST: &str = "fn potion_native() -> bool {\n    true\n}\n";
+    let Some((support, own)) = rust.split_once(LAST) else { return rust.to_string() };
+    let left_out = support.lines().count() + LAST.lines().count();
+    let mut out = format!("// The pure functions of `{module}`. Left out here: {left_out} lines of support\n// code that every module gets.\n");
+    // The program's own atoms are declared among them.
+    if let Some(atoms) = support.lines().find(|l| l.trim_start().starts_with("rustler::atoms!") && l.contains(" a0 = ")) {
+        out += &format!("\nmod atoms {{\n{atoms}\n}}\n");
+    }
+    out + own
+}
+
+/// Gives the compiler's answer and becomes the Erlang VM, which does what
+/// `plan` says (runtime/tour_run.erl).
+fn become_erlang(erlexec: &Path, ebin: &Path, work: &Path, text: String, compiled: &Compiled) -> Result<(), String> {
+    let io = |e: std::io::Error| e.to_string();
     let plan = work.join("plan");
-    let text = format!("{{[{}], {}, {void}, #{{{}}}}}.\n", files.join(", "), potion::codegen::atom(&module), structs.join(", "));
     std::fs::write(&plan, text).map_err(io)?;
-    answer(&compiled);
+    answer(compiled);
     std::io::stdout().flush().map_err(io)?;
 
     use std::os::unix::process::CommandExt;
-    let error = std::process::Command::new(&erlexec)
+    let error = std::process::Command::new(erlexec)
         .env_remove("ERL")
         // One scheduler of each kind, no input, small tables. (`+JMsingle`:
         // machine code without a memory file, which the file size limit stops.)

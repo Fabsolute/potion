@@ -40,8 +40,9 @@ fn main() -> ExitCode {
         ["serve"] => serve(&content, ebin),
         ["check"] => check(&content, ebin, false),
         ["check", "--write"] => check(&content, ebin, true),
-        // The server starts these two itself.
-        ["sandbox", s, ebin] => slot(s).and_then(|s| program::run(s, Path::new(ebin))),
+        // The server starts these itself.
+        ["sandbox", s, ebin] => slot(s).and_then(|s| program::run(s, Path::new(ebin), program::Job::Run)),
+        ["sandbox", s, ebin, "show"] => slot(s).and_then(|s| program::run(s, Path::new(ebin), program::Job::Show)),
         ["reap", s] => slot(s).and_then(sandbox::reap),
         _ => Err(USAGE.to_string()),
     };
@@ -92,7 +93,7 @@ fn check(content: &Path, ebin: PathBuf, write: bool) -> Result<(), String> {
                 // Many at once: they wait for each other's slots.
                 (l, tokio::spawn(async move {
                     loop {
-                        if let Ok(outcome) = runner.run(code.clone()).await {
+                        if let Ok(outcome) = runner.run(code.clone(), program::Job::Run).await {
                             return outcome;
                         }
                     }

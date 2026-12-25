@@ -4,6 +4,8 @@
 %%   {Files, Module, Void, Structs}.
 %% Files: the modules in Erlang abstract format; Void: `main` gives no value;
 %% Structs: struct atom => {Name, [{Field, any}]}, for 'Potion.repl@':show/3.
+%% or, to show the modules as Erlang source and run nothing,
+%%   {show, Files}.
 %%
 %% The answer is the last line of standard output: a 31 byte, then JSON.
 -module(tour_run).
@@ -13,8 +15,27 @@
 
 main() ->
     [Plan] = init:get_plain_arguments(),
-    {ok, [{Files, Module, Void, Structs}]} = file:consult(Plan),
+    {ok, [Do]} = file:consult(Plan),
     ok = io:setopts(standard_io, [{encoding, unicode}]),
+    case Do of
+        {show, Files} -> show(Files);
+        {Files, Module, Void, Structs} -> run(Plan, Files, Module, Void, Structs)
+    end.
+
+%% As `potion build --emit-erl` writes it.
+show(Files) ->
+    io:put_chars(lists:join($\n, [source(F) || F <- Files])),
+    answer(#{}).
+
+source(File) ->
+    {ok, Forms} = file:consult(File),
+    [[erl_pp:form(F, [{encoding, unicode}]) | [$\n || element(1, F) =:= function]]
+     || F <- Forms, element(1, F) =/= eof, not is_file(F)].
+
+is_file({attribute, _, file, _}) -> true;
+is_file(_) -> false.
+
+run(Plan, Files, Module, Void, Structs) ->
     %% OTP's crash reports are pages long; the errors of plain processes and
     %% the program's own warnings stay.
     logger:add_primary_filter(tour, {fun logger_filters:domain/2, {stop, sub, [otp]}}),

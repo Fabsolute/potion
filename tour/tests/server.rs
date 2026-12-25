@@ -64,8 +64,12 @@ impl Server {
     }
 
     fn post(&self, ip: &str, program: &str) -> (u16, String) {
+        self.post_to("/run", ip, program)
+    }
+
+    fn post_to(&self, path: &str, ip: &str, program: &str) -> (u16, String) {
         self.request(&format!(
-            "POST /run HTTP/1.1\r\nHost: tour\r\nX-Tour: 1\r\nX-Real-IP: {ip}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{program}",
+            "POST {path} HTTP/1.1\r\nHost: tour\r\nX-Tour: 1\r\nX-Real-IP: {ip}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{program}",
             program.len()
         ))
     }
@@ -107,6 +111,30 @@ fn runs_programs() {
     // A program's own module comes before the lib's of that name.
     let v = s.run("module Math {\n    export function pi(): int -> 3;\n    export function main(): int -> pi();\n}\n");
     assert_eq!(text(&v["value"]), "3");
+}
+
+#[test]
+fn shows_compiled_code() {
+    let s = Server::start(2);
+    let compile = |ip: &str, program: &str| -> Value {
+        let (status, body) = s.post_to("/compile", ip, program);
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    let v = compile("10.2.0.1", "module Main {\n    export function main(): string -> \"çay\";\n}\n");
+    assert!(text(&v["erlang"]).contains("-module('Potion.Main').\n") && text(&v["erlang"]).contains("<<\"çay\"/utf8>>"), "{v}");
+    assert!(v.get("rust").is_none(), "{v}");
+    // Only what comes from the program, with its own atoms.
+    let v = compile("10.2.0.2", "module Shapes {\n    export pure function side(n: float): atom {\n        return n > 0.0 ? #right : #left;\n    }\n}\n");
+    let rust = text(&v["rust"]);
+    assert!(rust.contains("fn p_Shapes__side(") && rust.contains("\"right\"") && !rust.contains("struct Cx"), "{rust}");
+    let v = compile("10.2.0.3", "module Main {\n    export function main(): int -> \"a\";\n}\n");
+    assert_eq!(v["compile_error"]["line"], 2);
+    // Nothing runs, and the limit on runs counts these too.
+    let v = compile("10.2.0.4", "module Main {\n    export function main() { while (true) { } }\n}\n");
+    assert!(v.get("error").is_none() && v.get("erlang").is_some(), "{v}");
+    let codes: Vec<u16> = (0..40).map(|_| s.post_to("/compile", "10.2.0.5", "x").0).collect();
+    assert!(codes.contains(&429), "{codes:?}");
 }
 
 #[test]

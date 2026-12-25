@@ -1,6 +1,8 @@
-//! The web server: the tour's pages, made once at the start, and `POST /run`.
+//! The web server: the tour's pages, made once at the start,
+//! `POST /run`, and `POST /compile` for the compiled code.
 
 use crate::lessons::{self, Tour};
+use crate::program::Job;
 use crate::runner::{Runner, LONGEST_PROGRAM};
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
@@ -41,7 +43,8 @@ pub async fn serve(address: &str, tour: &Tour, content: &Path, runner: Arc<Runne
     }
     let site = Arc::new(Site { files, missing: lessons::missing().into(), runner, ip_header, left: Mutex::default() });
     let app = axum::Router::new()
-        .route("/run", post(run))
+        .route("/run", post(|s: State<Arc<Site>>, c: ConnectInfo<SocketAddr>, h: HeaderMap, b: String| program(s, c, h, b, Job::Run)))
+        .route("/compile", post(|s: State<Arc<Site>>, c: ConnectInfo<SocketAddr>, h: HeaderMap, b: String| program(s, c, h, b, Job::Show)))
         .route("/health", get(health))
         .fallback(get(page))
         .layer(DefaultBodyLimit::max(LONGEST_PROGRAM))
@@ -84,7 +87,7 @@ async fn health(State(site): State<Arc<Site>>) -> Response {
     }
 }
 
-async fn run(State(site): State<Arc<Site>>, ConnectInfo(from): ConnectInfo<SocketAddr>, headers: HeaderMap, body: String) -> Response {
+async fn program(State(site): State<Arc<Site>>, ConnectInfo(from): ConnectInfo<SocketAddr>, headers: HeaderMap, body: String, job: Job) -> Response {
     let say = |status: StatusCode, text: &'static str| (status, text).into_response();
     // Only the tour's own pages (a browser lets other sites send plain text).
     if headers.get("x-tour") != Some(&HeaderValue::from_static("1")) {
@@ -98,7 +101,7 @@ async fn run(State(site): State<Arc<Site>>, ConnectInfo(from): ConnectInfo<Socke
     if !site.may_run(address) {
         return say(StatusCode::TOO_MANY_REQUESTS, "That was a lot of runs. Wait a few seconds and try again.");
     }
-    match site.runner.run(body).await {
+    match site.runner.run(body, job).await {
         Ok(outcome) => ([(header::CACHE_CONTROL, "no-store")], axum::Json(outcome)).into_response(),
         Err(_) => say(StatusCode::SERVICE_UNAVAILABLE, "The server is busy. Try again in a moment."),
     }

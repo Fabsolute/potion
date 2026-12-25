@@ -1,7 +1,7 @@
 //! Runs programs from the server's side: starts the sandbox, watches it,
 //! and reads what comes out.
 
-use crate::program::{Compiled, Finding};
+use crate::program::{Compiled, Finding, Job};
 use crate::sandbox;
 use serde::{Deserialize, Serialize};
 use std::os::unix::process::ExitStatusExt;
@@ -17,6 +17,8 @@ use tokio::sync::{Mutex, Semaphore};
 pub const LONGEST_PROGRAM: usize = 32 * 1024;
 /// The most a program can print, in bytes, with its result.
 const LONGEST_OUTPUT: usize = 128 * 1024;
+/// The most compiled code the page gets, in bytes.
+const LONGEST_CODE: usize = 1024 * 1024;
 /// How long a run may take, with compiling.
 const TIME: Duration = Duration::from_secs(10);
 /// The memory a run may use, in bytes.
@@ -42,6 +44,12 @@ pub struct Outcome {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
+    /// Asked for the compiled code ([`Job::Show`]): it as Erlang, and the
+    /// Rust of its pure functions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub erlang: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rust: Option<String>,
 }
 
 /// The VM's answer (runtime/tour_run.erl).
@@ -78,16 +86,16 @@ impl Runner {
         Arc::new(Runner { ebin, free: Mutex::new((0..slots).rev().collect()), turns: Semaphore::new(slots as usize), slots, lost: AtomicU32::new(0) })
     }
 
-    /// Runs `source`, when a slot is free.
-    pub async fn run(self: &Arc<Self>, source: String) -> Result<Outcome, Busy> {
+    /// Runs `source`, or shows it compiled, when a slot is free.
+    pub async fn run(self: &Arc<Self>, source: String, job: Job) -> Result<Outcome, Busy> {
         // Runs to its end even when the visitor leaves: the slot has to be
         // cleaned before the next one gets it.
         let runner = self.clone();
         let turn = tokio::time::timeout(QUEUE, self.turns.acquire()).await.map_err(|_| Busy)?.map_err(|_| Busy)?;
         turn.forget();
-        let job = tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let slot = runner.free.lock().await.pop().expect("a turn is a free slot");
-            let outcome = runner.in_slot(slot, source).await;
+            let outcome = runner.in_slot(slot, source, job).await;
             match runner.reap(slot).await {
                 Ok(()) => {
                     runner.free.lock().await.push(slot);
@@ -101,7 +109,7 @@ impl Runner {
             }
             outcome
         });
-        Ok(match job.await {
+        Ok(match task.await {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(e)) => {
                 eprintln!("a run failed: {e}");
@@ -130,10 +138,17 @@ impl Runner {
         if status.success() { Ok(()) } else { Err(format!("reap: {status}")) }
     }
 
-    async fn in_slot(&self, slot: u32, source: String) -> Result<Outcome, String> {
+    async fn in_slot(&self, slot: u32, source: String, job: Job) -> Result<Outcome, String> {
         let io = |e: std::io::Error| e.to_string();
+        let (slot_name, ebin) = (slot.to_string(), self.ebin.display().to_string());
+        let mut args = vec!["sandbox", &slot_name, &ebin];
+        let mut longest = LONGEST_OUTPUT;
+        if job == Job::Show {
+            args.push("show");
+            longest = LONGEST_CODE;
+        }
         let mut child = self
-            .this(&["sandbox", &slot.to_string(), &self.ebin.display().to_string()])
+            .this(&args)
             .map_err(io)?
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -159,8 +174,8 @@ impl Runner {
                     Ok(0) | Err(_) => break End::Done,
                     Ok(n) => {
                         text.extend_from_slice(&part[..n]);
-                        if text.len() > LONGEST_OUTPUT {
-                            text.truncate(LONGEST_OUTPUT);
+                        if text.len() > longest {
+                            text.truncate(longest);
                             break End::Output;
                         }
                     }
@@ -184,7 +199,15 @@ impl Runner {
             }
         }
         let status = child.wait().await.map_err(io)?;
-        read(&text, end, status)
+        let mut outcome = read(&text, end, status)?;
+        if job == Job::Show && outcome.compile_error.is_none() {
+            let code = std::mem::take(&mut outcome.output);
+            match outcome.error {
+                None => outcome.erlang = Some(code),
+                Some(_) => outcome.error = Some("the compiled code is too long to show".to_string()),
+            }
+        }
+        Ok(outcome)
     }
 }
 
@@ -219,7 +242,7 @@ fn read(text: &[u8], end: End, status: std::process::ExitStatus) -> Result<Outco
         };
     };
     let compiled: Compiled = serde_json::from_str(compiled).map_err(|e| e.to_string())?;
-    let mut outcome = Outcome { compile_error: compiled.error, warnings: compiled.warnings, ..Default::default() };
+    let mut outcome = Outcome { compile_error: compiled.error, warnings: compiled.warnings, rust: compiled.rust, ..Default::default() };
     if outcome.compile_error.is_some() {
         return Ok(outcome);
     }

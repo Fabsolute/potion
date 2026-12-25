@@ -81,6 +81,26 @@ function paintString(code, start, out) {
   }
 }
 
+// The compiled code: what is a comment, a string, an atom (a lifetime or an
+// attribute, in Rust), a number, a keyword or a type.
+const ERLANG =
+  /(?<comment>%[^\n]*)|(?<string>"(?:\\.|[^"\\])*")|(?<atom>'(?:\\.|[^'\\])*')|(?<number>\b\d+(?:#\w+|\.\d+(?:e[+-]?\d+)?)?)|(?<keyword>(?<=^-)[a-z_]+|\b(?:after|and|andalso|band|begin|bnot|bor|bsl|bsr|bxor|case|catch|div|end|fun|if|not|of|or|orelse|receive|rem|try|when|xor)\b(?![@(]))|(?<type>\b[A-Z_][\w@]*)|[a-z][\w@]*/gm;
+const RUST =
+  /(?<comment>\/\/[^\n]*)|(?<string>b?"(?:\\.|[^"\\])*")|(?<atom>'[a-z]\w*\b(?!')|#!?\[[^\]\n]*\])|(?<number>\b\d[\w]*(?:\.\d\w*)?)|(?<keyword>\b(?:as|break|const|continue|else|enum|fn|for|if|impl|in|let|loop|match|mod|move|mut|pub|ref|return|self|static|struct|trait|type|unsafe|use|where|while)\b)|(?<type>\b(?:[A-Z]\w*|bool|f32|f64|i64|i128|str|u8|u32|u64|usize)\b)|[a-z_]\w*/g;
+
+function paintCompiled(code, tokens) {
+  const out = document.createDocumentFragment();
+  let end = 0;
+  for (const m of code.matchAll(tokens)) {
+    const kind = Object.keys(m.groups).find((k) => m.groups[k] !== undefined);
+    if (!kind) continue;
+    out.append(code.slice(end, m.index), span(`t-${kind}`, m[0]));
+    end = m.index + m[0].length;
+  }
+  out.append(code.slice(end));
+  return out;
+}
+
 for (const code of document.querySelectorAll("code.language-potion")) {
   code.replaceChildren(paint(code.textContent));
 }
@@ -150,29 +170,92 @@ function lesson(area) {
     draw();
   }
 
+  // Sends the program. Gives the answer, or shows why there is none.
+  async function send(path, sent, sorry) {
+    try {
+      const answer = await fetch(path, { method: "POST", headers: { "X-Tour": "1", "Content-Type": "text/plain; charset=utf-8" }, body: sent });
+      if (answer.ok) return await answer.json();
+      sorry(answer.status === 413 ? "This program is too long for the tour." : (await answer.text()) || `The server answered ${answer.status}.`);
+    } catch {
+      sorry("The server cannot be reached. Check your connection and try again.");
+    }
+    return null;
+  }
+
+  // The tabs: the program, and what the compiler makes of it.
+  const source = document.getElementById("source");
+  const compiled = document.getElementById("compiled");
+  const tabs = [...document.querySelectorAll('[role="tab"]')];
+  let open = "tab-potion";
+  // The last answer, and the program it is for.
+  let made = { for: null, answer: null };
+
+  function select(id) {
+    open = id;
+    for (const tab of tabs) {
+      tab.setAttribute("aria-selected", tab.id === id);
+      tab.tabIndex = tab.id === id ? 0 : -1;
+    }
+    source.hidden = id !== "tab-potion";
+    compiled.hidden = id === "tab-potion";
+    if (!compiled.hidden) {
+      compiled.setAttribute("aria-labelledby", id);
+      showCompiled();
+    }
+  }
+  async function showCompiled() {
+    const sent = area.value;
+    if (made.for !== sent) {
+      made = { for: sent, answer: null };
+      compiled.replaceChildren(span("t-comment", "Compiling..."));
+      const answer = await send("/compile", sent, (why) => {
+        if (made.for !== sent) return;
+        made.for = null;
+        compiled.replaceChildren(span("is-error", why));
+      });
+      if (!answer || made.for !== sent) return;
+      made.answer = answer;
+    }
+    const a = made.answer;
+    if (!a || open === "tab-potion") return;
+    compiled.scrollTo(0, 0);
+    if (a.compile_error) {
+      compiled.replaceChildren(span("is-error", `error on line ${a.compile_error.line}: ${a.compile_error.message}`));
+    } else if (a.error) {
+      compiled.replaceChildren(span("is-error", a.error));
+    } else if (open === "tab-erlang") {
+      compiled.replaceChildren(paintCompiled(a.erlang, ERLANG));
+    } else {
+      const none = "// This program has no pure functions. Only those are compiled to Rust;\n// all the rest becomes Erlang.";
+      compiled.replaceChildren(paintCompiled(a.rust ?? none, RUST));
+    }
+  }
+  for (const tab of tabs) {
+    tab.addEventListener("click", () => select(tab.id));
+    tab.addEventListener("keydown", (e) => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (!step) return;
+      const next = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length];
+      select(next.id);
+      next.focus();
+    });
+  }
+
   async function start() {
     if (run.disabled) return;
     run.disabled = true;
     output.classList.add("running");
     const sent = area.value;
-    try {
-      const answer = await fetch("/run", { method: "POST", headers: { "X-Tour": "1", "Content-Type": "text/plain; charset=utf-8" }, body: sent });
-      if (answer.ok) {
-        const outcome = await answer.json();
-        present(outcome);
-        // The code went on changing: the line may be another one now.
-        if (area.value !== sent) changed();
-      } else if (answer.status === 413) {
-        show([["is-error", "This program is too long for the tour."]]);
-      } else {
-        show([["is-error", (await answer.text()) || `The server answered ${answer.status}.`]]);
-      }
-    } catch {
-      show([["is-error", "The server cannot be reached. Check your connection and press Run again."]]);
-    } finally {
-      run.disabled = false;
-      output.classList.remove("running");
+    const outcome = await send("/run", sent, (why) => show([["is-error", why]]));
+    if (outcome) {
+      // An error is marked in the program.
+      if (outcome.compile_error || outcome.line) select("tab-potion");
+      present(outcome);
+      // The code went on changing: the line may be another one now.
+      if (area.value !== sent) changed();
     }
+    run.disabled = false;
+    output.classList.remove("running");
   }
 
   // (execCommand keeps the browser's undo.)
@@ -203,6 +286,7 @@ function lesson(area) {
   reset.addEventListener("click", () => {
     area.value = original;
     changed();
+    select("tab-potion");
     output.textContent = shown;
     area.focus();
   });

@@ -150,9 +150,12 @@ fn lesson_page(chapter: &str, l: &Lesson, before: Option<&Lesson>, after: Option
 <nav class="steps">{back}<a href="/contents">Contents</a>{next}</nav>
 </article>
 <section class="code" aria-label="Code">
-<div class="bar"><span class="file">main.potion</span><button type="button" id="reset" hidden>Reset</button><button type="button" id="run" title="Ctrl+Enter or ⌘+Enter">Run</button></div>
-<div class="editor"><pre aria-hidden="true"></pre><textarea id="code" aria-label="The lesson's program" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off">
+<div class="bar"><div class="tabs" role="tablist" aria-label="Code"><button type="button" role="tab" id="tab-potion" aria-selected="true" aria-controls="source">main.potion</button><button type="button" role="tab" id="tab-erlang" aria-selected="false" aria-controls="compiled" tabindex="-1">main.erl <span>(compiled)</span></button><button type="button" role="tab" id="tab-rust" aria-selected="false" aria-controls="compiled" tabindex="-1">main.rs <span>(compiled)</span></button></div><button type="button" id="reset" hidden>Reset</button><button type="button" id="run" title="Ctrl+Enter or ⌘+Enter">Run</button></div>
+<div class="views">
+<div class="editor" id="source" role="tabpanel" aria-labelledby="tab-potion"><pre aria-hidden="true"></pre><textarea id="code" aria-label="The lesson's program" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off">
 {code}</textarea></div>
+<pre id="compiled" role="tabpanel" tabindex="0" hidden></pre>
+</div>
 <pre id="output" role="status" aria-label="Output">{output}</pre>
 </section>
 </main>"##,

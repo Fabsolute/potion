@@ -7,6 +7,9 @@ runs it on the BEAM, in a sandbox.
 The code is a Rust crate of its own (`potion-tour`), which uses the compiler
 as a library. The website needs no JavaScript packages.
 
+The tabs `main.erl` and `main.rs` show the program as `potion build` compiles it.
+The tour itself runs pure functions on the BEAM, so the server needs no Rust.
+
 ## Try it
 
 With Docker, on any system. From the repository's root:

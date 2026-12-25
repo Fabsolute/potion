@@ -6,4 +6,6 @@ Each lesson has a program next to its text. Change it, then press **Run** (or Ct
 
 A Potion file holds a `module`, and the tour runs its function `main`. The line after `=>` is the value that `main` returned.
 
+The tabs above the program show what the compiler makes of it: Erlang, and Rust for `pure` functions, which come much later.
+
 Try your own name in the greeting.

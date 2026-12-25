@@ -80,13 +80,23 @@ article ul { margin: 0 0 1rem; padding-left: 1.25rem; }
 .steps [rel="next"] { font-weight: 600; }
 .steps span { color: var(--quiet); }
 .code { display: grid; grid-template-rows: auto minmax(0, 1fr) minmax(7rem, auto); min-height: 0; border-left: 1px solid var(--line); background: var(--panel); }
-.bar { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem 0.5rem 1rem; border-bottom: 1px solid var(--line); }
-.file { margin-right: auto; color: var(--quiet); font: 0.85rem var(--mono); }
+.bar { display: flex; align-items: stretch; gap: 0.5rem; padding: 0 0.75rem 0 0; border-bottom: 1px solid var(--line); }
+.bar > button { flex: none; margin: 0.5rem 0; }
+.tabs { display: flex; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.tabs button { flex: none; min-height: 3.25rem; padding: 0 0.7rem; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--quiet); font: 0.85rem var(--mono); }
+.tabs button:first-child { padding-left: 1rem; }
+.tabs button:hover { color: var(--ink); }
+.tabs [aria-selected="true"] { border-bottom-color: var(--accent); color: var(--ink); }
+.tabs button:focus-visible { outline-offset: -3px; }
+.tabs span { font-size: 0.9em; }
 button { min-height: 2.25rem; padding: 0 1rem; border: 1px solid var(--line); border-radius: 6px; background: none; color: var(--ink); font: inherit; font-size: 0.95rem; cursor: pointer; }
 button:hover { border-color: var(--accent); }
 #run { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600; }
 #run:disabled { opacity: 0.6; cursor: progress; }
+[hidden] { display: none !important; }
+.views { display: grid; min-height: 0; }
 .editor { position: relative; overflow: hidden; }
+#compiled { min-width: 0; margin: 0; padding: 0.9rem 1rem; overflow: auto; border-radius: 0; background: none; }
 .editor pre, .editor textarea { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0.9rem 1rem; border: 0; border-radius: 0; background: none; white-space: pre; overflow: auto; }
 .editor pre { overflow: hidden; pointer-events: none; }
 .editor textarea { resize: none; color: var(--ink); caret-color: var(--ink); }
@@ -119,7 +129,8 @@ button:hover { border-color: var(--accent); }
   .lesson main { display: block; height: auto; }
   article { padding: 1.25rem 1rem; }
   .code { display: block; border: 0; border-top: 1px solid var(--line); }
-  .editor { height: min(24rem, 60dvh); }
+  .views { height: min(24rem, 60dvh); }
+  .tabs span { display: none; }
   #output { min-height: 7rem; max-height: none; }
   /* Under 16px, iOS zooms the page when the editor is tapped. */
   .editor pre, .editor textarea { font-size: 1rem; }
