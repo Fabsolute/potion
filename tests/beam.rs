@@ -1361,6 +1361,133 @@ fn missing_nif_raises_clear_error() {
     );
 }
 
+/// The running OTP's major version.
+fn otp_release() -> u32 {
+    let out = Command::new("erl").args(["-noshell", "-eval", "io:put_chars(erlang:system_info(otp_release)), halt()."]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().parse().unwrap_or(0)
+}
+
+/// A native record of OTP 29 (made by an Erlang module) given to a pure
+/// function is a wrong argument: the NIF answers `badarg` (or the BEAM copy
+/// runs) and the VM goes on. (The NIF never asks `enif_term_type` about a
+/// term, which stops the VM on a record.)
+#[test]
+fn native_records_given_to_pure_functions() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    if otp_release() < 29 {
+        eprintln!("skipping: native records need OTP 29");
+        return;
+    }
+    let src = r#"struct P(x: int64, y: int64);
+
+module Rec {
+    type Tree = int64 | list<Tree>;
+
+    export pure function u(x: int64 | string): int64 {
+        return match (x) {
+            n: int64 -> n,
+            _ -> 0,
+        };
+    }
+
+    export pure function big(x: int): int {
+        return x + 1;
+    }
+
+    export pure function l(xs: list<int64>): int64 {
+        let s: int64 = 0;
+        for (const x in xs) {
+            s += x;
+        }
+        return s;
+    }
+
+    export pure function t(x: Tree): int64 {
+        return match (x) {
+            n: int64 -> n,
+            _ -> 0,
+        };
+    }
+
+    export pure function p(v: P): int64 {
+        return v.x + v.y;
+    }
+
+    export pure function tp(v: (int64, P)): int64 {
+        const (a, q) = v;
+        return a + q.x;
+    }
+
+    export pure function o(v: Option<P>): int64 {
+        const Ok(q) = v else {
+            return 0;
+        };
+        return q.y;
+    }
+
+    export pure function j(text: string): int64 {
+        const Ok(v) = Json.decode<P>(text) else {
+            return 0;
+        };
+        return v.x;
+    }
+
+    export pure function loop(n: int): int {
+        let x = 1;
+        for (const i in 1..n) {
+            x *= 3;
+        }
+        return x;
+    }
+}
+"#;
+    // An Erlang module with a native record, and a value of it.
+    let make = "begin \
+        Forms = [{attribute,1,module,rec_maker},\
+                 {attribute,1,native_record,{'R',[{record_field,1,{atom,1,a}}]}},\
+                 {attribute,1,export_record,['R']},\
+                 {attribute,1,export,[{mk,0}]},\
+                 {function,1,mk,0,[{clause,1,[],[],[{record,1,'R',[{record_field,1,{atom,1,a},{integer,1,1}}]}]}]}],\
+        {ok, M, B} = compile:forms(Forms), {module, M} = code:load_binary(M, \"rec_maker.erl\", B), \
+        R = rec_maker:mk(), not is_map(R) andalso not is_tuple(R) end";
+    let calls = [
+        "'Potion.Rec':u(R)",
+        "'Potion.Rec':big(R)",
+        "'Potion.Rec':l(R)",
+        "'Potion.Rec':l([1, R, 3])",
+        "'Potion.Rec':p(R)",
+        "'Potion.Rec':tp({1, R})",
+        "'Potion.Rec':tp(R)",
+        "'Potion.Rec':o({ok, R})",
+        "'Potion.Rec':o(R)",
+        "'Potion.Rec':j(R)",
+        "'Potion.Rec':loop(R)",
+    ];
+    // A recursive type has a BEAM copy for values the NIF does not take
+    // (too deep ones), which takes these too.
+    let copied = ["'Potion.Rec':t(R)", "'Potion.Rec':t([1, [R]])"];
+    for mode in [Mode::Native, Mode::NativeWithFallback] {
+        let dir = out_dir(&format!("native-records-{mode:?}"));
+        build_with("Rec.potion", src, &dir, mode);
+        let mut checks = vec![mode.probe("Rec"), make.to_string()];
+        for (i, c) in calls.iter().chain(&copied).enumerate() {
+            checks.push(if mode == Mode::Native && !copied.contains(c) {
+                // Only the NIF: a wrong argument.
+                format!("case catch {c} of {{'EXIT', {{badarg, _}}}} -> true; Other{i} -> io:format(\"~s: ~p~n\", [\"{c}\", Other{i}]), false end")
+            } else {
+                // The BEAM copy may take the call: any answer, but not a stopped VM.
+                format!("begin catch {c}, true end")
+            });
+        }
+        // Still running, and still native.
+        checks.push(format!("'Potion.Rec':l([1, 2, 3]) =:= 6 andalso {}", mode.probe("Rec")));
+        assert_erlang(&dir, &checks.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+}
+
 #[test]
 fn erlang_tooling_sees_potion_source() {
     if !have_erlang() {
