@@ -64,6 +64,18 @@ module Core {
     @annotation<(...) => unknown>
     export native function annotation<Where>(): void;
 
+    /// The annotations of the struct of `value` whose function returns a
+    /// `V` and is marked `@annotation<Where>`, each an `Annotated<V, C>`
+    /// (see `Annotated`): for `Where` a function type with `...`, `C` is
+    /// `Where` with a `map<string, string>` in place of the `...` and its
+    /// result an `Option`; for `Field`, `Field`. Both type arguments are
+    /// written; a value that is no Potion struct, or a struct without them,
+    /// gives `[]`. Only the annotations of a struct's functions and fields
+    /// are there, not those of a module's functions.
+    ///
+    ///     annotations<Route, (..., Request) => Reply>(orders)
+    export native function annotations<V, Where>(value: unknown): list<unknown>;
+
     /// Marks a function as one not to use anymore: each call of it warns
     /// with `message`, and `potion doc` shows it. It works only after `@`.
     ///
@@ -1132,6 +1144,86 @@ module "Potion.iface@" {
 // `receive` in a function that `receives Down<K>`), `down` turns the Erlang
 // `(#DOWN, ref, #process, pid, reason)` into the Potion message `(#down,
 // key, exit_reason)`; a DOWN of no Potion monitor stays as it is.
+// `annotations<V, Where>(value)`: the entries of the hidden `annotations@/0`
+// of the struct's module, `{Tag, Value, Name, Target, Kind}`, whose tag (the
+// annotation function's result type and its `Where`) is the call's.
+module "Potion.annotations@" {
+    export function of(value: unknown, tag: string): unknown {
+        if (!erlang.is_record(value)) {
+            return [];
+        }
+        const m = records.get_module(value);
+        code.ensure_loaded(m);
+        if (!erlang.function_exported(m, #"annotations@", 0)) {
+            return [];
+        }
+        return match (erlang.apply(m, #"annotations@", [])) {
+            entries: list<unknown> -> [e in entries, a in entry(value, m, tag, e) -> a],
+            _ -> [],
+        };
+    }
+
+    // The entry as an `Annotated`, in a list of one, or `[]` for another tag.
+    function entry(self: unknown, m: atom, tag: string, e: unknown): list<unknown> {
+        return match (e) {
+            (t: string, v, n: string, _, #field) -> t == tag ? [Annotated(value: v, name: n, call: Field(n))] : [],
+            (t: string, v, n: string, f: atom, (#function, before: int, holes: list<unknown>, after: int, rest: bool)) -> t == tag ? [Annotated(value: v, name: n, call: caller(self, m, f, before, holes, after, rest))] : [],
+            _ -> [],
+        };
+    }
+
+    // A function of as many parameters as `call` takes, calling `f` on the
+    // struct.
+    function caller(self: unknown, m: atom, f: atom, before: int, holes: list<unknown>, after: int, rest: bool): unknown {
+        const run = (args: list<unknown>): unknown => rest ? fill(self, m, f, before, holes, args) : erlang.apply(m, f, lists.join_lists([self], args));
+        return match (rest ? before + 1 + after : before) {
+            0 -> () => run([]),
+            1 -> (a: unknown) => run([a]),
+            2 -> (a: unknown, b: unknown) => run([a, b]),
+            3 -> (a: unknown, b: unknown, c: unknown) => run([a, b, c]),
+            4 -> (a: unknown, b: unknown, c: unknown, d: unknown) => run([a, b, c, d]),
+            5 -> (a: unknown, b: unknown, c: unknown, d: unknown, e: unknown) => run([a, b, c, d, e]),
+            6 -> (a: unknown, b: unknown, c: unknown, d: unknown, e: unknown, g: unknown) => run([a, b, c, d, e, g]),
+            _ -> raise "an annotated function takes at most 6 parameters besides its struct",
+        };
+    }
+
+    // `Ok(f(self, ...before, ...the holes' values, ...after))`, or `#none`.
+    function fill(self: unknown, m: atom, f: atom, before: int, holes: list<unknown>, args: list<unknown>): unknown {
+        const params: map<unknown, unknown> = match (List.nth(args, before)) {
+            Ok((p: map<unknown, unknown>)) -> p,
+            _ -> ({}),
+        };
+        const values = [h in holes -> hole(params, h)];
+        if (lists.member(#none, values)) {
+            return #none;
+        }
+        const filled = [v in values -> match (v) {
+            (#ok, x) -> x,
+            _ -> v,
+        }];
+        return Ok(erlang.apply(m, f, lists.join_lists(lists.join_lists([self], List.take(args, before)), lists.join_lists(filled, List.drop(args, before + 1)))));
+    }
+
+    // The value of a `{name}`: `Ok(text)`, `Ok(number)` for an `int`, or `#none`.
+    function hole(params: map<unknown, unknown>, h: unknown): unknown {
+        return match (h) {
+            (name: string, #int) -> match (maps.find(name, params)) {
+                (#ok, text: string) -> match (Int.parse(text, 10)) {
+                    Ok(n) -> Ok(n),
+                    _ -> #none,
+                },
+                _ -> #none,
+            },
+            (name: string, _) -> match (maps.find(name, params)) {
+                (#ok, text: string) -> Ok(text),
+                _ -> #none,
+            },
+            _ -> #none,
+        };
+    }
+}
+
 module "Potion.monitor@" {
     // `link(target)`: a server is the process running now; one not running
     // ends the caller with `#noproc`, as `erlang:link/1` does for a pid that

@@ -1948,6 +1948,11 @@ pub fn remote_modules(module: &ast::Module) -> Vec<(String, error::Span)> {
             }
             // A struct construction (a local function of that name is listed too: harmless).
             ExprKind::Call(name, _) if resolve::upper(name) => add(name, e.span, out),
+            // `annotations<V, Where>(value)` gives `Annotated`s, whose `call` may be a `Field`.
+            ExprKind::Call(name, _) if name == "annotations" => {
+                add("Annotated", e.span, out);
+                add("Field", e.span, out);
+            }
             ExprKind::StructLit(name, _) => add(name, e.span, out),
             ExprKind::Match(_, arms) => arms.iter().for_each(|a| pat(&a.pattern, a.span, out)),
             ExprKind::For(f) => f.sources.iter().for_each(|s| pat(&s.pattern, s.span, out)),

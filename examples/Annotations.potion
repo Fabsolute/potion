@@ -1,6 +1,9 @@
 // Annotations: functions marked `@annotation<Where>`, written with `@` on a
-// struct's functions and fields; `@deprecated` from Core.
+// struct's functions and fields; `@deprecated` from Core; read back with
+// `annotations<V, Where>(value)`.
 // Run: potion run examples/Annotations.potion demo
+//      potion run examples/Annotations.potion routes
+//      potion run examples/Annotations.potion columns
 
 struct Request(path: string);
 struct Route(method: string, path: string);
@@ -21,6 +24,17 @@ module Shop {
         const orders = Orders("order");
         return [orders.show(12, Request("/orders/12")), orders.line(12, "a", Request("/orders/12/lines/a"))];
     }
+
+    // The routes of a controller, read from its struct: each route's path
+    // and its reply to `{"id": "7", "line": "b"}`. A `{name}` missing from
+    // the map, or no number for an `int`, gives `#none`.
+    export function routes(): list<(string, string, Option<Reply>)> {
+        const found = annotations<Route, (..., Request) => Reply>(Orders("order"));
+        return [r in found -> (r.name, r.value.path, r.call({"id": "7", "line": "b"}, Request("/")))];
+    }
+
+    // The columns of `Order`: a field annotation's `call` is the field.
+    export function columns(): list<(string, string)> -> [c in annotations<string, Field>(Order(1, "today")) -> (c.call.name, c.value)];
 }
 
 struct Order(id: int, @Shop.column("created_at") created: string);

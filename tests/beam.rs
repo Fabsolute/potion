@@ -7126,6 +7126,85 @@ module Main {
 }
 
 #[test]
+fn annotation_tables() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `annotations<V, Where>(value)`: the annotations of a struct's
+    // functions and fields, called on the value; `{name}`s from a map.
+    let http = r#"struct Request(path: string);
+struct Route(method: string, path: string);
+
+module Http {
+    export type Reply = (int, string);
+
+    @annotation<(..., Request) => Reply>
+    export function get(path: string): Route -> Route("GET", path);
+
+    @annotation<Field>
+    export function column(name: string): string -> name;
+
+    export function routes(controller: unknown): list<(string, string, Option<Reply>)> {
+        const found = annotations<Route, (..., Request) => Reply>(controller);
+        return [r in found -> (r.name, r.value.path, r.call({"id": "12", "line": "a"}, Request("/x")))];
+    }
+
+    export function bad(controller: unknown): list<Option<Reply>> -> [r in annotations<Route, (..., Request) => Reply>(controller) -> r.call({"id": "x"}, Request("/x"))];
+
+    export function columns(value: unknown): list<(string, string)> -> [c in annotations<string, Field>(value) -> (c.value, c.call.name)];
+}
+"#;
+    let orders = r#"struct Orders(prefix: string, @Http.column("created_at") created: string = "now") {
+    @Http.get("/orders/{id}")
+    export function show(c: Orders, id: int, req: Request): Http.Reply -> (200, "${c.prefix}-${id}");
+
+    @Http.get("/orders/{id}/lines/{line}")
+    export function line(c: Orders, id: int, line: string, req: Request): Http.Reply -> (200, "${c.prefix}-${id}/${line}");
+
+    @Http.get("/orders")
+    export function all(c: Orders, req: Request): Http.Reply -> (200, "all");
+
+    export function plain(c: Orders): int -> 1;
+}
+
+module Main {
+    export function run(): (list<(string, string, Option<Http.Reply>)>, list<Option<Http.Reply>>, list<(string, string)>, list<(string, string, Option<Http.Reply>)>) {
+        const o = Orders("o");
+        return (Http.routes(o), Http.bad(o), Http.columns(o), Http.routes(5));
+    }
+}
+"#;
+    let dir = out_dir("annotation_tables");
+    build_files(&[("Http.potion", http), ("Orders.potion", orders)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[r#"{[{<<"show">>,<<"/orders/{id}">>,{ok,{200,<<"o-12">>}}},{<<"line">>,<<"/orders/{id}/lines/{line}">>,{ok,{200,<<"o-12/a">>}}},{<<"all">>,<<"/orders">>,{ok,{200,<<"all">>}}}],[none,none,{ok,{200,<<"all">>}}],[{<<"created_at">>,<<"created">>}],[]} =:= 'Potion.Main':run()"#],
+    );
+    // The caller in another namespace, with a renamed path and the type
+    // under another name; a struct in a namespace.
+    let web = "namespace Web;\n\nstruct Req(path: string);\nstruct Route(path: string);\n\nmodule Http {\n    export type Reply = (int, string);\n\n    @annotation<(..., Req) => Reply>\n    export function get(path: string): Route -> Route(path);\n}\n";
+    let shop = "namespace Shop;\n\nuse Web.Http as H;\n\nstruct Items(n: int) {\n    @H.get(\"/items/{id}\")\n    export function show(c: Items, id: string, r: Web.Req): (int, string) -> (c.n, id);\n}\n";
+    let app = "namespace App;\n\nuse Web as W;\n\nmodule Main {\n    type Answer = (int, string);\n\n    export function run(): list<Option<Answer>> -> [a in annotations<W.Route, (..., W.Req) => Answer>(Shop.Items(7)) -> a.call({\"id\": \"x\"}, W.Req(\"/\"))];\n}\n";
+    let dir = out_dir("annotation_tables_namespaces");
+    build_files(&[("Web.potion", web), ("Shop.potion", shop), ("App.potion", app)], &potion::Options::default(), &dir);
+    assert_erlang(&dir, &[r#"[{ok,{7,<<"x">>}}] =:= 'Potion.App.Main':run()"#]);
+    let head = "struct Req(path: string);\nstruct Route(path: string);\nmodule Http {\n    @annotation<(..., Req) => int>\n    export function get(path: string): Route -> Route(path);\n}\n";
+    for (src, want) in [
+        ("module M { export function f(x: unknown): list<unknown> -> annotations(x); }", "`annotations` takes two type arguments"),
+        ("module M { export function f(x: unknown): int -> List.length(annotations<Route>(x)); }", "`annotations` takes two type arguments"),
+        ("module M { export function f<T>(x: T): int -> List.length(annotations<T, Field>(x)); }", "the type arguments of `annotations` are concrete types"),
+        ("module M { export function f(x: unknown): int -> List.length(annotations<Route, int>(x)); }", "`annotations<Route, int>`: an annotation goes on a struct's field"),
+        ("struct S(n: int) {\n    @Http.get(\"/\")\n    export inline function f(s: S, r: Req): int -> 1;\n}", "`@Http.get` goes on a plain function, not on an `inline` function: `f`"),
+        ("struct S(n: int) {\n    @Http.get(\"/\")\n    export function f<T>(s: S, r: Req): int -> 1;\n}", "not on a generic function: `f`"),
+        ("server S(n: int) {\n    @Http.get(\"/\")\n    call f(s: S, r: Req): int -> 1;\n}", "not on a server's `call`, `cast` or `receive`: `f`"),
+    ] {
+        let message = compile_error(&[("Http.potion", head), ("M.potion", src)], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
+}
+
+#[test]
 fn json_names() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

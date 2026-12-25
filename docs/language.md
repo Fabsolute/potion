@@ -2188,6 +2188,53 @@ struct Orders(prefix: string) {
   `potion doc`. They work only after `@`: a program may name its own
   functions `annotation` or `deprecated`.
 
+### Reading annotations: `annotations<V, Where>(value)`
+
+```potion
+struct Request(path: string);
+struct Route(method: string, path: string);
+
+module Http {
+    export type Reply = (int, string);
+
+    @annotation<(..., Request) => Reply>
+    export function get(path: string): Route -> Route("GET", path);
+
+    /// The path and the reply of each route of `controller`, called with
+    /// `{"id": "12"}`.
+    export function replies(controller: unknown): list<(string, Option<Reply>)> {
+        const routes = annotations<Route, (..., Request) => Reply>(controller);
+        return [r in routes -> (r.value.path, r.call({"id": "12"}, Request("/")))];
+    }
+}
+
+struct Orders(prefix: string) {
+    @Http.get("/orders/{id}")
+    export function show(c: Orders, id: int, req: Request): Http.Reply -> (200, "${c.prefix}-${id}");
+}
+```
+
+- `annotations<V, Where>(value)` gives the annotations of the struct of
+  `value` made by functions that return a `V` and are marked
+  `@annotation<Where>`, each an `Annotated<V, C>`: its `value` (`r.value`,
+  the `Route`), `name` (the function's or field's name) and `call`. Both
+  type arguments are written; `value` may be of any type. A value that is
+  no Potion struct, or a struct without such annotations, gives `[]`.
+  `Http.replies(Orders("o"))` above gives `[("/orders/{id}", Ok((200,
+  "o-12")))]`.
+- `call` calls the function on `value`. For a `Where` with `...` it takes
+  a `map<string, string>` in place of the `...`, each `{name}` with its
+  text, and gives `Ok(result)`, or `#none` when a `{name}` is missing from
+  the map or is not a number for an `int` parameter: here a
+  `(map<string, string>, Request) => Option<Reply>`. For a `Where` without
+  `...` it is `Where` itself; for `Field`, the field (`Field("created")`).
+- A field whose value is a function is called as `r.call(...)`, when the
+  struct has no function of that name.
+- Only the annotations of a struct's functions and fields are read, not
+  those of a module's functions, a server's or an extern server's. An
+  annotation goes on a plain function: not on a server's `call`, `cast` or
+  `receive`, an `inline`, native or generic function.
+
 ## Statements
 
 ```potion

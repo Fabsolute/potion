@@ -1,0 +1,14 @@
+/// One annotation of a struct's function or field, as
+/// `annotations<V, Where>(value)` reads it from the struct of `value`:
+/// `value` is the annotation's result (a `V`), `name` the function's or
+/// field's name, and `call` what calls the function on `value`. For
+/// `Where` a function type with `...`, `call` takes a `map<string, string>`
+/// in place of the `...` (each `{name}` of the annotation's text with its
+/// text) and gives `Ok(result)`, or `#none` when a `{name}` is missing or
+/// is no `int` for an `int` parameter. For `Where` `Field`, `call` is the
+/// field.
+///
+///     for (const route in annotations<Route, (..., Request) => Reply>(orders)) {
+///         const reply = route.call({"id": "12"}, req);
+///     }
+struct Annotated<V, F>(value: V, name: string, call: F);

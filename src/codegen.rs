@@ -1806,6 +1806,8 @@ pub const EXTERN_START: &str = "start@extern";
 /// (`module "Potion.monitor@"` in lib/Core.potion), built along when a
 /// module uses it.
 pub const MONITOR_MODULE: &str = "Potion.monitor@";
+/// The run time of `annotations<V, Where>(value)`.
+pub const ANNOTATIONS_MODULE: &str = "Potion.annotations@";
 
 /// The test runner of `potion test` (src/runtime/test.erl).
 pub const TEST_MODULE: &str = "Potion.test@";

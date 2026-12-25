@@ -172,6 +172,56 @@ pub type Interfaces = HashMap<String, Interface>;
 /// and for a struct its fields (under [`STRUCT`]).
 /// Function `name`'s `@annotation<...>` or `@deprecated(...)` (Core's:
 /// `which` without a module).
+/// The hidden `annotations@/0` of a struct with annotations: for each,
+/// `(tag, value, name, #name, kind)`, the kind `#field` or `(#function,
+/// before, [(hole, #int | #string)], after, rest)`: how many parameters
+/// come before the `...`, its `{name}`s, how many after, and whether there
+/// is one. `annotations<V, Where>(value)` reads it.
+fn annotation_table(module: &Module, entries: Vec<Expr>) -> Function {
+    let span = module.span;
+    Function {
+        bounds: Vec::new(),
+        visibility: Visibility::Export,
+        pure: false,
+        portable: false,
+        native: false,
+        inline: false,
+        name: "annotations@".into(),
+        type_params: Vec::new(),
+        params: Vec::new(),
+        ret: Type::List(Box::new(Type::unknown())),
+        receives: None,
+        handler: None,
+        clauses: Clauses::None,
+        body: vec![Stmt::Return { value: Some(Expr::new(ExprKind::List(entries), span)), span }],
+        span,
+    }
+}
+
+/// What `call` of an `Annotated` is for an annotation that goes on `place`:
+/// `Field`; a function type with `...` with a `map<string, string>` in its
+/// place and an `Option` of its result; another function type as it is.
+fn annotated_call(place: &Type) -> Option<Type> {
+    match place {
+        Type::Struct(n, _) if n == "Field" => Some(place.clone()),
+        Type::Fn(ps, r) => match ps.iter().position(|p| *p == Type::Rest) {
+            Some(at) => {
+                let mut ps = ps.clone();
+                ps[at] = Type::Map(Box::new(Type::String), Box::new(Type::String));
+                Some(Type::Fn(ps, Box::new(Type::union(vec![Type::Tuple(vec![Type::AtomLit("ok".into()), (**r).clone()]), Type::AtomLit("none".into())]).ok()?)))
+            }
+            None => Some(place.clone()),
+        },
+        _ => None,
+    }
+}
+
+/// How an entry of a struct's annotation table is found: the annotation
+/// function's result type and what it goes on, in full.
+fn annotation_tag(value: &Type, place: &Type) -> String {
+    format!("{value} @ {place}")
+}
+
 /// Two fields of a struct with one JSON key are an error.
 fn check_json_keys(module: &Module) -> Result<()> {
     let Some(fields) = &module.fields else { return Ok(()) };
@@ -1586,7 +1636,10 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             coerce(&ty, d, &t)?;
         }
     }
-    check_annotations(module, &sigs, others)?;
+    let table = check_annotations(module, &sigs, others)?;
+    if !table.is_empty() {
+        module.functions.push(annotation_table(module, table));
+    }
 
     let module = &mut *module;
     let tests = module.tests.clone();
@@ -1883,8 +1936,13 @@ fn holes(text: &str) -> Vec<String> {
 
 /// Checks the module's annotations: each calls a function marked
 /// `@annotation<Where>`, with constants, on what `Where` says.
-fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> Result<()> {
+/// Gives the entries of the struct's annotation table (see
+/// [`annotation_table`]).
+fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> Result<Vec<Expr>> {
     check_json_keys(module)?;
+    let mut table = Vec::new();
+    // The functions and fields of a plain struct are in its table.
+    let tabled = module.fields.is_some() && !module.server && !module.extern_server;
     for a in &module.annotations {
         let (m, f, sig) = annotation_function(a, module, sigs, others)?;
         let shown = &a.name;
@@ -1945,6 +2003,11 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
             let mut call = Expr::new(if m == module.name { ExprKind::Call(f.clone(), a.args.clone()) } else { ExprKind::RemoteCall(m.clone(), f.clone(), a.args.clone()) }, a.span);
             ctx.expr(&mut call, &Scopes::new())?;
         }
+        let entry = |target: &str, kind: Expr| {
+            let at = |k| Expr::new(k, a.span);
+            let call = at(if m == module.name { ExprKind::Call(f.clone(), a.args.clone()) } else { ExprKind::RemoteCall(m.clone(), f.clone(), a.args.clone()) });
+            at(ExprKind::Tuple(vec![at(ExprKind::Str(annotation_tag(&sig.ret, &place))), call, at(ExprKind::Str(target.to_string())), at(ExprKind::Atom(target.to_string())), kind]))
+        };
         // What it goes on.
         let field = matches!(place, Type::Struct(ref n, _) if n == "Field");
         match &a.target {
@@ -1952,12 +2015,27 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                 if !field {
                     return Err(CompileError::new(format!("`@{shown}` goes on a function (`{place}`), not on field `{name}`"), a.span));
                 }
+                if tabled && !core {
+                    table.push(entry(name, Expr::new(ExprKind::Atom("field".into()), a.span)));
+                }
             }
             AnnotationTarget::Function(name) => {
                 if field {
                     return Err(CompileError::new(format!("`@{shown}` goes on a struct's field, not on function `{name}`"), a.span));
                 }
                 let Some(func) = module.functions.iter().chain(&module.natives).find(|g| g.name == *name) else { continue };
+                if !core && (func.handler.is_some() || func.inline || !func.type_params.is_empty() || func.native) {
+                    let what = if func.handler.is_some() {
+                        "a server's `call`, `cast` or `receive`"
+                    } else if func.inline {
+                        "an `inline` function"
+                    } else if func.native {
+                        "a native function"
+                    } else {
+                        "a generic function"
+                    };
+                    return Err(CompileError::new(format!("`@{shown}` goes on a plain function, not on {what}: `{name}`"), a.span));
+                }
                 if func.visibility != Visibility::Export && !(core && f == "deprecated") {
                     return Err(CompileError::new(format!("a function with annotations is exported: `export function {name}`"), a.span));
                 }
@@ -1973,7 +2051,28 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                 // the `{name}`s of the annotation's text.
                 // (Core's `annotation` and `deprecated` go on any function.)
                 let Type::Fn(ps, _) = &place else { continue };
-                let Some(at) = ps.iter().position(|p| *p == Type::Rest).filter(|_| !core) else { continue };
+                let rest_at = ps.iter().position(|p| *p == Type::Rest);
+                if tabled && own && !core {
+                    let at = |k| Expr::new(k, a.span);
+                    let (before, holes, after) = match rest_at {
+                        Some(i) => {
+                            let after = ps.len() - i - 1;
+                            let under = &params[i..params.len() - after];
+                            let holes = under.iter().map(|p| at(ExprKind::Tuple(vec![at(ExprKind::Str(p.shown().to_string())), at(ExprKind::Atom(if p.ty == Type::Int { "int" } else { "string" }.into()))]))).collect();
+                            (i, holes, after)
+                        }
+                        None => (params.len(), Vec::new(), 0),
+                    };
+                    let kind = at(ExprKind::Tuple(vec![
+                        at(ExprKind::Atom("function".into())),
+                        at(ExprKind::Int(before.to_string())),
+                        at(ExprKind::List(holes)),
+                        at(ExprKind::Int(after.to_string())),
+                        at(ExprKind::Bool(rest_at.is_some())),
+                    ]));
+                    table.push(entry(name, kind));
+                }
+                let Some(at) = rest_at.filter(|_| !core) else { continue };
                 let under = &params[at..params.len() - (ps.len() - at - 1)];
                 let texts: Vec<&str> = a
                     .args
@@ -2003,7 +2102,7 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
             }
         }
     }
-    Ok(())
+    Ok(table)
 }
 
 /// Whether two constants (parameter defaults) are written the same.
@@ -3580,6 +3679,31 @@ impl FnCtx<'_> {
                     coerce(&Type::Int, &mut args[0], &t)?;
                     e.kind = ExprKind::ExternCall(ExternCall { module: "timer".into(), function: "sleep".into(), args: std::mem::take(args), check: false, rust: None });
                     Type::Void
+                } else if name == "annotations" {
+                    let given = {
+                        let mut cell = self.explicit.borrow_mut();
+                        if cell.as_ref().is_some_and(|(at, _)| *at == span) { cell.take().map(|(_, ts)| ts) } else { None }
+                    };
+                    let Some([v, place]) = given.map(<[Type; 2]>::try_from).and_then(|r| r.ok()) else {
+                        return Err(CompileError::new(
+                            "`annotations` takes two type arguments, what the annotation gives and what it goes on: `annotations<Route, (..., Request) => Reply>(value)`",
+                            span,
+                        ));
+                    };
+                    if args.len() != 1 {
+                        return Err(CompileError::new("`annotations` takes the value whose struct has the annotations: `annotations<Route, (..., Request) => Reply>(orders)`", span));
+                    }
+                    if { let mut vs = Vec::new(); v.vars(&mut vs); place.vars(&mut vs); !vs.is_empty() } {
+                        return Err(CompileError::new("the type arguments of `annotations` are concrete types, not type parameters", span));
+                    }
+                    let call = annotated_call(&place).ok_or_else(|| {
+                        CompileError::new(format!("`annotations<{v}, {place}>`: an annotation goes on a struct's field (`Field`) or on a function (a function type)"), span)
+                    })?;
+                    self.expr(&mut args[0], scopes)?;
+                    let tag = Expr::new(ExprKind::Str(annotation_tag(&v, &place)), span);
+                    let value = args.pop().expect("one argument");
+                    e.kind = ExprKind::ExternCall(ExternCall { module: crate::codegen::ANNOTATIONS_MODULE.into(), function: "of".into(), args: vec![value, tag], check: false, rust: None });
+                    Type::List(Box::new(Type::Struct("Annotated".into(), vec![v, call])))
                 } else if name == "cancel_timer" {
                     if args.len() != 1 {
                         return Err(CompileError::new("`cancel_timer` takes the `ref<#timer>` that `send_after` gave", span));
@@ -5267,6 +5391,39 @@ impl FnCtx<'_> {
                     format!("`{s}` is an extern struct, with no functions of its own: call a function of `{elixir}` declared in an extern block, as in `Module.{f}(value)`"),
                     span,
                 ));
+            }
+        }
+        // `route.call(params, req)`: a field that holds a function, where
+        // the struct has no function of that name.
+        if let Type::Struct(s, _) = &rt {
+            if self.method_sig(s, &f, span).is_err() && self.struct_sig(s).and_then(|sig| sig.fields.as_ref()).is_some_and(|fs| fs.iter().any(|x| x.name == f)) {
+                // (the checked value stands in as a variable)
+                let tmp = fresh("recv");
+                let mut inner = scopes.clone();
+                inner.push(HashMap::from([(tmp.clone(), rt.clone())]));
+                let mut field = Expr::new(ExprKind::Field(Box::new(Expr::new(ExprKind::Var(tmp), recv.span)), f.clone()), span);
+                let t = self.expr(&mut field, &inner)?;
+                if let ExprKind::Field(r, _) = &mut field.kind {
+                    **r = recv;
+                }
+                let Type::Fn(ps, ret) = &t else {
+                    return Err(CompileError::new(format!("field `{f}` is a `{t}`, not a function"), span));
+                };
+                if ps.contains(&Type::Rest) {
+                    return Err(rest_call(&f, &t, span));
+                }
+                if ps.len() != args.len() {
+                    return Err(CompileError::new(format!("`{f}` takes {} argument(s) but {} were given", ps.len(), args.len()), span));
+                }
+                let mut args = args;
+                for (arg, pt) in args.iter_mut().zip(ps) {
+                    let at = self.expr_expecting(arg, Some(pt), scopes)?;
+                    coerce(pt, arg, &at)?;
+                }
+                let ret = (**ret).clone();
+                e.kind = ExprKind::Apply(Box::new(field), args);
+                e.ty = Some(ret.clone());
+                return Ok(ret);
             }
         }
         let (s, sig) = match &rt {

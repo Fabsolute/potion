@@ -105,7 +105,7 @@ pub const NATIVE_TYPES: [(&str, usize); 20] = [
 
 /// The functions the compiler implements itself (checked and compiled by
 /// name): what `native function` may declare.
-pub const NATIVE_FUNCTIONS: [&str; 9] = ["send", "self", "send_after", "cancel_timer", "sleep", "monitor", "demonitor", "link", "unlink"];
+pub const NATIVE_FUNCTIONS: [&str; 10] = ["send", "self", "send_after", "cancel_timer", "sleep", "monitor", "demonitor", "link", "unlink", "annotations"];
 
 /// Core's native functions that work only after `@`.
 pub const ANNOTATION_FUNCTIONS: [&str; 2] = ["annotation", "deprecated"];

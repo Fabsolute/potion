@@ -16,6 +16,7 @@ use crate::ast::{Module, TypeDecl};
 pub const FILES: &[(&str, &str)] = &[
     ("Core.potion", include_str!("../lib/Core.potion")),
     ("Field.potion", include_str!("../lib/Field.potion")),
+    ("Annotated.potion", include_str!("../lib/Annotated.potion")),
     ("Date.potion", include_str!("../lib/Date.potion")),
     ("DateTime.potion", include_str!("../lib/DateTime.potion")),
     ("Atom.potion", include_str!("../lib/Atom.potion")),
