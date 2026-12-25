@@ -8,7 +8,9 @@ const KEYWORDS = new Set(
 );
 const TYPES = new Set("atom bool bytes float int int64 list map number pid ref regex stream string task void".split(" "));
 // A sigil's text has no `${...}`; of an ordinary string this finds only the quote.
-const TOKEN = /(\/\/[^\n]*)|(\br"(?:\\.|[^"\\\n])*"?)|(")|(#(?:"[^"\n]*"?|[A-Za-z_]\w*[?!]?))|(\b\d[\w]*(?:\.\d\w*)?)|([A-Za-z_]\w*)|([{}\n])/g;
+const TOKEN = /(\/\/[^\n]*)|(\br"(?:\\.|[^"\\\n])*(?:"[a-z]*)?)|(")|(#(?:"[^"\n]*"?|[A-Za-z_]\w*[?!]?))|(\b\d[\w]*(?:\.\d\w*)?)|([A-Za-z_]\w*)|([{}\n])/g;
+// In a regex: an escape or a class ([a-z]), or a sign with a meaning.
+const REGEX_PART = /(\\.|\[\^?\]?(?:\\.|[^\]\\])*\])|(\(\?(?:<?[=!]|:|P?<\w+>)|\{\d+(?:,\d*)?\}|[()|*+?^$.])/g;
 // Text up to the string's end, a `${`, or the line's end.
 const STRING_TEXT = /(?:\\.|\$(?!\{)|[^"\\\n$])*/y;
 
@@ -48,7 +50,13 @@ function paintCode(code, at, out, inHole) {
       end = token.lastIndex = paintString(code, m.index, out);
       continue;
     }
-    let kind = comment ? "comment" : sigil ? "string" : atom ? "atom" : number ? "number" : null;
+    if (sigil) {
+      out.append(code.slice(end, m.index));
+      paintRegex(sigil, out);
+      end = m.index + text.length;
+      continue;
+    }
+    let kind = comment ? "comment" : atom ? "atom" : number ? "number" : null;
     if (word) kind = KEYWORDS.has(word) ? "keyword" : TYPES.has(word) || /^[A-Z]/.test(word) ? "type" : null;
     if (kind === null) continue;
     out.append(code.slice(end, m.index), span(`t-${kind}`, text));
@@ -56,6 +64,24 @@ function paintCode(code, at, out, inHole) {
   }
   out.append(code.slice(end));
   return code.length;
+}
+
+/** Paints `r"..."` with its flags. */
+function paintRegex(text, out) {
+  const [, pattern, close, flags] = text.match(/^r"((?:\\.|[^"\\])*)("?)([a-z]*)$/);
+  out.append(span("t-keyword", "r"), span("t-string", '"'));
+  let end = 0;
+  const plain = (to) => {
+    if (to > end) out.append(span("t-string", pattern.slice(end, to)));
+  };
+  for (const m of pattern.matchAll(REGEX_PART)) {
+    plain(m.index);
+    out.append(span(m[1] ? "t-number" : "t-atom", m[0]));
+    end = m.index + m[0].length;
+  }
+  plain(pattern.length);
+  if (close) out.append(span("t-string", close));
+  if (flags) out.append(span("t-keyword", flags));
 }
 
 /** Paints the string that starts at `start`, the code in its `${...}` as
