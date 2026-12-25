@@ -1381,6 +1381,9 @@ module Ping {
 - A message that is not a `T` (sent by Erlang or Elixir code) is logged
   with `logger:warning` and dropped, so it cannot pile up; it does not
   restart the `after` time, which counts from the start of the `receive`.
+  Whether it is a `T` is checked as an extern function's result is
+  ([interop](interop.md#calling-erlang-and-elixir-from-potion)): a
+  `Box<int>` of `struct Box<T>(value: T)` needs a `value` that is an `int`.
 - The last call of a void function (`server(served + 1);` above, also at
   the end of an arm) is a real tail call, so a loop of this kind runs in
   constant stack however many messages it takes.

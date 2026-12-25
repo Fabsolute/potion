@@ -1463,6 +1463,7 @@ fn extern_calls_to_erlang() {
             "'Potion.Interop':chars(<<\"ab\">>) =:= [97, 98]",
             // checked: a result of the wrong type raises bad_return_type
             "try 'Potion.Interop':broken_max() of _ -> false catch error:{bad_return_type, {lists, max, 1}, <<\"atom\">>, 3} -> true end",
+            "try 'Potion.Interop':broken_box() of _ -> false catch error:{bad_return_type, {maps, put, 3}, <<\"Box<int>\">>, #{value := <<\"seven\">>}} -> true end",
             "'Potion.Interop':words() =:= [[<<\"a\">>, <<\"b\">>], []]",
         ],
     );
@@ -1492,6 +1493,80 @@ module Checks {
         &[
             "try 'Potion.Checks':bad() of _ -> false catch error:{bad_return_type, {lists, seq, 2}, <<\"list<list<int>>\">>, [1, 2, 3]} -> true end",
             "'Potion.Checks':nested(2) =:= [[1, 2], [1, 2]]",
+        ],
+    );
+}
+
+/// A generic struct from outside (an extern function's result, a message)
+/// is checked for its tag and the fields its type arguments choose.
+#[test]
+fn checked_struct_results() {
+    let structs = "struct Box<T>(value: T, label: string);\n\
+                   struct Inbox<T>(to: pid<T>);\n\
+                   struct Node<T>(value: T, next: Option<Node<T>>);\n";
+    // What a check cannot see into must be `unchecked`, also in a field.
+    let cases: &[(&str, &str)] = &[
+        (
+            "extern module erlang { function get(): Inbox<int>; } module U {}",
+            "`get` gives an `Inbox<int>`, which holds a `pid<int>`: at run time only \"is a process\" can be checked, not the messages it takes. Declare it `unchecked function get(...)` to trust it",
+        ),
+        ("extern module erlang { function some<T>(x: T): Option<Inbox<T>>; } module U {}", "`some` gives an `Inbox<T>`, which holds a `pid<T>`"),
+        ("extern module erlang { function boxed(): Box<pid<int>>; } module U {}", "`boxed` gives a `pid<int>`"),
+    ];
+    for (src, expected) in cases {
+        let message = compile_error(&[("Structs.potion", structs), ("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(expected), "{src}: {message}");
+    }
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"
+extern module maps {
+    function put(key: atom, value: string, m: Box<int>): Box<int>;
+    function update(key: atom, value: int, m: Node<int>): Node<int>;
+    function merge(a: Node<int>, b: map<atom, (#ok, Node<string>)>): Node<int>;
+}
+
+extern module erlang {
+    unchecked function get(): Inbox<int>;
+    // Sends a `Box<string>` to a process that takes `Box<int>`s.
+    function send(to: pid<Box<int>>, message: Box<string>): Box<string>;
+}
+
+module Checked {
+    export function wrong(): Box<int> { return maps.put(#value, "x", Box(1, "a")); }
+    export function right(): int { return maps.update(#value, 5, Node(1, Ok(Node(2, #none)))).value; }
+    export function deep(): Node<int> { return maps.merge(Node(1, #none), {next: Ok(Node("y", #none))}); }
+
+    function adder(me: pid<int>) receives Box<int> {
+        receive {
+            b -> send(me, b.value + 1),
+        }
+    }
+
+    // The `Box<string>` is dropped, the `Box<int>` taken.
+    export function dropped(): int receives int {
+        const me = self();
+        const p = spawn adder(me);
+        erlang.send(p, Box("x", "a"));
+        send(p, Box(1, "b"));
+        return receive {
+            n -> n,
+            after 1000 -> -1,
+        };
+    }
+}
+"#;
+    let dir = out_dir("checked_structs");
+    build_files(&[("Structs.potion", structs), ("Checked.potion", src)], &potion::Options::default(), &dir);
+    assert_erlang(
+        &dir,
+        &[
+            "try 'Potion.Checked':wrong() of _ -> false catch error:{bad_return_type, {maps, put, 3}, <<\"Box<int>\">>, #{value := <<\"x\">>}} -> true end",
+            "'Potion.Checked':right() =:= 5",
+            "try 'Potion.Checked':deep() of _ -> false catch error:{bad_return_type, {maps, merge, 2}, <<\"Node<int>\">>, _} -> true end",
+            "'Potion.Checked':dropped() =:= 2",
         ],
     );
 }

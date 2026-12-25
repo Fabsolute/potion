@@ -469,20 +469,6 @@ fn add_externs(module: &Module, others: &Interfaces) -> Result<Interfaces> {
                 let a = if held == ITERABLE { "an" } else { "a" };
                 return Err(CompileError::new(format!("cannot use {a} `{held}` in an `extern` declaration yet (`{}`)", f.name), f.span));
             }
-            // A run-time check sees a reference, not its tag.
-            if !ext.rust && !f.unchecked {
-                if let Some(r) = untestable_in(&f.ret) {
-                    let why = match &r {
-                        Type::Native(n, _) if n == "ref" => "only \"is a reference\" can be checked, not what made it",
-                        Type::Native(..) => "only \"is an atom\" can be checked, not the topic's types",
-                        _ => "only \"is a process\" can be checked, not the messages it takes",
-                    };
-                    return Err(CompileError::new(
-                        format!("`{}` gives a `{r}`: at run time {why}. Declare it `unchecked function {}(...)` to trust it", f.name, f.name),
-                        f.span,
-                    ));
-                }
-            }
         }
         // In its own file every declared function is callable.
         let mut local = extern_interface(ext);
@@ -1139,6 +1125,7 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
     let outer_externs = EXTERN_SERVERS.with(|e| e.replace(externs));
     let known = known_extern_structs(module, others);
     let result = crate::codegen::with_extern_structs(known.clone(), || check_module(module, others));
+    module.checked_structs = checked_structs(module, others);
     RECEIVES.with(|r| r.replace(outer));
     EXTERN_SERVERS.with(|e| e.replace(outer_externs));
     // The extern structs other declarations' types bring: the code
@@ -1152,6 +1139,27 @@ pub fn check_with(module: &mut Module, others: &Interfaces) -> Result<()> {
         }
     }
     result
+}
+
+/// The generic structs `module` can see, with the fields their type
+/// parameters choose, for the code generator's run-time checks (see
+/// [`CheckedStruct`]).
+fn checked_structs(module: &Module, others: &Interfaces) -> Vec<CheckedStruct> {
+    let own = interface(module);
+    let mut out: Vec<CheckedStruct> = others
+        .iter()
+        .filter_map(|(n, i)| i.get(STRUCT).map(|s| (n.as_str(), s)))
+        .chain(own.get(STRUCT).map(|s| (module.name.as_str(), s)))
+        .filter(|(_, sig)| !sig.type_params.is_empty())
+        .filter_map(|(name, sig)| {
+            let fields: Vec<(String, Type)> =
+                sig.fields.as_ref()?.iter().filter(|f| uses_params(&f.ty, &sig.type_params)).map(|f| (f.name.clone(), f.ty.clone())).collect();
+            (!fields.is_empty()).then(|| CheckedStruct { name: name.to_string(), type_params: sig.type_params.clone(), fields })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out.dedup_by(|a, b| a.name == b.name);
+    out
 }
 
 fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
@@ -1325,6 +1333,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         }
     });
     buildable(module)?;
+    untestable_results(module)?;
     // Field and parameter defaults: constants of their types.
     let mut defaults: Vec<(&mut Expr, Type, String)> = Vec::new();
     if let Some(fields) = &mut module.fields {
@@ -7006,28 +7015,89 @@ fn infer_var(ts: &[Type]) -> Option<Type> {
     candidates.into_iter().find(|c| ts.iter().all(|t| fits(c, t)))
 }
 
-/// The first type in `t` whose type arguments a run-time check cannot see
-/// (`ref<T>`, `pid<T>`, `server<T>`, `Topic<K, M>`), wherever it sits: a
-/// union, tuple, list, map, a struct's type arguments. An extern function
-/// that gives one must be `unchecked`.
-fn untestable_in(t: &Type) -> Option<Type> {
-    untestable_seen(t, &mut Vec::new())
+/// An extern function's result is checked when the program runs (see
+/// [`untestable_where`]): an error for one whose type holds what the check
+/// cannot see, unless the function is `unchecked`. Run once the structs the
+/// module sees are known ([`STRUCTS`]): a struct's type arguments choose the
+/// types of some of its fields.
+fn untestable_results(module: &Module) -> Result<()> {
+    for ext in module.externs.iter().filter(|e| !e.rust) {
+        for f in ext.functions.iter().filter(|f| !f.unchecked) {
+            let Some((r, within)) = untestable_where(&f.ret, &mut Vec::new()) else { continue };
+            let why = match &r {
+                Type::Native(n, _) if n == "ref" => "only \"is a reference\" can be checked, not what made it",
+                Type::Native(..) => "only \"is an atom\" can be checked, not the topic's types",
+                _ => "only \"is a process\" can be checked, not the messages it takes",
+            };
+            // Found in a struct's fields, not written in the type itself.
+            let gives = match within {
+                Some(s) => format!("{} `{s}`, which holds a `{r}`", article(&s.to_string())),
+                None => format!("a `{r}`"),
+            };
+            return Err(CompileError::new(
+                format!("`{}` gives {gives}: at run time {why}. Declare it `unchecked function {}(...)` to trust it", f.name, f.name),
+                f.span,
+            ));
+        }
+    }
+    Ok(())
 }
 
-/// [`untestable_in`]; `seen`: the extern structs looked into already (their
-/// fields are checked too).
-fn untestable_seen(t: &Type, seen: &mut Vec<String>) -> Option<Type> {
+/// "a" or "an", for a name written in backquotes.
+fn article(name: &str) -> &'static str {
+    match name.chars().next() {
+        Some(c) if "AEIOUaeiou".contains(c) => "an",
+        _ => "a",
+    }
+}
+
+/// The types of the fields of struct `s` that use its type parameters,
+/// with `args` in their place (see [`CheckedStruct`]).
+fn chosen_fields(s: &str, args: &[Type]) -> Vec<Type> {
+    STRUCTS.with(|m| {
+        let m = m.borrow();
+        let Some((ps, ts)) = m.get(s) else { return Vec::new() };
+        ts.iter()
+            .filter(|t| uses_params(t, ps))
+            .map(|t| t.subst(&|n| ps.iter().position(|p| p == n).and_then(|i| args.get(i).cloned())).unwrap_or_else(|_| (*t).clone()))
+            .collect()
+    })
+}
+
+/// Whether type `t` uses one of type parameters `params`.
+fn uses_params(t: &Type, params: &[String]) -> bool {
+    let mut vars = Vec::new();
+    t.vars(&mut vars);
+    vars.iter().any(|v| params.contains(v))
+}
+
+/// The first type in `t` whose type arguments a run-time check cannot see
+/// (`ref<T>`, `pid<T>`, `server<T>`, `Topic<K, M>`), wherever it sits: a
+/// union, tuple, list, map, a struct's type arguments, the fields of an
+/// extern struct, the fields of a struct of the program that its type
+/// arguments choose (`Inbox<int>` of `struct Inbox<T>(to: pid<T>)` holds a
+/// `pid<int>`); with the struct whose field holds it, when it is not written
+/// in `t` itself. An extern function that gives one must be `unchecked`.
+/// `seen`: the structs looked into already.
+fn untestable_where(t: &Type, seen: &mut Vec<String>) -> Option<(Type, Option<Type>)> {
+    let within = |found: Option<(Type, Option<Type>)>| found.map(|(r, w)| (r, w.or_else(|| Some(t.clone()))));
     match t {
-        Type::Native(..) | Type::Pid(_) | Type::Server(_) => Some(t.clone()),
+        Type::Native(..) | Type::Pid(_) | Type::Server(_) => Some((t.clone(), None)),
         Type::Struct(n, _) if !seen.contains(n) && crate::codegen::extern_struct(n).is_some() => {
             seen.push(n.clone());
             let (_, fields) = crate::codegen::extern_struct(n).unwrap();
-            fields.iter().find_map(|f| untestable_seen(&f.ty, seen))
+            within(fields.iter().find_map(|f| untestable_where(&f.ty, seen)))
         }
-        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) => ts.iter().find_map(|t| untestable_seen(t, seen)),
-        Type::List(e) => untestable_seen(e, seen),
-        Type::Map(k, v) => untestable_seen(k, seen).or_else(|| untestable_seen(v, seen)),
-        Type::Fn(ps, r) => ps.iter().find_map(|t| untestable_seen(t, seen)).or_else(|| untestable_seen(r, seen)),
+        // A struct of the program: its type arguments, and the fields they
+        // choose.
+        Type::Struct(n, args) if !args.is_empty() && !seen.contains(n) => {
+            seen.push(n.clone());
+            args.iter().find_map(|t| untestable_where(t, seen)).or_else(|| within(chosen_fields(n, args).iter().find_map(|t| untestable_where(t, seen))))
+        }
+        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) => ts.iter().find_map(|t| untestable_where(t, seen)),
+        Type::List(e) => untestable_where(e, seen),
+        Type::Map(k, v) => untestable_where(k, seen).or_else(|| untestable_where(v, seen)),
+        Type::Fn(ps, r) => ps.iter().find_map(|t| untestable_where(t, seen)).or_else(|| untestable_where(r, seen)),
         _ => None,
     }
 }

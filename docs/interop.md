@@ -47,6 +47,11 @@ module Interop {
   value), nested ones too, so the cost grows with their size. Tuples are
   checked for their size and each element; a union is checked member by
   member, and an atom literal type (`#ok`) by comparing the atom.
+- A struct of the program is checked by its `__struct__`: its own module
+  builds its values, with fields of their types. A generic struct is also
+  checked for the fields its type arguments choose: with `struct Box<T>(value:
+  T, label: string)`, a `Box<int>` result needs a `value` that is an `int`
+  (`label` is the struct's own, and is not checked).
 - A generic extern function (`function reverse<T>(xs: list<T>): list<T>;`)
   is checked against the type at the call, with each type parameter replaced
   by what it was inferred as: `lists.reverse(["a"])` checks for a
@@ -56,8 +61,10 @@ module Interop {
 - A result with a part that a check cannot see into must be declared
   `unchecked`: `pid<T>` and `server<T>` (only "a process" can be checked,
   not the messages it takes), `ref<T>` (only "a reference", not what made
-  it) and `Topic<K, M>`, anywhere in the type (a union, tuple, list, map).
-  Otherwise the declaration does not compile.
+  it) and `Topic<K, M>`, anywhere in the type (a union, tuple, list, map, a
+  field a generic struct's type arguments choose: with `struct Inbox<T>(to:
+  pid<T>)`, an `Inbox<int>` holds a `pid<int>`). Otherwise the declaration
+  does not compile.
 - A `void` extern function's result is dropped; the call returns `ok`.
 - Pure functions cannot call extern functions.
 

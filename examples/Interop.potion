@@ -20,6 +20,15 @@ extern module erlang {
     unchecked function binary_to_list(s: string): list<int>;
 }
 
+// A struct with a type parameter: a `Box<int>` from Erlang is checked for
+// its tag and for a `value` that is an `int`.
+struct Box<T>(value: T);
+
+extern module maps {
+    // Wrong on purpose too: the box comes back holding a string.
+    function put(key: atom, value: string, box: Box<int>): Box<int>;
+}
+
 module Interop {
     export function hypot(a: float, b: float): float {
         return Math.sqrt(Math.pow(a, 2) + Math.pow(b, 2));
@@ -54,6 +63,10 @@ module Interop {
 
     export function broken_max(): atom {
         return lists.max([3, 1, 2]);
+    }
+
+    export function broken_box(): Box<int> {
+        return maps.put(#value, "seven", Box(7));
     }
 
     // Needs Elixir on the code path.
