@@ -1,0 +1,95 @@
+// An HTTP client for the tests (OTP's httpc), and the controllers they
+// send requests to.
+use PotionWeb;
+
+extern module httpc {
+    unchecked function request(method: atom, request: unknown, http_options: list<unknown>, options: list<unknown>): unknown;
+}
+
+extern module application {
+    unchecked function ensure_all_started(app: atom): unknown;
+}
+
+extern module erlang {
+    unchecked function binary_to_list(text: string): unknown;
+}
+
+/// Things, kept nowhere: each request is answered from what it says.
+struct Things(): Controller {
+    export function index(c: Things, req: Request): Http.Reply {
+        return Http.json({"q": Option.unwrap_or(Map.get(req.query, "q"), ""), "agent": Option.unwrap_or(Http.header(req, "X-Agent"), "")});
+    }
+
+    export function show(c: Things, id: string, req: Request): Http.Reply {
+        if (id == "boom") {
+            raise "boom";
+        }
+        return Http.text("thing ${id}");
+    }
+
+    export function create(c: Things, req: Request): Http.Reply {
+        const thing = Http.body<Thing>(req)?;
+        return Http.json(thing, status: 201);
+    }
+
+    export function other(c: Things, path: list<string>, req: Request): Http.Reply {
+        return match (path) {
+            [id, "parts"] -> Http.text("parts of ${id}"),
+            _ -> Http.not_found(),
+        };
+    }
+}
+
+struct Thing(name: string, size: int = 1);
+
+supervisor TestApp {
+    WebServer(port: 0, handler: Client.handler()) as Web;
+}
+
+module Client {
+    export function handler(): Http.Handler {
+        return Router.routes({"things": Things()}) |> Http.logged() |> Http.cors("https://shop.example");
+    }
+
+    export function status(r: (int, string, list<unknown>)): int {
+        const (status, _, _) = r;
+        return status;
+    }
+
+    export function text(r: (int, string, list<unknown>)): string {
+        const (_, text, _) = r;
+        return text;
+    }
+
+    /// Whether a response has a header.
+    export function has(r: (int, string, list<unknown>), name: string, value: string): bool {
+        const (_, _, headers) = r;
+        return List.contains(headers, (erlang.binary_to_list(name), erlang.binary_to_list(value)));
+    }
+
+    /// Sends a request to `localhost:port`: its status, body and headers.
+    export function send(method: string, port: int, path: string, body: string = "", headers: list<(string, string)> = []): (int, string, list<unknown>) {
+        application.ensure_all_started(#inets);
+        const url = erlang.binary_to_list("http://localhost:${port}${path}");
+        const sent = List.map(headers, (h) => match (h) {
+            (k, v) -> (erlang.binary_to_list(k), erlang.binary_to_list(v)),
+        });
+        const verb = match (method) {
+            "GET" -> #get,
+            "POST" -> #post,
+            "PUT" -> #put,
+            "DELETE" -> #delete,
+            "PATCH" -> #patch,
+            "OPTIONS" -> #options,
+            _ -> raise "no method ${method}",
+        };
+        const request = match (verb) {
+            #get | #delete | #options -> (url, sent),
+            _ -> (url, sent, erlang.binary_to_list("application/json"), body),
+        };
+        return match (httpc.request(verb, request, [], [(#body_format, #binary)])) {
+            (#ok, ((_, status: int, _), received: list<unknown>, text: string)) -> (status, text, received),
+            other -> raise "no response",
+        };
+    }
+}

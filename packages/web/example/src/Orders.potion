@@ -1,0 +1,57 @@
+use PotionWeb;
+
+/// `/orders`: each function answers a method on the collection or on one
+/// order; the ones it does not write give a 405.
+struct Orders(store: server<Store>): Controller {
+    export function index(c: Orders, req: Request): Http.Reply {
+        Auth.user(req)?;
+        return Http.json(c.store.all());
+    }
+
+    export function show(c: Orders, id: string, req: Request): Http.Reply {
+        const Ok(order) = c.store.find(Api.id(id)?) else {
+            return Http.not_found("no order ${id}");
+        };
+        return Http.json(order);
+    }
+
+    export function create(c: Orders, req: Request): Http.Reply {
+        Auth.user(req)?;
+        const input = Http.body<OrderInput>(req)?;
+        if (input.quantity < 1) {
+            return Http.error(422, "the quantity is at least 1");
+        }
+        return Http.json(c.store.add(input), status: 201);
+    }
+
+    export function update(c: Orders, id: string, req: Request): Http.Reply {
+        Auth.user(req)?;
+        const input = Http.body<OrderInput>(req)?;
+        const Ok(order) = c.store.change(Api.id(id)?, input) else {
+            return Http.not_found("no order ${id}");
+        };
+        return Http.json(order);
+    }
+
+    export function delete(c: Orders, id: string, req: Request): Http.Reply {
+        Auth.user(req)?;
+        if (!c.store.remove(Api.id(id)?)) {
+            return Http.not_found("no order ${id}");
+        }
+        return Response(204, "", {});
+    }
+}
+
+/// Who sends a request: its `authorization: Bearer <name>` header, or a
+/// 401.
+module Auth {
+    export function user(req: Request): Result<string, HttpError> {
+        const Ok(value) = Http.header(req, "authorization") else {
+            return Error(HttpError(401, "sign in: send an `authorization: Bearer <name>` header"));
+        };
+        const ["Bearer", name] = String.split(value, " ") else {
+            return Error(HttpError(401, "the authorization header is `Bearer <name>`"));
+        };
+        return Ok(name);
+    }
+}

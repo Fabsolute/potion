@@ -1,0 +1,37 @@
+// Requests over HTTP for the tests, with OTP's httpc.
+
+extern module httpc {
+    unchecked function request(method: atom, request: unknown, http_options: list<unknown>, options: list<unknown>): unknown;
+}
+
+extern module application {
+    unchecked function ensure_all_started(app: atom): unknown;
+}
+
+extern module erlang {
+    unchecked function binary_to_list(text: string): unknown;
+}
+
+module Client {
+    /// Sends a request to `localhost:port` as `ada`: its status and body.
+    export function send(method: string, port: int, path: string, body: string = "", user: string = "ada"): (int, string) {
+        application.ensure_all_started(#inets);
+        const url = erlang.binary_to_list("http://localhost:${port}${path}");
+        const headers = user == "" ? [] : [(erlang.binary_to_list("authorization"), erlang.binary_to_list("Bearer ${user}"))];
+        const request = match (method) {
+            "GET" | "DELETE" -> (url, headers),
+            _ -> (url, headers, erlang.binary_to_list("application/json"), body),
+        };
+        const verb = match (method) {
+            "GET" -> #get,
+            "POST" -> #post,
+            "PUT" -> #put,
+            "DELETE" -> #delete,
+            _ -> #patch,
+        };
+        return match (httpc.request(verb, request, [], [(#body_format, #binary)])) {
+            (#ok, ((_, status: int, _), _, text: string)) -> (status, text),
+            other -> raise "no response",
+        };
+    }
+}

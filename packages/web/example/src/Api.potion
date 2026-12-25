@@ -1,0 +1,37 @@
+use PotionWeb;
+
+/// `/health`: only `GET /health`.
+struct Health(): Controller {
+    export function index(c: Health, req: Request): Http.Reply -> Http.text("ok");
+}
+
+module Api {
+    /// The handler of every request: the router, logged, open to pages
+    /// from any origin.
+    export function handler(store: server<Store>): Http.Handler {
+        return Router.routes({"orders": Orders(store), "health": Health()})
+            |> Http.logged()
+            |> Http.cors("*");
+    }
+
+    /// The port: `PORT`, or 4000.
+    export function port(): int {
+        const Ok(text) = Env.get("PORT") else {
+            return 4000;
+        };
+        return Option.unwrap_or(Int.parse(text), 4000);
+    }
+
+    /// An id in a path, or a 404.
+    export function id(text: string): Result<int, HttpError> {
+        return match (Int.parse(text)) {
+            Ok(n) -> Ok(n),
+            #none -> Error(HttpError(404, "no order ${text}")),
+        };
+    }
+}
+
+supervisor App {
+    Store();
+    WebServer(port: Api.port(), handler: Api.handler(Store)) as Web;
+}

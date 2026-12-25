@@ -1,0 +1,20 @@
+use PotionWeb;
+
+module ApiTest {
+    test "orders over HTTP" {
+        const store = Store.start();
+        const port = WebServer.start(port: 0, handler: Api.handler(store)).port();
+        assert Client.send("GET", port, "/orders", user: "") == (401, "{\"error\":\"sign in: send an `authorization: Bearer <name>` header\"}");
+        assert Client.send("GET", port, "/orders") == (200, "[]");
+        assert Client.send("POST", port, "/orders", body: "{\"item\": \"tea\", \"quantity\": 2}") == (201, "{\"id\":1,\"item\":\"tea\",\"quantity\":2}");
+        assert Client.send("POST", port, "/orders", body: "{\"item\": \"tea\", \"quantity\": 0}") == (422, "{\"error\":\"the quantity is at least 1\"}");
+        assert Client.send("GET", port, "/orders/1") == (200, "{\"id\":1,\"item\":\"tea\",\"quantity\":2}");
+        assert Client.send("PUT", port, "/orders/1", body: "{\"item\": \"coffee\"}") == (200, "{\"id\":1,\"item\":\"coffee\",\"quantity\":1}");
+        assert Client.send("GET", port, "/orders/x") == (404, "{\"error\":\"no order x\"}");
+        assert Client.send("DELETE", port, "/orders/1") == (204, "");
+        assert Client.send("GET", port, "/orders/1") == (404, "{\"error\":\"no order 1\"}");
+        assert Client.send("PATCH", port, "/orders/1", body: "{}") == (405, "{\"error\":\"method not allowed\"}");
+        assert Client.send("GET", port, "/health", user: "") == (200, "ok");
+        assert Client.send("POST", port, "/health", body: "{}") == (405, "{\"error\":\"method not allowed\"}");
+    }
+}

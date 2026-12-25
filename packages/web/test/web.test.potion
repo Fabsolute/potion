@@ -1,0 +1,87 @@
+use PotionWeb;
+
+extern module binary {
+    function copy(text: string, times: int): string;
+}
+
+extern module erlang {
+    unchecked function whereis(name: atom): pid<void> | #undefined;
+    unchecked function exit(process: pid<void>, why: #kill): bool;
+}
+
+extern module timer {
+    function sleep(ms: int): #ok;
+}
+
+module WebTest {
+    function start(): int {
+        return WebServer.start(port: 0, handler: Client.handler()).port();
+    }
+
+    test "routes each method of a path to its controller's function" {
+        const port = start();
+        assert Client.text(Client.send("GET", port, "/things?q=tea", headers: [("x-agent", "test")])) == "{\"agent\":\"test\",\"q\":\"tea\"}";
+        assert Client.text(Client.send("GET", port, "/things/7")) == "thing 7";
+        const (status, body, _) = Client.send("POST", port, "/things", body: "{\"name\": \"cup\"}");
+        assert status == 201;
+        assert body == "{\"name\":\"cup\",\"size\":1}";
+        assert Client.text(Client.send("GET", port, "/things/7/parts")) == "parts of 7";
+    }
+
+    test "a method a controller does not write is a 405, an unknown path a 404" {
+        const port = start();
+        assert Client.status(Client.send("PUT", port, "/things/7", body: "{}")) == 405;
+        assert Client.status(Client.send("DELETE", port, "/things/7")) == 405;
+        assert Client.status(Client.send("PATCH", port, "/things", body: "{}")) == 405;
+        assert Client.status(Client.send("DELETE", port, "/things")) == 405;
+        const (status, body, _) = Client.send("GET", port, "/nothing");
+        assert status == 404;
+        assert body == "{\"error\":\"not found\"}";
+        assert Client.status(Client.send("GET", port, "/")) == 404;
+        assert Client.status(Client.send("GET", port, "/things/7/8/9")) == 404;
+    }
+
+    test "a body that is not the JSON wanted is a 422" {
+        const port = start();
+        const (status, body, _) = Client.send("POST", port, "/things", body: "{\"name\": 3}");
+        assert status == 422;
+        assert body == "{\"error\":\"name: expected string, found int\"}";
+        assert Client.status(Client.send("POST", port, "/things", body: "not json")) == 422;
+    }
+
+    test "a raise is a 500, and a body over 8 MB a 413" {
+        const port = start();
+        assert Client.status(Client.send("GET", port, "/things/boom")) == 500;
+        const big = binary.copy("x", 8_000_001);
+        const (status, body, _) = Client.send("POST", port, "/things", body: big);
+        assert status == 413;
+        assert body == "{\"error\":\"the body is larger than 8 MB\"}";
+    }
+
+    test "cors answers OPTIONS and marks each reply" {
+        const port = start();
+        const preflight = Client.send("OPTIONS", port, "/things");
+        assert Client.status(preflight) == 204;
+        assert Client.has(preflight, "access-control-allow-origin", "https://shop.example");
+        assert Client.has(Client.send("GET", port, "/things/1"), "access-control-allow-origin", "https://shop.example");
+    }
+
+    test "runs under a supervisor, which starts it again on its port" {
+        TestApp.start();
+        assert Client.text(Client.send("GET", TestApp.Web.port(), "/things/2")) == "thing 2";
+        assert const p: pid<void> = erlang.whereis(#"Potion.TestApp.Web");
+        erlang.exit(p, #kill);
+        timer.sleep(50);
+        assert Client.text(Client.send("GET", TestApp.Web.port(), "/things/3")) == "thing 3";
+    }
+
+    test "a port is free again once its server stops" {
+        // The test before ended its supervisor; this one listens on a
+        // fixed port twice, once alone and once after it.
+        assert Client.text(Client.send("GET", WebServer.start(port: 47813, handler: Client.handler()).port(), "/things/4")) == "thing 4";
+    }
+
+    test "and again on the same port" {
+        assert Client.text(Client.send("GET", WebServer.start(port: 47813, handler: Client.handler()).port(), "/things/5")) == "thing 5";
+    }
+}

@@ -1,0 +1,10 @@
+[project]
+name = "potion_web"
+version = "0.1.0"
+
+[package]
+description = "JSON APIs for Potion: requests, replies, routes to controllers, and a web server on Bandit."
+licenses = ["Apache-2.0"]
+
+[dependencies]
+bandit = "~> 1.16"

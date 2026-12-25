@@ -1,0 +1,108 @@
+namespace PotionWeb;
+
+extern module logger {
+    unchecked function info(format: string, args: list<unknown>): unknown;
+}
+
+extern module erlang {
+    function monotonic_time(unit: #millisecond): int;
+}
+
+/// A request, its body read whole: the method in capitals (`"GET"`), the
+/// path's segments (`/orders/12` is `["orders", "12"]`), the query string's
+/// values by name (the last of a name given twice), the headers by their
+/// names in lower case (a header given twice has its values joined with
+/// `", "`), and the body.
+struct Request(method: string, path: list<string>, query: map<string, string>, headers: map<string, string>, body: string);
+
+/// What the server sends back: the status, the body and the headers (names
+/// in lower case).
+struct Response(status: int, body: string, headers: map<string, string>);
+
+/// A request that cannot be answered as it should: sent as its status, with
+/// `{"error": message}` as the body.
+struct HttpError(status: int, message: string);
+
+/// Requests and replies of a JSON API.
+module Http {
+    /// What a handler gives: a response, or an error, which `?` returns
+    /// (`Http.body<Order>(req)?`).
+    export type Reply = Response | (#error, HttpError);
+
+    /// What answers each request: a router, or any function.
+    export type Handler = (Request) => Reply;
+
+    /// The body read as JSON of type `T`, or a 422 that says why it is not
+    /// one.
+    export function body<T: json>(req: Request): Result<T, HttpError> {
+        return match (Json.decode<T>(req.body)) {
+            Ok(value) -> Ok(value),
+            Error(why) -> Error(HttpError(422, why)),
+        };
+    }
+
+    /// `value` as a JSON body: `Http.json(order, status: 201)`.
+    export function json<T: json>(value: T, status: int = 200): Response {
+        return Response(status, Json.encode(value), {"content-type": "application/json"});
+    }
+
+    /// A body of plain text.
+    export function text(body: string, status: int = 200): Response {
+        return Response(status, body, {"content-type": "text/plain; charset=utf-8"});
+    }
+
+    /// A 404, as a reply or as the error of a `Result`.
+    export function not_found(message: string = "not found"): (#error, HttpError) {
+        return error(404, message);
+    }
+
+    /// An error with any status, as a reply or as the error of a `Result`:
+    /// `Http.error(409, "this order is closed")`.
+    export function error(status: int, message: string): (#error, HttpError) {
+        return Error(HttpError(status, message));
+    }
+
+    /// A header of the request, by its name in any case.
+    export function header(req: Request, name: string): Option<string> {
+        return Map.get(req.headers, String.lower(name));
+    }
+
+    /// The response a reply makes: an error is `{"error": message}`.
+    export function response(reply: Reply): Response {
+        return match (reply) {
+            r: Response -> r,
+            Error(e) -> json({"error": e.message}, status: e.status),
+        };
+    }
+
+    /// Middleware that logs each request: its method, path, status and
+    /// time.
+    export function logged(handler: Handler): Handler {
+        return (req: Request): Reply => {
+            const start = erlang.monotonic_time(#millisecond);
+            const reply = handler(req);
+            const status = response(reply).status;
+            const ms = erlang.monotonic_time(#millisecond) - start;
+            logger.info("~ts", ["${req.method} /${String.join(req.path, "/")} ${status} in ${ms} ms"]);
+            return reply;
+        };
+    }
+
+    /// Middleware that lets pages from `origin` (`"https://shop.example"`,
+    /// or `"*"`) call the API: its headers on each reply, and a 204 for a
+    /// browser's `OPTIONS` before a request.
+    export function cors(handler: Handler, origin: string): Handler {
+        return (req: Request): Reply => {
+            const allow = {
+                "access-control-allow-origin": origin,
+                "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+                "access-control-allow-headers": Option.unwrap_or(header(req, "access-control-request-headers"), "content-type, authorization"),
+            };
+            if (req.method == "OPTIONS") {
+                return Response(204, "", allow);
+            }
+            const r = response(handler(req));
+            return Response(r.status, r.body, {...r.headers, ...allow});
+        };
+    }
+}

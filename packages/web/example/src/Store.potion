@@ -1,0 +1,29 @@
+/// An order as the API reads and writes it.
+struct Order(id: int, item: string, quantity: int);
+
+/// What a client sends to make or change an order.
+struct OrderInput(item: string, quantity: int = 1);
+
+/// The orders, kept in a server's state.
+server Store(orders: map<int, Order> = {}, next: int = 1) {
+    export call all(state: Store): list<Order> -> Map.values(state.orders);
+
+    export call find(state: Store, id: int): Option<Order> -> Map.get(state.orders, id);
+
+    export call add(state: Store, input: OrderInput): (Order, Store) {
+        const order = Order(state.next, input.item, input.quantity);
+        return (order, Store(orders: {...state.orders, [order.id]: order}, next: state.next + 1));
+    }
+
+    export call change(state: Store, id: int, input: OrderInput): (Option<Order>, Store) {
+        if (!Map.has_key(state.orders, id)) {
+            return (#none, state);
+        }
+        const order = Order(id, input.item, input.quantity);
+        return (Ok(order), Store(orders: {...state.orders, [id]: order}, next: state.next));
+    }
+
+    export call remove(state: Store, id: int): (bool, Store) {
+        return (Map.has_key(state.orders, id), Store(orders: Map.remove(state.orders, id), next: state.next));
+    }
+}

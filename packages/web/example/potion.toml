@@ -1,0 +1,14 @@
+# A JSON API on potion_web: orders kept in a server, answered by a
+# controller, behind a router with middleware, served by Bandit.
+# Run: cd packages/web/example && potion start
+# then: curl -s localhost:4000/orders -H 'authorization: Bearer ada'
+
+[project]
+name = "orders_api"
+version = "0.1.0"
+
+[application]
+supervisor = "App"
+
+[dependencies]
+potion_web = { path = ".." }
