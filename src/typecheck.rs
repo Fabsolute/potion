@@ -2402,11 +2402,18 @@ impl FnCtx<'_> {
 
     fn stmts(&self, stmts: &mut [Stmt], scopes: &mut Scopes) -> Result<bool> {
         let mut returned = false;
-        for stmt in stmts.iter_mut() {
+        for k in 0..stmts.len() {
             if returned {
-                return Err(CompileError::new("unreachable code after `return`", stmt.span()));
+                let message = match &stmts[k - 1] {
+                    Stmt::Return { .. } => "unreachable code after `return`",
+                    Stmt::Expr { expr, .. } if matches!(expr.kind, ExprKind::Raise(_)) => "unreachable code after `raise`",
+                    Stmt::Break { .. } => "unreachable code after `break`",
+                    Stmt::Continue { .. } => "unreachable code after `continue`",
+                    _ => "unreachable code: the statement above never goes on to the next one",
+                };
+                return Err(CompileError::new(message, stmts[k].span()));
             }
-            returned = self.stmt(stmt, scopes)?;
+            returned = self.stmt(&mut stmts[k], scopes)?;
         }
         Ok(returned)
     }

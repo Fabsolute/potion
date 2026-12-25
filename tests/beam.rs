@@ -3974,6 +3974,219 @@ fn collections_example() {
 }
 
 #[test]
+fn nothing_after_raise() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `raise` ends the function: what follows an `if`, a `match` or a loop's
+    // round is not copied into a branch that raises.
+    let dir = out_dir("after-raise");
+    let src = r#"module After {
+    export function withdraw(balance: int, amount: int): int {
+        if (amount < 0) {
+            raise "negative";
+        }
+        return balance - amount;
+    }
+
+    export function in_else(n: int): int {
+        let m = n;
+        if (n > 0) {
+            m = n * 2;
+        } else {
+            raise "not positive";
+        }
+        return m;
+    }
+
+    export function both(n: int): int {
+        if (n > 0) {
+            raise "positive";
+        } else {
+            raise "not positive";
+        }
+    }
+
+    export function nested(n: int): int {
+        if (n > 0) {
+            if (n > 10) {
+                raise "big";
+            } else {
+                raise "small";
+            }
+        }
+        return n;
+    }
+
+    export function arms(n: int): int {
+        match (n) {
+            0 -> raise "zero",
+            1 -> {
+                raise "one";
+            },
+            _ -> {},
+        }
+        return n;
+    }
+
+    export function bound(n: int): int {
+        const k = match (n) {
+            0 -> raise "zero",
+            1 -> {
+                return 100;
+            },
+            _ -> n * 2,
+        };
+        return k + 1;
+    }
+
+    export function in_loop(xs: list<int>): int {
+        let total = 0;
+        for (const x in xs) {
+            if (x < 0) {
+                raise "negative";
+            }
+            total += x;
+        }
+        return total;
+    }
+
+    export function let_else(o: Option<int>): int {
+        let total = 1;
+        if (total > 0) {
+            const Ok(v) = o else {
+                raise "none";
+            };
+            total += v;
+        }
+        return total;
+    }
+
+    export function deferred(n: int): int {
+        defer IO.print("");
+        if (n < 0) {
+            raise "negative";
+        }
+        return n;
+    }
+
+    export function uses(x: int): int {
+        return checked(x) + 1;
+    }
+
+    inline function checked(x: int): int {
+        if (x < 0) {
+            raise "negative";
+        }
+        return x * 2;
+    }
+}
+"#;
+    let pure = r#"module PureAfter {
+    export pure function half(n: int64): int64 {
+        if (n < 0) {
+            raise "negative";
+        }
+        let m = n;
+        if (n % 2 == 1) {
+            raise "odd";
+        } else {
+            m = n + 2;
+        }
+        return m / 2;
+    }
+
+    export pure function pick(n: int64): int64 {
+        const k = match (n) {
+            0 -> raise "zero",
+            1 -> {
+                return 10;
+            },
+            _ -> n * 2,
+        };
+        return k;
+    }
+
+    export pure function always(n: int64): int64 {
+        raise "never";
+    }
+}
+"#;
+    let sources = vec![(PathBuf::from("After.potion"), src.to_string()), (PathBuf::from("PureAfter.potion"), pure.to_string())];
+    let outs = potion::compile_sources_with(sources, &[], &potion::Options::default()).unwrap_or_else(|e| panic!("{}", e.render()));
+    for out in &outs {
+        let forms = potion::write_forms(out, &dir).unwrap();
+        potion::erlc(&forms, &dir).unwrap();
+        if out.module == "Potion.After" {
+            // `error(...)` ends its clause: nothing follows it.
+            let erl = std::fs::read_to_string(potion::write_erl(&forms, &dir).unwrap()).unwrap();
+            let raises: Vec<&str> = erl.lines().filter(|l| l.contains("error(<<")).collect();
+            assert!(raises.len() >= 12, "{erl}");
+            assert!(raises.iter().all(|l| !l.trim_end().ends_with(',')), "{erl}");
+            // A `defer` whose rest returns or raises on every path has no code
+            // for going on after its `try`.
+            assert!(!erl.contains("{done} ->"), "{erl}");
+        }
+    }
+    // The Rust of pure functions returns the error, and has nothing after a
+    // final `return` or `raise`.
+    let native = outs.iter().find_map(|o| o.rust.as_ref()).unwrap();
+    assert!(native.contains("return Err(Fb::Raise(") && !native.contains("let _ = { return Err("), "{native}");
+    let always = &native[native.find("fn p_PureAfter__always").unwrap()..];
+    assert!(!always[..always.find("\n}\n").unwrap()].contains("unreachable"), "{native}");
+    for out in outs.iter().filter(|o| o.rust.is_some()) {
+        build_nif(out, &dir);
+    }
+    let raises = |call: &str, text: &str| format!("try {call} of _ -> false catch error:<<\"{text}\">> -> true end");
+    assert_erlang(
+        &dir,
+        &[
+            "'Potion.After':withdraw(10, 3) =:= 7",
+            &raises("'Potion.After':withdraw(10, -1)", "negative"),
+            "'Potion.After':in_else(2) =:= 4",
+            &raises("'Potion.After':in_else(0)", "not positive"),
+            &raises("'Potion.After':both(1)", "positive"),
+            &raises("'Potion.After':both(0)", "not positive"),
+            &raises("'Potion.After':nested(20)", "big"),
+            &raises("'Potion.After':nested(5)", "small"),
+            "'Potion.After':nested(0) =:= 0",
+            &raises("'Potion.After':arms(0)", "zero"),
+            &raises("'Potion.After':arms(1)", "one"),
+            "'Potion.After':arms(5) =:= 5",
+            &raises("'Potion.After':bound(0)", "zero"),
+            "'Potion.After':bound(1) =:= 100",
+            "'Potion.After':bound(3) =:= 7",
+            "'Potion.After':in_loop([1, 2]) =:= 3",
+            &raises("'Potion.After':in_loop([1, -1])", "negative"),
+            "'Potion.After':let_else({ok, 2}) =:= 3",
+            &raises("'Potion.After':let_else(none)", "none"),
+            "'Potion.After':deferred(3) =:= 3",
+            &raises("'Potion.After':deferred(-1)", "negative"),
+            "'Potion.After':uses(2) =:= 5",
+            &raises("'Potion.After':uses(-2)", "negative"),
+            "'Potion.PureAfter':half(4) =:= 3",
+            &raises("'Potion.PureAfter':half(-2)", "negative"),
+            &raises("'Potion.PureAfter':half(3)", "odd"),
+            &raises("'Potion.PureAfter':pick(0)", "zero"),
+            "'Potion.PureAfter':pick(1) =:= 10",
+            "'Potion.PureAfter':pick(3) =:= 6",
+            &raises("'Potion.PureAfter':always(1)", "never"),
+        ],
+    );
+    // What the error says code after it follows.
+    for (body, want) in [
+        ("raise \"x\"; return 1;", "unreachable code after `raise`"),
+        ("return 1; return 2;", "unreachable code after `return`"),
+        ("if (n > 0) { raise \"a\"; } else { return 2; } return 3;", "unreachable code: the statement above never goes on to the next one"),
+        ("for (const x in [1]) { break; n += x; } return n;", "unreachable code after `break`"),
+    ] {
+        let message = compile_error(&[("U.potion", &format!("module U {{ export function f(n: int): int {{ {body} }} }}"))], &potion::Options::default());
+        assert!(message.contains(want), "{body}: {message}");
+    }
+}
+
+#[test]
 fn inline_functions() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");
