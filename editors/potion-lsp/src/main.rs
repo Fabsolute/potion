@@ -3783,6 +3783,7 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
         let (target_path, target_text, tr, sym) = remote_target(docs, path, text, line0, col)?;
         let mut shown = extern_call_shown(&r, tok, &target_text, &tr, sym, item_hover(&target_text, &tr, sym)?);
         shown = const_shown(shown, Some(&target_path), &target_text, &tr, sym);
+        shown = pure_fn_note(shown, Some(&target_path), &target_text, &tr, sym);
         // `Task.await(t)`: the type parameters, from the arguments' types.
         if given.is_none() && r.tokens.get(tok + 1).is_some_and(|t| t.text == "(") {
             let close = resolve::matching_close(&r.tokens, tok + 1);
@@ -3842,7 +3843,7 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
             let shown = extern_call_shown(&r, tok, text, &r, sym_id, item_hover(text, &r, sym_id)?);
             instantiated_field(path, text, &r, tok, text, shown) + &doc_comment(text, &r, sym_id)
         }
-        _ => extern_call_shown(&r, tok, text, &r, sym_id, item_hover(text, &r, sym_id)?) + &doc_comment(text, &r, sym_id),
+        _ => pure_fn_note(extern_call_shown(&r, tok, text, &r, sym_id, item_hover(text, &r, sym_id)?) + &doc_comment(text, &r, sym_id), path, text, &r, sym_id),
     };
     Some(markdown(shown))
 }
@@ -6127,6 +6128,33 @@ mod tests {
     }
 
     #[test]
+    fn pure_functions_with_function_types() {
+        let path = std::fs::canonicalize("../../examples/PureLambdas.potion").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap().replacen(
+            "    pure function is_even",
+            "    export pure function passes(rules: (string, list<Rule>), n: int): bool -> true;\n\n    pure function is_even",
+            1,
+        );
+        let uri = path_to_uri(&path).unwrap();
+        let docs = Docs::from([(uri.to_string(), text.clone())]);
+        let shown = |needle: &str, off: usize| {
+            let (l, line) = text.lines().enumerate().find(|(_, t)| t.contains(needle)).unwrap();
+            match hover(&docs, Some(&path), &text, l, line.find(needle).unwrap() + off).map(|h| h.contents) {
+                Some(HoverContents::Markup(m)) => m.value,
+                _ => String::new(),
+            }
+        };
+        let note = "called from ordinary code (and from Erlang or Elixir) it runs on the BEAM, called from a pure function it runs in Rust";
+        assert!(shown("function count_if", 9).contains(note));
+        assert!(shown("count_if(xs, is_even)", 2).contains(note));
+        assert!(shown("function multiply_by", 9).contains(note));
+        // a struct with a function field, in a tuple's list
+        assert!(shown("function passes", 9).contains(note));
+        assert!(!shown("function count_even", 9).contains(note));
+        assert!(!shown("function discounted", 9).contains(note));
+    }
+
+    #[test]
     fn constants() {
         let path = std::fs::canonicalize("../../examples/Constants.potion").unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -7767,5 +7795,68 @@ fn apply(op: &str, a: Num, b: Num) -> Option<Num> {
                 _ => return None,
             })
         }
+    })
+}
+
+/// A pure function with a function type in its signature (also inside a
+/// struct, list, tuple or union) has no native code of its own: ordinary
+/// code runs it on the BEAM, pure code in Rust. Its hover says so.
+fn pure_fn_note(shown: String, path: Option<&Path>, decl: &str, r: &resolve::Resolved, sym: usize) -> String {
+    if r.symbols[sym].kind != resolve::SymKind::Function {
+        return shown;
+    }
+    let code = shown.lines().next().unwrap_or("");
+    let head = code.split(['(', '<']).next().unwrap_or("");
+    if !head.split_whitespace().any(|w| w == "pure") || !head.split_whitespace().any(|w| w == "function") {
+        return shown;
+    }
+    let sig = &code[head.len()..];
+    if !holds_fn_text(sig, path, decl, r, &mut Vec::new()) {
+        return shown;
+    }
+    let note = "A function type is in its signature, so it has no native code of its own: called from ordinary code (and from Erlang or Elixir) it runs on the BEAM, called from a pure function it runs in Rust.";
+    format!("{shown}\n\n{note}")
+}
+
+/// Whether type text `ty` holds a function: `=>`, or a struct (of `decl`,
+/// else of the project or lib) with such a field.
+fn holds_fn_text(ty: &str, path: Option<&Path>, decl: &str, r: &resolve::Resolved, seen: &mut Vec<String>) -> bool {
+    if ty.contains("=>") {
+        return true;
+    }
+    for w in ty.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')) {
+        if !w.rsplit('.').next().unwrap_or(w).starts_with(|c: char| c.is_ascii_uppercase()) || seen.iter().any(|s| s == w) || seen.len() > 16 {
+            continue;
+        }
+        seen.push(w.to_string());
+        let short = w.rsplit('.').next().unwrap_or(w);
+        let own = document_symbols(decl);
+        let src;
+        let syms = if find_struct(&own, short).is_some() {
+            own
+        } else {
+            match struct_file(path, r, w) {
+                Some((text, _)) => {
+                    src = text;
+                    document_symbols(&src)
+                }
+                None => continue,
+            }
+        };
+        let Some(st) = find_struct(&syms, short) else { continue };
+        let fields: Vec<String> = st.children.iter().flatten().filter(|c| c.kind == SymbolKind::FIELD).filter_map(|c| c.detail.clone()).collect();
+        if fields.iter().any(|f| holds_fn_text(f, path, decl, r, seen)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn find_struct(syms: &[DocumentSymbol], name: &str) -> Option<DocumentSymbol> {
+    syms.iter().find_map(|s| {
+        if matches!(s.kind, SymbolKind::STRUCT | SymbolKind::CLASS) && s.name == name {
+            return Some(s.clone());
+        }
+        find_struct(s.children.as_deref().unwrap_or_default(), name)
     })
 }
