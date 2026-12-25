@@ -84,6 +84,8 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
         watch,
     )))?;
 
+    // One Erlang process checks the regex literals of all documents.
+    potion::regex::keep_running(std::time::Duration::from_secs(3));
     let mut docs: Docs = HashMap::new();
     for msg in &connection.receiver {
         match msg {
@@ -99,16 +101,13 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
                     || note.method == "workspace/didChangeWatchedFiles" =>
             {
                 project::invalidate();
-                REGEX_RUN.with(|r| r.set(true));
                 for (uri, text) in &docs {
                     if let Ok(uri) = Uri::from_str(uri) {
                         publish(&connection, uri, Some(text))?;
                     }
                 }
-                REGEX_RUN.with(|r| r.set(false));
             }
             Message::Notification(note) => {
-                REGEX_RUN.with(|r| r.set(note.method == DidOpenTextDocument::METHOD));
                 if let Some((uri, text)) = handle_notification(&mut docs, note) {
                     set_open(&docs);
                     // The other open parts of its partial declarations see
@@ -129,6 +128,7 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
             Message::Response(_) => {}
         }
     }
+    potion::regex::stop();
     // Close our channel ends so the writer thread can finish.
     drop(connection);
     io_threads.join()?;
@@ -3974,13 +3974,6 @@ thread_local! {
     /// The open documents, by path: the compiler reads a partial
     /// declaration's other parts from them before the disk.
     static OPEN: std::cell::RefCell<Vec<(PathBuf, String)>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// Regex literals checked by Erlang's `re` (one `erl`, about 0.15 s):
-    /// for each set of literals (pattern, flags), the first bad one, its
-    /// message and the column of the error past the literal's start.
-    static REGEX_CHECKS: std::cell::RefCell<HashMap<Vec<(String, String)>, Option<(usize, String, usize)>>> = std::cell::RefCell::new(HashMap::new());
-    /// Whether a set of literals not checked yet may run `erl` now: on
-    /// open and save, not while typing.
-    static REGEX_RUN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A project module that replaces a lib one (`Date`) while the project
@@ -4015,41 +4008,6 @@ fn file_text_plain(path: &Path) -> Option<String> {
     OPEN.with(|o| o.borrow().iter().find(|(p, _)| p == path).map(|(_, t)| t.clone())).or_else(|| std::fs::read_to_string(path).ok())
 }
 
-/// The regex literals of `module` that Erlang's `re` rejects (the first
-/// one), as a build reports it. Runs `erl` only when allowed and the
-/// literals changed; without `erl` nothing is reported.
-fn check_regexes(module: &potion::ast::Module) -> Result<(), potion::CompileError> {
-    let literals = potion::regex::literals(module);
-    if literals.is_empty() {
-        return Ok(());
-    }
-    let key: Vec<(String, String)> = literals.iter().map(|l| (l.pattern.clone(), l.flags.clone())).collect();
-    let known = REGEX_CHECKS.with(|c| c.borrow().get(&key).cloned());
-    let result = match known {
-        Some(r) => r,
-        None if REGEX_RUN.with(|r| r.get()) => {
-            let r = potion::regex::check(&literals).err().map(|(i, e)| (i, e.message, e.span.col - literals[i].span.col));
-            REGEX_CHECKS.with(|c| {
-                let mut c = c.borrow_mut();
-                if c.len() > 256 {
-                    c.clear();
-                }
-                c.insert(key, r.clone());
-            });
-            r
-        }
-        None => return Ok(()),
-    };
-    match result {
-        Some((i, message, dcol)) => {
-            let mut span = literals[i].span;
-            span.col += dcol;
-            Err(potion::CompileError::new(message, span))
-        }
-        None => Ok(()),
-    }
-}
-
 fn set_open(docs: &Docs) {
     let open = docs.iter().filter_map(|(u, t)| Some((uri_to_path(&Uri::from_str(u).ok()?)?, t.clone()))).collect();
     OPEN.with(|o| *o.borrow_mut() = open);
@@ -4067,7 +4025,7 @@ fn check(path: Option<&Path>, text: &str) -> Result<Vec<potion::Warning>, potion
     };
     // (a partial declaration's literals may be in other parts: not here)
     if module.parts.is_empty() {
-        check_regexes(&module)?;
+        potion::regex::check(&potion::regex::literals(&module)).map_err(|(_, e)| e)?;
     }
     if let Some(path) = path.filter(|p| !is_lib_file(p)) {
         replaces_used_lib(path, &module)?;
@@ -5587,22 +5545,20 @@ mod tests {
     }
 
     #[test]
-    fn regex_literals_checked_on_open_and_save() {
+    fn regex_literals_are_checked() {
         let src = "module B {\n    export function f(t: string): bool {\n        return Regex.matches(t, r\"x(y\"i);\n    }\n}\n";
-        // While typing: no `erl` for literals not checked yet.
-        assert!(diagnostics(src).is_empty());
-        REGEX_RUN.with(|r| r.set(true));
         let d = diagnostics(src);
-        REGEX_RUN.with(|r| r.set(false));
         if std::process::Command::new("erl").arg("-version").output().is_err() {
+            assert!(d.is_empty());
             return;
         }
         assert_eq!(d.len(), 1, "{d:?}");
         assert!(d[0].message.starts_with("this regex is not valid"));
         assert_eq!(d[0].range.start.line, 2);
-        // known now: reported while typing too, wherever the literal moves
+        // wherever the literal moves, and gone once it is right
         let d = diagnostics(&format!("\n{src}"));
         assert_eq!(d[0].range.start.line, 3);
+        assert!(diagnostics(&src.replace("x(y", "x(y)")).is_empty());
     }
 
     #[test]
