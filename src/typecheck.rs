@@ -50,6 +50,9 @@ pub struct Sig {
     pub annotation: Option<Type>,
     /// `@deprecated("...")`: each call warns with this text.
     pub deprecated: Option<String>,
+    /// On a struct's [`STRUCT`] entry: the fields `@Json.name("...")`
+    /// gives another JSON key, with that key.
+    pub json_keys: Vec<(String, String)>,
 }
 
 /// What callers need of an interface ([`INTERFACE`] entry), or of the
@@ -169,6 +172,41 @@ pub type Interfaces = HashMap<String, Interface>;
 /// and for a struct its fields (under [`STRUCT`]).
 /// Function `name`'s `@annotation<...>` or `@deprecated(...)` (Core's:
 /// `which` without a module).
+/// Two fields of a struct with one JSON key are an error.
+fn check_json_keys(module: &Module) -> Result<()> {
+    let Some(fields) = &module.fields else { return Ok(()) };
+    let keys = json_keys(module);
+    let key = |f: &str| keys.iter().find(|(n, _)| n == f).map_or(f.to_string(), |(_, k)| k.clone());
+    for (i, f) in fields.iter().enumerate() {
+        let k = key(&f.name);
+        if let Some(g) = fields[..i].iter().find(|g| key(&g.name) == k) {
+            return Err(CompileError::new(format!("fields `{}` and `{}` both have JSON key `{k}`: give one another `@Json.name(...)`", g.name, f.name), f.span));
+        }
+    }
+    Ok(())
+}
+
+/// The fields of a struct that `@Json.name("key")` (or `@name("key")`
+/// after `use Json.name;`) gives another JSON key, with that key.
+fn json_keys(module: &Module) -> Vec<(String, String)> {
+    let is_json_name = |name: &str| {
+        name == "Json.name"
+            || module.uses.iter().any(|u| u.path == "Json" && matches!(&u.function, Some((f, alias)) if f == "name" && alias == name))
+    };
+    let mut out = Vec::new();
+    for a in &module.annotations {
+        let AnnotationTarget::Field(field) = &a.target else { continue };
+        if !is_json_name(&a.name) {
+            continue;
+        }
+        let arg = a.args.first().map(|x| if let ExprKind::NamedArg(_, v) = &x.kind { &**v } else { x });
+        if let Some(ExprKind::Str(key)) = arg.map(|x| &x.kind) {
+            out.push((field.clone(), key.clone()));
+        }
+    }
+    out
+}
+
 fn marked<'a>(module: &'a Module, name: &str, which: &str) -> Option<&'a Annotation> {
     module.annotations.iter().find(|a| a.name == which && a.target == AnnotationTarget::Function(name.to_string()))
 }
@@ -211,6 +249,7 @@ pub fn interface(module: &Module) -> Interface {
                     Some(ExprKind::Str(text)) => text.clone(),
                     _ => String::new(),
                 }),
+                json_keys: Vec::new(),
             };
             (f.name.clone(), sig)
         })
@@ -236,6 +275,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+            json_keys: json_keys(module),
         };
         if module.server {
             out.insert(SERVER.to_string(), sig.clone());
@@ -282,6 +322,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+                json_keys: Vec::new(),
         };
         out.insert(INTERFACE.to_string(), sig);
     }
@@ -327,6 +368,7 @@ pub fn interface(module: &Module) -> Interface {
             bounds: Vec::new(),
             annotation: None,
             deprecated: None,
+                json_keys: Vec::new(),
         };
         out.insert("start".to_string(), base.clone());
         out.insert(SUPERVISOR.to_string(), Sig { fields: Some(children), ..base });
@@ -376,6 +418,7 @@ pub fn extern_struct_sig(s: &ExternStruct) -> Sig {
         bounds: Vec::new(),
         annotation: None,
         deprecated: None,
+                json_keys: Vec::new(),
     }
 }
 
@@ -450,6 +493,7 @@ pub fn extern_interface(ext: &ExternModule) -> Interface {
                 bounds: Vec::new(),
                 annotation: None,
                 deprecated: None,
+                json_keys: Vec::new(),
             };
             (f.name.clone(), sig)
         })
@@ -1799,6 +1843,7 @@ fn annotation_function(a: &Annotation, module: &Module, sigs: &Interface, others
                 bounds: Vec::new(),
                 annotation: Some(Type::Fn(vec![Type::Rest], Box::new(Type::unknown()))),
                 deprecated: None,
+                json_keys: Vec::new(),
             };
             return Ok((m, f, sig));
         }
@@ -1839,6 +1884,7 @@ fn holes(text: &str) -> Vec<String> {
 /// Checks the module's annotations: each calls a function marked
 /// `@annotation<Where>`, with constants, on what `Where` says.
 fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> Result<()> {
+    check_json_keys(module)?;
     for a in &module.annotations {
         let (m, f, sig) = annotation_function(a, module, sigs, others)?;
         let shown = &a.name;
@@ -4435,6 +4481,7 @@ impl FnCtx<'_> {
                 bounds: Vec::new(),
                 annotation: None,
                 deprecated: None,
+                json_keys: Vec::new(),
             };
             if args.len() != 1 {
                 return Err(CompileError::new(
@@ -7458,7 +7505,8 @@ impl FnCtx<'_> {
                         }
                         None => atom("required"),
                     };
-                    fields.push(tuple(vec![text(&f.name), atom(&f.name), inner, default]));
+                    let key = sig.json_keys.iter().find(|(n, _)| *n == f.name).map_or(f.name.as_str(), |(_, k)| k.as_str());
+                    fields.push(tuple(vec![text(key), atom(&f.name), inner, default]));
                 }
                 stack.pop();
                 let body = tuple(vec![atom("struct"), atom(&crate::codegen::struct_atom(name)), list(fields)]);

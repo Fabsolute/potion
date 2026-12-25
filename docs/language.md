@@ -3950,7 +3950,7 @@ module Api {
 
   | Potion | JSON |
   |---|---|
-  | a struct | an object, the keys are the field names |
+  | a struct | an object, the keys are the field names (or their `@Json.name`) |
   | `list<T>`, `map<string, T>` | an array, an object |
   | `int`, `int64`, `float`, `bool`, `string` | a number, a boolean, a string |
   | `Option<T>` | the value, or `null` for `#none` |
@@ -3962,6 +3962,18 @@ module Api {
   field with a default takes the default; any other missing field is an
   error; keys the struct does not have are left out. A key given twice:
   the last one wins. Fields are written in the order they are declared.
+- `@Json.name("key")` on a field gives it another key, for reading and
+  writing (pure functions too), and errors name that key
+  (`user_name: expected string, found int`). Two fields with one key are an
+  error. It is an [annotation](#annotations):
+
+  ```potion
+  struct User(@Json.name("user_name") name: string, age: int);
+
+  module Users {
+      export function show(u: User): string -> Json.encode(u);    // {"user_name":"ada","age":36}
+  }
+  ```
 - `3` is read as a `float`, but `3.0` is not an `int`; an `int64` must fit
   in 64 bits. A union reads by the kind of JSON value (`int | string`
   takes `1` and `"a"`), so its members must be of different kinds:

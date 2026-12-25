@@ -116,7 +116,8 @@ module Impure {
   is found in `"é"` written as `e` and a combining accent.
 - `Json.decode<T>(text)` and `Json.encode(value)` read and write JSON in
   Rust, with the same values, errors (`[2].age: expected int, found
-  string`, ``invalid JSON: unexpected `]` ``) and number texts as on the BEAM.
+  string`, ``invalid JSON: unexpected `]` ``) and number texts as on the BEAM,
+  and the keys `@Json.name("...")` gives fields.
   What they leave to the BEAM copy, which computes again: a number past 64
   bits read as `int`, an integer past 2^53 read as `float`, a number of
   more than 1000 digits, text nested more than 100000 deep (more than 256

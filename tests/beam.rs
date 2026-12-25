@@ -7126,6 +7126,46 @@ module Main {
 }
 
 #[test]
+fn json_names() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // `@Json.name("key")` on a field: its JSON key, read and written on the
+    // BEAM and in pure functions, and named in errors.
+    let user = r#"use Json.name as key;
+
+struct User(@key("user_name") name: string, age: int, address: Address) {
+    export pure function parse(text: string): Result<User, string> -> Json.decode<User>(text);
+    export pure function write(u: User): string -> Json.encode(u);
+    export function parse_beam(text: string): Result<User, string> -> Json.decode<User>(text);
+    export function write_beam(u: User): string -> Json.encode(u);
+}
+
+struct Address(@Json.name("zip_code") zip: string, city: string = "Lund");
+"#;
+    let dir = out_dir("json_names");
+    // (`User` first: its pure functions are the NIF's)
+    build_source("User.potion", user, &dir);
+    assert_erlang(
+        &dir,
+        &[
+            r#"begin T = <<"{\"user_name\":\"ada\",\"age\":36,\"address\":{\"zip_code\":\"222\"}}">>, {ok, U} = 'Potion.User':parse(T), {ok, U} = 'Potion.User':parse_beam(T), W = <<"{\"user_name\":\"ada\",\"age\":36,\"address\":{\"zip_code\":\"222\",\"city\":\"Lund\"}}">>, W =:= 'Potion.User':write(U) andalso W =:= 'Potion.User':write_beam(U) end"#,
+            r#"begin B = <<"{\"user_name\":\"ada\",\"age\":36,\"address\":{\"zip_code\":2}}">>, E = {error, <<"address.zip_code: expected string, found int">>}, E =:= 'Potion.User':parse(B) andalso E =:= 'Potion.User':parse_beam(B) end"#,
+            r#"{error, <<"user_name: expected string, found nothing (the field is missing)">>} =:= 'Potion.User':parse_beam(<<"{\"name\":\"ada\",\"age\":1,\"address\":{\"zip_code\":\"1\"}}">>)"#,
+        ],
+    );
+    for (src, want) in [
+        ("struct M(@Json.name(\"b\") a: int, b: int);", "fields `a` and `b` both have JSON key `b`: give one another `@Json.name(...)`"),
+        ("struct M(@Json.name(\"k\") a: int, @Json.name(\"k\") b: int);", "fields `a` and `b` both have JSON key `k`"),
+        ("module M { @Json.name(\"k\") export function f(): int -> 1; }", "`@Json.name` goes on a struct's field, not on function `f`"),
+    ] {
+        let message = compile_error(&[("M.potion", src)], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
+}
+
+#[test]
 fn topics_on_all_nodes() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

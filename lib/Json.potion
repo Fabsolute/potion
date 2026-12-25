@@ -78,6 +78,12 @@ module Json {
 
     /// `value` as JSON text (struct fields in the order they are declared).
     export portable function encode<T>(value: T): string -> raise "the compiler replaces each call of Json.encode";
+
+    /// The JSON key of a struct's field, when it is not the field's name:
+    /// `struct User(@Json.name("user_name") name: string);` reads and
+    /// writes `{"user_name": ...}`. Pure functions read and write it too.
+    @annotation<Field>
+    export function name(key: string): string -> key;
 }
 
 // `Json.decode<T>(text)` and `Json.encode(value)`.

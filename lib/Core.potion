@@ -60,16 +60,16 @@ module Core {
     ///     export function get(path: string): Route -> Route("GET", path);
     ///
     /// Without arguments the parentheses are left out. It works only after
-    /// `@` (on any function), so a program may have a function of its own
-    /// named `annotation`.
+    /// `@`, so a program may have a function of its own named `annotation`.
+    @annotation<(...) => unknown>
     export native function annotation<Where>(): void;
 
     /// Marks a function as one not to use anymore: each call of it warns
-    /// with `message`, and `potion doc` shows it. It works only after `@`,
-    /// on any function.
+    /// with `message`, and `potion doc` shows it. It works only after `@`.
     ///
     ///     @deprecated("use total_with_tax")
     ///     export function total(xs: list<int>): int -> List.sum(xs);
+    @annotation<(...) => unknown>
     export native function deprecated(message: string): void;
 
     /// Sends `message` to the process `to`. The message must fit the type
