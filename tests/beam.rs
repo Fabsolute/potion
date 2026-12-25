@@ -4111,6 +4111,13 @@ fn nothing_after_raise() {
     export pure function always(n: int64): int64 {
         raise "never";
     }
+
+    export pure function first(xs: list<int64>): int64 {
+        const [x, ...rest] = xs else {
+            raise "empty";
+        };
+        return x;
+    }
 }
 "#;
     let sources = vec![(PathBuf::from("After.potion"), src.to_string()), (PathBuf::from("PureAfter.potion"), pure.to_string())];
@@ -4133,8 +4140,10 @@ fn nothing_after_raise() {
     // final `return` or `raise`.
     let native = outs.iter().find_map(|o| o.rust.as_ref()).unwrap();
     assert!(native.contains("return Err(Fb::Raise(") && !native.contains("let _ = { return Err("), "{native}");
-    let always = &native[native.find("fn p_PureAfter__always").unwrap()..];
-    assert!(!always[..always.find("\n}\n").unwrap()].contains("unreachable"), "{native}");
+    for name in ["always", "first"] {
+        let f = &native[native.find(&format!("fn p_PureAfter__{name}")).unwrap()..];
+        assert!(!f[..f.find("\n}\n").unwrap()].contains("unreachable"), "{native}");
+    }
     for out in outs.iter().filter(|o| o.rust.is_some()) {
         build_nif(out, &dir);
     }
@@ -4172,6 +4181,8 @@ fn nothing_after_raise() {
             "'Potion.PureAfter':pick(1) =:= 10",
             "'Potion.PureAfter':pick(3) =:= 6",
             &raises("'Potion.PureAfter':always(1)", "never"),
+            "'Potion.PureAfter':first([4, 5]) =:= 4",
+            &raises("'Potion.PureAfter':first([])", "empty"),
         ],
     );
     // What the error says code after it follows.

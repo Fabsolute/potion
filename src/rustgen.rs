@@ -2458,7 +2458,9 @@ fn let_pattern(s: &mut String, cx: &Ctx, pattern: &Pattern, value: &Expr, else_b
     if let Some(b) = else_body {
         block(s, cx, b, lvl + 1);
     }
-    writeln!(s, "{i}    unreachable!()").unwrap();
+    if !else_body.is_some_and(|b| exits(b)) {
+        writeln!(s, "{i}    unreachable!()").unwrap();
+    }
     writeln!(s, "{i}}};").unwrap();
     for (n, t) in &names {
         cx.bind(n, t);
