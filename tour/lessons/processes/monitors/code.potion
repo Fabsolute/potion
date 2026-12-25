@@ -7,9 +7,9 @@ module Main {
     function watch(people: int): string receives Down<string> {
         monitor(spawn share(12, people), "the cake");
         return receive {
-            (#down, what, #normal) -> "${what} went fine",
-            (#down, what, (#crash, why)) -> "${what} failed: ${why}",
-            (#down, what, _) -> "${what} is gone",
+            Down(what, #normal) -> "${what} went fine",
+            Down(what, (#crash, why)) -> "${what} failed: ${why}",
+            Down(what, _) -> "${what} is gone",
         };
     }
 
