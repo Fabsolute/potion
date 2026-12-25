@@ -286,3 +286,20 @@
 (assert) @keyword
 
 (config) @keyword
+
+; Constants: `export const READ = 0b100;`, and a name in capitals wherever
+; it stands (`READ ->`, `Files.READ`, `1..MAX`). Last, so they win.
+((identifier) @constant
+  (#match? @constant "^[A-Z][A-Z0-9_]*[A-Z0-9]$"))
+(const_declaration name: (identifier) @constant)
+(constant_pattern name: (identifier) @constant)
+((field_name) @constant
+  (#match? @constant "^[A-Z][A-Z0-9_]*[A-Z0-9]$"))
+; (but a module or a type in capitals stays one: `IO.puts`, `: URI`)
+(remote_function module: (identifier) @type)
+(constant_pattern module: (identifier) @type)
+(type (identifier) @type)
+(path (identifier) @type)
+(module_declaration name: (identifier) @type)
+(extern_module name: (identifier) @type)
+(struct_declaration name: (identifier) @type)

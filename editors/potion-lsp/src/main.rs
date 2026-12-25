@@ -1467,6 +1467,15 @@ fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<C
                     ..Default::default()
                 });
             }
+            // `Point.ORIGIN`
+            if c.kind == SymbolKind::CONSTANT {
+                return (!dot && !ctor).then(|| CompletionItem {
+                    label: c.name.clone(),
+                    kind: Some(CompletionItemKind::CONSTANT),
+                    detail: Some(detail),
+                    ..Default::default()
+                });
+            }
             if ctor || c.kind != SymbolKind::FUNCTION {
                 return None;
             }
@@ -1890,6 +1899,10 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
     // module's functions (`remote_completions`), not the struct's.
     // (the `.` is cut here, so `URI` alone may read as the struct)
     if r.extern_modules.contains_key(&tok.text) && (k == 0 || r.tokens[k - 1].text != ".") {
+        return None;
+    }
+    // `Constants.` in module Constants: its exports (`remote_completions`).
+    if r.refs.get(&k).is_some_and(|&s| r.symbols[s].kind == resolve::SymKind::Module) && (k == 0 || r.tokens[k - 1].text != ".") {
         return None;
     }
     // `User.`: a struct's functions.
@@ -2842,10 +2855,30 @@ fn in_test_code(path: &Path) -> bool {
 fn module_exports(target: &Path) -> Option<Vec<CompletionItem>> {
     let src = std::fs::read_to_string(target).ok()?;
     // Unresolved: types as written (`Option<T>`, not expanded).
-    let tokens = potion::lexer::lex(&src).ok()?;
-    let m = match is_lib_file(target) {
-        true => potion::parser::parse_lib(tokens, false).ok()?,
-        false => potion::parser::parse_unresolved(tokens).ok()?,
+    // (a file that does not parse while it is edited: its constants still)
+    let m = potion::lexer::lex(&src).ok().and_then(|tokens| match is_lib_file(target) {
+        true => potion::parser::parse_lib(tokens, false).ok(),
+        false => potion::parser::parse_unresolved(tokens).ok(),
+    });
+    // `Files.READ`
+    fn consts(syms: Vec<DocumentSymbol>, out: &mut Vec<CompletionItem>) {
+        for s in syms {
+            match s.kind {
+                SymbolKind::MODULE => consts(s.children.unwrap_or_default(), out),
+                SymbolKind::CONSTANT if s.detail.as_deref().is_some_and(|d| d.starts_with("export ")) => out.push(CompletionItem {
+                    label: s.name,
+                    kind: Some(CompletionItemKind::CONSTANT),
+                    detail: s.detail.map(|d| d.trim_start_matches("export ").to_string()),
+                    ..Default::default()
+                }),
+                _ => {}
+            }
+        }
+    }
+    let mut constants = Vec::new();
+    consts(document_symbols(&src), &mut constants);
+    let Some(m) = m else {
+        return Some(constants.into_iter().chain(exported_patterns(&src)).collect());
     };
     let types = m.types.iter().filter(|d| d.export).map(|d| CompletionItem {
         label: d.name.clone(),
@@ -2859,6 +2892,7 @@ fn module_exports(target: &Path) -> Option<Vec<CompletionItem>> {
     });
     Some(
         types
+            .chain(constants)
             .chain(exported_patterns(&src))
             .collect::<Vec<_>>()
             .into_iter()
@@ -3746,8 +3780,9 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
     }
     let Some(&sym_id) = r.refs.get(&tok) else {
         // Declared in another file, or in lib.
-        let (_, target_text, tr, sym) = remote_target(docs, path, text, line0, col)?;
+        let (target_path, target_text, tr, sym) = remote_target(docs, path, text, line0, col)?;
         let mut shown = extern_call_shown(&r, tok, &target_text, &tr, sym, item_hover(&target_text, &tr, sym)?);
+        shown = const_shown(shown, Some(&target_path), &target_text, &tr, sym);
         // `Task.await(t)`: the type parameters, from the arguments' types.
         if given.is_none() && r.tokens.get(tok + 1).is_some_and(|t| t.text == "(") {
             let close = resolve::matching_close(&r.tokens, tok + 1);
@@ -3802,6 +3837,7 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
             r.symbols[sym_id].def = chosen[0];
             shown.join("\n") + &doc_comment(text, &r, sym_id)
         }
+        resolve::SymKind::Constant => const_shown(item_hover(text, &r, sym_id)?, path, text, &r, sym_id) + &doc_comment(text, &r, sym_id),
         resolve::SymKind::Field => {
             let shown = extern_call_shown(&r, tok, text, &r, sym_id, item_hover(text, &r, sym_id)?);
             instantiated_field(path, text, &r, tok, text, shown) + &doc_comment(text, &r, sym_id)
@@ -4427,6 +4463,7 @@ fn item_hover(text: &str, r: &resolve::Resolved, sym_id: usize) -> Option<String
             return Some(format!("{export}pattern {}{rest}", c.name));
         }
         SymbolKind::INTERFACE => return Some(format!("interface {}{}", c.name, c.detail.unwrap_or_default())),
+        SymbolKind::CONSTANT => return c.detail,
         SymbolKind::METHOD => {
             // `export call (state: Cache): int` → `export call reads(state: Cache): int`
             let d = c.detail.unwrap_or_default();
@@ -5260,6 +5297,44 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             i = j;
             continue;
         }
+        // `export const READ = 0b100;` in a module, struct or server: detail
+        // the declaration as written.
+        if t == "const"
+            && name.kind == potion_fmt::Kind::Word
+            && resolve::is_const_name(&name.text)
+            && matches!(next(i + 2), "=" | ":")
+            && stack.last().is_some_and(|(_, d)| *d == depth)
+        {
+            let mut j = i + 2;
+            let mut d = 0i32;
+            while j < toks.len() {
+                match toks[j].text.as_str() {
+                    "(" | "[" | "{" => d += 1,
+                    ")" | "]" | "}" if d == 0 => break,
+                    ")" | "]" | "}" => d -= 1,
+                    ";" if d == 0 => break,
+                    _ => {}
+                }
+                j += 1;
+            }
+            let export = i > 0 && toks[i - 1].text == "export";
+            let code = join_code(toks[i + 2..j].iter().map(|t| t.text.as_str()));
+            let code = if code.starts_with(':') { code } else { format!(" {code}") };
+            let r = token_range(text, name);
+            let sym = DocumentSymbol {
+                name: name.text.clone(),
+                detail: Some(format!("{}const {}{code}", if export { "export " } else { "" }, name.text)),
+                kind: SymbolKind::CONSTANT,
+                tags: None,
+                deprecated: None,
+                range: r,
+                selection_range: r,
+                children: None,
+            };
+            add(&mut stack, &mut modules, sym);
+            i = j;
+            continue;
+        }
         if t == "pattern"
             && name.kind == potion_fmt::Kind::Word
             && matches!(next(i + 2), "(" | "<")
@@ -6049,6 +6124,52 @@ mod tests {
         assert!(labels.starts_with(&["id".to_string(), "name".to_string()]) && labels.contains(&"orders".to_string()), "{labels:?}");
         // not in a query
         assert!(sql_definition(&docs, &at("export function adults", 20)).is_none());
+    }
+
+    #[test]
+    fn constants() {
+        let path = std::fs::canonicalize("../../examples/Constants.potion").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let uri = path_to_uri(&path).unwrap();
+        let docs = Docs::from([(uri.to_string(), text.clone())]);
+        let at = |needle: &str, off: usize| {
+            let (l, line) = text.lines().enumerate().find(|(_, t)| t.contains(needle) && !t.trim_start().starts_with("//")).unwrap();
+            (l, line.find(needle).unwrap() + off)
+        };
+        let shown = |needle: &str, off: usize| {
+            let (l, c) = at(needle, off);
+            match hover(&docs, Some(&path), &text, l, c).map(|h| h.contents) {
+                Some(HoverContents::Markup(m)) => m.value,
+                _ => String::new(),
+            }
+        };
+        // the type (from the checker), the value where it is computed, the doc
+        assert!(shown("const READ", 7).contains("export const READ: int = 0b100\n```\n\nOne bit each."), "{}", shown("const READ", 7));
+        assert!(shown("        READ ->", 9).contains("export const READ: int"));
+        assert!(shown("Constants.ALL", 11).contains("export const ALL: int = READ | WRITE | RUN // 7"));
+        assert!(shown("const PATIENCE", 7).contains("const PATIENCE: int = (int) (1.5 * MINUTE) // 90000"));
+        assert!(shown("n * MINUTE", 6).contains("const MINUTE: float = 60_000"));
+        assert!(shown("Point.ORIGIN.text", 7).contains("export const ORIGIN: Point = Point(0, 0)"));
+        // in patterns and ranges they are uses, not variables
+        let r = resolve::resolve(&text).unwrap();
+        let (l, c) = at("1..MAX_NAME", 3);
+        let k = r.token_at(l, c).unwrap();
+        assert_eq!(r.symbols[r.refs[&k]].kind, resolve::SymKind::Constant);
+        // the outline
+        let outline = document_symbols(&text);
+        let consts: Vec<&str> = outline.iter().flat_map(|m| m.children.iter().flatten()).filter(|c| c.kind == SymbolKind::CONSTANT).map(|c| c.name.as_str()).collect();
+        assert_eq!(consts, ["ORIGIN", "READ", "WRITE", "RUN", "ALL", "MINUTE", "PATIENCE", "MAX_NAME", "LETTERS", "TITLES", "NOTHING"]);
+        // after `Point.`: its constant and functions; after `Constants.` (in
+        // another file): the exported ones
+        let labels = |typed: &str| {
+            let typing = text.replacen("        const names", &format!("        {typed}\n        const names"), 1);
+            let (l, _) = typing.lines().enumerate().find(|(_, t)| t.trim() == typed).unwrap();
+            let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: uri.clone() }, position: Position::new(l as u32, 8 + typed.len() as u32) };
+            dot_completions(&typing, Some(&path), &tdp).or_else(|| remote_completions(&typing, &tdp)).unwrap_or_default().into_iter().map(|i| i.label).collect::<Vec<_>>()
+        };
+        assert_eq!(labels("Point."), ["ORIGIN", "text"]);
+        assert!(["READ", "WRITE", "RUN", "ALL", "name"].iter().all(|n| labels("Constants.").iter().any(|l| l == n)));
+        assert!(!labels("Constants.").iter().any(|l| l == "MINUTE"));
     }
 
     #[test]
@@ -7403,4 +7524,248 @@ mod cross_module_tests {
         let u = path_to_uri(p).unwrap();
         assert_eq!(uri_to_path(&u).unwrap(), p);
     }
+}
+
+/// A constant's hover: its type where none is written (from the type
+/// checker), and its value where it is computed (`ALL = READ | WRITE`
+/// shows `// 7`).
+fn const_shown(shown: String, path: Option<&Path>, text: &str, r: &resolve::Resolved, sym: usize) -> String {
+    let s = &r.symbols[sym];
+    if s.kind != resolve::SymKind::Constant {
+        return shown;
+    }
+    let (code, rest) = match shown.find('\n') {
+        Some(at) => (&shown[..at], &shown[at..]),
+        None => (shown.as_str(), ""),
+    };
+    let head = format!("const {}", s.name);
+    let Some(at) = code.find(&head) else { return shown };
+    let after = &code[at + head.len()..];
+    let mut out = code.to_string();
+    if after.starts_with(" =") {
+        let (_, bindings) = potion::typecheck::with_binding_types(|| check(path, text));
+        let at_tok = |k: usize| r.tokens.get(k).map(|t| (t.line, t.col + 1));
+        let places = [s.def.checked_sub(1).and_then(at_tok), s.def.checked_sub(2).and_then(at_tok), at_tok(s.def)];
+        if let Some(b) = bindings.iter().find(|b| b.name == s.name && places.contains(&Some((b.span.line, b.span.col)))) {
+            out = format!("{}{head}: {}{after}", &code[..at], b.ty);
+        }
+    }
+    if let Some(v) = const_value(r, sym, 0).filter(|_| computed(r, s.def)) {
+        out.push_str(&format!(" // {v}"));
+    }
+    out + rest
+}
+
+/// Whether constant `def`'s value names other values (`READ | WRITE`).
+fn computed(r: &resolve::Resolved, def: usize) -> bool {
+    let txt = |k: usize| r.tokens.get(k).map(|t| t.text.as_str()).unwrap_or("");
+    let mut k = def + 1;
+    while k < r.tokens.len() && txt(k) != "=" {
+        k += 1;
+    }
+    r.tokens[k + 1..].iter().take_while(|t| t.text != ";").any(|t| t.kind == potion_fmt::Kind::Word && resolve::is_const_name(&t.text))
+}
+
+#[derive(Clone, Copy)]
+enum Num {
+    Int(i128),
+    Float(f64),
+}
+
+impl std::fmt::Display for Num {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Num::Int(n) => write!(f, "{n}"),
+            Num::Float(x) if x.fract() == 0.0 && x.abs() < 1e16 => write!(f, "{x:.1}"),
+            Num::Float(x) => write!(f, "{x}"),
+        }
+    }
+}
+
+/// The value of constant `sym` of this file when it is a number made of
+/// numbers and other constants (`READ | WRITE`, `(int) (1.5 * MINUTE)`).
+fn const_value(r: &resolve::Resolved, sym: usize, depth: usize) -> Option<Num> {
+    if depth > 16 || r.symbols[sym].kind != resolve::SymKind::Constant {
+        return None;
+    }
+    let def = r.symbols[sym].def;
+    let txt = |k: usize| r.tokens.get(k).map(|t| t.text.as_str()).unwrap_or("");
+    let float = txt(def + 1) == ":" && txt(def + 2) == "float";
+    let mut k = def + 1;
+    while k < r.tokens.len() && txt(k) != "=" {
+        k += 1;
+    }
+    let start = k + 1;
+    let mut end = start;
+    let mut d = 0i32;
+    while end < r.tokens.len() {
+        match txt(end) {
+            "(" | "[" | "{" => d += 1,
+            ")" | "]" | "}" => d -= 1,
+            ";" if d == 0 => break,
+            _ => {}
+        }
+        end += 1;
+    }
+    let mut p = NumParser { r, at: start, end, depth };
+    let v = p.binary(0)?;
+    if p.at != end {
+        return None;
+    }
+    Some(match v {
+        Num::Int(n) if float => Num::Float(n as f64),
+        v => v,
+    })
+}
+
+struct NumParser<'a> {
+    r: &'a resolve::Resolved,
+    at: usize,
+    end: usize,
+    depth: usize,
+}
+
+impl NumParser<'_> {
+    fn txt(&self, k: usize) -> &str {
+        if k >= self.end {
+            return "";
+        }
+        self.r.tokens.get(k).map(|t| t.text.as_str()).unwrap_or("")
+    }
+
+    /// The operator here, its precedence (as the compiler's) and its width.
+    fn op(&self) -> Option<(&'static str, u8, usize)> {
+        let adjacent = |a: usize| {
+            let (x, y) = (&self.r.tokens[a], self.r.tokens.get(a + 1));
+            y.is_some_and(|y| y.line == x.line && y.col == x.col + x.text.chars().count())
+        };
+        Some(match self.txt(self.at) {
+            "|" => ("|", 6, 1),
+            "^" => ("^", 7, 1),
+            "&" => ("&", 8, 1),
+            "<<" => ("<<", 9, 1),
+            ">>" => (">>", 9, 1),
+            "<" if self.txt(self.at + 1) == "<" && adjacent(self.at) => ("<<", 9, 2),
+            ">" if self.txt(self.at + 1) == ">" && adjacent(self.at) => (">>", 9, 2),
+            "+" => ("+", 10, 1),
+            "-" => ("-", 10, 1),
+            "*" => ("*", 11, 1),
+            "/" => ("/", 11, 1),
+            "%" => ("%", 11, 1),
+            _ => return None,
+        })
+    }
+
+    fn binary(&mut self, min: u8) -> Option<Num> {
+        let mut lhs = self.unary()?;
+        while let Some((op, prec, width)) = self.op() {
+            if prec < min {
+                break;
+            }
+            self.at += width;
+            let rhs = self.binary(prec + 1)?;
+            lhs = apply(op, lhs, rhs)?;
+        }
+        Some(lhs)
+    }
+
+    fn unary(&mut self) -> Option<Num> {
+        match self.txt(self.at) {
+            "-" => {
+                self.at += 1;
+                Some(match self.unary()? {
+                    Num::Int(n) => Num::Int(-n),
+                    Num::Float(x) => Num::Float(-x),
+                })
+            }
+            "~" => {
+                self.at += 1;
+                match self.unary()? {
+                    Num::Int(n) => Some(Num::Int(!n)),
+                    Num::Float(_) => None,
+                }
+            }
+            "(" if matches!(self.txt(self.at + 1), "int" | "int64" | "float") && self.txt(self.at + 2) == ")" => {
+                let to = self.txt(self.at + 1).to_string();
+                self.at += 3;
+                let v = self.unary()?;
+                Some(match (to.as_str(), v) {
+                    ("float", Num::Int(n)) => Num::Float(n as f64),
+                    ("float", v) => v,
+                    (_, Num::Float(x)) => Num::Int(x.trunc() as i128),
+                    (_, v) => v,
+                })
+            }
+            "(" => {
+                self.at += 1;
+                let v = self.binary(0)?;
+                if self.txt(self.at) != ")" {
+                    return None;
+                }
+                self.at += 1;
+                Some(v)
+            }
+            _ => {
+                let k = self.at;
+                let t = self.r.tokens.get(k).filter(|_| k < self.end)?;
+                self.at += 1;
+                if t.kind == potion_fmt::Kind::Number {
+                    return number(&t.text);
+                }
+                let &sym = self.r.refs.get(&k)?;
+                const_value(self.r, sym, self.depth + 1)
+            }
+        }
+    }
+}
+
+fn number(s: &str) -> Option<Num> {
+    let s = s.replace('_', "");
+    let int = |digits: &str, radix: u32| i128::from_str_radix(digits, radix).ok().map(Num::Int);
+    if let Some(b) = s.strip_prefix("0b") {
+        return int(b, 2);
+    }
+    if let Some(x) = s.strip_prefix("0x") {
+        return int(x, 16);
+    }
+    if let Some(o) = s.strip_prefix("0o") {
+        return int(o, 8);
+    }
+    if s.contains(['.', 'e', 'E']) {
+        return s.parse().ok().map(Num::Float);
+    }
+    int(&s, 10)
+}
+
+fn apply(op: &str, a: Num, b: Num) -> Option<Num> {
+    use Num::*;
+    Some(match (a, b) {
+        (Int(x), Int(y)) => Int(match op {
+            "|" => x | y,
+            "^" => x ^ y,
+            "&" => x & y,
+            "<<" => x.checked_shl(u32::try_from(y).ok()?)?,
+            ">>" => x.checked_shr(u32::try_from(y).ok()?)?,
+            "+" => x.checked_add(y)?,
+            "-" => x.checked_sub(y)?,
+            "*" => x.checked_mul(y)?,
+            "/" => x.checked_div(y)?,
+            "%" => x.checked_rem(y)?,
+            _ => return None,
+        }),
+        (x, y) => {
+            let f = |n: Num| match n {
+                Int(i) => i as f64,
+                Float(v) => v,
+            };
+            let (x, y) = (f(x), f(y));
+            Float(match op {
+                "+" => x + y,
+                "-" => x - y,
+                "*" => x * y,
+                "/" => x / y,
+                _ => return None,
+            })
+        }
+    })
 }

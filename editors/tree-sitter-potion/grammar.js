@@ -234,7 +234,7 @@ module.exports = grammar({
       field('body', $.module_body),
     ),
 
-    module_body: $ => seq('{', repeat(choice($.function_declaration, $.type_declaration, $.pattern_declaration, $.sigil_declaration, $.struct_declaration, $.test_declaration)), '}'),
+    module_body: $ => seq('{', repeat(choice($.const_declaration, $.function_declaration, $.type_declaration, $.pattern_declaration, $.sigil_declaration, $.struct_declaration, $.test_declaration)), '}'),
 
     // `export native sigil r: regex;`: what `r"..."` literals are (Core
     // only; `sigil` is a word only after `native`).
@@ -348,7 +348,7 @@ module.exports = grammar({
 
     server_body: $ => seq(
       '{',
-      repeat(choice($.function_declaration, $.type_declaration, $.handler_declaration, $.migrate_block, $.test_declaration)),
+      repeat(choice($.const_declaration, $.function_declaration, $.type_declaration, $.handler_declaration, $.migrate_block, $.test_declaration)),
       '}',
     ),
 
@@ -423,7 +423,7 @@ module.exports = grammar({
 
     struct_body: $ => seq(
       '{',
-      repeat(choice($.function_declaration, $.type_declaration, $.struct_declaration, $.migrate_block, $.test_declaration)),
+      repeat(choice($.const_declaration, $.function_declaration, $.type_declaration, $.struct_declaration, $.migrate_block, $.test_declaration)),
       '}',
     ),
 
@@ -775,6 +775,18 @@ module.exports = grammar({
       '}',
     ),
 
+    // `export const READ = 0b100;` in a module, struct or server: computed
+    // when compiling; its name (in capitals) is its value in patterns too.
+    const_declaration: $ => seq(
+      optional(field('visibility', $.visibility)),
+      'const',
+      field('name', $.identifier),
+      optional(seq(':', field('type', $.type))),
+      '=',
+      field('value', $._expression),
+      ';',
+    ),
+
     // `const` cannot be assigned.
     let_statement: $ => seq(
       choice('let', 'const'),
@@ -812,6 +824,8 @@ module.exports = grammar({
       $.equal_pattern,
       $.as_pattern,
       $.or_pattern,
+      // `Files.READ ->`: another module's constant
+      alias($.remote_function, $.constant_pattern),
     ),
 
     // `:sat | :sun`, `(:holiday, name) | (:vacation, name)`
@@ -848,9 +862,9 @@ module.exports = grammar({
 
     // `1..9`, `-9..-1` (both ends included)
     range_pattern: $ => seq(
-      field('low', choice($.integer, $.negative_number)),
+      field('low', choice($.integer, $.negative_number, $.identifier, $.remote_function)),
       '..',
-      field('high', choice($.integer, $.negative_number)),
+      field('high', choice($.integer, $.negative_number, $.identifier, $.remote_function)),
     ),
 
     // `"user:" + id`
