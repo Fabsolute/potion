@@ -1,0 +1,19 @@
+use Json.name as json;
+
+struct User(
+    @json("user_name") name: string,
+    @json("e-mail") email: Option<string>,
+    age: int,
+);
+
+module Main {
+    export function main(): (Result<User, string>, Result<User, string>, string) {
+        const good = "{\"user_name\": \"Ada\", \"e-mail\": \"ada@example.com\", \"age\": 36}";
+        const bad = "{\"user_name\": 7, \"age\": 36}";
+        return (
+            Json.decode<User>(good),
+            Json.decode<User>(bad),
+            Json.encode(User("Joe", #none, age: 41)),
+        );
+    }
+}

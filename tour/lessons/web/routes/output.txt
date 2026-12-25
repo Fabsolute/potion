@@ -1,0 +1,5 @@
+GET /orders/7: 200 {"item":"tea","quantity":1}
+GET /orders/7/notes/milk: 200 Tea house: the note milk of order 7
+POST /orders: 201 {"item":"cake","quantity":1}
+GET /orders/tea: 404 {"error":"not found"}
+DELETE /orders/7: 405 {"error":"method not allowed"}

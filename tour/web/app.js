@@ -8,7 +8,7 @@ const KEYWORDS = new Set(
 );
 const TYPES = new Set("atom bool bytes float int int64 json list map number pid ref regex stream string task unknown void".split(" "));
 // A sigil's text has no `${...}`; of an ordinary string this finds only the quote.
-const TOKEN = /(\/\/[^\n]*)|(\br"(?:\\.|[^"\\\n])*(?:"[a-z]*)?)|(")|(#(?:"[^"\n]*"?|[A-Za-z_]\w*[?!]?))|(\b\d[\w]*(?:\.\d\w*)?)|([A-Za-z_]\w*)|([{}\n])/g;
+const TOKEN = /(\/\/[^\n]*)|(\br"(?:\\.|[^"\\\n])*(?:"[a-z]*)?)|(")|(#(?:"[^"\n]*"?|[A-Za-z_]\w*[?!]?))|(\b\d[\w]*(?:\.\d\w*)?)|(@[A-Za-z_]\w*(?:\.\w+)*)|([A-Za-z_]\w*)|([{}\n])/g;
 // In a regex: an escape or a class ([a-z]), or a sign with a meaning.
 const REGEX_PART = /(\\.|\[\^?\]?(?:\\.|[^\]\\])*\])|(\(\?(?:<?[=!]|:|P?<\w+>)|\{\d+(?:,\d*)?\}|[()|*+?^$.])/g;
 // Text up to the string's end, a `${`, or the line's end.
@@ -36,7 +36,7 @@ function paintCode(code, at, out, inHole) {
   let depth = 0;
   token.lastIndex = at;
   for (let m; (m = token.exec(code)); ) {
-    const [text, comment, sigil, quote, atom, number, word, mark] = m;
+    const [text, comment, sigil, quote, atom, number, annotation, word, mark] = m;
     if (mark) {
       if (inHole && (mark === "\n" || (mark === "}" && depth === 0))) {
         out.append(code.slice(end, m.index));
@@ -56,7 +56,7 @@ function paintCode(code, at, out, inHole) {
       end = m.index + text.length;
       continue;
     }
-    let kind = comment ? "comment" : atom ? "atom" : number ? "number" : null;
+    let kind = comment ? "comment" : atom ? "atom" : number ? "number" : annotation ? "keyword" : null;
     if (word) kind = KEYWORDS.has(word) || (word === "sql" && code[m.index + 3] === '"') ? "keyword" : (TYPES.has(word) && code[m.index - 1] !== ".") || /^[A-Z]/.test(word) ? "type" : null;
     if (kind === null) continue;
     out.append(code.slice(end, m.index), span(`t-${kind}`, text));

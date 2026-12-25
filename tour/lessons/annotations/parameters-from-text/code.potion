@@ -1,0 +1,48 @@
+struct Bot(name: string) {
+    @Chat.command("/hello")
+    export function hello(b: Bot, user: string): string -> "hi ${user}, I am ${b.name}";
+
+    @Chat.command("/add {a} {b}")
+    export function add(bot: Bot, a: int, b: int, _: string): string -> "that is ${a + b}";
+}
+
+module Main {
+    export function main(): list<string> {
+        const bot = Bot("Brew");
+        return [text in ["/hello", "/add 20 22", "/add 20 tea", "/dance"] -> Chat.answer(bot, "Ada", text)];
+    }
+}
+
+// file: Chat.potion
+struct Command(words: list<string>);
+
+module Chat {
+    /// Answers a message such as "/add 1 2". The last parameter is the user.
+    @annotation<(..., string) => string>
+    export function command(text: string): Command -> Command(String.split(text, " "));
+
+    export function answer(bot: unknown, user: string, text: string): string {
+        for (const found in annotations<Command, (..., string) => string>(bot)) {
+            if (const Ok(names) = fit(found.value.words, String.split(text, " "))) {
+                return Option.unwrap_or(found.call(names, user), "I do not understand ${text}");
+            }
+        }
+        return "I do not know ${text}";
+    }
+
+    /// `{a}` takes any word; other words have to be the same.
+    function fit(words: list<string>, said: list<string>): Option<map<string, string>> {
+        if (List.length(words) != List.length(said)) {
+            return #none;
+        }
+        let names: map<string, string> = {};
+        for (const (word, s) in List.zip(words, said)) {
+            if (const Ok([name]) = Regex.captures(word, r"^\{(\w+)\}$")) {
+                names[name] = s;
+            } else if (word != s) {
+                return #none;
+            }
+        }
+        return Ok(names);
+    }
+}

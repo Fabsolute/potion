@@ -1,0 +1,20 @@
+struct Booking(
+    @Form.label("Your name") name: string,
+    @Form.label("How many guests?") guests: int,
+    paid: bool = false,
+);
+
+module Main {
+    export function main() {
+        for (const field in annotations<string, Field>(Booking("", 0))) {
+            IO.println("${field.name}: ${field.value}");
+        }
+    }
+}
+
+// file: Form.potion
+module Form {
+    /// What a form shows next to a field.
+    @annotation<Field>
+    export function label(text: string): string -> text;
+}

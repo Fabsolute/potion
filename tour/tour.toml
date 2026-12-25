@@ -48,6 +48,7 @@ lessons = [
     "structs",
     "struct-patterns",
     "struct-functions",
+    "functions-in-structs",
     "generic-structs",
     "private-structs",
     "immutability",
@@ -106,6 +107,7 @@ lessons = [
     "streams",
     "making-streams",
     "json",
+    "json-names",
     "json-constraint",
     "json-any-shape",
     "regex",
@@ -148,6 +150,7 @@ lessons = [
     "partial",
     "tests",
     "documentation",
+    "deprecated",
     "projects",
     "prompt",
     "packages",
@@ -186,7 +189,17 @@ lessons = [
     "transactions",
     "migrations",
     "web",
+    "routes",
     "middleware",
+]
+
+[[chapter]]
+title = "Annotations"
+folder = "annotations"
+lessons = [
+    "your-own",
+    "on-functions",
+    "parameters-from-text",
 ]
 
 [[chapter]]
