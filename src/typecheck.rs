@@ -8202,13 +8202,14 @@ fn pure_type_in(name: &str, t: &Type, span: Span, fields: &dyn Fn(&str) -> Optio
     }
 }
 
-/// If `e` is an integer literal (or a negated one), types it `int64` and
-/// returns true; an integer literal that does not fit is an error. Returns
-/// false for anything else.
+/// If `e` is an integer literal (or one after `-` or `~`), types it `int64`
+/// and returns true; an integer literal that does not fit is an error.
+/// Returns false for anything else.
 fn literal_to_int64(e: &mut Expr) -> Result<bool> {
     let text = match &e.kind {
         ExprKind::Int(t) => t.clone(),
-        ExprKind::Unary(UnOp::Neg, inner) => match &inner.kind {
+        // `-1`, and `~1` (as in `flags &= ~0b001`).
+        ExprKind::Unary(UnOp::Neg | UnOp::BitNot, inner) => match &inner.kind {
             ExprKind::Int(t) => t.clone(),
             _ => return Ok(false),
         },

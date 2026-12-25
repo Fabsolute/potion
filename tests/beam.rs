@@ -10623,6 +10623,7 @@ module Bit {
         g.mode <<= 2;
         g.mode >>= 1;
         g.wide <<= 3;
+        g.wide &= ~0b1000;
         let m = {[k]: 0b1111};
         m[k] &= 0b0101;
         m[k] <<= 4;
@@ -10638,6 +10639,38 @@ module Bit {
         return (g, m, x);
     }
     export function flags(mode: int, wide: int64): Flags -> Flags(mode, wide);
+    // A literal after `~` takes the `int64` type, as one after `-` does.
+    export function flags64(x: int64): int64 {
+        let y = x;
+        y &= ~0b001;
+        y |= 0b100;
+        y |= (int64) 1 << 3;
+        return y;
+    }
+    export function steps(n: int): list<int> {
+        let out: list<int> = [];
+        for (let i = 1; i < n; i <<= 1) {
+            out = [...out, i];
+        }
+        return out;
+    }
+    function cl(x: int, k: int): atom;
+    function cl(x, k) if (x >> k == 0) -> #zero;
+    function cl(_, _) -> #other;
+    export function clauses(k: int): list<atom> -> [cl(1, k), cl(4, k)];
+    pure function pcl(x: int, k: int): atom;
+    function pcl(x, k) if (x >> k == 0) -> #zero;
+    function pcl(_, _) -> #other;
+    export pure function pclauses(k: int): list<atom> -> [pcl(1, k), pcl(4, k)];
+    // `|` in patterns: alternatives.
+    export function alt(n: int, a: int): atom -> match (n) {
+        ==a | 7 -> #a_or_7,
+        -0b1 | 0x10 -> #minus_one_or_16,
+        1..9 | 20..29 -> #small,
+        _ -> #other,
+    };
+    // Function values keep one parameter (`base` has a default).
+    export function refs(): (list<string>, list<Option<int>>) -> ([1, 2] |> List.map(Int.to_string), List.map(["1", "x"], Int.parse));
     export pure function passign(a: int): int {
         let x = a;
         x <<= 10;
@@ -10746,7 +10779,13 @@ module Bit {
         // Guards: no overflow check for int64, a negative count is false.
         "'Potion.Bit':guard64(1, 63) andalso not 'Potion.Bit':guard64(1, -1)".to_string(),
         "'Potion.Bit':lit64(16#1FF) =:= 16#1FF".to_string(),
-        "case 'Potion.Bit':assign('Potion.Bit':flags(5, 7), <<\"k\">>) of {#{mode := 28, wide := 56}, #{<<\"k\">> := 149}, 767} -> true; _ -> false end".to_string(),
+        "case 'Potion.Bit':assign('Potion.Bit':flags(5, 7), <<\"k\">>) of {#{mode := 28, wide := 48}, #{<<\"k\">> := 149}, 767} -> true; _ -> false end".to_string(),
+        "'Potion.Bit':flags64(7) =:= 14".to_string(),
+        "'Potion.Bit':steps(40) =:= [1, 2, 4, 8, 16, 32]".to_string(),
+        "'Potion.Bit':clauses(1) =:= [zero, other] andalso 'Potion.Bit':clauses(-1) =:= [other, other]".to_string(),
+        "'Potion.Bit':pclauses(1) =:= [zero, other] andalso 'Potion.Bit':pclauses(-1) =:= [other, other]".to_string(),
+        "['Potion.Bit':alt(N, 3) || N <- [3, 7, -1, 16, 5, 25, 15]] =:= [a_or_7, a_or_7, minus_one_or_16, minus_one_or_16, small, small, other]".to_string(),
+        "'Potion.Bit':refs() =:= {[<<\"1\">>, <<\"2\">>], [{ok, 1}, none]}".to_string(),
         "'Potion.Bit':passign(1) =:= 767".to_string(),
         "['Potion.Bit':pat(N) || N <- [0, 2, -1, 255, 7]] =:= [zero, two, minus_one, ff, other]".to_string(),
         "'Potion.Bit':packet(7) =:= <<161, 7, 3>>".to_string(),

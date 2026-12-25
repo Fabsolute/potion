@@ -2397,9 +2397,11 @@ module Colors {
   `(m & 4) != 0`, and `a << n + 1` is `a << (n + 1)`. They are
   left-associative, and `~` binds like unary `-`.
 - `&`, `|` and `^` of two `int64`s give an `int64`; with an `int` on either
-  side they give an `int`, as arithmetic does, and a literal takes the
-  other side's type (`n & 0xFF` of an `int64` is an `int64`). A shift has
-  the type of its left side, whatever the count's. On `bool`s they are
+  side they give an `int`, as arithmetic does. A literal takes the other
+  side's type, also after `-` or `~`: with an `int64` `flags`,
+  `flags & 0xFF` and `flags & ~0b001` are `int64`s. A shift has the type of
+  its left side, whatever the count's, so `1 << 3` is an `int` and
+  `flags | 1 << 3` too: write `flags | 0b1000`, or `flags | (int64) 1 << 3`. On `bool`s they are
   errors that name `&&`, `||` and `!=` (and `!` for `~`); on a `float`, or a
   `T` of `<T: number>`, they are errors too.
 - Negative numbers behave as if they had infinitely many bits in two's
