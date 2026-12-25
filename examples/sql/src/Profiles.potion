@@ -1,6 +1,6 @@
-/// What a user likes, as three numbers. pgvector's `vector(3)` stores it
-/// as its text, `[1,0.5,0]`: the `extern sql` block below declares the
-/// struct for that type.
+/// What a user likes, as three numbers, in a pgvector `vector(3)`, which
+/// is read and sent as its text, `[1,0.5,0]`: the `extern sql` block below
+/// declares the struct for that type.
 struct Taste(sweet: float, salty: float, sour: float): SqlValue<string> {
     export function to_sql(t: Taste): string -> "[${t.sweet},${t.salty},${t.sour}]";
 

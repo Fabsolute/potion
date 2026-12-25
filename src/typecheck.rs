@@ -969,6 +969,13 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
                     if w.visibility != Visibility::Export {
                         return Err(CompileError::new(format!("`{name}` implements `{short}`, so it is exported: mark it `export`"), w.span));
                     }
+                    // A call through the interface calls the struct's module.
+                    if w.inline {
+                        return Err(CompileError::new(
+                            format!("`{name}` implements `{short}`, so it is called through the struct's module when the program runs: it cannot be `inline`, which leaves no function there"),
+                            w.span,
+                        ));
+                    }
                     // A call through the interface checks no constraint, and
                     // passes none of the arguments some of them take.
                     if let Some(b) = w.bounds.first() {

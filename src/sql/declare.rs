@@ -34,8 +34,8 @@ pub fn declare_checked(catalog: &mut Catalog, blocks: &[(&Path, &ExternSql)], ty
 
 /// [`declare_checked`] for an editor, which reads the blocks alone: the
 /// structs of types are named as written, and not checked (a build checks
-/// them). A type declared by its struct alone, `type ltree as Path;`, is
-/// taken as stored as `bytes`.
+/// them). A type declared by its struct alone, `type ltree as Path;`,
+/// takes both `bytes` and `string` (which it is stored as is not known).
 pub fn declare(catalog: &mut Catalog, blocks: &[(&Path, &ExternSql)]) -> Result<(), (usize, CompileError)> {
     declare_in(catalog, blocks, None)
 }

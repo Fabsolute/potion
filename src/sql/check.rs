@@ -547,12 +547,36 @@ impl<'a> Checker<'a> {
             SqlType::Other(n) => self.catalog.declared_types.get(base_name(n)).copied(),
             _ => None,
         };
-        // A struct stored as its `Raw` goes where that goes (a declared
-        // type takes only its own form).
-        if let Some(raw) = self.sql_raw(t).filter(|_| declared.is_none()) {
-            return self.fits(&raw, want);
+        // A struct stored as its `Raw` goes where that goes; a type
+        // declared in `extern sql` takes the structs declared for it.
+        if let Some(raw) = self.sql_raw(t) {
+            let Some(stored) = declared else {
+                return self.fits(&raw, want);
+            };
+            let SqlType::Other(n) = want.base() else { unreachable!("a declared type") };
+            let (form, now) = match stored {
+                DeclaredType::Bytes => ("bytes", format!("type {};", base_name(n))),
+                DeclaredType::Text => ("string", format!("type {} as string;", base_name(n))),
+            };
+            let Type::Struct(own, _) = t else {
+                return Err(format!(", which is `{form}` in Potion: a `{t}` may be any struct, and only those that `extern sql` declares for the type go in"));
+            };
+            let own = own.rsplit('.').next().unwrap_or(own);
+            let how = if super::catalog::modifiers(n).is_empty() {
+                format!("`type {} as {own};` in place of `{now}`", base_name(n))
+            } else {
+                format!("`type {n} as {own};`")
+            };
+            return Err(format!(", which is `{form}` in Potion: a struct goes in only where `extern sql` declares it for the type, as in {how}"));
         }
+        // An editor's declaration of a type by its struct alone (`type
+        // ltree as Path;`) does not know which form it is stored as.
+        let unknown = match want.base() {
+            SqlType::Other(n) => self.catalog.struct_types.get(base_name(n)).is_some_and(|fs| fs.iter().any(|f| f.raw.is_none() && f.modifiers.is_empty())),
+            _ => false,
+        };
         let ok = match (t, want.base()) {
+            (Type::Bytes | Type::String, SqlType::Other(_)) if unknown && declared.is_some() => true,
             (Type::Bytes, SqlType::Other(_)) if declared == Some(DeclaredType::Bytes) => true,
             (Type::String, SqlType::Other(_)) if declared == Some(DeclaredType::Text) => true,
             (_, SqlType::Other(_)) if declared.is_some() => false,
@@ -583,6 +607,8 @@ impl<'a> Checker<'a> {
         };
         if ok {
             Ok(())
+        } else if let Some(forms) = self.catalog.struct_forms(want) {
+            Err(self.takes(want, &forms))
         } else {
             match potion_name(self.catalog, want) {
                 Some(p) => Err(format!(", which is `{p}` in Potion")),
@@ -2547,7 +2573,25 @@ mod tests {
         let Ok(catalog) = declared("create table hosts (ip inet not null);", "extern sql { type inet as string; }") else { panic!("declared") };
         let params = vec![(email.clone(), Location { line: 1, column: 1 })];
         let Err(f) = check(&catalog, "select ip from hosts where ip = $1", &params, &TYPES) else { panic!("an error") };
-        assert!(f.message.contains("this parameter is `Email`, which goes in as `string` (its `to_sql`), and here the query wants `inet`"), "{}", f.message);
+        assert!(
+            f.message.contains("this parameter is `Email`, which goes in as `string` (its `to_sql`), and here the query wants `inet`, which is `string` in Potion: a struct goes in only where `extern sql` declares it for the type, as in `type inet as Email;` in place of `type inet as string;`"),
+            "{}",
+            f.message
+        );
+        // With modifiers, the declaration names them.
+        let Ok(catalog) = declared("create table places (at geometry(Point, 4326), shape geometry);", "extern sql { type geometry; }") else { panic!("declared") };
+        let params = vec![(st("Pt"), Location { line: 1, column: 1 })];
+        let Err(f) = check(&catalog, "update places set at = $1", &params, &TYPES) else { panic!("an error") };
+        assert!(
+            f.message.ends_with("and here the query wants `geometry(Point, 4326)`, which is `bytes` in Potion: a struct goes in only where `extern sql` declares it for the type, as in `type geometry(Point, 4326) as Pt;`"),
+            "{}",
+            f.message
+        );
+        let Err(f) = check(&catalog, "update places set shape = $1", &params, &TYPES) else { panic!("an error") };
+        assert!(f.message.ends_with("as in `type geometry as Pt;` in place of `type geometry;`"), "{}", f.message);
+        let params = vec![(Type::Interface(crate::ast::SQL_VALUE.into(), vec![Type::Bytes]), Location { line: 1, column: 1 })];
+        let Err(f) = check(&catalog, "update places set shape = $1", &params, &TYPES) else { panic!("an error") };
+        assert!(f.message.ends_with("which is `bytes` in Potion: a `SqlValue<bytes>` may be any struct, and only those that `extern sql` declares for the type go in"), "{}", f.message);
     }
 
     #[test]
@@ -2600,6 +2644,8 @@ mod tests {
             type geometry(polygon) as Poly;
             type email_address as Email;
             type ltree as Tag;
+            function area(g: geometry): float;
+            function area(t: string): int;
         }";
         let catalog = match declared(schema, externs) {
             Ok(c) => c,
@@ -2648,6 +2694,11 @@ mod tests {
         // A value of the interface may be any struct.
         let any = Type::Interface(crate::ast::SQL_VALUE.into(), vec![Type::Bytes]);
         error(&set("at"), &[any], "which is `Pt` in Potion (or `bytes`, as it is stored); a `SqlValue<bytes>` may be any struct that implements it");
+        // Overloads: the declaration a struct parameter fits.
+        assert_eq!(run("select area($1)", &[st("Pt")]), Ok(vec![("area".into(), "double precision".into(), false)]));
+        assert_eq!(run("select area($1)", &[st("Poly")]), Ok(vec![("area".into(), "double precision".into(), false)]));
+        assert_eq!(run("select area($1)", &[st("Email")]), Ok(vec![("area".into(), "integer".into(), false)]));
+        error("select area($1)", &[st("Score")], "no declaration of `area` takes these arguments");
         // An editor's declarations: structs as written, not checked.
         let Ok(mut editor) = Catalog::load(&[(PathBuf::from("schema.sql"), format!("{SCHEMA}{schema}"))]) else { panic!("the schema loads") };
         let m = crate::parser::parse(crate::lexer::lex("extern sql { type geometry; type geometry(Point) as Geo.Pt; type email_address as Nope; type ltree as Tag; }").unwrap()).unwrap();
@@ -2659,6 +2710,8 @@ mod tests {
         };
         assert_eq!(in_editor(&set("at"), &[st("Geo.Pt")]), Ok(()));
         assert_eq!(in_editor(&set("path"), &[Type::Bytes]), Ok(()));
+        assert_eq!(in_editor(&set("path"), &[Type::String]), Ok(()));
+        assert_eq!(in_editor(&set("path"), &[st("Tag")]), Ok(()));
         assert!(in_editor(&set("at"), &[st("Poly")]).is_err_and(|e| e.contains("which is `Pt` in Potion")));
         // Columns are read as their stored form, with their modifiers.
         assert_eq!(run("select at, contact from places", &[]), Ok(vec![("at".into(), "geometry(Point, 4326)".into(), false), ("contact".into(), "email_address".into(), true)]));

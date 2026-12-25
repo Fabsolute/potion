@@ -422,9 +422,11 @@ module Search {
   type can also have structs (see [Structs for SQL
   types](#structs-for-sql-types)).
 - Declaring one of Postgres's own functions that the check knows, a
-  function or type the schema makes, or one of Postgres's types that
-  Potion reads, is an error; so is a name declared twice, and an `extern
-  sql` block in a project without `[sql]`.
+  function or type the schema makes (a domain's struct, `type email as
+  Email;`, is declared), or one of Postgres's types that Potion reads, is
+  an error; so is a function declared twice with the same types, a type
+  declared twice with the same modifiers, and an `extern sql` block in a
+  project without `[sql]`.
 
 The check takes the declarations as they are written: it does not
 compare them with a database.

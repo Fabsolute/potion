@@ -3958,6 +3958,34 @@ module Places {
     let (path, line, message) = error(&[("Sql.potion", "extern sql {\n    type email as Date;\n}\n")]);
     assert_eq!((path.as_str(), line), ("Sql.potion", 2), "{message}");
     assert!(message.contains("`Date` does not implement `SqlValue`, which gives what a column stores"), "{message}");
+    // Through a `use` line of a part of a `partial` declaration, which
+    // counts for its own file only (a project on disk).
+    let project = dir.join("parts");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("potion.toml"), "[project]\nname = \"parts\"\nversion = \"0.1.0\"\n\n[sql]\ndialect = \"postgres\"\nschema = \"schema.sql\"\n").unwrap();
+    std::fs::write(project.join("schema.sql"), "create domain email as text;\ncreate table users (id bigint primary key, owner email);\n").unwrap();
+    std::fs::write(
+        project.join("src/Shop.potion"),
+        "namespace Shop;\n\nstruct Email(text: string): SqlValue<string> {\n    export function to_sql(e: Email): string -> e.text;\n    export function from_sql(raw: string): Result<Email, string> -> Ok(Email(raw));\n}\n",
+    )
+    .unwrap();
+    std::fs::write(project.join("src/Decl.potion"), "partial module Decl {\n    export function f(e: Shop.Email): Sql -> sql\"update users set owner = ${e}\";\n}\n").unwrap();
+    let part = |uses: &str| format!("{uses}partial module Decl {{\n    export function g(): int -> 2;\n}}\n\nextern sql {{\n    type email as Email;\n}}\n");
+    std::fs::write(project.join("src/Decl.sql.potion"), part("use Shop;\n\n")).unwrap();
+    let check = |dir: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_potion")).arg("check").current_dir(dir).stdin(std::process::Stdio::null()).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let (code, stderr) = check(&project);
+    assert_eq!(code, Some(0), "{stderr}");
+    std::fs::write(project.join("src/Decl.potion"), "partial module Decl {\n    export function f(n: int): Sql -> sql\"update users set owner = ${n}\";\n}\n").unwrap();
+    let (code, stderr) = check(&project);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("here the query wants `email`, which is `Email` in Potion (or `string`, as it is stored)") && stderr.contains("Decl.potion:2:"), "{stderr}");
+    std::fs::write(project.join("src/Decl.sql.potion"), part("")).unwrap();
+    let (code, stderr) = check(&project);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("unknown type `Email`") && stderr.contains("Decl.sql.potion:6:5"), "{stderr}");
 }
 
 #[test]
