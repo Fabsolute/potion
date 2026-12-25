@@ -1,5 +1,6 @@
 # Potion, Erlang, Elixir and Rust in one project, calling each other.
 # Run: potion run Shop receipt 12
+#      potion run Shop line tea 3
 [project]
 name = "mixed"
 

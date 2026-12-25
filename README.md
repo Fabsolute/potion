@@ -150,7 +150,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/lists.potion](examples/lists.potion) | a file of shared extern declarations |
 | [examples/shop](examples/shop) | a project: modules found by content, shared externs |
 | [examples/hex_json](examples/hex_json) | Hex packages (`jason`, `jsx`) |
-| [examples/mixed](examples/mixed) | Potion, Erlang, Elixir and Rust files in one project |
+| [examples/mixed](examples/mixed) | Potion, Erlang, Elixir and Rust files in one project; Elixir builds a Potion struct (`Potion.Item.new`, `update`, `to_map`) |
 | [examples/elixir_structs](examples/elixir_structs) | structs of Elixir modules in `extern elixir module` blocks: Elixir's `URI` (for one file) and `Date` / `Date.Range` (shared with `export struct`), field reads, changes, patterns, checked results and `unchecked` |
 | [examples/namespaces](examples/namespaces) | `namespace` and `use` |
 | [examples/native_off](examples/native_off) | `no_nif = true` |
