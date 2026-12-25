@@ -5,9 +5,10 @@ its values are parameters, never text. There is no query builder.
 
 What is here now: the literal, its parameters, merging queries, the
 `[sql]` section with the schema, checking each query against the schema
-when the program is built, and `extern sql` for SQL functions and types
-the schema's files do not make. Next come `SqlValue` for structs stored
-in a column, and the calls that run queries (`App.Db.all<User>(sql"...")`).
+when the program is built, `extern sql` for SQL functions and types the
+schema's files do not make, and `SqlValue` for structs stored in a column.
+Next come structs for the types of `extern sql` (`type geometry(Point) as
+Point;`), and the calls that run queries (`App.Db.all<User>(sql"...")`).
 Postgres is the only dialect for now.
 
 ## The schema: `[sql]`
@@ -113,6 +114,7 @@ module Sample {
 | `int`, `float`, `string`, `bytes`, `bool` | itself |
 | `Date`, `DateTime`, `Json` | itself (the driver turns it into what its database client takes) |
 | atom literals, `#free \| #pro` | its text, for a Postgres enum: `'free'` |
+| a struct that implements `SqlValue<Raw>` | what its `to_sql` gives, sent as a `Raw` is (see [Structs in columns](#structs-in-columns)) |
 | `list<T>` of these | an array: `where id = any(${ids})` |
 | `Option<T>` of these | the value, or NULL for `#none` (the atom `none`, which the driver turns into its client's NULL) |
 | `Sql` | its text and parameters, merged in (see below) |
@@ -141,6 +143,49 @@ module Search {
 A parameter's SQL type comes from where it stands in the query (see
 [Checking queries](#checking-queries)): `${tier} is null` alone gives it
 none, so `by_tier` gives it one with a cast.
+
+### Structs in columns
+
+A struct that implements the lib's `SqlValue<Raw>` (lib/SqlValue.potion)
+is a value that a column holds: `to_sql` gives what the column stores, a
+`Raw` that a query takes as a parameter, and `from_sql` reads it back, or
+says why it cannot.
+
+```potion
+struct Email(text: string): SqlValue<string> {
+    export function to_sql(e: Email): string -> String.lower(e.text);
+    export function from_sql(raw: string): Result<Email, string> ->
+        String.contains(raw, "@") ? Ok(Email(raw)) : Error("not an email: ${raw}");
+}
+
+module Accounts {
+    export function by_email(email: Email): Sql {
+        return sql"select id, name from users where email = ${email}";
+    }
+
+    export function any_of(emails: list<Email>): Sql {
+        return sql"select id from users where email = any(${emails})";
+    }
+}
+```
+
+- A `${value}` of such a struct goes into the query as its `to_sql` gives
+  it, when the query is made: `by_email(Email("Ada@Example.com"))` sends
+  `"ada@example.com"`. It goes where its `Raw` may go: an `Email` fits a
+  `text` column and not an `integer` one, and a `Raw` of atom literals
+  fits an enum.
+- `list<Email>` is an array and `Option<Email>` the value or NULL, as for
+  the other kinds. `Raw` cannot be an `Option`: NULL is the `#none` of an
+  `Option<Email>`, which the check sees.
+- A value of the interface, `SqlValue<string>`, goes in as the `to_sql` of
+  the struct it is, found when the program runs.
+- `from_sql` reads a column back, for the calls that run queries, which
+  come next: its `Error` will make the query give an `Error`.
+- A column of a type declared in `extern sql`, as `type inet as string;`,
+  takes a value of that type only (see [Functions and types the schema
+  does not make](#functions-and-types-the-schema-does-not-make)).
+- `SqlValue` is the lib's: a declaration of that name is an error. A
+  server cannot implement it, as its state is in its process.
 
 ### Merging queries
 

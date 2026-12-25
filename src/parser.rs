@@ -134,6 +134,17 @@ fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         if let Some(s) = module.externs.iter().filter_map(|e| e.structure.as_ref()).find(|s| s.name == ITERABLE) {
             return Err(CompileError::new("`Iterable` is the lib's interface that `for` goes over (lib/Iterable.potion): give this struct another name", s.span));
         }
+        // Queries send the structs that implement the lib's `SqlValue`.
+        const SQL_VALUE_IS: &str = "`SqlValue` is the lib's interface of the structs that queries take as values (lib/SqlValue.potion)";
+        if let Some(d) = std::iter::once(&module).chain(&module.structs).find(|d| d.name == SQL_VALUE) {
+            return Err(CompileError::new(format!("{SQL_VALUE_IS}: give this {} another name, or put it in a namespace", d.kind()), d.span));
+        }
+        if let Some(e) = module.externs.iter().find(|e| e.name == SQL_VALUE) {
+            return Err(CompileError::new(format!("{SQL_VALUE_IS}: call `{}` by another name (`as ...`)", e.target), e.span));
+        }
+        if let Some(s) = module.externs.iter().filter_map(|e| e.structure.as_ref()).find(|s| s.name == SQL_VALUE) {
+            return Err(CompileError::new(format!("{SQL_VALUE_IS}: give this struct another name"), s.span));
+        }
     }
     module.lib = lib;
     for s in module.structs.iter_mut() {
@@ -4919,7 +4930,7 @@ impl Parser {
                             if *inner.peek() != Tok::Eof {
                                 return Err(inner.unexpected("`}` to end the value in `${...}`"));
                             }
-                            pieces.push(SqlPiece::Value { value, at, merge: false });
+                            pieces.push(SqlPiece::Value { value, at, merge: false, conv: None });
                         }
                     }
                 }

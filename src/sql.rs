@@ -131,6 +131,23 @@ pub enum Conv {
     Option(Box<Conv>),
     /// A list, an array: each element converted.
     List(Box<Conv>),
+    /// A struct that implements the lib's `SqlValue`: its module's
+    /// `to_sql` gives the value, which is then converted.
+    ToSql(String, Box<Conv>),
+    /// A `SqlValue<Raw>` value: the `to_sql` of the struct it is, found
+    /// when the program runs, then converted.
+    ToSqlAny(Box<Conv>),
+}
+
+/// What the SQL code needs to know about the program's types, which the
+/// type checker knows.
+pub struct Types<'a> {
+    /// Whether a type is the lib's `Json` (each module has its own copy of
+    /// it, as `Shop.Json`) or a type of the same shape.
+    pub is_json: &'a dyn Fn(&Type) -> bool,
+    /// `Raw` of a struct that implements the lib's `SqlValue<Raw>`, or of
+    /// a `SqlValue<Raw>` value.
+    pub sql_raw: &'a dyn Fn(&Type) -> Option<Type>,
 }
 
 /// `T` of `Option<T>` (`(#ok, T) | #none`).
@@ -146,27 +163,57 @@ fn option_inner(t: &Type) -> Option<&Type> {
 }
 
 /// How a `${value}` of type `t` goes into a query as a parameter, or why
-/// it cannot. `is_json` tells the lib's `Json` (each module has its own
-/// copy of it, as `Shop.Json`) and types of the same shape.
-pub fn param_conv(t: &Type, is_json: &dyn Fn(&Type) -> bool) -> std::result::Result<Conv, String> {
-    let kinds = "a parameter is an `int`, `float`, `string`, `bytes`, `bool`, `Date`, `DateTime` or `Json`, atom literals (a Postgres enum), a `list` of those (an array), or an `Option` of those (`#none` is NULL); a `Sql` goes in as text and parameters";
+/// it cannot.
+pub fn param_conv(t: &Type, types: &Types) -> std::result::Result<Conv, String> {
+    conv_of(t, types, &mut Vec::new())
+}
+
+/// [`param_conv`], with the structs whose `to_sql` it goes through.
+fn conv_of(t: &Type, types: &Types, through: &mut Vec<Type>) -> std::result::Result<Conv, String> {
+    let kinds = "a parameter is an `int`, `float`, `string`, `bytes`, `bool`, `Date`, `DateTime` or `Json`, atom literals (a Postgres enum), a struct that implements `SqlValue` (sent as its `to_sql` gives it), a `list` of those (an array), or an `Option` of those (`#none` is NULL); a `Sql` goes in as text and parameters";
     match t {
         Type::Int | Type::Int64 | Type::Float | Type::String | Type::Bytes | Type::Bool => Ok(Conv::Same),
         Type::Struct(name, _) if name == "Date" || name == "DateTime" => Ok(Conv::Same),
-        Type::Rec(..) if is_json(t) => Ok(Conv::Same),
+        Type::Rec(..) if (types.is_json)(t) => Ok(Conv::Same),
         Type::AtomLit(_) => Ok(Conv::AtomText),
         Type::Union(members) if members.iter().all(|m| matches!(m, Type::AtomLit(_))) => Ok(Conv::AtomText),
-        Type::List(item) => match param_conv(item, is_json) {
+        Type::List(item) => match conv_of(item, types, through) {
             Ok(c) => Ok(Conv::List(Box::new(c))),
+            Err(m) if !through.is_empty() => Err(m),
             Err(_) => Err(format!("`{t}` cannot be a SQL parameter: {kinds}")),
         },
+        Type::Struct(..) | Type::Interface(..) if (types.sql_raw)(t).is_some() => {
+            let raw = (types.sql_raw)(t).expect("a SqlValue");
+            // NULL is the column's, and the check reads it from the
+            // parameter's own type (an `Option<Email>`).
+            if option_inner(&raw).is_some() {
+                return Err(format!("`{t}` cannot be a SQL parameter: its `to_sql` gives `{raw}`, and a `SqlValue`'s `Raw` cannot be an `Option` (a query's NULL is `#none` of an `Option<{t}>`)"));
+            }
+            if through.contains(t) {
+                return Err(format!("`{t}` cannot be a SQL parameter: its `to_sql` gives `{raw}`, which holds `{t}` again"));
+            }
+            through.push(t.clone());
+            let then = conv_of(&raw, types, through).map_err(|m| {
+                if m.contains("holds `") {
+                    m
+                } else {
+                    format!("`{t}` cannot be a SQL parameter: its `to_sql` gives `{raw}`, and {kinds}")
+                }
+            })?;
+            through.pop();
+            Ok(match t {
+                Type::Struct(name, _) => Conv::ToSql(crate::codegen::beam_module(name), Box::new(then)),
+                _ => Conv::ToSqlAny(Box::new(then)),
+            })
+        }
         _ if option_inner(t).is_some() => {
             let inner = option_inner(t).expect("an option");
             if option_inner(inner).is_some() {
                 return Err(format!("`{t}` cannot be a SQL parameter: an `Option` of an `Option` has two ways to be NULL"));
             }
-            match param_conv(inner, is_json) {
+            match conv_of(inner, types, through) {
                 Ok(c) => Ok(Conv::Option(Box::new(c))),
+                Err(m) if !through.is_empty() => Err(m),
                 Err(_) => Err(format!("`{t}` cannot be a SQL parameter: {kinds}")),
             }
         }

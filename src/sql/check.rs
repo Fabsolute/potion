@@ -135,7 +135,7 @@ struct Param<'a> {
 struct Checker<'a> {
     catalog: &'a Catalog,
     params: Vec<Param<'a>>,
-    is_json: &'a dyn Fn(&Type) -> bool,
+    types: &'a super::Types<'a>,
     /// The `from`s being checked, innermost last.
     scopes: Vec<Vec<Source>>,
     /// The `with` queries in scope, innermost last.
@@ -153,8 +153,8 @@ struct Checker<'a> {
 const UNCHECKED: &str = "if Postgres takes it, write the query as `unchecked sql\"...\"`";
 
 /// Checks the statement `text`, whose `$k` has a value of Potion type
-/// `params[k - 1]`. `is_json` tells the lib's `Json`.
-pub fn check(catalog: &Catalog, text: &str, params: &[(Type, Location)], is_json: &dyn Fn(&Type) -> bool) -> Res<Vec<Output>> {
+/// `params[k - 1]`.
+pub fn check<'a>(catalog: &'a Catalog, text: &str, params: &'a [(Type, Location)], types: &'a super::Types<'a>) -> Res<Vec<Output>> {
     let dialect = PostgreSqlDialect {};
     let mut statements = Parser::new(&dialect).try_with_sql(text).and_then(|mut p| p.parse_statements()).map_err(|e| {
         let (message, span) = parser_error(&e, crate::error::Span::new(1, 1));
@@ -178,7 +178,7 @@ pub fn check(catalog: &Catalog, text: &str, params: &[(Type, Location)], is_json
     let mut c = Checker {
         catalog,
         params: params.iter().map(|(t, at)| Param { potion: t, sql: None, at: *at }).collect(),
-        is_json,
+        types,
         scopes: Vec::new(),
         ctes: Vec::new(),
         views: HashMap::new(),
@@ -497,10 +497,23 @@ impl<'a> Checker<'a> {
             return Ok(Ty::new(self.params[k - 1].sql.clone().unwrap_or(SqlType::Unknown), null));
         };
         if let Err(m) = self.fits(inner, want) {
-            return fail(format!("this parameter is `{potion}`, and here the query wants `{}`{m}", want.name()), self.params[k - 1].at);
+            let sent = match self.sql_raw(inner) {
+                Some(raw) => format!(", which goes in as `{raw}` (its `to_sql`)"),
+                None => String::new(),
+            };
+            return fail(format!("this parameter is `{potion}`{sent}, and here the query wants `{}`{m}", want.name()), self.params[k - 1].at);
         }
         self.params[k - 1].sql = Some(want.clone());
         Ok(Ty::new(want.clone(), null))
+    }
+
+    /// `Raw` of a struct that implements `SqlValue<Raw>` (or of a
+    /// `SqlValue<Raw>` value): it goes in as its `to_sql` gives it.
+    fn sql_raw(&self, t: &Type) -> Option<Type> {
+        match t {
+            Type::Struct(n, _) if n == "Date" || n == "DateTime" => None,
+            _ => (self.types.sql_raw)(t),
+        }
     }
 
     /// Whether a value of Potion type `t` can be a parameter of SQL type
@@ -510,6 +523,11 @@ impl<'a> Checker<'a> {
             SqlType::Other(n) => self.catalog.declared_types.get(base_name(n)).copied(),
             _ => None,
         };
+        // A struct stored as its `Raw` goes where that goes (a declared
+        // type takes only its own form).
+        if let Some(raw) = self.sql_raw(t).filter(|_| declared.is_none()) {
+            return self.fits(&raw, want);
+        }
         let ok = match (t, want.base()) {
             (Type::Bytes, SqlType::Other(_)) if declared == Some(DeclaredType::Bytes) => true,
             (Type::String, SqlType::Other(_)) if declared == Some(DeclaredType::Text) => true,
@@ -522,7 +540,7 @@ impl<'a> Checker<'a> {
             (Type::Bool, SqlType::Bool) => true,
             (Type::Struct(n, _), SqlType::Date) => n == "Date",
             (Type::Struct(n, _), SqlType::TimestampTz) => n == "DateTime",
-            (Type::Rec(..), SqlType::Json | SqlType::Jsonb) => (self.is_json)(t),
+            (Type::Rec(..), SqlType::Json | SqlType::Jsonb) => (self.types.is_json)(t),
             (Type::AtomLit(_) | Type::Union(_), SqlType::Enum(name)) => {
                 let atoms: Vec<&str> = match t {
                     Type::AtomLit(a) => vec![a.as_str()],
@@ -535,7 +553,7 @@ impl<'a> Checker<'a> {
                 }
                 !atoms.is_empty()
             }
-            (Type::AtomLit(_) | Type::Union(_), SqlType::Text) => matches!(super::param_conv(t, self.is_json), Ok(super::Conv::AtomText)),
+            (Type::AtomLit(_) | Type::Union(_), SqlType::Text) => matches!(super::param_conv(t, self.types), Ok(super::Conv::AtomText)),
             (Type::List(item), SqlType::Array(elem)) => return self.fits(item, elem),
             _ => false,
         };
@@ -2314,6 +2332,28 @@ mod tests {
         Type::union(vec![Type::Tuple(vec![Type::AtomLit("ok".into()), t]), Type::AtomLit("none".into())]).unwrap()
     }
 
+    fn no_json(_: &Type) -> bool {
+        false
+    }
+
+    /// The tests' `SqlValue` structs: `Email` (`string`), `Pt` (`bytes`)
+    /// and `Score` (`int`).
+    fn test_raw(t: &Type) -> Option<Type> {
+        match t {
+            Type::Struct(n, _) if n == "Email" => Some(Type::String),
+            Type::Struct(n, _) if n == "Pt" => Some(Type::Bytes),
+            Type::Struct(n, _) if n == "Score" => Some(Type::Int),
+            Type::Interface(n, args) if n == crate::ast::SQL_VALUE => args.first().cloned(),
+            _ => None,
+        }
+    }
+
+    const TYPES: crate::sql::Types<'static> = crate::sql::Types { is_json: &no_json, sql_raw: &test_raw };
+
+    fn st(name: &str) -> Type {
+        Type::Struct(name.into(), Vec::new())
+    }
+
     fn atoms(names: &[&str]) -> Type {
         Type::union(names.iter().map(|n| Type::AtomLit(n.to_string())).collect()).unwrap()
     }
@@ -2321,7 +2361,7 @@ mod tests {
     fn run(sql: &str, params: &[Type]) -> std::result::Result<Vec<(String, String, bool)>, String> {
         let Ok(catalog) = Catalog::load(&[(PathBuf::from("schema.sql"), SCHEMA.into())]) else { panic!("the schema loads") };
         let params: Vec<(Type, Location)> = params.iter().map(|t| (t.clone(), Location { line: 1, column: 1 })).collect();
-        check(&catalog, sql, &params, &|_| false).map(|cols| cols.into_iter().map(|c| (c.name, c.ty.name(), c.null)).collect()).map_err(|f| f.message)
+        check(&catalog, sql, &params, &TYPES).map(|cols| cols.into_iter().map(|c| (c.name, c.ty.name(), c.null)).collect()).map_err(|f| f.message)
     }
 
     fn cols(sql: &str, params: &[Type]) -> Vec<(String, String, bool)> {
@@ -2446,6 +2486,41 @@ mod tests {
         error("select id into copy from users", &[], "`select ... into` makes a table");
     }
 
+    #[test]
+    fn sql_values() {
+        let email = st("Email");
+        let score = st("Score");
+        // A struct goes where its `to_sql`'s value goes.
+        cols("select id from users where email = $1", &[email.clone()]);
+        cols("insert into users (name, age, email) values ($1, $2, $3)", &[email.clone(), score.clone(), opt(email.clone())]);
+        cols("select id from users where age = any($1)", &[Type::List(Box::new(score.clone()))]);
+        cols("select id from users where name = $1", &[Type::Interface(crate::ast::SQL_VALUE.into(), vec![Type::String])]);
+        error("select id from users where age = $1", &[email.clone()], "this parameter is `Email`, which goes in as `string` (its `to_sql`), and here the query wants `integer`");
+        error("select id from users where email = $1", &[st("Pt")], "this parameter is `Pt`, which goes in as `bytes` (its `to_sql`), and here the query wants `text`");
+        error("insert into users (name, age) values ($1, 1)", &[opt(email.clone())], "`users.name` is `not null`, and this parameter can be NULL (it is an `Option`)");
+        // A declared type takes its own form only (`type inet as string;`).
+        let Ok(catalog) = declared("create table hosts (ip inet not null);", "extern sql { type inet as string; }") else { panic!("declared") };
+        let params = vec![(email.clone(), Location { line: 1, column: 1 })];
+        let Err(f) = check(&catalog, "select ip from hosts where ip = $1", &params, &TYPES) else { panic!("an error") };
+        assert!(f.message.contains("this parameter is `Email`, which goes in as `string` (its `to_sql`), and here the query wants `inet`"), "{}", f.message);
+    }
+
+    #[test]
+    fn sql_value_conversions() {
+        use crate::sql::{param_conv, Conv};
+        assert_eq!(param_conv(&st("Email"), &TYPES), Ok(Conv::ToSql("Potion.Email".into(), Box::new(Conv::Same))));
+        assert_eq!(
+            param_conv(&opt(Type::List(Box::new(st("Score")))), &TYPES),
+            Ok(Conv::Option(Box::new(Conv::List(Box::new(Conv::ToSql("Potion.Score".into(), Box::new(Conv::Same)))))))
+        );
+        let any = Type::Interface(crate::ast::SQL_VALUE.into(), vec![atoms(&["free", "pro"])]);
+        assert_eq!(param_conv(&any, &TYPES), Ok(Conv::ToSqlAny(Box::new(Conv::AtomText))));
+        let Err(m) = param_conv(&Type::Interface(crate::ast::SQL_VALUE.into(), vec![opt(Type::String)]), &TYPES) else { panic!("an error") };
+        assert!(m.contains("a `SqlValue`'s `Raw` cannot be an `Option`"), "{m}");
+        let Err(m) = param_conv(&Type::Interface(crate::ast::SQL_VALUE.into(), vec![Type::Atom]), &TYPES) else { panic!("an error") };
+        assert!(m.contains("its `to_sql` gives `atom`, and a parameter is"), "{m}");
+    }
+
     /// The schema with `schema` added, and the declarations of `externs`
     /// (`extern sql` blocks, in Potion).
     fn declared(schema: &str, externs: &str) -> std::result::Result<Catalog, String> {
@@ -2482,7 +2557,7 @@ mod tests {
         };
         let run = |sql: &str, params: &[Type]| {
             let params: Vec<(Type, Location)> = params.iter().map(|t| (t.clone(), Location { line: 1, column: 1 })).collect();
-            check(&catalog, sql, &params, &|_| false).map(|cols| cols.into_iter().map(|c| (c.name, c.ty.name(), c.null)).collect::<Vec<_>>()).map_err(|f| f.message)
+            check(&catalog, sql, &params, &TYPES).map(|cols| cols.into_iter().map(|c| (c.name, c.ty.name(), c.null)).collect::<Vec<_>>()).map_err(|f| f.message)
         };
         let cols = |sql: &str, params: &[Type]| run(sql, params).unwrap_or_else(|e| panic!("{sql}: {e}"));
         let error = |sql: &str, params: &[Type], part: &str| match run(sql, params) {

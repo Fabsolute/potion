@@ -36,6 +36,7 @@ pub const FILES: &[(&str, &str)] = &[
     ("Regex.potion", include_str!("../lib/Regex.potion")),
     ("Result.potion", include_str!("../lib/Result.potion")),
     ("Sql.potion", include_str!("../lib/Sql.potion")),
+    ("SqlValue.potion", include_str!("../lib/SqlValue.potion")),
     ("String.potion", include_str!("../lib/String.potion")),
     ("Stream.potion", include_str!("../lib/Stream.potion")),
     ("Task.potion", include_str!("../lib/Task.potion")),

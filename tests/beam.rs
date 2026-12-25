@@ -3688,6 +3688,7 @@ and tier = ${tier} and tier = any(${tiers}) and ${maybe}::tier[] is not null";
         "select id, total from orders where user_id = $1 and placed_on >= $2 order by placed_on desc\n",
         "select id, total from orders where user_id = $1  order by total desc\n",
         "select id, name from users where name like '%' || $1 || '%'\n",
+        "select id, name from users where email = $1 or email = any($2)\n",
         "ok\n"
     )), "{stdout}");
     assert!(stdout.contains("            where age >= $1\n            order by name\n            limit 20 offset $2\n"), "{stdout}");
@@ -3738,6 +3739,102 @@ alter table orders add column total int;
     let project = potion::project::Project::load(&kit.join("potion.toml")).unwrap();
     let watched: Vec<PathBuf> = potion::watch::snapshot(&project).into_keys().collect();
     assert!(watched.contains(&kit.join("migrations/001_users.sql")) && watched.contains(&kit.join("migrations/002_orders.sql")), "{watched:?}");
+}
+
+#[test]
+fn sql_value_structs() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let dir = out_dir("sql_values");
+    std::fs::create_dir_all(&dir).unwrap();
+    let schema = "create type tier as enum ('free', 'pro');\ncreate table users (id bigint primary key, name text not null, email text, tier tier not null, tags text[] not null default '{}');\n";
+    let options = potion::Options {
+        sql: Some(potion::sql::Setup { dialect: "postgres".into(), files: vec![(PathBuf::from("schema.sql"), schema.to_string())] }),
+        ..Default::default()
+    };
+    let structs = r#"struct Email(text: string): SqlValue<string> {
+    export function to_sql(e: Email): string -> String.lower(e.text);
+    export function from_sql(raw: string): Result<Email, string> ->
+        String.contains(raw, "@") ? Ok(Email(raw)) : Error("not an email: ${raw}");
+}
+
+struct Level(n: int): SqlValue<#free | #pro> {
+    export function to_sql(l: Level): #free | #pro -> l.n > 1 ? #pro : #free;
+    export function from_sql(raw: #free | #pro): Result<Level, string> -> Ok(Level(raw == #pro ? 2 : 1));
+}
+
+struct Tags(items: list<string>): SqlValue<list<string>> {
+    export function to_sql(t: Tags): list<string> -> t.items;
+    export function from_sql(raw: list<string>): Result<Tags, string> -> Ok(Tags(raw));
+}
+"#;
+    let src = r#"module Q {
+    export function find(e: Email, maybe: Option<Email>, level: Level, all: list<Email>): Sql {
+        return sql"select id from users where email = ${e} or email = ${maybe} or tier = ${level} or email = any(${all})";
+    }
+
+    export function tagged(tags: Tags): Sql {
+        return sql"select id from users where tags && ${tags}";
+    }
+
+    export function named(v: SqlValue<string>): Sql {
+        return sql"select id from users where name = ${v}";
+    }
+
+    export function insert(name: Email, maybe: Option<Email>): Sql {
+        return sql"insert into users (id, name, email, tier) values (1, ${name}, ${maybe}, 'free')";
+    }
+
+    export function leveled(levels: Option<list<Level>>): Sql {
+        return sql"select id from users where ${levels}::tier[] is null or tier = any(${levels})";
+    }
+
+    export function text(q: Sql): string -> Sql.text(q);
+}
+"#;
+    build_files(&[("S.potion", structs), ("Q.potion", src)], &options, &dir);
+    assert_erlang(
+        &dir,
+        &[
+            // A struct goes in as its `to_sql` gives it, then as that kind
+            // goes (an enum's atom as its text); NULL is `none`.
+            r#"'Potion.sql@':params('Potion.Q':find('Potion.Email':'$potion_new'(<<"A@B.c">>), {ok, 'Potion.Email':'$potion_new'(<<"X@Y.z">>)}, 'Potion.Level':'$potion_new'(2), ['Potion.Email':'$potion_new'(<<"Q@W.e">>)])) =:= [<<"a@b.c">>, <<"x@y.z">>, <<"pro">>, [<<"q@w.e">>]]"#,
+            r#"'Potion.sql@':params('Potion.Q':find('Potion.Email':'$potion_new'(<<"a@b">>), none, 'Potion.Level':'$potion_new'(0), [])) =:= [<<"a@b">>, none, <<"free">>, []]"#,
+            r#"'Potion.sql@':params('Potion.Q':tagged('Potion.Tags':'$potion_new'([<<"x">>, <<"y">>]))) =:= [[<<"x">>, <<"y">>]]"#,
+            // A `SqlValue<string>` value: its struct's `to_sql`, found when it runs.
+            r#"'Potion.sql@':params('Potion.Q':named('Potion.Email':'$potion_new'(<<"N@M.o">>))) =:= [<<"n@m.o">>]"#,
+            r#"'Potion.sql@':params('Potion.Q':insert('Potion.Email':'$potion_new'(<<"A">>), none)) =:= [<<"a">>, none]"#,
+            r#"'Potion.sql@':params('Potion.Q':leveled({ok, ['Potion.Level':'$potion_new'(5), 'Potion.Level':'$potion_new'(1)]})) =:= [[<<"pro">>, <<"free">>], [<<"pro">>, <<"free">>]]"#,
+            r#"'Potion.sql@':params('Potion.Q':leveled(none)) =:= [none, none]"#,
+        ],
+    );
+
+    // Errors.
+    for (body, want) in [
+        ("export function f(e: Email): Sql { return sql\"select id from users where id = ${e}\"; }", "this parameter is `Email`, which goes in as `string` (its `to_sql`), and here the query wants `bigint`"),
+        ("export function f(e: Option<Email>): Sql { return sql\"insert into users (id, name, tier) values (1, ${e}, 'free')\"; }", "`users.name` is `not null`, and this parameter can be NULL (it is an `Option`)"),
+        ("export function f(l: Level): Sql { return sql\"select id from users where id = ${l}\"; }", "this parameter is `Level`, which goes in as `#free | #pro` (its `to_sql`), and here the query wants `bigint`"),
+        ("export function f(v: SqlValue<int>): Sql { return sql\"select id from users where name = ${v}\"; }", "this parameter is `SqlValue<int>`, which goes in as `int` (its `to_sql`), and here the query wants `text`"),
+        ("export function f(v: SqlValue<atom>): Sql { return sql\"select ${v}\"; }", "`SqlValue<atom>` cannot be a SQL parameter: its `to_sql` gives `atom`, and a parameter is"),
+        ("export function f(v: SqlValue<Option<string>>): Sql { return sql\"select ${v}::text\"; }", "a `SqlValue`'s `Raw` cannot be an `Option`"),
+    ] {
+        let message = compile_error(&[("S.potion", structs), ("B.potion", &format!("module B {{\n    {body}\n}}\n"))], &options);
+        assert!(message.contains(want), "{body}: {message}");
+    }
+    for (src, want) in [
+        ("struct SqlValue(n: int);", "`SqlValue` is the lib's interface of the structs that queries take as values (lib/SqlValue.potion): give this struct another name, or put it in a namespace"),
+        ("interface SqlValue<R> for T { function to_sql(v: T): R; }", "`SqlValue` is the lib's interface of the structs that queries take as values"),
+        ("extern module lists as SqlValue { function reverse(xs: list<int>): list<int>; }", "call `lists` by another name (`as ...`)"),
+        (
+            "server Store(text: string = \"\"): SqlValue<string> {\n    export call to_sql(s: Store): string -> s.text;\n    export call from_sql(raw: string): Result<Store, string> -> Error(raw);\n}",
+            "a server cannot implement `SqlValue`: a column holds a value",
+        ),
+    ] {
+        let message = compile_error(&[("U.potion", src)], &potion::Options::default());
+        assert!(message.contains(want), "{src}: {message}");
+    }
 }
 
 #[test]

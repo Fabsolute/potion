@@ -937,6 +937,10 @@ pub struct ExternStruct {
 /// lists, maps and streams implement too (lib/Core.potion).
 pub const ITERABLE: &str = "Iterable";
 
+/// The lib's interface of the structs a query takes as values
+/// (lib/SqlValue.potion): `interface SqlValue<Raw> for T`.
+pub const SQL_VALUE: &str = "SqlValue";
+
 /// The prefix that marks a Rust path where a BEAM module name is expected
 /// (`ExternModule::beam_name`, shared extern modules).
 pub const RUST_PREFIX: &str = "rust:";
@@ -1349,8 +1353,10 @@ pub enum SqlPiece {
     /// Text, and where each of its characters is in the source.
     Text(String, Vec<Span>),
     /// `${value}`, `at` the `${`: a parameter, or (`merge`, set by the type
-    /// checker) a `Sql` whose text and parameters go in here.
-    Value { value: Expr, at: Span, merge: bool },
+    /// checker) a `Sql` whose text and parameters go in here. `conv`, set
+    /// by the type checker for a parameter: how its value is sent (a
+    /// struct's `SqlValue` is known there only).
+    Value { value: Expr, at: Span, merge: bool, conv: Option<crate::sql::Conv> },
 }
 
 /// A part of `bytes[...]`, as an expression (`T = Expr`) or a pattern.
