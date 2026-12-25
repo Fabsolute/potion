@@ -132,7 +132,9 @@ module.exports = grammar({
     namespace_declaration: $ => seq('namespace', field('path', $.path), ';'),
 
     // `use System;`: `Math.square` may mean System.Math.square.
-    use_declaration: $ => seq('use', field('path', $.path), ';'),
+    // `use Json.decode;` (a function), `use Json.name as json;`,
+    // `use PotionWeb as Web;` (a namespace or module by another name).
+    use_declaration: $ => seq('use', field('path', $.path), optional(seq('as', field('alias', $.identifier))), ';'),
 
     path: $ => seq($.identifier, repeat(seq('.', $.identifier))),
 
