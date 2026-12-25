@@ -56,7 +56,7 @@ function paintCode(code, at, out, inHole) {
       end = m.index + text.length;
       continue;
     }
-    let kind = comment ? (/^\/\/ (?:file: |version )/.test(text) && /(?:^|\n)$/.test(code.slice(0, m.index)) ? "part" : "comment") : atom ? "atom" : number ? "number" : null;
+    let kind = comment ? "comment" : atom ? "atom" : number ? "number" : null;
     if (word) kind = KEYWORDS.has(word) || (word === "sql" && code[m.index + 3] === '"') ? "keyword" : (TYPES.has(word) && code[m.index - 1] !== ".") || /^[A-Z]/.test(word) ? "type" : null;
     if (kind === null) continue;
     out.append(code.slice(end, m.index), span(`t-${kind}`, text));
@@ -127,73 +127,185 @@ function paintCompiled(code, tokens) {
   return out;
 }
 
+const SQL =
+  /(?<comment>--[^\n]*)|(?<string>'(?:''|[^'])*')|(?<number>\b\d+(?:\.\d+)?)|(?<keyword>\b(?:add|alter|as|check|column|create|default|foreign|index|key|not|null|on|primary|references|table|type|unique)\b)|(?<type>\b(?:bigint|boolean|bytea|date|float8|int|integer|jsonb?|numeric|real|smallint|text|timestamptz|uuid|varchar)\b)|\w+/gi;
+
 for (const code of document.querySelectorAll("code.language-potion")) {
   code.replaceChildren(paint(code.textContent));
 }
 
+// The program: its files, each with its text and what stands above it.
+// The same lines as in src/parts.rs start one.
+const MAIN = "main.potion";
+const FILE = /^\/\/ file: ((?:[A-Za-z0-9][\w.-]*\/)*[A-Za-z0-9][\w.-]*\.(?:potion|sql))\s*$/;
+const VERSION = /^\/\/ version (\d+(?:\.\d+)+)\s*$/;
+
+function split(program) {
+  const files = [];
+  let now = { above: "", file: MAIN, version: null, lines: [] };
+  const done = () => {
+    const text = now.lines.join("\n").replace(/^\n+|\s+$/g, "");
+    // A main.potion with nothing in it is no file: it goes above the next.
+    if (now.file === MAIN && /^(?:\s*(?:\/\/.*)?(?:\n|$))*$/.test(text)) return now.above + (text && `${text}\n`);
+    files.push({ above: now.above, file: now.file, version: now.version, text });
+    return "";
+  };
+  for (const line of program.split("\n")) {
+    const file = line.match(FILE)?.[1];
+    const version = line.match(VERSION)?.[1];
+    if (!file && !version) {
+      now.lines.push(line);
+      continue;
+    }
+    const above = done();
+    if (version && files.length > 0) for (const f of files) f.version ??= "0.1";
+    now = { above: `${above}${line}\n`, file: file ?? MAIN, version: version ?? now.version, lines: [] };
+  }
+  const above = done();
+  if (files.length === 0) files.push({ above: "", file: MAIN, version: null, text: above.replace(/\s+$/, "") });
+  return files;
+}
+const join = (files) => files.map((f) => `${f.above}${f.text.replace(/\s+$/, "")}\n`).join("\n");
+
 const area = document.getElementById("code");
 if (area) lesson(area);
 
-function lesson(area) {
-  const behind = area.previousElementSibling;
+function lesson(first) {
+  const views = document.getElementById("files");
+  const tabList = document.querySelector('[role="tablist"]');
   const run = document.getElementById("run");
   const reset = document.getElementById("reset");
   const output = document.getElementById("output");
-  const original = area.value;
+  const template = first.parentElement;
+  const original = join(split(first.value));
   const shown = output.textContent;
   const key = `potion-tour:${location.pathname}`;
-  let wrongLine = 0;
+  let files = [];
+  let open = null;
+  let wrong = { file: null, line: 0 };
 
-  // What the visitor wrote stays while the tab is open.
-  try {
-    area.value = sessionStorage.getItem(key) ?? original;
-  } catch {}
+  const program = () => join(files);
 
-  function draw() {
+  // Makes a tab and an editor for each file. (An editor of its own keeps
+  // its undo, its cursor and where it was scrolled to.)
+  function load(text) {
+    files = split(text);
+    wrong = { file: null, line: 0 };
+    views.replaceChildren();
+    tabList.replaceChildren();
+    let row = null;
+    files.forEach((f, n) => {
+      if (row === null || f.version !== files[n - 1].version) {
+        row = document.createElement("div");
+        row.setAttribute("role", "presentation");
+        if (f.version) row.append(span("version", f.version));
+        tabList.append(row);
+      }
+      f.tab = document.createElement("button");
+      f.tab.type = "button";
+      f.tab.id = `tab-${n}`;
+      f.tab.setAttribute("role", "tab");
+      f.tab.setAttribute("aria-controls", `file-${n}`);
+      if (f.version) f.tab.setAttribute("aria-label", `${f.file}, version ${f.version}`);
+      f.tab.textContent = f.file;
+      f.tab.addEventListener("click", () => select(f));
+      f.tab.addEventListener("keydown", (e) => {
+        const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+        if (!step) return;
+        const next = files[(n + step + files.length) % files.length];
+        select(next);
+        next.tab.focus();
+      });
+      row.append(f.tab);
+
+      f.view = template.cloneNode(true);
+      f.view.id = `file-${n}`;
+      f.view.setAttribute("role", "tabpanel");
+      f.view.setAttribute("aria-labelledby", f.tab.id);
+      f.view.classList.add("painted");
+      f.behind = f.view.querySelector("pre");
+      f.area = f.view.querySelector("textarea");
+      f.area.removeAttribute("id");
+      f.area.setAttribute("aria-label", f.file);
+      f.area.value = f.text;
+      f.area.addEventListener("input", () => changed(f));
+      f.area.addEventListener("scroll", () => follow(f));
+      f.area.addEventListener("keydown", type);
+      views.append(f.view);
+      draw(f);
+    });
+    tabList.classList.toggle("versions", files[0].version !== null);
+    select(files[0]);
+    reset.hidden = program() === original;
+  }
+  function select(file) {
+    open = file;
+    for (const f of files) {
+      const on = f === file;
+      f.tab.setAttribute("aria-selected", on);
+      f.tab.tabIndex = on ? 0 : -1;
+      f.view.hidden = !on;
+    }
+    follow(file);
+  }
+
+  function draw(f) {
+    const colour = f.file.endsWith(".sql") ? (code) => paintCompiled(code, SQL) : paint;
     const lines = document.createDocumentFragment();
-    if (wrongLine > 0) {
-      const all = area.value.split("\n");
-      const before = all.slice(0, wrongLine - 1).join("\n") + (wrongLine > 1 ? "\n" : "");
-      const wrong = span("wrong", "");
-      wrong.append(paint(all[wrongLine - 1] || " "));
-      lines.append(paint(before), wrong, paint(["", ...all.slice(wrongLine)].join("\n")));
+    if (wrong.file === f) {
+      const all = f.text.split("\n");
+      const before = all.slice(0, wrong.line - 1).join("\n") + (wrong.line > 1 ? "\n" : "");
+      const line = span("wrong", "");
+      line.append(colour(all[wrong.line - 1] || " "));
+      lines.append(colour(before), line, colour(["", ...all.slice(wrong.line)].join("\n")));
     } else {
-      lines.append(paint(area.value));
+      lines.append(colour(f.text));
     }
     // The last line needs something in it to have a height.
     lines.append("\n ");
-    behind.replaceChildren(lines);
-    follow();
-    reset.hidden = area.value === original;
+    f.behind.replaceChildren(lines);
+    follow(f);
   }
-  function follow() {
-    behind.scrollTop = area.scrollTop;
-    behind.scrollLeft = area.scrollLeft;
+  function follow(f) {
+    f.behind.scrollTop = f.area.scrollTop;
+    f.behind.scrollLeft = f.area.scrollLeft;
   }
-  function changed() {
-    wrongLine = 0;
-    draw();
+  function mark(file, line) {
+    const before = wrong.file;
+    wrong = { file, line };
+    if (before && before !== file) draw(before);
+    if (file) draw(file);
+  }
+  function changed(f) {
+    f.text = f.area.value;
+    mark(null, 0);
+    draw(f);
+    const now = program();
+    reset.hidden = now === original;
+    // What the visitor wrote stays while the tab is open.
     try {
-      if (area.value === original) sessionStorage.removeItem(key);
-      else sessionStorage.setItem(key, area.value);
+      if (now === original) sessionStorage.removeItem(key);
+      else sessionStorage.setItem(key, now);
     } catch {}
   }
 
   function show(parts) {
     output.replaceChildren(...parts.flatMap(([kind, text]) => [kind ? span(kind, text) : text, "\n"]));
   }
-  // The same text as `as_text` in src/lessons.rs.
+  // The same text as `place` and `as_text` in src/lessons.rs.
+  function place(at) {
+    if (at.version) return `in ${at.file} (${at.version}), line ${at.line}`;
+    return (at.file ?? MAIN) === MAIN ? `on line ${at.line}` : `in ${at.file}, line ${at.line}`;
+  }
   function present(o) {
     const parts = [];
-    if (o.compile_error) parts.push(["is-error", `error on line ${o.compile_error.line}: ${o.compile_error.message}`]);
-    for (const w of o.warnings ?? []) parts.push(["is-warning", `warning on line ${w.line}: ${w.message}`]);
+    if (o.compile_error) parts.push(["is-error", `error ${place(o.compile_error)}: ${o.compile_error.message}`]);
+    for (const w of o.warnings ?? []) parts.push(["is-warning", `warning ${place(w)}: ${w.message}`]);
     if (o.output) parts.push([null, o.output.replace(/\n$/, "")]);
     if (o.value !== undefined) parts.push(["is-value", `=> ${o.value}`]);
-    if (o.error) parts.push(["is-error", o.line ? `error on line ${o.line}: ${o.error}` : `error: ${o.error}`]);
+    if (o.error) parts.push(["is-error", o.line ? `error ${place(o)}: ${o.error}` : `error: ${o.error}`]);
     if (parts.length === 0) parts.push([null, "(The program printed nothing.)"]);
     show(parts);
-    wrongLine = o.compile_error?.line ?? o.line ?? 0;
-    draw();
   }
 
   // Sends the program. Gives the answer, or shows why there is none.
@@ -208,29 +320,18 @@ function lesson(area) {
     return null;
   }
 
-  // The tabs: the program, and what the compiler makes of it.
-  const source = document.getElementById("source");
+  // At the bottom: what the compiler makes of the program.
   const compiled = document.getElementById("compiled");
-  const tabs = [...document.querySelectorAll('[role="tab"]')];
-  let open = "tab-potion";
+  const kinds = [document.getElementById("show-erlang"), document.getElementById("show-rust")];
+  let kind = null;
   // The last answer, and the program it is for.
   let made = { for: null, answer: null };
 
-  function select(id) {
-    open = id;
-    for (const tab of tabs) {
-      tab.setAttribute("aria-selected", tab.id === id);
-      tab.tabIndex = tab.id === id ? 0 : -1;
-    }
-    source.hidden = id !== "tab-potion";
-    compiled.hidden = id === "tab-potion";
-    if (!compiled.hidden) {
-      compiled.setAttribute("aria-labelledby", id);
-      showCompiled();
-    }
-  }
   async function showCompiled() {
-    const sent = area.value;
+    for (const k of kinds) k.setAttribute("aria-expanded", k === kind);
+    compiled.hidden = kind === null;
+    if (kind === null) return;
+    const sent = program();
     if (made.for !== sent) {
       made = { for: sent, answer: null };
       compiled.replaceChildren(span("t-comment", "Compiling..."));
@@ -243,27 +344,23 @@ function lesson(area) {
       made.answer = answer;
     }
     const a = made.answer;
-    if (!a || open === "tab-potion") return;
+    if (!a || kind === null) return;
     compiled.scrollTo(0, 0);
     if (a.compile_error) {
-      compiled.replaceChildren(span("is-error", `error on line ${a.compile_error.line}: ${a.compile_error.message}`));
+      compiled.replaceChildren(span("is-error", `error ${place(a.compile_error)}: ${a.compile_error.message}`));
     } else if (a.error) {
       compiled.replaceChildren(span("is-error", a.error));
-    } else if (open === "tab-erlang") {
+    } else if (kind === kinds[0]) {
       compiled.replaceChildren(paintCompiled(a.erlang, ERLANG));
     } else {
       const none = "// This program has no pure functions. Only those are compiled to Rust;\n// all the rest becomes Erlang.";
       compiled.replaceChildren(paintCompiled(a.rust ?? none, RUST));
     }
   }
-  for (const tab of tabs) {
-    tab.addEventListener("click", () => select(tab.id));
-    tab.addEventListener("keydown", (e) => {
-      const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-      if (!step) return;
-      const next = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length];
-      select(next.id);
-      next.focus();
+  for (const k of kinds) {
+    k.addEventListener("click", () => {
+      kind = kind === k ? null : k;
+      showCompiled();
     });
   }
 
@@ -271,23 +368,28 @@ function lesson(area) {
     if (run.disabled) return;
     run.disabled = true;
     output.classList.add("running");
-    const sent = area.value;
+    // A `// file:` line that the visitor wrote starts a file.
+    if (split(program()).length !== files.length) load(program());
+    const sent = program();
     const outcome = await send("/run", sent, (why) => show([["is-error", why]]));
     if (outcome) {
-      // An error is marked in the program.
-      if (outcome.compile_error || outcome.line) select("tab-potion");
       present(outcome);
-      // The code went on changing: the line may be another one now.
-      if (area.value !== sent) changed();
+      const at = outcome.compile_error ?? outcome;
+      // (If the code went on changing, the line may be another one now.)
+      const file = at.line && program() === sent && files.find((f) => f.file === (at.file ?? MAIN) && f.version === (at.version ?? null));
+      mark(file || null, at.line ?? 0);
+      if (file) select(file);
     }
     run.disabled = false;
     output.classList.remove("running");
+    if (kind) showCompiled();
   }
 
   // (execCommand keeps the browser's undo.)
   const insert = (text) => document.execCommand("insertText", false, text);
   let leaving = false;
-  area.addEventListener("keydown", (e) => {
+  function type(e) {
+    const area = e.currentTarget;
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       start();
@@ -305,18 +407,21 @@ function lesson(area) {
       insert("\n" + line.match(/^ */)[0] + (/[{([]\s*$/.test(line) ? "    " : ""));
     }
     leaving = false;
-  });
-  area.addEventListener("input", changed);
-  area.addEventListener("scroll", follow);
+  }
   run.addEventListener("click", start);
   reset.addEventListener("click", () => {
-    area.value = original;
-    changed();
-    select("tab-potion");
+    try {
+      sessionStorage.removeItem(key);
+    } catch {}
+    load(original);
     output.textContent = shown;
-    area.focus();
+    if (kind) showCompiled();
+    open.area.focus();
   });
 
-  area.parentElement.classList.add("painted");
-  draw();
+  let saved = null;
+  try {
+    saved = sessionStorage.getItem(key);
+  } catch {}
+  load(saved ?? original);
 }

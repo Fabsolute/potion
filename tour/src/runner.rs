@@ -39,11 +39,15 @@ pub struct Outcome {
     /// What `main` gave, in Potion's notation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
-    /// An error while it ran, and its line if it has one.
+    /// An error while it ran, and its place if it has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     /// Asked for the compiled code ([`Job::Show`]): it as Erlang, and the
     /// Rust of its pure functions.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -58,6 +62,8 @@ struct Answer {
     value: Option<String>,
     error: Option<String>,
     line: Option<usize>,
+    file: Option<String>,
+    version: Option<String>,
 }
 
 pub struct Runner {
@@ -264,7 +270,8 @@ fn read(text: &[u8], end: End, status: std::process::ExitStatus) -> Result<Outco
     match answer {
         Some((output, a)) => {
             outcome.output = output.to_string();
-            (outcome.value, outcome.error, outcome.line) = (a.value, a.error, a.line);
+            (outcome.value, outcome.error) = (a.value, a.error);
+            (outcome.line, outcome.file, outcome.version) = (a.line, a.file, a.version);
         }
         None => {
             outcome.output = rest.to_string();
