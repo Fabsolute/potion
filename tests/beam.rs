@@ -72,6 +72,37 @@ fn read_example(example: &str) -> String {
     std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join(example)).unwrap()
 }
 
+/// An Erlang expression that loads every module in `dir`: a check can
+/// write a struct value, `#'Potion.Pt':'Pt'{x = 1, y = 2}`, only once the
+/// module of its record is loaded.
+fn load_modules(dir: &Path) -> String {
+    let dir = dir.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    format!("[code:ensure_loaded(list_to_atom(filename:rootname(F))) || F <- filelib:wildcard(\"*.beam\", \"{dir}\")]")
+}
+
+/// The remote calls in abstract forms, as (module, function): the atoms of
+/// each `{remote,L,{atom,L,Module},{atom,L,Function}}`.
+fn remote_calls(forms: &str) -> Vec<(String, String)> {
+    // `{atom,L,Name}` at the start of `r`: the name, and the length.
+    let atom = |r: &str| -> Option<(String, usize)> {
+        let after = r.strip_prefix("{atom,")?;
+        let comma = after.find(',')?;
+        let name = &after[comma + 1..];
+        let end = name.find('}')?;
+        Some((name[..end].to_string(), "{atom,".len() + comma + 1 + end + 1))
+    };
+    forms
+        .split("{remote,")
+        .skip(1)
+        .filter_map(|r| {
+            let r = &r[r.find(',')? + 1..];
+            let (module, n) = atom(r)?;
+            let (function, _) = atom(r[n..].strip_prefix(',')?)?;
+            Some((module, function))
+        })
+        .collect()
+}
+
 /// Each check is an Erlang expression that must evaluate to `true`.
 fn assert_erlang(out_dir: &Path, checks: &[&str]) {
     let body = checks
@@ -79,7 +110,7 @@ fn assert_erlang(out_dir: &Path, checks: &[&str]) {
         .map(|c| format!("true = ({c})"))
         .collect::<Vec<_>>()
         .join(", ");
-    let script = format!("{body}, halt(0).");
+    let script = format!("{}, {body}, halt(0).", load_modules(out_dir));
     let output = Command::new("erl")
         .args(["-noshell", "-pa"])
         .arg(out_dir)
@@ -533,19 +564,19 @@ module Json2 {
         (r#"{"x":1,"z":[true]}"#, "z[0]: expected object or int or array, found bool"),
         (r#"{"x":1,"y":{"x":2},"z":[[3]]}"#, r#"{"x":1,"y":{"x":2,"y":null,"z":[]},"z":[[3]]}"#),
     ];
-    let row = |fields: &str| format!("#{{'__struct__' => 'Elixir.Potion.Row', {fields}}}");
+    let row = |fields: &str| format!("#'Potion.Row':'Row'{{{fields}}}");
     let checks = vec![
         "'Potion.PureJson':demo() =:= {{ok, <<\"[{\\\"id\\\":1,\\\"total\\\":7.0,\\\"count\\\":1,\\\"paid\\\":true,\\\"note\\\":null},{\\\"id\\\":2,\\\"total\\\":8.0,\\\"count\\\":1,\\\"paid\\\":false,\\\"note\\\":\\\"gift\\\"}]\">>}, {error, <<\"[0].items[0].price: expected float, found string\">>}, {error, <<\"invalid JSON: unexpected `]`\">>}, {ok, 15}, {ok, 100000000000000000000}}".to_string(),
         // Defaults, `Option` and `null`, keys it does not know.
         format!(
             "'Potion.Json2':rows(<<\"[{{\\\"id\\\": 1, \\\"size\\\": 2, \\\"at\\\": {{\\\"x\\\": 1, \\\"label\\\": \\\"p\\\"}}}}, {{\\\"id\\\": 2, \\\"kind\\\": \\\"b\\\", \\\"size\\\": 3, \\\"tags\\\": [\\\"t\\\"], \\\"at\\\": null, \\\"extra\\\": [1]}}]\">>) =:= {{ok, [{}, {}]}}",
-            row("id => 1, kind => a, size => 2, tags => [], at => {ok, #{'__struct__' => 'Elixir.Potion.Point', x => 1.0, y => 0.0, label => {ok, <<\"p\">>}}}"),
-            row("id => 2, kind => b, size => 3, tags => [<<\"t\">>], at => none")
+            row("id = 1, kind = a, size = 2, tags = [], at = {ok, #'Potion.Point':'Point'{x = 1.0, y = 0.0, label = {ok, <<\"p\">>}}}"),
+            row("id = 2, kind = b, size = 3, tags = [<<\"t\">>], at = none")
         ),
         // A key given twice: the last one.
-        format!("'Potion.Json2':rows(<<\"[{{\\\"id\\\": 1, \\\"size\\\": 1, \\\"size\\\": 7}}]\">>) =:= {{ok, [{}]}}", row("id => 1, kind => a, size => 7, tags => [], at => none")),
+        format!("'Potion.Json2':rows(<<\"[{{\\\"id\\\": 1, \\\"size\\\": 1, \\\"size\\\": 7}}]\">>) =:= {{ok, [{}]}}", row("id = 1, kind = a, size = 7, tags = [], at = none")),
         // Past 64 bits: the BEAM copy reads it as `int`; `int64` says no.
-        format!("'Potion.Json2':rows(<<\"[{{\\\"id\\\": 1, \\\"size\\\": 99999999999999999999}}]\">>) =:= {{ok, [{}]}}", row("id => 1, kind => a, size => 99999999999999999999, tags => [], at => none")),
+        format!("'Potion.Json2':rows(<<\"[{{\\\"id\\\": 1, \\\"size\\\": 99999999999999999999}}]\">>) =:= {{ok, [{}]}}", row("id = 1, kind = a, size = 99999999999999999999, tags = [], at = none")),
     ];
     let errors = [
         (r#"[{"id": 1, "size": 2}, {"id": 2, "size": "3"}]"#, "[1].size: expected int, found string"),
@@ -583,7 +614,7 @@ module Json2 {
             // Nested deep: a dirty scheduler, then the BEAM copy.
             "begin N = fun(K, In) -> iolist_to_binary([lists:duplicate(K, $[), In, lists:duplicate(K, $])]) end, W = fun(K) -> lists:foldl(fun(_, A) -> [A] end, 1, lists:seq(1, K)) end, {'Potion.Json2':tree(N(300, \"1\")), 'Potion.Json2':tree(N(5000, \"1\"))} =:= {{ok, W(300)}, {ok, W(5000)}} end",
             "begin {error, E} = 'Potion.Json2':tree(iolist_to_binary([lists:duplicate(5000, $[), \"true\", lists:duplicate(5000, $])])), E =:= iolist_to_binary([lists:duplicate(5000, \"[0]\"), \": expected int or array or string, found bool\"]) end",
-            "'Potion.Json2':write([#{'__struct__' => 'Elixir.Potion.Row', id => 1, kind => b, size => 2, tags => [<<\"q\\\"\\\\\\n\\x01é\"/utf8>>], at => {ok, #{'__struct__' => 'Elixir.Potion.Point', x => 0.1, y => -0.0, label => none}}}]) =:= <<\"[{\\\"id\\\":1,\\\"kind\\\":\\\"b\\\",\\\"size\\\":2,\\\"tags\\\":[\\\"q\\\\\\\"\\\\\\\\\\\\n\\\\u0001é\\\"],\\\"at\\\":{\\\"x\\\":0.1,\\\"y\\\":-0.0,\\\"label\\\":null}}]\"/utf8>>",
+            "'Potion.Json2':write([#'Potion.Row':'Row'{id = 1, kind = b, size = 2, tags = [<<\"q\\\"\\\\\\n\\x01é\"/utf8>>], at = {ok, #'Potion.Point':'Point'{x = 0.1, y = -0.0, label = none}}}]) =:= <<\"[{\\\"id\\\":1,\\\"kind\\\":\\\"b\\\",\\\"size\\\":2,\\\"tags\\\":[\\\"q\\\\\\\"\\\\\\\\\\\\n\\\\u0001é\\\"],\\\"at\\\":{\\\"x\\\":0.1,\\\"y\\\":-0.0,\\\"label\\\":null}}]\"/utf8>>",
             "'Potion.Json2':write_tree([1, [<<\"a\">>, []]]) =:= <<\"[1,[\\\"a\\\",[]]]\">>",
             // Not UTF-8: the BEAM raises, as `json:encode` does.
             "element(1, element(2, catch 'Potion.Json2':write_texts([<<255>>]))) =:= {invalid_byte, 255}",
@@ -919,16 +950,16 @@ struct Pt(x: float, y: float) {
 }
 "#;
     let checks = [
-        "'Potion.PureData':demo() =:= {6.0, {ok, 30}, {error, division_by_zero}, 7, 3, #{'__struct__' => 'Elixir.Potion.Vec2', x => 1.5, y => 0.0}, first, 0}",
+        "'Potion.PureData':demo() =:= {6.0, {ok, 30}, {error, division_by_zero}, 7, 3, #'Potion.Vec2':'Vec2'{x = 1.5, y = 0.0}, first, 0}",
         "try 'Potion.PureData':percent(-1) of _ -> false catch error:<<\"negative\">> -> true end",
         "try 'Potion.PureData':percent(200) of _ -> false catch error:<<\"over 100\">> -> true end",
-        "'Potion.PureData':quadrant(#{'__struct__' => 'Elixir.Potion.Vec2', x => 0.0, y => 5.0}) =:= axis",
+        "'Potion.PureData':quadrant(#'Potion.Vec2':'Vec2'{x = 0.0, y = 5.0}) =:= axis",
         "'Potion.PureData':ratio(10, 1, 0) =:= {error, division_by_zero}",
         "[ 'Potion.Data2':area(S) || S <- [{circle, 1.0}, {rect, 2.0, 3.0}, empty] ] =:= [3.0, 6.0, 0.0]",
         "'Potion.Data2':swap({1, 2.5}) =:= {2.5, 1}",
         "'Potion.Data2':sum3(100, 5, 2) =:= {ok, 30}",
-        "'Potion.Data2':moved(#{'__struct__' => 'Elixir.Potion.Pt', x => 3.0, y => -4.0}, 1.0) =:= #{'__struct__' => 'Elixir.Potion.Pt', x => 4.0, y => -4.0}",
-        "'Potion.Data2':make(1.5) =:= #{'__struct__' => 'Elixir.Potion.Pt', x => 1.5, y => 3.0}",
+        "'Potion.Data2':moved(#'Potion.Pt':'Pt'{x = 3.0, y = -4.0}, 1.0) =:= #'Potion.Pt':'Pt'{x = 4.0, y = -4.0}",
+        "'Potion.Data2':make(1.5) =:= #'Potion.Pt':'Pt'{x = 1.5, y = 3.0}",
         "[ 'Potion.Data2':kind(A) || A <- [ok, error, other] ] =:= [1, 2, 3]",
         "{'Potion.Data2':same(x, x), 'Potion.Data2':same(none, none)} =:= {true, false}",
         "{'Potion.Data2':get({ok, 3}, 9), 'Potion.Data2':get(none, 9), 'Potion.Data2':getr({ok, 1.5}), 'Potion.Data2':getr({error, x})} =:= {3, 9, 1.5, 0.5}",
@@ -939,7 +970,7 @@ struct Pt(x: float, y: float) {
         "'Potion.Data2':grow(60) =:= {ok, 42391158275216203514294433201}",
         "{'Potion.Data2':eqt(0.0, -0.0), 'Potion.Data2':eqt(1.5, 1.5)} =:= {false, true}",
         "{'Potion.Data2':later({1, 7}, 50), 'Potion.Data2':later({2, 7}, 3)} =:= {717897987691852588770256, 61}",
-        "'Potion.Pt':norm(#{'__struct__' => 'Elixir.Potion.Pt', x => -3.0, y => 4.0}) =:= 7.0",
+        "'Potion.Pt':norm(#'Potion.Pt':'Pt'{x = -3.0, y = 4.0}) =:= 7.0",
     ];
     for mode in ALL_MODES {
         let dir = out_dir(&format!("pure-data-{mode:?}"));
@@ -1369,7 +1400,7 @@ fn erlang_answers(out_dir: &Path, setup: &str, exprs: &[&str]) -> Vec<String> {
         .enumerate()
         .map(|(i, e)| format!("io:format(\"~w~n\", [case catch ({e}) of {{'EXIT', {{Reason{i}, _}}}} -> {{error, Reason{i}}}; Value{i} -> Value{i} end])"))
         .collect();
-    let script = format!("{setup}, {}, halt(0).", prints.join(", "));
+    let script = format!("{}, {setup}, {}, halt(0).", load_modules(out_dir), prints.join(", "));
     let output = Command::new("erl").args(["-noshell", "-pa"]).arg(out_dir).args(["-eval", &script]).output().unwrap();
     assert!(
         output.status.success(),
@@ -1490,11 +1521,11 @@ module Cross {
 "#;
     // How BEAM code holds the structs.
     let setup = "begin \
-        Pt = fun(X, Y) -> #{'__struct__' => 'Elixir.Potion.Pt', x => X, y => Y} end, \
-        Circle = fun(R) -> #{'__struct__' => 'Elixir.Potion.Circle', r => R} end, \
-        Square = fun(S) -> #{'__struct__' => 'Elixir.Potion.Square', side => S} end, \
-        Box = fun(V) -> #{'__struct__' => 'Elixir.Potion.Box', value => V} end, \
-        Big = fun(N, At) -> #{'__struct__' => 'Elixir.Potion.Big', n => N, at => At} end, \
+        Pt = fun(X, Y) -> #'Potion.Pt':'Pt'{x = X, y = Y} end, \
+        Circle = fun(R) -> #'Potion.Circle':'Circle'{r = R} end, \
+        Square = fun(S) -> #'Potion.Square':'Square'{side = S} end, \
+        Box = fun(V) -> #'Potion.Box':'Box'{value = V} end, \
+        Big = fun(N, At) -> #'Potion.Big':'Big'{n = N, at = At} end, \
         true end";
     let checks = [
         "'Potion.Cross':area(Circle(1.0)) =:= 3.0 andalso 'Potion.Cross':area(Square(2.0)) =:= 4.0",
@@ -1507,7 +1538,7 @@ module Cross {
         "'Potion.Cross':total('Potion.Cross':chain(3)) =:= 66",
         "'Potion.Cross':mixed(Pt(1, 2)) =:= 3",
         // A tuple member that looks like a struct's tuple is that member.
-        "'Potion.Cross':mixed({'Elixir.Potion.Pt', 2, 5}) =:= 10 andalso 'Potion.Cross':mixed({'Potion.Pt', 2, 5}) =:= 10",
+        "'Potion.Cross':mixed({'Potion.Pt', 2, 5}) =:= 10",
         "'Potion.Cross':mixed({other, 3, 4}) =:= 12",
         "'Potion.Cross':boxed(Box(41)) =:= Box(42)",
         "'Potion.Cross':swap({Pt(1, 2), {ok, Pt(3, 4)}}) =:= {{ok, Pt(3, 4)}, Pt(1, 2)}",
@@ -1525,7 +1556,8 @@ module Cross {
         "'Potion.Cross':area({1.0})",
         "'Potion.Cross':areas([Circle(1.0) | Square(2.0)])",
         "'Potion.Cross':find([Pt(1, 2), {1, 2}], 1)",
-        "'Potion.Cross':boxed(#{'__struct__' => 'Elixir.Potion.Box'})",
+        // The fields of a `Box` in a map are not a `Box`.
+        "'Potion.Cross':boxed(#{value => 41})",
         "'Potion.Cross':swap({{1, 2}, none})",
         "'Potion.Cross':mixed({1, 2})",
     ];
@@ -1550,6 +1582,48 @@ module Cross {
                 }
             }
         }
+    }
+}
+
+/// Struct values sort as records do on the BEAM, in Rust too: by module,
+/// then by record name, then by their fields in the order the struct lists
+/// them (`Pair` by `z` first); after tuples, before lists.
+#[test]
+fn structs_sort_alike_in_rust_and_on_the_beam() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let src = r#"struct Circle(r: float);
+struct Square(side: float);
+struct Pair(z: int64, a: string);
+
+module Order {
+    export pure function shapes(xs: list<Circle | Square>): list<Circle | Square> -> List.sort(xs);
+    export pure function pairs(xs: list<Pair>): list<Pair> -> List.sort(xs);
+    export pure function mixed(xs: list<Pair | (int64, int64) | list<int64>>): list<Pair | (int64, int64) | list<int64>> -> List.sort(xs);
+    export pure function largest(xs: list<Pair>): Option<Pair> -> List.last(List.sort(xs));
+    export pure function unique(xs: list<Circle | Square>): list<Circle | Square> -> List.unique(List.sort(xs));
+}
+"#;
+    let setup = "begin \
+        C = fun(R) -> #'Potion.Circle':'Circle'{r = R} end, \
+        S = fun(X) -> #'Potion.Square':'Square'{side = X} end, \
+        P = fun(Z, A) -> #'Potion.Pair':'Pair'{z = Z, a = A} end, \
+        true end";
+    let checks = [
+        "begin Xs = [S(2.0), C(3.0), S(1.0), C(0.5)], 'Potion.Order':shapes(Xs) =:= [C(0.5), C(3.0), S(1.0), S(2.0)] andalso lists:sort(Xs) =:= 'Potion.Order':shapes(Xs) end",
+        "begin Ps = [P(2, <<\"a\">>), P(1, <<\"z\">>), P(1, <<\"b\">>)], 'Potion.Order':pairs(Ps) =:= [P(1, <<\"b\">>), P(1, <<\"z\">>), P(2, <<\"a\">>)] andalso lists:sort(Ps) =:= 'Potion.Order':pairs(Ps) end",
+        "begin Ms = [[1], P(1, <<\"a\">>), {2, 1}, [], {1, 5}], 'Potion.Order':mixed(Ms) =:= [{1, 5}, {2, 1}, P(1, <<\"a\">>), [], [1]] andalso lists:sort(Ms) =:= 'Potion.Order':mixed(Ms) end",
+        "'Potion.Order':largest([P(1, <<\"z\">>), P(2, <<\"a\">>), P(1, <<\"b\">>)]) =:= {ok, P(2, <<\"a\">>)}",
+        "'Potion.Order':unique([S(1.0), C(1.0), S(1.0), C(1.0)]) =:= [C(1.0), S(1.0)]",
+    ];
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("struct-order-{mode:?}"));
+        build_with("Order.potion", src, &dir, mode);
+        let mut all = vec![mode.probe("Order"), setup.to_string()];
+        all.extend(checks.iter().map(|c| c.to_string()));
+        assert_erlang(&dir, &all.iter().map(String::as_str).collect::<Vec<_>>());
     }
 }
 
@@ -1790,7 +1864,7 @@ fn extern_calls_to_erlang() {
             "'Potion.Interop':chars(<<\"ab\">>) =:= [97, 98]",
             // checked: a result of the wrong type raises bad_return_type
             "try 'Potion.Interop':broken_max() of _ -> false catch error:{bad_return_type, {lists, max, 1}, <<\"atom\">>, 3} -> true end",
-            "try 'Potion.Interop':broken_box() of _ -> false catch error:{bad_return_type, {maps, put, 3}, <<\"Box<int>\">>, #{value := <<\"seven\">>}} -> true end",
+            "try 'Potion.Interop':broken_box() of _ -> false catch error:{bad_return_type, {records, update, 4}, <<\"Box<int>\">>, #'Potion.Box':'Box'{value = <<\"seven\">>}} -> true end",
             "'Potion.Interop':words() =:= [[<<\"a\">>, <<\"b\">>], []]",
         ],
     );
@@ -1861,10 +1935,18 @@ fn checked_struct_results() {
         return;
     }
     let src = r#"
-extern module maps {
-    function put(key: atom, value: string, m: Box<int>): Box<int>;
-    function update(key: atom, value: int, m: Node<int>): Node<int>;
-    function merge(a: Node<int>, b: map<atom, (#ok, Node<string>)>): Node<int>;
+// Changes fields of a struct value (a native record of the struct's
+// module), whatever their types.
+extern module records {
+    function update(b: Box<int>, of: atom, name: atom, fields: map<atom, string>): Box<int>;
+}
+
+extern module records as Nodes {
+    function update(n: Node<int>, of: atom, name: atom, fields: map<atom, int>): Node<int>;
+}
+
+extern module records as Deep {
+    function update(n: Node<int>, of: atom, name: atom, fields: map<atom, (#ok, Node<string>)>): Node<int>;
 }
 
 extern module erlang {
@@ -1879,9 +1961,9 @@ extern module erlang as Raw {
 }
 
 module Checked {
-    export function wrong(): Box<int> { return maps.put(#value, "x", Box(1, "a")); }
-    export function right(): int { return maps.update(#value, 5, Node(1, Ok(Node(2, #none)))).value; }
-    export function deep(): Node<int> { return maps.merge(Node(1, #none), {next: Ok(Node("y", #none))}); }
+    export function wrong(): Box<int> { return records.update(Box(1, "a"), #"Potion.Box", #Box, {value: "x"}); }
+    export function right(): int { return Nodes.update(Node(1, Ok(Node(2, #none))), #"Potion.Node", #Node, {value: 5}).value; }
+    export function deep(): Node<int> { return Deep.update(Node(1, #none), #"Potion.Node", #Node, {next: Ok(Node("y", #none))}); }
 
     function adder(me: pid<int>) receives Box<int> {
         receive {
@@ -1926,9 +2008,9 @@ module Checked {
     assert_erlang(
         &dir,
         &[
-            "try 'Potion.Checked':wrong() of _ -> false catch error:{bad_return_type, {maps, put, 3}, <<\"Box<int>\">>, #{value := <<\"x\">>}} -> true end",
+            "try 'Potion.Checked':wrong() of _ -> false catch error:{bad_return_type, {records, update, 4}, <<\"Box<int>\">>, #'Potion.Box':'Box'{value = <<\"x\">>}} -> true end",
             "'Potion.Checked':right() =:= 5",
-            "try 'Potion.Checked':deep() of _ -> false catch error:{bad_return_type, {maps, merge, 2}, <<\"Node<int>\">>, _} -> true end",
+            "try 'Potion.Checked':deep() of _ -> false catch error:{bad_return_type, {records, update, 4}, <<\"Node<int>\">>, _} -> true end",
             "'Potion.Checked':dropped() =:= 2",
             "'Potion.Checked':nested() =:= 11",
         ],
@@ -2012,11 +2094,15 @@ fn shared_extern_types_and_names() {
             ("src/geo/Box.potion", "namespace Geo; struct Box(w: int, h: int);"),
             (
                 "src/externs.potion",
-                "extern module maps {
-                     export function put(k: atom, v: int, m: Point): Point;
-                     export unchecked function from_list(kvs: list<(atom, int)>): Point;
-                     export function from_list as boxed(kvs: list<(atom, int)>): Geo.Box;
+                "extern module records {
+                     export function update(p: Point, of: atom, name: atom, fields: map<atom, int>): Point;
                      export function get(k: atom, b: Geo.Box): int;
+                 }
+                 extern module lists {
+                     export unchecked function last(ps: list<Point>): Point;
+                 }
+                 extern module maps {
+                     export function from_list as boxed(kvs: list<(atom, int)>): Geo.Box;
                  }
                  extern module calendar as Date {
                      export function last_day_of_the_month as days(year: int, month: int): int;
@@ -2025,9 +2111,9 @@ fn shared_extern_types_and_names() {
             (
                 "src/App.potion",
                 "module App {
-                     export function moved(): int { return maps.put(#x, 5, Point(3, 4)).x; }
-                     export function listed(): int { return maps.from_list([(#x, 1), (#y, 2)]).y; }
-                     export function width(): int { return maps.get(#w, Geo.Box(7, 8)); }
+                     export function moved(): int { return records.update(Point(3, 4), #\"Potion.Point\", #Point, {x: 5}).x; }
+                     export function listed(): int { return lists.last([Point(1, 2)]).y; }
+                     export function width(): int { return records.get(#w, Geo.Box(7, 8)); }
                      export function bad(): int { return maps.boxed([(#w, 1), (#h, 2)]).w; }
                      // The shared block wins over the lib's `Date`, as in its own file; the lib's
                      // `Date` values keep their fields.
@@ -2055,9 +2141,9 @@ fn shared_extern_types_and_names() {
     let loose = dir.join("loose");
     std::fs::create_dir_all(&loose).unwrap();
     std::fs::write(loose.join("Point.potion"), "struct Point(x: int, y: int);").unwrap();
-    std::fs::write(loose.join("externs.potion"), "extern module maps { export unchecked function from_list(kvs: list<(atom, int)>): Point; }").unwrap();
+    std::fs::write(loose.join("externs.potion"), "extern module lists { export unchecked function last(ps: list<Point>): Point; }").unwrap();
     let main = loose.join("Main.potion");
-    std::fs::write(&main, "module Main { export function f(): int { return maps.from_list([(#x, 1), (#y, 2)]).x; } }").unwrap();
+    std::fs::write(&main, "module Main { export function f(): int { return lists.last([Point(1, 2)]).x; } }").unwrap();
     let loose_outs = potion::compile_files(&[main.clone()], &[]).unwrap_or_else(|e| panic!("{}", e.render()));
     potion::check_file(&main, &std::fs::read_to_string(&main).unwrap(), &[]).unwrap_or_else(|e| panic!("{}", e.message));
     if !have_erlang() {
@@ -4964,8 +5050,13 @@ module Uses {
     let outs = potion::compile_sources_with(vec![(PathBuf::from("Uses.potion"), uses.to_string())], &[], &potion::Options::default())
         .unwrap_or_else(|e| panic!("{}", e.render()));
     let own = outs.iter().find(|o| o.module.ends_with("Uses")).unwrap();
+    // No function of theirs is called; a struct value of theirs is made by
+    // its module (another module's record is made by its constructor).
+    let remotes = remote_calls(&own.forms);
     for m in ["IO", "List", "File", "Int", "Task", "DateTime", "Date", "Duration"] {
-        assert!(!own.forms.contains(&format!("'Potion.{m}'")), "a call of `{m}`: {}", own.forms);
+        let module = format!("'Potion.{m}'");
+        let calls: Vec<_> = remotes.iter().filter(|(r, f)| *r == module && f != "'$potion_new'").collect();
+        assert!(calls.is_empty(), "a call of `{m}`: {calls:?}\n{}", own.forms);
     }
     // (What `Task.start` wraps.)
     assert!(own.forms.contains("{remote,") && own.forms.contains("'Potion.task@'"), "{}", own.forms);
@@ -5031,10 +5122,10 @@ fn structs() {
             "'Potion.Structs':demo() =:= {<<\"Ms. Ada\">>, 37, [<<\"Dr. Ada\">>, <<\"Prof. Ada\">>], [<<\"Ada\">>, <<\"Guest is away\">>], \
              <<\"Tom (a young cat), Rex (a dog), Old Tom\">>, 3}",
             "'Potion.Structs':average_age(['Potion.User':guest(), 'Potion.User':birthday('Potion.User':guest())]) =:= 0",
-            // A struct value is an Elixir struct: a map with `__struct__`.
-            "'Potion.User':guest() =:= #{'__struct__' => 'Elixir.Potion.User', name => <<\"Guest\">>, age => 0, active => false}",
+            // A struct value is a native record of its module.
+            "'Potion.User':guest() =:= #'Potion.User':'User'{name = <<\"Guest\">>, age = 0, active = false}",
             // Its functions take it first, from Erlang too.
-            "maps:get(age, 'Potion.User':birthday('Potion.User':guest())) =:= 1",
+            "records:get(age, 'Potion.User':birthday('Potion.User':guest())) =:= 1",
         ],
     );
     // The editor check sees the whole file.
@@ -5124,7 +5215,7 @@ module Shop {
 }"#;
     let dir4 = out_dir("structs_private");
     build_files(&[("Shop.potion", shop)], &potion::Options::default(), &dir4);
-    assert_erlang(&dir4, &["'Potion.Store.Shop':main() =:= 10", "'Potion.Store.Shop.Item':cheap() =:= #{'__struct__' => 'Elixir.Potion.Store.Shop.Item', name => <<\"pen\">>, price => 1}"]);
+    assert_erlang(&dir4, &["'Potion.Store.Shop':main() =:= 10", "'Potion.Store.Shop.Item':cheap() =:= #'Potion.Store.Shop.Item':'Item'{name = <<\"pen\">>, price = 1}"]);
     for (body, want) in [
         ("export function f(): int { return Shop.Item.cheap().price; }", "struct `Store.Shop.Item` is private to module `Store.Shop`"),
         ("export function f(): int { let i = Shop.Item(\"a\", price: 1); return 1; }", "is private to module `Store.Shop`"),
@@ -5195,7 +5286,7 @@ module Shop {
 }
 
 #[test]
-fn structs_are_elixir_structs() {
+fn structs_from_elixir() {
     let elixir = potion::deps::elixir_paths();
     if !have_erlang() || elixir.is_empty() {
         eprintln!("skipping: erl or elixir not found");
@@ -5214,14 +5305,23 @@ fn structs_are_elixir_structs() {
         std::fs::write(&bridge, &out.bridge).unwrap();
         potion::erlc(&bridge, &dir).unwrap();
     }
-    // `%Potion.User{}` builds one (checked when the code compiles), and
-    // matches the values Potion makes.
-    let code = r#"%Potion.User{age: 2} = Potion.User.birthday(%Potion.User{name: "Ada"}); IO.write("ok")"#;
+    // A struct value is a native record, not an Elixir struct: `new/1`
+    // builds one from keywords (the defaults filled in), `update/2` changes
+    // fields, `to_map/1` reads them all.
+    let code = r#"u = Potion.User.new(name: "Ada"); %{name: "Ada", age: 2} = Potion.User.to_map(Potion.User.birthday(u)); %{name: "Bo", age: 1} = Potion.User.to_map(Potion.User.update(u, name: "Bo")); true = Potion.User.birthday(u) == Potion.User.new(name: "Ada", age: 2); IO.write("ok")"#;
     let out = Command::new("elixir").args(["-pa"]).arg(&dir).args(["-e", &format!("Code.eval_string(~S[{code}])")]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "ok", "{}", String::from_utf8_lossy(&out.stderr));
-    // A field without a default is required, as with `@enforce_keys`.
-    let out = Command::new("elixir").args(["-pa"]).arg(&dir).args(["-e", "Code.eval_string(~S[%Potion.User{age: 3}])"]).output().unwrap();
-    assert!(String::from_utf8_lossy(&out.stderr).contains("the following keys must also be given when building struct Potion.User: [:name]"));
+    // A field without a default is required, a key it does not have is an
+    // error, as for an Elixir struct; `update/2` knows the fields too.
+    for (code, message) in [
+        ("Potion.User.new(age: 3)", "the following keys must also be given when building Potion.User: [:name]"),
+        ("Potion.User.new(name: \"Ada\", nick: \"A\")", "unknown keys for Potion.User: [:nick]"),
+        ("Potion.User.update(Potion.User.new(name: \"Ada\"), nick: \"A\")", "nick"),
+    ] {
+        let out = Command::new("elixir").args(["-pa"]).arg(&dir).args(["-e", &format!("Code.eval_string(~S[{code}])")]).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(message), "{code}: {err}");
+    }
 }
 
 #[test]
@@ -5237,7 +5337,7 @@ fn servers() {
         &[
             "'Potion.Servers':demo() =:= {{ok, <<\"green\">>}, {ok, <<\"black\">>}, none, 1, {ok, <<\"white\">>}}",
             // Real `gen_server`s: Erlang calls the client functions with a pid.
-            "begin P = 'Potion.Cache':start_detached(#{'__struct__' => 'Elixir.Potion.Cache', items => #{}, reads => 0}), ok = 'Potion.Cache':put(P, <<\"a\">>, <<\"b\">>), \
+            "begin P = 'Potion.Cache':start_detached(#'Potion.Cache':'Cache'{items = #{}, reads = 0}), ok = 'Potion.Cache':put(P, <<\"a\">>, <<\"b\">>), \
              {ok, <<\"b\">>} = 'Potion.Cache':get(P, <<\"a\">>), {ok, <<\"b\">>} = gen_server:call(P, {get, <<\"a\">>}), \
              P ! not_a_message, P ! {expire, <<\"a\">>}, none =:= 'Potion.Cache':get(P, <<\"a\">>) end",
         ],
@@ -5472,9 +5572,9 @@ module Arms {
     assert_erlang(
         &dir,
         &[
-            "'Potion.Arms':f(clean) =:= {#{'__struct__' => 'Elixir.Potion.S', items => #{}, n => 2}, #{<<\"ab\">> => 2}, #{tea => 3, coffee => 4}, #{only => 1}, #{<<\"z\">> => 5}}",
+            "'Potion.Arms':f(clean) =:= {#'Potion.S':'S'{items = #{}, n = 2}, #{<<\"ab\">> => 2}, #{tea => 3, coffee => 4}, #{only => 1}, #{<<\"z\">> => 5}}",
             "element(3, 'Potion.Arms':f(reset)) =:= #{tea => 3}",
-            "element(1, 'Potion.Arms':f({add, <<\"w\">>})) =:= #{'__struct__' => 'Elixir.Potion.S', items => #{<<\"q\">> => 1, <<\"w\">> => 1}, n => 2}",
+            "element(1, 'Potion.Arms':f({add, <<\"w\">>})) =:= #'Potion.S':'S'{items = #{<<\"q\">> => 1, <<\"w\">> => 1}, n = 2}",
         ],
     );
     let err = compile_error(
@@ -5531,7 +5631,7 @@ fn servers_as_pids() {
     assert_erlang(
         &dir,
         &[
-            "begin S = 'Potion.Counter':start(#{count => 0}), 2 =:= 'Potion.Use':bump(S) end",
+            "begin S = 'Potion.Counter':start(#'Potion.Counter':'Counter'{count = 0}), 2 =:= 'Potion.Use':bump(S) end",
             // Nothing registered: the conversion raises, `send` by name raises badarg.
             "{server_not_running, 'Potion.App.C'} =:= element(1, element(2, catch 'Potion.Use':child()))",
             "badarg =:= element(1, element(2, catch 'Potion.Use':named()))",
@@ -5563,14 +5663,14 @@ fn default_type_arguments() {
     build_files(&[("Defaults.potion", &src)], &potion::Options::default(), &dir);
     assert_erlang(
         &dir,
-        &["'Potion.Defaults':demo() =:= {{ok, 42}, {error, 404}, {1, 2}, #{'__struct__' => 'Elixir.Potion.Page', items => [<<\"a\">>, <<\"b\">>], meta => <<\"first\">>}}"],
+        &["'Potion.Defaults':demo() =:= {{ok, 42}, {error, 404}, {1, 2}, #'Potion.Page':'Page'{items = [<<\"a\">>, <<\"b\">>], meta = <<\"first\">>}}"],
     );
     // From another module, and a default that is a struct of its module.
     let shop = "struct Item(n: int); module Shop { export type Box<T, W = Item> = (T, W); export type R<T, E = string> = (#ok, T) | (#error, E); }";
     let user = "module U { export function f(): (Shop.Box<int>, Shop.R<int>) { return ((1, Item(2)), (#error, \"no\")); } }";
     let dir2 = out_dir("defaults_remote");
     build_files(&[("U.potion", user), ("Shop.potion", shop)], &potion::Options::default(), &dir2);
-    assert_erlang(&dir2, &["'Potion.U':f() =:= {{1, #{'__struct__' => 'Elixir.Potion.Item', n => 2}}, {error, <<\"no\">>}}"]);
+    assert_erlang(&dir2, &["'Potion.U':f() =:= {{1, #'Potion.Item':'Item'{n = 2}}, {error, <<\"no\">>}}"]);
     for (src, want) in [
         ("module M { type R<T, E = string> = (T, E); function f(r: R) { } }", "`R` takes 1 to 2 type argument(s): `R<T, E = string>`"),
         ("module M { type R<T = int, E> = (T, E); }", "type parameter `E` needs a default: parameters with defaults come last"),
@@ -6942,6 +7042,10 @@ fn potion_test() {
     function fail(): int {
         raise "boom";
     }
+
+    test "struct values" {
+        assert Point(x: 1, y: 2).moved(1) == Point(x: 1, y: 2);
+    }
 }
 
 extern module io {
@@ -6963,14 +7067,15 @@ extern module io {
     assert!(stdout.contains("FAIL  Counter: assert in a linked process\n  --> src/counter.test.potion:40:13\n") && stdout.contains("  left:  2\n  right: 3\n"), "{stdout}");
     assert!(stdout.contains("FAIL  Counter: assert in a task\n  --> src/counter.test.potion:59:9\n") && stdout.contains("  left:  4\n  right: 5\n"), "{stdout}");
     assert!(stdout.contains("no line break\n\nFAIL  Counter: printé sans fin de ligne ✓\n  --> src/counter.test.potion:55:9\n") && stdout.contains("  left:  \"çay ☕\"\n  right: \"tea\"\n"), "{stdout}");
-    assert!(stdout.ends_with("\n9 tests, 7 failed\n"), "{stdout}");
+    assert!(stdout.contains("FAIL  Counter: struct values\n") && stdout.contains("  left:  Point(x: 2, y: 2)\n  right: Point(x: 1, y: 2)\n"), "{stdout}");
+    assert!(stdout.ends_with("\n10 tests, 8 failed\n"), "{stdout}");
     // The VM's late "Error in process" report of the linked crash is not
     // shown: it could land inside a later test's output.
     assert!(!stdout.contains("Error in process"), "{stdout}");
     // The same with a terminal that is not UTF-8: the runner writes ASCII.
     let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(["test", "src/counter.potion"]).env("LC_ALL", "C").env("LANG", "C").current_dir(&root).output().unwrap();
     let c_stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(c_stdout.contains("  left:  \"çay ☕\"\n") && c_stdout.ends_with("\n9 tests, 7 failed\n"), "{c_stdout}");
+    assert!(c_stdout.contains("  left:  \"çay ☕\"\n") && c_stdout.ends_with("\n10 tests, 8 failed\n"), "{c_stdout}");
     // A test file that does not compile fails `potion test` and `check`, not `build`.
     std::fs::write(root.join("src/bank.test.potion"), "partial module Bank { test \"x\" { assert fee(1) == ; } }").unwrap();
     assert_eq!(potion(&["build"]).0, Some(0));
@@ -7870,7 +7975,7 @@ fn recursive_types() {
         &[
             "'Potion.Recursive':demo() =:= {7, [1, 2, 5, 8, 9], pong, 35}",
             "'Potion.X':demo() =:= {3, {1, {2, 'end'}}, 4, 4, -1, 1}",
-            "maps:get(next, 'Potion.N':n()) =:= #{value => {2, 3}, next => none, '__struct__' => 'Elixir.Potion.Nest'}",
+            "records:get(next, 'Potion.N':n()) =:= #'Potion.Nest':'Nest'{value = {2, 3}, next = none}",
             "'Potion.Z':round() =:= 9",
             "begin {'EXIT', {{bad_return_type, {erlang, binary_to_term, 1}, <<\"Z.Tree\">>, _}, _}} = \
              (catch 'Potion.Z':read(term_to_binary({node, leaf, 4, {node, {x}, 5, leaf}}))), true end",
@@ -8233,8 +8338,10 @@ fn migrate_blocks() {
     // A running server of 0.1 gets the code of 0.2: its state is converted.
     let script = format!(
         "code:add_patha(\"{v1}\"), \
-         P = 'Potion.Wallet':start_detached(#{{'__struct__' => 'Elixir.Potion.Wallet', cents => 0, items => []}}), \
+         {{module, _}} = code:ensure_loaded('Potion.Wallet'), \
+         P = 'Potion.Wallet':start_detached(#'Potion.Wallet':'Wallet'{{cents = 0, items = []}}), \
          'Potion.Wallet':add(P, 250), 'Potion.Wallet':add(P, 1), \
+         251 = 'Potion.Wallet':get(P), \
          code:del_path(\"{v1}\"), code:add_patha(\"{v2}\"), \
          S1 = sys:get_state(P), \
          ok = sys:suspend(P), \
@@ -8243,13 +8350,13 @@ fn migrate_blocks() {
          ok = sys:resume(P), \
          S = sys:get_state(P), \
          io:format(\"~p~n\", ['Potion.Wallet':get(P)]), \
-         io:format(\"~w~n\", [[{{maps:get(euros, I), maps:get(tag, I)}} || I <- maps:get(items, S)]]), \
-         io:format(\"~p~n\", [maps:get(note, S)]), \
+         io:format(\"~w~n\", [[{{records:get(euros, I), records:get(tag, I)}} || I <- records:get(items, S)]]), \
+         io:format(\"~p~n\", [records:get(note, S)]), \
          io:format(\"~p~n\", ['Potion.migrate@':plan('Potion.Wallet', up, <<\"0.1.0\">>, <<\"0.2.0\">>, #{{'Potion.Wallet' => {{x, [{{cents, {{default, 0}}, <<\"int\">>}}]}}}}, S1)]), \
          io:format(\"~p~n\", ['Potion.migrate@':plan('Potion.Wallet', up, <<\"0.1.0\">>, <<\"0.2.0\">>, #{{'Potion.Wallet' => {{x, [{{cents, {{default, 0}}, <<\"int\">>}}]}}, 'Potion.Item' => {{x, [{{name, none, <<\"int\">>}}, {{cents, none, <<\"int\">>}}]}}}}, S1)]), \
          io:format(\"~p~n\", ['Potion.migrate@':convert('Potion.Wallet', down, <<\"0.2.0\">>, <<\"0.1.0\">>, S, [{{cents, {{default, 0}}}}])]), \
          io:format(\"~p~n\", ['Potion.migrate@':convert('Potion.Wallet', up, <<\"0.0.9\">>, <<\"0.2.0\">>, S, own)]), \
-         io:format(\"~p~n\", ['Potion.migrate@':convert('Potion.Item', down, <<\"0.2.0\">>, <<\"0.1.0\">>, hd(maps:get(items, S)), keep)]), \
+         io:format(\"~p~n\", ['Potion.migrate@':convert('Potion.Item', down, <<\"0.2.0\">>, <<\"0.1.0\">>, hd(records:get(items, S)), keep)]), \
          halt()",
         v1 = v1.join("_build").display(),
         v2 = v2.join("_build").display()
@@ -8539,7 +8646,8 @@ fn migrate_converts_nested_struct_values_once() {
         return;
     }
     // A struct value inside a struct value inside the state: its block runs
-    // once, going up and going down.
+    // once, going up and going down. Going down is done as `potion update`
+    // does it: the newer code converts, the older code makes the records.
     let root = out_dir("migrate_nested");
     let project = |dir: &str, version: &str, src: &str| -> PathBuf {
         let d = root.join(dir);
@@ -8588,16 +8696,24 @@ fn migrate_converts_nested_struct_values_once() {
          ok = sys:suspend(P), code:del_path(\"{v1}\"), {up}, \
          io:format(\"~p~n\", [sys:change_code(P, 'Potion.Wallet', \"0.1.0\", {{potion, <<\"0.1.0\">>, <<\"0.2.0\">>}})]), \
          ok = sys:resume(P), io:format(\"~p~n\", [catch 'Potion.Wallet':euros(P)]), \
-         S = sys:get_state(P), \
-         io:format(\"~p~n\", [element(1, 'Potion.migrate@':convert('Potion.Wallet', down, <<\"0.2.0\">>, <<\"0.1.0\">>, S, keep))]), \
+         ok = sys:suspend(P), \
+         {{ok, Down}} = 'Potion.migrate@':convert('Potion.Wallet', down, <<\"0.2.0\">>, <<\"0.1.0\">>, sys:get_state(P), keep), \
+         sys:replace_state(P, fun(_) -> Down end), \
+         code:del_path(\"{v2}\"), {down}, \
+         io:format(\"~p~n\", [sys:change_code(P, 'Potion.Wallet', undefined, {{potion, <<\"0.1.0\">>, <<\"0.1.0\">>}})]), \
+         ok = sys:resume(P), io:format(\"~w~n\", [catch 'Potion.Wallet':cents(P)]), \
+         #'Potion.Wallet':'Wallet'{{boxes = [#'Potion.Box':'Box'{{item = I}}]}} = sys:get_state(P), \
+         io:format(\"~w~n\", [records:get_field_names(I)]), \
          halt()",
         v1 = v1.display(),
+        v2 = v2.display(),
         up = load(&v2),
+        down = load(&v1),
     );
     let o = Command::new("erl").args(["-noshell", "-eval", &script]).output().unwrap();
     let out = String::from_utf8_lossy(&o.stdout).to_string();
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines, ["ok", "[2.5]", "ok"], "{out}{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(lines, ["ok", "[2.5]", "ok", "[250]", "[name,cents]"], "{out}{}", String::from_utf8_lossy(&o.stderr));
 }
 
 #[test]
@@ -8628,10 +8744,12 @@ fn migrate_block_params_come_from_the_older_state() {
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         d.join("_build")
     };
+    // A state of 0.1, which 0.3 code cannot make as a record: as migrations
+    // see a struct value, a map of its fields with its module.
     let script = |ebin: &Path| {
         let script = format!(
             "code:add_patha(\"{}\"), \
-             S1 = #{{'__struct__' => 'Elixir.Potion.Cart', cents => 5}}, \
+             S1 = #{{'$potion_struct' => 'Potion.Cart', cents => 5}}, \
              Old = #{{'Potion.Cart' => {{<<\"0.1.0\">>, [{{cents, {{default, 0}}, <<\"int\">>}}]}}}}, \
              io:format(\"~p~n\", ['Potion.migrate@':plan('Potion.Cart', up, <<\"0.1.0\">>, <<\"0.3.0\">>, Old, S1)]), \
              io:format(\"~p~n\", ['Potion.migrate@':convert('Potion.Cart', up, <<\"0.1.0\">>, <<\"0.3.0\">>, S1, own)]), \
@@ -8652,7 +8770,7 @@ fn migrate_block_params_come_from_the_older_state() {
     let out = script(&build("with", "upgrade owner(): atom { return #guest; }"));
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines.first().copied(), Some("ok"), "{out}");
-    assert!(lines[1].starts_with("{ok,") && lines[1].contains("owner => <<\"guest\">>"), "{out}");
+    assert!(lines[1].starts_with("{ok,#'Potion.Cart':'Cart'{") && lines[1].contains("owner = <<\"guest\">>"), "{out}");
 }
 
 /// Builds `files` with `options`, NIFs included unless `no_nif`.
@@ -8968,8 +9086,8 @@ fn field_and_key_assignment() {
     assert_erlang(
         &dir,
         &[
-            "maps:get(age, element(1, 'Potion.Updates':demo())) =:= 10",
-            "begin #{user := #{age := 37}, lines := L} = 'Potion.Updates':order(), L =:= #{<<\"tea\">> => 6, <<\"cake\">> => 1} end",
+            "records:get(age, element(1, 'Potion.Updates':demo())) =:= 10",
+            "begin #'Potion.Order':'Order'{user = #'Potion.User':'User'{age = 37}, lines = L} = 'Potion.Updates':order(), L =:= #{<<\"tea\">> => 6, <<\"cake\">> => 1} end",
             "'Potion.Updates':copies() =:= {36, 40}",
             "'Potion.Updates':totals([{<<\"tea\">>, 2}, {<<\"cake\">>, 1}, {<<\"tea\">>, 3}]) =:= #{<<\"tea\">> => 5, <<\"cake\">> => 1}",
             "element(5, 'Potion.Updates':demo()) =:= {2, 1}",
@@ -9017,7 +9135,7 @@ fn field_and_key_assignment() {
             "try 'Potion.C':missing_mid() catch error:{badkey, <<\"a\">>} -> true end",
             "'Potion.C':deep() =:= #{<<\"x\">> => #{<<\"y\">> => 0, <<\"z\">> => 2}}",
             "'Potion.C':step() =:= 2",
-            "begin #{n := 9, m := #{<<\"k\">> := 10}} = 'Potion.C':ops(), true end",
+            "begin #'Potion.P':'P'{n = 9, m = #{<<\"k\">> := 10}} = 'Potion.C':ops(), true end",
         ],
     );
 
@@ -9294,7 +9412,7 @@ fn dates_and_times() {
     assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
     assert_erlang(
         &dir,
-        &["'Potion.Dates':demo() =:= {{<<\"2027-01-21\">>, 4}, {ok, {<<\"2026-12-23T09:30:00.000Z\">>, <<\"2026-12-23T12:30:00.000+03:00\">>, <<\"2026-12-23\">>}}, none, {ok, #{'__struct__' => 'Elixir.Potion.Date', year => 2028, month => 2, day => 29}}, 10, true}"],
+        &["'Potion.Dates':demo() =:= {{<<\"2027-01-21\">>, 4}, {ok, {<<\"2026-12-23T09:30:00.000Z\">>, <<\"2026-12-23T12:30:00.000+03:00\">>, <<\"2026-12-23\">>}}, none, {ok, #'Potion.Date':'Date'{year = 2028, month = 2, day = 29}}, 10, true}"],
     );
     let src = r#"module M {
     function text(t: Option<DateTime>): string {
@@ -9623,7 +9741,7 @@ module M {
     assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
     assert_erlang(
         &dir,
-        &["'Potion.App':run() =:= {{ok, #{'__struct__' => 'Elixir.Potion.User', name => <<\"Ada\">>}}, #{'__struct__' => 'Elixir.Potion.Response', status => 200, body => <<\"[{\\\"name\\\":\\\"Bo\\\"}]\">>}, #{'__struct__' => 'Elixir.Potion.Response', status => 202, body => <<\"1\">>}}"],
+        &["'Potion.App':run() =:= {{ok, #'Potion.User':'User'{name = <<\"Ada\">>}}, #'Potion.Response':'Response'{status = 200, body = <<\"[{\\\"name\\\":\\\"Bo\\\"}]\">>}, #'Potion.Response':'Response'{status = 202, body = <<\"1\">>}}"],
     );
     // The example.
     let dir = out_dir("json_bodies");
@@ -9728,7 +9846,7 @@ fn iterables() {
             "'Potion.Iterables':demo() =:= {[<<\"TEA\">>, <<\"COFFEE\">>], #{<<\"tea\">> => 3, <<\"coffee\">> => 6}, <<\"3...2...1...\">>, [6, 55, 10, 11], 3, [<<\"milk=1\">>, <<\"tea=3\">>], [<<\"sugar=2\">>], 64}",
             // From Erlang, through the interface's module.
             "'Potion.Iterables':total([1, 2]) =:= 3",
-            "'Potion.Iterables':total(#{'__struct__' => 'Elixir.Potion.Countdown', from => 3}) =:= 6",
+            "'Potion.Iterables':total(#'Potion.Countdown':'Countdown'{from = 3}) =:= 6",
             "is_function('Potion.Iterable':iterate([1]), 0)",
         ],
     );
@@ -9844,7 +9962,7 @@ fn iterables() {
             "'Potion.Edge':streams() =:= [[1, 2], [1, 2, 3], [7], []]",
             "'Potion.Edge':summed() =:= {3, 7}",
             "'Potion.Edge':sources() =:= {[{1, 1}, {1, 10}, {2, 2}, {2, 20}], 3, [{1, 5}, {1, 6}, {2, 5}, {2, 6}], 1, [{1, 100}, {2, 200}, {3, 300}], 3}",
-            "'Potion.Edge':nested([[1, 2], 'Potion.Stream':range(3, 4), #{'__struct__' => 'Elixir.Potion.Counted', xs => [5]}]) =:= [1, 2, 3, 4, 5]",
+            "'Potion.Edge':nested([[1, 2], 'Potion.Stream':range(3, 4), #'Potion.Counted':'Counted'{xs = [5]}]) =:= [1, 2, 3, 4, 5]",
             "'Potion.Edge':kinds() =:= [<<\"other\">>, <<\"naturals\">>, <<\"other\">>, <<\"other\">>]",
         ],
     );
@@ -9884,7 +10002,7 @@ fn interfaces() {
         &[
             "'Potion.Interfaces':demo() =:= {9.14, [<<\"circle of area 3.14\">>, <<\"a 2.0 by 3.0 rectangle\">>], [0, 4], 2, 10}",
             // The interface's module passes calls on, for Erlang and Elixir too.
-            "'Potion.Shape':area(#{'__struct__' => 'Elixir.Potion.Circle', radius => 2.0}) =:= 12.56",
+            "'Potion.Shape':area(#'Potion.Circle':'Circle'{radius = 2.0}) =:= 12.56",
         ],
     );
     // Interfaces in other files, generic ones, values and patterns.
@@ -9937,7 +10055,7 @@ fn interfaces() {
     assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
     assert_erlang(
         &dir2,
-        &["'Potion.Shop':demo() =:= {[<<\"euro\">>, <<\"money\">>], [1, 2], true, [<<\"euro: 150\">>, <<\"money: 30\">>, <<\"E150\">>, <<\"L900\">>], {ok, #{'__struct__' => 'Elixir.Potion.Euro', cents => 150}}, 5, [7]}"],
+        &["'Potion.Shop':demo() =:= {[<<\"euro\">>, <<\"money\">>], [1, 2], true, [<<\"euro: 150\">>, <<\"money: 30\">>, <<\"E150\">>, <<\"L900\">>], {ok, #'Potion.Euro':'Euro'{cents = 150}}, 5, [7]}"],
     );
     let errors = [
         ("module Q { export function f(m: Money, n: Money): Money -> m.add(n); }", "`Money.add` cannot be called on a `Money` value: its parameter `b` is a `T` too"),
@@ -9984,12 +10102,12 @@ fn constraints() {
     assert_erlang(
         &dir,
         &[
-            "'Potion.Constraints':demo() =:= {6, 4.0, 9, 1.5, 9, #{'__struct__' => 'Elixir.Potion.Euro', amount => 400}, <<\"3 euro\">>, <<\"30 lira\">>}",
+            "'Potion.Constraints':demo() =:= {6, 4.0, 9, 1.5, 9, #'Potion.Euro':'Euro'{amount = 400}, <<\"3 euro\">>, <<\"30 lira\">>}",
             // What `T` is comes last: `0`, `0.0`, `int64`, or the struct.
             "'Potion.Constraints':sum([1, 2], 0) =:= 3",
             "'Potion.Constraints':sum([1, 2], 0.0) =:= 3.0",
             "'Potion.Constraints':larger(1, 2, 0) =:= 2",
-            "'Potion.Constraints':total([#{'__struct__' => 'Elixir.Potion.Euro', amount => 4}], 'Elixir.Potion.Euro') =:= #{'__struct__' => 'Elixir.Potion.Euro', amount => 4}",
+            "'Potion.Constraints':total([#'Potion.Euro':'Euro'{amount = 4}], 'Potion.Euro') =:= #'Potion.Euro':'Euro'{amount = 4}",
             "lists:member({total, 2}, 'Potion.Constraints':module_info(exports)) andalso lists:member({larger, 3}, 'Potion.Constraints':module_info(exports))",
             "try 'Potion.Constraints':sum([9223372036854775807, 1], int64) of _ -> false catch error:int_overflow -> true end",
         ],
@@ -10023,7 +10141,7 @@ fn constraints() {
     assert_erlang(
         &dir2,
         &[
-            "'Potion.More':demo() =:= {3, 3.5, 2, 2.5, [2, 4], 6, #{'__struct__' => 'Elixir.Potion.Sq', side => 5.0}, {ok, 7}, [4.0], 3}",
+            "'Potion.More':demo() =:= {3, 3.5, 2, 2.5, [2, 4], 6, #'Potion.Sq':'Sq'{side = 5.0}, {ok, 7}, [4.0], 3}",
             "'Potion.More':sum([1], 0) =:= 1 andalso 'Potion.More':sum([1], 5, 0) =:= 6",
         ],
     );
@@ -10105,7 +10223,7 @@ fn server_interfaces() {
         &[
             "'Potion.ServerInterfaces':demo() =:= {{ok, <<\"1\">>}, 2, [<<\"note: hi\">>, <<\"a store of 2\">>], [<<\"a store of 2\">>]}",
             // The interface's module sends the call on, also from Erlang.
-            "begin P = 'Potion.MemoryStore':start_detached(#{'__struct__' => 'Elixir.Potion.MemoryStore', items => #{}}), ok = 'Potion.Store':put(P, <<\"k\">>, <<\"v\">>), {ok, <<\"v\">>} = 'Potion.Store':get(P, <<\"k\">>), 'Potion.Describe':describe(P) =:= <<\"a store of 1\">> end",
+            "begin P = 'Potion.MemoryStore':start_detached(#'Potion.MemoryStore':'MemoryStore'{items = #{}}), ok = 'Potion.Store':put(P, <<\"k\">>, <<\"v\">>), {ok, <<\"v\">>} = 'Potion.Store':get(P, <<\"k\">>), 'Potion.Describe':describe(P) =:= <<\"a store of 1\">> end",
         ],
     );
     // A registered name and a key's `{via, ...}` handle, through an interface.
@@ -10180,8 +10298,9 @@ fn interfaces_from_elixir() {
         potion::erlc(&bridge, &dir).unwrap();
     }
     // `Potion.Money.cents(euro)` passes the call on to the struct, and a
-    // constrained function takes the struct last.
-    let code = r#"400 = Potion.Money.cents(%Potion.Euro{amount: 400}); "euro" = Potion.Named.name(%Potion.Euro{amount: 1}); %Potion.Euro{amount: 3} = Potion.Constraints.total([%Potion.Euro{amount: 1}, %Potion.Euro{amount: 2}], Potion.Euro); 3 = Potion.Constraints.sum([1, 2], 0); p = :"Potion.MemoryStore".start_detached(%Potion.MemoryStore{}); :ok = Potion.Store.put(p, "k", "v"); {:ok, "v"} = Potion.Store.get(p, "k"); IO.write("ok")"#;
+    // constrained function takes the struct last (its Elixir module will
+    // do: it has the struct's functions).
+    let code = r#"400 = Potion.Money.cents(Potion.Euro.new(amount: 400)); "euro" = Potion.Named.name(Potion.Euro.new(amount: 1)); %{amount: 3} = Potion.Euro.to_map(Potion.Constraints.total([Potion.Euro.new(amount: 1), Potion.Euro.new(amount: 2)], Potion.Euro)); 3 = Potion.Constraints.sum([1, 2], 0); p = :"Potion.MemoryStore".start_detached(Potion.MemoryStore.new([])); :ok = Potion.Store.put(p, "k", "v"); {:ok, "v"} = Potion.Store.get(p, "k"); IO.write("ok")"#;
     let out = Command::new("elixir").args(["-pa"]).arg(&dir).args(["-e", &format!("Code.eval_string(~S|{code}|)")]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "ok", "{}", String::from_utf8_lossy(&out.stderr));
 }
@@ -10284,7 +10403,7 @@ fn defaults_and_named_arguments() {
     assert_erlang(
         &dir,
         &[
-            "'Potion.Arguments':demo() =:= {[<<\"Hello, Ada!\">>, <<\"Hi, Ada!\">>, <<\"Hello, Ada?\">>, <<\"Hello, Bo.\">>, <<\"Hey, Cy!\">>, <<\"Welcome, Di!\">>], [<<\"Hello, Ed!\">>, <<\"Hello, Flo!\">>], #{x => 1, y => 7, '__struct__' => 'Elixir.Potion.Point'}, {ok, 9}, 11}",
+            "'Potion.Arguments':demo() =:= {[<<\"Hello, Ada!\">>, <<\"Hi, Ada!\">>, <<\"Hello, Ada?\">>, <<\"Hello, Bo.\">>, <<\"Hey, Cy!\">>, <<\"Welcome, Di!\">>], [<<\"Hello, Ed!\">>, <<\"Hello, Flo!\">>], #'Potion.Point':'Point'{x = 1, y = 7}, {ok, 9}, 11}",
             // The shorter forms, for Erlang and Elixir.
             "'Potion.Arguments':greet(<<\"Ada\">>) =:= <<\"Hello, Ada!\">>",
             "'Potion.Arguments':greet(<<\"Ada\">>, <<\"Hi\">>) =:= <<\"Hi, Ada!\">>",
@@ -10939,7 +11058,7 @@ fn release_update() {
     assert!(out.contains("started child Groups"), "{out}");
     assert_eq!(call("rpc:call(N, 'Potion.Groups', members, ['Potion.App.Groups', <<\"x\">>])"), "[]");
     assert_eq!(call("rpc:call(N, os, getpid, [])"), os_pid);
-    assert_eq!(call("maps:get(count, sys:get_state(rpc:call(N, 'Potion.keyed@', 'lookup@', [{'Potion.App.Cart', 1}])))"), "2");
+    assert_eq!(call("records:get(count, sys:get_state(rpc:call(N, 'Potion.keyed@', 'lookup@', [{'Potion.App.Cart', 1}])))"), "2");
     assert_eq!(std::fs::read_to_string(pkg.join("releases/start_erl.data")).unwrap().split_whitespace().nth(1), Some("0.2.0"));
     // The same version again.
     let (ok, out) = update(&[v2.to_str().unwrap()]);
@@ -12025,7 +12144,7 @@ module Bit {
         // Guards: no overflow check for int64, a negative count is false.
         "'Potion.Bit':guard64(1, 63) andalso not 'Potion.Bit':guard64(1, -1)".to_string(),
         "'Potion.Bit':lit64(16#1FF) =:= 16#1FF".to_string(),
-        "case 'Potion.Bit':assign('Potion.Bit':flags(5, 7), <<\"k\">>) of {#{mode := 28, wide := 48}, #{<<\"k\">> := 149}, 767} -> true; _ -> false end".to_string(),
+        "case 'Potion.Bit':assign('Potion.Bit':flags(5, 7), <<\"k\">>) of {#'Potion.Flags':'Flags'{mode = 28, wide = 48}, #{<<\"k\">> := 149}, 767} -> true; _ -> false end".to_string(),
         "'Potion.Bit':flags64(7) =:= 14".to_string(),
         "'Potion.Bit':steps(40) =:= [1, 2, 4, 8, 16, 32]".to_string(),
         "'Potion.Bit':clauses(1) =:= [zero, other] andalso 'Potion.Bit':clauses(-1) =:= [other, other]".to_string(),

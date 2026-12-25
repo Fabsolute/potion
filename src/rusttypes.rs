@@ -257,13 +257,13 @@ pub fn rust_type(t: &Type) -> String {
         ),
         Type::Struct(s, _) => {
             let fs = fields(t);
-            // A map: its keys in term order (atoms: by text), `__struct__` among them.
-            let mut keys: Vec<(String, String)> = fs.iter().map(|(f, _)| (f.clone(), format!("self.f_{f}.view()"))).collect();
-            keys.push(("__struct__".into(), format!("V::A({:?})", crate::codegen::struct_atom(s))));
-            keys.sort();
+            // A record: its module, its name, then its fields in the order
+            // of the definition.
+            let module = crate::codegen::struct_atom(s);
+            let name = s.rsplit('.').next().unwrap_or(s);
             (
                 fs.iter().map(|(f, _)| format!("self.f_{f}.hash_to(h); ")).collect(),
-                format!("V::M(vec![{}])", keys.iter().map(|(k, v)| format!("({k:?}, {v})")).collect::<Vec<_>>().join(", ")),
+                format!("V::R({module:?}, {name:?}, vec![{}])", fs.iter().map(|(f, _)| format!("self.f_{f}.view()")).collect::<Vec<_>>().join(", ")),
             )
         }
         Type::Rec(..) => ("self.0.hash_to(h);".to_string(), "self.0.view()".to_string()),

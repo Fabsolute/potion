@@ -61,9 +61,25 @@ use crate::ast::*;
 pub fn generate(module: &Module, source: &str, beam_fallback: bool, plan: &crate::rustgen::Plan, version: Option<&str>, nif: Option<&str>) -> String {
     let checked = module.checked_structs.iter().map(|c| (c.name.clone(), c.clone())).collect();
     let outer = CHECKED_STRUCTS.with(|c| c.replace(checked));
-    let forms = with_extern_structs(extern_structs_of(module), || generate_forms(module, source, beam_fallback, plan, version, nif));
+    let forms = in_module(Some(&module.name), || with_extern_structs(extern_structs_of(module), || generate_forms(module, source, beam_fallback, plan, version, nif)));
     CHECKED_STRUCTS.with(|c| c.replace(outer));
     forms
+}
+
+thread_local! {
+    /// The Potion module being compiled: its own struct's values are built
+    /// with its record directly, others through their module (see
+    /// [`struct_new`]).
+    static CURRENT_MODULE: std::cell::RefCell<Option<String>> = Default::default();
+}
+
+/// Runs `f` as the code of `module` (`None`: of no Potion module, as an
+/// Elixir bridge).
+fn in_module<R>(module: Option<&str>, f: impl FnOnce() -> R) -> R {
+    let outer = CURRENT_MODULE.with(|c| c.replace(module.map(str::to_string)));
+    let result = f();
+    CURRENT_MODULE.with(|c| c.replace(outer));
+    result
 }
 
 thread_local! {
@@ -155,7 +171,14 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
     if has_pure {
         exports.push(format!("{{{},0}}", atom(NATIVE_PROBE)));
     }
+    let record = has_record(module).then(|| record_forms(module));
+    if let Some((export, _, _)) = &record {
+        exports.push(export.clone());
+    }
     forms.push(format!("{{attribute,{l},export,[{}]}}", exports.join(",")));
+    if let Some((_, attrs, _)) = &record {
+        forms.extend(attrs.iter().cloned());
+    }
     let (attrs, extra_forms): (Vec<String>, Vec<String>) = extra.1.into_iter().partition(|f| f.starts_with("{attribute"));
     forms.extend(attrs);
     // A local call always means the module's own function, even if a Potion
@@ -271,6 +294,7 @@ fn generate_forms(module: &Module, source: &str, beam_fallback: bool, plan: &cra
         forms.push(file_attr(0, l));
     }
     forms.extend(state_forms);
+    forms.extend(record.map(|(_, _, new)| new));
     if has_pure {
         // '$potion_native'() -> NifModule:'$potion_native'().
         forms.push(function(l, NATIVE_PROBE, 0, &[clause(l, &[], &[remote(l, &nif_module, NATIVE_PROBE, &[])])]));
@@ -539,33 +563,84 @@ fn interface_forms(module: &Module, source: &str) -> String {
     out
 }
 
-/// The `__struct__` of a struct's values: the name of its Elixir module
-/// (`'Elixir.Potion.User'`), as in Elixir; an extern struct's own
+/// The atom that tells struct `name`'s values apart: the module of its
+/// record (`'Potion.User'`), or an extern struct's `__struct__`
 /// (`'Elixir.Plug.Conn'`).
 pub fn struct_atom(name: &str) -> String {
-    extern_struct(name).map(|(tag, _)| tag).unwrap_or_else(|| bridge_module(name))
+    extern_struct(name).map(|(tag, _)| tag).unwrap_or_else(|| beam_module(name))
 }
+
+/// The function of a struct's module that builds a value from all its
+/// fields, in the order of the struct's definition (exported: another
+/// module cannot build the record before the struct's module is loaded).
+pub const NEW_STRUCT: &str = "$potion_new";
 
 // Struct values on the BEAM. Every struct value that generated code
 // builds, reads, changes, matches or tests goes through the functions
-// below, so that how one looks is decided here. A struct of an `extern
+// below, so that how one looks is decided here: a native record (OTP 29),
+// `#'Potion.User':'User'{name = ..., age = ...}`, declared and exported by
+// the struct's own module (see [`record_forms`]). A struct of an `extern
 // elixir module` is Elixir's: a map with its `__struct__`.
 
-/// `is_map(V) andalso is_map_key('__struct__', V) andalso map_get('__struct__', V) =:= 'Elixir.Potion.User'`:
-/// a guard that the value is of that struct (its fields are not checked).
+/// Struct `name`'s record: its module and its name (the last part of the
+/// struct's name), `{'Potion.Shop.Item', 'Item'}`.
+fn struct_record(name: &str) -> (String, String) {
+    (beam_module(name), name.rsplit('.').next().unwrap_or(name).to_string())
+}
+
+/// The record of struct `name` as abstract format names one elsewhere
+/// (an Erlang tuple, not a tuple expression).
+fn record_name(name: &str) -> String {
+    let (m, n) = struct_record(name);
+    format!("{{{},{}}}", atom(&m), atom(&n))
+}
+
+/// Whether the module declares a record: a struct, a server (its state) or
+/// an extern server (what its `start` is given).
+fn has_record(module: &Module) -> bool {
+    module.fields.is_some() && module.supervisor.is_none()
+}
+
+/// A struct module's record: its export of [`NEW_STRUCT`], the attributes
+/// that declare and export the record (the fields, in the order of the
+/// definition, without defaults: values are always built whole), and the
+/// function [`NEW_STRUCT`].
+fn record_forms(module: &Module) -> (String, Vec<String>, String) {
+    let l = module.span.line.max(1);
+    let fields = module.fields.as_deref().unwrap_or_default();
+    let (_, name) = struct_record(&module.name);
+    let decl: Vec<String> = fields.iter().map(|f| format!("{{record_field,{l},{{atom,{l},{}}}}}", atom(&f.name))).collect();
+    let attrs = vec![
+        format!("{{attribute,{l},native_record,{{{},[{}]}}}}", atom(&name), decl.join(",")),
+        format!("{{attribute,{l},export_record,[{}]}}", atom(&name)),
+        // In the `.erl` that `--emit-erl` and a package hold, the record is
+        // in the Potion file: not a header file, as the warning would say.
+        format!("{{attribute,{l},compile,[nowarn_native_record_header]}}"),
+    ];
+    let vars: Vec<String> = (1..=fields.len()).map(|i| var(l, &format!("F{i}"))).collect();
+    let values: Vec<(String, String)> = fields.iter().zip(&vars).map(|(f, v)| (f.name.clone(), v.clone())).collect();
+    let new = function(l, NEW_STRUCT, fields.len(), &[clause(l, &vars, &[struct_new(l, &module.name, &values)])]);
+    (format!("{{{},{}}}", atom(NEW_STRUCT), fields.len()), attrs, new)
+}
+
+/// `is_record(V, 'Potion.User', 'User')`: a guard that the value is of
+/// that struct (its fields are not checked).
 fn struct_test(l: usize, name: &str, v: &str) -> String {
-    let key = format!("{{atom,{l},'__struct__'}}");
-    let is_map = remote(l, "erlang", "is_map", &[v.to_string()]);
-    let has = remote(l, "erlang", "is_map_key", &[key.clone(), v.to_string()]);
-    let eq = op2(l, "=:=", remote(l, "erlang", "map_get", &[key, v.to_string()]), format!("{{atom,{l},{}}}", atom(&struct_atom(name))));
-    op2(l, "andalso", is_map, op2(l, "andalso", has, eq))
+    if let Some((tag, _)) = extern_struct(name) {
+        let key = format!("{{atom,{l},'__struct__'}}");
+        let is_map = remote(l, "erlang", "is_map", &[v.to_string()]);
+        let has = remote(l, "erlang", "is_map_key", &[key.clone(), v.to_string()]);
+        let eq = op2(l, "=:=", remote(l, "erlang", "map_get", &[key, v.to_string()]), format!("{{atom,{l},{}}}", atom(&tag)));
+        return op2(l, "andalso", is_map, op2(l, "andalso", has, eq));
+    }
+    let (m, n) = struct_record(name);
+    remote(l, "erlang", "is_record", &[v.to_string(), format!("{{atom,{l},{}}}", atom(&m)), format!("{{atom,{l},{}}}", atom(&n))])
 }
 
 /// A guard that the value `v` is of some struct of the program (a value of
-/// an interface).
+/// an interface): a record.
 fn any_struct_test(l: usize, v: &str) -> String {
-    let key = format!("{{atom,{l},'__struct__'}}");
-    op2(l, "andalso", remote(l, "erlang", "is_map", &[v.to_string()]), remote(l, "erlang", "is_map_key", &[key, v.to_string()]))
+    remote(l, "erlang", "is_record", &[v.to_string()])
 }
 
 /// A guard that the value `v` may be an `Iterable`: a list, a map, a stream
@@ -573,54 +648,81 @@ fn any_struct_test(l: usize, v: &str) -> String {
 /// checked).
 fn iterable_test(l: usize, v: &str) -> String {
     let bif = |name: &str| remote(l, "erlang", name, &[v.to_string()]);
-    op2(l, "orelse", op2(l, "orelse", bif("is_list"), bif("is_map")), remote(l, "erlang", "is_function", &[v.to_string(), int_lit(l, 0)]))
+    let some = op2(l, "orelse", op2(l, "orelse", bif("is_list"), bif("is_map")), remote(l, "erlang", "is_function", &[v.to_string(), int_lit(l, 0)]));
+    op2(l, "orelse", some, any_struct_test(l, v))
 }
 
 /// The value of struct `name` with `fields`: all of them, in the order of
-/// the struct's definition, each with the expression of its value.
+/// the struct's definition, each with the expression of its value. The
+/// struct's own module builds its record; another module calls the
+/// struct's [`NEW_STRUCT`].
 fn struct_new(l: usize, name: &str, fields: &[(String, String)]) -> String {
-    let mut parts = vec![format!("{{map_field_assoc,{l},{{atom,{l},'__struct__'}},{{atom,{l},{}}}}}", atom(&struct_atom(name)))];
-    for (f, v) in fields {
-        parts.push(format!("{{map_field_assoc,{l},{{atom,{l},{}}},{v}}}", atom(f)));
+    if let Some((tag, _)) = extern_struct(name) {
+        let mut parts = vec![format!("{{map_field_assoc,{l},{{atom,{l},'__struct__'}},{{atom,{l},{}}}}}", atom(&tag))];
+        for (f, v) in fields {
+            parts.push(format!("{{map_field_assoc,{l},{{atom,{l},{}}},{v}}}", atom(f)));
+        }
+        return format!("{{map,{l},[{}]}}", parts.join(","));
     }
-    format!("{{map,{l},[{}]}}", parts.join(","))
+    if CURRENT_MODULE.with(|c| c.borrow().as_deref() == Some(name)) {
+        let (_, n) = struct_record(name);
+        let parts: Vec<String> = fields.iter().map(|(f, v)| format!("{{record_field,{l},{{atom,{l},{}}},{v}}}", atom(f))).collect();
+        return format!("{{record,{l},{},[{}]}}", atom(&n), parts.join(","));
+    }
+    let values: Vec<String> = fields.iter().map(|(_, v)| v.clone()).collect();
+    remote(l, &beam_module(name), NEW_STRUCT, &values)
 }
 
 /// Field `field` of `value`, a value of struct `name`. In a guard, a value
 /// that is not one makes the guard fail.
-fn struct_get(l: usize, _name: &str, value: String, field: &str, in_guard: bool) -> String {
-    let f = if in_guard { ("erlang", "map_get") } else { ("maps", "get") };
-    remote(l, f.0, f.1, &[format!("{{atom,{l},{}}}", atom(field)), value])
+fn struct_get(l: usize, name: &str, value: String, field: &str, in_guard: bool) -> String {
+    if extern_struct(name).is_some() {
+        let f = if in_guard { ("erlang", "map_get") } else { ("maps", "get") };
+        return remote(l, f.0, f.1, &[format!("{{atom,{l},{}}}", atom(field)), value]);
+    }
+    format!("{{record_field,{l},{value},{},{{atom,{l},{}}}}}", record_name(name), atom(field))
 }
 
 /// `value`, of struct `name`, with `fields` replaced.
-fn struct_set(l: usize, _name: &str, value: String, fields: &[(String, String)]) -> String {
-    let parts: Vec<String> = fields.iter().map(|(f, v)| format!("{{map_field_assoc,{l},{{atom,{l},{}}},{v}}}", atom(f))).collect();
-    format!("{{map,{l},{value},[{}]}}", parts.join(","))
+fn struct_set(l: usize, name: &str, value: String, fields: &[(String, String)]) -> String {
+    if extern_struct(name).is_some() {
+        let parts: Vec<String> = fields.iter().map(|(f, v)| format!("{{map_field_assoc,{l},{{atom,{l},{}}},{v}}}", atom(f))).collect();
+        return format!("{{map,{l},{value},[{}]}}", parts.join(","));
+    }
+    let parts: Vec<String> = fields.iter().map(|(f, v)| format!("{{record_field,{l},{{atom,{l},{}}},{v}}}", atom(f))).collect();
+    format!("{{record,{l},{value},{},[{}]}}", record_name(name), parts.join(","))
 }
 
 /// A pattern of the values of struct `name` whose `fields` match their
 /// patterns (the other fields are not looked at).
 fn struct_pattern(l: usize, name: &str, fields: &[(String, String)]) -> String {
-    let mut parts = vec![format!("{{map_field_exact,{l},{{atom,{l},'__struct__'}},{{atom,{l},{}}}}}", atom(&struct_atom(name)))];
-    for (f, p) in fields {
-        parts.push(format!("{{map_field_exact,{l},{{atom,{l},{}}},{p}}}", atom(f)));
+    if let Some((tag, _)) = extern_struct(name) {
+        let mut parts = vec![format!("{{map_field_exact,{l},{{atom,{l},'__struct__'}},{{atom,{l},{}}}}}", atom(&tag))];
+        for (f, p) in fields {
+            parts.push(format!("{{map_field_exact,{l},{{atom,{l},{}}},{p}}}", atom(f)));
+        }
+        return format!("{{map,{l},[{}]}}", parts.join(","));
     }
-    format!("{{map,{l},[{}]}}", parts.join(","))
+    let parts: Vec<String> = fields.iter().map(|(f, p)| format!("{{record_field,{l},{{atom,{l},{}}},{p}}}", atom(f))).collect();
+    format!("{{record,{l},{},[{}]}}", record_name(name), parts.join(","))
 }
 
-/// The type of struct `name`'s values in a `-spec`:
-/// `#{'__struct__' := 'Elixir.Potion.User', atom() => term()}`.
+/// The type of struct `name`'s values in a `-spec`: `#'Potion.User':'User'{}`.
 fn struct_spec(l: usize, name: &str) -> String {
-    format!(
-        "{{type,{l},map,[{{type,{l},map_field_exact,[{{atom,{l},'__struct__'}},{{atom,{l},{}}}]}},{{type,{l},map_field_assoc,[{{type,{l},atom,[]}},{{type,{l},term,[]}}]}}]}}",
-        atom(&struct_atom(name))
-    )
+    if let Some((tag, _)) = extern_struct(name) {
+        return format!(
+            "{{type,{l},map,[{{type,{l},map_field_exact,[{{atom,{l},'__struct__'}},{{atom,{l},{}}}]}},{{type,{l},map_field_assoc,[{{type,{l},atom,[]}},{{type,{l},term,[]}}]}}]}}",
+            atom(&tag)
+        );
+    }
+    let (m, n) = struct_record(name);
+    format!("{{type,{l},record,[{{tuple,{l},[{{atom,{l},{}}},{{atom,{l},{}}}]}}]}}", atom(&m), atom(&n))
 }
 
-/// The type of any struct's values in a `-spec`.
+/// The type of any struct's values in a `-spec` (a spec has no type for
+/// any record).
 fn any_struct_spec(l: usize) -> String {
-    format!("{{type,{l},map,any}}")
+    format!("{{type,{l},term,[]}}")
 }
 
 /// The types whose checker functions `'$potion_is_<n>'/1` the module needs
@@ -1291,7 +1393,7 @@ pub fn bridge_module(name: &str) -> String {
 /// its `-spec`, calls the Potion module; `__info__/1` answers what Elixir asks
 /// of a module (`import`, `alias`, compile-time checks).
 pub fn bridge(module: &Module, source: &str) -> String {
-    with_extern_structs(extern_structs_of(module), || bridge_forms(module, source))
+    in_module(None, || with_extern_structs(extern_structs_of(module), || bridge_forms(module, source)))
 }
 
 fn bridge_forms(module: &Module, source: &str) -> String {
@@ -1331,10 +1433,16 @@ fn bridge_forms(module: &Module, source: &str) -> String {
         exported.iter().flat_map(|f| short_arities(f).chain(std::iter::once(f.params.len())).map(move |n| (*f, n))).collect();
     let mut exports: Vec<String> = arities.iter().map(|(f, n)| format!("{{{},{n}}}", atom(&f.name))).collect();
     exports.push("{'__info__',1}".into());
-    if module.fields.is_some() {
-        exports.push("{'__struct__',0}".into());
-        exports.push("{'__struct__',1}".into());
-    }
+    // A struct is not an Elixir struct (its values are records): `new/1`,
+    // `update/2` and `to_map/1` build, change and read one, unless the
+    // module exports a function of that name and arity itself.
+    let helpers: Vec<(&str, usize)> = match &module.fields {
+        Some(_) if has_record(module) => {
+            [("new", 1), ("update", 2), ("to_map", 1)].into_iter().filter(|(h, n)| !arities.iter().any(|(f, k)| f.name == *h && k == n)).collect()
+        }
+        _ => Vec::new(),
+    };
+    exports.extend(helpers.iter().map(|(h, n)| format!("{{{},{n}}}", atom(h))));
     // `{Potion.Cache, items: ...}` and `Potion.App` in an Elixir supervisor.
     let runs = module.server || module.supervisor.is_some();
     let mut child_spec = None;
@@ -1342,7 +1450,7 @@ fn bridge_forms(module: &Module, source: &str) -> String {
         exports.push("{child_spec,1}".into());
         let key = |k: &str| format!("{{atom,{l},{}}}", atom(k));
         let start = if module.server {
-            format!("{{tuple,{l},[{},{},{}]}}", key(&target), key("start_link"), list_of(l, &[format!("{{call,{l},{{atom,{l},'__struct__'}},[{{var,{l},'Arg'}}]}}")]))
+            format!("{{tuple,{l},[{},{},{}]}}", key(&target), key("start_link"), list_of(l, &[local(l, FROM_KEYWORDS, &[var(l, "Arg")])]))
         } else {
             format!("{{tuple,{l},[{},{},{{nil,{l}}}]}}", key(&target), key("start_link"))
         };
@@ -1381,66 +1489,20 @@ fn bridge_forms(module: &Module, source: &str) -> String {
         .iter()
         .map(|(f, n)| format!("{{tuple,{l},[{{atom,{l},{}}},{{integer,{l},{n}}}]}}", atom(&f.name)))
         .collect();
-    if module.fields.is_some() {
-        for n in 0..2 {
-            funs.push(format!("{{tuple,{l},[{{atom,{l},'__struct__'}},{{integer,{l},{n}}}]}}"));
-        }
-    }
+    funs.extend(helpers.iter().map(|(h, n)| format!("{{tuple,{l},[{{atom,{l},{}}},{{integer,{l},{n}}}]}}", atom(h))));
     if runs {
         funs.push(format!("{{tuple,{l},[{{atom,{l},child_spec}},{{integer,{l},1}}]}}"));
     }
     let list = |items: &[String]| items.iter().rev().fold(format!("{{nil,{l}}}"), |acc, x| format!("{{cons,{l},{x},{acc}}}"));
     let clause = |key: &str, body: String| format!("{{clause,{l},[{{atom,{l},{key}}}],[],[{body}]}}");
-    // A struct is an Elixir struct: `%Potion.User{}` builds one.
-    let mut info_struct = format!("{{atom,{l},nil}}");
-    if let Some(fields) = &module.fields {
-        let default = |f: &StructField| f.default.as_ref().map(|d| const_code(l, d)).unwrap_or(format!("{{atom,{l},nil}}"));
-        let key = |k: &str| format!("{{atom,{l},{}}}", atom(k));
-        let mut entries = vec![format!("{{map_field_assoc,{l},{},{}}}", key("__struct__"), key(&me))];
-        entries.extend(fields.iter().map(|f| format!("{{map_field_assoc,{l},{},{}}}", key(&f.name), default(f))));
-        forms.push(format!("{{function,{l},'__struct__',0,[{{clause,{l},[],[],[{{map,{l},[{}]}}]}}]}}", entries.join(",")));
-        // '__struct__'(KV) -> lists:foldl(fun({K, V}, Acc) -> Acc#{K := V} end, '__struct__'(), KV).
-        let fun = format!(
-            "{{'fun',{l},{{clauses,[{{clause,{l},[{{tuple,{l},[{{var,{l},'K'}},{{var,{l},'V'}}]}},{{var,{l},'Acc'}}],[],[{{map,{l},{{var,{l},'Acc'}},[{{map_field_exact,{l},{{var,{l},'K'}},{{var,{l},'V'}}}}]}}]}}]}}}}"
-        );
-        let mut body = remote(l, "lists", "foldl", &[fun, format!("{{call,{l},{{atom,{l},'__struct__'}},[]}}"), format!("{{var,{l},'KV'}}")]);
-        // The fields without a default must be given, as with `@enforce_keys`.
-        let required: Vec<&StructField> = fields.iter().filter(|f| f.default.is_none()).collect();
-        if !required.is_empty() {
-            let given = required
-                .iter()
-                .map(|f| remote(l, "lists", "keymember", &[key(&f.name), format!("{{integer,{l},1}}"), format!("{{var,{l},'KV'}}")]))
-                .reduce(|a, b| op2(l, "andalso", a, b))
-                .unwrap();
-            let names: Vec<String> = required.iter().map(|f| format!(":{}", f.name)).collect();
-            let message = format!("the following keys must also be given when building struct {}: [{}]", me.trim_start_matches("Elixir."), names.join(", "));
-            let raise = remote(l, "erlang", "error", &[remote(l, "Elixir.ArgumentError", "exception", &[binary_lit(l, &message)])]);
-            body = format!(
-                "{{'case',{l},{given},[{{clause,{l},[{{atom,{l},true}}],[],[{body}]}},{{clause,{l},[{{atom,{l},false}}],[],[{raise}]}}]}}"
-            );
-        }
-        forms.push(format!("{{function,{l},'__struct__',1,[{{clause,{l},[{{var,{l},'KV'}}],[],[{body}]}}]}}"));
-        let infos: Vec<String> = fields
-            .iter()
-            .map(|f| {
-                format!(
-                    "{{map,{l},[{{map_field_assoc,{l},{},{}}},{{map_field_assoc,{l},{},{}}},{{map_field_assoc,{l},{},{{atom,{l},{}}}}}]}}",
-                    key("default"),
-                    default(f),
-                    key("field"),
-                    key(&f.name),
-                    key("required"),
-                    f.default.is_none()
-                )
-            })
-            .collect();
-        info_struct = list(&infos);
+    if let Some(fields) = module.fields.as_ref().filter(|_| has_record(module)) {
+        forms.extend(struct_helpers(l, &module.name, fields, &helpers));
     }
     let clauses = [
         clause("functions", list(&funs)),
         clause("macros", format!("{{nil,{l}}}")),
         clause("module", format!("{{atom,{l},{}}}", atom(&me))),
-        clause("struct", info_struct),
+        clause("struct", format!("{{atom,{l},nil}}")),
         clause("deprecated", format!("{{nil,{l}}}")),
         clause("exports_md5", format!("{{bin,{l},[]}}")),
         format!(
@@ -1451,6 +1513,95 @@ fn bridge_forms(module: &Module, source: &str) -> String {
     forms.push(format!("{{function,{l},'__info__',1,[{}]}}", clauses.join(",")));
     forms.push(format!("{{eof,{l}}}"));
     forms.iter().map(|f| format!("{f}.\n")).collect()
+}
+
+/// The bridge's private function that builds a value of its struct from
+/// Elixir's keywords (`new/1`, a server's `child_spec/1`).
+const FROM_KEYWORDS: &str = "$potion_from_keywords";
+
+/// The functions of an Elixir bridge for struct `name` with `fields`:
+/// [`FROM_KEYWORDS`], and those of `helpers` (`new/1`, `update/2`,
+/// `to_map/1`) that the module does not export itself.
+///
+///   '$potion_from_keywords'(KV) ->
+///       case proplists:get_keys(KV) -- [kind, hot] of
+///           [] -> ok;
+///           Unknown -> erlang:error('Elixir.ArgumentError':exception(...))
+///       end,
+///       case lists:keymember(kind, 1, KV) of        % each field without a default
+///           true -> ok;
+///           false -> erlang:error('Elixir.ArgumentError':exception(<<"the following keys must also be given ...">>))
+///       end,
+///       'Potion.Tea':'$potion_new'(case lists:keyfind(kind, 1, KV) of {_, V} -> V; false -> Default end, ...).
+///   new(KV) -> '$potion_from_keywords'(KV).
+///   update(V, KV) -> records:update(V, 'Potion.Tea', 'Tea', maps:from_list(KV)).
+///   to_map(V) -> #{kind => V#'Potion.Tea':'Tea'.kind, ...}.
+fn struct_helpers(l: usize, name: &str, fields: &[StructField], helpers: &[(&str, usize)]) -> Vec<String> {
+    let shown = format!("Potion.{name}");
+    let key = |k: &str| format!("{{atom,{l},{}}}", atom(k));
+    let kv = var(l, "KV");
+    let argument_error = |message: String| remote(l, "erlang", "error", &[remote(l, "Elixir.ArgumentError", "exception", &[message])]);
+    let mut body = Vec::new();
+    // Keys that are not fields.
+    let unknown = var(l, "Unknown");
+    let names: Vec<String> = fields.iter().map(|f| key(&f.name)).collect();
+    let extra = op2(l, "--", remote(l, "proplists", "get_keys", &[kv.clone()]), list_of(l, &names));
+    let said = remote(
+        l,
+        "erlang",
+        "iolist_to_binary",
+        &[list_of(l, &[binary_lit(l, &format!("unknown keys for {shown}: ")), remote(l, "Elixir.Kernel", "inspect", &[unknown.clone()])])],
+    );
+    body.push(format!(
+        "{{'case',{l},{extra},[{},{}]}}",
+        clause(l, &[format!("{{nil,{l}}}")], &[key("ok")]),
+        clause(l, &[unknown.clone()], &[argument_error(said)])
+    ));
+    // The fields without a default must be given, as with `@enforce_keys`.
+    let required: Vec<&StructField> = fields.iter().filter(|f| f.default.is_none()).collect();
+    if !required.is_empty() {
+        let given = required
+            .iter()
+            .map(|f| remote(l, "lists", "keymember", &[key(&f.name), int_lit(l, 1), kv.clone()]))
+            .reduce(|a, b| op2(l, "andalso", a, b))
+            .unwrap();
+        let listed: Vec<String> = required.iter().map(|f| format!(":{}", f.name)).collect();
+        let message = format!("the following keys must also be given when building {shown}: [{}]", listed.join(", "));
+        body.push(format!(
+            "{{'case',{l},{given},[{},{}]}}",
+            clause(l, &[key("true")], &[key("ok")]),
+            clause(l, &[key("false")], &[argument_error(binary_lit(l, &message))])
+        ));
+    }
+    let values: Vec<String> = fields
+        .iter()
+        .map(|f| {
+            let v = var(l, "V");
+            let found = clause(l, &[format!("{{tuple,{l},[{{var,{l},'_'}},{v}]}}")], &[v.clone()]);
+            // (A field without a default was found above.)
+            let missing = clause(l, &[key("false")], &[f.default.as_ref().map(|d| const_code(l, d)).unwrap_or_else(|| key("undefined"))]);
+            format!("{{'case',{l},{},[{found},{missing}]}}", remote(l, "lists", "keyfind", &[key(&f.name), int_lit(l, 1), kv.clone()]))
+        })
+        .collect();
+    body.push(remote(l, &beam_module(name), NEW_STRUCT, &values));
+    let mut forms = vec![function(l, FROM_KEYWORDS, 1, &[clause(l, &[kv.clone()], &body)])];
+    let (m, n) = struct_record(name);
+    let v = var(l, "V");
+    for (h, _) in helpers {
+        forms.push(match *h {
+            "new" => function(l, "new", 1, &[clause(l, &[kv.clone()], &[local(l, FROM_KEYWORDS, &[kv.clone()])])]),
+            "update" => {
+                let update = remote(l, "records", "update", &[v.clone(), key(&m), key(&n), remote(l, "maps", "from_list", &[kv.clone()])]);
+                function(l, "update", 2, &[clause(l, &[v.clone(), kv.clone()], &[update])])
+            }
+            _ => {
+                let entries: Vec<String> =
+                    fields.iter().map(|f| format!("{{map_field_assoc,{l},{},{}}}", key(&f.name), struct_get(l, name, v.clone(), &f.name, false))).collect();
+                function(l, "to_map", 1, &[clause(l, &[v.clone()], &[format!("{{map,{l},[{}]}}", entries.join(","))])])
+            }
+        });
+    }
+    forms
 }
 
 /// The name a server's handler `f` (or its `init`) has on the BEAM: the

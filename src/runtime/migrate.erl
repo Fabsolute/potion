@@ -17,10 +17,20 @@
 %% A version without a block did not change the state. With blocks, a
 %% version older than the oldest block is not supported.
 %%
+%% A state, like any struct value, is a record of its module, made with the
+%% fields its code had (a value made by older code keeps the older fields).
+%% While converting, a struct value is a map of its fields with its module
+%% under '$potion_struct'; the target version's module makes the record
+%% again from it ('$potion_new'). A conversion that is not for the code
+%% loaded now (going down, before the older code is loaded) leaves such
+%% maps: the older code's code_change makes them records.
+%%
 %% The compiler embeds this module as abstract format (migrate.forms, made
 %% from this file; tests/beam.rs checks the two agree).
 -module('Potion.migrate@').
 -export([code_change/4, convert/6, plan/6, path/4, key/1]).
+
+-define(STRUCT, '$potion_struct').
 
 %% A server's code_change/3: Extra = {potion, From, To} goes up.
 code_change(M, _Old, S, {potion, From, To}) ->
@@ -28,26 +38,30 @@ code_change(M, _Old, S, {potion, From, To}) ->
 code_change(_, _, S, _) ->
     {ok, S}.
 
-%% State of version From, as the module M of the newer version converts
-%% it, to version To. Target: own (M's fields), keep (the fields as the
-%% blocks leave them), or [{Field, Default}] (an older version's fields,
-%% going down). Gives {ok, State} or {error, {potion_migrate, Why}}.
+%% State of version From (a record of M, or such a map), as the module M
+%% of the newer version converts it, to version To. Target: own (M's
+%% record, made by M), keep (a map of the fields as the blocks leave them),
+%% or [{Field, Default}] (a map of an older version's fields, going down).
+%% Gives {ok, State} or {error, {potion_migrate, Why}}.
 convert(M, Dir, From, To, State, Target) ->
     try
         case path(M:'$potion_migrations'(), Dir, From, To) of
             {error, _} = E -> E;
             {ok, Path} ->
-                S1 = lists:foldl(fun step/2, State, [Convs || {_, Convs} <- Path]),
-                S2 = maps:map(fun('__struct__', V) -> V; (F, V) -> inner(F, V, Dir, From, To) end, S1),
-                {ok, normalize(S2, fields(M, Target))}
+                S1 = lists:foldl(fun step/2, as_map(State), [Convs || {_, Convs} <- Path]),
+                S2 = maps:map(fun(?STRUCT, V) -> V; (F, V) -> inner(F, V, Dir, From, To) end, S1),
+                {ok, normalize(M, S2, Target)}
         end
     catch
         throw:{potion_migrate, Why} -> {error, {potion_migrate, Why}};
         Class:Reason -> {error, {potion_migrate, {failed, Class, Reason}}}
     end.
 
-fields(M, own) -> {_, Fs} = M:'$potion_state'(), [{F, D} || {F, D, _} <- Fs];
-fields(_, Target) -> Target.
+%% A struct value as a map of its fields, its module under '$potion_struct'.
+as_map(V) when is_record(V) ->
+    maps:from_list([{?STRUCT, records:get_module(V)} | [{F, records:get(F, V)} || F <- records:get_field_names(V)]]);
+as_map(#{?STRUCT := _} = V) ->
+    V.
 
 %% One block: every new value is computed from the state before it.
 step(Conversions, S) ->
@@ -60,21 +74,13 @@ get(F, S) ->
         _ -> throw({potion_migrate, {missing_field, F}})
     end.
 
-%% Struct values anywhere in a field's value (lists, tuples, maps). A
-%% struct's own blocks see its fields as they are, then `convert` converts
+%% Struct values anywhere in a field's value (lists, tuples, maps, records).
+%% A struct's own blocks see its fields as they are, then `convert` converts
 %% the struct values in them (once: they are not converted before).
-inner(F, #{'__struct__' := Name} = V, Dir, From, To) when is_atom(Name) ->
-    Mod = struct_module(Name),
-    _ = code:ensure_loaded(Mod),
-    case erlang:function_exported(Mod, '$potion_migrations', 0) of
-        true ->
-            T = case Dir of up -> own; down -> keep end,
-            case convert(Mod, Dir, From, To, V, T) of
-                {ok, V2} -> V2;
-                {error, {potion_migrate, Why}} -> throw({potion_migrate, {field, F, Why}})
-            end;
-        false -> maps:map(fun('__struct__', X) -> X; (_, X) -> inner(F, X, Dir, From, To) end, V)
-    end;
+inner(F, V, Dir, From, To) when is_record(V) ->
+    struct_value(F, V, records:get_module(V), Dir, From, To);
+inner(F, #{?STRUCT := Mod} = V, Dir, From, To) ->
+    struct_value(F, V, Mod, Dir, From, To);
 inner(F, V, Dir, From, To) when is_map(V) ->
     maps:map(fun(_, X) -> inner(F, X, Dir, From, To) end, V);
 inner(F, V, Dir, From, To) when is_list(V) ->
@@ -88,25 +94,38 @@ inner(_, V, _, _, _) ->
 inner_list(F, [H | T], Dir, From, To) -> [inner(F, H, Dir, From, To) | inner_list(F, T, Dir, From, To)];
 inner_list(_, T, _, _, _) -> T.
 
-%% 'Elixir.Potion.User' -> 'Potion.User'
-struct_module(Name) ->
-    case atom_to_binary(Name) of
-        <<"Elixir.", Rest/binary>> -> binary_to_atom(Rest);
-        _ -> Name
+%% A value of struct module Mod, by Mod's code (a record of a module that is
+%% not a Potion struct is left as it is).
+struct_value(F, V, Mod, Dir, From, To) ->
+    _ = code:ensure_loaded(Mod),
+    case erlang:function_exported(Mod, '$potion_migrations', 0) of
+        true ->
+            T = case Dir of up -> own; down -> keep end,
+            case convert(Mod, Dir, From, To, V, T) of
+                {ok, V2} -> V2;
+                {error, {potion_migrate, Why}} -> throw({potion_migrate, {field, F, Why}})
+            end;
+        false -> V
     end.
 
-normalize(S, keep) -> S;
-normalize(S, Fields) ->
-    Struct = maps:with(['__struct__'], S),
-    maps:merge(Struct, maps:from_list(
-      [case S of
-           #{F := V} -> {F, V};
-           _ ->
-               case D of
-                   {default, V} -> {F, V};
-                   none -> throw({potion_migrate, {missing_field, F}})
-               end
-       end || {F, D} <- Fields])).
+%% The converted fields S as Target wants them (see convert/6).
+normalize(_, S, keep) ->
+    S;
+normalize(M, S, own) ->
+    {_, Fs} = M:'$potion_state'(),
+    erlang:apply(M, '$potion_new', [value(F, D, S) || {F, D, _} <- Fs]);
+normalize(M, S, Fields) ->
+    maps:from_list([{?STRUCT, M} | [{F, value(F, D, S)} || {F, D} <- Fields]]).
+
+value(F, D, S) ->
+    case S of
+        #{F := V} -> V;
+        _ ->
+            case D of
+                {default, V} -> V;
+                none -> throw({potion_migrate, {missing_field, F}})
+            end
+    end.
 
 %% Whether State, of the other version of M's module (going up: the
 %% older; going down: the newer), can be converted by M (the newer
@@ -121,8 +140,7 @@ plan(M, Dir, From, To, Others, State) ->
         true -> {restart, function_value};
         false ->
             Structs = lists:usort(structs_in(State, [])) -- [M],
-            Checks = [{M, M}] ++ [{struct_module(S), S} || S <- Structs],
-            first_problem([plan_one(Mod, Dir, From, To, Others) || {Mod, _} <- Checks])
+            first_problem([plan_one(Mod, Dir, From, To, Others) || Mod <- [M | Structs]])
     end.
 
 first_problem([]) -> ok;
@@ -169,19 +187,24 @@ missing_param([{_, Convs} | Rest], Have) ->
         [] -> missing_param(Rest, Have ++ [F || {F, _, _} <- Convs])
     end.
 
-%% The struct names of the values in a term.
-structs_in(#{'__struct__' := Name} = V, Acc) when is_atom(Name) ->
-    maps:fold(fun(_, X, A) -> structs_in(X, A) end, [Name | Acc], maps:remove('__struct__', V));
+%% The modules of the struct values in a term.
+structs_in(V, Acc) when is_record(V) ->
+    lists:foldl(fun structs_in/2, [records:get_module(V) | Acc], fields_of(V));
+structs_in(#{?STRUCT := Mod} = V, Acc) ->
+    maps:fold(fun(_, X, A) -> structs_in(X, A) end, [Mod | Acc], maps:remove(?STRUCT, V));
 structs_in(V, Acc) when is_map(V) -> maps:fold(fun(_, X, A) -> structs_in(X, A) end, Acc, V);
 structs_in([H | T], Acc) -> structs_in(T, structs_in(H, Acc));
 structs_in(V, Acc) when is_tuple(V) -> structs_in(tuple_to_list(V), Acc);
 structs_in(_, Acc) -> Acc.
 
 has_fun(F) when is_function(F) -> true;
+has_fun(V) when is_record(V) -> lists:any(fun has_fun/1, fields_of(V));
 has_fun(V) when is_map(V) -> lists:any(fun has_fun/1, maps:values(V));
 has_fun([H | T]) -> has_fun(H) orelse has_fun(T);
 has_fun(V) when is_tuple(V) -> has_fun(tuple_to_list(V));
 has_fun(_) -> false.
+
+fields_of(V) -> [records:get(F, V) || F <- records:get_field_names(V)].
 
 field_problem({_, _, T}, _, T) -> ok;
 field_problem({_, _, Old}, _, New) -> {type_changed, Old, New};

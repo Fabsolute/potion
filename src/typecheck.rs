@@ -2111,7 +2111,7 @@ pub fn needs_hidden(b: &Bound, others: &Interfaces) -> bool {
 }
 
 /// The argument that says what `T` is: `0`, `0.0` or `#int64` for a number,
-/// the `__struct__` of a struct.
+/// the module of a struct.
 fn hidden_value(e: ExprKind, span: Span) -> Expr {
     let mut e = Expr::new(e, span);
     e.ty = Some(Type::Native(HIDDEN.into(), Vec::new()));

@@ -21,12 +21,14 @@ extern module erlang {
 }
 
 // A struct with a type parameter: a `Box<int>` from Erlang is checked for
-// its tag and for a `value` that is an `int`.
+// being a `Box` and for a `value` that is an `int`.
 struct Box<T>(value: T);
 
-extern module maps {
+// A struct value is a native record of the struct's module: `Box` of
+// `Potion.Box`. Erlang's `records` module changes its fields.
+extern module records {
     // Wrong on purpose too: the box comes back holding a string.
-    function put(key: atom, value: string, box: Box<int>): Box<int>;
+    function update(box: Box<int>, of: atom, name: atom, fields: map<atom, string>): Box<int>;
 }
 
 module Interop {
@@ -66,7 +68,7 @@ module Interop {
     }
 
     export function broken_box(): Box<int> {
-        return maps.put(#value, "seven", Box(7));
+        return records.update(Box(7), #"Potion.Box", #Box, {value: "seven"});
     }
 
     // Needs Elixir on the code path.

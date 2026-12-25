@@ -201,6 +201,9 @@ text(B) when is_binary(B) ->
     end;
 text(T) when is_tuple(T) -> ["(", lists:join(", ", [text(E) || E <- tuple_to_list(T)]), ")"];
 text(L) when is_list(L) -> ["[", lists:join(", ", [text(E) || E <- L]), "]"];
+text(V) when is_record(V) ->
+    Fields = [[atom_to_list(F), ": ", text(records:get(F, V))] || F <- records:get_field_names(V)],
+    [atom_to_list(records:get_name(V)), "(", lists:join(", ", Fields), ")"];
 text(#{'__struct__' := S} = M) ->
     Name = lists:last(string:split(atom_to_list(S), ".", all)),
     Fields = [[atom_to_list(K), ": ", text(V)] || {K, V} <- lists:sort(maps:to_list(M)), K =/= '__struct__'],

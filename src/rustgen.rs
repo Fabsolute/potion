@@ -681,7 +681,8 @@ enum V {{
     F(f64),
     A(&'static str),
     T(Vec<V>),
-    M(Vec<(&'static str, V)>),
+    /// A record (a struct value): module, name, fields in their order.
+    R(&'static str, &'static str, Vec<V>),
     L(Vec<V>),
     B(Vec<u8>),
 }}
@@ -705,7 +706,7 @@ impl View for rustler::Atom {{
     fn view(&self) -> V {{ unreachable!() }}
 }}
 fn class(v: &V) -> u8 {{
-    match v {{ V::I(_) | V::F(_) => 0, V::A(_) => 1, V::T(_) => 6, V::M(_) => 7, V::L(_) => 9, V::B(_) => 10 }}
+    match v {{ V::I(_) | V::F(_) => 0, V::A(_) => 1, V::T(_) => 6, V::R(..) => 7, V::L(_) => 9, V::B(_) => 10 }}
 }}
 /// An integer against a float, exactly (as the BEAM compares them).
 fn cmp_if(i: i64, f: f64) -> std::cmp::Ordering {{
@@ -733,15 +734,7 @@ fn cmp_v(a: &V, b: &V) -> std::cmp::Ordering {{
         (V::F(x), V::I(y)) => cmp_if(*y, *x).reverse(),
         (V::A(x), V::A(y)) => x.cmp(y),
         (V::T(x), V::T(y)) => x.len().cmp(&y.len()).then_with(|| seq(x, y)),
-        (V::M(x), V::M(y)) => x.len().cmp(&y.len()).then_with(|| {{
-            for ((k, _), (l, _)) in x.iter().zip(y) {{
-                match k.cmp(l) {{ Equal => {{}} o => return o }}
-            }}
-            for ((_, p), (_, q)) in x.iter().zip(y) {{
-                match cmp_v(p, q) {{ Equal => {{}} o => return o }}
-            }}
-            Equal
-        }}),
+        (V::R(m, n, x), V::R(o, p, y)) => m.cmp(o).then_with(|| n.cmp(p)).then_with(|| seq(x, y)),
         (V::L(x), V::L(y)) => seq(x, y),
         (V::B(x), V::B(y)) => x.cmp(y),
         _ => class(a).cmp(&class(b)),
