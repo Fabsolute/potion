@@ -148,13 +148,17 @@ struct Checker<'a> {
     /// (each group has rows, so an aggregate of values that are not NULL
     /// is not NULL).
     grouped: Vec<bool>,
+    /// The statement's columns may have no Potion type: only those a call
+    /// reads must have one (see `super::read`).
+    lenient: bool,
 }
 
 const UNCHECKED: &str = "if Postgres takes it, write the query as `unchecked sql\"...\"`";
 
 /// Checks the statement `text`, whose `$k` has a value of Potion type
-/// `params[k - 1]`.
-pub fn check<'a>(catalog: &'a Catalog, text: &str, params: &'a [(Type, Location)], types: &'a super::Types<'a>) -> Res<Vec<Output>> {
+/// `params[k - 1]`. `lenient`: a column of what it gives may have no
+/// Potion type (a call that runs it says what it reads).
+pub fn check<'a>(catalog: &'a Catalog, text: &str, params: &'a [(Type, Location)], types: &'a super::Types<'a>, lenient: bool) -> Res<Vec<Output>> {
     let dialect = PostgreSqlDialect {};
     let mut statements = Parser::new(&dialect).try_with_sql(text).and_then(|mut p| p.parse_statements()).map_err(|e| {
         let (message, span) = parser_error(&e, crate::error::Span::new(1, 1));
@@ -184,6 +188,7 @@ pub fn check<'a>(catalog: &'a Catalog, text: &str, params: &'a [(Type, Location)
         views: HashMap::new(),
         viewing: Vec::new(),
         grouped: Vec::new(),
+        lenient,
     };
     let outputs = c.statement(&statement)?;
     for (k, p) in c.params.iter().enumerate() {
@@ -222,12 +227,12 @@ pub fn potion_name(catalog: &Catalog, t: &SqlType) -> Option<String> {
 /// Whether a value of Potion type `t` can be a parameter of SQL type
 /// `want`; the error is the end of a sentence.
 pub fn fits_type(catalog: &Catalog, t: &Type, want: &SqlType, types: &super::Types) -> Result<(), String> {
-    let c = Checker { catalog, params: Vec::new(), types, scopes: Vec::new(), ctes: Vec::new(), views: HashMap::new(), viewing: Vec::new(), grouped: Vec::new() };
+    let c = Checker { catalog, params: Vec::new(), types, scopes: Vec::new(), ctes: Vec::new(), views: HashMap::new(), viewing: Vec::new(), grouped: Vec::new(), lenient: false };
     c.fits(t, want)
 }
 
 /// Why a SQL type has no Potion type, and what to write instead.
-fn no_potion_type(t: &SqlType) -> String {
+pub fn no_potion_type(t: &SqlType) -> String {
     match t.base() {
         SqlType::Timestamp => "a `timestamp` without a time zone has no Potion type yet: read it as a `timestamptz` (`DateTime`), as in `created at time zone 'UTC'`, or as text, `created::text`".into(),
         SqlType::Time => "a `time` has no Potion type yet: read it as text, as in `starts::text`".into(),
@@ -479,7 +484,7 @@ impl<'a> Checker<'a> {
         let mut out = Vec::new();
         for (c, place) in cols {
             let ty = if c.ty == SqlType::Unknown { SqlType::Text } else { c.ty };
-            if potion_name(self.catalog, &ty).is_none() {
+            if !self.lenient && potion_name(self.catalog, &ty).is_none() {
                 return fail(format!("the column `{}` cannot be read: {}", c.name, no_potion_type(&ty)), place);
             }
             out.push(Col { name: c.name, ty, null: c.null });
@@ -2432,7 +2437,7 @@ mod tests {
     fn run(sql: &str, params: &[Type]) -> std::result::Result<Vec<(String, String, bool)>, String> {
         let Ok(catalog) = Catalog::load(&[(PathBuf::from("schema.sql"), SCHEMA.into())]) else { panic!("the schema loads") };
         let params: Vec<(Type, Location)> = params.iter().map(|t| (t.clone(), Location { line: 1, column: 1 })).collect();
-        check(&catalog, sql, &params, &TYPES).map(|cols| cols.into_iter().map(|c| (c.name, c.ty.name(), c.null)).collect()).map_err(|f| f.message)
+        check(&catalog, sql, &params, &TYPES, false).map(|cols| cols.into_iter().map(|c| (c.name, c.ty.name(), c.null)).collect()).map_err(|f| f.message)
     }
 
     fn cols(sql: &str, params: &[Type]) -> Vec<(String, String, bool)> {
@@ -2572,7 +2577,7 @@ mod tests {
         // A declared type takes its own form only (`type inet as string;`).
         let Ok(catalog) = declared("create table hosts (ip inet not null);", "extern sql { type inet as string; }") else { panic!("declared") };
         let params = vec![(email.clone(), Location { line: 1, column: 1 })];
-        let Err(f) = check(&catalog, "select ip from hosts where ip = $1", &params, &TYPES) else { panic!("an error") };
+        let Err(f) = check(&catalog, "select ip from hosts where ip = $1", &params, &TYPES, false) else { panic!("an error") };
         assert!(
             f.message.contains("this parameter is `Email`, which goes in as `string` (its `to_sql`), and here the query wants `inet`, which is `string` in Potion: a struct goes in only where `extern sql` declares it for the type, as in `type inet as Email;` in place of `type inet as string;`"),
             "{}",
@@ -2581,16 +2586,16 @@ mod tests {
         // With modifiers, the declaration names them.
         let Ok(catalog) = declared("create table places (at geometry(Point, 4326), shape geometry);", "extern sql { type geometry; }") else { panic!("declared") };
         let params = vec![(st("Pt"), Location { line: 1, column: 1 })];
-        let Err(f) = check(&catalog, "update places set at = $1", &params, &TYPES) else { panic!("an error") };
+        let Err(f) = check(&catalog, "update places set at = $1", &params, &TYPES, false) else { panic!("an error") };
         assert!(
             f.message.ends_with("and here the query wants `geometry(Point, 4326)`, which is `bytes` in Potion: a struct goes in only where `extern sql` declares it for the type, as in `type geometry(Point, 4326) as Pt;`"),
             "{}",
             f.message
         );
-        let Err(f) = check(&catalog, "update places set shape = $1", &params, &TYPES) else { panic!("an error") };
+        let Err(f) = check(&catalog, "update places set shape = $1", &params, &TYPES, false) else { panic!("an error") };
         assert!(f.message.ends_with("as in `type geometry as Pt;` in place of `type geometry;`"), "{}", f.message);
         let params = vec![(Type::Interface(crate::ast::SQL_VALUE.into(), vec![Type::Bytes]), Location { line: 1, column: 1 })];
-        let Err(f) = check(&catalog, "update places set shape = $1", &params, &TYPES) else { panic!("an error") };
+        let Err(f) = check(&catalog, "update places set shape = $1", &params, &TYPES, false) else { panic!("an error") };
         assert!(f.message.ends_with("which is `bytes` in Potion: a `SqlValue<bytes>` may be any struct, and only those that `extern sql` declares for the type go in"), "{}", f.message);
     }
 
@@ -2653,7 +2658,7 @@ mod tests {
         };
         let run = |sql: &str, params: &[Type]| {
             let params: Vec<(Type, Location)> = params.iter().map(|t| (t.clone(), Location { line: 1, column: 1 })).collect();
-            check(&catalog, sql, &params, &TYPES).map(|cols| cols.into_iter().map(|c| (c.name, c.ty.name(), c.null)).collect::<Vec<_>>()).map_err(|f| f.message)
+            check(&catalog, sql, &params, &TYPES, false).map(|cols| cols.into_iter().map(|c| (c.name, c.ty.name(), c.null)).collect::<Vec<_>>()).map_err(|f| f.message)
         };
         let ok = |sql: &str, params: &[Type]| {
             if let Err(e) = run(sql, params) {
@@ -2706,7 +2711,7 @@ mod tests {
         assert!(crate::sql::declare::declare(&mut editor, &blocks).is_ok());
         let in_editor = |sql: &str, params: &[Type]| {
             let params: Vec<(Type, Location)> = params.iter().map(|t| (t.clone(), Location { line: 1, column: 1 })).collect();
-            check(&editor, sql, &params, &TYPES).map(|_| ()).map_err(|f| f.message)
+            check(&editor, sql, &params, &TYPES, false).map(|_| ()).map_err(|f| f.message)
         };
         assert_eq!(in_editor(&set("at"), &[st("Geo.Pt")]), Ok(()));
         assert_eq!(in_editor(&set("path"), &[Type::Bytes]), Ok(()));
@@ -2766,7 +2771,7 @@ mod tests {
         };
         let run = |sql: &str, params: &[Type]| {
             let params: Vec<(Type, Location)> = params.iter().map(|t| (t.clone(), Location { line: 1, column: 1 })).collect();
-            check(&catalog, sql, &params, &TYPES).map(|cols| cols.into_iter().map(|c| (c.name, c.ty.name(), c.null)).collect::<Vec<_>>()).map_err(|f| f.message)
+            check(&catalog, sql, &params, &TYPES, false).map(|cols| cols.into_iter().map(|c| (c.name, c.ty.name(), c.null)).collect::<Vec<_>>()).map_err(|f| f.message)
         };
         let cols = |sql: &str, params: &[Type]| run(sql, params).unwrap_or_else(|e| panic!("{sql}: {e}"));
         let error = |sql: &str, params: &[Type], part: &str| match run(sql, params) {

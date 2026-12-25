@@ -1,9 +1,10 @@
 # SQL queries: `sql"..."` literals whose values are parameters, checked
 # against the tables that migrations/ makes (the [sql] section).
-# Nothing runs the queries yet: `show` prints each one's text as Postgres
-# gets it.
+# `show` prints each query's text as Postgres gets it; Accounts runs
+# queries on a stand-in for a database package.
 # Run: cd examples/sql && potion run Queries show
 # and: potion run Profiles show (columns whose types take structs)
+# and: potion run Accounts demo (all, one, run and transaction)
 
 [project]
 name = "sql_queries"

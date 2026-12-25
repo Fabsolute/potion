@@ -57,7 +57,7 @@ Potion is young. Things that do not exist yet:
   start the children they list (or open per key), and servers cannot be
   generic.
 - An extern server is not opened per key, cannot be `partial`, generic or
-  implement interfaces, and runs once at a time on its own (one
+  implement interfaces other than `SqlDatabase`, and runs once at a time on its own (one
   `Database.start(...)`): more of them run under supervisors, one per
   entry. A changed argument does not restart the running library process.
 - `receives` functions and the built-in `send` and `self` cannot be used

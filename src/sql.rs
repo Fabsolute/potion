@@ -29,6 +29,7 @@ use std::rc::Rc;
 pub mod catalog;
 pub mod check;
 pub mod declare;
+pub mod read;
 mod roots;
 
 pub use roots::{check_function, MAX_VARIANTS};
@@ -149,6 +150,11 @@ pub struct Types<'a> {
     /// `Raw` of a struct that implements the lib's `SqlValue<Raw>`, or of
     /// a `SqlValue<Raw>` value.
     pub sql_raw: &'a dyn Fn(&Type) -> Option<Type>,
+}
+
+/// `T` of `Option<T>` (`(#ok, T) | #none`).
+pub fn option_of(t: &Type) -> Option<&Type> {
+    option_inner(t)
 }
 
 /// `T` of `Option<T>` (`(#ok, T) | #none`).

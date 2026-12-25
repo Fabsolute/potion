@@ -1,0 +1,119 @@
+// Running queries: `all<T>`, `one<T>`, `run` and `transaction` on a
+// database, an extern server that implements the lib's `SqlDatabase` (see
+// docs/sql.md). A database package gives one for its pool of connections;
+// here `Canned` stands in for it: it prints each statement it is sent and
+// answers from canned rows, so the example runs without a database.
+// Run: cd examples/sql && potion run Accounts demo
+
+extern module pg {
+    unchecked function start_link(scope: atom): Result<pid<void>, (#already_started, pid<void>)>;
+}
+
+/// A stand-in for a database package's pool.
+extern server Canned(): SqlDatabase {
+    // A package starts its library's pool here, under `name`. `pg` gives
+    // the stand-in a process.
+    function start(state: Canned, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(name);
+
+    // The SQL text, with `$1`, `$2`, ..., and the parameters' values in;
+    // the columns' names, the rows and how many rows the statement read
+    // or wrote out. A constraint that fails is an `Error`.
+    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> {
+        IO.println("  sent: ${String.join(String.split(text, "\n"), " ")}");
+        if (String.contains(text, "insert into orders")) {
+            return Error((#foreign_key, "orders_user_id_fkey"));
+        }
+        if (String.contains(text, "update") || String.contains(text, "insert")) {
+            return Ok(SqlRows(columns: [], rows: [], count: 1));
+        }
+        if (String.contains(text, "sum(")) {
+            return Ok(SqlRows(columns: ["spent"], rows: [[120]], count: 1));
+        }
+        return Ok(SqlRows(
+            columns: ["id", "name", "email", "tier"],
+            rows: [[1, "Ada", "ada@example.com", "pro"], [2, "Grace", #none, "free"]],
+            count: 2
+        ));
+    }
+
+    // Runs `work` in a transaction: `Ok` commits, an `Error` or a raise
+    // rolls back.
+    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
+        IO.println("  begin");
+        const result = work(connection);
+        IO.println(match (result) {
+            (#ok, _) -> "  commit",
+            _ -> "  rollback",
+        });
+        return result;
+    }
+}
+
+/// A row of `users`: each field is read from the column of its name. The
+/// email can be NULL, so it is an `Option`; it is read by `Email`'s
+/// `from_sql` (src/Queries.potion).
+struct Customer(id: int, name: string, email: Option<Email>, tier: #free | #pro, note: string = "");
+
+supervisor App {
+    Canned() as Db;
+}
+
+module Accounts {
+    /// Every customer of a tier: the columns are checked against
+    /// `Customer` when the program is built.
+    export function of_tier(tier: #free | #pro): Result<list<Customer>, SqlError> {
+        return App.Db.all<Customer>(sql"select id, name, email, tier from users where tier = ${tier}");
+    }
+
+    /// A query of one column read as its value; `Option`, since there may
+    /// be no row (here `sum` is NULL without orders, so it is an `Option`
+    /// too).
+    export function spent(user: int): Result<int, SqlError> {
+        const row = App.Db.one<Option<int>>(sql"select sum(total) as spent from orders where user_id = ${user}")?;
+        return match (row) {
+            Ok(Ok(total)) -> Ok(total),
+            _ -> Ok(0),
+        };
+    }
+
+    /// Both statements or neither: the order is placed and the customer
+    /// moved to `pro`, in a transaction.
+    export function upgrade(user: int, total: int): Result<int, SqlError | string> {
+        return App.Db.transaction((tx): Result<int, SqlError | string> => {
+            const moved = tx.run(sql"update users set tier = 'pro' where id = ${user}")?;
+            if (moved == 0) {
+                return Error("no such customer");
+            }
+            tx.run(sql"insert into orders (user_id, total, placed_on) values (${user}, ${total}, current_date)")?;
+            return Ok(moved);
+        });
+    }
+
+    function show(c: Customer): string {
+        const email = match (c.email) {
+            Ok(e) -> e.text,
+            #none -> "no email",
+        };
+        return "${c.name} (${email}, ${c.tier})";
+    }
+
+    export function demo() {
+        App.start();
+        IO.println("customers:");
+        match (of_tier(#pro)) {
+            Ok(customers) -> IO.println(String.join(List.map(customers, show), ", ")),
+            Error((kind, why)) -> IO.println("error: ${kind} ${why}"),
+        };
+        IO.println("spent:");
+        match (spent(1)) {
+            Ok(n) -> IO.println("${n}"),
+            Error((kind, why)) -> IO.println("error: ${kind} ${why}"),
+        };
+        IO.println("upgrade:");
+        match (upgrade(1, 40)) {
+            Ok(n) -> IO.println("upgraded ${n}"),
+            Error((text: string)) -> IO.println("error: ${text}"),
+            Error((kind, why)) -> IO.println("error: ${kind} ${why}"),
+        };
+    }
+}

@@ -146,6 +146,21 @@ fn parse_file(tokens: Vec<Token>, lib: bool) -> Result<Module> {
         if let Some(s) = module.externs.iter().filter_map(|e| e.structure.as_ref()).find(|s| s.name == SQL_VALUE) {
             return Err(CompileError::new(format!("{SQL_VALUE_IS}: give this struct another name"), s.span));
         }
+        // The calls that run queries read the lib's `SqlDatabase` and `SqlRows`.
+        for (name, is) in [
+            (SQL_DATABASE, "`SqlDatabase` is the lib's interface of a database, which a package's extern server implements (lib/SqlDatabase.potion)"),
+            (SQL_ROWS, "`SqlRows` is the lib's struct of the rows a database gives (lib/SqlRows.potion)"),
+        ] {
+            if let Some(d) = std::iter::once(&module).chain(&module.structs).find(|d| d.name == name) {
+                return Err(CompileError::new(format!("{is}: give this {} another name, or put it in a namespace", d.kind()), d.span));
+            }
+            if let Some(e) = module.externs.iter().find(|e| e.name == name) {
+                return Err(CompileError::new(format!("{is}: call `{}` by another name (`as ...`)", e.target), e.span));
+            }
+            if let Some(s) = module.externs.iter().filter_map(|e| e.structure.as_ref()).find(|s| s.name == name) {
+                return Err(CompileError::new(format!("{is}: give this struct another name"), s.span));
+            }
+        }
     }
     module.lib = lib;
     for s in module.structs.iter_mut() {
@@ -1548,8 +1563,8 @@ impl Parser {
         self.expect(Tok::RParen)?;
         let implements = self.implements()?;
         if self.extern_server {
-            if let Some((_, at)) = implements.first() {
-                return Err(CompileError::new("an extern server cannot implement interfaces yet", *at));
+            if let Some((_, at)) = implements.iter().find(|(t, _)| !matches!(t, Type::Named(n, _) if n == SQL_DATABASE)) {
+                return Err(CompileError::new("an extern server implements no interface but `SqlDatabase` yet", *at));
             }
             if *self.peek() != Tok::LBrace {
                 return Err(self.unexpected(&format!(

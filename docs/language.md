@@ -3258,9 +3258,16 @@ module Office {
   starts and a removed one stops. A changed argument applies when the
   process starts again: Potion does not restart the library's process for
   it. A changed function applies at once.
+- **A database** is an extern server that implements the lib's
+  `SqlDatabase` (a database package gives one): its exported functions
+  take the connection first as an `unknown`, and it gets `all<T>`,
+  `one<T>`, `run` and `transaction` (see [Running
+  queries](sql.md#running-queries)). An exported function may take its
+  first argument as an `unknown` in any extern server.
 - Not yet: entries opened per key (`_`), `partial` extern servers (their
   tests go in another declaration's test file or in `test/`), type
-  parameters and interfaces. A `migrate` block cannot call one.
+  parameters and interfaces other than `SqlDatabase`. A `migrate` block
+  cannot call one.
 - [examples/ExternServer.potion](../examples/ExternServer.potion) is a chat
   on `pg`.
 

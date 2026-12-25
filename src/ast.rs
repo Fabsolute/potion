@@ -975,6 +975,12 @@ pub const ITERABLE: &str = "Iterable";
 /// (lib/SqlValue.potion): `interface SqlValue<Raw> for T`.
 pub const SQL_VALUE: &str = "SqlValue";
 
+/// The lib's interface of a database, which a package's extern server
+/// implements (lib/SqlDatabase.potion), and what its `query` gives
+/// (lib/SqlRows.potion).
+pub const SQL_DATABASE: &str = "SqlDatabase";
+pub const SQL_ROWS: &str = "SqlRows";
+
 /// The name of the type of any value (lib/Core.potion).
 pub const UNKNOWN: &str = "unknown";
 

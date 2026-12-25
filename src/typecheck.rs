@@ -544,7 +544,7 @@ fn check_extern_server(module: &Module) -> Result<()> {
                 f.span,
             ));
         }
-        if f.visibility == Visibility::Export && f.name != "start" && f.params.first().map(|p| &p.ty) != Some(&Type::Atom) {
+        if f.visibility == Visibility::Export && f.name != "start" && !f.params.first().is_some_and(|p| p.ty == Type::Atom || p.ty == Type::unknown()) {
             return Err(CompileError::new(
                 format!(
                     "an extern server's exported function takes first the name its process is registered under, as in `export function {}(db: atom, ...)`: `App.Db.{}(...)` and `db.{}(...)` give it",
@@ -553,8 +553,27 @@ fn check_extern_server(module: &Module) -> Result<()> {
                 f.span,
             ));
         }
+        // A database's server gives these calls itself.
+        if f.visibility == Visibility::Export && DB_CALLS.contains(&f.name.as_str()) && f.name != "transaction" && implements_database(module) {
+            return Err(CompileError::new(
+                format!("`{short}` implements `SqlDatabase`, which gives it `{}` (`App.Db.{}(...)`): give this function another name", f.name, f.name),
+                f.span,
+            ));
+        }
     }
     Ok(())
+}
+
+/// The calls `SqlDatabase` gives the extern servers that implement it.
+const DB_CALLS: [&str; 4] = ["all", "one", "run", "transaction"];
+
+/// The module the database calls' run time is (`module "Potion.db@"` in
+/// lib/Sql.potion).
+const DB_MODULE: &str = "Potion.db@";
+
+/// Whether a module implements the lib's `SqlDatabase`.
+fn implements_database(module: &Module) -> bool {
+    module.implements.iter().any(|(t, _)| matches!(t, Type::Interface(n, _) if n == crate::ast::SQL_DATABASE))
 }
 
 fn check_server(module: &Module) -> Result<Option<Type>> {
@@ -859,6 +878,12 @@ fn implement(module: &mut Module, others: &Interfaces) -> Result<Vec<(String, St
         if module.server && iname == ITERABLE {
             return Err(CompileError::new(
                 format!("a server cannot implement `Iterable`: a `for` goes over a value, and `{mine}`'s state is in its process. Give it a `call` that gives what to go over"),
+                span,
+            ));
+        }
+        if iname == crate::ast::SQL_DATABASE && !module.extern_server {
+            return Err(CompileError::new(
+                format!("`SqlDatabase` is implemented by an extern server, a package's pool of connections, and `{mine}` is a {kind}"),
                 span,
             ));
         }
@@ -1501,6 +1526,7 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
             e
         })?;
         let lets = LETS.with(|l| std::mem::take(&mut *l.borrow_mut()));
+        let reads = DB_READS.with(|r| std::mem::take(&mut *r.borrow_mut()));
         if !f.name.starts_with(EXTERN_BODY_PREFIX) {
             let assigned = ASSIGNED.with(|a| a.borrow().clone());
             for (_, names, span) in lets.into_iter().filter(|(ids, _, _)| !ids.iter().any(|i| assigned.contains(i))) {
@@ -1519,7 +1545,15 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         // Its whole `sql"..."` queries, against the schema.
         if let crate::sql::Schema::Given(known) = crate::sql::schema() {
             let params: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
-            crate::sql::check_function(&params, &mut f.body, &known, &sql_types())?;
+            // The columns of a query a call runs may have no Potion type,
+            // unless the call reads them.
+            let lenient: std::collections::HashSet<Span> = reads.iter().map(|(at, _)| *at).collect();
+            let columns = crate::sql::check_function(&params, &mut f.body, &known, &sql_types(), &lenient)?;
+            for (at, target) in &reads {
+                if let (Some(cols), Some(target)) = (columns.get(at), target) {
+                    crate::sql::read::check(&known.catalog, cols, target, &sql_types()).map_err(|m| CompileError::new(m, *at))?;
+                }
+            }
         }
         if !returns && f.ret != Type::Void {
             return Err(CompileError::new(
@@ -3964,7 +3998,12 @@ impl FnCtx<'_> {
         let span = e.span;
         let short = s.rsplit('.').next().unwrap_or(s);
         let iface = if s == self.module { Some(self.sigs) } else { self.others.get(s) };
-        let callable = |n: &str, sig: &Sig| sig.handler.is_none() && n != "start" && !n.starts_with(' ') && sig.params.first() == Some(&Type::Atom) && (sig.exported || s == self.module);
+        if DB_CALLS.contains(&f.as_str()) && implemented(s, &[], crate::ast::SQL_DATABASE).is_some() {
+            return self.db_call(e, recv, s, &f, args, scopes);
+        }
+        let callable = |n: &str, sig: &Sig| {
+            sig.handler.is_none() && n != "start" && !n.starts_with(' ') && sig.params.first().is_some_and(|t| *t == Type::Atom || *t == Type::unknown()) && (sig.exported || s == self.module)
+        };
         let Some(sig) = iface.and_then(|i| i.get(&f)).filter(|sig| callable(&f, sig)).cloned() else {
             let mut names: Vec<String> = iface.into_iter().flat_map(|i| i.iter()).filter(|(n, sig)| callable(n, sig)).map(|(n, _)| format!("`{n}`")).collect();
             names.sort();
@@ -3981,6 +4020,214 @@ impl FnCtx<'_> {
         e.kind = if s == self.module { ExprKind::Call(f, all) } else { ExprKind::RemoteCall(s.to_string(), f, all) };
         e.ty = Some(ty.clone());
         Ok(ty)
+    }
+
+    /// `db.all<User>(query)`, `db.one<T>(query)`, `db.run(query)` and
+    /// `db.transaction(work)` on an extern server that implements the lib's
+    /// `SqlDatabase`: calls of the run time (`Potion.db@`) with the server's
+    /// module, its value and, to read rows, a description of the row type.
+    fn db_call(&self, e: &mut Expr, recv: Expr, s: &str, f: &str, mut args: Vec<Expr>, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        let server = recv.ty.clone().unwrap_or_else(|| Type::Server(Box::new(Type::Struct(s.to_string(), Vec::new()))));
+        let shown_recv = match &recv.kind {
+            ExprKind::Var(v) => v.clone(),
+            _ => "App.Db".to_string(),
+        };
+        let error = sql_error_type();
+        let result = |ok: Type, err: Type| Type::union(vec![Type::Tuple(vec![Type::AtomLit("ok".into()), ok]), Type::Tuple(vec![Type::AtomLit("error".into()), err])]).map_err(|m| CompileError::new(m, span));
+        let module = Expr::new(ExprKind::Atom(crate::codegen::beam_module(s)), span);
+        if f == "transaction" {
+            let t = Type::Var("T".into());
+            let err = Type::Var("E".into());
+            let sig = Sig {
+                type_params: vec!["T".into(), "E".into()],
+                params: vec![Type::Fn(vec![server.clone()], Box::new(result(t.clone(), err.clone())?))],
+                ret: result(t, err)?,
+                pure: false,
+                exported: true,
+                external: None,
+                lib: true,
+                receives: None,
+                inline: false,
+                fields: None,
+                handler: None,
+                names: vec!["work".into()],
+                defaults: Vec::new(),
+                overloads: Vec::new(),
+                iface: None,
+                bounds: Vec::new(),
+            };
+            if args.len() != 1 {
+                return Err(CompileError::new(
+                    format!("`transaction` takes one function, which runs in the transaction and gives a `Result`: `{shown_recv}.transaction((tx) => {{ ... return Ok(...); }})`"),
+                    span,
+                ));
+            }
+            let given = self.call(&format!("{shown_recv}.transaction"), &sig, &mut args, scopes, span)?;
+            // A commit can fail on a constraint too: `Result<T, E | SqlError>`.
+            let part = |tag: &str| {
+                given.members().into_iter().find_map(|m| match m {
+                    Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit(tag.into()) => Some(ts[1].clone()),
+                    _ => None,
+                })
+            };
+            let (ok, err) = (part("ok").unwrap_or(Type::Void), part("error").unwrap_or(Type::Void));
+            let err = Type::union(vec![err, error]).map_err(|m| CompileError::new(format!("the error of this transaction's work cannot be one with a `SqlError`, which a commit may give: {m}"), span))?;
+            let ty = result(ok, err)?;
+            let all: Vec<Expr> = [module, recv].into_iter().chain(args).collect();
+            e.kind = ExprKind::ExternCall(ExternCall { module: DB_MODULE.into(), function: "transaction".into(), args: all, check: false, rust: None });
+            e.ty = Some(ty.clone());
+            return Ok(ty);
+        }
+        // The row type, for `all` and `one`.
+        let given = {
+            let mut cell = self.explicit.borrow_mut();
+            if cell.as_ref().is_some_and(|(at, _)| *at == span) { cell.take().map(|(_, ts)| ts) } else { None }
+        };
+        let target = match (f, given) {
+            ("run", None) => None,
+            ("run", Some(_)) => {
+                return Err(CompileError::new(format!("`run` takes no type arguments: it gives how many rows the statement read or wrote (use `all<T>` to read them)"), span));
+            }
+            (_, Some(mut ts)) if ts.len() == 1 => Some(ts.pop().expect("one")),
+            (_, Some(ts)) => return Err(CompileError::new(format!("`{f}` takes one type argument, the type of a row, and {} were given", ts.len()), span)),
+            (_, None) => {
+                return Err(CompileError::new(
+                    format!(
+                        "give the type of a row: `{shown_recv}.{f}<User>(sql\"...\")` reads each row as a `User`, its fields from the columns of their names, and `{shown_recv}.{f}<int>(sql\"...\")` the value of the one column"
+                    ),
+                    span,
+                ))
+            }
+        };
+        if args.len() != 1 {
+            return Err(CompileError::new(format!("`{f}` takes one query, a `sql\"...\"`"), span));
+        }
+        let query_t = self.expr_expecting(&mut args[0], Some(&sql_type()), scopes)?;
+        coerce(&sql_type(), &mut args[0], &query_t)?;
+        let literal = match &args[0].kind {
+            ExprKind::Sql(lit) if !lit.unchecked => Some(args[0].span),
+            _ => None,
+        };
+        let (ty, mut extra) = match &target {
+            None => (result(Type::Int, error)?, Vec::new()),
+            Some(t) => {
+                let (spec, read) = self.row_spec(t, span)?;
+                if let Some(at) = literal {
+                    DB_READS.with(|r| {
+                        let mut r = r.borrow_mut();
+                        if !r.iter().any(|(s, _)| *s == at) {
+                            r.push((at, Some(read)));
+                        }
+                    });
+                }
+                let ok = if f == "all" { Type::List(Box::new(t.clone())) } else { Type::union(vec![Type::Tuple(vec![Type::AtomLit("ok".into()), t.clone()]), Type::AtomLit("none".into())]).map_err(|m| CompileError::new(m, span))? };
+                (result(ok, error)?, vec![spec])
+            }
+        };
+        if target.is_none() {
+            if let Some(at) = literal {
+                DB_READS.with(|r| {
+                    let mut r = r.borrow_mut();
+                    if !r.iter().any(|(s, _)| *s == at) {
+                        r.push((at, None));
+                    }
+                });
+            }
+        }
+        let mut all: Vec<Expr> = vec![module, recv];
+        all.append(&mut args);
+        all.append(&mut extra);
+        e.kind = ExprKind::ExternCall(ExternCall { module: DB_MODULE.into(), function: f.to_string(), args: all, check: false, rust: None });
+        e.ty = Some(ty.clone());
+        Ok(ty)
+    }
+
+    /// How the run time reads each row as a `t` (see `Potion.db@` in
+    /// lib/Sql.potion), and what the query's columns are checked against.
+    fn row_spec(&self, t: &Type, span: Span) -> Result<(Expr, crate::sql::read::Target)> {
+        let atom = |a: &str| Expr::new(ExprKind::Atom(a.to_string()), span);
+        let text = |a: &str| Expr::new(ExprKind::Str(a.to_string()), span);
+        let tuple = |items: Vec<Expr>| Expr::new(ExprKind::Tuple(items), span);
+        let list = |items: Vec<Expr>| Expr::new(ExprKind::List(items), span);
+        if let Type::Var(v) = t {
+            return Err(CompileError::new(format!("a row cannot be read as a `{v}`, which may be any type: the type of a row is known where the query runs"), span));
+        }
+        if let Type::Struct(name, args) = t {
+            let iface = if name == self.module { Some(self.sigs) } else { self.others.get(name.as_str()) };
+            let sig = iface.and_then(|i| i.get(STRUCT)).ok_or_else(|| CompileError::new(format!("unknown struct `{name}`"), span))?;
+            let value = (sig.lib && (name == "Date" || name == "DateTime")) || sql_raw(t).is_some();
+            if !value {
+                let short = name.rsplit('.').next().unwrap_or(name).to_string();
+                if extern_tag(sig).is_some() {
+                    return Err(CompileError::new(format!("a row cannot be read as `{short}`, an extern struct: read it as a Potion struct"), span));
+                }
+                let bind = |ft: &Type| ft.subst(&|v| sig.type_params.iter().position(|p| p == v).map(|i| args[i].clone())).map_err(|m| CompileError::new(m, span));
+                let mut specs = Vec::new();
+                let mut fields = Vec::new();
+                for f in sig.fields.as_deref().unwrap_or_default() {
+                    let ft = bind(&f.ty)?;
+                    let inner = self.column_spec(&ft, span).map_err(|m| CompileError::new(format!("the field `{}` of `{short}` cannot be read from a column: {m}", f.name), span))?;
+                    let default = match &f.default {
+                        Some(d) => {
+                            let mut d = d.clone();
+                            let dt = self.expr(&mut d, &Scopes::new())?;
+                            coerce(&ft, &mut d, &dt)?;
+                            tuple(vec![atom("default"), d])
+                        }
+                        None => atom("required"),
+                    };
+                    specs.push(tuple(vec![text(&f.name), inner, default]));
+                    fields.push((f.name.clone(), ft, f.default.is_some()));
+                }
+                let spec = tuple(vec![atom("row"), atom(&crate::codegen::struct_atom(name)), list(specs)]);
+                return Ok((spec, crate::sql::read::Target::Row(short, fields)));
+            }
+        }
+        let inner = self.column_spec(t, span).map_err(|m| CompileError::new(format!("a row cannot be read as a `{t}`: {m}"), span))?;
+        Ok((tuple(vec![atom("value"), inner]), crate::sql::read::Target::Value(t.clone())))
+    }
+
+    /// How the run time reads a column's value as a `t`; the error is the
+    /// end of a sentence.
+    fn column_spec(&self, t: &Type, span: Span) -> std::result::Result<Expr, String> {
+        let atom = |a: &str| Expr::new(ExprKind::Atom(a.to_string()), span);
+        let text = |a: &str| Expr::new(ExprKind::Str(a.to_string()), span);
+        let tuple = |items: Vec<Expr>| Expr::new(ExprKind::Tuple(items), span);
+        let list = |items: Vec<Expr>| Expr::new(ExprKind::List(items), span);
+        let kinds = "a column is read as an `int`, `float`, `string`, `bytes`, `bool`, `Date`, `DateTime` or `Json`, atom literals (an enum), a struct that implements `SqlValue` (read by its `from_sql`), a `list` of those (an array), or an `Option` of those (NULL is `#none`)";
+        Ok(match t {
+            Type::Int | Type::Int64 => atom("int"),
+            Type::Float => atom("float"),
+            Type::String => atom("string"),
+            Type::Bytes => atom("bytes"),
+            Type::Bool => atom("bool"),
+            Type::Rec(..) if is_json(t) => atom("json"),
+            Type::AtomLit(a) => tuple(vec![atom("atoms"), list(vec![tuple(vec![text(a), atom(a)])])]),
+            Type::Union(members) if members.iter().all(|m| matches!(m, Type::AtomLit(_))) => {
+                tuple(vec![atom("atoms"), list(members.iter().filter_map(|m| if let Type::AtomLit(a) = m { Some(tuple(vec![text(a), atom(a)])) } else { None }).collect())])
+            }
+            Type::List(item) => tuple(vec![atom("list"), self.column_spec(item, span)?]),
+            Type::Struct(name, _) if (name == "Date" || name == "DateTime") && self.struct_sig(name).is_some_and(|s| s.lib) => tuple(vec![atom("record"), atom(&crate::codegen::struct_atom(name))]),
+            Type::Struct(name, _) if sql_raw(t).is_some() => {
+                let raw = sql_raw(t).expect("a SqlValue");
+                if crate::sql::option_of(&raw).is_some() {
+                    return Err(format!("its `from_sql` takes `{raw}`, and a `SqlValue`'s `Raw` cannot be an `Option` (NULL is `#none` of an `Option<{t}>`)"));
+                }
+                let stored = self.column_spec(&raw, span).map_err(|_| format!("its `from_sql` takes `{raw}`, and {kinds}"))?;
+                tuple(vec![atom("from_sql"), atom(&crate::codegen::beam_module(name)), stored])
+            }
+            Type::Interface(i, _) if i == crate::ast::SQL_VALUE => return Err(format!("a `{t}` may be any struct: read the struct the column holds")),
+            _ if crate::sql::option_of(t).is_some() => {
+                let inner = crate::sql::option_of(t).expect("an option");
+                if crate::sql::option_of(inner).is_some() {
+                    return Err(format!("an `Option` of an `Option` has two ways to be NULL"));
+                }
+                tuple(vec![atom("option"), self.column_spec(inner, span)?])
+            }
+            Type::Atom => return Err("an `atom` could be any name: give its values as atom literals, as in `#free | #pro`".into()),
+            _ => return Err(format!("{kinds}, and this is a `{t}`")),
+        })
     }
 
     /// `cache.get("tea")` on a `server<Cache>`: a `call` (waits for the
@@ -7361,6 +7608,11 @@ thread_local! {
     /// The `let`s of the function being checked: their bindings' ids, names
     /// and where they are.
     static LETS: std::cell::RefCell<Vec<(Vec<u32>, Vec<String>, Span)>> = Default::default();
+    /// The `sql"..."` literals of the function being checked that a call
+    /// runs (`App.Db.all<User>(sql"...")`), and what it reads each row as
+    /// (none for `run`): checked against the query's columns once those
+    /// are known.
+    static DB_READS: std::cell::RefCell<Vec<(Span, Option<crate::sql::read::Target>)>> = Default::default();
     /// The counters of `for (let i = 0; ...)`: a lambda reads the round's value.
     static COUNTERS: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
     /// The bindings (`Kind::Var` ids) assigned in the function being checked.
@@ -8901,6 +9153,12 @@ fn widens(expected: &Type, found: &Type, seen: &mut Vec<(Type, Type)>) -> bool {
         }
         _ => false,
     }
+}
+
+/// The lib's `SqlError`, `(#unique | ... | #read, string)` (lib/Sql.potion).
+fn sql_error_type() -> Type {
+    let kinds = ["check", "exclusion", "foreign_key", "not_null", "read", "unique"].into_iter().map(|k| Type::AtomLit(k.into())).collect();
+    Type::Tuple(vec![Type::union(kinds).expect("atoms"), Type::String])
 }
 
 /// `Result<T, string>`.

@@ -1,13 +1,39 @@
 extern module "Potion.sql@" as SqlParts {
-    unchecked function text(query: Sql): string;
+    unchecked function text(query: unknown): string;
+    unchecked function params(query: unknown): list<unknown>;
 }
 
 extern module erlang {
     unchecked function iolist_to_binary(pieces: list<string>): string;
+    // A database package's functions, called by the module the server is.
+    unchecked function apply as call_query(server: atom, name: atom, args: list<unknown>): Result<SqlRows, SqlError>;
+    unchecked function apply as call_transaction(server: atom, name: atom, args: list<unknown>): Result<unknown, unknown>;
+    unchecked function apply as call_from_sql(struct_module: atom, name: atom, args: list<unknown>): Result<unknown, string>;
+    unchecked function apply as new_struct(struct_module: atom, name: atom, fields: list<unknown>): unknown;
+    unchecked function get(key: unknown): unknown;
+    unchecked function put(key: unknown, value: unknown): unknown;
+    unchecked function erase(key: unknown): unknown;
+    unchecked function list_to_tuple(items: list<unknown>): unknown;
+    unchecked function element(n: int, items: unknown): unknown;
+    unchecked function is_record(value: unknown): bool;
+}
+extern module records {
+    unchecked function get_module(record: unknown): atom;
+}
+extern module "Potion.erlang@" as Erl {
+    unchecked function attempt(work: () => unknown): Result<unknown, (atom, unknown, unknown)>;
+    // Never returns: the failure is raised again.
+    unchecked function reraise(failure: (atom, unknown, unknown)): unknown;
 }
 
 /// Queries made with `sql"..."` (see docs/sql.md).
 module Sql {
+    /// Why a query could not be run, or its rows read: a constraint that
+    /// failed, with its name (`(#unique, "users_email_key")`; for
+    /// `#not_null`, the column's), or (`#read`) a value that is not what
+    /// the row type wants, such as one a struct's `from_sql` does not take.
+    export type SqlError = (#unique | #foreign_key | #not_null | #check | #exclusion | #read, string);
+
     /// The query's text as Postgres takes it, its parameters numbered in
     /// order: `Sql.text(sql"select name from users where id = ${id}")` is
     /// `"select name from users where id = $1"`. The values never go into
@@ -54,6 +80,248 @@ module "Potion.sql@" {
             [] -> [],
             [(#param, value), ...rest] -> [value, ...values(rest)],
             [_, ...rest] -> values(rest),
+        };
+    }
+}
+
+// The calls that run queries (`App.Db.all<User>(sql"...")`, see
+// docs/sql.md): the compiler calls these with the module of the extern
+// server that implements `SqlDatabase`, the server's value (the name its
+// process is registered under) and, to read rows, a description of the row
+// type:
+//
+//   Row   = {row, StructModule, [{Column, Value, required | {default, V}}]}
+//         | {value, Value}                  (a row of one column)
+//   Value = int | float | string | bytes | bool | json
+//         | {record, StructModule}          (`Date`, `DateTime`)
+//         | {atoms, [{Label, Atom}]}        (an enum)
+//         | {option, Value} | {list, Value}
+//         | {from_sql, StructModule, Value} (a struct that implements `SqlValue`)
+//
+// In a transaction, the process keeps the connection the package gave it
+// under `{'$potion_tx', Name}`: every query on that name in the process
+// goes through it.
+module "Potion.db@" {
+    export function all(db: atom, name: unknown, query: unknown, spec: unknown): Result<list<unknown>, SqlError> {
+        const result = erlang.call_query(db, #query, [connection(name), SqlParts.text(query), SqlParts.params(query)])?;
+        const read = reader(spec, result.columns)?;
+        return read_rows(read, result.rows, []);
+    }
+
+    export function one(db: atom, name: unknown, query: unknown, spec: unknown): Result<Option<unknown>, SqlError> {
+        const result = erlang.call_query(db, #query, [connection(name), SqlParts.text(query), SqlParts.params(query)])?;
+        const read = reader(spec, result.columns)?;
+        return match (result.rows) {
+            [] -> Ok(#none),
+            [row] -> {
+                const value = read_row(read, row)?;
+                return Ok(Ok(value));
+            },
+            more -> raise "`one` takes a query that gives at most one row, and this one gave ${List.length(more)}: add a `limit 1`, or use `all`",
+        };
+    }
+
+    export function run(db: atom, name: unknown, query: unknown): Result<int, SqlError> {
+        const result = erlang.call_query(db, #query, [connection(name), SqlParts.text(query), SqlParts.params(query)])?;
+        return Ok(result.count);
+    }
+
+    export function transaction(db: atom, name: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
+        return erlang.call_transaction(db, #transaction, [connection(name), (conn: unknown): Result<unknown, unknown> => inside(name, conn, work)]);
+    }
+
+    // The connection queries on `name` go through: the transaction's, in
+    // one, or the name itself.
+    function connection(name: unknown): unknown {
+        return match (erlang.get((#"$potion_tx", name))) {
+            #undefined -> name,
+            conn -> conn,
+        };
+    }
+
+    // Runs `work` with the transaction's connection kept for `name`, and
+    // puts back what was there before (a transaction it is inside).
+    function inside(name: unknown, conn: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
+        const key = (#"$potion_tx", name);
+        const before = erlang.put(key, conn);
+        const result = Erl.attempt(() => work(name));
+        match (before) {
+            #undefined -> erlang.erase(key),
+            _ -> erlang.put(key, before),
+        };
+        return match (result) {
+            Ok(value) -> match (value) {
+                (#ok, v) -> Ok(v),
+                (#error, e) -> Error(e),
+                _ -> raise "not a result",
+            },
+            Error(failure) -> {
+                Erl.reraise(failure);
+                raise "raised again";
+            }
+        };
+    }
+
+    // How to read each row: a struct's fields by the columns' names, or the
+    // value of the one column. `(#fields, StructModule, [(Index, Value,
+    // Column)])`, with `#none` for the index of a field read from its
+    // default, or `(#one, Value, Column)`.
+    function reader(spec: unknown, columns: list<string>): Result<unknown, SqlError> {
+        return match (spec) {
+            (#row, struct_module, fields: list<unknown>) -> {
+                const found = find_fields(fields, columns)?;
+                return Ok((#fields, struct_module, found));
+            },
+            (#value, value) -> match (columns) {
+                [column] -> Ok((#one, value, column)),
+                _ -> Error((#read, "a row of one column is read here, and the query gives ${List.length(columns)}")),
+            },
+            _ -> raise "not a row description",
+        };
+    }
+
+    function find_fields(fields: list<unknown>, columns: list<string>): Result<list<unknown>, SqlError> {
+        return match (fields) {
+            [] -> Ok([]),
+            [(column: string, value, default), ...rest] -> {
+                const here = match ((position(column, columns, 1), default)) {
+                    (Ok(i), _) -> (#at, i),
+                    (#none, (#default, v)) -> (#default, v),
+                    _ -> {
+                        return Error((#read, "the query gives no column `${column}`"));
+                    }
+                };
+                const others = find_fields(rest, columns)?;
+                return Ok([(here, value, column), ...others]);
+            },
+            _ -> raise "not a row description",
+        };
+    }
+
+    function position(column: string, columns: list<string>, i: int): Option<int> {
+        return match (columns) {
+            [] -> #none,
+            [c, ...rest] -> c == column ? Ok(i) : position(column, rest, i + 1),
+        };
+    }
+
+    function read_rows(read: unknown, rows: list<list<unknown>>, acc: list<unknown>): Result<list<unknown>, SqlError> {
+        return match (rows) {
+            [] -> Ok(List.reverse(acc)),
+            [row, ...rest] -> {
+                const value = read_row(read, row)?;
+                return read_rows(read, rest, [value, ...acc]);
+            },
+        };
+    }
+
+    function read_row(read: unknown, row: list<unknown>): Result<unknown, SqlError> {
+        return match (read) {
+            (#one, value, column: string) -> match (row) {
+                [v] -> in_column(column, read_value(value, v)),
+                _ -> Error((#read, "a row of one column is read here, and the query gave ${List.length(row)} values")),
+            },
+            (#fields, struct_module: atom, fields: list<unknown>) -> {
+                const values = read_fields(fields, erlang.list_to_tuple(row))?;
+                return Ok(erlang.new_struct(struct_module, #"$potion_new", values));
+            },
+            _ -> raise "not a row reader",
+        };
+    }
+
+    function read_fields(fields: list<unknown>, values: unknown): Result<list<unknown>, SqlError> {
+        return match (fields) {
+            [] -> Ok([]),
+            [((#default, v), _, _), ...rest] -> {
+                const others = read_fields(rest, values)?;
+                return Ok([v, ...others]);
+            },
+            [((#at, i: int), value, column: string), ...rest] -> {
+                const v = in_column(column, read_value(value, erlang.element(i, values)))?;
+                const others = read_fields(rest, values)?;
+                return Ok([v, ...others]);
+            },
+            _ -> raise "not a row reader",
+        };
+    }
+
+    function in_column(column: string, read: Result<unknown, string>): Result<unknown, SqlError> {
+        return match (read) {
+            Ok(v) -> Ok(v),
+            Error(why) -> Error((#read, "column `${column}`: ${why}")),
+        };
+    }
+
+    // A value of a column, as the type of its field wants it.
+    function read_value(spec: unknown, v: unknown): Result<unknown, string> {
+        return match ((spec, v)) {
+            ((#option, _), #none) -> Ok(#none),
+            ((#option, inner), _) -> {
+                const value = read_value(inner, v)?;
+                return Ok(Ok(value));
+            },
+            (_, #none) -> Error("it is NULL, and its field is not an `Option`"),
+            (#int, (n: int)) -> Ok(n),
+            (#float, (x: float)) -> Ok(x),
+            (#string, (text: string)) -> Ok(text),
+            (#bytes, (b: bytes)) -> Ok(b),
+            (#bool, (b: bool)) -> Ok(b),
+            (#json, _) -> Ok(v),
+            ((#record, struct_module), _) -> erlang.is_record(v) && records.get_module(v) == struct_module ? Ok(v) : Error("it is not a `${short(struct_module)}`"),
+            ((#atoms, labels: list<unknown>), (text: string)) -> label(labels, text),
+            ((#atoms, labels: list<unknown>), (a: atom)) -> label_atom(labels, a),
+            ((#list, inner), (items: list<unknown>)) -> read_list(inner, items, []),
+            ((#from_sql, struct_module: atom, raw), _) -> {
+                const stored = read_value(raw, v)?;
+                return erlang.call_from_sql(struct_module, #from_sql, [stored]);
+            },
+            _ -> Error("it is not ${kind(spec)}"),
+        };
+    }
+
+    function read_list(spec: unknown, items: list<unknown>, acc: list<unknown>): Result<list<unknown>, string> {
+        return match (items) {
+            [] -> Ok(List.reverse(acc)),
+            [item, ...rest] -> {
+                const value = read_value(spec, item)?;
+                return read_list(spec, rest, [value, ...acc]);
+            },
+        };
+    }
+
+    function label(labels: list<unknown>, text: string): Result<unknown, string> {
+        return match (labels) {
+            [] -> Error("`${text}` is not one of its field's atoms"),
+            [(t: string, a), ...rest] -> t == text ? Ok(a) : label(rest, text),
+            _ -> raise "not a label",
+        };
+    }
+
+    function label_atom(labels: list<unknown>, a: atom): Result<unknown, string> {
+        return match (labels) {
+            [] -> Error("`#${Atom.to_string(a)}` is not one of its field's atoms"),
+            [(_, b), ...rest] -> b == a ? Ok(b) : label_atom(rest, a),
+            _ -> raise "not a label",
+        };
+    }
+
+    function short(struct_module: unknown): string {
+        return match (struct_module) {
+            (a: atom) -> Option.unwrap_or(List.last(String.split(Atom.to_string(a), ".")), "struct"),
+            _ -> "struct",
+        };
+    }
+
+    function kind(spec: unknown): string {
+        return match (spec) {
+            #int -> "an `int`",
+            #float -> "a `float`",
+            #string -> "a `string`",
+            #bytes -> "`bytes`",
+            #bool -> "a `bool`",
+            (#atoms, _) -> "a label of an enum",
+            (#list, _) -> "a list",
+            _ -> "what its field wants",
         };
     }
 }

@@ -1,0 +1,9 @@
+/// What a database package's `query` gives (see `SqlDatabase`): the names
+/// of the columns, in order; the rows, each a list of its values in the
+/// order of the columns; and how many rows the statement read or wrote.
+///
+/// A value is the Potion value of its column's type (see docs/sql.md): an
+/// `int`, a `float`, a `string` (also a `numeric`'s digits, a `uuid`'s text
+/// and an enum's label), `bytes`, a `bool`, a `Date`, a `DateTime`, a
+/// `Json`, or a `list` of those for an array; NULL is `#none`.
+struct SqlRows(columns: list<string>, rows: list<list<unknown>>, count: int);

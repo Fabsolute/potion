@@ -1,0 +1,27 @@
+/// A database: what a package implements for its pool, as an extern server
+/// (see docs/sql.md), and what gives every such server `all`, `one`, `run`
+/// and `transaction`:
+///
+///     const users = App.Db.all<User>(sql"select id, name from users")?;
+///
+/// The package's functions take the SQL text (with `$1`, `$2`, ...) and the
+/// values of its parameters, and give the rows as they are; the compiler
+/// writes how to read them. `connection` is what the server's value is (the
+/// name its process is registered under) or, in a transaction, what the
+/// package gave `transaction`'s `work`.
+interface SqlDatabase for T {
+    /// Runs one statement and gives its rows. A value of a parameter is an
+    /// `int`, a `float`, a `string`, `bytes`, a `bool`, a `Date`, a
+    /// `DateTime`, a `Json` or a `list` of those, or `#none` (NULL). A
+    /// constraint that fails is an `Error` (`(#unique, "users_email_key")`);
+    /// any other failure raises.
+    function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError>;
+
+    /// Runs `work` in the calling process, in a transaction, with what the
+    /// queries of the transaction go through. When `work` gives `Ok`, the
+    /// transaction is committed and its result given; when it gives an
+    /// `Error` or raises, it is rolled back, and the error is given or the
+    /// failure raised again. A commit that fails on a constraint is an
+    /// `Error` of a `SqlError`.
+    function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown>;
+}

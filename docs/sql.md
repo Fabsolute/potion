@@ -6,10 +6,11 @@ its values are parameters, never text. There is no query builder.
 What is here now: the literal, its parameters, merging queries, the
 `[sql]` section with the schema, checking each query against the schema
 when the program is built, `extern sql` for SQL functions and types the
-schema's files do not make, and `SqlValue` for structs stored in a column,
-also as the type of a column (`type geometry(Point) as Point;`). Next come
-the calls that run queries (`App.Db.all<User>(sql"...")`). Postgres is the
-only dialect for now.
+schema's files do not make, `SqlValue` for structs stored in a column,
+also as the type of a column (`type geometry(Point) as Point;`), and the
+calls that run queries on a database package's server
+(`App.Db.all<User>(sql"...")`, see [Running queries](#running-queries)).
+Postgres is the only dialect for now.
 
 ## The schema: `[sql]`
 
@@ -179,8 +180,9 @@ module Accounts {
   `Option<Email>`, which the check sees.
 - A value of the interface, `SqlValue<string>`, goes in as the `to_sql` of
   the struct it is, found when the program runs.
-- `from_sql` reads a column back, for the calls that run queries, which
-  come next: its `Error` will make the query give an `Error`.
+- `from_sql` reads a column back, for the calls that run queries: its
+  `Error` makes the query give `Error((#read, "..."))` (see [Reading
+  rows](#reading-rows)).
 - A column of a type declared in `extern sql`, as `type inet as string;`,
   takes its own form and the structs declared for it, not others (see
   [Structs for SQL types](#structs-for-sql-types)).
@@ -266,8 +268,8 @@ Postgres would read it, without a database:
   `${tier}::tier is null`.
 - Rows written into a table must fit it (see [Writing](#writing)).
 - What the query gives is worked out: each column's name, its type, and
-  whether it can be NULL. The calls that will run queries read rows by
-  these.
+  whether it can be NULL. The calls that run queries read rows by these
+  (see [Reading rows](#reading-rows)).
 
 The samples below use a second schema file:
 
@@ -629,3 +631,196 @@ module Wrong {
     }
 }
 ```
+
+## Running queries
+
+A database is an [extern server](language.md#extern-servers) that
+implements the lib's `SqlDatabase`: a database package gives one, for its
+pool of connections, and the program runs it under a supervisor. Each such
+server has four calls:
+
+- `all<T>(query)` gives `Result<list<T>, SqlError>`, a `T` for each row;
+- `one<T>(query)` gives `Result<Option<T>, SqlError>`, for a query of at
+  most one row (more raises);
+- `run(query)` gives `Result<int, SqlError>`, how many rows the statement
+  read or wrote;
+- `transaction(work)` runs `work` in a transaction (see
+  [Transactions](#transactions)).
+
+```potion
+// A database package's server, here over a made-up library `pool` (see
+// "A database package" below).
+extern module pool {
+    unchecked function start_link(name: atom, url: string): Result<pid<void>, string>;
+    unchecked function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError>;
+    unchecked function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown>;
+}
+
+extern server Database(url: string): SqlDatabase {
+    function start(state: Database, name: atom): Result<pid<void>, string> -> pool.start_link(name, state.url);
+
+    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> ->
+        pool.query(connection, text, params);
+
+    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> ->
+        pool.transaction(connection, work);
+}
+
+struct User(id: int, name: string, email: Option<string>, tier: #free | #pro);
+
+supervisor App {
+    Database(url: Env.require("DATABASE_URL")) as Db;
+}
+
+module Users {
+    export function adults(min: int): Result<list<User>, SqlError> {
+        return App.Db.all<User>(sql"select id, name, email, tier from users where age >= ${min}");
+    }
+
+    export function count(): Result<int, SqlError> {
+        const n = App.Db.one<int>(sql"select count(*) from users")?;
+        return Ok(Option.unwrap_or(n, 0));
+    }
+
+    export function rename(id: int, name: string): Result<int, SqlError> {
+        return App.Db.run(sql"update users set name = ${name} where id = ${id}");
+    }
+}
+```
+
+### Reading rows
+
+- **A struct** is read from the columns of its fields' names: `select id,
+  name` fills `User(id: ..., name: ...)`. The order of the columns does
+  not matter, and columns no field names are left out. A field with a
+  default takes it when the query gives no column of its name.
+- **Another type**, such as `int`, a struct that implements `SqlValue` or
+  an `Option<string>`, is read from a query of one column: `one<int>(sql"
+  select count(*) from users")`.
+- A field's type is the column's Potion type (see [Types](#types)), or a
+  struct that implements `SqlValue` for it, read by its `from_sql`; for
+  a column that can be NULL (see [NULL](#null)) it is an `Option`. A
+  column that cannot be NULL may be read as an `Option` too. An enum's
+  column is read as atom literals that take all of its values, or as a
+  `string`. A column of a type with structs declared in `extern sql` is
+  read as one of those structs (the one `T` names) or as the form it is
+  stored as.
+- The compiler writes the reader for `T` at each call, as it does for
+  `Json.decode<T>`. `T` is a concrete type: not a type parameter.
+- **When the query is written in the call**, `App.Db.all<User>(sql"...")`,
+  its columns are checked against `T` when the program is built: a field
+  with no column of its name, two columns of that name, or a column of
+  another type is an error. A column that no field reads needs no Potion
+  type, and neither does one of a query given to `run`: `run(sql"update
+  ... returning created")` with a `timestamp` column builds.
+- **Otherwise** (a query that a function gives, or an `unchecked
+  sql"..."`), the rows are checked when they are read. A value that does
+  not fit, a missing column, or a `from_sql` that gives an `Error` makes
+  the call give `Error((#read, "..."))`, which names the column.
+
+```potion
+// error: this query gives no column `email` for the field `email` of `User`
+extern module pool {
+    unchecked function start_link(name: atom): Result<pid<void>, string>;
+    unchecked function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError>;
+    unchecked function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown>;
+}
+
+extern server Database(): SqlDatabase {
+    function start(state: Database, name: atom): Result<pid<void>, string> -> pool.start_link(name);
+    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> -> pool.query(connection, text, params);
+    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> pool.transaction(connection, work);
+}
+
+struct User(id: int, name: string, email: Option<string>);
+
+module Wrong {
+    export function all(db: server<Database>): Result<list<User>, SqlError> {
+        return db.all<User>(sql"select id, name from users");
+    }
+}
+```
+
+### Transactions
+
+```potion
+extern module pool {
+    unchecked function start_link(name: atom): Result<pid<void>, string>;
+    unchecked function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError>;
+    unchecked function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown>;
+}
+
+extern server Database(): SqlDatabase {
+    function start(state: Database, name: atom): Result<pid<void>, string> -> pool.start_link(name);
+    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> -> pool.query(connection, text, params);
+    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> pool.transaction(connection, work);
+}
+
+module Accounts {
+    export function birthday(db: server<Database>, id: int): Result<int, SqlError | string> {
+        return db.transaction((tx): Result<int, SqlError | string> => {
+            const n = tx.run(sql"update users set age = age + 1 where id = ${id}")?;
+            if (n == 0) {
+                return Error("no such user");    // rolled back
+            }
+            return Ok(n);
+        });
+    }
+}
+```
+
+- `work` takes the server, `tx`, of the same type as `App.Db`: its calls
+  run in the transaction. It gives a `Result<T, E>`: `Ok` commits, and an
+  `Error` rolls back, as does a `raise`, which goes on after it.
+- The call gives `Result<T, E | SqlError>`: a commit can fail on a
+  constraint too. `?` needs the lambda's return type, as in
+  `(tx): Result<int, SqlError> => ...`.
+- In the transaction, every query on that server in the same process runs
+  in it, `App.Db.all(...)` too: the process keeps the transaction's
+  connection while `work` runs. A process that `work` starts does not.
+  A transaction in a transaction is as the package makes it.
+
+### Errors
+
+A `SqlError` is `(#unique | #foreign_key | #not_null | #check |
+#exclusion | #read, string)`:
+
+- a constraint that fails, with its name: `(#unique, "users_email_key")`,
+  or for `#not_null` the column's;
+- `#read`: a row that does not fit `T` when the program runs (see
+  [Reading rows](#reading-rows)).
+
+Any other failure raises: SQL the database does not take, a lost
+connection, a timeout. A query of `one` that gives two rows raises too.
+
+### A database package
+
+A package implements `SqlDatabase` (lib/SqlDatabase.potion) for its
+server, with the library's pool as the server's process:
+
+```text
+interface SqlDatabase for T {
+    function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError>;
+    function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown>;
+}
+struct SqlRows(columns: list<string>, rows: list<list<unknown>>, count: int);
+```
+
+- `connection` is the server's value, the name the pool is registered
+  under, or in a transaction what the package gave `work`.
+- **`query`** takes the text with `$1`, `$2`, ... and the values of the
+  parameters, in order: `int`, `float`, `string`, `bytes`, `bool`, `Date`,
+  `DateTime`, `Json`, lists of those (arrays) and `#none` (NULL), as the
+  program's `to_sql`s give them. It gives the columns' names, the rows
+  (each a list of values in the order of the columns) and how many rows the
+  statement read or wrote. A value is given as its Potion type is: an
+  `int`, a `float`, a `string` (also `numeric` as its digits, `uuid` as its
+  text and an enum's label), `bytes`, a `bool`, a `Date`, a `DateTime`, a
+  `Json`, a list for an array, and `#none` for NULL. A constraint that
+  fails is an `Error` with its kind and name; anything else raises.
+- **`transaction`** runs `work` in the calling process, in a transaction,
+  with the connection its queries go through. `Ok` commits and is given;
+  an `Error` rolls back and is given; a raise rolls back and is raised
+  again. A commit that fails on a constraint is an `Error` of a `SqlError`.
+- The server exports no `all`, `one` or `run` of its own, and only extern
+  servers implement `SqlDatabase`.

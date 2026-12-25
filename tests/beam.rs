@@ -3921,6 +3921,256 @@ struct Tags(items: list<string>): SqlValue<list<string>> {
 }
 
 #[test]
+fn sql_database_calls() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    // A database package's extern server, faked: canned rows, and what it
+    // was asked kept in the process.
+    let fake = r#"extern module pg {
+    unchecked function start_link(scope: atom): Result<pid<void>, (#already_started, pid<void>)>;
+}
+extern module erlang {
+    unchecked function put(key: unknown, value: unknown): unknown;
+    unchecked function get(key: unknown): unknown;
+}
+
+/// A database that answers from canned rows, and keeps in the process
+/// what it was asked.
+extern server Fake(): SqlDatabase {
+    function start(state: Fake, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(name);
+
+    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> {
+        erlang.put(#asked, [(connection, text, params), ...Log.asked()]);
+        if (String.contains(text, "insert")) {
+            return Error((#unique, "users_email_key"));
+        }
+        if (String.contains(text, "update")) {
+            return Ok(SqlRows(columns: [], rows: [], count: 3));
+        }
+        if (String.contains(text, "count(")) {
+            return Ok(SqlRows(columns: ["count"], rows: [[2]], count: 1));
+        }
+        if (String.contains(text, "nme")) {
+            return Ok(SqlRows(columns: ["id", "nme"], rows: [[1, "Ada"]], count: 1));
+        }
+        const email = params == ["Bad"] ? "nope" : "ada@example.com";
+        return Ok(SqlRows(columns: ["id", "name", "email", "tier"], rows: [[1, "Ada", email, "pro"], [2, "Bob", #none, "free"]], count: 2));
+    }
+
+    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> {
+        const result = work((#tx, connection));
+        match (result) {
+            (#error, _) -> erlang.put(#rolled_back, true),
+            _ -> #ok,
+        };
+        return result;
+    }
+}
+
+module Log {
+    export function asked(): list<unknown> {
+        return match (erlang.get(#asked)) {
+            (xs: list<unknown>) -> xs,
+            _ -> [],
+        };
+    }
+
+    export function rolled_back(): bool -> erlang.get(#rolled_back) == true;
+
+    /// The connection the last query went through.
+    export function through(): string {
+        return match (asked()) {
+            [((#tx, _), _, _), ..._] -> "tx",
+            [(_, _, _), ..._] -> "pool",
+            _ -> "none",
+        };
+    }
+}
+"#;
+    let shop = r#"struct Email(text: string): SqlValue<string> {
+    export function to_sql(e: Email): string -> e.text;
+    export function from_sql(raw: string): Result<Email, string> ->
+        String.contains(raw, "@") ? Ok(Email(raw)) : Error("not an email: ${raw}");
+}
+
+struct User(id: int, name: string, email: Option<Email>, tier: #free | #pro, note: string = "-");
+
+supervisor App {
+    Fake() as Db;
+}
+
+module Shop {
+    function show(u: User): string {
+        const email = match (u.email) {
+            Ok(e) -> e.text,
+            #none -> "none",
+        };
+        return "${u.id} ${u.name} ${email} ${u.tier} ${u.note}";
+    }
+
+    function line(r: Result<string, SqlError>) {
+        match (r) {
+            Ok(text) -> IO.println(text),
+            Error((kind, text)) -> IO.println("error ${kind} ${text}"),
+        };
+    }
+
+    function users(name: string): Result<string, SqlError> {
+        const users = App.Db.all<User>(sql"select id, name, email, tier from users where name <> ${name}")?;
+        return Ok(String.join(List.map(users, show), ", "));
+    }
+
+    export function demo() {
+        App.start();
+        line(users("Zed"));
+        line(users("Bad"));
+        line(Result.map(App.Db.one<int>(sql"select count(*) from users"), (n) => "count ${Option.unwrap_or(n, 0)}"));
+        line(Result.map(App.Db.run(sql"update users set age = age + 1 returning seen"), (n) => "updated ${n}"));
+        line(Result.map(App.Db.run(sql"insert into users (name, age) values (${"Cy"}, 3)"), (n) => "inserted ${n}"));
+        line(Result.map(App.Db.all<User>(unchecked sql"select id, nme from users"), (us) => "${List.length(us)}"));
+        const done = App.Db.transaction((tx): Result<int, SqlError> => {
+            const n = tx.run(sql"update users set age = age + 1")?;
+            IO.println("inside: ${Log.through()}");
+            const m = App.Db.run(sql"update users set age = age + 1")?;
+            IO.println("App.Db inside: ${Log.through()}");
+            return Ok(n + m);
+        });
+        line(Result.map(done, (n) => "transaction ${n}"));
+        App.Db.run(sql"update users set age = age + 1");
+        IO.println("after: ${Log.through()}");
+        const failed = App.Db.transaction((tx): Result<int, string> => {
+            tx.run(sql"update users set age = age + 1");
+            return Error("no stock");
+        });
+        const why = match (failed) {
+            Error((text: string)) -> text,
+            Error((kind, text)) -> "${kind} ${text}",
+            Ok(_) -> "ok",
+        };
+        IO.println("${why}, rolled back: ${Log.rolled_back()}");
+        match (try App.Db.one<User>(sql"select id, name, email, tier from users")) {
+            Ok(_) -> IO.println("one row"),
+            Error((_, text)) -> IO.println(text),
+        };
+        const boom = try App.Db.transaction((tx): Result<int, SqlError> => {
+            tx.run(sql"update users set age = age + 1");
+            raise "boom";
+        });
+        App.Db.run(sql"update users set age = age + 1");
+        const raised = match (boom) {
+            Error((_, text)) -> text,
+            Ok(_) -> "no raise",
+        };
+        IO.println("${raised}, then: ${Log.through()}");
+        const nested = App.Db.transaction((tx): Result<int, SqlError> => {
+            const n = tx.transaction((inner) => inner.run(sql"update users set age = age + 1"))?;
+            const m = App.Db.run(sql"update users set age = age + 1")?;
+            return Ok(n + m);
+        });
+        line(Result.map(nested, (n) => "nested ${n}, then: ${Log.through()}"));
+    }
+}
+"#;
+    let project = out_dir("sql-database");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(project.join("potion.toml"), "[project]\nname = \"shop\"\nversion = \"0.1.0\"\n\n[sql]\ndialect = \"postgres\"\nschema = \"schema.sql\"\n").unwrap();
+    std::fs::write(project.join("schema.sql"), r#"create type tier as enum ('free', 'pro');
+create table users (
+    id bigint generated always as identity primary key,
+    name text not null,
+    email text,
+    age int not null,
+    tier tier not null default 'free',
+    seen timestamp
+);
+"#).unwrap();
+    std::fs::write(project.join("src/Fake.potion"), fake).unwrap();
+    std::fs::write(project.join("src/Shop.potion"), shop).unwrap();
+    let potion = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_potion")).args(args).current_dir(&project).stdin(std::process::Stdio::null()).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let (code, stdout, stderr) = potion(&["run", "Shop", "demo"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        stdout,
+        "1 Ada ada@example.com pro -, 2 Bob none free -\n\
+         error read column `email`: not an email: nope\n\
+         count 2\n\
+         updated 3\n\
+         error unique users_email_key\n\
+         error read the query gives no column `name`\n\
+         inside: tx\n\
+         App.Db inside: tx\n\
+         transaction 6\n\
+         after: pool\n\
+         no stock, rolled back: true\n\
+         `one` takes a query that gives at most one row, and this one gave 2: add a `limit 1`, or use `all`\n\
+         boom, then: pool\n\
+         nested 6, then: tx\n\
+         ok\n"
+    );
+    // What the call reads each row as, against the query's columns.
+    let check = |source: &str| {
+        std::fs::write(project.join("src/T.potion"), source).unwrap();
+        let (code, _, stderr) = potion(&["check"]);
+        let _ = std::fs::remove_file(project.join("src/T.potion"));
+        (code, stderr)
+    };
+    let returning = |body: &str| {
+        format!("struct Few(id: int);\nstruct Bad(id: string);\nstruct Two(id: int, name: string);\nstruct Tiers(tier: #free);\nmodule T {{\n    export function t(): unknown {{\n        return {body};\n    }}\n}}\n")
+    };
+    for (body, message) in [
+        ("App.Db.all<User>(sql\"select id, name from users\")", "this query gives no column `email` for the field `email` of `User` (it gives `id`, `name`): name one so, as in `... as email`, or give the field a default"),
+        ("App.Db.all<Few>(sql\"select u.id, v.id from users u, users v\")", "this query gives 2 columns named `id`, which the field `id` of `Few` is read from"),
+        ("App.Db.all<Bad>(sql\"select id from users\")", "the field `id` of `Bad` cannot be read from this query's column `id`: it is `int` in Potion"),
+        ("App.Db.all<Two>(sql\"select id, email as name from users\")", "the field `name` of `Two` cannot be read from this query's column `name`: it can be NULL, so it is read as an `Option<string>`"),
+        ("App.Db.all<Tiers>(sql\"select tier from users\")", "`#pro` is a value of the enum `tier` that the field does not take"),
+        ("App.Db.one<string>(sql\"select id, name from users\")", "A `string` is read from a row of one column, and this query gives 2 (it gives `id`, `name`)"),
+        ("App.Db.one<int>(sql\"select seen from users\")", "this query's column `seen` cannot be read as an `int`: a `timestamp` without a time zone has no Potion type yet"),
+        ("App.Db.all(sql\"select id from users\")", "give the type of a row: `App.Db.all<User>(sql\"...\")`"),
+        ("App.Db.run<int>(sql\"select id from users\")", "`run` takes no type arguments"),
+        ("App.Db.all<map<string, int>>(sql\"select id from users\")", "a row cannot be read as a `map<string, int>`"),
+        ("App.Db.all<atom>(sql\"select tier from users\")", "an `atom` could be any name"),
+        ("App.Db.all<SqlValue<string>>(sql\"select name from users\")", "a `SqlValue<string>` may be any struct"),
+    ] {
+        let (code, stderr) = check(&returning(body));
+        assert_eq!(code, Some(1), "{body}: {stderr}");
+        assert!(stderr.contains(message) && stderr.contains("T.potion:"), "{body}: {stderr}");
+    }
+    // Columns no call reads need no Potion type; nor do those of an
+    // `unchecked` query, read when the program runs.
+    for body in ["App.Db.run(sql\"update users set age = 1 returning seen\")", "App.Db.all<Few>(sql\"select id, seen from users\")", "App.Db.all<Few>(unchecked sql\"select id, nme from users\")"] {
+        let (code, stderr) = check(&returning(body));
+        assert_eq!(code, Some(0), "{body}: {stderr}");
+    }
+    // Who implements `SqlDatabase`, and what its server exports.
+    let server = "extern module pg {\n    unchecked function start_link(scope: atom): Result<pid<void>, (#already_started, pid<void>)>;\n}\n";
+    let database = |extra: &str| {
+        format!(
+            "{server}extern server Other(): SqlDatabase {{\n    function start(state: Other, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(name);\n    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> -> Ok(SqlRows(columns: [], rows: [], count: 0));\n    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> work(connection);\n{extra}}}\n"
+        )
+    };
+    let (code, stderr) = check(&database(""));
+    assert_eq!(code, Some(0), "{stderr}");
+    for (source, message) in [
+        (database("    export function all(db: atom): int -> 1;\n"), "`Other` implements `SqlDatabase`, which gives it `all` (`App.Db.all(...)`): give this function another name"),
+        (database("").replace("    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> work(connection);\n", ""), "`Other` implements `SqlDatabase`, so it writes"),
+        (database("").replace("query(connection: unknown,", "query(connection: atom,"), "`query` implements `SqlDatabase`, so its signature is"),
+        ("struct NotADb(n: int): SqlDatabase {\n    export function query(connection: unknown, text: string, params: list<unknown>): Result<SqlRows, SqlError> -> Ok(SqlRows(columns: [], rows: [], count: 0));\n    export function transaction(connection: unknown, work: (unknown) => Result<unknown, unknown>): Result<unknown, unknown> -> work(connection);\n}\n".to_string(), "`SqlDatabase` is implemented by an extern server, a package's pool of connections, and `NotADb` is a struct"),
+        (format!("{server}extern server Pg(): Iterable<int> {{\n    function start(state: Pg, name: atom): Result<pid<void>, (#already_started, pid<void>)> -> pg.start_link(name);\n}}\n"), "an extern server implements no interface but `SqlDatabase` yet"),
+        ("struct SqlRows(n: int);\n".to_string(), "`SqlRows` is the lib's struct of the rows a database gives (lib/SqlRows.potion): give this struct another name"),
+        ("interface SqlDatabase for T {\n    function f(x: T): int;\n}\n".to_string(), "`SqlDatabase` is the lib's interface of a database"),
+    ] {
+        let (code, stderr) = check(&source);
+        assert_eq!(code, Some(1), "{source}: {stderr}");
+        assert!(stderr.contains(message), "{source}: {stderr}");
+    }
+}
+
+#[test]
 fn sql_struct_types() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

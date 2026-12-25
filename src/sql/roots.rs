@@ -71,8 +71,10 @@ struct Walk<'b> {
 }
 
 /// Checks the whole queries of a function's body against the schema, and
-/// gives each its columns.
-pub fn check_function(params: &[&str], body: &mut [Stmt], known: &Known, types: &super::Types) -> Result<()> {
+/// gives each its columns (also as the result, by the literal's place).
+/// The columns of the literals at `lenient` may have no Potion type: a call
+/// that runs the query says which it reads.
+pub fn check_function(params: &[&str], body: &mut [Stmt], known: &Known, types: &super::Types, lenient: &std::collections::HashSet<Span>) -> Result<HashMap<Span, Vec<Output>>> {
     let mut columns: HashMap<Span, Vec<Output>> = HashMap::new();
     {
         let mut walk = Walk { frames: vec![params.iter().map(|p| (*p, Bind::Param)).collect()], consts: Vec::new(), names: HashMap::new(), roots: Vec::new() };
@@ -85,7 +87,7 @@ pub fn check_function(params: &[&str], body: &mut [Stmt], known: &Known, types: 
         }
         roots.sort_by_key(|e| (e.span.file, e.span.line, e.span.col));
         for root in roots {
-            if let Some(cols) = walk.check(root, known, types)? {
+            if let Some(cols) = walk.check(root, known, types, lenient.contains(&root.span))? {
                 columns.insert(root.span, cols);
             }
         }
@@ -93,7 +95,7 @@ pub fn check_function(params: &[&str], body: &mut [Stmt], known: &Known, types: 
     if !columns.is_empty() {
         set_columns(body, &columns);
     }
-    Ok(())
+    Ok(columns)
 }
 
 impl<'b> Walk<'b> {
@@ -390,7 +392,7 @@ impl<'b> Walk<'b> {
 
     /// Checks a whole query, each way its parts can be put together: its
     /// columns (`None`: it is not checked).
-    fn check(&self, root: &'b Expr, known: &Known, types: &super::Types) -> Result<Option<Vec<Output>>> {
+    fn check(&self, root: &'b Expr, known: &Known, types: &super::Types, lenient: bool) -> Result<Option<Vec<Output>>> {
         let mut lost = None;
         let Some(variants) = self.variants(root, 0, &mut lost)? else { return Ok(None) };
         if let Some((what, place)) = lost {
@@ -404,7 +406,7 @@ impl<'b> Walk<'b> {
         let mut columns: Option<Vec<Output>> = None;
         for v in &variants {
             let statement = Statement::new(v);
-            let outputs = check::check(&known.catalog, &statement.text, &statement.params, types)
+            let outputs = check::check(&known.catalog, &statement.text, &statement.params, types, lenient)
                 .map_err(|f| CompileError::new(f.message, statement.place(f.at, root.span)))?;
             columns = Some(match columns {
                 None => outputs,
