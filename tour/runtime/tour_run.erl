@@ -62,7 +62,7 @@ load(File) ->
     {ok, Module, Beam} = compile:forms(Forms, [binary]),
     {module, Module} = code:load_binary(Module, File, Beam).
 
-text(Reason) -> 'Potion.monitor@':'text@'(Reason).
+text(Reason) -> 'Potion.monitor@':text(Reason).
 
 %% The innermost line of the program itself.
 line(Stack) ->

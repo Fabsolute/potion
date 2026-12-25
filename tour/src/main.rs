@@ -134,6 +134,13 @@ fn check(content: &Path, ebin: PathBuf, write: bool) -> Result<(), String> {
             })
             .collect();
         let mut wrong = 0;
+        // No lesson ends in an error, but readers' programs do.
+        let failing = "module Main {\n    function f(n: int): int -> 1 / n;\n    export function main(): int -> f(0);\n}\n";
+        let shown = runner.run(failing.to_string(), program::Job::Run, ()).await.ok();
+        if !shown.as_ref().is_some_and(|o| o.error.as_deref() == Some("badarith") && o.line == Some(2)) {
+            wrong += 1;
+            eprintln!("a program that divides by zero does not give its error: {shown:?}");
+        }
         for (l, job) in jobs {
             let shown = lessons::as_text(&job.await.unwrap());
             if write {
@@ -150,6 +157,6 @@ fn check(content: &Path, ebin: PathBuf, write: bool) -> Result<(), String> {
             println!("{} lessons, all as written", tour.lessons().count());
             Ok(())
         }
-        n => Err(format!("{n} lessons differ")),
+        n => Err(format!("{n} programs differ")),
     }
 }
