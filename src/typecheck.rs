@@ -5683,7 +5683,7 @@ impl FnCtx<'_> {
             ));
         }
         if self.pure && !sig.pure && !(self.portable && NATIVE_BUILTINS.contains(&name)) {
-            let effects = ["File.", "Env."].iter().any(|m| name.starts_with(m)) || name == "DateTime.now" || name == "Date.today";
+            let effects = ["File.", "Env.", "IO."].iter().any(|m| name.starts_with(m)) || name == "DateTime.now" || name == "Date.today";
             let message = if sig.lib && effects {
                 format!("`{name}` can never be used in a pure function: it has side effects")
             } else if sig.lib {

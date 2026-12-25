@@ -1,0 +1,16 @@
+// Printing to the standard output with the lib's IO module.
+//
+//   potion run examples/Printing.potion receipt
+module Printing {
+    // `IO.println` ends the line, `IO.print` does not. Both take text, so
+    // numbers go into a string.
+    export function receipt() {
+        const items = [("tea", 30), ("coffee", 45)];
+        IO.println("Receipt");
+        for (const (name, price) in items) {
+            IO.print("- ${name}: ");
+            IO.println("${price} kr");
+        }
+        IO.println("Total: ${List.sum([(_, price) in items -> price])} kr");
+    }
+}

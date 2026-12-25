@@ -1,0 +1,17 @@
+extern module io {
+    unchecked function put_chars(text: string): #ok;
+}
+
+/// Printing to the standard output. Both functions take text; put another
+/// value into a string first: `IO.println("${count} cups")`.
+module IO {
+    /// Prints `text` as it is.
+    export function print(text: string) {
+        io.put_chars(text);
+    }
+
+    /// Prints `text` and ends the line.
+    export function println(text: string) {
+        io.put_chars("${text}\n");
+    }
+}
