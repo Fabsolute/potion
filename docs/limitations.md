@@ -14,7 +14,7 @@ Potion is young. Things that do not exist yet:
 - Guards can only call the lib functions the BEAM allows in guards
   (`List.length`, `Map.size`, ...), not other functions.
 - No generic union operations: a union value is taken apart with `match`,
-  `?` or `let ... else`.
+  `?`, `??` or `let ... else`.
 - `atom`, `string`, `bytes` and lists only support `==` and `!=` as
   operators; the rest is the [lib](language.md#the-lib) (`List`, `Map`,
   `String`, `Bytes`, ...) or Erlang and Elixir functions through `extern`.

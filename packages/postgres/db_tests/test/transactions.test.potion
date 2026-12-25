@@ -18,7 +18,7 @@ module TransactionsTest {
 
     function add(name: string, age: int = 30): Result<int, SqlError> {
         const id = App.Db.one<int>(sql"insert into users (name, email, age) values (${name}, ${"${name}@example.com"}, ${age}) returning id")?;
-        return Ok(Option.unwrap_or(id, 0));
+        return Ok(id ?? 0);
     }
 
     function names(): list<string> -> match (App.Db.all<string>(sql"select name from users order by name")) {
@@ -71,7 +71,7 @@ module TransactionsTest {
             tx.run(sql"insert into users (name, age) values ('ada', 1)")?;
             // `App.Db` is in the transaction too, in this process.
             const n = App.Db.one<int>(sql"select count(*) from users")?;
-            return Ok(Option.unwrap_or(n, 0));
+            return Ok(n ?? 0);
         });
         assert kept == Ok(1);
         const undone = App.Db.transaction((tx): Result<int, SqlError | string> => {

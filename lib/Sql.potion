@@ -328,7 +328,7 @@ module "Potion.db@" {
 
     function short(struct_module: unknown): string {
         return match (struct_module) {
-            (a: atom) -> Option.unwrap_or(List.last(String.split(Atom.to_string(a), ".")), "struct"),
+            (a: atom) -> List.last(String.split(Atom.to_string(a), ".")) ?? "struct",
             _ -> "struct",
         };
     }

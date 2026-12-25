@@ -73,7 +73,7 @@ module Greet {
     }
 
     export function greet(name: string, visits: int, rate: float, nick: Option<string>): string {
-        const shown = Option.unwrap_or(nick, name);
+        const shown = nick ?? name;
         return "Hello ${shown}! Visit ${visits + 1} on a ${day(visits)}, ${rate * 100.0}% done, ${visits > 3}";
     }
 }
@@ -88,7 +88,7 @@ module Greet {
   its name (`#ok` as `ok`), and so does a union of atoms
   (`#weekday | #weekend`).
 - Any other type is an error: a union such as `int | #none` or
-  `Option<T>` (take it apart with `match` or `Option.unwrap_or` first),
+  `Option<T>` (take it apart with `match` or `??` first),
   a struct (nothing is called by itself: write `${order.to_string()}`),
   lists, tuples, maps, `bytes`, `pid`, `server`, `ref`, functions, `void`
   and type parameters.
@@ -203,7 +203,7 @@ module Listen {
     }
 
     export function port(options: Options): int {
-        return Keyword.get(options, #port) |> Option.unwrap_or(80);
+        return Keyword.get(options, #port) ?? 80;
     }
 
     export function ipv4(): bool {
@@ -731,7 +731,7 @@ module Orders {
   `load_cart(find_user(id)?)?`.
 - `?` needs a type with an `(#ok, T)` or a `#ok` member. It cannot be used in
   a `void` function (it would have nowhere to return the error), on the
-  right of `&&`/`||`, in a guard, in a `match` arm's
+  right of `&&`, `||` or `??`, in a guard, in a `match` arm's
   value, or in a side of `c ? a : b`; compute the value in a `let` first. The values in a statement that
   come before a `?` are computed first, so the order of evaluation stays
   left to right.
@@ -787,7 +787,7 @@ module Shapes {
   shape is the type), no block, no defaults and no clauses.
 - The shape is made of tuples, lists (`[head, ...tail]`), maps with
   constant keys, structs (`User(name: n)`), constants, the parameters and
-  other patterns: no operators, calls, `match` or `c ? a : b`. A pattern
+  other patterns: no operators, calls, `match`, `c ? a : b` or `??`. A pattern
   cannot come back to itself, directly or through other patterns; a
   [recursive type](#recursive-types) can be written with one:
   `type Tree = Node(Tree, Tree) | #leaf;`.
@@ -2649,6 +2649,7 @@ From lowest to highest precedence:
 | `&&` | short-circuit |
 | `== !=` | any two values of the same type (lists, tuples and maps compare by value) |
 | `< <= > >=` | numbers |
+| `??` | a default for a missing value; right-associative (see below) |
 | `\|>` | pipe: `x \|> f(a)` is `f(x, a)` (see below) |
 | `\|` | bit or, on `int` and `int64` (see [bit operations](#bit-operations)) |
 | `^` | bit exclusive or |
@@ -2704,6 +2705,61 @@ module Shipping {
   condition, not in the two sides (as in a `match` arm's value).
 - A `{` on a side is a map, never a block. It works inside `${...}` and in
   pure functions, not in guards or patterns; there is no form with a pattern.
+
+### The default `a ?? b`
+
+```potion
+module Settings {
+    export function port(): int {
+        const text = Env.get("PORT") ?? "8080";
+        return Int.parse(text) ?? 8080;
+    }
+
+    export function name(options: map<string, string>): string {
+        return Map.get(options, "name") ?? Env.get("NAME") ?? "guest";
+    }
+
+    export pure function limit(n: int | #none): int -> n ?? 100;
+}
+```
+
+- `a ?? b` is the value of `a`, or `b` when `a` has none. `b` is evaluated
+  only then, where `Option.unwrap_or(a, b)` always evaluates it.
+- When the type of `a` has an `Ok(T)` member (`Option`, `Result`), the value
+  is the `T`, and everything else (`#none`, `Error(...)`) is no value. The
+  reason of an `Error` is dropped: use `match` where it matters. When it has
+  no `Ok(T)`, it needs a `#none` member, and only that is no value:
+
+  | `a` | the value | `b` runs on |
+  |---|---|---|
+  | `Option<int>` | `5` of `Ok(5)` | `#none` |
+  | `Result<int, string>` | `5` of `Ok(5)` | `Error(...)` |
+  | `int \| #none` | `5` as it is | `#none` |
+
+- `false`, `0`, `""` and `[]` are values. When `b` could never run, it is a
+  compile error. So is `m["tea"] ?? 0`: a missing key raises `badkey`, and
+  `Map.get(m, "tea") ?? 0` is what to write.
+- `b` may be `raise "..."`: `find_user(id) ?? raise "no such user"`. It
+  cannot be a `return` (use `let ... else`), and a `?` that unwraps cannot
+  be in it, only in `a`.
+- The type is the expected type when there is one, otherwise the type both
+  sides fit in, as for `c ? a : b`: `Map.get(m, "name") ?? #anonymous` is a
+  `string | #anonymous`. A list, map or lambda in `b` takes its type from
+  `a`: `Map.get(carts, id) ?? []`.
+- When `b` has an `Ok(...)` member itself, the `Ok` of `a` stays:
+  `in_cache(id) ?? in_database(id)`, with an `Option` on both sides, is the
+  first one found, still an `Option`.
+- It groups to the right, and binds tighter than comparisons and looser than
+  `|>`: `Int.parse(s) ?? 0 > 3` is `(Int.parse(s) ?? 0) > 3`, and
+  `s |> Int.parse() ?? 0` is `(s |> Int.parse()) ?? 0`. `try f() ?? 0` is
+  `(try f()) ?? 0`. Arithmetic, bit operators and `|>` right after `b` are a
+  compile error, since `count ?? 0 + 1` reads both ways: write
+  `(count ?? 0) + 1` or `count ?? (0 + 1)`.
+- `??` is always this operator, with or without spaces around it. To unwrap
+  twice, write `(f()?)?`.
+- It works inside `${...}` and in pure functions, not in guards, patterns or
+  constants. A `a ?? b` whose value is not used is an error, unless `b` is
+  `raise "..."`. There is no `??=`.
 
 ### The pipe `|>`
 
@@ -3877,7 +3933,7 @@ module LibTour {
 | `Regex` | `matches(text, re)`: `bool`; `find(text, re)`: `Option<string>`; `find_all(text, re)`: `list<string>`; `replace(text, re, with)`, `split(text, re)`; `captures(text, re)`: `Option<list<string>>`; `parse(pattern, flags = "")`: `Option<regex>` (see [regular expressions](#regular-expressions)) |
 | `Sql` | `text(query)`: `string`, a `sql"..."` query's text for Postgres, its parameters numbered (see [SQL queries](sql.md)) |
 | `Keyword` | on a [keyword list](#keyword-lists), with an atom literal key: `get(options, #key)`: `Option<V>`; `get_all(options, #key)`: `list<V>`; `has(options, #key)`: `bool` |
-| `Option` | `unwrap_or(o, default)`, `map(o, f)` |
+| `Option` | `unwrap_or(o, default)` (as a function value; otherwise `o ?? default`), `map(o, f)` |
 | `Result` | `map(r, f)`, `map_error(r, f)`, `unwrap_or(r, default)` |
 
 - Functions that may find no value return an `Option` instead of raising.

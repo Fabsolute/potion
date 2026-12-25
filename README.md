@@ -107,7 +107,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Idle.potion](examples/Idle.potion) | `idle_timeout` on servers opened per key, `terminate`, a kept handle opening the server again |
 | [examples/Try.potion](examples/Try.potion) | `raise` and `try`, `try ...?`, a failed server call caught |
 | [examples/Bytes.potion](examples/Bytes.potion) | `bytes[...]`: building and reading packets, sizes from earlier segments (computed too), `while (const ...)` over a stream, file kinds by their first bytes, `u4`/`u32le`/`f32` |
-| [examples/Interpolation.potion](examples/Interpolation.potion) | `"Hello ${name}"`: numbers, atoms, `?` and calls inside, a struct's own `to_string`, `Option.unwrap_or` first, `\${` |
+| [examples/Interpolation.potion](examples/Interpolation.potion) | `"Hello ${name}"`: numbers, atoms, `?` and calls inside, a struct's own `to_string`, `??` first, `\${` |
 | [examples/Recursive.potion](examples/Recursive.potion) | Recursive types: a JSON value, a generic tree, `pid<Msg>` inside `Msg`, a folder of items |
 | [examples/Arguments.potion](examples/Arguments.potion) | default parameter values (`greeting: string = "Hello"`) and named arguments (`greet("Ada", punctuation: "?")`), in pipes, as function values, on structs and servers |
 | [examples/Clauses.potion](examples/Clauses.potion) | functions as clauses: a signature `function classify(n: int): atom;` then `function classify(0) -> #zero;`, guards, in structs and servers; typed clauses (`double(n: int): int` and `double(x: float): float`); `-> value;` bodies |
@@ -138,6 +138,7 @@ cd ../application && potion repl             # the prompt, with the application 
 | [examples/Annotations.potion](examples/Annotations.potion) | annotations: `@annotation<(..., Request) => Reply>` and `@annotation<Field>` functions, written as `@Shop.get("/orders/{id}")` on a struct's functions and `@Shop.column("created_at")` on a field; `@deprecated("...")`; read back with `annotations<Route, (..., Request) => Reply>(controller)`, each route's `r.value.path` and `r.call({"id": "7"}, req)` |
 | [examples/Pipes.potion](examples/Pipes.potion) | the pipe `\|>` and its `_` placeholder |
 | [examples/Conditional.potion](examples/Conditional.potion) | the conditional `c ? a : b`: chains, `raise` on a side, `?` in the condition, in lambdas, `${...}` and pure functions |
+| [examples/Fallbacks.potion](examples/Fallbacks.potion) | `a ?? b`: a default for `#none` or an `Error`, chains, `raise` on the right, `try f() ?? 0`, in a pure function |
 | [examples/Inline.potion](examples/Inline.potion) | `inline` functions |
 | [examples/Servers.potion](examples/Servers.potion) | servers (`gen_server`): `call`, `cast`, `receive`, `init`, `timeout`, `start`, `server<T>` as a `pid` |
 | [examples/Defaults.potion](examples/Defaults.potion) | default type arguments: `type Response<T, E = string>`, `struct Page<T, Meta = string>` |

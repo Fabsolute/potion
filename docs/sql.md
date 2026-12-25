@@ -680,7 +680,7 @@ module Users {
 
     export function count(): Result<int, SqlError> {
         const n = App.Db.one<int>(sql"select count(*) from users")?;
-        return Ok(Option.unwrap_or(n, 0));
+        return Ok(n ?? 0);
     }
 
     export function rename(id: int, name: string): Result<int, SqlError> {

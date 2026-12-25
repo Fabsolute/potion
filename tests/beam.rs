@@ -12828,6 +12828,112 @@ fn file_and_path() {
 }
 
 #[test]
+fn default_operator() {
+    if !have_erlang() {
+        eprintln!("skipping: erl not found");
+        return;
+    }
+    let shared = r#"
+    export PURE function limit(n: int | #none): int -> n ?? 100;
+    export PURE function mix(n: int | string | #none): int | string -> n ?? "no";
+    export PURE function first(a: Option<int>, b: Option<int>): Option<int> -> a ?? b;
+    export PURE function deep(a: Option<int>, b: Result<int, string>, c: int | #none): int -> a ?? b ?? c ?? 0 > 3 ? 1 : 2;
+    export PURE function must(a: Option<float>): float -> a ?? raise "none";
+    export PURE function wide(a: Option<float>): float -> a ?? 0;
+    export PURE function lists(a: Option<list<int>>): list<int> { const xs = a ?? []; return [9, ...xs]; }
+    export PURE function either<T>(a: Option<T>, b: T): T -> a ?? b;
+    export PURE function used(a: Option<int>, b: Option<string>): (int, string) -> (either(a, 1), either(b, "b"));
+    export PURE function each(xs: list<Option<int>>): list<int> -> List.map(xs, (x) => x ?? -1);
+    export PURE function tried(x: Result<Option<int>, string>): Result<int, string> { const n = x? ?? 5; return Ok(n + (1)); }
+    export PURE function big(a: Option<int>): int -> (a ?? 3) * 4611686018427387904;
+    export PURE function text(n: Option<string>, m:int|#none): string -> "Hi ${n??"guest"} ${m??0}";
+    export PURE function falsy(a: bool | #none, b: Option<string>): (bool, string) -> (a ?? true, b ?? "x");
+"#;
+    let calls = [
+        ("limit", "[none]"), ("limit", "[0]"), ("mix", "[none]"), ("mix", "[4]"), ("mix", "[<<\"a\">>]"),
+        ("first", "[none, {ok, 1}]"), ("first", "[{ok, 2}, none]"), ("first", "[none, none]"),
+        ("deep", "[none, {error, <<>>}, 7]"), ("deep", "[none, {error, <<>>}, none]"), ("deep", "[none, {ok, 9}, none]"), ("deep", "[{ok, 1}, {ok, 9}, 9]"),
+        ("must", "[{ok, 1.5}]"), ("must", "[none]"), ("wide", "[none]"), ("lists", "[none]"), ("lists", "[{ok, [1]}]"),
+        ("used", "[none, none]"), ("used", "[{ok, 4}, {ok, <<\"c\">>}]"), ("each", "[[none, {ok, 3}]]"),
+        ("tried", "[{ok, none}]"), ("tried", "[{ok, {ok, 1}}]"), ("tried", "[{error, <<\"e\">>}]"),
+        ("big", "[none]"), ("big", "[{ok, 1 bsl 70}]"), ("text", "[none, none]"), ("text", "[{ok, <<\"A\">>}, 3]"), ("falsy", "[false, {ok, <<>>}]"),
+    ];
+    let calls = calls.iter().map(|(f, a)| format!("{{'{f}', {a}}}")).collect::<Vec<_>>().join(", ");
+    let same = format!(
+        "begin [] = [{{F, A, X, Y}} || {{F, A}} <- [{calls}], R <- [fun(M) -> try apply(M, F, A) catch C:E -> {{C, E}} end end], X <- [R('Potion.DefP')], Y <- [R('Potion.DefB')], X =/= Y], true end"
+    );
+    let source = |name: &str, pure: &str| format!("module {name} {{ {} }}", shared.replace("PURE ", pure));
+    let ordinary = "module DefO {\n\
+        function price(n: int): int -> n > 3 ? raise \"x\" : n;\n\
+        export function tried(n: int): int -> try price(n) ?? 0;\n\
+        export function checked(a: Option<int>): int { same(a) ?? raise \"no\"; return a??3; }\n\
+        function same(a: Option<int>): Option<int> -> a;\n\
+        inline function or_one(a: Option<int>): int -> a ?? 1;\n\
+        export function inlined(a: Option<int>, b: Option<int>): int -> b ?? or_one(a);\n\
+        export function lazy(a: Option<int>): int -> a ?? price(9);\n\
+        export function named(m: map<string, string>): string | #anonymous { const who = Map.get(m, \"name\") ?? #anonymous; return who; }\n\
+        export function called(f: Option<(int) => int>): int { const g = f ?? (x) => x + 1; return g(1); }\n\
+        export function piped(s: string): int -> s |> Int.parse() ?? -1;\n\
+        export function assigned(a: int | #none): int { let port = a; port = port ?? 80; return port ?? 1; }\n\
+    }\n";
+    for mode in ALL_MODES {
+        let dir = out_dir(&format!("default-{mode:?}"));
+        let options = potion::Options { beam_fallback: mode != Mode::Native, no_nif: mode == Mode::BeamOnly, ..Default::default() };
+        build_bodies(&[("DefP.potion", &source("DefP", "pure "))], &options, &dir);
+        build_bodies(&[("DefB.potion", &source("DefB", "")), ("DefO.potion", ordinary), ("Fallbacks.potion", &read_example("Fallbacks.potion"))], &options, &dir);
+        assert_erlang(
+            &dir,
+            &[
+                &same,
+                "'Potion.DefP':falsy(false, {ok, <<>>}) =:= {false, <<>>}",
+                "'Potion.DefP':first(none, {ok, 1}) =:= {ok, 1}",
+                "'Potion.DefP':deep(none, {error, <<>>}, 7) =:= 1",
+                "['Potion.DefO':tried(N) || N <- [2, 9]] =:= [2, 0]",
+                "'Potion.DefO':checked({ok, 1}) =:= 1",
+                "(try 'Potion.DefO':checked(none) catch error:E -> E end) =:= <<\"no\">>",
+                "['Potion.DefO':inlined(A, B) || {A, B} <- [{none, none}, {{ok, 5}, none}, {{ok, 5}, {ok, 6}}]] =:= [1, 5, 6]",
+                "'Potion.DefO':lazy({ok, 1}) =:= 1",
+                "'Potion.DefO':named(#{}) =:= anonymous",
+                "'Potion.DefO':called(none) =:= 2",
+                "['Potion.DefO':piped(S) || S <- [<<\"7\">>, <<\"x\">>]] =:= [7, -1]",
+                "'Potion.DefO':assigned(none) =:= 80",
+                "'Potion.Fallbacks':demo() =:= [<<\"port 4000, 80, 8080\">>, <<\"ace, Ada, guest\">>, <<\"limit 100, 0\">>, <<\"tea 2.5, cola 0.0\">>, <<\"found coffee, nothing\">>, <<\"free delivery\">>, <<\"45 with delivery, code TEA10\">>, <<\"5 with delivery, code none\">>]",
+            ],
+        );
+    }
+}
+
+#[test]
+fn default_operator_errors() {
+    let mut wrong = Vec::new();
+    for (code, want) in [
+        ("function f(m: map<string, int>): int -> m[\"tea\"] ?? 0;", "write `Map.get(m, \"tea\") ?? 0`"),
+        ("function f(m: map<atom, map<atom, int>>): int -> m.tea.cup ?? 0;", "write `Map.get(m.tea, #cup) ?? 0`"),
+        ("function f(m: int): int -> m ?? 0;", "the right side of this `??` can never run: `int` has no `#none` or `Ok(...)` member"),
+        ("function f(m: #ok | (#error, string)): int -> m ?? 0;", "has no `#none` or `Ok(...)` member"),
+        ("function f(m: #none): int -> m ?? 1;", "never has a value: it is `#none`"),
+        ("function f(m: Option<int>): int { let x = g(m)??; return 1; }", "`??` needs a value after it, the one to use when there is none on its left: `g(m) ?? 0` (to unwrap twice, write `(g(m)?)?`)"),
+        ("function f(m: int | #none): int { let port = m; port ??= 80; return 1; }", "there is no `??=`: write `port = port ?? ...;`"),
+        ("function f(m: int | #none): int { return m ?? return 3; }", "to leave the function, write `let Ok(x) = ... else"),
+        ("function f(m: Option<int>, n: Option<int>): Option<int> { return Ok(m ?? n?); }", "`?` cannot be used here (on the right of `&&`, `||` or `??`"),
+        ("function f(count: Option<int>): int -> count ?? 0 + 1;", "`+` after `??` needs parentheses: write `(count ?? 0) + 1` or `count ?? (0 + 1)`"),
+        ("function f(m: Option<int>): int -> m ?? 1 |> Int.abs();", "write `(m ?? 1) |> Int.abs()` or `m ?? (1 |> Int.abs())`"),
+        ("function f(m: Option<int>): int -> m ?? 1 << 2;", "`<<` after `??` needs parentheses"),
+        ("function f(m: Option<int>): int { m ?? 1; return 1; }", "`a ?? b` gives a value, and this one is not used"),
+        ("function f(xs: Option<list<int>>): list<int> { const a = xs ?? [\"a\"]; return []; }", "the two sides of this `??` give values of types that cannot be told apart at run time: `list<int>`, `list<string>`"),
+        ("function f(m: Option<int>): int -> match (m) { Ok(n) if (m ?? 0) > 1 -> 1, _ -> 2 };", "a guard cannot use `??`"),
+        ("function f(m: Option<int>): int -> m ?? IO.println(\"x\");", "gives no value (`void`)"),
+        ("function f(): int -> A; const A = #none ?? 3;", "a constant's value cannot use `??`"),
+    ] {
+        let message = compile_error(&[("M.potion", &format!("module M {{ export {code} }}"))], &potion::Options::default());
+        if !message.contains(want) {
+            wrong.push(format!("{code}\n  {message}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
 fn conditional_example() {
     if !have_erlang() {
         eprintln!("skipping: erl not found");

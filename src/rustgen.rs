@@ -3042,6 +3042,7 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                 conv(&y, &it, &ret)
             )
         }
+        ExprKind::Default(..) => unreachable!("a `match` by now"),
         ExprKind::Raise(text) => format!("{{ return Err(Fb::Raise({})); }}", expr(cx, text)),
         ExprKind::Str(t) => format!("Str::lit({t:?}.as_bytes())"),
         // `bytes[u8(1), u16(n), ...body]`, segment by segment; a number that

@@ -33,7 +33,7 @@ module KeywordLists {
 
     // `Keyword.get(options, #port)` is an `Option<int>`: the first one.
     function port(options: Options): int {
-        return Keyword.get(options, #port) |> Option.unwrap_or(80);
+        return Keyword.get(options, #port) ?? 80;
     }
 
     export function demo(): (string, Options, bool, list<atom | string>, (int, int, bool)) {

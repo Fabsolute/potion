@@ -3412,6 +3412,8 @@ impl FnCtx<'_> {
             Ok(self.match_expr(e, scopes, mode)?.0)
         } else if let (ExprKind::Cond(..), Mode::Value(expected)) = (&e.kind, &mode) {
             self.cond_expr(e, expected.as_ref(), scopes)
+        } else if let (ExprKind::Default(..), Mode::Value(expected)) = (&e.kind, &mode) {
+            self.default_expr(e, expected.as_ref(), scopes)
         } else {
             self.expr(e, scopes)
         }
@@ -3431,6 +3433,9 @@ impl FnCtx<'_> {
         if matches!(e.kind, ExprKind::Cond(..)) {
             return self.cond_expr(e, None, scopes);
         }
+        if matches!(e.kind, ExprKind::Default(..)) {
+            return self.default_expr(e, None, scopes);
+        }
         // `decode(text)`, `decode` as a value: a function of another
         // module, by a `use` line, unless a variable or this module's
         // function has the name.
@@ -3442,7 +3447,7 @@ impl FnCtx<'_> {
             }
         }
         let ty = match &mut e.kind {
-            ExprKind::Match(..) | ExprKind::Cond(..) => unreachable!(),
+            ExprKind::Match(..) | ExprKind::Cond(..) | ExprKind::Default(..) => unreachable!(),
             // An argument of a pattern used as a value (see `crate::patterns`):
             // checked against its parameter's type, then the value itself.
             ExprKind::Typed(..) => {
@@ -6052,7 +6057,7 @@ impl FnCtx<'_> {
         }
         if !self.try_ok.get() {
             return Err(CompileError::new(
-                "`?` cannot be used here (on the right of `&&`/`||`, in a guard, in a `match` arm's value or in a side of `c ? a : b`): compute it in a `let` first",
+                "`?` cannot be used here (on the right of `&&`, `||` or `??`, in a guard, in a `match` arm's value or in a side of `c ? a : b`): compute it in a `let` first",
                 span,
             ));
         }
@@ -6704,6 +6709,114 @@ impl FnCtx<'_> {
         Ok(ty)
     }
 
+    /// `a ?? b`: a `match` on `a`. With an `Ok(T)` member its value is the
+    /// `T`, and all else is no value; without one, `#none` is. When `b` may
+    /// be an `Ok(..)` itself, `a` stays as it is: the first one found.
+    fn default_expr(&self, e: &mut Expr, expected: Option<&Type>, scopes: &Scopes) -> Result<Type> {
+        let span = e.span;
+        let ExprKind::Default(mut a, mut b) = std::mem::replace(&mut e.kind, ExprKind::Bool(false)) else { unreachable!() };
+        // `m["tea"] ?? 0`: a missing key raises.
+        let read = match &a.kind {
+            ExprKind::Index(m, k) => Some((m.clone(), k.written())),
+            ExprKind::Field(m, k) => Some((m.clone(), Some(format!("#{k}")))),
+            _ => None,
+        };
+        let t = self.expr(&mut a, scopes)?;
+        let at = t.unfold();
+        let is_ok = |m: &Type| matches!(m, Type::Tuple(ts) if ts.len() == 2 && ts[0] == Type::AtomLit("ok".into()));
+        let none = Type::AtomLit("none".into());
+        let members: Vec<Type> = at.members().to_vec();
+        let wraps = members.iter().any(is_ok);
+        let gone = |m: &Type| if wraps { !is_ok(m) } else { *m == none };
+        let there: Vec<Type> = members.iter().filter(|m| !gone(m)).cloned().collect();
+        if there.len() == members.len() {
+            let mut hint = String::new();
+            if let Some((m, key)) = read {
+                if matches!(self.expr(&mut m.clone(), scopes), Ok(Type::Map(..))) {
+                    let (map, key) = (m.written().unwrap_or_else(|| "m".into()), key.unwrap_or_else(|| "key".into()));
+                    let or = b.written().unwrap_or_else(|| "...".into());
+                    hint = format!(". A missing key raises `badkey`; write `Map.get({map}, {key}) ?? {or}`");
+                }
+            }
+            let message = if wraps { format!("`{t}` always has a value") } else { format!("`{t}` has no `#none` or `Ok(...)` member, so it always is a value") };
+            return Err(CompileError::new(format!("the right side of this `??` can never run: {message}{hint}"), a.span));
+        }
+        if there.is_empty() {
+            return Err(CompileError::new(format!("the left side of this `??` never has a value: it is `{t}`"), a.span));
+        }
+        let union = |ts: Vec<Type>| Type::union(ts).map_err(|m| CompileError::new(format!("`??` on `{t}`: {m}"), span));
+        let values = |ms: &[Type]| ms.iter().map(|m| match m { Type::Tuple(ts) if wraps => ts[1].clone(), m => m.clone() }).collect::<Vec<_>>();
+        let value = union(values(&there))?;
+        let other = if b.raises() {
+            self.raise(&mut b, scopes)?;
+            None
+        } else {
+            let before = self.try_ok.replace(false);
+            // A literal or a function takes its type from the left side, if
+            // it can.
+            let literal = matches!(b.kind, ExprKind::List(_) | ExprKind::ListCons(..) | ExprKind::ListConcat(..) | ExprKind::Map(_) | ExprKind::Tuple(_) | ExprKind::Lambda(_))
+                || self.takes_expected(&b, scopes);
+            let hinted = if expected.is_none() && literal {
+                let mut probe = b.clone();
+                let r = self.expr_expecting(&mut probe, Some(&value), scopes);
+                r.ok().map(|t| {
+                    b = probe;
+                    t
+                })
+            } else {
+                None
+            };
+            let r = match hinted {
+                Some(t) => Ok(t),
+                None => self.expr_expecting(&mut b, expected, scopes),
+            };
+            self.try_ok.set(before);
+            let r = r?;
+            if r == Type::Void {
+                return Err(CompileError::new("the right side of this `??` gives no value (`void`)", b.span));
+            }
+            Some(r)
+        };
+        let keep = wraps && other.as_ref().is_some_and(|t| t.unfold().members().iter().any(is_ok));
+        // The value of `a`, under a name no program can write.
+        let name = crate::ast::DEFAULT_VALUE.to_string();
+        let bound = if keep { union(there)? } else { value };
+        let whole = Pattern::Name(name.clone(), span);
+        let ok = |p: Pattern| Pattern::Tuple(vec![Pattern::Literal(Expr::new(ExprKind::Atom("ok".into()), span)), p], span);
+        let (mut first, mut rest) = match (wraps, keep) {
+            (true, true) => (Pattern::As(Box::new(ok(Pattern::Skip)), name.clone(), span), Pattern::Skip),
+            (true, false) => (ok(whole), Pattern::Skip),
+            (false, _) => (Pattern::Typed(Box::new(whole), bound.clone(), span), Pattern::Literal(Expr::new(ExprKind::Atom("none".into()), b.span))),
+        };
+        for p in [&mut first, &mut rest] {
+            self.bind_pat(p, &t, scopes)?;
+        }
+        let mut found = Expr::new(ExprKind::Var(name), span);
+        found.ty = Some(bound.clone());
+        let ty = match (expected, &other) {
+            (Some(want), _) => {
+                coerce(want, &mut found, &bound)?;
+                if let Some(t) = &other {
+                    coerce(want, &mut b, t)?;
+                }
+                want.clone()
+            }
+            (None, None) => bound,
+            (None, Some(other)) => join(&mut [&mut found, &mut *b], &[bound.clone(), other.clone()], false).map_err(|_| {
+                CompileError::new(format!("the two sides of this `??` give values of types that cannot be told apart at run time: `{bound}`, `{other}`"), span)
+            })?,
+        };
+        let arm = |pattern, body, span| MatchArm { pattern, assignable: false, guard: None, body: ArmBody::Expr(body), span };
+        let other_span = b.span;
+        let mut arms = vec![arm(first, found, span), arm(rest, *b, other_span)];
+        if !wraps {
+            arms.reverse();
+        }
+        e.kind = ExprKind::Match(a, arms);
+        e.ty = Some(ty.clone());
+        Ok(ty)
+    }
+
     fn match_expr(&self, e: &mut Expr, scopes: &mut Scopes, mode: Mode) -> Result<(Type, bool)> {
         let span = e.span;
         let ExprKind::Match(value, arms) = &mut e.kind else { unreachable!() };
@@ -7295,6 +7408,7 @@ impl FnCtx<'_> {
     fn expr_expecting(&self, e: &mut Expr, expected: Option<&Type>, scopes: &Scopes) -> Result<Type> {
         match e.kind {
             ExprKind::Cond(..) => self.cond_expr(e, expected, scopes),
+            ExprKind::Default(..) => self.default_expr(e, expected, scopes),
             ExprKind::Lambda(_) => {
                 let t = self.lambda(e, expected, scopes)?;
                 e.ty = Some(t.clone());
@@ -9217,8 +9331,11 @@ fn guard_safe(e: &Expr) -> Result<()> {
         }
         ExprKind::ListConcat(..) => return bad("`[...a, ...b]`"),
         ExprKind::MapUpdate(..) | ExprKind::MapMerge(..) => return bad("`{...m}`"),
+        // (`a ?? b` is a `match` by now.)
+        ExprKind::Match(_, arms) if arms.iter().any(|a| a.pattern.names().iter().any(|(n, _)| *n == crate::ast::DEFAULT_VALUE)) => return bad("`??`"),
         ExprKind::Match(..) => return bad("`match` or `receive`"),
         ExprKind::Cond(..) => return bad("`c ? a : b`"),
+        ExprKind::Default(..) => return bad("`??`"),
         ExprKind::Spawn(..) | ExprKind::SpawnBlock(..) => return bad("`spawn`"),
         ExprKind::Apply(..) | ExprKind::Lambda(_) => return bad("function values"),
         ExprKind::Try(_) => return bad("`?`"),

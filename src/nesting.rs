@@ -205,7 +205,7 @@ fn operator(t: &Tok) -> bool {
     use Tok::*;
     matches!(
         t,
-        Plus | Minus | Star | Slash | Percent | EqEq | NotEq | Lt | Le | Gt | Ge | AndAnd | Amp | OrOr | Pipe | Caret | PipeGt | FatArrow | Question
+        Plus | Minus | Star | Slash | Percent | EqEq | NotEq | Lt | Le | Gt | Ge | AndAnd | Amp | OrOr | Pipe | Caret | PipeGt | FatArrow | Question | Default
     )
 }
 
@@ -262,12 +262,12 @@ mod tests {
 
     #[test]
     fn chains() {
-        for link in ["a + ", "!", "- ", "try ", "a ? b : ", "(int) ", "(x: int) => ", "a && ", "f() |> ", "a.", "spawn ", "raise ", "if (a) {} else ", "a | "] {
+        for link in ["a + ", "!", "- ", "try ", "a ? b : ", "(int) ", "(x: int) => ", "a && ", "f() |> ", "a.", "spawn ", "raise ", "if (a) {} else ", "a | ", "a ?? "] {
             assert!(check(&lex(&format!("{}a", link.repeat(100))).unwrap()).is_ok(), "{link}");
             let e = check(&lex(&format!("{}a", link.repeat(MAX_CHAIN + 1))).unwrap()).expect_err(link);
             assert!(e.message.contains("more than 300 levels deep"), "{}", e.message);
         }
-        for link in ["[1]", "?", ".b()", "(1)"] {
+        for link in ["[1]", "? ", ".b()", "(1)"] {
             assert!(check(&lex(&format!("a{}", link.repeat(MAX_CHAIN + 1))).unwrap()).is_err(), "{link}");
         }
         // Inside each other they add up.

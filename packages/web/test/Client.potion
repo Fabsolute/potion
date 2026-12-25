@@ -17,7 +17,7 @@ extern module erlang {
 /// Things, kept nowhere: each request is answered from what it says.
 struct Things(): Controller {
     export function index(c: Things, req: Request): Http.Reply {
-        return Http.json({"q": Option.unwrap_or(Map.get(req.query, "q"), ""), "agent": Option.unwrap_or(Http.header(req, "X-Agent"), "")});
+        return Http.json({"q": Map.get(req.query, "q") ?? "", "agent": Http.header(req, "X-Agent") ?? ""});
     }
 
     export function show(c: Things, id: string, req: Request): Http.Reply {

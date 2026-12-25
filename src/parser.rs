@@ -3857,6 +3857,10 @@ impl Parser {
                         expr.span,
                     ));
                 }
+                // (`check(x) ?? raise "...";` is a statement.)
+                if matches!(&expr.kind, ExprKind::Default(_, b) if !b.raises()) {
+                    return Err(CompileError::new("`a ?? b` gives a value, and this one is not used", expr.span));
+                }
                 // A `receive` statement, like `match`, needs no `;`; nor a
                 // `spawn { ... }`.
                 if matches!(expr.kind, ExprKind::Match(..) | ExprKind::SpawnBlock(..)) {
@@ -4577,7 +4581,7 @@ impl Parser {
     fn binop_here(&self) -> Option<(BinOp, u8, usize)> {
         let shift = |op: BinOp, pair: &[Tok]| {
             let (Some(a), Some(b)) = (self.tokens.get(self.pos), self.tokens.get(self.pos + 1)) else { return None };
-            (pair.contains(&b.tok) && b.span.line == a.span.line && b.span.col == a.span.col + 1).then_some((op, 9, 2))
+            (pair.contains(&b.tok) && b.span.line == a.span.line && b.span.col == a.span.col + 1).then_some((op, 10, 2))
         };
         Some(match self.peek() {
             Tok::OrOr => (BinOp::Or, 1, 1),
@@ -4588,23 +4592,49 @@ impl Parser {
             Tok::Le => (BinOp::Le, 4, 1),
             Tok::Gt => shift(BinOp::Shr, &[Tok::Gt, Tok::Ge]).unwrap_or((BinOp::Gt, 4, 1)),
             Tok::Ge => (BinOp::Ge, 4, 1),
-            Tok::Pipe => (BinOp::BitOr, 6, 1),
-            Tok::Caret => (BinOp::BitXor, 7, 1),
-            Tok::Amp => (BinOp::BitAnd, 8, 1),
-            Tok::Plus => (BinOp::Add, 10, 1),
-            Tok::Minus => (BinOp::Sub, 10, 1),
-            Tok::Star => (BinOp::Mul, 11, 1),
-            Tok::Slash => (BinOp::Div, 11, 1),
-            Tok::Percent => (BinOp::Rem, 11, 1),
+            Tok::Pipe => (BinOp::BitOr, 7, 1),
+            Tok::Caret => (BinOp::BitXor, 8, 1),
+            Tok::Amp => (BinOp::BitAnd, 9, 1),
+            Tok::Plus => (BinOp::Add, 11, 1),
+            Tok::Minus => (BinOp::Sub, 11, 1),
+            Tok::Star => (BinOp::Mul, 12, 1),
+            Tok::Slash => (BinOp::Div, 12, 1),
+            Tok::Percent => (BinOp::Rem, 12, 1),
             _ => return None,
         })
     }
 
-    /// `|>` binds looser than the bit operators (`|` 6, `^` 7, `&` 8,
-    /// `<< >>` 9) and `+`, and tighter than comparisons.
-    const PIPE_PREC: u8 = 5;
+    /// `|>` binds looser than the bit operators (`|` 7, `^` 8, `&` 9,
+    /// `<< >>` 10) and `+`, and tighter than `??`.
+    const PIPE_PREC: u8 = 6;
+    /// `??` binds tighter than comparisons.
+    const DEFAULT_PREC: u8 = 5;
 
-    /// Precedence climbing; all binary operators are left-associative.
+    /// The error of a `user.age += 1` or `n++` used as a value. (Apart from
+    /// [`Self::binary`], whose calls nest deeply: it keeps that one's frame small.)
+    fn compound_value(&self, lhs: &Expr, takes: bool, op: BinOp) -> CompileError {
+        fn show(e: &Expr) -> Option<String> {
+            match &e.kind {
+                ExprKind::Var(n) => Some(n.clone()),
+                ExprKind::Field(b, f) => Some(format!("{}.{f}", show(b)?)),
+                ExprKind::Index(b, _) => Some(format!("{}[...]", show(b)?)),
+                _ => None,
+            }
+        }
+        let shown = show(lhs).unwrap_or_else(|| "x".to_string());
+        let (form, example) = match (takes, op) {
+            (true, _) => (format!("`{op}=`"), format!("`{shown} {op}= ...;`")),
+            (false, BinOp::Add) => (format!("`{shown}++`"), format!("`{shown}++;`")),
+            (false, _) => (format!("`{shown}--`"), format!("`{shown}--;`")),
+        };
+        CompileError::new(
+            format!("{form} gives no value: write it as a statement of its own, {example}, and use `{shown}` after it"),
+            self.span(),
+        )
+    }
+
+    /// Precedence climbing; all binary operators but `??` are
+    /// left-associative.
     fn binary(&mut self, min_prec: u8) -> Result<Expr> {
         let mut lhs = self.unary()?;
         loop {
@@ -4613,6 +4643,10 @@ impl Parser {
                 let rhs = self.binary(Self::PIPE_PREC + 1)?;
                 let span = lhs.span;
                 lhs = Expr::new(ExprKind::Pipe(Box::new(lhs), Box::new(rhs)), span);
+                continue;
+            }
+            if *self.peek() == Tok::Default && Self::DEFAULT_PREC >= min_prec {
+                lhs = self.default_expr(lhs)?;
                 continue;
             }
             let Some((op, prec, len)) = self.binop_here() else { break };
@@ -4624,24 +4658,7 @@ impl Parser {
                 if matches!(lhs.kind, ExprKind::Field(..) | ExprKind::Index(..)) && self.assign_at == Some(lhs.span) {
                     break;
                 }
-                fn show(e: &Expr) -> Option<String> {
-                    match &e.kind {
-                        ExprKind::Var(n) => Some(n.clone()),
-                        ExprKind::Field(b, f) => Some(format!("{}.{f}", show(b)?)),
-                        ExprKind::Index(b, _) => Some(format!("{}[...]", show(b)?)),
-                        _ => None,
-                    }
-                }
-                let shown = show(&lhs).unwrap_or_else(|| "x".to_string());
-                let (form, example) = match (takes, op) {
-                    (true, _) => (format!("`{op}=`"), format!("`{shown} {op}= ...;`")),
-                    (false, BinOp::Add) => (format!("`{shown}++`"), format!("`{shown}++;`")),
-                    (false, _) => (format!("`{shown}--`"), format!("`{shown}--;`")),
-                };
-                return Err(CompileError::new(
-                    format!("{form} gives no value: write it as a statement of its own, {example}, and use `{shown}` after it"),
-                    self.span(),
-                ));
+                return Err(self.compound_value(&lhs, takes, op));
             }
             for _ in 0..len {
                 self.advance();
@@ -4651,6 +4668,51 @@ impl Parser {
             lhs = Expr::new(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), span);
         }
         Ok(lhs)
+    }
+
+    /// `a ?? b`, at the `??`. Its right side is one operand or another `??`:
+    /// `count ?? 0 + 1` could be meant both ways.
+    fn default_expr(&mut self, lhs: Expr) -> Result<Expr> {
+        let at = self.advance().span;
+        match self.peek() {
+            Tok::Assign | Tok::EqEq => {
+                let x = lhs.written().unwrap_or_else(|| "x".to_string());
+                return Err(CompileError::new(format!("there is no `??=`: write `{x} = {x} ?? ...;`"), at));
+            }
+            Tok::Return => {
+                return Err(CompileError::new(
+                    "the right side of `??` is a value (or `raise \"...\"`): to leave the function, write `let Ok(x) = ... else { return ...; };`",
+                    self.span(),
+                ))
+            }
+            Tok::Semi | Tok::Comma | Tok::Colon | Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::Dot | Tok::Question | Tok::Default | Tok::PipeGt | Tok::Eof => {
+                let x = lhs.written().unwrap_or_else(|| "f()".to_string());
+                return Err(CompileError::new(format!("`??` needs a value after it, the one to use when there is none on its left: `{x} ?? 0` (to unwrap twice, write `({x}?)?`)"), at));
+            }
+            _ => {}
+        }
+        let mut rhs = self.unary()?;
+        if *self.peek() == Tok::Default {
+            rhs = self.default_expr(rhs)?;
+        }
+        let (op, len) = match self.binop_here() {
+            _ if *self.peek() == Tok::PipeGt => ("|>".to_string(), 1),
+            Some((op, prec, len)) if prec > Self::DEFAULT_PREC && self.compound_at(0).is_none() => (op.to_string(), len),
+            _ => {
+                let span = lhs.span;
+                return Ok(Expr::new(ExprKind::Default(Box::new(lhs), Box::new(rhs)), span));
+            }
+        };
+        let after = self.span();
+        for _ in 0..len {
+            self.advance();
+        }
+        let last = self.unary().ok().and_then(|e| e.written());
+        let (a, b, c) = match (lhs.written(), rhs.written(), last) {
+            (Some(a), Some(b), Some(c)) => (a, b, c),
+            _ => ("a".to_string(), "b".to_string(), if op == "|>" { "f()" } else { "c" }.to_string()),
+        };
+        Err(CompileError::new(format!("`{op}` after `??` needs parentheses: write `({a} ?? {b}) {op} {c}` or `{a} ?? ({b} {op} {c})`"), after))
     }
 
     fn unary(&mut self) -> Result<Expr> {
@@ -5682,6 +5744,7 @@ mod tests {
             ExprKind::Apply(f, args) => format!("{}({})", show(f), args.iter().map(show).collect::<Vec<_>>().join(", ")),
             ExprKind::Pipe(a, b) => format!("({} |> {})", show(a), show(b)),
             ExprKind::Cond(c, a, b) => format!("({} ? {} : {})", show(c), show(a), show(b)),
+            ExprKind::Default(a, b) => format!("({} ?? {})", show(a), show(b)),
             ExprKind::Placeholder => "_".into(),
             ExprKind::NamedArg(n, v) => format!("{n}: {}", show(v)),
             ExprKind::MethodCall(r, f, args) => format!("{}.{f}({})", show(r), args.iter().map(show).collect::<Vec<_>>().join(", ")),

@@ -127,7 +127,7 @@ module Http {
             const allow = {
                 "access-control-allow-origin": origin,
                 "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
-                "access-control-allow-headers": Option.unwrap_or(header(req, "access-control-request-headers"), "content-type, authorization"),
+                "access-control-allow-headers": header(req, "access-control-request-headers") ?? "content-type, authorization",
             };
             if (req.method == "OPTIONS") {
                 return Response(204, "", allow);

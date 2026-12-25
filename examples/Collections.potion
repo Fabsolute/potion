@@ -36,7 +36,7 @@ module Collections {
     }
 
     export function first_or_zero(xs: list<int>): int {
-        return Option.unwrap_or(double_first(xs), 0);
+        return double_first(xs) ?? 0;
     }
 
     // Result.map changes a value, Result.map_error a reason.
@@ -53,7 +53,7 @@ module Collections {
     }
 
     export function age_or_default(text: string): int {
-        return Result.unwrap_or(parse_age(text), 18);
+        return parse_age(text) ?? 18;
     }
 
     export function summary(): (list<int>, list<string>, int, int) {

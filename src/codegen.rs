@@ -4606,7 +4606,10 @@ impl FnGen {
                     }
                     _ => self.fresh_tmp(),
                 };
-                c.guards.push(guard_test(l, ty, &var(l, &v)));
+                // (In `x ?? y` the arm before it took all other values.)
+                if !matches!(&**inner, Pattern::Name(n, _) if n == crate::ast::DEFAULT_VALUE) {
+                    c.guards.push(guard_test(l, ty, &var(l, &v)));
+                }
                 var(l, &v)
             }
             // What the `receive` loop returns when the time is up: its reference.
@@ -5306,6 +5309,7 @@ impl FnGen {
                 let (ac, bc) = (self.expr(a, env), self.expr(b, env));
                 format!("{{'case',{l},{cc},[{{clause,{l},[{{atom,{l},true}}],[],[{ac}]}},{{clause,{l},[{{atom,{l},false}}],[],[{bc}]}}]}}")
             }
+            ExprKind::Default(..) => unreachable!("a `match` by now"),
             ExprKind::Try(_) => unreachable!("`?` is taken out of its statement first"),
             ExprKind::Int(s) => format!("{{integer,{l},{s}}}"),
             ExprKind::Float(s) => format!("{{float,{l},{s}}}"),

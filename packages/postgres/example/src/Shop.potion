@@ -11,7 +11,7 @@ module Shop {
             insert into products (name, price, stock, tags)
             values (${name}, ${price}, ${stock}, ${tags})
             returning id")?;
-        return Ok(Option.unwrap_or(id, 0));
+        return Ok(id ?? 0);
     }
 
     export function tagged(tag: string): Result<list<Product>, SqlError> {
@@ -67,7 +67,7 @@ module Shop {
         }
         if (const Ok(all) = orders()) {
             for (const o in all) {
-                IO.println("${o.count} ${o.name} (${Option.unwrap_or(o.note, "no note")}), ${o.placed.date().to_string()}");
+                IO.println("${o.count} ${o.name} (${o.note ?? "no note"}), ${o.placed.date().to_string()}");
             }
         }
     }

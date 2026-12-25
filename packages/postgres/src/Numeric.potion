@@ -63,7 +63,7 @@ module Numeric {
         const [sign, before, after, exponent] = parts(trimmed) else {
             raise "\"${text}\" is not a number, and a Postgres `numeric` is wanted";
         };
-        const shift = Option.unwrap_or(Int.parse(exponent), 0);
+        const shift = Int.parse(exponent) ?? 0;
         // What a `numeric` can hold; also keeps `1e999999999` from being
         // written out.
         if (Int.abs(shift) > 131_072) {
@@ -71,7 +71,7 @@ module Numeric {
         }
         const written = String.length(after) - shift;
         const scale = Int.max(written, 0);
-        const digits = Option.unwrap_or(Int.parse("0${before}${after}"), 0) * power(10, Int.max(-written, 0));
+        const digits = (Int.parse("0${before}${after}") ?? 0) * power(10, Int.max(-written, 0));
         if (scale > 16_383) {
             raise "\"${text}\" does not fit in a Postgres `numeric`";
         }

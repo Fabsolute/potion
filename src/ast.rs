@@ -1818,6 +1818,9 @@ pub struct Lambda {
     pub expr_body: bool,
 }
 
+/// The name the value of `a` has in the `match` that `a ?? b` becomes.
+pub const DEFAULT_VALUE: &str = "value@";
+
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     Int(String),
@@ -1879,6 +1882,9 @@ pub enum ExprKind {
     Match(Box<Expr>, Vec<MatchArm>),
     /// `c ? a : b`: `a` when `c` is true, otherwise `b`.
     Cond(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// `a ?? b`: the value of `a`, or `b` when `a` has none (`#none`, an
+    /// error). The type checker makes it a `match`.
+    Default(Box<Expr>, Box<Expr>),
     /// `value?`: the `T` of `(#ok, T)` (or `ok` for `#ok`); any other value is
     /// returned from the function.
     Try(Box<Expr>),
@@ -2230,6 +2236,7 @@ impl Expr {
             ExprKind::Apply(f, args) => std::iter::once(&**f).chain(args.iter()).collect(),
             ExprKind::Pipe(a, b) => vec![a, b],
             ExprKind::Cond(c, a, b) => vec![c, a, b],
+            ExprKind::Default(a, b) => vec![a, b],
             ExprKind::Placeholder => vec![],
             ExprKind::Lambda(_) | ExprKind::SpawnBlock(..) | ExprKind::FnRef(..) => vec![],
             ExprKind::For(f) => f.exprs(),
@@ -2299,6 +2306,30 @@ impl Expr {
         }
     }
 
+    /// Whether it is `raise "..."`, which gives no value.
+    pub fn raises(&self) -> bool {
+        matches!(self.kind, ExprKind::Raise(_))
+    }
+
+    /// The code of a short expression as the program has it, to show in an
+    /// error message.
+    pub fn written(&self) -> Option<String> {
+        let list = |es: &[Expr]| es.iter().map(Expr::written).collect::<Option<Vec<_>>>().map(|es| es.join(", "));
+        Some(match &self.kind {
+            ExprKind::Var(n) | ExprKind::Int(n) | ExprKind::Float(n) => n.clone(),
+            ExprKind::Bool(b) => b.to_string(),
+            ExprKind::Str(s) if !s.contains(['"', '\\', '\n']) => format!("\"{s}\""),
+            ExprKind::Atom(a) => format!("#{a}"),
+            ExprKind::Unary(UnOp::Neg, e) => format!("-{}", e.written()?),
+            ExprKind::List(es) => format!("[{}]", list(es)?),
+            ExprKind::Field(e, f) => format!("{}.{f}", e.written()?),
+            ExprKind::Index(e, k) => format!("{}[{}]", e.written()?, k.written()?),
+            ExprKind::Call(f, args) => format!("{f}({})", list(args)?),
+            ExprKind::RemoteCall(m, f, args) => format!("{m}.{f}({})", list(args)?),
+            _ => return None,
+        })
+    }
+
     /// The direct subexpressions, mutable.
     pub fn children_mut(&mut self) -> Vec<&mut Expr> {
         match &mut self.kind {
@@ -2332,6 +2363,7 @@ impl Expr {
             ExprKind::Apply(f, args) => std::iter::once(&mut **f).chain(args.iter_mut()).collect(),
             ExprKind::Pipe(a, b) => vec![a, b],
             ExprKind::Cond(c, a, b) => vec![c, a, b],
+            ExprKind::Default(a, b) => vec![a, b],
             ExprKind::Placeholder => vec![],
             ExprKind::Lambda(_) | ExprKind::SpawnBlock(..) | ExprKind::FnRef(..) => vec![],
             ExprKind::For(f) => f.exprs_mut(),

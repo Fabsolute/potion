@@ -14,14 +14,14 @@ module Settings {
     // Values are strings: `Int.parse` turns one into a number.
     export function port(): int {
         return match (Env.get("PORT")) {
-            Ok(text) -> Option.unwrap_or(Int.parse(text), 8080),
+            Ok(text) -> Int.parse(text) ?? 8080,
             #none -> 8080,
         };
     }
 
     export function greeting(): string {
-        const suffix = Option.unwrap_or(Env.get("SUFFIX"), "!");
-        return "${Option.unwrap_or(Env.get("GREETING"), "Welcome")}${suffix}";
+        const suffix = Env.get("SUFFIX") ?? "!";
+        return "${Env.get("GREETING") ?? "Welcome"}${suffix}";
     }
 
     export function show(): (string, int, bool) {

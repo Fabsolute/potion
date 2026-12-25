@@ -86,6 +86,8 @@ pub enum Tok {
     PipeGt,
     /// `?` after a value: `find(id)?`
     Question,
+    /// `??`, always the operator: `value??` is not `(value?)?`.
+    Default,
     /// `@` before an annotation: `@Http.get("/orders")`
     At,
     Eof,
@@ -170,6 +172,7 @@ impl Tok {
             Tok::FatArrow => "=>",
             Tok::PipeGt => "|>",
             Tok::Question => "?",
+            Tok::Default => "??",
             Tok::At => "@",
             Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Regex(..) | Tok::Sql(_) | Tok::Atom(_) | Tok::Eof => "?",
         }
@@ -440,7 +443,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                         s.push(bump!());
                     }
                     // `#valid?`, as Elixir names them.
-                    if i < chars.len() && (chars[i] == '?' || (chars[i] == '!' && chars.get(i + 1) != Some(&'='))) {
+                    if chars.get(i).is_some_and(|&c| (c == '?' && chars.get(i + 1) != Some(&'?')) || (c == '!' && chars.get(i + 1) != Some(&'='))) {
                         s.push(bump!());
                     }
                     out.push(Token { tok: Tok::Atom(s), span, doc: None });
@@ -456,8 +459,9 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
                 s.push(bump!());
             }
             // Elixir-style `leap_year?` / `encode!` (not `x != y`): only valid
-            // as the real name in an extern declaration; the parser checks.
-            if i < chars.len() && (chars[i] == '?' || (chars[i] == '!' && chars.get(i + 1) != Some(&'='))) {
+            // as the real name in an extern declaration; the parser checks. (In
+            // `a??b` the `??` is an operator.)
+            if chars.get(i).is_some_and(|&c| (c == '?' && chars.get(i + 1) != Some(&'?')) || (c == '!' && chars.get(i + 1) != Some(&'='))) {
                 s.push(bump!());
             }
             let tok = match s.as_str() {
@@ -685,6 +689,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
             ('|', _) => (Tok::Pipe, 1),
             ('^', _) => (Tok::Caret, 1),
             ('~', _) => (Tok::Tilde, 1),
+            ('?', Some('?')) => (Tok::Default, 2),
             ('?', _) => (Tok::Question, 1),
             ('@', _) => (Tok::At, 1),
             _ => return Err(CompileError::new(format!("unexpected character `{c}`"), span)),

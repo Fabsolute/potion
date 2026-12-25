@@ -19,7 +19,7 @@ module Api {
         const Ok(text) = Env.get("PORT") else {
             return 4000;
         };
-        return Option.unwrap_or(Int.parse(text), 4000);
+        return Int.parse(text) ?? 4000;
     }
 
     /// An id in a path, or a 404.

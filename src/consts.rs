@@ -657,6 +657,7 @@ impl Folder<'_> {
             ExprKind::Call(name, _) => return call(name),
             ExprKind::RemoteCall(m, f, _) => return call(&format!("{m}.{f}")),
             ExprKind::MethodCall(_, f, _) => return call(f),
+            ExprKind::Default(..) => return not_constant("a constant's value cannot use `??`: when it is computed, it is known whether there is a value", span),
             ExprKind::Lambda(_) => return not_constant("a constant cannot hold a function: write a function", span),
             ExprKind::Pipe(..) => return not_constant("a constant's value is computed when compiling, so it cannot call a function: write a function that gives the value", span),
             _ => {
