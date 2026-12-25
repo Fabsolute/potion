@@ -1,0 +1,22 @@
+module Main {
+    type Message = (#double, int) | #stop;
+
+    export function main(): list<int> receives int {
+        const me = self();
+        const worker = spawn receives Message {
+            while (const (#double, n) = receive { message -> message }) {
+                send(me, n * 2);
+            }
+            IO.println("the worker is done");
+        };
+        const answers = [n in 1..3 -> ask(worker, n)];
+        send(worker, #stop);
+        sleep(50);
+        return answers;
+    }
+
+    function ask(worker: pid<Message>, n: int): int receives int {
+        send(worker, (#double, n));
+        return receive { answer -> answer };
+    }
+}

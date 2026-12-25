@@ -1,0 +1,10 @@
+module Main {
+    struct Line(name: string, price: int, count: int = 1) {
+        export function cost(line: Line): int -> line.price * line.count;
+    }
+
+    export function main(): int {
+        const lines = [Line("tea", 25, count: 2), Line("cake", 45)];
+        return List.sum(List.map(lines, Line.cost));
+    }
+}

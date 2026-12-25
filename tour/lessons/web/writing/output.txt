@@ -1,0 +1,3 @@
+insert into users (name, email) values ($1, $2) returning id
+insert into users (name, email) values ($1, $2) returning id
+update users set name = $1 where id = $2

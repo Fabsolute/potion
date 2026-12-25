@@ -1,4 +1,4 @@
-# Erlang and Elixir
+# Erlang and Elixir: extern
 
 Potion compiles to ordinary BEAM modules, so it can call any Erlang or Elixir library, and they can call Potion.
 

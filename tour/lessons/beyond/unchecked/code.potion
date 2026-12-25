@@ -1,0 +1,21 @@
+module Main {
+    export function main(): (list<int>, unknown, bool) {
+        const wrong = library.first([7, 8, 9]);
+        const clock = library.start_timer(1000, self_pid(), #tick);
+        return (lists.reverse([1, 2, 3]), wrong, library.cancel_timer(clock) > 0);
+    }
+
+    function self_pid(): pid<atom> -> library.self();
+}
+
+// file: externs.potion
+extern module lists {
+    export function reverse(xs: list<int>): list<int>;
+}
+
+extern module erlang as library {
+    export unchecked function self(): pid<atom>;
+    export unchecked function start_timer(ms: int, to: pid<atom>, message: atom): ref<#timer>;
+    export function cancel_timer(timer: ref<#timer>): int;
+    export unchecked function hd as first(xs: list<int>): string;
+}

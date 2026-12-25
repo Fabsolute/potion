@@ -1,0 +1,23 @@
+module Main {
+    type Message = #tea_is_ready | Down<string>;
+
+    function next(): string receives Message {
+        return receive {
+            #tea_is_ready -> "tea is ready",
+            Down(who, _) -> "${who} is gone",
+            after 100 -> "nothing came",
+        };
+    }
+
+    export function main(): (bool, string, bool, string) receives Message {
+        const early = send_after(self(), #tea_is_ready, 50);
+        const stopped = cancel_timer(early);
+        const first = next();
+
+        const late = send_after(self(), #tea_is_ready, 10);
+        const watch = monitor(spawn { sleep(20); }, "the guest");
+        demonitor(watch);
+        sleep(50);
+        return (stopped, first, cancel_timer(late), "${next()}, then ${next()}");
+    }
+}

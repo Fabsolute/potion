@@ -1,0 +1,11 @@
+extern module erlang {
+    function apply(m: atom, f: atom, args: list<string>): string;
+}
+
+module Main {
+    export function greet(name: string): string -> "Hello, ${name}!";
+
+    export function main(): string {
+        return erlang.apply(#"Potion.Main", #greet, ["Erlang"]);
+    }
+}

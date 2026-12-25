@@ -1,4 +1,4 @@
-# Defaults and named arguments
+# Default and named arguments
 
 A parameter can have a default value, and a call may leave it out.
 

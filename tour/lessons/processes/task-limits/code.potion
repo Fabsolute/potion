@@ -1,0 +1,19 @@
+module Main {
+    function price(item: string): int {
+        sleep(100);
+        return String.length(item) * 10;
+    }
+
+    export function main(): (Option<int>, int, list<int>, Result<int, Failure>) {
+        const slow = Task.start(() => price("coffee"));
+        const early = Task.await_within(slow, 10);
+        const patient = Task.await(slow);
+
+        const lost = Task.start(() => price("tea"));
+        Task.stop(lost);
+
+        const none = 0;
+        const broken = Task.start(() => 100 / none);
+        return (early, patient, Task.map_limit(["tea", "cake", "milk"], 2, price), try Task.await(broken));
+    }
+}

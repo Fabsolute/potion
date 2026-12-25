@@ -1,4 +1,4 @@
-# A process that keeps going
+# Messages: receive
 
 A process ends when its function does. To stay alive, the function calls itself after each message, and its parameters are its memory.
 

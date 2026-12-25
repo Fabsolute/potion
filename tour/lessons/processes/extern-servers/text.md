@@ -1,4 +1,4 @@
-# Processes of a library
+# extern server
 
 Many Erlang libraries run a process of their own: a database pool, a web server. An `extern server` puts such a process under your supervisor, with functions that have types.
 

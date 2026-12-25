@@ -1,0 +1,22 @@
+interface Box<Item> for T {
+    function items(b: T): list<Item>;
+    function count(b: T): int -> List.length(b.items());
+}
+
+struct Drawer(socks: list<string>): Box<string> {
+    export function items(d: Drawer): list<string> -> d.socks;
+}
+
+struct Dice(): Box<int> {
+    export function items(_: Dice): list<int> -> [1, 2, 3, 4, 5, 6];
+}
+
+module Main {
+    function total(box: Box<int>): int -> List.sum(box.items());
+    function first<A>(box: Box<A>): Option<A> -> List.first(box.items());
+
+    export function main(): (int, int, Option<string>, int) {
+        const drawer = Drawer(["red", "blue"]);
+        return (drawer.count(), total(Dice()), first(drawer), Dice().count());
+    }
+}

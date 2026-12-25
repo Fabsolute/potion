@@ -1,0 +1,16 @@
+module Main {
+    function distance((x1, y1): (float, float), (x2, y2): (float, float)): float {
+        return Math.sqrt(Math.pow(x2 - x1, 2) + Math.pow(y2 - y1, 2));
+    }
+
+    export function main(): (float, list<int>, list<Option<int>>, Option<float>, int, float) {
+        return (
+            distance((0, 0), (3, 4)),
+            [Float.floor(2.5), Float.round(2.5), Float.ceil(2.1)],
+            [Int.parse("42"), Int.parse("42 cups")],
+            Float.parse("1.5e3"),
+            Int.max(Int.abs(-7), 3),
+            Math.cos(Math.pi()),
+        );
+    }
+}

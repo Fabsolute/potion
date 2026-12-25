@@ -1,0 +1,31 @@
+struct Point(x: float, y: float);
+
+pure module Main {
+    type Shape = (#circle, float) | (#path, list<Point>);
+
+    function distance(a: Point, b: Point): float {
+        const x = b.x - a.x;
+        const y = b.y - a.y;
+        return Math.sqrt(x * x + y * y);
+    }
+
+    function length(shape: Shape): Result<float, string> {
+        return match (shape) {
+            (#circle, r) if r < 0.0 -> Error("a radius of ${r}"),
+            (#circle, r) -> Ok(2.0 * Math.pi() * r),
+            (#path, points) -> Ok(walk(points, 0.0)),
+        };
+    }
+
+    function walk(points: list<Point>, sum: float): float {
+        return match (points) {
+            [a, b, ...rest] -> walk([b, ...rest], sum + distance(a, b)),
+            _ -> sum,
+        };
+    }
+
+    export function main(): list<Result<float, string>> {
+        const path = [Point(0, 0), Point(3, 4), Point(3, 10)];
+        return [length((#path, path)), length((#circle, 1.0)), length((#circle, -1.0))];
+    }
+}

@@ -1,4 +1,4 @@
-# Processes
+# Processes: spawn and send
 
 Programs on the BEAM are made of processes: small, isolated, and cheap enough to have hundreds of thousands of them. They share nothing and talk by sending messages.
 

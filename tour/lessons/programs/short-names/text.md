@@ -1,4 +1,4 @@
-# Shorter names
+# use and as
 
 `use` can also name one function: after `use Json.decode;`, `decode<Tea>(text)` is enough. The function can be piped into and passed as a value, like one of the file's own.
 

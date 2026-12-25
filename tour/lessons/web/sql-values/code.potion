@@ -1,0 +1,24 @@
+struct Email(text: string): SqlValue<string> {
+    export function to_sql(e: Email): string -> String.lower(e.text);
+    export function from_sql(raw: string): Result<Email, string> ->
+        String.contains(raw, "@") ? Ok(Email(raw)) : Error("not an email: ${raw}");
+}
+
+module Main {
+    function by_email(email: Email): Sql {
+        return sql"select id, name from users where email = ${email}";
+    }
+
+    export function main(): (string, string, Result<Email, string>) {
+        const ada = Email("Ada@Example.com");
+        return (Sql.text(by_email(ada)), ada.to_sql(), Email.from_sql("nobody"));
+    }
+}
+
+// file: schema.sql
+create table users (
+    id bigint generated always as identity primary key,
+    name text not null,
+    email text,
+    age int not null default 0
+);

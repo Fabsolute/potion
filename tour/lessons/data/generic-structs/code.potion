@@ -1,0 +1,15 @@
+struct Page<T>(items: list<T>, number: int = 1) {
+    export function size<T>(page: Page<T>): int -> List.length(page.items);
+
+    export function map<T, U>(page: Page<T>, f: (T) => U): Page<U> {
+        return Page(List.map(page.items, f), page.number);
+    }
+}
+
+module Main {
+    export function main(): (Page<string>, Page<int>, int) {
+        const drinks = Page(["tea", "coffee"], number: 3);
+        const lengths = drinks.map(String.length);
+        return (drinks, lengths, lengths.size());
+    }
+}

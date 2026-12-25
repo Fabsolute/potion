@@ -1,4 +1,4 @@
-# Tests
+# Tests: test and assert
 
 Tests are part of the language. Those of `Fees.potion` go in `Fees.test.potion` next to it, in a `partial module Fees`, so they can also call its private functions.
 

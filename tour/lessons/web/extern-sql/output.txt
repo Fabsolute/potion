@@ -1,0 +1,2 @@
+select id, similarity(name, $1) as score from users where similarity(name, $2) > 0.3
+select id from users tablesample bernoulli ($1)

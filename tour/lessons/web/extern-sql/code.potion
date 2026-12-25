@@ -1,0 +1,26 @@
+extern sql {
+    function similarity(a: string, b: string): float;
+}
+
+module Main {
+    function similar(name: string): Sql {
+        return sql"select id, similarity(name, ${name}) as score from users where similarity(name, ${name}) > 0.3";
+    }
+
+    function sample(percent: int): Sql {
+        return unchecked sql"select id from users tablesample bernoulli (${percent})";
+    }
+
+    export function main() {
+        IO.println(Sql.text(similar("Ada")));
+        IO.println(Sql.text(sample(10)));
+    }
+}
+
+// file: schema.sql
+create table users (
+    id bigint generated always as identity primary key,
+    name text not null,
+    email text,
+    age int not null default 0
+);

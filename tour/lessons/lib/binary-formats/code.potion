@@ -1,0 +1,25 @@
+module Main {
+    function kind(data: bytes): string -> match (data) {
+        bytes[0x89, "PNG", ..._] -> "a PNG image",
+        bytes["GIF8", ..._] -> "a GIF image",
+        bytes[] -> "nothing",
+        _ -> "something else",
+    };
+
+    function read(header: bytes): Option<(int, int, int, float)> {
+        const bytes[u4(major), u4(minor), u32le(count), f32(scale)] = header else {
+            return #none;
+        };
+        return Ok((major, minor, count, scale));
+    }
+
+    export function main(): (list<string>, string, Option<(int, int, int, float)>, Option<(int, int, int, float)>) {
+        const header = bytes[u4(1), u4(15), u32le(1000), f32(0.5)];
+        return (
+            [kind(bytes[0x89, "PNG", 13, 10]), kind(String.to_bytes("GIF89a")), kind(bytes[7])],
+            Bytes.to_hex(header),
+            read(header),
+            read(bytes[1, 2, 3]),
+        );
+    }
+}

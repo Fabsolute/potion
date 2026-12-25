@@ -1,4 +1,4 @@
-# Closing a server
+# idle_timeout and terminate
 
 `idle_timeout`, behind an entry of a supervisor, closes a server that nobody has used for that many milliseconds. It is for servers that are opened per key: a cart nobody touches goes away and leaves no memory behind.
 

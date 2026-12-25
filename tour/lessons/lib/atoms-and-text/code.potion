@@ -1,0 +1,15 @@
+module Main {
+    function size(text: string): Option<#small | #large>;
+    function size("small") -> Ok(#small);
+    function size("large") -> Ok(#large);
+    function size(_) -> #none;
+
+    export function main(): (string, Option<atom>, Option<atom>, Option<#small | #large>) {
+        return (
+            Atom.to_string(#not_found),
+            Atom.to_existing_atom("small"),
+            Atom.to_existing_atom("nobody ever wrote this one"),
+            size("large"),
+        );
+    }
+}

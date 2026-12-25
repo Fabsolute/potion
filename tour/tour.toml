@@ -9,6 +9,7 @@ lessons = [
     "printing",
     "type-checking",
     "numbers",
+    "int64",
     "strings",
     "booleans",
     "atoms",
@@ -23,9 +24,12 @@ lessons = [
     "functions",
     "named-arguments",
     "clauses",
+    "typed-clauses",
     "lambdas",
+    "as-const",
     "pipes",
     "generics",
+    "type-arguments",
     "inline",
 ]
 
@@ -41,6 +45,10 @@ lessons = [
     "map-patterns",
     "keyword-lists",
     "structs",
+    "struct-patterns",
+    "struct-functions",
+    "generic-structs",
+    "private-structs",
     "immutability",
     "unions",
     "named-patterns",
@@ -80,7 +88,10 @@ title = "Interfaces"
 folder = "interfaces"
 lessons = [
     "interfaces",
+    "matching-interfaces",
+    "generic-interfaces",
     "constraints",
+    "several-constraints",
     "iterable",
 ]
 
@@ -88,13 +99,20 @@ lessons = [
 title = "The lib"
 folder = "lib"
 lessons = [
+    "list-module",
+    "math",
+    "atoms-and-text",
     "streams",
+    "making-streams",
     "json",
     "json-constraint",
+    "json-any-shape",
     "regex",
+    "regex-parse",
     "dates",
     "files",
     "bytes",
+    "binary-formats",
 ]
 
 [[chapter]]
@@ -103,13 +121,17 @@ folder = "processes"
 lessons = [
     "processes",
     "receive",
+    "spawn-receives",
     "tasks",
+    "task-limits",
     "monitors",
     "links",
     "servers",
     "timers",
+    "cancelling",
     "supervisors",
     "servers-per-key",
+    "manual-servers",
     "closing-servers",
     "topics",
     "server-interfaces",
@@ -126,6 +148,8 @@ lessons = [
     "tests",
     "documentation",
     "projects",
+    "prompt",
+    "packages",
 ]
 
 [[chapter]]
@@ -153,8 +177,13 @@ title = "Databases and the web"
 folder = "web"
 lessons = [
     "sql",
+    "writing",
     "query-parts",
+    "sql-values",
+    "extern-sql",
     "databases",
+    "transactions",
+    "migrations",
     "web",
     "middleware",
 ]
@@ -164,7 +193,10 @@ title = "Beyond Potion"
 folder = "beyond"
 lessons = [
     "erlang-and-elixir",
+    "unchecked",
+    "from-erlang",
     "pure-functions",
+    "pure-data",
     "rust",
     "bit-operations",
     "what-next",

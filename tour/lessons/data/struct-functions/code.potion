@@ -1,0 +1,16 @@
+struct User(name: string) {
+    export function guest(): User -> User("Guest");
+    export function with_title(user: User, title: string): User -> {...user, name: "${title} ${user.name}"};
+    export function shout(user: User): string -> String.upper(user.name);
+}
+
+module Main {
+    export function main(): (list<User>, list<string>, string) {
+        const ada = User("Ada");
+        return (
+            List.map(["Dr.", "Prof."], ada.with_title),
+            List.map([ada, User.guest()], User.shout),
+            User.guest().with_title("Dear").shout(),
+        );
+    }
+}

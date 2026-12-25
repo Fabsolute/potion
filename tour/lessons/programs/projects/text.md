@@ -1,4 +1,4 @@
-# Projects and packages
+# Projects
 
 A project is a folder with a `potion.toml`:
 

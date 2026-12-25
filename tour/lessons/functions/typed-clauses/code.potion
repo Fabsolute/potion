@@ -1,0 +1,17 @@
+module Main {
+    function show(n: int): string -> "the number ${n}";
+    function show(s: string): string -> "the text ${s}";
+    function show(xs: list<int>): string -> "a list of ${List.length(xs)}";
+
+    function double(n: int): int -> n * 2;
+    function double(s: string): string -> "${s}${s}";
+
+    export function main(): (list<string>, int, string) {
+        const mixed: list<int | string> = [1, "tea"];
+        return (
+            [show([1, 2, 3]), ...[x in mixed -> show(x)]],
+            double(21),
+            double("ha"),
+        );
+    }
+}

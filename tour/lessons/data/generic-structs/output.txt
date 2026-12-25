@@ -1,0 +1,1 @@
+=> (Page(items: ["tea", "coffee"], number: 3), Page(items: [3, 6], number: 3), 2)

@@ -1,0 +1,7 @@
+dearest: 35
+any over 30: true
+all over 30: false
+cheapest: tea, juice
+1. coffee
+2. tea
+3. juice

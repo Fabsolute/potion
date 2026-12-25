@@ -1,0 +1,1 @@
+=> (["ada", "joe"], ["ada"], "the library is closed", "welcome to the library")

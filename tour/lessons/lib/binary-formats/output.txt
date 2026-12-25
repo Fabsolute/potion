@@ -1,0 +1,1 @@
+=> (["a PNG image", "a GIF image", "something else"], "1fe80300003f000000", (#ok, (1, 15, 1000, 0.5)), #none)

@@ -1,0 +1,23 @@
+module Main {
+    function add(name: string, email: Option<string>): Sql {
+        return sql"insert into users (name, email) values (${name}, ${email}) returning id";
+    }
+
+    function rename(id: int, name: string): Sql {
+        return sql"update users set name = ${name} where id = ${id}";
+    }
+
+    export function main() {
+        IO.println(Sql.text(add("Ada", Ok("ada@example.com"))));
+        IO.println(Sql.text(add("Joe", #none)));
+        IO.println(Sql.text(rename(1, "Ada Lovelace")));
+    }
+}
+
+// file: schema.sql
+create table users (
+    id bigint generated always as identity primary key,
+    name text not null,
+    email text,
+    age int not null default 0
+);

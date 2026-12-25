@@ -1,4 +1,4 @@
-# Documentation
+# Documentation: ///
 
 `///` lines above a declaration are its documentation, written in Markdown. Your editor shows them when you point at a name. An ordinary `//` comment stays between you and the code.
 

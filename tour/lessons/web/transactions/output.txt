@@ -1,0 +1,9 @@
+begin
+update accounts set money = money - $1 where id = $2 (rows: 1)
+update accounts set money = money + $1 where id = $2 (rows: 1)
+commit
+begin
+update accounts set money = money - $1 where id = $2 (rows: 1)
+update accounts set money = money + $1 where id = $2 (rows: 0)
+rollback
+=> ((#ok, 50), (#error, "no account 9"))

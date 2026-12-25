@@ -1,0 +1,18 @@
+module Main {
+    function search(lines: list<string>, pattern: string): Result<list<string>, string> {
+        const Ok(re) = Regex.parse(pattern, "i") else {
+            return Error("not a pattern: ${pattern}");
+        };
+        return Ok(List.filter(lines, (line) => Regex.matches(line, re)));
+    }
+
+    export function main(): (Result<list<string>, string>, Result<list<string>, string>, list<string>, string) {
+        const lines = ["Green tea", "Coffee", "TEA for two"];
+        return (
+            search(lines, "tea$"),
+            search(lines, "(tea"),
+            Regex.split("milk,  tea ;cake", r"\s*[,;]\s*"),
+            Regex.replace("2026-12-24", r"(\d+)-(\d+)-(\d+)", "$3/$2 $1"),
+        );
+    }
+}
