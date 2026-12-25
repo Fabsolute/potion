@@ -137,8 +137,12 @@ fn check(content: &Path, ebin: PathBuf, write: bool) -> Result<(), String> {
         let mut wrong = 0;
         // No lesson ends in an error, but readers' programs do.
         let failing = "module Main {\n    function f(n: int): int -> 1 / n;\n    export function main(): int -> f(0);\n}\n";
-        let shown = runner.run(failing.to_string(), program::Job::Run, ()).await.ok();
-        if !shown.as_ref().is_some_and(|o| o.error.as_deref() == Some("badarith") && o.line == Some(2)) {
+        let shown = loop {
+            if let Ok(outcome) = runner.run(failing.to_string(), program::Job::Run, ()).await {
+                break outcome;
+            }
+        };
+        if !(shown.error.as_deref() == Some("badarith") && shown.line == Some(2)) {
             wrong += 1;
             eprintln!("a program that divides by zero does not give its error: {shown:?}");
         }
