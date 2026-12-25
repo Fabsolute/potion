@@ -371,6 +371,8 @@ impl Resolved {
                 ">" => depth -= 1,
                 "," if depth == 0 => break,
                 "number" if depth == 0 => number = true,
+                // `<T: json>`: built in, like `number` (see `json_bound`)
+                "json" if depth == 0 && matches!(txt(k - 1), ":" | "&") => {}
                 _ if depth == 0 && is_ident(&self.tokens[k]) && matches!(txt(k - 1), ":" | "&") => {
                     let mut last = k;
                     while txt(last + 1) == "." && self.tokens.get(last + 2).is_some_and(is_ident) {
@@ -384,6 +386,42 @@ impl Resolved {
             k += 1;
         }
         Some((number, interfaces))
+    }
+
+    /// `<T: json>` (or `<T: json & Money>`) of type parameter `sym`.
+    pub fn json_bound(&self, sym: usize) -> bool {
+        let Some(s) = self.symbols.get(sym).filter(|s| s.kind == SymKind::Type) else { return false };
+        let txt = |i: usize| self.tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
+        if txt(s.def + 1) != ":" || !matches!(txt(s.def - 1), "<" | ",") {
+            return false;
+        }
+        let mut k = s.def + 1;
+        while matches!(txt(k), ":" | "&") {
+            if txt(k + 1) == "json" && !matches!(txt(k + 2), "." | "<") {
+                return true;
+            }
+            // past one bound: `Shop.Money`, `Bag<int>`
+            k += 2;
+            while txt(k) == "." {
+                k += 2;
+            }
+            if txt(k) == "<" {
+                let mut d = 0i32;
+                loop {
+                    match txt(k) {
+                        "<" => d += 1,
+                        ">" => d -= 1,
+                        "" => return false,
+                        _ => {}
+                    }
+                    k += 1;
+                    if d == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// The type parameter `name` in scope at token `at` (the nearest one

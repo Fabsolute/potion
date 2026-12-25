@@ -8355,10 +8355,30 @@ module M {
     let src = "extern elixir module Foo.Bar { struct Baz(a: int); }\nmodule Q { function w<T: json>(v: T): string -> Json.encode(v);\n export function f(b: Baz): string -> w(b); }";
     let message = compile_error(&[("Q.potion", src)], &potion::Options::default());
     assert!(message.contains("an extern struct lists only some of its fields"), "{message}");
+    // A call through an interface checks no constraint and passes none of
+    // the arguments `json` and `number` take (it crashed with `undef`).
+    for bound in ["json", "number"] {
+        let src = format!(
+            "interface Dump for T {{ function dump<X>(d: T, x: X): string; }}\nstruct D(n: int): Dump {{ export function dump<X: {bound}>(d: D, x: X): string -> \"d\"; }}"
+        );
+        let message = compile_error(&[("D.potion", &src)], &potion::Options::default());
+        let want = format!("`dump` implements `Dump`, whose `dump` has no constraints: a call through `Dump` checks none, so `X` cannot have one here (`<X: {bound}>`)");
+        assert!(message.contains(&want), "{message}");
+    }
     if !have_erlang() {
         eprintln!("skipping: erl not found");
         return;
     }
+    // From another file: the call there builds the description.
+    let http = "struct Request(body: string);\nstruct Response(status: int, body: string);\nmodule Http {\n export function body<T: json>(req: Request): Result<T, string> -> Json.decode<T>(req.body);\n export function json<T: json>(value: T, status: int = 200): Response -> Response(status, body: Json.encode(value));\n}";
+    let app = "struct User(name: string);\nmodule App {\n export function run(): (Result<User, string>, Response, Response) -> (Http.body<User>(Request(\"{\\\"name\\\": \\\"Ada\\\"}\")), Http.json([User(\"Bo\")]), Http.json(#none |> Option.unwrap_or(1), 202));\n}";
+    let dir = out_dir("json_two_files");
+    let outs = build_bodies(&[("Http.potion", http), ("App.potion", app)], &potion::Options::default(), &dir);
+    assert!(outs.iter().all(|o| o.warnings.is_empty()), "{:?}", outs.iter().flat_map(|o| &o.warnings).collect::<Vec<_>>());
+    assert_erlang(
+        &dir,
+        &["'Potion.App':run() =:= {{ok, #{'__struct__' => 'Elixir.Potion.User', name => <<\"Ada\">>}}, #{'__struct__' => 'Elixir.Potion.Response', status => 200, body => <<\"[{\\\"name\\\":\\\"Bo\\\"}]\">>}, #{'__struct__' => 'Elixir.Potion.Response', status => 202, body => <<\"1\">>}}"],
+    );
     // The example.
     let dir = out_dir("json_bodies");
     let outs = build_bodies(&[("JsonBodies.potion", &read_example("JsonBodies.potion"))], &potion::Options::default(), &dir);
