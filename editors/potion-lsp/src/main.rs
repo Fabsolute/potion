@@ -403,6 +403,14 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     // In a pure function: only the functions that work there.
                     if in_pure_function(text, tdp.position) {
                         items.retain(|i| !matches!(i.kind, Some(CompletionItemKind::FUNCTION | CompletionItemKind::METHOD)) || callable_from_pure(i.detail.as_deref()));
+                        // not a lib module with nothing to use there (`IO`)
+                        items.retain(|i| {
+                            let lib_module = i.kind == Some(CompletionItemKind::MODULE) && i.detail.as_deref().is_some_and(|d| d.starts_with("lib/"));
+                            !lib_module
+                                || lib_file(&i.label).and_then(|f| module_exports(&f)).is_none_or(|exports| {
+                                    exports.iter().any(|e| !matches!(e.kind, Some(CompletionItemKind::FUNCTION | CompletionItemKind::METHOD)) || callable_from_pure(e.detail.as_deref()))
+                                })
+                        });
                     }
                     if let Some(here) = &here {
                         items.extend(module_completions(text, here));
