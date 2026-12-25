@@ -6825,3 +6825,87 @@ module T {
             (sql_operator)
             (sql_number)
             (sql_operator)))))))
+
+================================================================================
+Constants of a module, struct or server
+================================================================================
+
+module Files {
+    export const READ = 0b100;
+    const LIMIT: float = 5;
+
+    function name(mode: int): string -> match (mode) {
+        READ -> "read",
+        Files.READ | Disk.WRITE -> "x",
+        1..MAX -> "small",
+        _ -> "other",
+    };
+}
+
+server Cache(n: int) {
+    const SIZE = 10;
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (module_declaration
+    (identifier)
+    (module_body
+      (const_declaration
+        (visibility)
+        (identifier)
+        (integer))
+      (const_declaration
+        (identifier)
+        (type
+          (identifier))
+        (integer))
+      (function_declaration
+        (identifier)
+        (parameter_list
+          (parameter
+            (identifier)
+            (type
+              (identifier))))
+        (type
+          (identifier))
+        (arrow_body
+          (match_expression
+            (parenthesized_expression
+              (identifier))
+            (match_arm
+              (identifier)
+              (string
+                (string_content)))
+            (match_arm
+              (or_pattern
+                (constant_pattern
+                  (identifier)
+                  (identifier))
+                (constant_pattern
+                  (identifier)
+                  (identifier)))
+              (string
+                (string_content)))
+            (match_arm
+              (range_pattern
+                (integer)
+                (identifier))
+              (string
+                (string_content)))
+            (match_arm
+              (identifier)
+              (string
+                (string_content))))))))
+  (server_declaration
+    (identifier)
+    (server_fields
+      (struct_field
+        (field_name)
+        (type
+          (identifier))))
+    (server_body
+      (const_declaration
+        (identifier)
+        (integer)))))

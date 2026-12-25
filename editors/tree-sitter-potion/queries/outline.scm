@@ -137,3 +137,10 @@
 (test_declaration
   "test" @context
   name: (string) @name) @item
+
+(const_declaration
+  (visibility)? @context
+  "const" @context
+  name: (identifier) @name
+  (":" @context.extra
+   type: (type) @context.extra)?) @item
