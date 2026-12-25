@@ -111,5 +111,6 @@ folder = "beyond"
 lessons = [
     "erlang-and-elixir",
     "pure-functions",
+    "bit-operations",
     "what-next",
 ]

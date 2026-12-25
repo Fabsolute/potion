@@ -1,0 +1,25 @@
+module Main {
+    function pack(r: int, g: int, b: int): int {
+        return r << 16 | g << 8 | b;
+    }
+
+    function can_read(mode: int): bool {
+        return mode & 0b100 != 0;
+    }
+
+    export function main(): (string, int, bool, string, Option<int>) {
+        const color = pack(255, 128, 0);
+
+        let mode = 0b101;
+        mode |= 0b010;
+        mode &= ~0b001;
+
+        return (
+            Int.to_string(color, base: 16),
+            color >> 8 & 0xFF,
+            can_read(mode),
+            Int.to_string(mode, base: 2),
+            Int.parse("ff", base: 16),
+        );
+    }
+}
