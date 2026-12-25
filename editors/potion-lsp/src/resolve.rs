@@ -161,7 +161,7 @@ pub struct Resolved {
     /// `use Json.decode;`, `use Json.name as json;`: (the name the file
     /// calls, module, function).
     pub use_fns: Vec<(String, String, String)>,
-    /// `use PotionWeb as Web;`: (alias, the name it stands for).
+    /// `use Shop.Web as W;`: (alias, the name it stands for).
     pub use_as: Vec<(String, String)>,
     /// Tokens that name something by an alias of a `use ... as` line (the
     /// alias, its calls, `Web` of `Web.Http`): renaming what they stand for
