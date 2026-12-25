@@ -27,6 +27,7 @@ lessons = [
     "typed-clauses",
     "lambdas",
     "as-const",
+    "rest-types",
     "pipes",
     "generics",
     "type-arguments",

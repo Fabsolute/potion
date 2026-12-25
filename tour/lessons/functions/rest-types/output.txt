@@ -1,0 +1,1 @@
+=> ["shout: TEA", "repeat: tea tea tea", "wrap: <tea>"]
