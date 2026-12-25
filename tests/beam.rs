@@ -9666,6 +9666,11 @@ fn potion_packages() {
         assert!(potion_lib.join(f).is_file(), "{f}: {stdout}");
     }
     assert!(std::fs::read_to_string(potion_lib.join("LICENSE")).unwrap().contains("Apache License"));
+    // Where it comes from, and the Erlang it needs.
+    let lib_app = std::fs::read_to_string(potion_lib.join("src/potion_lib.app.src")).unwrap();
+    assert!(lib_app.contains("{links, [{\"GitHub\", \"https://github.com/Fabsolute/potion\"}]}"), "{lib_app}");
+    let readme = std::fs::read_to_string(potion_lib.join("README.md")).unwrap();
+    assert!(readme.contains(&format!("It needs Erlang/OTP {} or newer", potion::MIN_OTP)) && readme.contains("https://github.com/Fabsolute/potion"), "{readme}");
     // Erlang code that runs without Potion: both packages built by erlc.
     let ebin = base.join("ebin");
     std::fs::create_dir_all(&ebin).unwrap();
@@ -9815,6 +9820,8 @@ fn potion_publish() {
     let (code, _, stderr) = publish(&["--lib"], &fake, "y\n");
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(logged(), "deps.get\nhex.publish package --yes\n");
+    let lib_exs = std::fs::read_to_string(pkg.join(format!("_build/package/potion_lib-{}/mix.exs", env!("CARGO_PKG_VERSION")))).unwrap();
+    assert!(lib_exs.contains("links: %{\"GitHub\" => \"https://github.com/Fabsolute/potion\"}") && lib_exs.contains("licenses: [\"Apache-2.0\"]"), "{lib_exs}");
     // A dry run asks nothing and runs Mix only to build the tarball.
     std::fs::write(&log, "").unwrap();
     let (code, stdout, stderr) = publish(&["--dry-run"], &fake, "");

@@ -49,6 +49,9 @@ pub struct Docs {
 /// The description of `potion_lib`.
 const LIB_DESCRIPTION: &str = "The lib and run time of Potion: what packages written in Potion need on the BEAM";
 
+/// The links of `potion_lib`, for its page on Hex.
+const LIB_LINKS: &[(&str, &str)] = &[("GitHub", "https://github.com/Fabsolute/potion")];
+
 /// The modules of the run time, in `potion_lib` as Erlang source.
 const RUNTIME: &[(&str, &str)] = &[
     ("Potion.extern@", include_str!("runtime/extern.erl")),
@@ -306,10 +309,12 @@ pub fn build_lib(dir: &Path) -> Result<Built, String> {
         std::fs::write(src.join(format!("{module}.erl")), text).map_err(io(&src))?;
     }
     let name = crate::deps::POTION_LIB;
+    let links: Vec<String> = LIB_LINKS.iter().map(|(k, v)| format!("{{{}, {}}}", erl_string(k), erl_string(v))).collect();
     let app_src = format!(
-        "{{application, {name},\n [{{description, {}}},\n  {{vsn, {}}},\n  {{modules, []}},\n  {{registered, []}},\n  {{applications, [kernel, stdlib]}},\n  {{env, []}},\n  {{licenses, [\"Apache-2.0\"]}},\n  {{links, []}}\n ]}}.\n",
+        "{{application, {name},\n [{{description, {}}},\n  {{vsn, {}}},\n  {{modules, []}},\n  {{registered, []}},\n  {{applications, [kernel, stdlib]}},\n  {{env, []}},\n  {{licenses, [\"Apache-2.0\"]}},\n  {{links, [{}]}}\n ]}}.\n",
         erl_string(LIB_DESCRIPTION),
-        erl_string(POTION_VERSION)
+        erl_string(POTION_VERSION),
+        links.join(", ")
     );
     std::fs::write(src.join(format!("{name}.app.src")), app_src).map_err(io(&src))?;
     std::fs::write(dir.join("rebar.config"), format!("{REBAR_OPTS}{{deps, []}}.\n")).map_err(io(dir))?;
@@ -317,12 +322,19 @@ pub fn build_lib(dir: &Path) -> Result<Built, String> {
     std::fs::write(
         dir.join("README.md"),
         format!(
-            "# potion_lib\n\nThe lib modules (`Potion.List`, `Potion.String`, ...) and the run-time modules (`Potion.keyed@`, ...) of Potion {POTION_VERSION}, as Erlang code.\nEvery package written in Potion depends on it, so that Erlang and Elixir projects can use those packages without Potion.\nPotion projects do not load it: the compiler builds the lib itself.\n"
+            "# potion_lib\n\nThe lib modules (`Potion.List`, `Potion.String`, ...) and the run-time modules (`Potion.keyed@`, ...) of Potion {POTION_VERSION}, as Erlang code.\nEvery package written in Potion depends on it, so that Erlang and Elixir projects can use those packages without Potion.\nPotion projects do not load it: the compiler builds the lib itself.\n\nIt needs Erlang/OTP {min} or newer, as Potion does: `Potion.json@` uses Erlang's `json` module, which came with OTP {min}.\n\nSource: {source}\n",
+            min = crate::MIN_OTP,
+            source = LIB_LINKS[0].1
         ),
     )
     .map_err(io(dir))?;
     let _ = modules;
-    let meta = Meta { description: LIB_DESCRIPTION.to_string(), licenses: vec!["Apache-2.0".to_string()], links: Vec::new(), deps: Vec::new() };
+    let meta = Meta {
+        description: LIB_DESCRIPTION.to_string(),
+        licenses: vec!["Apache-2.0".to_string()],
+        links: LIB_LINKS.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        deps: Vec::new(),
+    };
     Ok(Built { name: name.to_string(), version: POTION_VERSION.to_string(), files: list(dir)?, dir: dir.to_path_buf(), meta, docs: None })
 }
 
