@@ -50,7 +50,7 @@
 (cast_expression type: (type) @type.builtin)
 (cast_expression type: (type (identifier) @type))
 ((type (identifier) @type.builtin)
-  (#any-of? @type.builtin "int" "int64" "float" "bool" "void" "atom" "string" "pid" "bytes" "regex"))
+  (#any-of? @type.builtin "int" "int64" "float" "bool" "void" "atom" "string" "pid" "bytes" "regex" "unknown"))
 (generic_type name: (identifier) @type)
 ((generic_type name: (identifier) @type.builtin)
   (#any-of? @type.builtin "list" "map" "pid" "Result" "Option" "server" "Topic" "ref" "stream" "task"))
