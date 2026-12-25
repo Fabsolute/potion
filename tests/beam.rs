@@ -2831,6 +2831,10 @@ and tier = ${tier} and tier = any(${tiers}) and ${maybe} is not null";
     export function same(): bool {
         return sql"select ${1}" == sql"select ${1}";
     }
+
+    export function raw(percent: float): Sql {
+        return unchecked sql"select id from users tablesample system (${percent})";
+    }
 }
 "#;
     build_files(&[("Q.potion", src)], &options, &dir);
@@ -2851,6 +2855,8 @@ and tier = ${tier} and tier = any(${tiers}) and ${maybe} is not null";
             r#"begin {Day, Kinds} = 'Potion.Q':kinds(), 'Potion.sql@':params(Kinds) =:= [1.5, <<1, 2>>, true, Day, null, <<"it's">>] andalso 'Potion.sql@':text(Kinds) =:= <<"select $1, $2, $3, $4, $5, $6">> end"#,
             r#"'Potion.Q':quoted() =:= <<"select \"order\", 'a\\_%', '${x}' from t">>"#,
             "'Potion.Q':same()",
+            // `unchecked` changes nothing in the value.
+            r#"'Potion.Q':text('Potion.Q':raw(2.5)) =:= <<"select id from users tablesample system ($1)">> andalso 'Potion.sql@':params('Potion.Q':raw(2.5)) =:= [2.5]"#,
         ],
     );
 

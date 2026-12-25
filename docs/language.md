@@ -3817,6 +3817,7 @@ module Dates {
 `Sql`: `sql` is a sigil too. Its `${...}` are parameters, sent apart from
 the text, and it may span lines. A program that uses it needs a `[sql]`
 section in potion.toml, which names its schema; see [SQL queries](sql.md).
+`unchecked sql"..."` is a query that is not checked against that schema.
 
 `lib/Core.potion` also declares the types the compiler implements itself,
 as `export native type int;`, `export native type list<T>;` and so on, so

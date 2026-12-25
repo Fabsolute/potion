@@ -1269,6 +1269,9 @@ pub enum TemplatePiece {
 #[derive(Debug, Clone)]
 pub struct SqlLit {
     pub pieces: Vec<SqlPiece>,
+    /// `unchecked sql"..."`: not checked against the schema (its
+    /// parameters stay parameters; rows are checked when they are read).
+    pub unchecked: bool,
     /// Set by the type checker: nothing compiles a literal it has not seen.
     pub checked: bool,
 }

@@ -77,6 +77,17 @@ module Users {
   numbered in order: `$1`, `$2`, ...
 - A `Sql` cannot be built from text: only `sql"..."` makes one. It is not
   usable in pure functions.
+- `unchecked sql"..."` is a query that will not be checked against the
+  schema (see the start of this page), for SQL the check cannot follow:
+  its values are still parameters, and its text is still read as below.
+
+```potion
+module Sample {
+    export function some(percent: float): Sql {
+        return unchecked sql"select id from users tablesample system (${percent})";
+    }
+}
+```
 
 ### Parameters
 

@@ -1132,6 +1132,7 @@ impl Parser {
                 | Tok::Str(_)
                 | Tok::Template(_)
                 | Tok::Sql(_)
+                | Tok::Unchecked
                 | Tok::True
                 | Tok::False
                 | Tok::Bang
@@ -4149,7 +4150,7 @@ impl Parser {
         // A value right after the `?` cannot follow `value?`: the
         // conditional was meant, and its error is the one to report.
         let meant = match self.peek() {
-            Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Sql(_) | Tok::Atom(_) | Tok::True | Tok::False | Tok::Bang => true,
+            Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Sql(_) | Tok::Unchecked | Tok::Atom(_) | Tok::True | Tok::False | Tok::Bang => true,
             Tok::Ident(w) => w != "as",
             _ => false,
         };
@@ -4773,6 +4774,25 @@ impl Parser {
         }
     }
 
+    /// `unchecked sql"..."` (kept out of `primary`, whose stack frame every
+    /// level of a nested expression pays for).
+    #[inline(never)]
+    fn unchecked_sql(&mut self, span: Span) -> Result<Expr> {
+        self.advance();
+        if !matches!(self.peek(), Tok::Sql(_)) {
+            return Err(CompileError::new(
+                "`unchecked` goes before a `sql\"...\"` query, which is then not checked against the schema (or before an extern function)",
+                span,
+            ));
+        }
+        let mut e = self.primary()?;
+        if let ExprKind::Sql(lit) = &mut e.kind {
+            lit.unchecked = true;
+        }
+        e.span = span;
+        Ok(e)
+    }
+
     fn primary(&mut self) -> Result<Expr> {
         let span = self.span();
         if matches!(self.peek(), Tok::Ident(n) if n == "bytes") && self.tok_at(1) == Some(&Tok::LBracket) {
@@ -4804,6 +4824,7 @@ impl Parser {
                 self.advance();
                 Ok(Expr::new(ExprKind::Regex(pattern, flags), span))
             }
+            Tok::Unchecked => self.unchecked_sql(span),
             Tok::Sql(parts) => {
                 self.advance();
                 let mut pieces = Vec::new();
@@ -4820,7 +4841,7 @@ impl Parser {
                         }
                     }
                 }
-                Ok(Expr::new(ExprKind::Sql(SqlLit { pieces, checked: false }), span))
+                Ok(Expr::new(ExprKind::Sql(SqlLit { pieces, unchecked: false, checked: false }), span))
             }
             Tok::Template(parts) => {
                 self.advance();
@@ -5164,6 +5185,13 @@ mod tests {
         assert!(matches!(&m.functions[0].body[0], Stmt::Return { value: Some(Expr { kind: ExprKind::Pipe(..), .. }), .. }));
         let err = parse(lex("module M { function f(q: Sql): int { return match (q) { sql\"x\" -> 1, _ -> 2 }; } }").unwrap()).unwrap_err();
         assert!(err.message.contains("a `sql\"...\"` query is not a pattern"), "{}", err.message);
+        // `unchecked sql"..."`: not checked against the schema.
+        let e = parse_expr("c ? unchecked sql\"set ${x}\" : sql\"\"");
+        assert_eq!(show(&e), "(c ? unchecked sql\"set ${x}\" : sql\"\")");
+        let ExprKind::Cond(_, yes, no) = &e.kind else { panic!("{e:?}") };
+        assert!(matches!(&yes.kind, ExprKind::Sql(SqlLit { unchecked: true, .. })) && matches!(&no.kind, ExprKind::Sql(SqlLit { unchecked: false, .. })));
+        let err = parse(lex("module M { function f(): int { return unchecked 1; } }").unwrap()).unwrap_err();
+        assert!(err.message.contains("`unchecked` goes before a `sql\"...\"` query"), "{}", err.message);
     }
 
     #[test]
@@ -5204,7 +5232,8 @@ mod tests {
             ExprKind::Str(s) => format!("{s:?}"),
             ExprKind::Regex(p, f) => format!("r\"{p}\"{f}"),
             ExprKind::Sql(lit) => format!(
-                "sql\"{}\"",
+                "{}sql\"{}\"",
+                if lit.unchecked { "unchecked " } else { "" },
                 lit.pieces
                     .iter()
                     .map(|p| match p {
