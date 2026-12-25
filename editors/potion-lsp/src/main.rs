@@ -7835,10 +7835,12 @@ fn pure_fn_note(shown: String, path: Option<&Path>, decl: &str, r: &resolve::Res
     }
     let why = if generic {
         "It is generic"
-    } else if sig.contains("stream<") && !sig.contains("=>") {
+    } else if sig.contains("=>") {
+        "A function type is in its signature"
+    } else if names_stream(sig) {
         "A stream is in its signature"
     } else {
-        "A function type is in its signature"
+        "A value in its signature holds a function or a stream"
     };
     let note = format!("{why}, so it has no native code of its own: called from ordinary code (and from Erlang or Elixir) it runs on the BEAM, called from a pure function it runs in Rust.");
     format!("{shown}\n\n{note}")
@@ -7848,7 +7850,7 @@ fn pure_fn_note(shown: String, path: Option<&Path>, decl: &str, r: &resolve::Res
 /// else of the project or lib) with such a field.
 fn holds_fn_text(ty: &str, path: Option<&Path>, decl: &str, r: &resolve::Resolved, seen: &mut Vec<String>) -> bool {
     // (A stream holds functions too.)
-    if ty.contains("=>") || ty.contains("stream<") {
+    if ty.contains("=>") || names_stream(ty) {
         return true;
     }
     for w in ty.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')) {
@@ -7877,6 +7879,11 @@ fn holds_fn_text(ty: &str, path: Option<&Path>, decl: &str, r: &resolve::Resolve
         }
     }
     false
+}
+
+/// Whether type text `ty` names `stream<...>` (not `my_stream<...>`).
+fn names_stream(ty: &str) -> bool {
+    ty.match_indices("stream<").any(|(at, _)| !ty[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.'))
 }
 
 fn find_struct(syms: &[DocumentSymbol], name: &str) -> Option<DocumentSymbol> {
