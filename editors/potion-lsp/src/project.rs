@@ -147,3 +147,56 @@ pub fn files(path: &Path) -> Vec<PathBuf> {
     out.sort();
     out
 }
+
+/// What the `sql"..."` queries of the file at `path` (with `text`, and the
+/// `open` files as typed) are checked against, as `potion build` checks
+/// them: the schema of its project's `[sql]` with every `extern sql` block
+/// of the project declared in it; `Missing` in a project without `[sql]`.
+/// A file with no query and no `extern sql` block is not checked against
+/// anything (so that a broken schema file is not an error everywhere).
+/// An error in a schema file or in another file's block is said at the
+/// top of this file.
+pub fn sql_schema(path: &Path, text: &str, open: &[(PathBuf, String)]) -> Result<potion::sql::Schema, potion::CompileError> {
+    use potion::sql::Schema;
+    let uses = text.contains("sql\"") || text.split("extern").skip(1).any(|rest| rest.trim_start().starts_with("sql"));
+    let Some(Ok(project)) = toml_project(path).filter(|_| uses) else { return Ok(Schema::Unknown) };
+    let top = |message: String, file: &Path, line: usize, col: usize| {
+        let shown = file.strip_prefix(&project.root).unwrap_or(file).display().to_string();
+        potion::CompileError::new(format!("{message} (in {shown}:{line}:{col})"), potion::error::Span { line: 1, col: 1, file: 0 })
+    };
+    let setup = project.sql_setup().map_err(|e| potion::CompileError::new(e, potion::error::Span { line: 1, col: 1, file: 0 }))?;
+    // The project's `extern sql` blocks: this file's as typed.
+    let same = |a: &Path, b: &Path| a == b || a.canonicalize().ok().is_some_and(|a| Some(a) == b.canonicalize().ok());
+    let mut files: Vec<(PathBuf, String)> = project
+        .files()
+        .into_iter()
+        .filter(|f| !same(f, path))
+        .filter_map(|f| {
+            let s = match open.iter().find(|(o, _)| same(o, &f)) {
+                Some((_, s)) => s.clone(),
+                None => std::fs::read_to_string(&f).ok()?,
+            };
+            // (only files that may have one are parsed)
+            s.contains("extern").then_some((f, s))
+        })
+        .collect();
+    files.insert(0, (path.to_path_buf(), text.to_string()));
+    let mut blocks: Vec<(PathBuf, potion::ast::ExternSql)> = Vec::new();
+    for (f, s) in &files {
+        if let Ok(module) = potion::lexer::lex(s).and_then(potion::parser::parse) {
+            blocks.extend(module.sql_externs.into_iter().map(|b| (f.clone(), b)));
+        }
+    }
+    let Some(setup) = setup else {
+        return match blocks.first() {
+            Some((f, b)) if same(f, path) => Err(potion::sql::missing_extern_error(b.span)),
+            _ => Ok(Schema::Missing),
+        };
+    };
+    let mut known = potion::sql::Known::read(setup).map_err(|(file, _, e)| top(e.message, &file, e.span.line, e.span.col))?;
+    let given: Vec<(&Path, &potion::ast::ExternSql)> = blocks.iter().map(|(f, b)| (f.as_path(), b)).collect();
+    if let Err((k, e)) = potion::sql::declare::declare(&mut known.catalog, &given) {
+        return Err(if same(&blocks[k].0, path) { e } else { top(e.message, &blocks[k].0, e.span.line, e.span.col) });
+    }
+    Ok(Schema::Given(std::rc::Rc::new(known)))
+}
