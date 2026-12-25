@@ -360,6 +360,8 @@ fn pure_text_native_and_beam_agree() {
             "GET " + path -> (#get, path),
             "GET" -> (#get, "/"),
             "PUT " + path if path != "/" -> (#put, path),
+            "POST " + path | "PATCH " + path -> (#write, path),
+            "DELETE " + _ as whole -> (#delete, whole),
             other -> raise "bad request: ${other}",
         };
     }
@@ -426,6 +428,8 @@ fn pure_text_native_and_beam_agree() {
         "'Potion.Text2':sorted([<<\"b\">>, <<\"a\">>, <<\"ab\">>, <<\"b\">>, <<>>, <<255>>]) =:= {[<<>>, <<\"a\">>, <<\"ab\">>, <<\"b\">>, <<\"b\">>, <<255>>], [<<\"b\">>, <<\"a\">>, <<\"ab\">>, <<>>, <<255>>], true}",
         "{'Potion.Text2':route(<<\"GET /a\">>), 'Potion.Text2':route(<<\"GET\">>), 'Potion.Text2':route(<<\"PUT /b\">>)} =:= {{get, <<\"/a\">>}, {get, <<\"/\">>}, {put, <<\"/b\">>}}",
         "'Potion.Text2':safe(<<\"PUT /\">>) =:= {error, {error, <<\"bad request: PUT /\">>}}",
+        "{'Potion.Text2':route(<<\"POST /c\">>), 'Potion.Text2':route(<<\"PATCH /d\">>), 'Potion.Text2':route(<<\"DELETE /e\">>)} =:= {{write, <<\"/c\">>}, {write, <<\"/d\">>}, {delete, <<\"DELETE /e\">>}}",
+        "'Potion.Text2':safe(<<\"POSTX\">>) =:= {error, {error, <<\"bad request: POSTX\">>}}",
         "'Potion.Text2':safe(<<>>) =:= {error, {error, <<\"empty request\">>}}",
         "begin {W, B} = 'Potion.Text2':wrap(binary:copy(<<\"ab\">>, 1000000), binary:copy(<<7>>, 2000000)), {byte_size(W), byte_size(B)} end =:= {2000002, 2000001}",
         "'Potion.Text2':walk({node, {node, leaf, <<\"a\">>, leaf}, <<\"b\">>, leaf}, {ok, <<\"GET /c\">>}) =:= <<\"ab/c\">>",

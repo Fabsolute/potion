@@ -3782,7 +3782,9 @@ impl Parser {
             Tok::Str(text) => {
                 let lit = self.primary()?;
                 if self.eat(&Tok::Plus) {
-                    let rest = self.pattern()?;
+                    // (Not `pattern()`: a `|` after the name starts the next
+                    // alternative, and an `as` names the whole string.)
+                    let rest = self.pattern_one()?;
                     if !matches!(rest, Pattern::Name(..) | Pattern::Skip) {
                         return Err(CompileError::new("after `\"prefix\" +` comes a name or `_`: `\"user:\" + id`", start));
                     }
@@ -5422,6 +5424,12 @@ mod tests {
         assert_eq!(arms.len(), 6);
         assert!(matches!(arms[1].pattern, Pattern::Range(..)) && arms[1].guard.is_some());
         assert!(matches!(arms[2].pattern, Pattern::Prefix(ref p, _, _) if p == "a:"));
+        // A `|` after a prefix pattern's name starts the next alternative.
+        let alt = parse_expr("match (s) { \"GET \" + p | \"PUT \" + p as whole -> 1, _ -> 2 }");
+        let ExprKind::Match(_, alt_arms) = &alt.kind else { panic!() };
+        let Pattern::As(inner, whole, _) = &alt_arms[0].pattern else { panic!("{:?}", alt_arms[0].pattern) };
+        assert_eq!(whole, "whole");
+        assert!(matches!(&**inner, Pattern::Or(alts, _) if alts.len() == 2 && alts.iter().all(|a| matches!(a, Pattern::Prefix(..)))));
         assert!(matches!(arms[3].pattern, Pattern::Typed(_, Type::Int, _)) && matches!(arms[3].body, ArmBody::Block(_)));
         assert!(matches!(arms[4].pattern, Pattern::Map(_, Some(_), _)));
         assert_eq!(show(&parse_expr("load(find(id)?)?")), "load(find(id)?)?");
