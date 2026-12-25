@@ -8,11 +8,12 @@
 //! numbers the parameters (`$1`, `$2`, ... for Postgres).
 //!
 //! A parameter's value is converted where the literal is, from its type:
-//! an `Option` is unwrapped (`#none` is SQL NULL, the atom `nil`, as in
-//! Postgrex), atom literals become their text (Postgres enums), and a list
-//! (an array) has its elements converted. `int`, `float`, `string`, `bytes`,
-//! `bool`, `Date`, `DateTime` and `Json` stay as they are: a driver converts
-//! the last three to what its database client takes.
+//! an `Option` is unwrapped (`#none` is SQL NULL, and stays the atom `none`:
+//! a driver turns it into its client's NULL, `nil` for Postgrex), atom
+//! literals become their text (Postgres enums), and a list (an array) has
+//! its elements converted. `int`, `float`, `string`, `bytes`, `bool`,
+//! `Date`, `DateTime` and `Json` stay as they are: a driver converts the
+//! last three to what its database client takes.
 //!
 //! The type checker tokenizes each literal's text as Postgres SQL: every
 //! `${...}` must stand where a parameter can (not in a quoted string, a
@@ -23,6 +24,12 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+
+pub mod catalog;
+pub mod check;
+mod roots;
+
+pub use roots::{check_function, MAX_VARIANTS};
 
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::tokenizer::{Token, Tokenizer, Whitespace};
@@ -44,6 +51,26 @@ pub struct Setup {
     pub files: Vec<(PathBuf, String)>,
 }
 
+/// A `[sql]` section with its schema read.
+#[derive(Debug)]
+pub struct Known {
+    pub setup: Setup,
+    pub catalog: catalog::Catalog,
+}
+
+impl Known {
+    /// Reads the schema of `setup`; an error is in one of its files.
+    pub fn read(setup: Setup) -> std::result::Result<Known, (PathBuf, String, CompileError)> {
+        match catalog::Catalog::load(&setup.files) {
+            Ok(catalog) => Ok(Known { setup, catalog }),
+            Err(e) => {
+                let (path, text) = setup.files[e.file].clone();
+                Err((path, text, e.error))
+            }
+        }
+    }
+}
+
 /// What the type checker knows of the schema while it checks a module.
 #[derive(Debug, Clone, Default)]
 pub enum Schema {
@@ -53,8 +80,8 @@ pub enum Schema {
     Unknown,
     /// The program has no `[sql]` section: a `sql"..."` is an error.
     Missing,
-    /// The program's `[sql]` section.
-    Given(Rc<Setup>),
+    /// The program's `[sql]` section, its schema read.
+    Given(Rc<Known>),
 }
 
 thread_local! {
@@ -89,7 +116,8 @@ pub enum Conv {
     Same,
     /// An atom literal: its text.
     AtomText,
-    /// `Option<T>`: `#none` is NULL (`nil`), `Ok(v)` is `v`, converted.
+    /// `Option<T>`: `#none` is NULL (the atom `none`), `Ok(v)` is `v`,
+    /// converted.
     Option(Box<Conv>),
     /// A list, an array: each element converted.
     List(Box<Conv>),

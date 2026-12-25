@@ -1,6 +1,6 @@
-{attribute,7,module,'Potion.sql@'}.
-{attribute,8,export,[{text,1},{params,1}]}.
-{function,11,text,1,[{clause,11,[{tuple,11,[{atom,11,'$potion_sql'},{var,11,'Parts'}]}],[],[{call,11,{atom,11,iolist_to_binary},[{call,11,{atom,11,text},[{var,11,'Parts'},{integer,11,1}]}]}]}]}.
-{function,13,text,2,[{clause,13,[{nil,13},{var,13,'_'}],[],[{nil,13}]},{clause,14,[{cons,14,{tuple,14,[{atom,14,param},{var,14,'_'}]},{var,14,'Rest'}},{var,14,'N'}],[],[{cons,14,{char,14,36},{cons,14,{call,14,{atom,14,integer_to_binary},[{var,14,'N'}]},{call,14,{atom,14,text},[{var,14,'Rest'},{op,14,'+',{var,14,'N'},{integer,14,1}}]}}}]},{clause,15,[{cons,15,{var,15,'Text'},{var,15,'Rest'}},{var,15,'N'}],[],[{cons,15,{var,15,'Text'},{call,15,{atom,15,text},[{var,15,'Rest'},{var,15,'N'}]}}]}]}.
-{function,18,params,1,[{clause,18,[{tuple,18,[{atom,18,'$potion_sql'},{var,18,'Parts'}]}],[],[{lc,18,{var,18,'Value'},[{generate,18,{tuple,18,[{atom,18,param},{var,18,'Value'}]},{var,18,'Parts'}}]}]}]}.
-{eof,19}.
+{attribute,10,module,'Potion.sql@'}.
+{attribute,11,export,[{text,1},{params,1}]}.
+{function,14,text,1,[{clause,14,[{tuple,14,[{atom,14,'$potion_sql'},{var,14,'Parts'}]}],[],[{call,14,{atom,14,iolist_to_binary},[{call,14,{atom,14,text},[{var,14,'Parts'},{integer,14,1}]}]}]}]}.
+{function,16,text,2,[{clause,16,[{nil,16},{var,16,'_'}],[],[{nil,16}]},{clause,17,[{cons,17,{tuple,17,[{atom,17,param},{var,17,'_'}]},{var,17,'Rest'}},{var,17,'N'}],[],[{cons,17,{char,17,36},{cons,17,{call,17,{atom,17,integer_to_binary},[{var,17,'N'}]},{call,17,{atom,17,text},[{var,17,'Rest'},{op,17,'+',{var,17,'N'},{integer,17,1}}]}}}]},{clause,18,[{cons,18,{var,18,'Text'},{var,18,'Rest'}},{var,18,'N'}],[],[{cons,18,{var,18,'Text'},{call,18,{atom,18,text},[{var,18,'Rest'},{var,18,'N'}]}}]}]}.
+{function,21,params,1,[{clause,21,[{tuple,21,[{atom,21,'$potion_sql'},{var,21,'Parts'}]}],[],[{lc,21,{var,21,'Value'},[{generate,21,{tuple,21,[{atom,21,param},{var,21,'Value'}]},{var,21,'Parts'}}]}]}]}.
+{eof,22}.

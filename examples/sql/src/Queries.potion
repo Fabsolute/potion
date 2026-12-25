@@ -12,9 +12,10 @@ module Queries {
     }
 
     /// `#none` is NULL, so no tier means every tier; a tier is sent as its
-    /// text, for the enum.
+    /// text, for the enum. Postgres cannot tell the type of a parameter
+    /// that is only `is null`: the cast gives it one.
     export function by_tier(tier: Option<#free | #pro>): Sql {
-        return sql"select id, name from users where ${tier} is null or tier = ${tier}";
+        return sql"select id, name from users where ${tier}::tier is null or tier = ${tier}";
     }
 
     /// A list is an array.
@@ -33,12 +34,25 @@ module Queries {
         return sql"select id, total from orders where user_id = ${user_id} ${window} ${order}";
     }
 
+    /// Checked against the schema when the program is built, as Postgres
+    /// reads it: a user with no orders has a row too, where `o.total` is
+    /// NULL, so `spent` can be NULL (an `Option<int>` when it is read),
+    /// and `orders` cannot. A misspelled column would be an error.
+    export function spending(): Sql {
+        return sql"
+            select u.name, count(o.id) as orders, sum(o.total) as spent
+            from users u
+            left join orders o on o.user_id = u.id
+            group by u.name";
+    }
+
     /// Text from a user is a value: it cannot change the query.
     export function search(text: string): Sql {
         return sql"select id, name from users where name like '%' || ${text} || '%'";
     }
 
     export function show() {
+        IO.println(Sql.text(spending()));
         IO.println(Sql.text(adults(18, 2)));
         IO.println(Sql.text(by_tier(Ok(#pro))));
         IO.println(Sql.text(tagged(["gift"])));

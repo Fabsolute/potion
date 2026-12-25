@@ -16,11 +16,14 @@ pub const MODULE: &str = "Potion.watch@";
 pub const FORMS: &str = include_str!("runtime/watch.forms");
 
 /// The files a build depends on, with their times: the project's sources
-/// (a new part of a `partial` declaration included) and potion.toml.
+/// (a new part of a `partial` declaration included), potion.toml and the
+/// `[sql]` schema's files (a new one included), which its queries are
+/// checked against.
 pub fn snapshot(project: &Project) -> BTreeMap<PathBuf, Option<SystemTime>> {
     let mut files = project.files();
     files.extend(project.files_with(".rs"));
     files.push(project.root.join(crate::project::FILE));
+    files.extend(project.sql_files().unwrap_or_default());
     files.into_iter().map(|f| {
         let t = std::fs::metadata(&f).and_then(|m| m.modified()).ok();
         (f, t)

@@ -2793,7 +2793,7 @@ fn sql_queries() {
     }
     let dir = out_dir("sql");
     std::fs::create_dir_all(&dir).unwrap();
-    let schema = "create type tier as enum ('free', 'pro');\ncreate table users (id bigint primary key, name text, tier tier not null);\n";
+    let schema = "create type tier as enum ('free', 'pro');\ncreate table users (id bigint primary key, name text, tier tier not null);\ncreate table t (\"order\" int);\n";
     let options = potion::Options {
         sql: Some(potion::sql::Setup { dialect: "postgres".into(), files: vec![(PathBuf::from("schema.sql"), schema.to_string())] }),
         ..Default::default()
@@ -2801,8 +2801,8 @@ fn sql_queries() {
     let src = r#"module Q {
     export function find(min: int, name: Option<string>, tier: #free | #pro, tiers: list<#free | #pro>, maybe: Option<list<#free | #pro>>): Sql {
         return sql"select id from users
-where id >= ${min} and (${name} is null or name = ${name})
-and tier = ${tier} and tier = any(${tiers}) and ${maybe} is not null";
+where id >= ${min} and (${name}::text is null or name = ${name})
+and tier = ${tier} and tier = any(${tiers}) and ${maybe}::tier[] is not null";
     }
 
     export function ordered(newest: bool, min: Option<int>): Sql {
@@ -2817,7 +2817,7 @@ and tier = ${tier} and tier = any(${tiers}) and ${maybe} is not null";
     export function kinds(): (Date, Sql) {
         const day = Date(2026, 12, 25);
         const doc: Json = #null;
-        return (day, sql"select ${1.5}, ${bytes[1, 2]}, ${true}, ${day}, ${doc}, ${"it's"}");
+        return (day, sql"select ${1.5}::float8, ${bytes[1, 2]}::bytea, ${true}::bool, ${day}::date, ${doc}::jsonb, ${"it's"}::text");
     }
 
     export function text(q: Sql): string {
@@ -2829,7 +2829,11 @@ and tier = ${tier} and tier = any(${tiers}) and ${maybe} is not null";
     }
 
     export function same(): bool {
-        return sql"select ${1}" == sql"select ${1}";
+        return sql"select ${1}::int" == sql"select ${1}::int";
+    }
+
+    export function raw(percent: float): Sql {
+        return unchecked sql"select id from users tablesample system (${percent})";
     }
 }
 "#;
@@ -2837,10 +2841,10 @@ and tier = ${tier} and tier = any(${tiers}) and ${maybe} is not null";
     assert_erlang(
         &dir,
         &[
-            // Values are parameters, apart from the text: NULL is `nil`, an
+            // Values are parameters, apart from the text: NULL is `none`, an
             // enum's atom its text, a list an array.
-            r#"'Potion.sql@':text('Potion.Q':find(1, none, pro, [free, pro], none)) =:= <<"select id from users\nwhere id >= $1 and ($2 is null or name = $3)\nand tier = $4 and tier = any($5) and $6 is not null">>"#,
-            r#"'Potion.sql@':params('Potion.Q':find(1, none, pro, [free, pro], none)) =:= [1, nil, nil, <<"pro">>, [<<"free">>, <<"pro">>], nil]"#,
+            r#"'Potion.sql@':text('Potion.Q':find(1, none, pro, [free, pro], none)) =:= <<"select id from users\nwhere id >= $1 and ($2::text is null or name = $3)\nand tier = $4 and tier = any($5) and $6::tier[] is not null">>"#,
+            r#"'Potion.sql@':params('Potion.Q':find(1, none, pro, [free, pro], none)) =:= [1, none, none, <<"pro">>, [<<"free">>, <<"pro">>], none]"#,
             r#"'Potion.sql@':params('Potion.Q':find(1, {ok, <<"Ada">>}, free, [], {ok, [pro]})) =:= [1, <<"Ada">>, <<"Ada">>, <<"free">>, [], [<<"pro">>]]"#,
             // Merged parts bring their text and parameters, in order.
             r#"'Potion.Q':text('Potion.Q':ordered(true, {ok, 5})) =:= <<"select id from users where id >= $1 order by id desc limit $2">>"#,
@@ -2848,9 +2852,11 @@ and tier = ${tier} and tier = any(${tiers}) and ${maybe} is not null";
             r#"'Potion.Q':text('Potion.Q':ordered(false, none)) =:= <<"select id from users  order by name limit $1">>"#,
             r#"'Potion.sql@':params('Potion.Q':ordered(false, none)) =:= [10]"#,
             // Other kinds go as they are, for the driver.
-            r#"begin {Day, Kinds} = 'Potion.Q':kinds(), 'Potion.sql@':params(Kinds) =:= [1.5, <<1, 2>>, true, Day, null, <<"it's">>] andalso 'Potion.sql@':text(Kinds) =:= <<"select $1, $2, $3, $4, $5, $6">> end"#,
+            r#"begin {Day, Kinds} = 'Potion.Q':kinds(), 'Potion.sql@':params(Kinds) =:= [1.5, <<1, 2>>, true, Day, null, <<"it's">>] andalso 'Potion.sql@':text(Kinds) =:= <<"select $1::float8, $2::bytea, $3::bool, $4::date, $5::jsonb, $6::text">> end"#,
             r#"'Potion.Q':quoted() =:= <<"select \"order\", 'a\\_%', '${x}' from t">>"#,
             "'Potion.Q':same()",
+            // `unchecked` changes nothing in the value.
+            r#"'Potion.Q':text('Potion.Q':raw(2.5)) =:= <<"select id from users tablesample system ($1)">> andalso 'Potion.sql@':params('Potion.Q':raw(2.5)) =:= [2.5]"#,
         ],
     );
 
@@ -2881,6 +2887,62 @@ and tier = ${tier} and tier = any(${tiers}) and ${maybe} is not null";
         assert!(message.contains(want), "{body}: {message}");
     }
 
+    // Each whole query is checked against the schema, each way its parts
+    // can be put together; an error is told at its place in the source.
+    let checked = |src: &str| potion::compile_sources_with(vec![(PathBuf::from("C.potion"), src.to_string())], &[], &options);
+    let error_at = |src: &str, word: &str, want: &str| match checked(src) {
+        Ok(_) => panic!("expected an error: {src}"),
+        Err(e) => {
+            assert!(e.error.message.contains(want), "{src}: {}", e.error.message);
+            let line = src.lines().position(|l| l.contains(word)).expect("the word is in the source");
+            let col = src.lines().nth(line).unwrap().find(word).unwrap() + 1;
+            assert_eq!((e.error.span.line, e.error.span.col), (line + 1, col), "{src}: {}", e.error.message);
+        }
+    };
+    error_at("module C {\n    export function f(): Sql { return sql\"select nmae from users\"; }\n}\n", "nmae", "there is no column `nmae` in `users` (did you mean `name`?)");
+    let part = |filter: &str, rest: &str| format!("module C {{\n    export function f(min: Option<int>, flag: bool): Sql {{\n        const filter = match (min) {{\n            Ok(m) -> sql\"{filter}\",\n            #none -> sql\"\",\n        }};\n{rest}    }}\n}}\n");
+    let ret = "        return sql\"select id from users ${filter}\";\n";
+    error_at(&part("where idd >= ${m}", ret), "idd", "there is no column `idd` in `users`");
+    error_at(&part("where name = ${m}", ret), "${m}", "this parameter is `int`, and here the query wants `text`, which is `string` in Potion");
+    error_at(
+        &part("where id >= ${m}", "        const cols = flag ? sql\"id\" : sql\"id, name\";\n        return sql\"select ${cols} from users ${filter}\";\n"),
+        "sql\"select ${cols}",
+        "this query gives other columns with other parts merged into it (`id`, and `id, name`)",
+    );
+    // A part that leaves its function is checked as a whole query.
+    error_at("module C {\n    export function f(): Sql { return sql\"where id = 1\"; }\n}\n", "where", "this SQL does not read as a statement");
+    error_at(
+        &part("where id >= ${m}", "        IO.println(Sql.text(filter));\n        return sql\"select id from users ${filter}\";\n"),
+        "where id",
+        "this SQL does not read as a statement",
+    );
+    // Literals of the same name in two blocks are two queries.
+    error_at(
+        "module C {\n    export function f(flag: bool): Sql {\n        if (flag) {\n            const q = sql\"select id from users\";\n            return q;\n        }\n        const q = sql\"select nmae from users\";\n        return q;\n    }\n}\n",
+        "nmae",
+        "there is no column `nmae`",
+    );
+    let many: String = (1..=7).map(|k| format!("        const p{k} = flag ? sql\"\" : sql\"\";\n")).collect();
+    let refs: String = (1..=7).map(|k| format!(" ${{p{k}}}")).collect();
+    error_at(
+        &format!("module C {{\n    export function f(flag: bool): Sql {{\n{many}        return sql\"select id from users{refs}\";\n    }}\n}}\n"),
+        "${p7}",
+        "the parts merged into this query can make more than 64 statements",
+    );
+    // A merge the check cannot follow, or an `unchecked` part: not checked.
+    assert!(checked("module C {\n    export function f(q: Sql): Sql { return sql\"select nmae from users ${q}\"; }\n}\n").is_ok());
+    assert!(checked("module C {\n    export function f(): Sql {\n        const p = unchecked sql\"tablesample system (1)\";\n        return sql\"select id from users ${p}\";\n    }\n}\n").is_ok());
+    // The columns of each whole query are kept, for what reads its rows.
+    let kept = potion::Options { keep_ast: true, ..options.clone() };
+    let outs = potion::compile_sources_with(vec![(PathBuf::from("K.potion"), part("where id >= ${m}", "        return sql\"select id, name, tier from users ${filter}\";\n"))], &[], &kept).unwrap();
+    let module = outs.iter().find_map(|o| o.ast.as_ref()).expect("the module, kept");
+    let columns = module.functions[0].body.iter().find_map(|s| match s {
+        potion::ast::Stmt::Return { value: Some(potion::ast::Expr { kind: potion::ast::ExprKind::Sql(lit), .. }), .. } => lit.columns.clone(),
+        _ => None,
+    });
+    let columns: Vec<(String, String, bool)> = columns.expect("checked").into_iter().map(|c| (c.name, c.ty.name(), c.null)).collect();
+    assert_eq!(columns, [("id".to_string(), "bigint".to_string(), false), ("name".into(), "text".into(), true), ("tier".into(), "tier".into(), false)]);
+
     // The example project.
     let example = dir.join("example");
     copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sql"), &example);
@@ -2891,7 +2953,7 @@ and tier = ${tier} and tier = any(${tiers}) and ${maybe} is not null";
     let (code, stdout, stderr) = potion(&example, &["run", "Queries", "show"]);
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stdout.ends_with(concat!(
-        "select id, name from users where $1 is null or tier = $2\n",
+        "select id, name from users where $1::tier is null or tier = $2\n",
         "select id, total from orders where tags && $1\n",
         "select id, total from orders where user_id = $1 and placed_on >= $2 order by placed_on desc\n",
         "select id, total from orders where user_id = $1  order by total desc\n",
@@ -2899,6 +2961,7 @@ and tier = ${tier} and tier = any(${tiers}) and ${maybe} is not null";
         "ok\n"
     )), "{stdout}");
     assert!(stdout.contains("            where age >= $1\n            order by name\n            limit 20 offset $2\n"), "{stdout}");
+    assert!(stdout.contains("            left join orders o on o.user_id = u.id\n"), "{stdout}");
 
     // A package checks its queries against its own schema, which it ships;
     // a project that uses it needs no `[sql]` of its own.
@@ -2929,6 +2992,21 @@ and tier = ${tier} and tier = any(${tiers}) and ${maybe} is not null";
     let (code, _, stderr) = potion(&kit, &["check"]);
     assert_eq!(code, Some(1));
     assert!(stderr.contains("[sql] `schema = \"gone.sql\"`: there is no such folder or `.sql` file"), "{stderr}");
+    // An error in the schema is told at its place in its file; the watcher
+    // rebuilds when a schema file changes, or a new one comes.
+    std::fs::write(kit.join("potion.toml"), std::fs::read_to_string(kit.join("potion.toml")).unwrap().replace("gone.sql", "migrations")).unwrap();
+    std::fs::create_dir_all(kit.join("migrations")).unwrap();
+    std::fs::write(kit.join("migrations/001_users.sql"), "create table users (id bigint primary key, name text not null);
+").unwrap();
+    std::fs::write(kit.join("migrations/002_orders.sql"), "-- Orders.
+alter table orders add column total int;
+").unwrap();
+    let (code, _, stderr) = potion(&kit, &["check"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("error: there is no table `orders` at this point of the schema") && stderr.contains("002_orders.sql:2:1"), "{stderr}");
+    let project = potion::project::Project::load(&kit.join("potion.toml")).unwrap();
+    let watched: Vec<PathBuf> = potion::watch::snapshot(&project).into_keys().collect();
+    assert!(watched.contains(&kit.join("migrations/001_users.sql")) && watched.contains(&kit.join("migrations/002_orders.sql")), "{watched:?}");
 }
 
 #[test]

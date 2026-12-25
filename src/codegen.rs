@@ -2305,12 +2305,13 @@ impl FnGen {
         match conv {
             Conv::Same => x,
             Conv::AtomText => remote(l, "erlang", "atom_to_binary", &[x, format!("{{atom,{l},utf8}}")]),
-            // case X of {ok, Y} -> Y; none -> nil end
+            // case X of {ok, Y} -> Y; none -> none end: NULL is Potion's own
+            // `none`, which a driver turns into its client's NULL.
             Conv::Option(inner) => {
                 let y = var(l, &self.fresh_tmp());
                 let some = self.sql_param(l, inner, y.clone());
                 format!(
-                    "{{'case',{l},{x},[{{clause,{l},[{{tuple,{l},[{{atom,{l},ok}},{y}]}}],[],[{some}]}},{{clause,{l},[{{atom,{l},none}}],[],[{{atom,{l},nil}}]}}]}}"
+                    "{{'case',{l},{x},[{{clause,{l},[{{tuple,{l},[{{atom,{l},ok}},{y}]}}],[],[{some}]}},{{clause,{l},[{{atom,{l},none}}],[],[{{atom,{l},none}}]}}]}}"
                 )
             }
             Conv::List(inner) if **inner == Conv::Same => x,

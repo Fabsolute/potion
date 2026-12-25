@@ -1493,6 +1493,11 @@ fn check_module(module: &mut Module, others: &Interfaces) -> Result<()> {
         }
         ctx.lambda_reads_ok()?;
         drop(ctx);
+        // Its whole `sql"..."` queries, against the schema.
+        if let crate::sql::Schema::Given(known) = crate::sql::schema() {
+            let params: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+            crate::sql::check_function(&params, &mut f.body, &known, &is_json)?;
+        }
         if !returns && f.ret != Type::Void {
             return Err(CompileError::new(
                 format!("function `{}` must return a value of type `{}` on every path", f.name, f.ret),
@@ -2847,6 +2852,8 @@ impl FnCtx<'_> {
                         } else if let Err(m) = crate::sql::param_conv(&t, &is_json) {
                             return Err(CompileError::new(m, value.span));
                         }
+                        // What the query is checked with (`crate::sql::check_function`).
+                        value.ty = Some(t);
                     }
                 }
                 crate::sql::check_text(lit, span)?;

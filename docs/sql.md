@@ -3,11 +3,11 @@
 Potion writes queries in SQL itself: a `sql"..."` literal is a query, and
 its values are parameters, never text. There is no query builder.
 
-What is here now: the literal, its parameters, merging queries, and the
-`[sql]` section with the schema. Next come checking each query against the
-schema's tables and columns when the program is built, `extern sql` for SQL
-types and functions the schema files do not declare, `SqlValue` for
-structs stored in a column, and the calls that run queries
+What is here now: the literal, its parameters, merging queries, the
+`[sql]` section with the schema, and checking each query against the
+schema when the program is built. Next come `extern sql` for SQL types
+and functions the schema files do not declare, `SqlValue` for structs
+stored in a column, and the calls that run queries
 (`App.Db.all<User>(sql"...")`). Postgres is the only dialect for now.
 
 ## The schema: `[sql]`
@@ -26,10 +26,27 @@ schema = "migrations"
   project. Each package that writes queries has its own `[sql]`.
 - `schema` names a folder of `.sql` files, applied in the order of their
   names (`001_users.sql`, `002_orders.sql`, ...), or one `.sql` file such
-  as `schema.sql`, relative to potion.toml. The queries will be checked
-  against the tables these files make, without a database. The same files
-  will be the migrations, with no down files.
+  as `schema.sql`, relative to potion.toml. The queries are checked
+  against the tables these files make, without a database (see [Checking
+  queries](#checking-queries)). The same files will be the migrations,
+  with no down files.
 - `dialect` is `"postgres"`.
+- The files are read when the program is built, statement by statement and
+  in order: `create table` (with `if not exists`, `primary key`, `not null`,
+  defaults, identity and serial columns, generated columns, `partition
+  of`), `alter table` (adding, dropping and renaming columns and the table,
+  `set` and `drop not null`, a column's type and default, an added `primary
+  key`), `create view` (also `materialized`), `create type ... as enum` and
+  `alter type ... add value`, `create domain`, `create function`, and
+  their `drop`s. Other statements, such as indexes, extensions, triggers,
+  grants, comments and `insert`s of data, change nothing a query needs and
+  are skipped.
+- A mistake in them is an error at its place in its file: a statement that
+  alters a table no earlier statement made, a table made twice, a column
+  dropped that is not there. So is a statement that would change the
+  schema and that Potion cannot read.
+- `potion start --watch` builds again when one of these files changes, or
+  a new one comes.
 
 The samples on this page use this schema:
 
@@ -77,6 +94,17 @@ module Users {
   numbered in order: `$1`, `$2`, ...
 - A `Sql` cannot be built from text: only `sql"..."` makes one. It is not
   usable in pure functions.
+- `unchecked sql"..."` is a query that will not be checked against the
+  schema (see the start of this page), for SQL the check cannot follow:
+  its values are still parameters, and its text is still read as below.
+
+```potion
+module Sample {
+    export function some(percent: float): Sql {
+        return unchecked sql"select id from users tablesample system (${percent})";
+    }
+}
+```
 
 ### Parameters
 
@@ -86,7 +114,7 @@ module Users {
 | `Date`, `DateTime`, `Json` | itself (the driver turns it into what its database client takes) |
 | atom literals, `#free \| #pro` | its text, for a Postgres enum: `'free'` |
 | `list<T>` of these | an array: `where id = any(${ids})` |
-| `Option<T>` of these | the value, or NULL for `#none` |
+| `Option<T>` of these | the value, or NULL for `#none` (the atom `none`, which the driver turns into its client's NULL) |
 | `Sql` | its text and parameters, merged in (see below) |
 
 Any other type is an error, as is `atom` (it could be any name: give atom
@@ -96,7 +124,7 @@ and a type parameter.
 ```potion
 module Search {
     export function by_tier(tier: Option<#free | #pro>): Sql {
-        return sql"select id, name from users where ${tier} is null or tier = ${tier}";
+        return sql"select id, name from users where ${tier}::tier is null or tier = ${tier}";
     }
 
     export function named(names: list<string>): Sql {
@@ -109,6 +137,10 @@ module Search {
     }
 }
 ```
+
+A parameter's SQL type comes from where it stands in the query (see
+[Checking queries](#checking-queries)): `${tier} is null` alone gives it
+none, so `by_tier` gives it one with a cast.
 
 ### Merging queries
 
@@ -168,6 +200,175 @@ module Wrong {
 module Wrong {
     export function at(point: (int, int)): Sql {
         return sql"select name from users where id = ${point}";
+    }
+}
+```
+
+## Checking queries
+
+When the program is built, each query is checked against the schema, as
+Postgres would read it, without a database:
+
+- Each table, view and column it names must be in the schema, and each
+  function must be one of Postgres's own or made by the schema's `create
+  function`. A name that is not there is an error, which shows the
+  nearest one that is.
+- Each `${...}` takes the SQL type of the place it stands in, and its
+  value must fit that type (see [Types](#types)). Where Postgres cannot
+  tell that type, as in `${tier} is null`, the query needs a cast:
+  `${tier}::tier is null`.
+- Rows written into a table must fit it (see [Writing](#writing)).
+- What the query gives is worked out: each column's name, its type, and
+  whether it can be NULL. The calls that will run queries read rows by
+  these.
+
+The samples below use a second schema file:
+
+```sql
+-- file: migrations/002_orders.sql
+create table orders (
+    id bigint generated always as identity primary key,
+    user_id bigint not null references users (id),
+    total int not null,
+    placed_on date not null default current_date
+);
+```
+
+```potion
+module Spending {
+    // `spent` can be NULL: a user with no orders has a row, where
+    // `o.total` is NULL. `orders`, a count, cannot.
+    export function per_user(): Sql {
+        return sql"
+            select u.name, count(o.id) as orders, sum(o.total) as spent
+            from users u
+            left join orders o on o.user_id = u.id
+            group by u.name";
+    }
+}
+```
+
+### Types
+
+| SQL | Potion |
+|---|---|
+| `smallint`, `integer`, `bigint` (and the `serial`s) | `int` |
+| `real`, `double precision` | `float` |
+| `numeric` | `string`, its exact digits (a parameter may also be an `int` or a `float`) |
+| `text`, `varchar`, `char`, `citext`, `uuid` | `string` |
+| `bytea` | `bytes` |
+| `boolean` | `bool` |
+| `date` | `Date` |
+| `timestamptz` | `DateTime` |
+| `json`, `jsonb` | `Json` |
+| an enum, `create type tier as enum ('free', 'pro')` | its values as atom literals, `#free \| #pro` (a parameter may also be a `string`) |
+| a domain | the type it is made from |
+| `T[]` | `list<T>` |
+
+`timestamp` (without a time zone), `time`, `interval` and other types have
+no Potion type yet. They may be in the schema and in a query, but reading
+one, or sending a parameter where one is wanted, is an error that names a
+cast to write instead: `created at time zone 'UTC'` (a `timestamptz`), or
+`length::text`.
+
+### NULL
+
+A column of what a query gives can be NULL, and is read as an `Option`:
+
+- if its table's column has no `not null`;
+- if it comes from the far side of an outer join (`left join`, ...);
+- if what makes it can give NULL: a subquery, `case` without `else`, `->`
+  and `->>` of JSON, `nullif`, an aggregate such as `sum` or `max` (over
+  no rows, in a query without `group by`), or a function given a NULL.
+
+`coalesce` is NULL only if all its arguments are, and `count` never is. A
+`where` keeps a column from being NULL when one of its top-level `and`s
+is `c is not null`, or compares `c` (a NULL there leaves the row out); a
+`not null` column of an outer-joined table kept so brings back its whole
+row. When the check is not sure, a column can be NULL.
+
+### Writing
+
+- An `insert` names columns that exist, each once, and gives as many
+  values in each row; with no list of columns, the values go to the
+  table's first columns.
+- Each value fits its column's type, and a `not null` column takes no
+  `null` and no `Option` parameter.
+- An `insert` gives every `not null` column that has no default (an
+  identity, a `serial` type or a generated column has one).
+- A `generated always` column is made by the database: only `default` can
+  be written into it (and, with `overriding system value`, into an
+  identity).
+- `update ... set` follows the same rules, and `on conflict ... do update`
+  sees the new row as `excluded`. `returning` gives columns as a `select`
+  does.
+
+```potion
+module Accounts {
+    export function add(name: string, age: int, email: Option<string>): Sql {
+        return sql"insert into users (name, age, email) values (${name}, ${age}, ${email}) returning id";
+    }
+
+    export function rename(id: int, name: string): Sql {
+        return sql"update users set name = ${name} where id = ${id}";
+    }
+}
+```
+
+### Parts
+
+A query with parts merged into it (see [Merging queries](#merging-queries))
+is checked each way they can be put together, at most 64 ways, and all of
+them must give the same columns. A literal is a part when it is written in
+the `${...}` (also chosen there with `?:` or `match`), or when it is the
+value of a `const` of the same function that is used only in `${...}`s: it
+is checked where it is merged. Every other literal is a whole query. So a
+part returned from a function, kept in a `let`, or used elsewhere is
+checked as a statement, which it is not: write it as `unchecked sql"..."`.
+A query with a merge the check cannot follow (a `Sql` parameter, a call)
+is not checked.
+
+### What the check cannot follow
+
+Postgres's SQL is large. An expression, a function or a clause the check
+does not follow is an error that says so: if Postgres takes it, write the
+query as `unchecked sql"..."`, which is not checked against the schema (its
+values are still parameters). A query is one `select`, `insert`, `update`,
+`delete`, `with` or `values` statement: other statements belong in the
+schema's files.
+
+```potion
+// error: there is no column `nmae` in `users` (did you mean `name`?)
+module Wrong {
+    export function names(): Sql {
+        return sql"select nmae from users";
+    }
+}
+```
+
+```potion
+// error: this parameter is `string`, and here the query wants `integer`, which is `int` in Potion
+module Wrong {
+    export function older(age: string): Sql {
+        return sql"select id from users where age > ${age}";
+    }
+}
+```
+
+```potion
+// error: Postgres cannot tell the type of this parameter from where it stands
+module Wrong {
+    export function by_tier(tier: Option<#free | #pro>): Sql {
+        return sql"select id from users where ${tier} is null or tier = ${tier}";
+    }
+}
+```
+
+```potion
+// error: `users.name` is `not null`, and this parameter can be NULL (it is an `Option`)
+module Wrong {
+    export function add(name: Option<string>, age: int): Sql {
+        return sql"insert into users (name, age) values (${name}, ${age})";
     }
 }
 ```
