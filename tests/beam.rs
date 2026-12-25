@@ -8277,6 +8277,22 @@ fn idle_timeout_and_terminate() {
                  1 =:= 'Potion.Room':enter(R4) end",
                 wait(4)
             ),
+            // However a server ends, its row leaves the table: closed for
+            // being idle, crashing until its supervisor gives up, stopped.
+            // What stays is the entry and the sweeper; and the sweeper,
+            // started again, watches the servers that were open.
+            &format!(
+                "begin {}, B8 = 'Potion.Hotel.Bell', [0 = 'Potion.Bell':rings('Potion.IdleUse':bell(K)) || K <- lists:seq(100, 200)], \
+                 true = ets:info(B8, size) > 100, ok = Wait8(fun() -> ets:info(B8, size) =:= 2 end, 200), \
+                 G8 = 'Potion.App.Guests', H8 = {{via, 'Potion.keyed@', {{G8, 8}}}}, 1 = 'Potion.Cart':add(H8, <<\"z\">>), \
+                 [{{sweeper, S8}}] = ets:lookup(G8, sweeper), exit(S8, kill), \
+                 ok = Wait8(fun() -> [{{sweeper, N}}] = ets:lookup(G8, sweeper), N =/= S8 end, 100), true = ets:member(G8, {{key, 8}}), \
+                 ok = 'Potion.keyed@':'stop@'(G8, 8), ok = Wait8(fun() -> not ets:member(G8, {{key, 8}}) end, 100), \
+                 1 = 'Potion.Cart':add({{via, 'Potion.keyed@', {{G8, 9}}}}, <<\"z\">>), \
+                 Crash8 = fun C(0) -> ok; C(N) -> case 'Potion.keyed@':'lookup@'({{G8, 9}}) of undefined -> ok; P -> exit(P, kill), timer:sleep(20), C(N - 1) end end, \
+                 Crash8(6), Wait8(fun() -> not ets:member(G8, {{key, 9}}) end, 100) =:= ok end",
+                wait(8)
+            ),
             // `start` right after a key's server closed for being idle, while
             // its supervisor is still closing (held here): it waits for it.
             &format!(

@@ -8,6 +8,10 @@
 %% pool), which restarts the key's server within the limit of the entry's
 %% supervisor: a key that keeps crashing closes alone, the others stay.
 %%
+%% The pool's first child, the sweeper, takes a key's row out when its server
+%% ends, however it ends: idle, crashed, stopped. It monitors every server
+%% in the table, so a key used once leaves nothing behind.
+%%
 %% A server is reached as {via, 'Potion.keyed@', {Pool, Key}}, the way
 %% gen_server names it; keys never become atoms.
 %%
@@ -29,7 +33,7 @@
 %% from this file; tests/beam.rs checks the two agree).
 -module('Potion.keyed@').
 -behaviour(supervisor).
--export([init/1, 'pool@'/2, 'key@'/2, 'server@'/2, whereis_name/1, send/2, register_name/2, unregister_name/1,
+-export([init/1, 'sweeper@'/1, handle_call/3, handle_cast/2, handle_info/2, 'pool@'/2, 'key@'/2, 'server@'/2, whereis_name/1, send/2, register_name/2, unregister_name/1,
          'get@'/2, 'find@'/2, 'keys@'/1, 'stop@'/2, 'start@'/2, 'lookup@'/1, 'call@'/3]).
 
 'pool@'(Pool, Entry) -> supervisor:start_link({local, Pool}, 'Potion.keyed@', {pool, Pool, Entry}).
@@ -37,7 +41,13 @@
 init({pool, Pool, Entry}) ->
     Pool = ets:new(Pool, [named_table, public, set, {read_concurrency, true}]),
     true = ets:insert(Pool, {entry, Entry}),
-    {ok, {#{strategy => one_for_one, intensity => 1, period => 1}, []}};
+    {ok, {#{strategy => one_for_one, intensity => 1, period => 1}, [sweeper(Pool)]}};
+init({sweeper, Pool}) ->
+    %% In this order: a server that starts now is in the table before it
+    %% looks for the sweeper ('server@'/2), so one of the two sees the other.
+    true = ets:insert(Pool, {sweeper, self()}),
+    [watch(Key, Pid) || {{key, Key}, Pid} <- ets:tab2list(Pool)],
+    {ok, Pool};
 init({key, Pool, Key}) ->
     {_, _, _, _, Intensity, Period, Idle, Module} = entry(Pool),
     Server = #{id => server, start => {'Potion.keyed@', 'server@', [Pool, Key]}, modules => [Module]},
@@ -49,6 +59,27 @@ init({key, Pool, Key}) ->
                   [Server#{restart => transient, significant => true}]}}
     end.
 
+%% The sweeper's id is an improper list: no key is one.
+sweeper(Pool) ->
+    #{id => ['Potion.keyed@' | sweeper], start => {'Potion.keyed@', 'sweeper@', [Pool]}, modules => ['Potion.keyed@']}.
+
+'sweeper@'(Pool) -> gen_server:start_link('Potion.keyed@', {sweeper, Pool}, []).
+
+handle_call(_, _, Pool) -> {reply, ok, Pool}.
+
+handle_cast({watch, Key, Pid}, Pool) ->
+    watch(Key, Pid),
+    {noreply, Pool}.
+
+%% The row goes only while it holds the server that ended: one started again
+%% for the key has put its own there.
+handle_info({{ended, Key}, _, process, Pid, _}, Pool) ->
+    true = ets:delete_object(Pool, {{key, Key}, Pid}),
+    {noreply, Pool};
+handle_info(_, Pool) -> {noreply, Pool}.
+
+watch(Key, Pid) -> erlang:monitor(process, Pid, [{tag, {ended, Key}}]).
+
 'key@'(Pool, Key) -> supervisor:start_link('Potion.keyed@', {key, Pool, Key}).
 
 'server@'(Pool, Key) ->
@@ -56,6 +87,10 @@ init({key, Pool, Key}) ->
     case Sup:'start_key@'(Child, Key, Prefix) of
         {ok, Pid} ->
             true = ets:insert(Pool, {{key, Key}, Pid}),
+            case ets:lookup(Pool, sweeper) of
+                [{sweeper, Sweeper}] -> gen_server:cast(Sweeper, {watch, Key, Pid});
+                [] -> ok
+            end,
             {ok, Pid};
         Other -> Other
     end.
@@ -183,13 +218,7 @@ settled(Pool, Key, Old, Deadline) ->
     end.
 
 'stop@'(Pool, Key) ->
-    try
-        _ = supervisor:terminate_child(Pool, Key),
-        ets:delete(Pool, {key, Key})
-    catch
-        exit:_ -> ok;
-        error:badarg -> ok
-    end,
+    _ = (catch supervisor:terminate_child(Pool, Key)),
     ok.
 
 'start@'(Pool, Key) ->
