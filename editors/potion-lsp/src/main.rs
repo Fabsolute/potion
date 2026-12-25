@@ -4560,6 +4560,7 @@ fn check(path: Option<&Path>, text: &str) -> Result<Vec<potion::Warning>, potion
     if let Some(path) = path.filter(|p| !is_lib_file(p)) {
         replaces_used_lib(path, &module)?;
     }
+    generics_check(&module)?;
     Ok(potion::typecheck::warnings(&module).into_iter().filter(own).collect())
 }
 
@@ -6152,6 +6153,22 @@ mod tests {
         assert!(shown("function passes", 9).contains(note));
         assert!(!shown("function count_even", 9).contains(note));
         assert!(!shown("function discounted", 9).contains(note));
+        // generic ones too, without function types
+        let path = std::fs::canonicalize("../../examples/PureGenerics.potion").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let docs = Docs::from([(path_to_uri(&path).unwrap().to_string(), text.clone())]);
+        let shown = |needle: &str, off: usize| {
+            let (l, line) = text.lines().enumerate().find(|(_, t)| t.contains(needle)).unwrap();
+            match hover(&docs, Some(&path), &text, l, line.find(needle).unwrap() + off).map(|h| h.contents) {
+                Some(HoverContents::Markup(m)) => m.value,
+                _ => String::new(),
+            }
+        };
+        assert!(shown("function to_list", 9).contains(&format!("It is generic, so it has no native code of its own: {note}")));
+        // what native code cannot do with a generic one's types, as `potion build` says
+        let src = "module M { export pure function f<T>(x: T, n: int): int -> n == 0 ? 0 : f([x], n - 1); }";
+        let e = check(None, src).unwrap_err();
+        assert!(e.message.contains("calls itself with ever larger types"), "{}", e.message);
     }
 
     #[test]
@@ -7811,10 +7828,13 @@ fn pure_fn_note(shown: String, path: Option<&Path>, decl: &str, r: &resolve::Res
         return shown;
     }
     let sig = &code[head.len()..];
-    if !holds_fn_text(sig, path, decl, r, &mut Vec::new()) {
+    // `last<T>(...)`: Rust copies only for the types pure code calls it with
+    let generic = sig.starts_with('<');
+    if !generic && !holds_fn_text(sig, path, decl, r, &mut Vec::new()) {
         return shown;
     }
-    let note = "A function type is in its signature, so it has no native code of its own: called from ordinary code (and from Erlang or Elixir) it runs on the BEAM, called from a pure function it runs in Rust.";
+    let why = if generic { "It is generic" } else { "A function type is in its signature" };
+    let note = format!("{why}, so it has no native code of its own: called from ordinary code (and from Erlang or Elixir) it runs on the BEAM, called from a pure function it runs in Rust.");
     format!("{shown}\n\n{note}")
 }
 
@@ -7859,4 +7879,20 @@ fn find_struct(syms: &[DocumentSymbol], name: &str) -> Option<DocumentSymbol> {
         }
         find_struct(s.children.as_deref().unwrap_or_default(), name)
     })
+}
+
+/// What native code cannot do with a generic pure function's types (a call
+/// with ever larger types, sorting `atom`s, comparing functions), as
+/// `potion build` checks it: here within the file (the lib's and other
+/// modules' functions are not followed).
+fn generics_check(module: &potion::ast::Module) -> Result<(), potion::CompileError> {
+    let has_generic_pure = module.functions.iter().any(|f| f.pure && !f.type_params.is_empty());
+    if !has_generic_pure {
+        return Ok(());
+    }
+    let walked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| potion::rustgen::check_generics(&[module])));
+    match walked {
+        Ok(Err((m, e))) if m == module.name => Err(e),
+        _ => Ok(()),
+    }
 }
