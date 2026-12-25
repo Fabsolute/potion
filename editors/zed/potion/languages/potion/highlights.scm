@@ -81,6 +81,7 @@
 (namespace_declaration "namespace" @keyword)
 (use_declaration "use" @keyword)
 (path (identifier) @type)
+(rest_parameter) @operator
 ; `use Json.decode;`: a function (its name starts in lower case)
 ((use_declaration path: (path (identifier) @function .))
   (#match? @function "^[a-z_]"))
