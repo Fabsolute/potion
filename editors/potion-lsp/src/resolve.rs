@@ -88,6 +88,22 @@ pub struct Child {
 /// symbol per segment: `App.Ledger` (an unnamed nested supervisor adds
 /// nothing), `App.PaymentsEu.Ledger` (a named one adds its name). Stops at
 /// a server, or at a segment that names nothing.
+/// `App.on(node).Pay.Ledger` with `App` at `sup`: the tokens of the path
+/// after the call (`Pay`, `Ledger`); `None` without `.on(`.
+pub fn on_node_path(tokens: &[Token], sup: usize) -> Option<Vec<usize>> {
+    let txt = |i: usize| tokens.get(i).map(|t| t.text.as_str()).unwrap_or("");
+    if txt(sup + 1) != "." || txt(sup + 2) != "on" || txt(sup + 3) != "(" {
+        return None;
+    }
+    let mut p = matching_close(tokens, sup + 3);
+    let mut out = Vec::new();
+    while txt(p + 1) == "." && tokens.get(p + 2).is_some_and(|t| t.kind == Kind::Word) {
+        p += 2;
+        out.push(p);
+    }
+    Some(out)
+}
+
 pub fn supervisor_path(structs: &HashMap<String, StructDecl>, sup: &str, segs: &[&str]) -> Vec<usize> {
     fn find<'a>(structs: &'a HashMap<String, StructDecl>, sup: &str, name: &str, depth: usize) -> Option<&'a Child> {
         let sd = structs.get(sup).filter(|sd| sd.kind == DeclKind::Supervisor)?;
@@ -2071,6 +2087,16 @@ pub fn resolve(text: &str) -> Option<Resolved> {
                     // server's type (`link_members`).
                     if let Some(sd) = structs.get(txt(segs[0])).filter(|sd| sd.kind == DeclKind::Supervisor) {
                         refs.insert(segs[0], sd.sym);
+                        // `App.on(node).Orders`: the path goes on after the
+                        // call; the node's tokens resolve as usual.
+                        if let Some(after) = on_node_path(&tokens, segs[0]) {
+                            let names: Vec<&str> = after.iter().map(|&s| txt(s)).collect();
+                            for (n, f) in supervisor_path(&structs, txt(segs[0]), &names).iter().enumerate() {
+                                refs.insert(after[n], *f);
+                            }
+                            j += 1;
+                            continue;
+                        }
                         let names: Vec<&str> = segs[1..].iter().map(|&s| txt(s)).collect();
                         let path = supervisor_path(&structs, txt(segs[0]), &names);
                         for (n, f) in path.iter().enumerate() {

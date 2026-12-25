@@ -783,12 +783,17 @@ fn link_supervisor_paths(path: Option<&Path>, r: &mut resolve::Resolved) -> bool
             k += 1;
             continue;
         };
-        let mut segs = Vec::new();
-        let mut p = k;
-        while txt(r, p + 1) == "." && r.tokens.get(p + 2).is_some_and(|n| n.kind == potion_fmt::Kind::Word) {
-            p += 2;
-            segs.push(p);
-        }
+        // `App.on(node).Orders`: the path after the call.
+        let on = resolve::on_node_path(&r.tokens, k);
+        let segs = on.clone().unwrap_or_else(|| {
+            let mut segs = Vec::new();
+            let mut p = k;
+            while txt(r, p + 1) == "." && r.tokens.get(p + 2).is_some_and(|n| n.kind == potion_fmt::Kind::Word) {
+                p += 2;
+                segs.push(p);
+            }
+            segs
+        });
         let names: Vec<String> = segs.iter().map(|&s| txt(r, s)).collect();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let path_syms = resolve::supervisor_path(&tr.structs, &t, &refs);
@@ -800,7 +805,8 @@ fn link_supervisor_paths(path: Option<&Path>, r: &mut resolve::Resolved) -> bool
             r.remote.insert(segs[n], (t.clone(), Some(names[..=n].join("."))));
         }
         found = true;
-        k = p + 1;
+        // (after `.on(`, the node's tokens are looked at too)
+        k = if on.is_some() { k + 1 } else { segs.last().copied().unwrap_or(k) + 1 };
     }
     found
 }
@@ -1369,18 +1375,22 @@ fn struct_members(text: &str, name: &str, dot: bool, ctor: bool) -> Option<Vec<C
     if s.kind == SymbolKind::OBJECT {
         // The paths from it: an unnamed nested supervisor's entries are its
         // own (`App.Ledger`).
-        fn flatten(all: &[DocumentSymbol], s: &DocumentSymbol, depth: usize, out: &mut Vec<DocumentSymbol>) {
+        // (`Pay() as Pay;` is named: its entries go through `.Pay`)
+        fn flatten(text: &str, all: &[DocumentSymbol], s: &DocumentSymbol, depth: usize, out: &mut Vec<DocumentSymbol>) {
             for c in s.children.clone().unwrap_or_default() {
                 let sup = c.detail.as_deref().and_then(|d| d.strip_prefix("supervisor ")).map(str::to_string);
-                let unnamed = sup.as_deref().is_some_and(|t| t.rsplit('.').next() == Some(c.name.as_str()));
+                let line = text.lines().nth(c.selection_range.start.line as usize).unwrap_or("");
+                let before = utf16_to_char_col(line, c.selection_range.start.character as usize);
+                let written_as = line.chars().take(before).collect::<String>().trim_end().ends_with(" as");
+                let unnamed = !written_as && sup.as_deref().is_some_and(|t| t.rsplit('.').next() == Some(c.name.as_str()));
                 match sup.filter(|_| unnamed && depth < 8).and_then(|t| find(all.to_vec(), t.rsplit('.').next().unwrap_or(&t))) {
-                    Some(n) => flatten(all, &n, depth + 1, out),
+                    Some(n) => flatten(text, all, &n, depth + 1, out),
                     None => out.push(c),
                 }
             }
         }
         let mut entries = Vec::new();
-        flatten(&all, &s, 0, &mut entries);
+        flatten(text, &all, &s, 0, &mut entries);
         let mut items: Vec<CompletionItem> = entries
             .into_iter()
             .map(|c| CompletionItem {
@@ -1565,6 +1575,32 @@ fn database_call_at(text: &str, path: Option<&Path>, line0: usize, col: usize) -
     let uri = path.and_then(path_to_uri).or_else(|| "file:///untitled.potion".parse().ok())?;
     let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri }, position: Position::new(line0 as u32, character) };
     dot_completions(text, path, &tdp)?.into_iter().find(|i| i.label == name && i.data == Some(serde_json::json!("sql-database")))
+}
+
+/// After `App.on(node).`: the entries of supervisor `sup` that another node
+/// gives (docs/nodes.md), not yet a server opened per key, a topic or an
+/// extern server.
+fn on_node_entries(text: &str, path: Option<&Path>, r: &resolve::Resolved, sup: &str) -> Option<Vec<CompletionItem>> {
+    let is_sup = match r.local_struct(sup) {
+        Some(sd) => sd.kind == resolve::DeclKind::Supervisor,
+        None => struct_file(path, r, sup).is_some_and(|(_, tr)| tr.local_struct(sup).is_some_and(|sd| sd.kind == resolve::DeclKind::Supervisor)),
+    };
+    if !is_sup {
+        return None;
+    }
+    let mut items = members_anywhere(text, path, r, sup, false, false)?;
+    items.retain(|i| {
+        let d = i.detail.as_deref().unwrap_or("");
+        let extern_server = d
+            .strip_prefix("server<")
+            .and_then(|t| t.strip_suffix('>'))
+            .is_some_and(|t| match r.local_struct(t) {
+                Some(sd) => sd.external,
+                None => struct_file(path, r, t).is_some_and(|(_, tr)| tr.local_struct(t).is_some_and(|sd| sd.external)),
+            });
+        matches!(i.kind, Some(CompletionItemKind::FIELD | CompletionItemKind::MODULE)) && !d.starts_with("Topic<") && !d.contains(" by ") && !extern_server
+    });
+    Some(items)
 }
 
 /// `Cache.` its functions and `start`; inside `Cache.start(` its fields;
@@ -1772,10 +1808,10 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
     let fixed = lines.join("\n");
     let mut r = resolve::resolve(&fixed)?;
     link_supervisor_paths(path, &mut r);
-    let k = r.token_at(line0, recv_end.saturating_sub(1)).or_else(|| {
-        // `User("Ada").`: ends in `)`.
-        r.tokens.iter().position(|t| t.line == line0 + 1 && t.col + 1 == recv_end && t.text == ")")
-    })?;
+    // `User("Ada").`, `App.on(n).`: ends in `)` (which `token_at` may read
+    // as the name before it).
+    let close = r.tokens.iter().position(|t| t.line == line0 + 1 && t.col + 1 == recv_end && t.text == ")");
+    let k = close.or_else(|| r.token_at(line0, recv_end.saturating_sub(1)))?;
     let tok = &r.tokens[k];
     if tok.text == ")" {
         let mut d = 0i32;
@@ -1790,6 +1826,12 @@ fn dot_completions(text: &str, path: Option<&Path>, tdp: &TextDocumentPositionPa
                 break;
             }
             o -= 1;
+        }
+        // `App.on(node).`: the entries another node's `App` gives.
+        if o >= 3 && r.tokens[o - 1].text == "on" && r.tokens[o - 2].text == "." {
+            if let Some(items) = on_node_entries(text, path, &r, &r.tokens[o - 3].text) {
+                return Some(items);
+            }
         }
         // `User(...).` or `f(...).`: what the call gives.
         let typed = resolve_typed(path, &fixed)?;
@@ -3291,6 +3333,17 @@ fn hover(docs: &Docs, path: Option<&Path>, text: &str, line0: usize, col: usize)
         }
         Hover { contents: HoverContents::Markup(MarkupContent { kind: MarkupKind::Markdown, value }), range }
     };
+    // `App.on(node)`: another node's `App`.
+    if r.tokens[tok].text == "on" && tok >= 2 && r.tokens[tok - 1].text == "." && r.tokens.get(tok + 1).is_some_and(|t| t.text == "(") {
+        let sup = &r.tokens[tok - 2].text;
+        let known = r.refs.get(&(tok - 2)).is_some_and(|&s| r.local_struct(&r.symbols[s].name).is_some_and(|sd| sd.kind == resolve::DeclKind::Supervisor))
+            || r.remote.get(&(tok - 2)).is_some_and(|(_, f)| f.is_none());
+        if known {
+            return Some(markdown(format!(
+                "{sup}.on(node: node)\n\nThe servers of `{sup}` on another node: `{sup}.on(node).Name` is that node's `{sup}.Name`, a server like any other, and nested paths go on (`.Pay.Ledger`). Not yet a server opened per key, a topic or an extern server (see docs/nodes.md)."
+            )));
+        }
+    }
     if let Some(item) = db_call {
         let doc = match item.documentation {
             Some(Documentation::String(d)) => d,
@@ -5443,6 +5496,28 @@ mod tests {
         let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///A.potion".parse().unwrap() }, position: Position::new(l as u32, c as u32) };
         let labels: Vec<String> = dot_completions(&typing, None, &tdp).unwrap().into_iter().map(|i| i.label).collect();
         assert_eq!(labels, ["all", "one", "run", "transaction"]);
+    }
+
+    #[test]
+    fn servers_on_another_node() {
+        let src = "extern module pg {\n    unchecked function start_link(scope: atom): Result<pid<void>, string>;\n}\n\nextern server Rooms() {\n    function start(state: Rooms, name: atom): Result<pid<void>, string> -> pg.start_link(name);\n}\n\nserver Ledger(n: int = 0) {\n    export call total(s: Ledger): int -> s.n;\n}\n\nserver Cart(user_id: string, items: int = 0) {\n    export call size(s: Cart): int -> s.items;\n}\n\nsupervisor Pay {\n    Ledger() as Ledger;\n}\n\nsupervisor Shop(strategy: #rest_for_one) {\n    Topic<string, string>() as News;\n    Pay() as Payments;\n    manual Cart(user_id: _);\n    Ledger() as Books;\n    Rooms() as Chat;\n}\n\nmodule M {\n    export function f(n: node): int {\n        return Shop.on(n).Payments.Ledger.total();\n    }\n}\n";
+        let line = 30;
+        let col = |s: &str| src.lines().nth(line).unwrap().find(s).unwrap();
+        // hover and definition along the path after `.on(n)`
+        assert_eq!(hover_text(src, line, col("Payments.") + 1).as_deref(), Some("Shop.Payments: supervisor Pay"));
+        assert_eq!(hover_text(src, line, col("Ledger.") + 1).as_deref(), Some("Pay.Ledger: server<Ledger>"));
+        assert!(hover_text(src, line, col("on(") + 1).unwrap().starts_with("Shop.on(node: node)"));
+        let r = resolve_typed(None, src).unwrap();
+        assert_eq!(r.symbol_at(line, col("Ledger.") + 1), Some(r.structs["Pay"].children[0].field));
+        assert_eq!(r.symbol_at(line, col("total") + 1), Some(r.structs["Ledger"].functions[0].1));
+        // `n` inside the call still resolves to the parameter
+        assert_eq!(r.symbol_at(line, col("(n)") + 1).map(|s| r.symbols[s].name.as_str()), Some("n"));
+        // completion: not a server per key, a topic or an extern server
+        let typing = src.replace("Shop.on(n).Payments.Ledger.total();", "Shop.on(n).");
+        let c = typing.lines().nth(line).unwrap().len();
+        let tdp = TextDocumentPositionParams { text_document: TextDocumentIdentifier { uri: "file:///N.potion".parse().unwrap() }, position: Position::new(line as u32, c as u32) };
+        let labels: Vec<String> = dot_completions(&typing, None, &tdp).unwrap().into_iter().map(|i| i.label).collect();
+        assert_eq!(labels, ["Payments", "Books"]);
     }
 
     #[test]
