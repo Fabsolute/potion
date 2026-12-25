@@ -400,6 +400,19 @@ fn handle_request(docs: &Docs, req: Request) -> Response {
                     items.extend(ctor_completions(text, here.as_deref(), tdp).unwrap_or_default());
                     items.extend(completions(text));
                     extern_body_completions(text, tdp.position, &mut items);
+                    // `sql"..."`: a query (not in a pure function, where a `Sql`
+                    // cannot be made).
+                    if !in_pure_function(text, tdp.position) {
+                        items.push(CompletionItem {
+                            label: "sql\"...\"".into(),
+                            kind: Some(CompletionItemKind::SNIPPET),
+                            detail: Some("a SQL query: Sql, its ${...} values sent as parameters".into()),
+                            filter_text: Some("sql".into()),
+                            insert_text: Some("sql\"$0\"".into()),
+                            insert_text_format: Some(InsertTextFormat::SNIPPET),
+                            ..Default::default()
+                        });
+                    }
                     // In a pure function: only the functions that work there.
                     if in_pure_function(text, tdp.position) {
                         items.retain(|i| !matches!(i.kind, Some(CompletionItemKind::FUNCTION | CompletionItemKind::METHOD)) || callable_from_pure(i.detail.as_deref()));
@@ -4122,6 +4135,8 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 if stack.last().is_some_and(|(_, d)| *d == depth) {
                     let (sym, _) = stack.pop().unwrap();
                     add(&mut stack, &mut modules, sym);
+                    // (a signature in a block ended here has no clauses after it)
+                    signature = None;
                 }
                 depth = depth.saturating_sub(1);
             }
@@ -4569,7 +4584,13 @@ fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
             i = j;
             continue;
         }
-        if t == "module" && name.kind == potion_fmt::Kind::Word {
+        // (`extern module "Potion.sql@" as SqlParts`: a module named by a string)
+        let quoted_extern = name.kind == potion_fmt::Kind::Str
+            && i >= 1
+            && toks[i - 1].text == "extern"
+            && toks.get(i + 2).is_some_and(|a| a.text == "as")
+            && toks.get(i + 3).is_some_and(|a| a.kind == potion_fmt::Kind::Word);
+        if t == "module" && (name.kind == potion_fmt::Kind::Word || quoted_extern) {
             // `extern module math as Math` is known in code as `Math`.
             let is_extern = i >= 1 && matches!(toks[i - 1].text.as_str(), "extern" | "elixir" | "rust");
             // `Date.Range`: the target is the whole path, the name its last segment.
@@ -5541,8 +5562,8 @@ mod tests {
     fn tasks() {
         let src = "module K {\n    function slow(n: int): string -> \"x\";\n\n    export function f(): string {\n        const t = Task.start(() => slow(1));\n        const s = Task.await(t);\n        const o = Task.await_within(t, 100);\n        const xs = [1, 2];\n        const ys = List.map(xs, (n) => n * 2);\n        Task.stop(t);\n        return s;\n    }\n}\n";
         // the type arguments of a generic call, from its arguments' types
-        assert_eq!(hover_text(src, 5, 24).as_deref(), Some("export function await<string>(t: task<string>): string"));
-        assert_eq!(hover_text(src, 6, 24).as_deref(), Some("export function await_within<string>(t: task<string>, ms: int): Option<string>"));
+        assert_eq!(hover_text(src, 5, 24).as_deref(), Some("export inline function await<string>(t: task<string>): string"));
+        assert_eq!(hover_text(src, 6, 24).as_deref(), Some("export inline function await_within<string>(t: task<string>, ms: int): Option<string>"));
         assert_eq!(hover_text(src, 4, 15).as_deref(), Some("t: task<string>"));
         assert_eq!(infer_type_arguments("function map<T, U>(xs: list<T>, f: (T) => U): list<U>", &[Some("list<(int, string)>".into()), None]), Some(vec!["(int, string)".to_string(), "U".to_string()]));
         // lib/Task.potion: `extern module "Potion.task@" as Run` is an
@@ -5607,6 +5628,41 @@ mod tests {
         let text = "module App {\n    export function f(): float -> Math.sqrt(2.0);\n}\n";
         let labels: Vec<String> = potion_module_completions(text, &app, "Math").unwrap().into_iter().map(|i| i.label).collect();
         assert!(labels.contains(&"sqrt".to_string()) && !labels.contains(&"square".to_string()), "{labels:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sql_literals() {
+        // examples/sql: a project with `[sql]`; `${...}` on later lines of a
+        // `sql"..."` resolve at their own place.
+        let dir = std::env::temp_dir().join(format!("potion-lsp-sql-{}", std::process::id()));
+        let root = env!("CARGO_MANIFEST_DIR").to_string() + "/../../examples/sql/";
+        for f in ["potion.toml", "migrations/001_users.sql", "migrations/002_orders.sql", "src/Queries.potion"] {
+            std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            std::fs::copy(format!("{root}{f}"), dir.join(f)).unwrap();
+        }
+        let path = dir.join("src/Queries.potion");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let docs = Docs::from([(path_to_uri(&path).unwrap().to_string(), text.clone())]);
+        let shown = |needle: &str, off: usize| -> String {
+            let line = text.lines().position(|l| l.contains(needle) && !l.trim_start().starts_with("///")).unwrap();
+            let col = text.lines().nth(line).unwrap().find(needle).unwrap() + off;
+            match hover(&docs, Some(&path), &text, line, col).map(|h| h.contents) {
+                Some(HoverContents::Markup(m)) => m.value,
+                _ => String::new(),
+            }
+        };
+        assert!(shown("${min}", 3).starts_with("```potion\nmin: int"), "{}", shown("${min}", 3));
+        assert!(shown("${page * 20}", 3).starts_with("```potion\npage: int"));
+        assert!(shown("Sql.text(adults", 1).starts_with("```potion\nmodule Sql"));
+        assert!(shown("Sql.text(adults", 5).starts_with("```potion\nexport function text(query: Sql): string"));
+        assert!(shown("): Sql {", 4).starts_with("```potion\nexport native type Sql"));
+        assert!(diagnostics_for(Some(&path), &text).is_empty());
+        // an error on a later line of the literal, at its place
+        let bad = text.replace("offset ${page * 20}", "offset ${pagez * 20}");
+        let d = diagnostics_for(Some(&path), &bad);
+        let line = bad.lines().position(|l| l.contains("pagez")).unwrap() as u32;
+        assert!(d.iter().any(|d| d.message.contains("pagez") && d.range.start.line == line), "{d:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

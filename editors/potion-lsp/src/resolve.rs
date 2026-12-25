@@ -948,12 +948,17 @@ pub fn expand_strings(tokens: Vec<Token>) -> Vec<Token> {
             continue;
         }
         let chars: Vec<char> = t.text.chars().collect();
+        // (a `sql"..."` may span lines: the line and column of `chars[at]`)
+        let at = |at: usize| match chars[..at].iter().rposition(|&c| c == '\n') {
+            Some(nl) => (t.line + chars[..at].iter().filter(|&&c| c == '\n').count(), at - nl - 1),
+            None => (t.line, t.col + at),
+        };
         let piece = |from: usize, to: usize, first: bool| Token {
             kind: Kind::Str,
             text: chars[from..to].iter().collect(),
             newlines_before: if first { t.newlines_before } else { 0 },
-            line: t.line,
-            col: t.col + from,
+            line: at(from).0,
+            col: at(from).1,
         };
         let mut text_start = 0;
         let mut i = 1;
@@ -986,9 +991,13 @@ pub fn expand_strings(tokens: Vec<Token>) -> Vec<Token> {
                     first = false;
                     let code: String = chars[code_start..k.min(chars.len())].iter().collect();
                     if let Ok(inner) = potion_fmt::tokenize(&code) {
+                        let (line, col) = at(code_start);
                         for mut c in expand_strings(inner) {
-                            c.line = t.line;
-                            c.col += t.col + code_start;
+                            // (`c.line` counts from 1 in the code)
+                            if c.line == 1 {
+                                c.col += col;
+                            }
+                            c.line += line - 1;
                             c.newlines_before = 0;
                             out.push(c);
                         }
@@ -2144,7 +2153,8 @@ pub fn resolve(text: &str) -> Option<Resolved> {
             let module = segs.iter().map(|&s| txt(s)).collect::<Vec<_>>().join(".");
             remote.insert(segs[segs.len() - 1], (module.clone(), None));
             remote_types.insert(ty, (module, tokens[ty].text.clone()));
-        } else if let Some(m) = lib_type_module(name) {
+        } else if let Some(m) = lib_type_module(name).filter(|_| txt(k + 1) != ".") {
+            // (`Sql.text(q)`: the module `Sql`, not the type)
             lib_types.insert(k, (m, name.clone()));
         } else if name.starts_with(|c: char| c.is_ascii_uppercase()) && prev != "." && txt(k + 1) != "." {
             // A struct of another file, used as a type.
