@@ -5515,7 +5515,13 @@ fn monitors() {
         function wait(): int { return 1; }\n\
         function sleeper() receives #go { receive { #go -> {} } }\n\
         function next(): Option<(atom, ExitReason)> receives #tick | Down<atom> {\n\
-            return receive { #tick -> next(), (#down, k, r) -> (#ok, (k, r)), after 1000 -> #none };\n\
+            return receive { #tick -> next(), Down(k, r) -> Ok((k, r)), after 1000 -> #none };\n\
+        }\n\
+        // `Down` is a pattern of Core: a value too, and the tuple it stands for.\n\
+        export function made(): (Down<string>, bool) {\n\
+            const d = Down(\"x\", (#crash, \"why\"));\n\
+            const Down(_, reason) = d;\n\
+            return (d, match ((#down, \"y\", #normal)) { Down(\"y\", #normal) -> reason != #normal, _ -> false });\n\
         }\n\
         // A process already gone: `#noproc` at once.\n\
         export function gone(): Option<(atom, ExitReason)> receives #tick | Down<atom> {\n\
@@ -5546,6 +5552,8 @@ fn monitors() {
         &[
             "'Potion.Monitors':demo() =:= {[<<\"ada\">>, <<\"bob\">>], [<<\"bob\">>], {ok, {<<\"divide\">>, {crash, <<\"badarith\">>}}}}",
             "'Potion.Monitors':quiet() =:= none",
+            "'Potion.Monitors':story() =:= {<<\"divide crashed: badarith\">>, <<\"one went fine\">>}",
+            "'Potion.Watch':made() =:= {{down, <<\"x\">>, {crash, <<\"why\">>}}, true}",
             "'Potion.Watch':gone() =:= {ok, {gone, noproc}}",
             "'Potion.Watch':dropped() =:= none",
             "'Potion.Watch':normal() =:= {ok, {s, normal}}",

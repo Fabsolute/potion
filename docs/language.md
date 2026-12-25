@@ -710,11 +710,15 @@ module Shapes {
   functions. In values and patterns, a struct that the module sees by the
   same name comes before `Core`'s patterns; in a type, `Name(...)` is always
   a pattern.
-- `Core` has two, which every module knows by name: `pattern Ok<T>(value:
-  T) -> (#ok, value);` and `pattern Error<E>(reason: E) -> (#error,
-  reason);`. `Result<T, E>` is `Ok(T) | Error(E)`, and `Option<T>` is
-  `Ok(T) | #none`. A module's own `pattern Ok` comes before `Core`'s, which
-  is then `Core.Ok(...)`.
+- `Core` has three, which every module knows by name: `pattern Ok<T>(value:
+  T) -> (#ok, value);`, `pattern Error<E>(reason: E) -> (#error,
+  reason);` and `pattern Down<K>(key: K, reason: ExitReason) -> (#down,
+  key, reason);`, what a [monitor](#monitors) sends. `Result<T, E>` is
+  `Ok(T) | Error(E)`, `Option<T>` is `Ok(T) | #none`, and `Down<K>` is
+  `Down(K, ExitReason)`. A module's own `pattern Ok` comes before `Core`'s,
+  which is then `Core.Ok(...)`.
+- A pattern and a `type` may have the same name, as `Down` has: `Down<K>`
+  (with `<...>`) is the type, `Down(...)` the pattern.
 - `pattern` is a word only before a name: `const pattern = 1;` still works.
 
 ## `raise` and `try`
@@ -1513,7 +1517,8 @@ module Prices {
 ### Monitors
 
 `monitor(process, key)` watches another process: when it ends, the
-watching process gets `(#down, key, reason)`, a `Down<K>` (lib/Core.potion).
+watching process gets `Down(key, reason)`, a `Down<K>`: a
+[pattern](#named-patterns) of lib/Core.potion for `(#down, key, reason)`.
 
 ```potion
 module Watch {
@@ -1524,7 +1529,7 @@ module Watch {
     export function run(n: int): Option<ExitReason> receives #tick | Down<string> {
         const m = monitor(spawn work(n), "work");
         const result = receive {
-            (#down, _, reason) -> Ok(reason),
+            Down(_, reason) -> Ok(reason),
             #tick -> #none,
             after 1000 -> #none,
         };
@@ -1542,7 +1547,9 @@ module Watch {
 - `reason` is an `ExitReason`: `#normal` (the process's function
   returned), `#shutdown` (stopped, as by its supervisor), `#noproc` (it was
   not running, or its node is gone), or `(#crash, why)`, the error as text
-  (`(#crash, "badarith")`, `(#crash, "killed")`).
+  (`(#crash, "badarith")`, `(#crash, "killed")`). A `receive` can tell
+  them apart: `Down(what, #normal) -> ...`, `Down(what, (#crash, why)) ->
+  ...`, `Down(what, _) -> ...`.
 - If the process is already gone, the message comes at once with
   `#noproc`.
 - `monitor` gives a `ref<#monitor>`; after `demonitor(m)` no message of it

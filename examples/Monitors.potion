@@ -1,5 +1,6 @@
 // Monitors: `monitor(process, key)` watches another process; when it ends,
-// the watching process gets `(#down, key, reason)`, a `Down<K>`.
+// the watching process gets `Down(key, reason)`, a `Down<K>`: a pattern of
+// lib/Core.potion for `(#down, key, reason)`.
 // Run: potion run examples/Monitors.potion demo
 
 // A chat room forgets a member whose process ends.
@@ -14,7 +15,7 @@ server Room(members: map<string, pid<Monitors.ChatMsg>> = {}) {
     }
 
     receive(state: Room, message: Down<string>): Room {
-        const (#down, name, reason) = message;
+        const Down(name, reason) = message;
         return {...state, members: Map.remove(state.members, name)};
     }
 }
@@ -36,11 +37,28 @@ module Monitors {
         return 10 / n;
     }
 
+    // Divides when told to: watched before it can end.
+    function divide_on(n: int): int receives #go {
+        return receive {
+            #go -> 10 / n,
+        };
+    }
+
     // Waits for one `Down`, or `#none` after a second.
     function down(): Option<(string, ExitReason)> receives Down<string> {
         return receive {
-            (#down, key, reason) -> Ok((key, reason)),
+            Down(key, reason) -> Ok((key, reason)),
             after 1000 -> #none,
+        };
+    }
+
+    // Waits for one `Down`, and says how the process ended.
+    function told(): string receives Down<string> {
+        return receive {
+            Down(what, #normal) -> "${what} went fine",
+            Down(what, (#crash, why)) -> "${what} crashed: ${why}",
+            Down(what, _) -> "${what} stopped",
+            after 1000 -> "nothing ended",
         };
     }
 
@@ -59,8 +77,22 @@ module Monitors {
         const after = room.members();
 
         // A crash: the reason says why.
-        monitor(spawn divide(0), "divide");
+        const crashing = spawn divide_on(0);
+        monitor(crashing, "divide");
+        send(crashing, #go);
         return (before, after, down());
+    }
+
+    // A crash, then a function that returns.
+    export function story(): (string, string) receives Down<string> {
+        const crashing = spawn divide_on(0);
+        monitor(crashing, "divide");
+        send(crashing, #go);
+        const crashed = told();
+        const fine = spawn divide_on(1);
+        monitor(fine, "one");
+        send(fine, #go);
+        return (crashed, told());
     }
 
     // A watch stopped with `demonitor` sends nothing.
