@@ -139,6 +139,15 @@ lessons = [
 ]
 
 [[chapter]]
+title = "Several machines"
+folder = "nodes"
+lessons = [
+    "nodes",
+    "other-nodes",
+    "topics-on-all-nodes",
+]
+
+[[chapter]]
 title = "Databases and the web"
 folder = "web"
 lessons = [

@@ -1,0 +1,17 @@
+module Main {
+    export function main(): (int, string) receives string {
+        App.start();
+        App.Chat.join("lund", self());
+
+        // Reaches the members of "lund" on every node.
+        App.Chat.publish("lund", "hello from ${Node.name(Node.self())}");
+
+        const members = App.Chat.members("lund");
+        return (List.length(members), receive { text -> text });
+    }
+}
+
+// file: App.potion
+supervisor App(strategy: #one_for_one) {
+    Topic<string, string>(all_nodes: true) as Chat;
+}
