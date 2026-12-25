@@ -8,7 +8,10 @@
 %%   int | int64 | float | bool | string | null | json | date | datetime
 %%   {list, D} | {map, D} | {option, D}
 %%   {atoms, [{Text, Atom}]}               atom literals, written as strings
-%%   {struct, Name, [{Key, Field, D, required | {default, Value}}]}
+%%   {struct, Module, [{Key, Field, D, required | {default, Value}}]}
+%%                                         all the fields, in the order of
+%%                                         the definition; a value is a
+%%                                         record of Module
 %%   {union, [D]}                          members of different JSON kinds
 %%   {rec, Id, D} | {ref, Id}              a recursive type and a use of it
 %%
@@ -126,7 +129,7 @@ read(V, date, _, Path) when is_binary(V) ->
     end;
 read(V, datetime, _, Path) when is_binary(V) ->
     case parse_datetime(V) of
-        {ok, Ms} -> {ok, #{'__struct__' => 'Elixir.Potion.DateTime', unix_ms => Ms}};
+        {ok, Ms} -> {ok, 'Potion.DateTime':'$potion_new'(Ms)};
         error -> {error, Path, expected(datetime, #{}), ["\"", V, "\""]}
     end;
 read(V, {list, D}, Env, Path) when is_list(V) -> read_list(V, D, Env, Path, 0, []);
@@ -143,7 +146,7 @@ read(V, {atoms, Pairs}, _, Path) when is_binary(V) ->
         {_, Atom} -> {ok, Atom};
         false -> {error, Path, expected({atoms, Pairs}, #{}), ["\"", V, "\""]}
     end;
-read(V, {struct, Name, Fields}, Env, Path) when is_map(V) -> read_fields(Fields, V, Env, Path, #{'__struct__' => Name});
+read(V, {struct, Module, Fields}, Env, Path) when is_map(V) -> read_fields(Fields, V, Env, Path, Module, []);
 read(V, {union, _} = U, Env, Path) ->
     {union, Ds} = looked_up(U, Env),
     case pick(V, Ds) of
@@ -169,9 +172,11 @@ read_map([{K, X} | Rest], D, Env, Path, Acc) ->
     end.
 
 %% A missing or `null` Option field is `#none`; a missing field with a
-%% default takes the default; extra keys are left out.
-read_fields([], _, _, _, Acc) -> {ok, Acc};
-read_fields([{Key, Field, D, Default} | Rest], Object, Env, Path, Acc) ->
+%% default takes the default; extra keys are left out. The struct's module
+%% builds the value from the fields (all of them, in the order of the
+%% definition: Fields lists them so).
+read_fields([], _, _, _, Module, Acc) -> {ok, erlang:apply(Module, '$potion_new', lists:reverse(Acc))};
+read_fields([{Key, _Field, D, Default} | Rest], Object, Env, Path, Module, Acc) ->
     Got = case maps:find(Key, Object) of
         {ok, X} -> read(X, D, Env, [Key | Path]);
         error ->
@@ -182,7 +187,7 @@ read_fields([{Key, Field, D, Default} | Rest], Object, Env, Path, Acc) ->
             end
     end,
     case Got of
-        {ok, Y} -> read_fields(Rest, Object, Env, Path, Acc#{Field => Y});
+        {ok, Y} -> read_fields(Rest, Object, Env, Path, Module, [Y | Acc]);
         Error -> Error
     end.
 
@@ -239,7 +244,7 @@ parse_date(Text) ->
         {match, [Y, M, D]} ->
             {Year, Month, Day} = {binary_to_integer(Y), binary_to_integer(M), binary_to_integer(D)},
             case calendar:valid_date(Year, Month, Day) of
-                true -> {ok, #{'__struct__' => 'Elixir.Potion.Date', year => Year, month => Month, day => Day}};
+                true -> {ok, 'Potion.Date':'$potion_new'(Year, Month, Day)};
                 false -> error
             end;
         nomatch -> error
@@ -285,17 +290,17 @@ write(V, bool, _) -> V;
 write(V, string, _) -> V;
 write(null, null, _) -> null;
 write(V, json, _) -> V;
-write(#{year := Y, month := M, day := D}, date, _) ->
-    iolist_to_binary(io_lib:format("~4..0B-~2..0B-~2..0B", [Y, M, D]));
-write(#{unix_ms := Ms}, datetime, _) ->
-    unicode:characters_to_binary(calendar:system_time_to_rfc3339(Ms, [{unit, millisecond}, {offset, "Z"}]));
+write(V, date, _) ->
+    iolist_to_binary(io_lib:format("~4..0B-~2..0B-~2..0B", [records:get(F, V) || F <- [year, month, day]]));
+write(V, datetime, _) ->
+    unicode:characters_to_binary(calendar:system_time_to_rfc3339(records:get(unix_ms, V), [{unit, millisecond}, {offset, "Z"}]));
 write(V, {list, D}, Env) -> [write(X, D, Env) || X <- V];
 write(V, {map, D}, Env) -> maps:map(fun(_, X) -> write(X, D, Env) end, V);
 write(none, {option, _}, _) -> null;
 write({ok, X}, {option, D}, Env) -> write(X, D, Env);
 write(V, {atoms, _}, _) -> atom_to_binary(V);
 write(V, {struct, _, Fields}, Env) ->
-    {'$object', [{Key, write(maps:get(Field, V), D, Env)} || {Key, Field, D, _} <- Fields]};
+    {'$object', [{Key, write(records:get(Field, V), D, Env)} || {Key, Field, D, _} <- Fields]};
 write(V, {union, Ds}, Env) ->
     [D | _] = [D || D <- Ds, is(V, D, Env)],
     write(V, D, Env);
@@ -310,11 +315,11 @@ is(V, bool, _) -> is_boolean(V);
 is(V, string, _) -> is_binary(V);
 is(V, null, _) -> V =:= null;
 is(_, json, _) -> true;
-is(V, date, _) -> is_map(V) andalso maps:get('__struct__', V, none) =:= 'Elixir.Potion.Date';
-is(V, datetime, _) -> is_map(V) andalso maps:get('__struct__', V, none) =:= 'Elixir.Potion.DateTime';
+is(V, date, _) -> is_record(V, 'Potion.Date', 'Date');
+is(V, datetime, _) -> is_record(V, 'Potion.DateTime', 'DateTime');
 is(V, {list, _}, _) -> is_list(V);
-is(V, {map, _}, _) -> is_map(V) andalso not maps:is_key('__struct__', V);
-is(V, {struct, Name, _}, _) -> is_map(V) andalso maps:get('__struct__', V, none) =:= Name;
+is(V, {map, _}, _) -> is_map(V);
+is(V, {struct, Module, _}, _) -> is_record(V) andalso records:get_module(V) =:= Module;
 is(V, {option, _}, _) -> V =:= none orelse (is_tuple(V) andalso tuple_size(V) =:= 2 andalso element(1, V) =:= ok);
 is(V, {atoms, Pairs}, _) -> is_atom(V) andalso lists:keymember(V, 2, Pairs);
 is(V, {union, Ds}, Env) -> lists:any(fun(D) -> is(V, D, Env) end, Ds);

@@ -1244,10 +1244,11 @@ module Totals {
 - On the BEAM, a function whose constraint is `number`, or an interface with
   a function that takes no `T` first (`empty`), takes one more argument per
   such type parameter, last: `0` for `int`, `0.0` for `float`, `int64` for
-  `int64`, and the struct's `__struct__` for an interface. From Erlang this
+  `int64`, and the struct's module for an interface. From Erlang this
   is `'Potion.Totals':sum([1, 2], 0)` and
-  `'Potion.Totals':total(Ms, 'Elixir.Potion.Euro')`; from Elixir,
-  `Potion.Totals.total(ms, Potion.Euro)`. The declaration decides, not the
+  `'Potion.Totals':total(Ms, 'Potion.Euro')`; from Elixir,
+  `Potion.Totals.total(ms, Potion.Euro)` (the struct's Elixir module has
+  its functions too). The declaration decides, not the
   body: `larger<T: Shape>(a: T, b: T)` stays `larger/2` when every function
   of `Shape` takes a `T` first. With parameter defaults, every arity takes
   them last (`sum/2` and `sum/3` for `sum<T: number>(xs, start = 0)`).
@@ -2639,11 +2640,20 @@ module Geometry {
   `user = {...user, age: 37};` would; other variables holding the old value
   keep it (see [Statements](#statements)). A call does not change a struct
   either: `user.birthday();` alone gives a new one and drops it.
-- On the BEAM a struct is a map with the fields as atom keys and
-  `'__struct__' => 'Elixir.Potion.User'`, the shape of an Elixir struct:
-  with Elixir on, `%Potion.User{name: "Ada", age: 36}` builds one (see
-  [interop](interop.md)). Its functions are those of BEAM module
-  `'Potion.User'`, taking the struct first.
+- On the BEAM a struct value is a native record (OTP 29) of the struct's
+  module, its fields in the order of the definition:
+  `#'Potion.User':'User'{name = <<"Ada">>, age = 36}`. Its functions are
+  those of BEAM module `'Potion.User'`, taking the struct first. With
+  Elixir on, `Potion.User.new(name: "Ada", age: 36)` builds one (see
+  [interop](interop.md)).
+- Struct values sort in the BEAM's order of records (`List.sort`): by the
+  name of the struct's module, then field by field in the order of the
+  definition; after tuples, before maps.
+- Native records came with OTP 29, so a node on an older Erlang cannot take
+  a struct value, nor read one written with `term_to_binary`. Values that
+  code made by an older Potion wrote (to a file, a database) hold its
+  structs as maps, which are no struct values for newer code: read them
+  as maps and build the structs again.
 - A struct declared inside a module, with the same syntax, is private to
   that module (and its other structs): BEAM module `'Potion.Shop.Item'`,
   written `Item` inside `Shop`. Other modules cannot use it, and an
@@ -2675,7 +2685,8 @@ module Shop {
   the file's name (`User.potion`); in a project, in any file.
 - The struct of an Elixir module (`%URI{}`, `%Plug.Conn{}`) is declared in
   its `extern elixir module` block, with the fields Potion uses (see
-  [Elixir structs](interop.md#elixir-structs)).
+  [Elixir structs](interop.md#elixir-structs)). Its values stay Elixir's
+  maps.
 
 ## Servers and supervisors
 

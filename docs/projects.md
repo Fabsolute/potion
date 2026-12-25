@@ -338,6 +338,12 @@ bin/shop update shop-0.2.0.tar.gz --allow-restart  # even if a server loses its 
 - Another Erlang version, other Hex packages, or a changed run-time module
   that keeps state of its own (servers opened per key, topics) need a full
   restart: `update` says so and changes nothing.
+- So does a package made by a Potion whose values differ from the running
+  system's: struct values became native records with the `potion_env`
+  2.0.0 of releases (`lib/potion_env-2.0.0`), and were maps before. A
+  system made before that is stopped and started again once to move to a
+  newer version, or back. (Its own `update` says that the Erlang or Hex
+  packages changed.)
 - `update` talks to the running system over Erlang distribution:
   `bin/<name> start` starts the node `<name>@localhost`, on the loopback
   interface only (and the epmd it starts, when none runs), with a random
@@ -442,9 +448,9 @@ geo_tools = { path = "../geo_tools" }
   Erlang and Elixir projects use the package without Potion
   (`'Potion.GeoTools.Area':square(4)`, `Potion.GeoTools.Area.square(4)`).
 
-That code, like `potion_lib`'s, needs Erlang/OTP 27 or newer, as Potion
-does (the run time's JSON uses Erlang's `json` module, which came with OTP
-27): say so in the package's README, which is copied as it is.
+That code, like `potion_lib`'s, needs Erlang/OTP 29 or newer, as Potion
+does (struct values are native records, which came with OTP 29): say so in
+the package's README, which is copied as it is.
 
 The lib's modules (`Potion.List`, ...) and the run time's (`Potion.keyed@`,
 ...) are not in packages, where two packages would clash: they are the Hex

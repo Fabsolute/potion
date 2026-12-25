@@ -47,8 +47,11 @@ module Interop {
   value), nested ones too, so the cost grows with their size. Tuples are
   checked for their size and each element; a union is checked member by
   member, and an atom literal type (`#ok`) by comparing the atom.
-- A struct of the program is checked by its `__struct__`: its own module
-  builds its values, with fields of their types. A generic struct is also
+- A struct of the program is checked for being a record of its module
+  (`is_record(V, 'Potion.User', 'User')`): its own module builds its values,
+  with fields of their types. An Erlang function that gives one gives such
+  a record (`'Potion.User':'$potion_new'(<<"Ada">>, 36)` builds one, see
+  [Types on the BEAM](#types-on-the-beam)); a map is not one. A generic struct is also
   checked for the fields its type arguments choose: with `struct Box<T>(value:
   T, label: string)`, a `Box<int>` result needs a `value` that is an `int`
   (`label` is the struct's own, and is not checked).
@@ -62,9 +65,12 @@ module Interop {
   `unchecked`: `pid<T>` and `server<T>` (only "a process" can be checked,
   not the messages it takes), `ref<T>` (only "a reference", not what made
   it) and `Topic<K, M>`, anywhere in the type (a union, tuple, list, map, a
-  field a generic struct's type arguments choose: with `struct Inbox<T>(to:
-  pid<T>)`, an `Inbox<int>` holds a `pid<int>`). Otherwise the declaration
-  does not compile.
+  recursive type, a field a generic struct's type arguments choose: with
+  `struct Inbox<T>(to: pid<T>)`, an `Inbox<int>` holds a `pid<int>`). So
+  must a generic struct that holds itself with other type arguments: with
+  `struct Nest<T>(value: T, inner: Option<Nest<list<T>>>)`, a `Nest<int>`
+  is checked, but the `Nest<list<int>>` inside it only for being a `Nest`.
+  Otherwise the declaration does not compile.
 - A `void` extern function's result is dropped; the call returns `ok`.
 - Pure functions cannot call extern functions.
 
@@ -171,7 +177,8 @@ module Links {
 ```
 
 - `struct URI(...)` names the struct of the block's module, `%URI{}`
-  (`'__struct__' => 'Elixir.URI'`): one per block, and only in
+  (`'__struct__' => 'Elixir.URI'`), which stays Elixir's map (a struct of
+  the program is a native record): one per block, and only in
   `extern elixir module` (Erlang and Rust modules have no structs). Its
   Potion name is free (`extern elixir module Plug.Conn as PlugConn { struct
   Conn(...); }`) and global like an extern module's: `Conn`, not
@@ -297,23 +304,41 @@ The bridge (`'Elixir.Potion.Geometry'`) carries the `-spec`s and delegates to
 `'Potion.Geometry'`. Bridges are written before the project's `.ex` files are
 compiled. Defining `defmodule Potion.Geometry` in the project is an error.
 
-A [struct](language.md#structs)'s bridge is also its Elixir struct module, so
-Elixir code builds and matches Potion structs with the usual syntax:
+A [struct](language.md#structs)'s values are native records (OTP 29), not
+Elixir structs: `%Potion.User{}` does not build one. Its bridge builds,
+changes and reads them:
 
 ```elixir
-user = %Potion.User{name: "Ada", age: 36}
-%Potion.User{age: 37} = Potion.User.birthday(user)
+user = Potion.User.new(name: "Ada", age: 36)
+%{name: "Ada", age: 37} = Potion.User.to_map(Potion.User.birthday(user))
+older = Potion.User.update(user, age: 40)
 ```
 
-Fields without a default are required keys (`@enforce_keys`). Erlang sees a
-map: `#{'__struct__' => 'Elixir.Potion.User', name => <<"Ada">>, age => 36}`,
-and calls its functions as `'Potion.User':birthday(User)`.
+- `new/1` takes the fields as keywords and fills in the defaults. A field
+  without a default must be given, and a key that is not a field is an
+  error (`ArgumentError`), as for an Elixir struct.
+- `update/2` changes the given fields; a key that is not a field raises
+  (`{:badfield, ...}`, from Erlang's `records:update/4`).
+- `to_map/1` gives all the fields as a map, to match on.
+- A function of the struct with the same name and arity takes the place of
+  one of these.
+- Values compare with `==` like any term. Elixir has no pattern for a
+  record's fields: match on the map of `to_map/1`.
+
+Erlang sees a record of the struct's module: `#'Potion.User':'User'{name =
+<<"Ada">>, age = 36}`. `'Potion.User':'$potion_new'(<<"Ada">>, 36)` builds
+one from all the fields, in the order of the struct's definition (Erlang's
+record syntax builds one too, once `'Potion.User'` is loaded), and its
+functions are called as `'Potion.User':birthday(User)`. Erlang's `maps`
+functions do not work on it; `records:get/2`, `records:update/4` and the
+record syntax do.
 
 A [server](language.md#servers-and-supervisors) is a `gen_server` module.
 Each exported `call` and `cast` is a function taking the server (a pid or a
 registered name) in place of the state: `'Potion.Cache':get(Pid, <<"tea">>)`
 runs `gen_server:call(Pid, {get, <<"tea">>}, 5000)`. `start/1` and
-`start_detached/1` take the state map; `start_link/1,2` (state, or name and
+`start_detached/1` take the state, a record of the server's module
+(`'Potion.Cache':'$potion_new'(#{}, 0)`); `start_link/1,2` (state, or name and
 state) give `{ok, Pid}` as supervisors expect. A supervisor is a
 `supervisor` module with `start/0` and `start_link/0` (registered under
 its module name), and `start/2` and `stop/1` for an OTP application; it
@@ -328,9 +353,10 @@ Supervisor.start_link(children, strategy: :one_for_one)
 An [extern server](language.md#extern-servers) is a module of its
 functions, each taking first the name of the library's process:
 `'Potion.Groups':members('Potion.App.Groups', <<"open">>)`. Its
-`'start@'/2` (name and the extern server's map) starts the library's
-process under that name, linked to the caller, and gives `{ok, Pid}` as
-supervisors expect; `start/1` (the map) starts it under `'Potion.Groups@'`
+`'start@'/2` (name and the extern server's value, a record of its module)
+starts the library's process under that name, linked to the caller, and
+gives `{ok, Pid}` as supervisors expect; `start/1` (the value) starts it
+under `'Potion.Groups@'`
 and gives that name. Its own `start` is `'start@extern'`. The run time for
 both is `'Potion.extern@'`, in `potion_lib`.
 
@@ -347,7 +373,7 @@ both is `'Potion.extern@'`, in `potion_lib`.
 | `list<T>` | list | list |
 | `(T1, T2)` | tuple `{A, B}` | tuple `{a, b}` |
 | `map<K, V>` | map | map |
-| struct `User` | map with `'__struct__' => 'Elixir.Potion.User'` | `%Potion.User{}` |
+| struct `User` | native record `#'Potion.User':'User'{...}` of the struct's module | the same record; `Potion.User.new/1` builds one |
 | extern struct `Conn` of `Plug.Conn` | map with `'__struct__' => 'Elixir.Plug.Conn'` | `%Plug.Conn{}` |
 | `Iterable<T>` | the list, map, stream (a fun of arity 0) or struct itself; `'Potion.Iterable':iterate(V)` gives its stream | the same; `Potion.Iterable.iterate(v)` |
 | `ref<T>` | reference (`ref<#monitor>` from `erlang:monitor/2`, `ref<#timer>` from `erlang:send_after/3`) | reference |

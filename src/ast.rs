@@ -54,13 +54,14 @@ pub enum Type {
     /// reference), `Topic<K, M>` (the atom it is registered under).
     Native(String, Vec<Type>),
     /// A `struct` by its full name, with its type arguments (`Page<int>`).
-    /// On the BEAM a map with the field names as atom keys and
-    /// `'__struct__' => 'Elixir.Potion.<Name>'`, like an Elixir struct.
+    /// On the BEAM a native record of the struct's module,
+    /// `#'Potion.<Name>':'<Name>'{...}` (an extern struct: Elixir's map with
+    /// its `__struct__`).
     Struct(String, Vec<Type>),
     /// An `interface` by its full name, with its type arguments
     /// (`Container<int>`): any struct that implements it. On the BEAM the
-    /// struct's own value; a call finds the struct's function from its
-    /// `__struct__`.
+    /// struct's own value; a call finds the struct's function from the
+    /// module of its record.
     Interface(String, Vec<Type>),
     /// A `type` that refers to itself (through any number of other types),
     /// by its full name (`Json.Value`) and type arguments. Kept by name, like
@@ -170,7 +171,8 @@ fn tag(t: &Type) -> u8 {
         Type::String | Type::Bytes => 3,
         Type::List(_) => 4,
         Type::Tuple(_) => 5,
-        // A struct is a map: only its `__struct__` key tells it apart.
+        // (A struct's record is not a map, but the type checker does not
+        // tell them apart yet.)
         Type::Map(..) | Type::Struct(..) | Type::Interface(..) => 6,
         Type::Union(_) | Type::Named(..) | Type::Pattern(..) => 7,
         Type::Var(_) => 8,
@@ -195,6 +197,12 @@ impl Type {
         Type::disjoint_at(a, b, 0)
     }
 
+    /// [`Type::disjoint`] without looking into recursive types: one may
+    /// overlap anything.
+    pub fn disjoint_without_unfolding(a: &Type, b: &Type) -> bool {
+        Type::disjoint_at(a, b, RECURSION_DEPTH)
+    }
+
     fn disjoint_at(a: &Type, b: &Type, depth: u32) -> bool {
         let disjoint = |x: &Type, y: &Type| Type::disjoint_at(x, y, depth);
         match (a, b) {
@@ -217,7 +225,7 @@ impl Type {
             (Type::AtomLit(x), Type::Bool) | (Type::Bool, Type::AtomLit(x)) => x != "true" && x != "false",
             (Type::AtomLit(x), Type::Void) | (Type::Void, Type::AtomLit(x)) => x != "ok",
             (Type::Tuple(xs), Type::Tuple(ys)) => xs.len() != ys.len() || xs.iter().zip(ys).any(|(x, y)| disjoint(x, y)),
-            // Two structs differ in `__struct__`; the same struct with other
+            // Two structs differ in their record; the same struct with other
             // type arguments does not.
             (Type::Struct(x, _), Type::Struct(y, _)) => x != y,
             // Any struct may implement an interface.

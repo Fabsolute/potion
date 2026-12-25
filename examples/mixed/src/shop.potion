@@ -5,6 +5,14 @@ extern module tax {
 
 extern elixir module Receipt {
     function format(count: int, cents: int): string;
+    function item(name: string, cents: int, count: int): Item;
+    function describe(item: Item): string;
+}
+
+// A struct's values are native records: Elixir builds, changes and reads
+// them through its bridge, Potion.Item (src/elixir/receipt.ex).
+struct Item(name: string, cents: int, count: int = 1) {
+    export function total(item: Item): int -> item.cents * item.count;
 }
 
 // src/rust/discount.rs (`rust = true` in potion.toml).
@@ -28,5 +36,11 @@ module Shop {
     // Potion → Elixir (which calls Potion and Erlang).
     export function receipt(count: int): string {
         return Receipt.format(count, total(count));
+    }
+
+    // A struct, made in Elixir (checked as any extern result) and read there.
+    export function line(name: string, count: int): string {
+        const item = Receipt.item(name, unit_price(), count);
+        return Receipt.describe({...item, cents: item.cents - 10});
     }
 }

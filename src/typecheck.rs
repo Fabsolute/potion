@@ -2111,7 +2111,7 @@ pub fn needs_hidden(b: &Bound, others: &Interfaces) -> bool {
 }
 
 /// The argument that says what `T` is: `0`, `0.0` or `#int64` for a number,
-/// the `__struct__` of a struct.
+/// the module of a struct.
 fn hidden_value(e: ExprKind, span: Span) -> Expr {
     let mut e = Expr::new(e, span);
     e.ty = Some(Type::Native(HIDDEN.into(), Vec::new()));
@@ -7021,9 +7021,10 @@ fn untestable_results(module: &Module) -> Result<()> {
         for f in ext.functions.iter().filter(|f| !f.unchecked) {
             let Some((r, within)) = untestable_where(&f.ret, &mut Vec::new()) else { continue };
             let why = match &r {
-                Type::Native(n, _) if n == "ref" => "only \"is a reference\" can be checked, not what made it",
-                Type::Native(..) => "only \"is an atom\" can be checked, not the topic's types",
-                _ => "only \"is a process\" can be checked, not the messages it takes",
+                Type::Native(n, _) if n == "ref" => "only \"is a reference\" can be checked, not what made it".to_string(),
+                Type::Native(..) => "only \"is an atom\" can be checked, not the topic's types".to_string(),
+                Type::Struct(n, _) => format!("only \"is a `{n}`\" can be checked for that one, as it sits inside a `{n}` with other type arguments"),
+                _ => "only \"is a process\" can be checked, not the messages it takes".to_string(),
             };
             // Found in a struct's fields, not written in the type itself.
             let gives = match within {
@@ -7069,31 +7070,46 @@ fn uses_params(t: &Type, params: &[String]) -> bool {
 
 /// The first type in `t` whose type arguments a run-time check cannot see
 /// (`ref<T>`, `pid<T>`, `server<T>`, `Topic<K, M>`), wherever it sits: a
-/// union, tuple, list, map, a struct's type arguments, the fields of an
-/// extern struct, the fields of a struct of the program that its type
-/// arguments choose (`Inbox<int>` of `struct Inbox<T>(to: pid<T>)` holds a
-/// `pid<int>`); with the struct whose field holds it, when it is not written
-/// in `t` itself. An extern function that gives one must be `unchecked`.
-/// `seen`: the structs looked into already.
-fn untestable_where(t: &Type, seen: &mut Vec<String>) -> Option<(Type, Option<Type>)> {
+/// union, tuple, list, map, a recursive type, a struct's type arguments, the
+/// fields of an extern struct, the fields of a struct of the program that
+/// its type arguments choose (`Inbox<int>` of `struct Inbox<T>(to: pid<T>)`
+/// holds a `pid<int>`); with the struct or recursive type whose definition
+/// holds it, when it is not written in `t` itself. A struct inside itself
+/// with other type arguments (`Nest<list<T>>` in `struct Nest<T>(value: T,
+/// inner: Option<Nest<list<T>>>)`) counts too: its check stops at its tag
+/// (see `inside_itself` in codegen). An extern function that gives one must
+/// be `unchecked`. `path`: the structs and recursive types being looked into.
+fn untestable_where(t: &Type, path: &mut Vec<Type>) -> Option<(Type, Option<Type>)> {
     let within = |found: Option<(Type, Option<Type>)>| found.map(|(r, w)| (r, w.or_else(|| Some(t.clone()))));
+    // Looks into the definition of `t` (a struct or a recursive type) once.
+    let look = |path: &mut Vec<Type>, inner: &dyn Fn(&mut Vec<Type>) -> Option<(Type, Option<Type>)>| {
+        if path.contains(t) {
+            return None;
+        }
+        path.push(t.clone());
+        let found = within(inner(path));
+        path.pop();
+        found
+    };
     match t {
         Type::Native(..) | Type::Pid(_) | Type::Server(_) => Some((t.clone(), None)),
-        Type::Struct(n, _) if !seen.contains(n) && crate::codegen::extern_struct(n).is_some() => {
-            seen.push(n.clone());
+        Type::Struct(n, _) if crate::codegen::extern_struct(n).is_some() => {
             let (_, fields) = crate::codegen::extern_struct(n).unwrap();
-            within(fields.iter().find_map(|f| untestable_where(&f.ty, seen)))
+            look(path, &|path| fields.iter().find_map(|f| untestable_where(&f.ty, path)))
         }
         // A struct of the program: its type arguments, and the fields they
         // choose.
-        Type::Struct(n, args) if !args.is_empty() && !seen.contains(n) => {
-            seen.push(n.clone());
-            args.iter().find_map(|t| untestable_where(t, seen)).or_else(|| within(chosen_fields(n, args).iter().find_map(|t| untestable_where(t, seen))))
-        }
-        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) => ts.iter().find_map(|t| untestable_where(t, seen)),
-        Type::List(e) => untestable_where(e, seen),
-        Type::Map(k, v) => untestable_where(k, seen).or_else(|| untestable_where(v, seen)),
-        Type::Fn(ps, r) => ps.iter().find_map(|t| untestable_where(t, seen)).or_else(|| untestable_where(r, seen)),
+        Type::Struct(n, args) if !args.is_empty() => args.iter().find_map(|a| untestable_where(a, path)).or_else(|| {
+            if path.iter().any(|p| matches!(p, Type::Struct(m, a) if m == n && a != args)) {
+                return Some((t.clone(), None));
+            }
+            look(path, &|path| chosen_fields(n, args).iter().find_map(|f| untestable_where(f, path)))
+        }),
+        Type::Rec(..) => look(path, &|path| t.unfold_known().and_then(|d| untestable_where(&d, path))),
+        Type::Tuple(ts) | Type::Union(ts) | Type::Struct(_, ts) | Type::Interface(_, ts) | Type::Named(_, ts) => ts.iter().find_map(|t| untestable_where(t, path)),
+        Type::List(e) => untestable_where(e, path),
+        Type::Map(k, v) => untestable_where(k, path).or_else(|| untestable_where(v, path)),
+        Type::Fn(ps, r) => ps.iter().find_map(|t| untestable_where(t, path)).or_else(|| untestable_where(r, path)),
         _ => None,
     }
 }

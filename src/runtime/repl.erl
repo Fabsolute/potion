@@ -194,7 +194,7 @@ text(V, {union, Ts}, S) ->
         [T | _] -> text(V, T, S);
         [] -> text(V, any, S)
     end;
-text(V, {struct, _}, S) when is_map(V) -> text(V, any, S);
+text(V, {struct, _}, S) -> text(V, any, S);
 text(V, {lit, A}, _) when V =:= A -> atom(A);
 text(V, _, S) -> shape(V, S).
 
@@ -211,6 +211,17 @@ shape(B, _) when is_binary(B) ->
     end;
 shape(T, S) when is_tuple(T) -> tuple([shape(E, S) || E <- tuple_to_list(T)]);
 shape(L, S) when is_list(L) -> ["[", lists:join(", ", [shape(E, S) || E <- L]), "]"];
+%% A struct value: a record of its module (`Name(field: value, ...)`, the
+%% fields as the struct has them), or an Elixir struct (a map).
+shape(V, S) when is_record(V) ->
+    M = records:get_module(V),
+    case S of
+        #{M := {Name, Fields}} ->
+            [Name, "(", lists:join(", ", [[atom_to_list(F), ": ", text(field(F, V), T, S)] || {F, T} <- Fields]), ")"];
+        _ ->
+            Name = atom_to_list(records:get_name(V)),
+            [Name, "(", lists:join(", ", [[atom_to_list(F), ": ", shape(records:get(F, V), S)] || F <- records:get_field_names(V)]), ")"]
+    end;
 shape(#{'__struct__' := M} = V, S) ->
     case S of
         #{M := {Name, Fields}} ->
@@ -237,12 +248,17 @@ fits(V, {tuple, Ts}, S) ->
     is_tuple(V) andalso tuple_size(V) =:= length(Ts) andalso
         lists:all(fun({E, T}) -> fits(E, T, S) end, lists:zip(tuple_to_list(V), Ts));
 fits(V, {map, _, _}, _) -> is_map(V) andalso not is_map_key('__struct__', V);
-fits(V, {struct, M}, _) -> is_map(V) andalso maps:get('__struct__', V, none) =:= M;
+fits(V, {struct, M}, _) ->
+    (is_record(V) andalso records:get_module(V) =:= M) orelse (is_map(V) andalso maps:get('__struct__', V, none) =:= M);
 fits(V, {union, Ts}, S) -> lists:any(fun(T) -> fits(V, T, S) end, Ts);
 fits(V, function, _) -> is_function(V);
 fits(V, pid, _) -> is_pid(V);
 fits(V, server, _) -> is_pid(V) orelse is_atom(V);
 fits(_, _, _) -> true.
+
+%% A field of a struct value (one made by older code may not have it).
+field(F, V) ->
+    try records:get(F, V) catch error:_ -> undefined end.
 
 printable(B) ->
     case unicode:characters_to_list(B) of

@@ -220,6 +220,11 @@ pub fn compile(project: &Project, src: &Sources, code_paths: &[PathBuf]) -> Resu
         }
         // Potion and Erlang modules the Elixir code may use at compile time.
         stamp.push_str(&format!("compiled-before: {}\n", !compiled.is_empty()));
+        // Code compiled against the bridges of a Potion whose values differ
+        // (`%Potion.User{}` built a map before struct values were native
+        // records) is compiled again: a release's potion_env has the version
+        // that changes with them.
+        stamp.push_str(&format!("potion values: {}\n", crate::release::POTION_ENV_VSN));
         let unchanged = compiled.is_empty() && std::fs::read_to_string(&stamp_path).is_ok_and(|s| s == stamp);
         if !unchanged {
             let elixirc = tool("ELIXIRC", "elixirc");
