@@ -11,6 +11,7 @@ lessons = [
     "numbers",
     "int64",
     "strings",
+    "text-blocks",
     "booleans",
     "atoms",
     "variables",
@@ -193,6 +194,8 @@ lessons = [
     "web",
     "routes",
     "middleware",
+    "html",
+    "html-attributes",
 ]
 
 [[chapter]]

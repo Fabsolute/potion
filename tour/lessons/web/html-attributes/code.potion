@@ -1,0 +1,21 @@
+module Main {
+    function button(id: int, name: string, sold_out: bool): Html -> html"""
+        <a href="/teas/${id}?name=${name}">${name}</a>
+        <button class="buy ${sold_out ? "gone" : ""}" disabled=${sold_out}>Buy</button>
+        """;
+
+    function link(url: string): Html -> html"<a href=${url}>my page</a>";
+
+    export function main() {
+        const parts = [
+            button(1, "Earl Grey", false),
+            button(2, "Salt & \"pepper\"", true),
+            link("https://example.com/?a=1&b=2"),
+            link("javascript:alert(1)"),
+            Html.raw("<i>The tea shop</i>"),
+        ];
+        for (const part in parts) {
+            IO.println(Html.to_string(part));
+        }
+    }
+}

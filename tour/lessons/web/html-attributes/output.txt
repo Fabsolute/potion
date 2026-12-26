@@ -1,0 +1,7 @@
+<a href="/teas/1?name=Earl%20Grey">Earl Grey</a>
+<button class="buy ">Buy</button>
+<a href="/teas/2?name=Salt%20%26%20%22pepper%22">Salt &amp; &quot;pepper&quot;</a>
+<button class="buy gone" disabled>Buy</button>
+<a href="https://example.com/?a=1&amp;b=2">my page</a>
+<a href="about:invalid">my page</a>
+<i>The tea shop</i>
