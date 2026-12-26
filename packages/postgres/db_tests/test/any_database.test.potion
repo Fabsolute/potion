@@ -1,0 +1,92 @@
+module AnyDatabaseTest {
+    function people(): People {
+        App.start();
+        App.Db.run(sql"delete from orders");
+        App.Db.run(sql"delete from users");
+        return People(App.Db);
+    }
+
+    test "all, one and run on a value of type SqlDatabase" {
+        const p = people();
+        assert p.add("ada") == Ok(1);
+        assert p.names() == ["ada"];
+        assert p.count() == 1;
+        assert p.add("bob", 0) == Error((#check, "users_age_positive"));
+        assert const Error((#error, why)) = try p.db.run(unchecked sql"select nope from users");
+        assert String.contains(why, "42703");
+    }
+
+    test "its transaction: Ok commits, an Error and a raise roll back" {
+        const p = people();
+        assert p.add_two("ada", "bob") == Ok(1);
+        assert p.add_two("cid", "dan", 0) == Error((#check, "users_age_positive"));
+        const undone = p.db.transaction((tx): Result<int, string> -> {
+            tx.run(sql"insert into users (name, age) values ('eve', 1)");
+            // The value itself is in the transaction too, in this process.
+            assert p.names() == ["ada", "bob", "eve"];
+            assert App.Db.one<int>(sql"select count(*) from users") == Ok(Ok(3));
+            return Error("changed my mind");
+        });
+        assert undone == Error("changed my mind");
+        const ended = try p.db.transaction((tx): Result<int, SqlError> -> {
+            tx.run(sql"insert into users (name, age) values ('eve', 1)")?;
+            raise "a bug";
+        });
+        assert ended == Error((#error, "a bug"));
+        assert p.names() == ["ada", "bob"];
+    }
+
+    test "a transaction of App.Db covers its queries" {
+        const p = people();
+        const undone = App.Db.transaction((tx): Result<int, SqlError | string> -> {
+            p.add("ada")?;
+            assert p.names() == ["ada"];
+            // Another process is outside: it sees nothing yet.
+            assert Task.await(Task.start(() -> p.names())) == [];
+            return Error("no");
+        });
+        assert undone == Error("no");
+        assert p.names() == [];
+        const raised = try App.Db.transaction((tx): Result<int, SqlError> -> {
+            p.add("ada")?;
+            raise "a bug";
+        });
+        assert raised == Error((#error, "a bug"));
+        assert p.names() == [];
+        assert App.Db.transaction((tx): Result<int, SqlError> -> p.add("ada")) == Ok(1);
+        assert p.names() == ["ada"];
+    }
+
+    test "its transaction in one of App.Db undoes its own work only" {
+        const p = people();
+        const all = App.Db.transaction((tx): Result<int, SqlError> -> {
+            tx.run(sql"insert into users (name, age) values ('ada', 1)")?;
+            assert p.add_two("bob", "cid", 0) == Error((#check, "users_age_positive"));
+            // `tx` is a database as well.
+            return People(tx).add_two("dan", "eve");
+        });
+        assert all == Ok(1);
+        assert p.names() == ["ada", "dan", "eve"];
+        const undone = App.Db.transaction((tx): Result<int, SqlError | string> -> {
+            p.add_two("fay", "gus")?;
+            return Error("no");
+        });
+        assert undone == Error("no");
+        assert p.names() == ["ada", "dan", "eve"];
+    }
+
+    test "a database on its own is another one: App.Db's transaction does not cover it" {
+        const p = people();
+        const other = People(Postgres.start(url: Env.require("DATABASE_URL"), pool_size: 1));
+        const undone = App.Db.transaction((tx): Result<int, SqlError | string> -> {
+            p.add("ada")?;
+            assert other.names() == [];
+            other.add("bob")?;
+            return Error("no");
+        });
+        assert undone == Error("no");
+        assert other.names() == ["bob"];
+        assert other.add_two("cid", "dan", 0) == Error((#check, "users_age_positive"));
+        assert p.names() == ["bob"];
+    }
+}

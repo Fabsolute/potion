@@ -1,0 +1,22 @@
+/// Knows only that it has a database, as a package's code does.
+struct People(db: SqlDatabase) {
+    export function add(p: People, name: string, age: int = 30): Result<int, SqlError> ->
+        p.db.run(sql"insert into users (name, age) values (${name}, ${age})");
+
+    export function names(p: People): list<string> -> match (p.db.all<string>(sql"select name from users order by name")) {
+        Ok(found) -> found,
+        Error(_) -> ["error"],
+    };
+
+    export function count(p: People): int -> match (p.db.one<int>(sql"select count(*) from users")) {
+        Ok(Ok(n)) -> n,
+        _ -> -1,
+    };
+
+    /// Both or none.
+    export function add_two(p: People, a: string, b: string, age: int = 30): Result<int, SqlError> ->
+        p.db.transaction((tx): Result<int, SqlError> -> {
+            tx.run(sql"insert into users (name, age) values (${a}, 30)")?;
+            return tx.run(sql"insert into users (name, age) values (${b}, ${age})");
+        });
+}
