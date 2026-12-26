@@ -500,9 +500,9 @@ fn generic_brackets(tokens: &[Token]) -> std::collections::HashSet<usize> {
                     }
                 }
                 // `.`: qualified type names (`Shop.Price`)
-                // `=>`: function types (`list<(int) => bool>`)
-                // `...`: any further parameters (`<(..., Request) => Reply>`)
-                "," | "|" | "(" | ")" | "." | "=>" | "..." => {}
+                // `->`: function types (`list<(int) -> bool>`)
+                // `...`: any further parameters (`Fn<..., Request, Reply>`)
+                "," | "|" | "(" | ")" | "." | "->" | "..." => {}
                 "=" if declares && depth == 1 => {}
                 ":" | "&" if constrains && depth == 1 => {}
                 _ if matches!(t.kind, Kind::Word | Kind::Atom) => {}
@@ -1605,8 +1605,17 @@ module I {
 
     #[test]
     fn lambdas_and_function_types() {
-        let src = "module L {\nfunction f(g:(int)=>int, h:list<(int)=>bool>, k:((int)=>int)|:none, z:()=>void):(int)=>int {\nlet d=(x:int)=>x*2;\nlet m=()=>({tea:3});\nlet e=(t):Result<int,string> =>{\nreturn (:ok,t);\n};\nreturn List.map(xs,(t)=>{\nreturn t;\n});\n}\n}\n";
-        let want = "module L {\n    function f(g: (int) => int, h: list<(int) => bool>, k: ((int) => int) | #none, z: () => void): (int) => int {\n        let d = (x: int) => x * 2;\n        let m = () => ({tea: 3});\n        let e = (t): Result<int, string> => {\n            return (#ok, t);\n        };\n        return List.map(xs, (t) => {\n            return t;\n        });\n    }\n}\n";
+        let src = "module L {\nfunction f(g:(int)->int, h:list<(int)->bool>, k:((int)->int)|:none, z:()->void):((int)->int) {\nlet d=(x:int)->x*2;\nlet m=()->({tea:3});\nlet e=(t):Result<int,string> ->{\nreturn (:ok,t);\n};\nreturn List.map(xs,(t)->{\nreturn t;\n});\n}\n}\n";
+        let want = "module L {\n    function f(g: (int) -> int, h: list<(int) -> bool>, k: ((int) -> int) | #none, z: () -> void): ((int) -> int) {\n        let d = (x: int) -> x * 2;\n        let m = () -> ({tea: 3});\n        let e = (t): Result<int, string> -> {\n            return (#ok, t);\n        };\n        return List.map(xs, (t) -> {\n            return t;\n        });\n    }\n}\n";
+        let out = format(src).unwrap();
+        assert_eq!(out, want);
+        assert_eq!(format(&out).unwrap(), out);
+    }
+
+    #[test]
+    fn bare_lambdas_and_fn_types() {
+        let src = "module L {\ntype Page<T> = Page<T,int>;\ntype Page<T,Cursor> = (list<T>,Cursor);\nfunction by(n:int):Fn<int,int> -> x->x*n;\nfunction adder(n:int):((int)->int) -> x->x+n;\nfunction f(xs:list<int>, w:Fn<...,int,string>) {\nlet big=List.filter(xs,p->p>100);\nlet s=[n in List.map(xs,x->x+1) if ok->n];\nlet l=[g,(x:int)->x+1];\nlet r=xs|>List.map(_,x->{\nreturn x;\n});\n}\n}\n";
+        let want = "module L {\n    type Page<T> = Page<T, int>;\n    type Page<T, Cursor> = (list<T>, Cursor);\n    function by(n: int): Fn<int, int> -> x -> x * n;\n    function adder(n: int): ((int) -> int) -> x -> x + n;\n    function f(xs: list<int>, w: Fn<..., int, string>) {\n        let big = List.filter(xs, p -> p > 100);\n        let s = [n in List.map(xs, x -> x + 1) if ok -> n];\n        let l = [g, (x: int) -> x + 1];\n        let r = xs |> List.map(_, x -> {\n            return x;\n        });\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
@@ -1614,8 +1623,8 @@ module I {
 
     #[test]
     fn pipes() {
-        let src = "module P {\nfunction f(xs:list<int>):string {\nlet n = xs|>List.reverse()|>lists.map(double,_);\nreturn xs\n|> List.filter((p) => p > 100)\n|>List.map(Int.to_string)\n|> String.join(\", \");\n}\n}\n";
-        let want = "module P {\n    function f(xs: list<int>): string {\n        let n = xs |> List.reverse() |> lists.map(double, _);\n        return xs\n            |> List.filter((p) => p > 100)\n            |> List.map(Int.to_string)\n            |> String.join(\", \");\n    }\n}\n";
+        let src = "module P {\nfunction f(xs:list<int>):string {\nlet n = xs|>List.reverse()|>lists.map(double,_);\nreturn xs\n|> List.filter((p) -> p > 100)\n|>List.map(Int.to_string)\n|> String.join(\", \");\n}\n}\n";
+        let want = "module P {\n    function f(xs: list<int>): string {\n        let n = xs |> List.reverse() |> lists.map(double, _);\n        return xs\n            |> List.filter((p) -> p > 100)\n            |> List.map(Int.to_string)\n            |> String.join(\", \");\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
@@ -1623,8 +1632,8 @@ module I {
 
     #[test]
     fn lambdas_in_pipes() {
-        let src = "module P {\nfunction f(x: int, y: int): int {\nlet n = a()\n|> (v) => f(v, v)\n|> g();\nlet m = some() |> (v) => call_fn(x |> another_fn(y, v));\nlet k = a()\n|> (v) => {\nreturn v;\n}\n|> g();\nreturn List.map(xs, (t) => {\nreturn t;\n});\n}\n}\n";
-        let want = "module P {\n    function f(x: int, y: int): int {\n        let n = a()\n            |> (v) => f(v, v)\n            |> g();\n        let m = some() |> (v) => call_fn(x |> another_fn(y, v));\n        let k = a()\n            |> (v) => {\n                return v;\n            }\n            |> g();\n        return List.map(xs, (t) => {\n            return t;\n        });\n    }\n}\n";
+        let src = "module P {\nfunction f(x: int, y: int): int {\nlet n = a()\n|> (v) -> f(v, v)\n|> g();\nlet m = some() |> (v) -> call_fn(x |> another_fn(y, v));\nlet k = a()\n|> (v) -> {\nreturn v;\n}\n|> g();\nreturn List.map(xs, (t) -> {\nreturn t;\n});\n}\n}\n";
+        let want = "module P {\n    function f(x: int, y: int): int {\n        let n = a()\n            |> (v) -> f(v, v)\n            |> g();\n        let m = some() |> (v) -> call_fn(x |> another_fn(y, v));\n        let k = a()\n            |> (v) -> {\n                return v;\n            }\n            |> g();\n        return List.map(xs, (t) -> {\n            return t;\n        });\n    }\n}\n";
         let out = format(src).unwrap();
         assert_eq!(out, want);
         assert_eq!(format(&out).unwrap(), out);
@@ -1650,7 +1659,7 @@ module I {
 
     #[test]
     fn maps_after_arrows() {
-        let src = "module M {\n    function f(s: S, m: atom): S {\n        let g = (x: S) => {...x, b: 2};\n        return match (m) {\n            #clean -> {...s, items: {}},\n            #reset -> {items: {}},\n            #atom -> {#tea: 1},\n            #key -> {[k]: v},\n            #one -> {tea},\n            #blk -> {\n                return s;\n            },\n            #none -> {},\n        };\n    }\n}\n";
+        let src = "module M {\n    function f(s: S, m: atom): S {\n        let g = (x: S) -> {...x, b: 2};\n        return match (m) {\n            #clean -> {...s, items: {}},\n            #reset -> {items: {}},\n            #atom -> {#tea: 1},\n            #key -> {[k]: v},\n            #one -> {tea},\n            #blk -> {\n                return s;\n            },\n            #none -> {},\n        };\n    }\n}\n";
         assert_eq!(format(src).unwrap(), src);
     }
 
@@ -1845,8 +1854,8 @@ return n;
 
     #[test]
     fn conditionals() {
-        let src = "extern module m {\nfunction leap_year?(y: int): bool;\n}\nmodule M {\nfunction f(n: int): int {\nlet a = n>100?:big: :small;\nlet b = a?\"A\":\"B\";\nlet c = parse(t)? > 0 ? 1 : x<0?2:3;\nlet d = f(x)? -1 : 2;\nlet e = f(x)? - 1;\nlet g = user?1:2;\nlet h = c ? 1 :ahmet;\nlet i = c ? {a: 1} : {};\nlet j = m.leap_year?;\nlet k = (x) => x>0?1:2;\nreturn total + (t ? 0.0 : 4.9);\n}\n}\n";
-        let want = "extern module m {\n    function leap_year?(y: int): bool;\n}\nmodule M {\n    function f(n: int): int {\n        let a = n > 100 ? #big : #small;\n        let b = a ? \"A\" : \"B\";\n        let c = parse(t)? > 0 ? 1 : x < 0 ? 2 : 3;\n        let d = f(x) ? -1 : 2;\n        let e = f(x)? - 1;\n        let g = user ? 1 : 2;\n        let h = c ? 1 : ahmet;\n        let i = c ? {a: 1} : {};\n        let j = m.leap_year?;\n        let k = (x) => x > 0 ? 1 : 2;\n        return total + (t ? 0.0 : 4.9);\n    }\n}\n";
+        let src = "extern module m {\nfunction leap_year?(y: int): bool;\n}\nmodule M {\nfunction f(n: int): int {\nlet a = n>100?:big: :small;\nlet b = a?\"A\":\"B\";\nlet c = parse(t)? > 0 ? 1 : x<0?2:3;\nlet d = f(x)? -1 : 2;\nlet e = f(x)? - 1;\nlet g = user?1:2;\nlet h = c ? 1 :ahmet;\nlet i = c ? {a: 1} : {};\nlet j = m.leap_year?;\nlet k = (x) -> x>0?1:2;\nreturn total + (t ? 0.0 : 4.9);\n}\n}\n";
+        let want = "extern module m {\n    function leap_year?(y: int): bool;\n}\nmodule M {\n    function f(n: int): int {\n        let a = n > 100 ? #big : #small;\n        let b = a ? \"A\" : \"B\";\n        let c = parse(t)? > 0 ? 1 : x < 0 ? 2 : 3;\n        let d = f(x) ? -1 : 2;\n        let e = f(x)? - 1;\n        let g = user ? 1 : 2;\n        let h = c ? 1 : ahmet;\n        let i = c ? {a: 1} : {};\n        let j = m.leap_year?;\n        let k = (x) -> x > 0 ? 1 : 2;\n        return total + (t ? 0.0 : 4.9);\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
     }
@@ -1860,9 +1869,9 @@ return n;
 
     #[test]
     fn old_spelling_is_rewritten() {
-        let src = "module M {\n    function f(xs: list<int>, m: map<string, int>): int {\n        if xs == [] || (a) {\n            return 0;\n        } else if let [x, ..._] = xs {\n            return x;\n        }\n        outer: for (k, v) in {\"a\": 1} {\n            while v > 0 {\n            }\n        }\n        for x in xs, y in xs if x > y {\n        }\n        let d = [for n in xs if n > 1 => (y) => n];\n        let e = {for (k, v) in m => [k]: v};\n        return match f(xs) {\n            n if n > 1 -> n,\n            _ -> 0,\n        };\n    }\n}\n";
+        let src = "module M {\n    function f(xs: list<int>, m: map<string, int>): int {\n        if xs == [] || (a) {\n            return 0;\n        } else if let [x, ..._] = xs {\n            return x;\n        }\n        outer: for (k, v) in {\"a\": 1} {\n            while v > 0 {\n            }\n        }\n        for x in xs, y in xs if x > y {\n        }\n        let d = [for n in xs if n > 1 => (y) -> n];\n        let e = {for (k, v) in m => [k]: v};\n        return match f(xs) {\n            n if n > 1 -> n,\n            _ -> 0,\n        };\n    }\n}\n";
         assert_eq!(format("module M {\n    function f(): int {\n        let y = {match: 1, if: 2}.match;\n        return 0;\n    }\n}\n").unwrap(), "module M {\n    function f(): int {\n        let y = {match: 1, if: 2}.match;\n        return 0;\n    }\n}\n");
-        let want = "module M {\n    function f(xs: list<int>, m: map<string, int>): int {\n        if (xs == [] || (a)) {\n            return 0;\n        } else if (const [x, ..._] = xs) {\n            return x;\n        }\n        outer: for (const (k, v) in {\"a\": 1}) {\n            while (v > 0) {}\n        }\n        for (const x in xs, y in xs if x > y) {}\n        let d = [n in xs if n > 1 -> (y) => n];\n        let e = {(k, v) in m -> [k]: v};\n        return match (f(xs)) {\n            n if n > 1 -> n,\n            _ -> 0,\n        };\n    }\n}\n";
+        let want = "module M {\n    function f(xs: list<int>, m: map<string, int>): int {\n        if (xs == [] || (a)) {\n            return 0;\n        } else if (const [x, ..._] = xs) {\n            return x;\n        }\n        outer: for (const (k, v) in {\"a\": 1}) {\n            while (v > 0) {}\n        }\n        for (const x in xs, y in xs if x > y) {}\n        let d = [n in xs if n > 1 -> (y) -> n];\n        let e = {(k, v) in m -> [k]: v};\n        return match (f(xs)) {\n            n if n > 1 -> n,\n            _ -> 0,\n        };\n    }\n}\n";
         assert_eq!(format(src).unwrap(), want);
         assert_eq!(format(want).unwrap(), want);
     }
@@ -1955,15 +1964,15 @@ return n;
 
     #[test]
     fn annotations() {
-        let src = "struct Order(id: int, @Shop.column(\"created_at\") @Shop.other created: string);\n\nmodule M {\n    /// doc\n    @annotation<(..., Request) => Reply>\n    @deprecated(\"x\")\n    export function f(): int -> 1;\n    @Http.get(\"/a/{id}\", [1, 2], {a: 1})\n    export native function g(): int;\n}\n\nserver S(n: int) {\n    @deprecated(\"no\")\n    call get(s: S): int -> s.n;\n}\n";
+        let src = "struct Order(id: int, @Shop.column(\"created_at\") @Shop.other created: string);\n\nmodule M {\n    /// doc\n    @annotation<(..., Request) -> Reply>\n    @deprecated(\"x\")\n    export function f(): int -> 1;\n    @Http.get(\"/a/{id}\", [1, 2], {a: 1})\n    export native function g(): int;\n}\n\nserver S(n: int) {\n    @deprecated(\"no\")\n    call get(s: S): int -> s.n;\n}\n";
         assert_eq!(format(src).unwrap(), src);
-        let messy = src.replace("@deprecated(\"x\")\n    export", "@deprecated( \"x\" )   export").replace("@annotation<(..., Request) => Reply>", "@ annotation < (..., Request) => Reply >").replace("int, @Shop", "int,   @Shop");
+        let messy = src.replace("@deprecated(\"x\")\n    export", "@deprecated( \"x\" )   export").replace("@annotation<(..., Request) -> Reply>", "@ annotation < (..., Request) -> Reply >").replace("int, @Shop", "int,   @Shop");
         assert_eq!(format(&messy).unwrap(), src);
     }
 
     #[test]
     fn rest_in_a_function_type() {
-        let src = "struct Command(name: string, run: (..., string) => string, a: (string, ...) => int, b: (...) => unknown);\n";
+        let src = "struct Command(name: string, run: (..., string) -> string, a: (string, ...) -> int, b: (...) -> unknown);\n";
         assert_eq!(format(src).unwrap(), src);
         assert_eq!(format(&src.replace("(..., string)", "( ... ,string)")).unwrap(), src);
     }
