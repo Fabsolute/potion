@@ -1,4 +1,4 @@
 welcome, Ada
-name: expected a length of at least 1, found 0
-age: expected a number of at least 18, found 7
-teas: expected a length of at most 2, found 3
+name: must have a length of at least 1
+age: must be at least 18
+teas: must have a length of at most 2

@@ -7,7 +7,7 @@ saved: 2 green tea, a gift: true, note: none
 </form>
 422 <form method="post" action="/orders">
   <input name="item" value="cake">
-  <input name="quantity" value="0"> <b>must be a number of at least 1</b>
+  <input name="quantity" value="0"> <b>must be at least 1</b>
   <button>Save</button>
 </form>
 422 <form method="post" action="/orders">

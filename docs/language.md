@@ -4526,8 +4526,9 @@ module Api {
       export function show(u: User): string -> Json.encode(u);    // {"user_name":"ada","age":36}
   }
   ```
-- Other annotations of `Json` check what a field is read as (pure
-  functions too):
+- Four other annotations of `Json` check what a field is read as (pure
+  functions too). They are ordinary functions of lib/Json.potion that give
+  a `Json.Check<T>`, as a program's own do (below):
 
   | Annotation | On | Checks |
   |---|---|---|
@@ -4539,7 +4540,7 @@ module Api {
 
   module Signups {
       // {"name": "Ada", "age": 12} gives the error
-      // "age: expected a number of at least 18, found 12".
+      // "age: must be at least 18".
       export function parse(text: string): Result<Signup, string> -> Json.decode<Signup>(text);
   }
   ```
@@ -4548,7 +4549,8 @@ module Api {
   there is a value. Only reading checks (`Json.decode`, and
   `Json.decode_texts` below): building a struct, its defaults and
   `Json.encode` do not. As for a wrong type, the first error ends the
-  reading of `Json.decode`.
+  reading of `Json.decode`. Bounds that no value meets
+  (`@Json.min(2) @Json.max(1)`) are not an error when compiling.
 - A program writes its own checks as annotations that give a
   `Json.Check<T>`: a tuple of whether a value is right, and what the error
   says when it is not.
@@ -4569,8 +4571,11 @@ module Api {
   ```
 
   They are made where those of `Json` are, all of a field in the order
-  written. `T` is the field's type, or that of the value in its `Option`;
-  another is an error when compiling. The message stands alone after the
+  written. The field's type, or that of the value in its `Option`, must
+  convert to `T`, or it is an error when compiling: a
+  `Json.Check<int | float>`, as `@Json.min` gives, goes on an `int` and on
+  a `float`. A type parameter that no argument tells comes from the field
+  (`Json.min_length<T>` gives a `Json.Check<string | list<T>>`). The message stands alone after the
   place (`seats: must be even`), and in `Json.decode_texts` without it. To
   read such a struct in a pure function, its checks are pure functions
   too. The type is always written `Json.Check`: a bare `Check` is free for
@@ -4585,7 +4590,7 @@ module Api {
   ticked), also with a default. The error has a message for every wrong
   field, by its name: `{"quantity": "must be a whole number", "item": "is
   required"}`. The checks of `@Json.min(...)` and the like hold too: `must
-  be a number of at least 18`, `must have a length of at least 1`. A
+  be at least 18`, `must have a length of at least 1`. A
   `T: json` with a field of another type raises.
 
   ```potion

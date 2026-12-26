@@ -53,7 +53,8 @@ pub struct Sig {
     /// On a struct's [`STRUCT`] entry: the fields `@Json.name("...")`
     /// gives another JSON key, with that key.
     pub json_keys: Vec<(String, String)>,
-    /// On the same entry: what `@Json.min(18)` and the like check.
+    /// On the same entry: the fields' annotations, some of them checks
+    /// (`@Json.min(18)`).
     pub json_rules: Vec<JsonRule>,
     /// On the entry of a name that several functions have: for each, its own
     /// name (another entry) and the fewest and most arguments it takes, the
@@ -253,52 +254,15 @@ fn json_annotation<'a>(module: &'a Module, name: &'a str) -> Option<&'a str> {
     })
 }
 
-/// `@Json.min(18)` on a struct's field: what `Json.decode` checks.
+/// `@Json.min(18)` or `@Checks.even` on a struct's field, which checks it if
+/// the function gives a `Json.Check<T>`.
 #[derive(Debug, Clone)]
 pub struct JsonRule {
     pub field: String,
-    pub check: JsonCheck,
-    /// A number, a constant.
-    pub bound: Expr,
-    pub span: Span,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JsonCheck {
-    Min,
-    Max,
-    MinLength,
-    MaxLength,
-    /// An annotation of a program's own, which checks the field if it gives
-    /// a `Json.Check<T>`; the bound is its call.
-    Own,
-}
-
-impl JsonCheck {
-    fn of(name: &str) -> Option<JsonCheck> {
-        [JsonCheck::Min, JsonCheck::Max, JsonCheck::MinLength, JsonCheck::MaxLength].into_iter().find(|c| c.name() == name)
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            JsonCheck::Min => "min",
-            JsonCheck::Max => "max",
-            JsonCheck::MinLength => "min_length",
-            JsonCheck::MaxLength => "max_length",
-            JsonCheck::Own => "test",
-        }
-    }
-
-    fn length(self) -> bool {
-        matches!(self, JsonCheck::MinLength | JsonCheck::MaxLength)
-    }
-
-    /// What an error says was expected.
-    fn expected(self, bound: &Expr) -> String {
-        let of = if self.length() { "length" } else { "number" };
-        let side = if matches!(self, JsonCheck::Min | JsonCheck::MinLength) { "least" } else { "most" };
-        format!("a {of} of at {side} {}", bound_text(bound))
-    }
+    pub module: String,
+    pub function: String,
+    /// Constants.
+    pub args: Vec<Expr>,
 }
 
 /// Whether `e` is a tuple with a lambda that leaves out a parameter's type.
@@ -317,117 +281,59 @@ fn check_of(ret: &Type) -> Option<&Type> {
     }
 }
 
-/// The checks of a struct's fields, in written order.
+/// The annotations of a struct's fields that may be checks, in written order.
 fn json_rules(module: &Module) -> Vec<JsonRule> {
     module
         .annotations
         .iter()
         .filter_map(|a| {
             let AnnotationTarget::Field(field) = &a.target else { return None };
-            let Some(check) = json_annotation(module, &a.name).and_then(JsonCheck::of) else {
-                if json_annotation(module, &a.name).is_some() {
-                    return None;
-                }
-                let (m, f) = match a.name.rsplit_once('.') {
-                    Some((m, f)) => (m.to_string(), f.to_string()),
-                    None => module
-                        .uses
-                        .iter()
-                        .find_map(|u| u.function.as_ref().filter(|(_, n)| *n == a.name).map(|(f, _)| (u.path.clone(), f.clone())))
-                        .unwrap_or((module.name.clone(), a.name.clone())),
-                };
-                let call = Expr::new(ExprKind::RemoteCall(m, f, a.args.clone()), a.span);
-                return Some(JsonRule { field: field.clone(), check: JsonCheck::Own, bound: call, span: a.span });
+            let (m, f) = match a.name.rsplit_once('.') {
+                Some((m, f)) => (m.to_string(), f.to_string()),
+                None => module
+                    .uses
+                    .iter()
+                    .find_map(|u| u.function.as_ref().filter(|(_, n)| *n == a.name).map(|(f, _)| (u.path.clone(), f.clone())))
+                    .unwrap_or((module.name.clone(), a.name.clone())),
             };
-            let bound = match &a.args.first()?.kind {
-                ExprKind::NamedArg(_, v) => (**v).clone(),
-                _ => a.args[0].clone(),
-            };
-            Some(JsonRule { field: field.clone(), check, bound, span: a.span })
+            Some(JsonRule { field: field.clone(), module: m, function: f, args: a.args.clone() })
         })
         .collect()
 }
 
-/// Checks the bounds of `@Json.min(18)` and the like: on types that have
-/// what they check, each once, and with values that fit.
-fn check_json_rules(module: &Module) -> Result<()> {
-    let rules = json_rules(module);
-    for (i, r) in rules.iter().enumerate() {
-        if r.check == JsonCheck::Own {
-            continue;
-        }
-        let err = |m: String, span: Span| Err(CompileError::new(m, span));
-        let name = r.check.name();
-        let Some(f) = module.fields.iter().flatten().find(|f| f.name == r.field) else { continue };
-        let ty = crate::sql::option_of(&f.ty).unwrap_or(&f.ty);
-        let on = format!("field `{}` is {} `{}`", f.name, a_or_an(&f.ty.to_string()), f.ty);
-        let text = bound_text(&r.bound);
-        if rules[..i].iter().any(|q| q.field == r.field && q.check == r.check) {
-            return err(format!("`@Json.{name}` is given twice"), r.span);
-        }
-        if r.check.length() {
-            if !matches!(ty, Type::String | Type::List(_)) {
-                return err(format!("`@Json.{name}` is for a `string` or a list, and {on}"), r.span);
-            }
-            if !text.parse::<i64>().is_ok_and(|n| n >= 0) {
-                return err(format!("`@Json.{name}` takes a length, as in `@Json.{name}(3)`"), r.bound.span);
-            }
-        } else {
-            if !matches!(ty, Type::Int | Type::Int64 | Type::Float) {
-                let hint = if matches!(ty, Type::String | Type::List(_)) { format!(" (its length: `@Json.{name}_length`)") } else { String::new() };
-                return err(format!("`@Json.{name}` is for a number, and {on}{hint}"), r.span);
-            }
-            let whole = text.parse::<i128>().ok();
-            if *ty != Type::Float && whole.is_none() {
-                return err(format!("`@Json.{name}` of {} `{ty}` takes a whole number, as in `@Json.{name}(18)`", a_or_an(&ty.to_string())), r.bound.span);
-            }
-            if whole.is_some_and(|n| i64::try_from(n).is_err()) {
-                return err(format!("the bound of `@Json.{name}` must fit in 64 bits"), r.bound.span);
-            }
-            if *ty == Type::Float && whole.is_some_and(|n| n.unsigned_abs() > 1 << 53) {
-                return err(format!("this whole number is not exact as a `float`: write the bound of `@Json.{name}` as one"), r.bound.span);
-            }
-        }
-        for q in &rules[..i] {
-            let (low, high) = match (q.check, r.check) {
-                (JsonCheck::Min, JsonCheck::Max) | (JsonCheck::MinLength, JsonCheck::MaxLength) => (q, r),
-                (JsonCheck::Max, JsonCheck::Min) | (JsonCheck::MaxLength, JsonCheck::MinLength) => (r, q),
-                _ => continue,
-            };
-            if q.field == r.field && bound_order(&low.bound, &high.bound).is_gt() {
-                return err(format!("no value fits: `@Json.{}` is above `@Json.{}`", low.check.name(), high.check.name()), r.span);
-            }
-        }
-    }
-    Ok(())
+/// Does the type hold a type parameter?
+fn has_var(t: &Type) -> bool {
+    let mut vars = Vec::new();
+    t.vars(&mut vars);
+    !vars.is_empty()
 }
 
-/// The order of two bounds, both whole numbers or both floats.
-fn bound_order(a: &Expr, b: &Expr) -> std::cmp::Ordering {
-    let (a, b) = (bound_text(a), bound_text(b));
-    match (a.parse::<i64>(), b.parse::<i64>()) {
-        (Ok(a), Ok(b)) => a.cmp(&b),
-        _ => a.parse::<f64>().unwrap_or(0.0).total_cmp(&b.parse::<f64>().unwrap_or(0.0)),
-    }
+fn wrong_check(shown: &str, t: &Type, field: &str, ft: &Type) -> String {
+    format!("`@{shown}` checks {} `{t}`, and field `{field}` is {} `{ft}`", a_or_an(&t.to_string()), a_or_an(&ft.to_string()))
 }
 
-/// `@Json.min(1)` of a `float`: the bound `1.0`.
-fn float_bound(e: &Expr) -> Expr {
-    let kind = match &e.kind {
-        ExprKind::Int(n) => ExprKind::Float(format!("{}.0", n.replace('_', ""))),
-        ExprKind::Unary(op, inner) => ExprKind::Unary(*op, Box::new(float_bound(inner))),
-        k => k.clone(),
-    };
-    Expr::new(kind, e.span)
-}
-
-/// The bound of an annotation as written, without `_`.
-fn bound_text(e: &Expr) -> String {
-    match &e.kind {
-        ExprKind::Unary(UnOp::Neg, inner) => format!("-{}", bound_text(inner)),
-        ExprKind::Int(n) | ExprKind::Float(n) => n.replace('_', ""),
-        _ => String::new(),
+/// The call of the annotation function `m.f` on a field of type `ft`. Type
+/// parameters that only its result has come from the field: the `T` of
+/// `Json.min_length<T>(length: int): Json.Check<string | list<T>>`.
+fn annotation_call(own: bool, m: &str, f: &str, sig: &Sig, args: &[Expr], ft: Option<&Type>, span: Span) -> Expr {
+    fn find(p: &Type, t: &Type, v: &str) -> Option<Type> {
+        match (p, t) {
+            (Type::Var(n), _) if n == v => Some(t.clone()),
+            (Type::List(a), Type::List(b)) => find(a, b, v),
+            (Type::Map(a, b), Type::Map(c, d)) => find(a, c, v).or_else(|| find(b, d, v)),
+            (Type::Union(ps), t) => ps.iter().filter(|p| !matches!(p, Type::Var(_))).find_map(|p| find(p, t, v)),
+            _ => None,
+        }
     }
+    let call = Expr::new(if own { ExprKind::Call(f.to_string(), args.to_vec()) } else { ExprKind::RemoteCall(m.to_string(), f.to_string(), args.to_vec()) }, span);
+    let (Some(p), Some(ft)) = (check_of(&sig.ret), ft) else { return call };
+    if sig.type_params.is_empty() || sig.params.iter().any(has_var) {
+        return call;
+    }
+    let ft = crate::sql::option_of(ft).unwrap_or(ft);
+    // (`int` for one that the field does not have: a `string` has no `T`.)
+    let types = sig.type_params.iter().map(|v| find(p, ft, v).filter(|t| !has_var(t)).unwrap_or(Type::Int)).collect();
+    Expr::new(ExprKind::TypeArgs(Box::new(call), types), span)
 }
 
 /// The fields of a struct that `@Json.name("key")` (or `@name("key")`
@@ -2349,6 +2255,11 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
             ));
         }
         // The call, checked as any call; and what it gives.
+        let on = match &a.target {
+            AnnotationTarget::Field(name) => module.fields.iter().flatten().find(|x| x.name == *name).map(|x| &x.ty),
+            _ => None,
+        };
+        let call = annotation_call(m == module.name, &m, &f, &sig, &a.args, on, a.span);
         let mut given = sig.ret.clone();
         if core {
             if f == "deprecated" && !matches!(a.args.as_slice(), [x] if matches!(x.kind, ExprKind::Str(_))) {
@@ -2380,14 +2291,12 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                 clauses: None,
                 explicit: Default::default(),
             };
-            let mut call = Expr::new(if m == module.name { ExprKind::Call(f.clone(), a.args.clone()) } else { ExprKind::RemoteCall(m.clone(), f.clone(), a.args.clone()) }, a.span);
-            given = ctx.expr(&mut call, &Scopes::new())?;
+            given = ctx.expr(&mut call.clone(), &Scopes::new())?;
         }
         let entry = |target: &str, kind: Expr| {
             let target = crate::arity::plain(target);
             let at = |k| Expr::new(k, a.span);
-            let call = at(if m == module.name { ExprKind::Call(f.clone(), a.args.clone()) } else { ExprKind::RemoteCall(m.clone(), f.clone(), a.args.clone()) });
-            at(ExprKind::Tuple(vec![at(ExprKind::Str(annotation_tag(&sig.ret, &place))), call, at(ExprKind::Str(target.to_string())), at(ExprKind::Atom(target.to_string())), kind]))
+            at(ExprKind::Tuple(vec![at(ExprKind::Str(annotation_tag(&sig.ret, &place))), call.clone(), at(ExprKind::Str(target.to_string())), at(ExprKind::Atom(target.to_string())), kind]))
         };
         // What it goes on.
         let field = matches!(place, Type::Struct(ref n, _) if n == "Field");
@@ -2396,9 +2305,12 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
                 if !field {
                     return Err(CompileError::new(format!("`@{shown}` goes on a function (`{place}`), not on field `{name}`"), a.span));
                 }
-                if let (Some(t), Some(fd)) = (check_of(&given), module.fields.iter().flatten().find(|x| x.name == *name)) {
-                    if t != crate::sql::option_of(&fd.ty).unwrap_or(&fd.ty) {
-                        return Err(CompileError::new(format!("`@{shown}` checks {} `{t}`, and field `{name}` is {} `{}`", a_or_an(&t.to_string()), a_or_an(&fd.ty.to_string()), fd.ty), a.span));
+                // (What is in a generic struct's `list<T>` is known where it
+                // is read, see `json_spec`.)
+                if let (Some(t), Some(ft)) = (check_of(&given), on) {
+                    let inner = crate::sql::option_of(ft).unwrap_or(ft);
+                    if !fits_type(t, inner, true) && (!has_var(inner) || matches!(inner, Type::Var(_))) {
+                        return Err(CompileError::new(wrong_check(shown, t, name, ft), a.span));
                     }
                 }
                 if tabled && !core {
@@ -2489,7 +2401,6 @@ fn check_annotations(module: &Module, sigs: &Interface, others: &Interfaces) -> 
             }
         }
     }
-    check_json_rules(module)?;
     Ok(table)
 }
 
@@ -9566,26 +9477,22 @@ impl FnCtx<'_> {
                         None => atom("required"),
                     };
                     let key = sig.json_keys.iter().find(|(n, _)| *n == f.name).map_or(f.name.as_str(), |(_, k)| k.as_str());
-                    // `@Json.min(18)`: the check, its bound (of a `float` a
-                    // float) and what an error says was expected.
-                    let float = *crate::sql::option_of(&ft).unwrap_or(&ft) == Type::Float;
+                    // The calls that give the field's checks.
                     let mut rules: Vec<Expr> = Vec::new();
                     for r in sig.json_rules.iter().filter(|r| r.field == f.name) {
-                        if r.check == JsonCheck::Own {
-                            let ExprKind::RemoteCall(m, g, a) = &r.bound.kind else { unreachable!() };
-                            let its = if m == self.module { Some(self.sigs) } else { self.others.get(m.as_str()) };
-                            if its.and_then(|i| i.get(g.as_str())).is_none_or(|s| check_of(&s.ret).is_none()) {
-                                continue;
-                            }
-                            let mut call = if m == self.module { Expr::new(ExprKind::Call(g.clone(), a.clone()), span) } else { Expr::new(r.bound.kind.clone(), span) };
-                            self.expr(&mut call, &Scopes::new()).map_err(|e| {
-                                let short = name.rsplit('.').next().unwrap_or(name);
-                                CompileError::new(format!("{} (`{m}.{g}` checks field `{}` of `{short}`)", e.message, f.name), e.span)
-                            })?;
-                            rules.push(tuple(vec![atom("test"), call, text("")]));
-                        } else {
-                            rules.push(tuple(vec![atom(r.check.name()), if float { float_bound(&r.bound) } else { r.bound.clone() }, text(&r.check.expected(&r.bound))]));
+                        let (m, g) = (&r.module, &r.function);
+                        let its = if m == self.module { Some(self.sigs) } else { self.others.get(m.as_str()) };
+                        let Some(its) = its.and_then(|i| i.get(g.as_str())).filter(|s| check_of(&s.ret).is_some()) else { continue };
+                        let mut call = annotation_call(m == self.module, m, g, its, &r.args, Some(&ft), span);
+                        let given = self.expr(&mut call, &Scopes::new()).map_err(|e| {
+                            let short = name.rsplit('.').next().unwrap_or(name);
+                            CompileError::new(format!("{} (`{m}.{g}` checks field `{}` of `{short}`)", e.message, f.name), e.span)
+                        })?;
+                        let t = check_of(&given).expect("a check");
+                        if !fits_type(t, crate::sql::option_of(&ft).unwrap_or(&ft), true) {
+                            return Err(CompileError::new(wrong_check(&format!("{m}.{g}"), t, &f.name, &ft), span));
                         }
+                        rules.push(call);
                     }
                     let inner = if rules.is_empty() { inner } else { tuple(vec![atom("check"), inner, list(rules)]) };
                     fields.push(tuple(vec![text(key), atom(&f.name), inner, default]));
@@ -11633,6 +11540,7 @@ pub const NATIVE_BUILTINS: &[&str] = &[
     "lists.flatmap",
     "lists.keysort",
     "erlang.byte_size",
+    "string.length",
     "erlang.binary_part",
     "erlang.iolist_to_binary",
     "erlang.integer_to_binary",

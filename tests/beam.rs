@@ -12560,6 +12560,7 @@ module A {
             (#error, e) -> e,
         };
     }
+    export pure function characters(t: string): int -> String.length(t);
     // Encoding checks nothing, and construction neither.
     export pure function encoded(): string -> Json.encode(Page([1], page: -5));
 }
@@ -12567,32 +12568,32 @@ module A {
     .to_string();
     let cases = [
         ("kid_text", r#"{"petName": "abc"}"#, r#"{"petName":"abc","next":[]}"#),
-        ("kid_text", r#"{"petName": "abcd"}"#, "petName: expected a length of at most 3, found 4"),
+        ("kid_text", r#"{"petName": "abcd"}"#, "petName: must have a length of at most 3"),
         ("kid_text", r#"{"pet_name": "abc"}"#, "petName: expected string, found nothing (the field is missing)"),
         ("kid_text", r#"{"petName": 1}"#, "petName: expected string, found int"),
-        ("kid_text", r#"{"petName": "a", "next": [{"petName": "abcd"}]}"#, "next[0].petName: expected a length of at most 3, found 4"),
-        ("kid_text", r#"{"petName": "a", "next": [{"petName": "a"}, {"petName": "b"}]}"#, "next: expected a length of at most 1, found 2"),
+        ("kid_text", r#"{"petName": "a", "next": [{"petName": "abcd"}]}"#, "next[0].petName: must have a length of at most 3"),
+        ("kid_text", r#"{"petName": "a", "next": [{"petName": "a"}, {"petName": "b"}]}"#, "next: must have a length of at most 1"),
         // The length of a string is its graphemes, as `String.length`.
         ("kid_text", r#"{"petName": "e\u0301e\u0301e\u0301"}"#, "{\"petName\":\"e\u{301}e\u{301}e\u{301}\",\"next\":[]}"),
         ("kid_text", r#"{"petName": "\r\n\r\n\r\n"}"#, r#"{"petName":"\r\n\r\n\r\n","next":[]}"#),
-        ("kid_text", r#"{"petName": "çöşü"}"#, "petName: expected a length of at most 3, found 4"),
+        ("kid_text", r#"{"petName": "çöşü"}"#, "petName: must have a length of at most 3"),
         // A default is not checked.
         ("limits_text", "{}", r#"{"low":0,"big":0,"a \"ratio\"\n":null,"ids":null}"#),
-        ("limits_text", r#"{"low": 0}"#, "low: expected a number of at most -1, found 0"),
+        ("limits_text", r#"{"low": 0}"#, "low: must be at most -1"),
         ("limits_text", r#"{"low": -9223372036854775808}"#, r#"{"low":-9223372036854775808,"big":0,"a \"ratio\"\n":null,"ids":null}"#),
         // Past 64 bits: the BEAM copy.
-        ("limits_text", r#"{"low": -9223372036854775809}"#, "low: expected a number of at least -9223372036854775808, found -9223372036854775809"),
-        ("limits_text", r#"{"big": 9223372036854775807}"#, "big: expected a number of at most 9223372036854775806, found 9223372036854775807"),
+        ("limits_text", r#"{"low": -9223372036854775809}"#, "low: must be at least -9223372036854775808"),
+        ("limits_text", r#"{"big": 9223372036854775807}"#, "big: must be at most 9223372036854775806"),
         ("limits_text", r#"{"a \"ratio\"\n": 2}"#, r#"{"low":0,"big":0,"a \"ratio\"\n":2.0,"ids":null}"#),
-        ("limits_text", r#"{"a \"ratio\"\n": 2.5}"#, r#"["a \"ratio\"\n"]: expected a number of at most 2, found 2.5"#),
-        ("limits_text", r#"{"a \"ratio\"\n": -1.75}"#, r#"["a \"ratio\"\n"]: expected a number of at least -1.5, found -1.75"#),
+        ("limits_text", r#"{"a \"ratio\"\n": 2.5}"#, r#"["a \"ratio\"\n"]: must be at most 2"#),
+        ("limits_text", r#"{"a \"ratio\"\n": -1.75}"#, r#"["a \"ratio\"\n"]: must be at least -1.5"#),
         ("limits_text", r#"{"a \"ratio\"\n": "x"}"#, r#"["a \"ratio\"\n"]: expected float or null, found string"#),
         ("limits_text", r#"{"ids": null}"#, r#"{"low":0,"big":0,"a \"ratio\"\n":null,"ids":null}"#),
-        ("limits_text", r#"{"ids": []}"#, "ids: expected a length of at least 1, found 0"),
+        ("limits_text", r#"{"ids": []}"#, "ids: must have a length of at least 1"),
         ("limits_text", r#"{"ids": ["x"]}"#, "ids[0]: expected int, found string"),
         ("page_text", r#"{"allItems": [1, 2], "page": 3}"#, r#"{"allItems":[1,2],"page":3}"#),
-        ("page_text", r#"{"allItems": []}"#, "allItems: expected a length of at least 1, found 0"),
-        ("page_text", r#"{"allItems": [1], "page": 0}"#, "page: expected a number of at least 1, found 0"),
+        ("page_text", r#"{"allItems": []}"#, "allItems: must have a length of at least 1"),
+        ("page_text", r#"{"allItems": [1], "page": 0}"#, "page: must be at least 1"),
     ];
     let mut checks: Vec<String> = cases
         .iter()
@@ -12603,6 +12604,7 @@ module A {
         .collect();
     checks.push("'Potion.A':encoded() =:= <<\"{\\\"allItems\\\":[1],\\\"page\\\":-5}\">>".into());
     checks.push("length('Potion.JsonChecks':demo()) =:= 4".into());
+    checks.push(r#"['Potion.A':characters(T) || T <- [<<>>, <<"abc">>, <<"e\x{301}\x{e9}"/utf8>>, <<"a\r\n">>]] =:= [0, 3, 2, 2]"#.into());
     for mode in ALL_MODES {
         let dir = out_dir(&format!("json-checks-{mode:?}"));
         let options = potion::Options { beam_fallback: mode != Mode::Native, ..Default::default() };
@@ -12672,7 +12674,7 @@ module A {
         (r#"{"allSeats": [{"row": 2, "side": "left"}, {"row": 3, "side": "left"}]}"#, "allSeats[1].row: must be even"),
         (r#"{"allSeats": [{"row": 2, "side": "none"}]}"#, "allSeats[0].side: must be left"),
         (r#"{"allSeats": [{"row": 2, "side": "left", "width": 1.5}]}"#, "allSeats[0].width: must be above 1.5"),
-        (r#"{"allSeats": [{"row": 2, "side": "left", "width": 10}]}"#, "allSeats[0].width: expected a number of at most 9, found 10.0"),
+        (r#"{"allSeats": [{"row": 2, "side": "left", "width": 10}]}"#, "allSeats[0].width: must be at most 9"),
         (r#"{"allSeats": [{"row": "x", "side": "left"}]}"#, "allSeats[0].row: expected int, found string"),
         (r#"{"allSeats": [{"row": 2, "side": "left"}, {"row": 2, "side": "left"}, {"row": 2, "side": "left"}]}"#, "allSeats: at most 2 seats"),
         (r#"{"allSeats": [], "floor": 3}"#, "floor: is not one of the choices"),
@@ -12684,7 +12686,7 @@ module A {
     let esc = |t: &str| t.replace('\\', "\\\\").replace('"', "\\\"");
     let mut checks: Vec<String> = cases.iter().map(|(text, out)| format!("'Potion.A':plan(<<\"{}\"/utf8>>) =:= <<\"{}\"/utf8>>", esc(text), esc(out))).collect();
     checks.push(
-        r##"'Potion.JsonOwnChecks':demo() =:= {[<<"{\"name\":\"Ada\",\"seats\":2,\"place\":null}">>, <<"name: please write your name">>, <<"seats: must be even">>, <<"seats: expected a number of at least 1, found 0">>, <<"place: is not one of the choices">>], {error, #{<<"name">> => <<"please write your name">>, <<"seats">> => <<"must be even">>}}}"##
+        r##"'Potion.JsonOwnChecks':demo() =:= {[<<"{\"name\":\"Ada\",\"seats\":2,\"place\":null}">>, <<"name: please write your name">>, <<"seats: must be even">>, <<"seats: must be at least 1">>, <<"place: is not one of the choices">>], {error, #{<<"name">> => <<"please write your name">>, <<"seats">> => <<"must be even">>}}}"##
             .into(),
     );
     for mode in ALL_MODES {
@@ -12720,6 +12722,11 @@ fn json_own_check_errors() {
         ("struct S(@Q.even a: string);", even, "`@Q.even` checks an `int`, and field `a` is a `string`"),
         ("struct S(@Q.even a: list<int>);", even, "`@Q.even` checks an `int`, and field `a` is a `list<int>`"),
         ("struct S(@Q.even a: int);", &format!("{even} export pure function read(t: string): Result<S, string> -> Json.decode<S>(t);"), "cannot call `even` in a pure function: it is not pure"),
+        (
+            "struct S<T>(@Q.few a: list<T>);",
+            "@annotation<Field> export function few(): Json.Check<list<int>> -> (xs -> List.length(xs) < 3, \"too many\"); export function read(t: string): Result<S<string>, string> -> Json.decode<S<string>>(t);",
+            "`@Q.few` checks a `list<int>`, and field `a` is a `list<string>`",
+        ),
         ("struct S(a: int);", "export function pair(): (Fn<int, bool>, int) -> (n -> n, 1);", "type mismatch"),
         ("struct S(a: int);", "export function any(): Check<int> -> (n -> true, \"\");", "unknown type `Check`"),
     ];
@@ -12733,17 +12740,13 @@ fn json_own_check_errors() {
 #[test]
 fn json_check_errors() {
     let errors = [
-        ("struct S(@Json.min(1) @Json.min(2) a: int);", "`@Json.min` is given twice"),
-        ("struct S(@Json.min(1) a: string);", "`@Json.min` is for a number, and field `a` is a `string` (its length: `@Json.min_length`)"),
-        ("struct S<T>(@Json.min(1) a: T);", "`@Json.min` is for a number, and field `a` is a `T`"),
-        ("struct S(@Json.min(1.5) a: int);", "`@Json.min` of an `int` takes a whole number"),
-        ("struct S(@Json.max(9223372036854775808) a: int);", "the bound of `@Json.max` must fit in 64 bits"),
-        ("struct S(@Json.max(9007199254740993) a: float);", "this whole number is not exact as a `float`"),
-        ("struct S(@Json.max_length(1) a: int);", "`@Json.max_length` is for a `string` or a list, and field `a` is an `int`"),
-        ("struct S(@Json.min_length(-1) a: string);", "`@Json.min_length` takes a length"),
-        ("struct S(@Json.min(2) @Json.max(1) a: int);", "no value fits: `@Json.min` is above `@Json.max`"),
-        ("struct S(@Json.max(0) @Json.min(0.5) a: Option<float>);", "no value fits: `@Json.min` is above `@Json.max`"),
-        ("use Json.min as least;\nstruct S(@least(1) a: string);", "`@Json.min` is for a number"),
+        ("struct S(@Json.min(1) a: string);", "`@Json.min` checks a `float | int`, and field `a` is a `string`"),
+        ("struct S<T>(@Json.min(1) a: T);", "`@Json.min` checks a `float | int`, and field `a` is a `T`"),
+        ("struct S(@Json.min(1) a: int | string);", "`@Json.min` checks a `float | int`, and field `a` is an `int | string`"),
+        ("struct S(@Json.min(\"a\") a: int);", "type mismatch: expected `float | int`, found `string`"),
+        ("struct S(@Json.max_length(1) a: int);", "`@Json.max_length` checks a `list<int> | string`, and field `a` is an `int`"),
+        ("struct S(@Json.min_length(1.5) a: string);", "type mismatch: expected `int`, found `float`"),
+        ("use Json.min as least;\nstruct S(@least(1) a: string);", "`@least` checks a `float | int`"),
     ];
     for (decl, expected) in errors {
         let src = format!("{decl}\nmodule Q {{ export function z(): int {{ return 0; }} }}");
@@ -17177,9 +17180,9 @@ module T {
         &[
             r##"'Potion.T':good() =:= <<"{\"name\":\"Ada\",\"age\":18,\"page\":1,\"stars\":5,\"price\":0.0,\"tags\":[\"a\"],\"ids\":[1,2,3]}">>"##,
             r##"'Potion.T':defaults() =:= <<"{\"name\":\"Ada\",\"age\":99,\"page\":0,\"stars\":null,\"price\":-1.0,\"tags\":[\"a\"],\"ids\":[1]}">>"##,
-            r##"'Potion.T':broken() =:= {error, #{<<"name">> => <<"must have a length of at least 2">>, <<"age">> => <<"must be a number of at least 18">>, <<"page">> => <<"must be a number of at least 1">>, <<"stars">> => <<"must be a number of at most 5">>, <<"price">> => <<"must be a number of at least 0">>, <<"tags">> => <<"must have a length of at least 1">>, <<"ids">> => <<"must have a length of at least 3">>}}"##,
+            r##"'Potion.T':broken() =:= {error, #{<<"name">> => <<"must have a length of at least 2">>, <<"age">> => <<"must be at least 18">>, <<"page">> => <<"must be at least 1">>, <<"stars">> => <<"must be at most 5">>, <<"price">> => <<"must be at least 0">>, <<"tags">> => <<"must have a length of at least 1">>, <<"ids">> => <<"must have a length of at least 3">>}}"##,
             r##"'Potion.T':wrong() =:= {error, #{<<"name">> => <<"must have a length of at least 2">>, <<"age">> => <<"must be a whole number">>}}"##,
-            r##"'Potion.T':missing() =:= {error, #{<<"name">> => <<"is required">>, <<"age">> => <<"must be a number of at most 99">>, <<"tags">> => <<"must have a length of at least 1">>}}"##,
+            r##"'Potion.T':missing() =:= {error, #{<<"name">> => <<"is required">>, <<"age">> => <<"must be at most 99">>, <<"tags">> => <<"must have a length of at least 1">>}}"##,
         ],
     );
 }

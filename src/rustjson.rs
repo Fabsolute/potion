@@ -65,26 +65,12 @@ enum Spec {
     Tagged(String, Vec<(String, Spec)>),
     Union(Vec<Spec>),
     Rec(String, Box<Spec>),
-    /// A field with annotations: what they check, after reading.
-    Check(Box<Spec>, Vec<Rule>),
+    /// A field with checks: the calls that give each `Json.Check<T>`, made
+    /// after reading.
+    Check(Box<Spec>, Vec<Expr>),
     /// A use of the recursive type being defined: its id, and (once
     /// `resolve` ran) the kinds and the expected text of its description.
     Ref(String, Vec<u8>, String),
-}
-
-/// `@Json.min(18)`: the comparison a value must pass and what an error says was
-/// expected.
-#[derive(Debug, Clone)]
-struct Rule {
-    /// Of the length, not the value.
-    length: bool,
-    /// `>=` or `<=`.
-    op: &'static str,
-    /// The bound, as Rust code.
-    bound: String,
-    text: String,
-    /// The call that gives a `Json.Check<T>`.
-    own: Option<Expr>,
 }
 
 #[derive(Debug, Clone)]
@@ -210,33 +196,8 @@ fn spec(e: &Expr) -> Result<Spec, String> {
         }
         ("rec", 3) => Spec::Rec(format!("{:?}", items[1].kind), Box::new(spec(&items[2])?)),
         ("check", 3) => {
-            let ExprKind::List(rs) = &items[2].kind else { return bad() };
-            let mut rules = Vec::new();
-            for r in rs {
-                let ExprKind::Tuple(rv) = &r.kind else { return bad() };
-                let rule = atom_of(&rv[0]).ok_or("a rule")?;
-                if rule == "test" {
-                    rules.push(Rule { length: false, op: "", bound: String::new(), text: String::new(), own: Some(rv[1].clone()) });
-                    continue;
-                }
-                let (sign, digits) = match &rv[1].kind {
-                    ExprKind::Unary(_, inner) => ("-", &inner.kind),
-                    k => ("", k),
-                };
-                let bound = match digits {
-                    ExprKind::Int(n) => format!("({sign}{}i64)", n.replace('_', "")),
-                    ExprKind::Float(n) => format!("({sign}{}f64)", n.replace('_', "")),
-                    _ => return bad(),
-                };
-                rules.push(Rule {
-                    length: rule.ends_with("_length"),
-                    op: if rule.starts_with("min") { ">=" } else { "<=" },
-                    bound,
-                    text: text_of(&rv[2]).ok_or("a text")?.to_string(),
-                    own: None,
-                });
-            }
-            Spec::Check(Box::new(spec(&items[1])?), rules)
+            let ExprKind::List(checks) = &items[2].kind else { return bad() };
+            Spec::Check(Box::new(spec(&items[1])?), checks.clone())
         }
         ("ref", 2) => Spec::Ref(format!("{:?}", items[1].kind), Vec::new(), String::new()),
         ("map", 2) => return Err("cannot use a `map` in a pure function yet".into()),
@@ -428,32 +389,22 @@ fn read(s: &Spec, t: &Type, j: &str, gen: Gen) -> Result<String, String> {
                 lit(expected(s).as_bytes())
             )
         }
-        // The rules hold for the value in an `Option`, where there is one.
-        Spec::Check(d, rules) => match &**d {
+        // The checks are for the value in an `Option`, where there is one.
+        Spec::Check(d, checks) => match &**d {
             Spec::Option(inner) => {
-                let checked = Spec::Option(Box::new(Spec::Check(inner.clone(), rules.clone())));
+                let checked = Spec::Option(Box::new(Spec::Check(inner.clone(), checks.clone())));
                 read(&checked, t, j, gen)?
             }
             _ => {
                 let (l, x) = (format!("'n{}", fresh()), format!("x{}", fresh()));
                 let mut code = format!("{l}: {{ let {x} = match {} {{ Ok(y) => y, Err(e) => break {l} Err(e) }}; ", read(d, t, j, gen)?);
-                for r in rules {
-                    if let Some(call) = &r.own {
-                        write!(code, "{{ let c = {}; cx.tick(depth)?; if !(c.0.0)(cx, depth + 1, {x}.clone())? {{ break {l} Err(jbroken(path, b\"\", c.1.bytes().to_vec())); }} }} ", gen(call)).unwrap();
-                        continue;
-                    }
-                    let (value, found) = match &**d {
-                        Spec::Str if r.length => (format!("jlength({x}.bytes())?"), "n.to_string()"),
-                        _ if r.length => (format!("{x}.len() as i64"), "n.to_string()"),
-                        Spec::Float => (x.clone(), "erl_float(n)"),
-                        _ => (x.clone(), "n.to_string()"),
-                    };
-                    // Most strings need no counting (`jcounts`).
-                    let when = match &**d {
-                        Spec::Str if r.length => format!("if jcounts({x}.bytes(), {}, {}) ", r.op == ">=", r.bound),
-                        _ => String::new(),
-                    };
-                    write!(code, "{when}{{ let n = {value}; if !(n {} {}) {{ break {l} Err(jbroken(path, {}, {found}.into_bytes())); }} }} ", r.op, r.bound, lit(r.text.as_bytes())).unwrap();
+                for call in checks {
+                    let Some(Type::Tuple(ts)) = &call.ty else { return Err("a check".into()) };
+                    let Type::Fn(ps, _) = &ts[0] else { return Err("a check".into()) };
+                    let value = conv(&format!("{x}.clone()"), t, &ps[0]);
+                    // The call has constants only: it is made once.
+                    let made = rust_type(call.ty.as_ref().expect("typed"));
+                    write!(code, "{{ static C: std::sync::OnceLock<{made}> = std::sync::OnceLock::new(); if C.get().is_none() {{ let c = {}; let _ = C.set(c); }} let c = C.get().expect(\"set\"); cx.tick(depth)?; if !(c.0.0)(cx, depth + 1, {value})? {{ break {l} Err(jbroken(path, c.1.bytes().to_vec())); }} }} ", gen(call)).unwrap();
                 }
                 write!(code, "Ok({x}) }}").unwrap();
                 code
@@ -782,8 +733,8 @@ struct JErr {
     path: Vec<Seg>,
     expected: &'static [u8],
     found: Vec<u8>,
-    /// The type is right, but a rule of the field's annotations is broken.
-    /// With nothing expected, `found` is the message of a `Json.Check`.
+    /// The type is right, but a check of the field is not met: `found` is its
+    /// message.
     broken: bool,
 }
 
@@ -791,29 +742,8 @@ fn jerr(path: &[Seg], expected: &'static [u8], found: Vec<u8>) -> Box<JErr> {
     Box::new(JErr { path: path.to_vec(), expected, found, broken: false })
 }
 
-fn jbroken(path: &[Seg], expected: &'static [u8], found: Vec<u8>) -> Box<JErr> {
-    Box::new(JErr { path: path.to_vec(), expected, found, broken: true })
-}
-
-/// Whether a length check must count graphemes. A text has at most one for
-/// each byte, and one that is not empty has at least one, so a text of at
-/// most `bound` bytes is short enough, and any but `""` long enough for 1.
-fn jcounts(b: &[u8], min: bool, bound: i64) -> bool {
-    if min {
-        bound > 1 || (bound == 1 && b.is_empty())
-    } else {
-        b.len() as i64 > bound
-    }
-}
-
-/// `String.length`: graphemes, one for each byte of ASCII text (but `\r\n`);
-/// the BEAM copy counts those of other texts.
-fn jlength(b: &[u8]) -> R<i64> {
-    if b.is_ascii() && !b.contains(&b'\r') {
-        Ok(b.len() as i64)
-    } else {
-        Err(Fb::Overflow)
-    }
+fn jbroken(path: &[Seg], message: Vec<u8>) -> Box<JErr> {
+    Box::new(JErr { path: path.to_vec(), expected: b"", found: message, broken: true })
 }
 
 fn jfail<T>(path: &[Seg], expected: &'static [u8], j: &J) -> Result<T, Box<JErr>> {
@@ -858,7 +788,7 @@ fn jmessage(e: &JErr) -> Vec<u8> {
     if !e.path.is_empty() {
         o.extend_from_slice(b": ");
     }
-    if e.broken && e.expected.is_empty() {
+    if e.broken {
         o.extend_from_slice(&e.found);
         return o;
     }

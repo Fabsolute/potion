@@ -20,7 +20,7 @@ extern module erlang {
 /// clusters), not bytes.
 module String {
     /// The number of characters.
-    export inline function length(s: string): int {
+    export portable inline function length(s: string): int {
         return string.length(s);
     }
 

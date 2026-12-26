@@ -42,7 +42,7 @@ module JsonOwnChecks {
             show("{\"name\": \"Ada\", \"seats\": 2}"),
             show("{\"name\": \"\", \"seats\": 2}"),                       // name: please write your name
             show("{\"name\": \"Ada\", \"seats\": 3}"),                    // seats: must be even
-            show("{\"name\": \"Ada\", \"seats\": 0}"),                    // seats: expected a number of at least 1, found 0
+            show("{\"name\": \"Ada\", \"seats\": 0}"),                    // seats: must be at least 1
             show("{\"name\": \"Ada\", \"seats\": 2, \"place\": \"roof\"}"), // place: is not one of the choices
         ];
         return (shown, from_form({"name": [""], "seats": ["3"]}));

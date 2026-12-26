@@ -1259,6 +1259,16 @@ fn erl_float_slow(x: f64) -> String {{
     if dec.len() <= sci.len() && x.abs() < 9007199254740992.0 {{ format!("{{sign}}{{dec}}") }} else {{ format!("{{sign}}{{sci}}") }}
 }}
 
+/// `String.length`: graphemes, one for each byte of ASCII text (but `\r\n`);
+/// the BEAM copy counts those of other texts.
+fn str_length(b: &[u8]) -> R<i64> {{
+    if b.is_ascii() && !b.contains(&b'\r') {{
+        Ok(b.len() as i64)
+    }} else {{
+        Err(Fb::Overflow)
+    }}
+}}
+
 /// The integer a whole text spells in `base` (`string:to_integer` with
 /// nothing left, `binary_to_integer/2`): an optional sign, then digits,
 /// letters of either case past 9. `None` when it is something else; a base
@@ -2183,6 +2193,7 @@ fn unify(want: &Type, got: &Type, out: &mut Vec<(String, Type)>) {
                         Type::AtomLit(a) => format!("a{a}"),
                         Type::Struct(n, _) => format!("s{n}"),
                         Type::Var(_) => "var".into(),
+                        Type::List(_) => "list".into(),
                         t => format!("{t}"),
                     };
                     if shape(w) == shape(&g) {
@@ -3437,6 +3448,7 @@ fn expr(cx: &Ctx, e: &Expr) -> String {
                         a[1]
                     )
                 }
+                ("string", "length") => format!("str_length({}.bytes())?", a[0]),
                 ("erlang", "byte_size") => format!("({}.len() as i64)", a[0]),
                 // A negative length counts back from `start`, as on the BEAM.
                 ("erlang", "binary_part") => format!(

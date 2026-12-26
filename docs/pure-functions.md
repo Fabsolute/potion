@@ -85,10 +85,10 @@ module Impure {
 | Lib `Option` | `unwrap_or`, `map` | | |
 | Lib `Result` | `unwrap_or`, `map`, `map_error` | | |
 | Lib `List` | `length`, `first`, `last`, `nth`, `reverse`, `contains`, `take`, `drop`, `zip`, `sort`, `unique`, `min`, `max`, `map`, `filter`, `reduce`, `each`, `any`, `all`, `find`, `sort_by`, `flat_map` | `sum` | |
-| Lib `String` | `split`, `join`, `contains`, `to_bytes` | `length`, `upper`, `lower`, `trim` | |
+| Lib `String` | `length`, `split`, `join`, `contains`, `to_bytes` | `upper`, `lower`, `trim` | |
 | Lib `Bytes` | `size`, `slice`, `concat`, `to_hex`, `from_hex`, `to_string` | | |
 | Lib `Stream` | `from`, `range`, `iterate`, `unfold`, `map`, `filter`, `take`, `drop`, `take_while`, `drop_while`, `flat_map`, `zip`, `chunk`, `to_list`, `reduce`, `each`, `first`, `find` | | |
-| Lib `Json` | `decode`, `encode` | of maps, `Json`, `Date`, `DateTime` | |
+| Lib `Json` | `decode`, `encode`, and the checks `min`, `max`, `min_length`, `max_length` | of maps, `Json`, `Date`, `DateTime` | |
 | Lib, other | | `Map`, `Atom`, `Keyword`, `Iterable`, `Regex`, `Path`, `Date`, `DateTime`, `Duration` | `File`, `Env`, `IO`, `Task`, `Sql`, `DateTime.now`, `Date.today` |
 
 - Loops count their rounds like calls (see below), so a long loop moves to
@@ -113,6 +113,9 @@ module Impure {
   as a Rust function taking a `String`, raises `badarg` for other text),
   and a prefix pattern's rest or a part of `String.split` is not copied.
   `"${x}"` writes a float as `Float.to_string` does (`"0.1"`, `"1.0e10"`).
+- `String.length` counts the characters of ASCII text in Rust; for other
+  text the BEAM copy of the pure function computes, as for an `int` past 64
+  bits.
 - `String.split` and `String.contains` find the separator byte by byte, in
   pure functions and elsewhere: `"\n"` also splits `"\r\n"`, and `"e"`
   is found in `"é"` written as `e` and a combining accent.
@@ -121,10 +124,10 @@ module Impure {
   string`, ``invalid JSON: unexpected `]` ``) and number texts as on the BEAM,
   the keys `@Json.name("...")` gives fields, the checks of `@Json.min(...)`
   and the like, a program's own (`Json.Check<T>`, from pure functions), and the tags of `Json.Tagged`.
-  What they leave to the BEAM copy, which computes again: the length of a
-  string that is not ASCII, when its graphemes must be counted (it has more
-  bytes than `@Json.max_length` allows, or `@Json.min_length` asks for more
-  than 1), a number past 64
+  What they leave to the BEAM copy, which computes again: a check that
+  counts the characters of a text that is not ASCII (it has more bytes than
+  `@Json.max_length` allows, or `@Json.min_length` asks for more than 1), a
+  number past 64
   bits read as `int`, an integer past 2^53 read as `float`, a number of
   more than 1000 digits, text nested more than 100000 deep (more than 256
   moves to a dirty scheduler), and a string to write that is not UTF-8 (the
